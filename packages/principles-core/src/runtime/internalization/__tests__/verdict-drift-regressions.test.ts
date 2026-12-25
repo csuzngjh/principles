@@ -33,7 +33,8 @@ import { SqliteActivationStateStore } from '../../activation/sqlite-activation-s
 import { SqliteApprovalQueueStore } from '../../activation/sqlite-approval-store.js';
 import { RuleHostWriter } from '../../activation/writers/rule-host-writer.js';
 import { collectOwnerDecisionFacts, deriveOwnerDecisionCapability } from '../owner-review.js';
-import { applyOwnerResolution, factStoreFromStateManager } from '../owner-resolution-service.js';
+import { applyOwnerResolution, factStoreFromStateManager, reviewStoreFromStateManager } from '../owner-resolution-service.js';
+import { buildOwnerDecisionReview } from '../owner-decision-review.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata } from '../pitask-metadata.js';
 import type { RolloutRevisionPayload } from '../pitask-metadata.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
@@ -522,7 +523,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const store = new SqlitePIArtifactStore(conn);
     await store.upsertArtifact({
       artifactId: ARTIFICER_ART, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID,
-      lineageArtifactIds: [], validationStatus: 'validated',
+      lineageArtifactIds: [SCRIBE_ART], validationStatus: 'validated',
       contentJson: JSON.stringify(validPolicyArtifact()),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -910,7 +911,12 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     } finally { conn.close(); }
   });
 
-  it('historical V2 Owner accept_current reuses the matched source and queues the recovered rule', async () => {
+  it.each([
+    { variant: 'modern-v1', action: 'accept_current' },
+    { variant: 'modern-v1', action: 'reject_current' },
+    { variant: 'historical-v2', action: 'accept_current' },
+    { variant: 'hard-gate-failed', action: 'reject_current' },
+  ] as const)('Owner $action ($variant) uses the matched source and preserves the approval boundary', async ({ variant, action }) => {
     await seedLineage();
     await seedArtificerV2Artifact();
     await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
@@ -919,12 +925,12 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const runId = lease.runId;
     const artifactId = `pi-art-${EVAL_ID}-${runId}`;
     const original = evaluatorOutput('needs_revision');
-    // Supported durable historical output: the previous replay passed. The
-    // current raw machine judgment remains needs_revision after Owner accept.
+    // Modern validated RulePolicy output has no replay field; durable historical
+    // output can include replay evidence. The machine judgment is never rewritten.
     const output = {
       ...original,
       evaluation: { ...original.evaluation, mismatchFindings: ['[principle_pain_mismatch] synthetic formation evidence'] },
-      adversarialResult: { passed: true, failedCases: [] },
+      ...(variant === 'modern-v1' ? {} : { adversarialResult: { passed: variant === 'historical-v2', failedCases: [] } }),
     };
     await stateManager.updateRunOutput(runId, JSON.stringify(output));
     const now = new Date().toISOString();
@@ -953,18 +959,31 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const facts = await collectOwnerDecisionFacts(factStoreFromStateManager(stateManager), EVAL_ID);
     if (!facts?.decisionArtifact) throw new Error('rule read regression: Owner facts missing');
     const capability = deriveOwnerDecisionCapability(facts);
-    expect(capability.allowedActions).toContain('accept_current');
+    if (variant === 'hard-gate-failed') {
+      expect(capability.allowedActions).not.toContain('accept_current');
+      expect(capability.blockers).toContain('deterministic_hard_gate_failed');
+    } else {
+      expect(capability.allowedActions).toContain('accept_current');
+    }
+    expect(capability.allowedActions).toContain(action);
     if (!capability.reviewKey) throw new Error('rule read regression: Owner review key missing');
-    // Real supported internal resolution service; this fixture is not a
-    // Console evidence-review test.
+    const review = await buildOwnerDecisionReview(reviewStoreFromStateManager(stateManager), EVAL_ID);
+    if (!review) throw new Error('Owner decision review missing');
+    expect(review.evidence.completeness).toBe('complete');
+    const request = { action, reviewKey: capability.reviewKey, ...review.staleBinding };
+    if (action === 'accept_current') {
+      expect(review.capability.acceptRequirement.kind).toBe('none');
+      expect(await applyOwnerResolution({ stateManager }, {
+        taskId: EVAL_ID, identity: { ownerId: 'fixture-owner' },
+        request: { ...request, expectedEvidenceDigest: request.expectedEvidenceDigest.slice(0, -1) + (request.expectedEvidenceDigest.endsWith('a') ? 'b' : 'a') },
+      })).toMatchObject({ status: 'stale_owner_decision' });
+      expect((await stateManager.getTask(EVAL_ID))?.status).toBe('needs_human_review');
+      expect(await listRules()).toEqual([]);
+    }
     expect(await applyOwnerResolution({ stateManager }, {
       taskId: EVAL_ID, identity: { ownerId: 'fixture-owner' },
-      request: {
-        action: 'accept_current', reviewKey: capability.reviewKey, expectedRevisionEpoch: 0,
-        expectedSourceRunId: runId, expectedSourceArtifactId: artifactId,
-        expectedSourceArtifactHash: facts.decisionArtifact.contentHash,
-      },
-    })).toMatchObject({ status: 'resolved', effectiveDecision: 'approved', runnerWillApply: true });
+      request,
+    })).toMatchObject({ status: 'resolved', effectiveDecision: action === 'accept_current' ? 'approved' : 'rejected', runnerWillApply: true });
     const fault = makeSourceReadFaultStore();
     try {
       const spy = { llmCalls: 0 };
@@ -973,9 +992,18 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       expect(fault.observed.redundantReads).toBe(0);
       const applied = await readMeta(EVAL_ID);
       expect(applied?.runnerDecision).toBe('needs_revision');
-      expect(applied?.ownerResolutions?.[0]).toMatchObject({ status: 'applied', effectiveDecision: 'approved', sourceRunId: runId });
+      expect(applied?.ownerResolutions?.[0]).toMatchObject({ status: 'applied', effectiveDecision: action === 'accept_current' ? 'approved' : 'rejected', sourceRunId: runId });
       expect(applied?.completionIntent).toMatchObject({ sourceRunId: runId, status: 'applied' });
-      await assertReadRecoveredRuleApproval(runId);
+      if (action === 'accept_current') {
+        await assertReadRecoveredRuleApproval(runId);
+      } else {
+        expect(await listRules()).toEqual([]);
+        const conn = new SqliteConnection(workspaceDir);
+        try {
+          expect(await new SqliteApprovalQueueStore(conn).listPending()).toEqual([]);
+          expect(await new SqliteActivationStateStore(conn).listAllActivations()).toEqual([]);
+        } finally { conn.close(); }
+      }
     } finally { fault.close(); }
   });
 

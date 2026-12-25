@@ -916,9 +916,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       // sourceArtificerArtifactId 取 contentJson),deterministic
       // pi-rule-<taskId>-<runId> 保证重放不重复。
       // ── PRI-758: transitionDecisionOverride 已把 approved+replay-failed
-      // 路由为 needs_revision (上方分支处理 repair/NHR)。能到达本分支的
-      // approved 必然 replay PASSED —— 强制 rule 工件组装,绝不静默跳过。
-      if ((isEvaluatorOutputV2(finalOutput) && finalOutput.adversarialResult?.passed === true) || (policyArtifactOk && finalOutput.evaluation.decision === 'approved')) {
+      // 路由为 needs_revision (上方分支处理 repair/NHR)。这里已经根据
+      // effective decision 进入 approved 分支。RulePolicyV2 不依赖历史 replay；
+      // 合法 Owner accept_current 也须组装已验证的规则，机器 verdict 保持原样。
+      if ((isEvaluatorOutputV2(finalOutput) && finalOutput.adversarialResult?.passed === true) || policyArtifactOk) {
         let lineageIds: readonly string[] = [];
         try {
           lineageIds = (await this.resolveLineageArtifactIds(taskId)).ids;
