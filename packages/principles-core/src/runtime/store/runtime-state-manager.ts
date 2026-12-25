@@ -831,6 +831,7 @@ export class RuntimeStateManager {
   /** Phase 7.2 P1-01 Phase C — atomically apply + audit-release + complete one executed Owner decision. */
   async completeOwnerDecision(candidateId: string, decisionId: string, input: {
     resultingPrincipleId: string;
+    queueCreateTail?: boolean;
     executedAt?: string;
     releaseEvaluation?: AdmissionEvaluationRecord;
   }): Promise<

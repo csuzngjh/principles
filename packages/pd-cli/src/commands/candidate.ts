@@ -18,6 +18,8 @@ import * as path from 'path';
 import {
   RuntimeStateManager,
   CandidateIntakeService,
+  finishOwnerCreateTail,
+  type SourceMaterialAuthorizationPort,
   CandidateIntakeError,
   INTAKE_ERROR_CODES,
   decideInternalizationRoute,
@@ -60,7 +62,6 @@ import {
 } from './candidate-shared.js';
 import {
   evaluateReuseProposal,
-  seedDreamerForConsumedCandidate,
   dreamerReport,
   printDreamerReport,
 } from './candidate-review-helpers.js';
@@ -99,6 +100,7 @@ async function executeOwnerDecision(deps: {
   ledgerAdapter: PrincipleTreeLedgerAdapter;
   stateDir: string;
   workspaceDir: string;
+  sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 }): Promise<void> {
   const { opts, stateManager, ledgerAdapter, stateDir, workspaceDir } = deps;
   const failCli = (message: string, nextAction: string): never => {
@@ -187,16 +189,23 @@ async function executeOwnerDecision(deps: {
     failCli(`Cannot record the ${opts.decide} decision: ${phaseA.reason}`, phaseA.nextAction);
     return;
   }
+  const finishCreate = (decisionId: string) => finishOwnerCreateTail({
+    stateManager, ledgerAdapter, candidateId: opts.candidateId, decisionId,
+    sourceMaterialAuthorization: deps.sourceMaterialAuthorization,
+    pipelineMode: resolvePromptFullPipelineSeedMode(workspaceDir),
+  });
   if (phaseA.status === 'already_applied') {
     // Crash window AFTER Phase C with the response lost — the decision is
     // durable and complete; report it without re-executing anything.
+    const recovered = opts.decide === 'create' ? await finishCreate(phaseA.decision.decisionId) : null;
     const info = {
       candidateId: opts.candidateId,
       decision: opts.decide,
       decisionId: phaseA.decision.decisionId,
       status: 'already_applied' as const,
       resultingPrincipleId: phaseA.decision.resultingPrincipleId,
-      message: `This ${opts.decide} decision already completed (applied ${phaseA.decision.executedAt ?? 'earlier'}); nothing was re-executed.`,
+      ...(recovered ? dreamerReport(recovered.dreamer) : {}),
+      message: recovered ? 'The approved create was not repeated; unfinished processing was resumed.' : `This ${opts.decide} decision already completed (applied ${phaseA.decision.executedAt ?? 'earlier'}); nothing was re-executed.`,
     };
     if (opts.json) {
       console.log(JSON.stringify(info, null, 2));
@@ -305,22 +314,19 @@ async function executeOwnerDecision(deps: {
     failCli(`The create decision executed but could not be completed: ${phaseC.reason}`, phaseC.nextAction);
     return;
   }
-  const consumedState = await markCandidateConsumed(stateManager, opts.candidateId, entry.id);
-
-  // PRI-1193: consuming the candidate is not the end of the create decision.
-  // `run-rulehost --pain-id` resolves the dreamer by pain; without a task
-  // bound to THIS principle candidate it silently picks the rule candidate's
-  // dreamer (no ledgerEntryId) and skips approval enqueue. Seed the principle
-  // dreamer here, exactly like `candidate internalize` does.
-  // Phase 7.2 B2.5: the seed helper itself suppresses the chain when the
-  // candidate is durably resolved onto an existing principle (e.g. the Owner
-  // create verdict met the B1 exact-duplicate guard) or still reuse-parked.
-  const dreamer = await seedDreamerForConsumedCandidate({
-    stateManager,
-    ledgerAdapter,
-    workspaceDir,
-    candidateId: opts.candidateId,
-  });
+  const tail = await finishCreate(decision.decisionId);
+  if (!tail) {
+    // Another worker can finish this same receipt after Phase C releases the lock.
+    const doc = await stateManager.getAdmissionDocument(opts.candidateId);
+    if (!doc.ok || doc.document?.processing?.state !== 'complete') {
+      failCli('The create is applied but its remaining work is not complete.', 'Inspect the candidate processing status.');
+      return;
+    }
+    if (opts.json) console.log(JSON.stringify({ candidateId: opts.candidateId, decisionId: decision.decisionId, resultingPrincipleId: entry.id, status: 'already_applied' }));
+    else console.log('Create decision ' + decision.decisionId + ' already completed.');
+    return;
+  }
+  const { consumedState, dreamer } = tail;
 
   if (consumedState === 'already_consumed') {
     // Consumed before this call — the ledger entry is identical by intake
@@ -602,7 +608,7 @@ export async function handleCandidateReview(opts: CandidateReviewOptions): Promi
         }
       }
       // opts.decide is narrowed here — no cast needed to build the decision-mode shape.
-      await executeOwnerDecision({ opts: { ...opts, decide: opts.decide }, stateManager, ledgerAdapter, stateDir, workspaceDir });
+      await executeOwnerDecision({ opts: { ...opts, decide: opts.decide }, stateManager, ledgerAdapter, stateDir, workspaceDir, sourceMaterialAuthorization });
       return;
     }
 
