@@ -320,6 +320,9 @@ function findExactDuplicatePrinciple(
   const incomingDigest = exactDedupDigest(normalizedIncoming);
   for (const principle of Object.values(principles)) {
     if (typeof principle?.text !== 'string') continue;
+    // Only canonical UUID rows may survive dedup: identity resolution rejects
+    // non-UUID targets (e.g. legacy T-01..T-10 bootstrap rows) as target_ineligible.
+    if (!isCanonicalBindingPrincipleId(principle.id)) continue;
     if (!EXACT_DEDUP_ELIGIBLE_STATUSES.has(principle.status)) continue;
     const normalizedExisting = normalizePrincipleText(principle.text);
     if (exactDedupDigest(normalizedExisting) !== incomingDigest) continue;

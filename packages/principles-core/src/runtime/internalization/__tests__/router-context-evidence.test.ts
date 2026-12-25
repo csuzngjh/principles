@@ -294,6 +294,16 @@ describe('PrincipleTreeLedgerAdapter.readTrustedPrinciples', () => {
     }
   });
 
+  it('excludes non-UUID legacy core rows (T-01) from canonical trusted context', () => {
+    addPrincipleToLedger(stateDir, makePrinciple('T-01', 'active', { text: 'legacy non-uuid core seed' }));
+    addPrincipleToLedger(stateDir, makePrinciple('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'active', { text: 'canonical uuid principle' }));
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    const result = adapter.readTrustedPrinciples();
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.principles.map((p) => p.principleId)).toEqual(['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee']);
+  });
+
   it('returns typed unavailable for an unreadable ledger file', () => {
     // A raw JSON parse failure is 'unreadable' without the binding-corruption
     // flag, so the port maps it to ledger_unavailable — typed, never a guess.

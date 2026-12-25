@@ -535,7 +535,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       return { status: 'unavailable', reason: state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' };
     }
     const principles = Object.values(state.ledger.tree.principles)
-      .filter((p) => ['candidate', 'probation', 'active'].includes(p.status))
+      .filter((p) => isCanonicalBindingPrincipleId(p.id) && ['candidate', 'probation', 'active'].includes(p.status))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .map((p): RouterTrustedPrinciple => ({
         principleId: p.id,

@@ -1,3 +1,4 @@
+import { writeFileSync } from 'fs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import { mkdirSync, rmSync } from 'fs';
@@ -247,6 +248,27 @@ describe('T5 — non-principle candidate kinds are refused', () => {
     const read = readReusablePrinciples(stateDir);
     expect(read).toHaveLength(3);
     expect(read.every((p) => isReusablePrincipleStatus(p.status))).toBe(true);
+  });
+
+  it('never exposes a non-UUID ledger row (T-01) as a reuse target', () => {
+    // Seed a legacy non-UUID row directly with text identical to the candidate so it would rank first if included.
+    const row = makePrinciple({ id: 'T-01', status: 'active', text: CANDIDATE_ABOUT_EVIDENCE.text });
+    writeFileSync(
+      join(stateDir, 'principle_training_state.json'),
+      JSON.stringify({
+        _tree: {
+          principles: { 'T-01': row },
+          rules: {}, implementations: {}, metrics: {},
+          lastUpdated: new Date().toISOString(),
+        },
+      }, null, 2),
+    );
+
+    expect(readReusablePrinciples(stateDir)).toEqual([]);
+    const shortlist = buildReuseShortlist(CANDIDATE_ABOUT_EVIDENCE, stateDir, { recommendationKind: 'principle' });
+    expect(shortlist.candidates.map((c) => c.principleId)).not.toContain('T-01');
+    // Row itself is preserved on disk (filtering is target selection only, not data deletion).
+    expect(loadLedger(stateDir).tree.principles['T-01']).toBeDefined();
   });
 
   it('fails closed on an unrecognised status', () => {

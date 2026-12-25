@@ -95,7 +95,7 @@ function createMockLedgerAdapter(overrides: Record<string, unknown> = {}) {
 
 function mintedEntry(): LedgerPrincipleEntry {
   return {
-    id: 'minted-uuid-0001',
+    id: '11111111-2222-4333-8444-555555555555',
     title: 'Verify before delete',
     text: 'When deleting files, always verify the backup exists first.',
     status: 'probation',
@@ -112,12 +112,12 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       getCandidate: vi.fn().mockResolvedValue(createCandidate()),
       getArtifact: vi.fn().mockResolvedValue(createArtifact()),
     });
-    const existingView: LedgerPrincipleEntry = { ...mintedEntry(), id: 'existing-principle-001' };
+    const existingView: LedgerPrincipleEntry = { ...mintedEntry(), id: 'bbbbbbbb-1111-4222-8333-444444444444' };
     const adapter = createMockLedgerAdapter({
       writeProbationEntry: vi.fn().mockImplementation((entry: LedgerPrincipleEntry) => {
         // Adapter contract on a dedup hit: same entry shape, the SURVIVING id
         // (differs from the id the service minted at step 5).
-        expect(entry.id).not.toBe('existing-principle-001');
+        expect(entry.id).not.toBe('bbbbbbbb-1111-4222-8333-444444444444');
         return existingView;
       }),
     });
@@ -128,8 +128,8 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
     expect(result.outcome).toBe('ledger_entry');
     if (result.outcome !== 'ledger_entry') return;
     expect(result.written).toBe(false);
-    expect(result.deduplicatedAgainst).toBe('existing-principle-001');
-    expect(result.entry.id).toBe('existing-principle-001');
+    expect(result.deduplicatedAgainst).toBe('bbbbbbbb-1111-4222-8333-444444444444');
+    expect(result.entry.id).toBe('bbbbbbbb-1111-4222-8333-444444444444');
 
     // The audit: existing appendReuseEvidence seam, deterministic guard actor,
     // real pain source, INV-R07-compatible idempotency key.
@@ -138,7 +138,7 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       string,
       Record<string, unknown>,
     ];
-    expect(principleId).toBe('existing-principle-001');
+    expect(principleId).toBe('bbbbbbbb-1111-4222-8333-444444444444');
     expect(entry.candidateId).toBe('cand-dedup-001');
     expect(entry.painId).toBe('pain-dedup-001');
     expect(entry.decision).toBe('reuse');
@@ -153,7 +153,7 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
     const adapter = createMockLedgerAdapter({
       writeProbationEntry: vi.fn().mockImplementation((entry: LedgerPrincipleEntry) => ({
         ...entry,
-        id: 'existing-principle-001',
+        id: 'bbbbbbbb-1111-4222-8333-444444444444',
       })),
       appendReuseEvidence: vi.fn(() => {
         throw new Error('EACCES: permission denied, open ledger.json');
@@ -170,7 +170,7 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
     expect((err as CandidateIntakeError).code).toBe('reuse_check_failed');
     expect((err as CandidateIntakeError).context).toMatchObject({
       candidateId: 'cand-dedup-001',
-      deduplicatedAgainst: 'existing-principle-001',
+      deduplicatedAgainst: 'bbbbbbbb-1111-4222-8333-444444444444',
     });
   });
 
@@ -182,10 +182,10 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
     const adapter = createMockLedgerAdapter({
       writeProbationEntry: vi.fn().mockImplementation((entry: LedgerPrincipleEntry) => ({
         ...entry,
-        id: 'existing-principle-001',
+        id: 'bbbbbbbb-1111-4222-8333-444444444444',
       })),
       appendReuseEvidence: vi.fn(() => ({
-        principleId: 'existing-principle-001',
+        principleId: 'bbbbbbbb-1111-4222-8333-444444444444',
         reuseEvidence: [], // contract violation: our candidateId vanished
         appended: true,
       })),
@@ -205,10 +205,10 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       // First candidate registers the principle.
       const first = realAdapter.writeProbationEntry({
         ...mintedEntry(),
-        id: 'first-principle-001',
+        id: '12345678-1234-4234-8234-123456789abc',
         sourceRef: 'candidate://cand-first',
       });
-      expect(first.id).toBe('first-principle-001');
+      expect(first.id).toBe('12345678-1234-4234-8234-123456789abc');
 
       const stateManager = createMockStateManager({
         getCandidate: vi.fn().mockResolvedValue(createCandidate()),
@@ -225,7 +225,7 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       await expect(failingService.intake('cand-dedup-001')).rejects.toMatchObject({ code: 'reuse_check_failed' });
       // The ledger itself recorded the resolution (write happened), but the
       // AUDIT did not — the intake correctly reported failure.
-      expect(loadLedger(stateDir).tree.principles['first-principle-001']?.reuseEvidence ?? []).toHaveLength(0);
+      expect(loadLedger(stateDir).tree.principles['12345678-1234-4234-8234-123456789abc']?.reuseEvidence ?? []).toHaveLength(0);
 
       // Retry with the real adapter end to end: the audit lands exactly once.
       const retryService = new CandidateIntakeService({ stateManager, ledgerAdapter: realAdapter });
@@ -233,9 +233,9 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       expect(retried.outcome).toBe('ledger_entry');
       if (retried.outcome !== 'ledger_entry') return;
       expect(retried.written).toBe(false);
-      expect(retried.deduplicatedAgainst).toBe('first-principle-001');
+      expect(retried.deduplicatedAgainst).toBe('12345678-1234-4234-8234-123456789abc');
 
-      const stored = loadLedger(stateDir).tree.principles['first-principle-001'];
+      const stored = loadLedger(stateDir).tree.principles['12345678-1234-4234-8234-123456789abc'];
       expect(stored?.reuseEvidence).toHaveLength(1);
       expect(stored?.reuseEvidence?.[0]).toMatchObject({
         candidateId: 'cand-dedup-001',
@@ -350,7 +350,7 @@ describe('Phase 7.2 P2-01 — same-candidate dedup is an idempotent replay, neve
     try {
       const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
       const first = adapter.writeProbationEntry(mintedEntry());
-      expect(first.id).toBe('minted-uuid-0001');
+      expect(first.id).toBe('11111111-2222-4333-8444-555555555555');
       expect(first.exactDedupResolution).toBeUndefined();
 
       // A second adapter instance (separate process would behave the same —
@@ -359,19 +359,19 @@ describe('Phase 7.2 P2-01 — same-candidate dedup is an idempotent replay, neve
       const secondAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
       const retry = secondAdapter.writeProbationEntry({
         ...mintedEntry(),
-        id: 'minted-uuid-0002',
+        id: '66666666-7777-4888-8999-000000000000',
       });
-      expect(retry.id).toBe('minted-uuid-0001');
+      expect(retry.id).toBe('11111111-2222-4333-8444-555555555555');
       expect(retry.exactDedupResolution).toEqual({
-        survivingPrincipleId: 'minted-uuid-0001',
+        survivingPrincipleId: '11111111-2222-4333-8444-555555555555',
         survivorAlreadyDerivedFromThisCandidate: true,
       });
       // The durable lineage relationship exists → the replay IS cacheable.
-      expect(secondAdapter.existsForCandidate('cand-dedup-001')?.id).toBe('minted-uuid-0001');
+      expect(secondAdapter.existsForCandidate('cand-dedup-001')?.id).toBe('11111111-2222-4333-8444-555555555555');
 
       const ledger = loadLedger(stateDir);
       expect(Object.keys(ledger.tree.principles)).toHaveLength(1);
-      expect(ledger.tree.principles['minted-uuid-0001']?.reuseEvidence ?? []).toHaveLength(0);
+      expect(ledger.tree.principles['11111111-2222-4333-8444-555555555555']?.reuseEvidence ?? []).toHaveLength(0);
     } finally {
       fs.rmSync(stateDir, { recursive: true, force: true });
     }
@@ -386,7 +386,7 @@ describe('Phase 7.2 P2-01 — same-candidate dedup is an idempotent replay, neve
     const adapter = createMockLedgerAdapter({
       writeProbationEntry: vi.fn().mockImplementation((entry: LedgerPrincipleEntry) => ({
         ...entry,
-        id: 'existing-principle-001',
+        id: 'bbbbbbbb-1111-4222-8333-444444444444',
       })),
     });
 
@@ -403,7 +403,7 @@ describe('Phase 7.2 P2-01 — same-candidate dedup is an idempotent replay, neve
     expect(result).toMatchObject({
       outcome: 'ledger_entry',
       written: false,
-      deduplicatedAgainst: 'existing-principle-001',
+      deduplicatedAgainst: 'bbbbbbbb-1111-4222-8333-444444444444',
     });
     const evidenceCall = (adapter.appendReuseEvidence as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(evidenceCall?.[1]).toMatchObject({ painId: 'pain-from-bridge-001', candidateId: 'cand-dedup-001' });
@@ -466,8 +466,8 @@ describe('Phase 7.2 P2-01 — cross-process writeProbationEntry ownership', () =
     try {
       const barrier = path.join(stateDir, 'start.txt');
       const children = [
-        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-same', childTag: 'p-child-a' }),
-        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-same', childTag: 'p-child-b' }),
+        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-same', childTag: 'cccccccc-1111-4222-8333-444444444444' }),
+        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-same', childTag: 'dddddddd-2222-4333-8444-555555555555' }),
       ];
       await new Promise((resolve) => setTimeout(resolve, 300));
       fs.writeFileSync(barrier, 'go');
@@ -500,8 +500,8 @@ describe('Phase 7.2 P2-01 — cross-process writeProbationEntry ownership', () =
     try {
       const barrier = path.join(stateDir, 'start.txt');
       const children = [
-        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-alpha', childTag: 'p-child-a' }),
-        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-beta', childTag: 'p-child-b' }),
+        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-alpha', childTag: 'cccccccc-1111-4222-8333-444444444444' }),
+        spawnAdapterChild({ stateDir, barrier, candidateId: 'cand-beta', childTag: 'dddddddd-2222-4333-8444-555555555555' }),
       ];
       await new Promise((resolve) => setTimeout(resolve, 300));
       fs.writeFileSync(barrier, 'go');
