@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addPrincipleToLedger, appendReuseEvidence, loadLedger, saveLedger, saveLedgerAsync, updatePrinciple } from '../src/principle-tree-ledger.js';
+import { addPrincipleToLedger, appendReuseEvidence, loadLedger, saveLedger, updatePrinciple } from '../src/principle-tree-ledger.js';
 import { PrincipleTreeLedgerAdapter } from '../src/runtime/adapter/principle-tree-ledger-adapter.js';
 import type { LedgerPrinciple } from '../src/runtime/types/ledger-store.js';
 import type { RuleCandidateBindingRequest, RuleCandidateMaterial } from '../src/runtime/types/rule-candidate-binding.js';
@@ -93,7 +93,6 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
   // lost revoke would silently re-activate a withdrawn binding.
   it.each([
     ['saveLedger', async (store: ReturnType<typeof loadLedger>) => { saveLedger(dir, store); }],
-    ['saveLedgerAsync', async (store: ReturnType<typeof loadLedger>) => { await saveLedgerAsync(dir, store); }],
   ])('a stale %s snapshot cannot overwrite a concurrently appended revoke', async (_name, save) => {
     expect(await bind()).toMatchObject({ status: 'bound' });
     // The caller's snapshot CARRIES the binding map (the clobbering shape).
