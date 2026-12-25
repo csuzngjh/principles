@@ -178,6 +178,9 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
         expect(result.facts.enabled).toBe(false);
         return;
       }
+      // A hosted Windows runner must execute the real lifecycle, not turn a
+      // compiler/probe regression into a false green via the local UAC escape.
+      if (process.env.GITHUB_ACTIONS === 'true') throw new Error(explain(result));
       // Hardened host: the denial must be a structured command failure
       // carrying the failure identity — registered is never "false, all good".
       expect(result.kind).toBe('command_failed');
