@@ -15,6 +15,7 @@ import { ensureSourceRuleAssociationFactsSchema } from './candidate/sqlite-sourc
 import { ensureOwnerReviewedRuleBoundarySchema } from '../internalization/rule-policy/owner-reviewed-rule-boundary.js';
 import { ensureSourceRulePrivateDraftSchema } from './candidate/sqlite-source-rule-private-draft.js';
 import { ensurePolicyPushbackSendsSchema } from './rule-policy/sqlite-decision-ledger-store.js';
+import { ensurePrincipleLedgerSchema } from './sqlite-principle-ledger-store.js';
 
 export const STATE_DB_SCHEMA_VERSION = '004';
 export const STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE = 'state_schema_baseline_incompatible';
@@ -976,6 +977,7 @@ export class SqliteConnection {
     ensureSourceRulePrivateDraftSchema(this);
     ensureOwnerReviewedRuleBoundarySchema(this);
     ensurePolicyPushbackSendsSchema(this);
+    ensurePrincipleLedgerSchema(this);
     if (this.readBaselineVersion() !== STATE_DB_SCHEMA_VERSION) {
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(STATE_DB_SCHEMA_VERSION);
     }
