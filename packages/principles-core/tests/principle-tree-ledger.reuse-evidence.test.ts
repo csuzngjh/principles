@@ -66,7 +66,7 @@ describe('PRI-917 PR3B — appendReuseEvidence', () => {
 
   beforeEach(() => {
     stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-reuse-evidence-'));
-    addPrincipleToLedger(stateDir, makePrinciple('p1'));
+    addPrincipleToLedger(stateDir, makePrinciple('11111111-2222-4222-8222-222222222222'));
   });
   afterEach(() => {
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -78,49 +78,56 @@ describe('PRI-917 PR3B — appendReuseEvidence', () => {
 
   it('appends evidence and returns it with appended: true', () => {
     const entry = makeEntry('c1');
-    const result = appendReuseEvidence(stateDir, 'p1', entry);
+    const result = appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', entry);
 
     expect(result.appended).toBe(true);
     expect(result.reuseEvidence).toHaveLength(1);
     expect(result.reuseEvidence[0]).toEqual(entry);
 
-    const stored = loadLedger(stateDir).tree.principles['p1'];
+    const stored = loadLedger(stateDir).tree.principles['11111111-2222-4222-8222-222222222222'];
     expect(stored?.reuseEvidence).toHaveLength(1);
     expect(stored?.reuseEvidence?.[0]).toEqual(entry);
   });
 
   it('replaying the same candidate is a no-op: no second entry, first entry kept', () => {
     const first = makeEntry('c1');
-    appendReuseEvidence(stateDir, 'p1', first);
+    appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', first);
 
     // Same candidateId, different content — the replay must NOT overwrite
     // the recorded decision with newer wording.
     const replay: ReuseEvidenceEntry = { ...first, reason: 'replayed with different wording', decidedAt: '2026-09-29T09:00:00.000Z' };
-    const result = appendReuseEvidence(stateDir, 'p1', replay);
+    const result = appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', replay);
 
     expect(result.appended).toBe(false);
-    const stored = loadLedger(stateDir).tree.principles['p1'];
+    const stored = loadLedger(stateDir).tree.principles['11111111-2222-4222-8222-222222222222'];
     expect(stored?.reuseEvidence).toHaveLength(1);
     expect(stored?.reuseEvidence?.[0]).toEqual(first);
   });
 
   it('a different candidate appends a second entry', () => {
-    appendReuseEvidence(stateDir, 'p1', makeEntry('c1'));
-    const result = appendReuseEvidence(stateDir, 'p1', makeEntry('c2'));
+    appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'));
+    const result = appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c2'));
 
     expect(result.appended).toBe(true);
-    const stored = loadLedger(stateDir).tree.principles['p1'];
+    const stored = loadLedger(stateDir).tree.principles['11111111-2222-4222-8222-222222222222'];
     expect(stored?.reuseEvidence).toHaveLength(2);
     expect(stored?.reuseEvidence?.map((e) => e.candidateId)).toEqual(['c1', 'c2']);
   });
 
+  it('refuses a non-UUID target principleId (such as legacy T-01) without mutating the ledger', () => {
+    addPrincipleToLedger(stateDir, makePrinciple('T-01'));
+    const before = fs.readFileSync(ledgerPath(), 'utf8');
+    expect(() => appendReuseEvidence(stateDir, 'T-01', makeEntry('c-nonuuid'))).toThrow(/canonical UUID/);
+    expect(fs.readFileSync(ledgerPath(), 'utf8')).toBe(before);
+  });
+
   it('refuses a corrupt ledger and leaves the file byte-identical', () => {
-    addPrincipleToLedger(stateDir, makePrinciple('p2'));
+    addPrincipleToLedger(stateDir, makePrinciple('22222222-3333-4333-8444-333333333333'));
     const before = fs.readFileSync(ledgerPath(), 'utf8');
     fs.writeFileSync(ledgerPath(), '{ this is not json {{{', 'utf8');
 
-    expect(() => appendReuseEvidence(stateDir, 'p1', makeEntry('c1'))).toThrow(LedgerIntegrityError);
-    expect(() => appendReuseEvidence(stateDir, 'p1', makeEntry('c1'))).toThrow(/empty principles tree/);
+    expect(() => appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'))).toThrow(LedgerIntegrityError);
+    expect(() => appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'))).toThrow(/empty principles tree/);
 
     // The failed append must not have replaced the corrupt file with a
     // near-empty ledger (the destructive-overwrite hazard this guard exists for).
@@ -134,18 +141,18 @@ describe('PRI-917 PR3B — appendReuseEvidence', () => {
       JSON.stringify({ trainingStore: {}, _tree: { principles: {}, rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-09-29T00:00:00.000Z' } }),
       'utf8',
     );
-    expect(() => appendReuseEvidence(stateDir, 'p1', makeEntry('c1'))).toThrow(LedgerIntegrityError);
+    expect(() => appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'))).toThrow(LedgerIntegrityError);
   });
 
   it('refuses an empty (0-byte) ledger file', () => {
     fs.writeFileSync(ledgerPath(), '', 'utf8');
-    expect(() => appendReuseEvidence(stateDir, 'p1', makeEntry('c1'))).toThrow(LedgerIntegrityError);
+    expect(() => appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'))).toThrow(LedgerIntegrityError);
   });
 
   it('refuses a missing principle without mutating the ledger', () => {
     const before = fs.readFileSync(ledgerPath(), 'utf8');
-    expect(() => appendReuseEvidence(stateDir, 'missing-p', makeEntry('c1'))).toThrow(
-      /principle "missing-p" does not exist/,
+    expect(() => appendReuseEvidence(stateDir, '99999999-8888-4888-8888-888888888888', makeEntry('c1'))).toThrow(
+      /principle "99999999-8888-4888-8888-888888888888" does not exist/,
     );
     expect(fs.readFileSync(ledgerPath(), 'utf8')).toBe(before);
   });
@@ -153,7 +160,7 @@ describe('PRI-917 PR3B — appendReuseEvidence', () => {
   it('refuses a missing principle when no ledger file exists yet, without creating one', () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-reuse-evidence-empty-'));
     try {
-      expect(() => appendReuseEvidence(emptyDir, 'p1', makeEntry('c1'))).toThrow(/does not exist/);
+      expect(() => appendReuseEvidence(emptyDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'))).toThrow(/does not exist/);
       expect(fs.existsSync(path.join(emptyDir, 'principle_training_state.json'))).toBe(false);
     } finally {
       fs.rmSync(emptyDir, { recursive: true, force: true });
@@ -171,20 +178,20 @@ describe('PRI-917 PR3B — appendReuseEvidence', () => {
       { entry: { ...makeEntry('c1'), surprise: 1 }, detail: /unknown field "surprise"/ },
     ];
     for (const { entry, detail } of cases) {
-      expect(() => appendReuseEvidence(stateDir, 'p1', entry as ReuseEvidenceEntry)).toThrow(detail);
+      expect(() => appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', entry as ReuseEvidenceEntry)).toThrow(detail);
     }
     expect(fs.readFileSync(ledgerPath(), 'utf8')).toBe(before);
   });
 
   it('preserves unknown fields already on the principle entry', () => {
     addPrincipleToLedger(stateDir, {
-      ...makePrinciple('p-unknown'),
+      ...makePrinciple('33333333-4444-4333-8333-444444444444'),
       zzFutureField: { note: 'unknown-to-this-schema' },
     } as LedgerPrinciple);
 
-    appendReuseEvidence(stateDir, 'p-unknown', makeEntry('c1'));
+    appendReuseEvidence(stateDir, '33333333-4444-4333-8333-444444444444', makeEntry('c1'));
 
-    const stored = loadLedger(stateDir).tree.principles['p-unknown'];
+    const stored = loadLedger(stateDir).tree.principles['33333333-4444-4333-8333-444444444444'];
     expect((stored as unknown as Record<string, unknown>)['zzFutureField']).toEqual({
       note: 'unknown-to-this-schema',
     });
@@ -192,13 +199,13 @@ describe('PRI-917 PR3B — appendReuseEvidence', () => {
   });
 
   it('changes no existing principle field other than reuseEvidence (INV-R05)', () => {
-    const seeded = loadLedger(stateDir).tree.principles['p1'];
+    const seeded = loadLedger(stateDir).tree.principles['11111111-2222-4222-8222-222222222222'];
     expect(seeded).toBeDefined();
     const before = JSON.parse(JSON.stringify(seeded)) as LedgerPrinciple & { reuseEvidence?: ReuseEvidenceEntry[] };
 
-    appendReuseEvidence(stateDir, 'p1', makeEntry('c1'));
+    appendReuseEvidence(stateDir, '11111111-2222-4222-8222-222222222222', makeEntry('c1'));
 
-    const after = loadLedger(stateDir).tree.principles['p1'];
+    const after = loadLedger(stateDir).tree.principles['11111111-2222-4222-8222-222222222222'];
     expect(after).toBeDefined();
     const { reuseEvidence: beforeEvidence, ...beforeRest } = before;
     const { reuseEvidence: afterEvidence, ...afterRest } = after as LedgerPrinciple & { reuseEvidence?: ReuseEvidenceEntry[] };

@@ -64,7 +64,7 @@ afterEach(() => {
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 function makeProbationEntry(overrides: Partial<LedgerPrincipleEntry> = {}): LedgerPrincipleEntry {
-  const id = overrides.id ?? 'P_test_001';
+  const id = overrides.id ?? 'a1b2c3d4-1111-4222-8333-444455556666';
   return {
     id,
     title: `Test principle ${id}`,
@@ -201,7 +201,7 @@ describe('PrincipleTreeLedgerAdapter — findReuseResolutionForCandidate / appen
   it('appends evidence and resolves it by candidateId, round-trip through the ledger file', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     adapter.writeProbationEntry(makeProbationEntry());
-    const principleId = 'P_test_001';
+    const principleId = 'a1b2c3d4-1111-4222-8333-444455556666';
     const entry = {
       painId: 'pain-1',
       candidateId: 'candidate-P_test_001',
@@ -225,7 +225,7 @@ describe('PrincipleTreeLedgerAdapter — findReuseResolutionForCandidate / appen
   it('append is idempotent per candidateId and the lookup returns the original entry', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     adapter.writeProbationEntry(makeProbationEntry());
-    const principleId = 'P_test_001';
+    const principleId = 'a1b2c3d4-1111-4222-8333-444455556666';
     const entry = {
       painId: 'pain-1',
       candidateId: 'candidate-P_test_001',
@@ -248,7 +248,7 @@ describe('PrincipleTreeLedgerAdapter.isAvailable (PRI-915)', () => {
   it('is true on a fresh workspace with no ledger file (a true empty ledger)', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     expect(adapter.isAvailable()).toBe(true);
-    expect(adapter.hasPrinciple('P_test_001')).toBe(false);
+    expect(adapter.hasPrinciple('a1b2c3d4-1111-4222-8333-444455556666')).toBe(false);
   });
 
   it('is true when the ledger reads back, false when the file is corrupt', () => {
@@ -263,7 +263,7 @@ describe('PrincipleTreeLedgerAdapter.isAvailable (PRI-915)', () => {
     expect(adapter.isAvailable()).toBe(false);
     // Documented collapse (PRI-915): membership answers are meaningless while
     // unavailable — callers MUST consult isAvailable first.
-    expect(adapter.hasPrinciple('P_test_001')).toBe(false);
+    expect(adapter.hasPrinciple('a1b2c3d4-1111-4222-8333-444455556666')).toBe(false);
   });
 });
 

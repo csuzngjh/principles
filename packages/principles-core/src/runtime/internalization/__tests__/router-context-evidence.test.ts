@@ -321,6 +321,14 @@ describe('PrincipleTreeLedgerAdapter.readTrustedPrinciples', () => {
     expect(adapter.getCanonicalPrincipleEligibility('00000000-0000-4000-8000-000000000000')).toEqual({ eligible: false, reason: 'missing' });
   });
 
+  it('getCanonicalPrincipleEligibility rejects non-UUID core rows (T-01) as ineligible, matching readTrustedPrinciples', () => {
+    addPrincipleToLedger(stateDir, makePrinciple('T-01', 'active', { text: 'legacy non-uuid row' }));
+    addPrincipleToLedger(stateDir, makePrinciple('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'active', { text: 'uuid row' }));
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    expect(adapter.getCanonicalPrincipleEligibility('T-01')).toEqual({ eligible: false, reason: 'ineligible' });
+    expect(adapter.getCanonicalPrincipleEligibility('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toEqual({ eligible: true });
+  });
+
   it('getCanonicalPrincipleEligibility classifies an unreadable ledger as ledger_unavailable, never missing', () => {
     fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), '{ not json');
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });

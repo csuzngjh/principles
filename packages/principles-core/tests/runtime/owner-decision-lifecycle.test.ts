@@ -189,6 +189,85 @@ describe('Phase 7.2 P1-01 — Owner decision lifecycle on the real stores + serv
     return new CandidateIntakeService({ stateManager, ledgerAdapter: adapter, reuseStateDir: stateDir });
   }
 
+  it('legacy T-NN reuseEvidence does NOT replay or block Owner UUID reuse, and stale non-UUID evidence stops polluting identity resolution', async () => {
+    // Simulate pre-fix partial corruption on disk: T-01 has reuseEvidence for this candidate,
+    // and admission is stuck at candidate_identity_target_ineligible.
+    addPrincipleToLedger(stateDir, makePrinciple({
+      id: 'T-01',
+      status: 'active',
+      derivedFromPainIds: [],
+      reuseEvidence: [{
+        painId: 'pain-legacy-t01',
+        candidateId,
+        decision: 'reuse',
+        actor: { kind: 'ai_owner', id: 'exact-dedupe-guard' },
+        reason: 'legacy accidental merge into non-UUID core row',
+        decidedAt: '2026-10-01T00:00:00.000Z',
+      }],
+    }));
+    const stuck = await stateManager.updateAdmissionProcessing(candidateId, {
+      state: 'awaiting_owner',
+      attempts: 0,
+      blockedReason: 'candidate_identity_target_ineligible',
+    });
+    expect(stuck).toBe(true);
+
+    // Owner explicitly chooses the valid UUID principle instead.
+    const recorded = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, existing.id, 'Owner overrides stale T-01 evidence'));
+    expect(recorded.status).toBe('appended');
+    const decisionId = recorded.status === 'appended' ? recorded.decision.decisionId : '';
+
+    const result = await ownerExecutionService().intake(candidateId, { ownerDecision: { decisionId } });
+    expect(result.outcome).toBe('refused');
+    if (result.outcome !== 'refused') return;
+    expect(result.reason).toBe('reuse_selected');
+    expect(result.selectedPrincipleId).toBe(existing.id); // NOT replayed 'T-01'
+
+    const completed = await stateManager.completeOwnerDecision(candidateId, decisionId, { resultingPrincipleId: existing.id });
+    expect(completed.status).toBe('completed');
+
+    const identity = adapter.resolveCandidatePrincipleIdentity(candidateId, 'principle');
+    expect(identity).toMatchObject({ status: 'resolved', principleId: existing.id, basis: 'principle_reuse' });
+    // INV-R05 preserved: old T-01 evidence is NOT rewritten or deleted from disk.
+    expect(loadLedger(stateDir).tree.principles['T-01']?.reuseEvidence).toHaveLength(1);
+    expect(loadLedger(stateDir).tree.principles[existing.id]?.reuseEvidence).toHaveLength(1);
+  });
+
+  it('legacy T-NN derivedFromPainIds reference does not hijack replay or block Owner reuse into a UUID principle', async () => {
+    addPrincipleToLedger(stateDir, makePrinciple({
+      id: 'T-01',
+      status: 'active',
+      derivedFromPainIds: [candidateId],
+    }));
+    expect(adapter.existsForCandidate(candidateId)).toBeNull(); // non-UUID row is not a canonical derived replay
+
+    const recorded = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, existing.id));
+    expect(recorded.status).toBe('appended');
+    const decisionId = recorded.status === 'appended' ? recorded.decision.decisionId : '';
+    const result = await ownerExecutionService().intake(candidateId, { ownerDecision: { decisionId } });
+    expect(result.outcome).toBe('refused');
+    if (result.outcome !== 'refused') return;
+    expect(result.reason).toBe('reuse_selected');
+    expect(result.selectedPrincipleId).toBe(existing.id);
+    expect(adapter.resolveCandidatePrincipleIdentity(candidateId, 'principle')).toMatchObject({
+      status: 'resolved', principleId: existing.id,
+    });
+  });
+
+  it('completeOwnerDecision refuses to complete a reuse decision with a resultingPrincipleId other than the Owner-selected target', async () => {
+    const recorded = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, existing.id));
+    expect(recorded.status).toBe('appended');
+    const decisionId = recorded.status === 'appended' ? recorded.decision.decisionId : '';
+    const wrongTarget = 'ffffffff-1111-4222-8333-444455556666';
+
+    const out = await stateManager.completeOwnerDecision(candidateId, decisionId, { resultingPrincipleId: wrongTarget });
+    expect(out).toMatchObject({ status: 'refused', reason: 'owner_decision_resulting_principle_mismatch' });
+
+    const doc = await stateManager.getAdmissionDocument(candidateId);
+    expect(doc.ok && doc.document?.ownerDecisions?.[0]?.executionStatus).toBe('pending');
+    expect(doc.ok && doc.document?.processing?.state).not.toBe('complete');
+  });
+
   it('P1-T05: legal Owner reuse — evidence written exactly once, park survives Phase B, Phase C clears it atomically', async () => {
     await parkTheCandidate();
     const recorded = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, existing.id));

@@ -487,9 +487,10 @@ export function validateReuseEvidenceEntry(entry: unknown): asserts entry is Reu
  *
  * Append-only (INV-R05): no other Principle field — including updatedAt —
  * is touched, and existing entries are never rewritten or removed. Target
- * eligibility (e.g. archived/deprecated exclusion, SPEC §15) is the
- * retrieval/proposal layer's invariant; this writer records the decision
- * verbatim.
+ * principleId must be a canonical UUID ledger id (enforced here so non-UUID
+ * legacy rows can never receive new evidence); lifecycle status eligibility
+ * (e.g. archived/deprecated exclusion, SPEC §15) remains the retrieval/proposal
+ * layer's invariant.
  */
 export function appendReuseEvidence(
   stateDir: string,
@@ -511,6 +512,9 @@ export function appendReuseEvidence(
           'below would replace the ledger with this write alone. Restore the ledger file first (fail closed).',
         filePath,
       );
+    }
+    if (!isCanonicalBindingPrincipleId(principleId)) {
+      throw new Error(`Cannot append reuse evidence: target principleId "${principleId}" is not a canonical UUID ledger principle id.`);
     }
     const principle = store.tree.principles[principleId];
     if (!principle) {

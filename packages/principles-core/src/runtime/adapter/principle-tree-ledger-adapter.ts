@@ -180,6 +180,11 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
     const derived = new Set<string>();
     const reused = new Set<string>();
     for (const principle of Object.values(tree.principles)) {
+      // Non-UUID rows (e.g. legacy T-NN bootstrap seeds) can never hold canonical
+      // principle identity. Their historical derived/reuse references are left
+      // untouched on disk but do not resolve or block canonical identity — this
+      // also prevents a later valid UUID Owner decision from becoming ambiguous.
+      if (!isCanonicalBindingPrincipleId(principle.id)) continue;
       if (principle.derivedFromPainIds.includes(candidateId)) derived.add(principle.id);
       if (principle.reuseEvidence !== undefined && !Array.isArray(principle.reuseEvidence)) return unresolved('ledger_corrupt');
       for (const evidence of principle.reuseEvidence ?? []) {
@@ -425,7 +430,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
 
     const ledger = loadLedger(this.#stateDir);
     const found = Object.values(ledger.tree.principles).find((p) =>
-      p.derivedFromPainIds.includes(candidateId),
+      isCanonicalBindingPrincipleId(p.id) && p.derivedFromPainIds.includes(candidateId),
     );
     if (!found) return null;
 
@@ -470,6 +475,9 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   findReuseResolutionForCandidate(candidateId: string): { principleId: string; evidence: ReuseEvidenceEntry } | null {
     const ledger = loadLedger(this.#stateDir);
     for (const principle of Object.values(ledger.tree.principles)) {
+      // Non-UUID legacy rows cannot be canonical reuse targets (consistent with
+      // resolveCandidatePrincipleIdentity); skip their stored evidence on replay.
+      if (!isCanonicalBindingPrincipleId(principle.id)) continue;
       // rc-1/rc-3/rc-9: read-side defense — the writer validates, but the reader
       // must also guard against externally-modified ledger files. A non-array
       // reuseEvidence field (e.g. number, object) would cause for...of to throw
@@ -549,8 +557,8 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
 
   /**
    * PRI-1146 / SPEC v0.6 §6.3 step 6 — current eligibility of a canonical
-   * principle target: exists AND is in an association-eligible lifecycle
-   * state (same rule the identity resolver applies to binding targets).
+   * principle target: canonical UUID id, exists AND is in an association-eligible
+   * lifecycle state (matching readTrustedPrinciples' canonical target rule).
    * Read-only; used by the shadow source-relation resolver.
    *
    * An unreadable ledger is NOT `missing` (which asserts the principle does
@@ -562,6 +570,9 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
     const state = readLedgerFileState(this.#stateDir);
     if (state.availability.status === 'unreadable') {
       return { eligible: false, reason: state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' };
+    }
+    if (!isCanonicalBindingPrincipleId(principleId)) {
+      return { eligible: false, reason: 'ineligible' };
     }
     const principle = Object.hasOwn(state.ledger.tree.principles, principleId)
       ? state.ledger.tree.principles[principleId]

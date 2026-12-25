@@ -2,4 +2,4 @@
 "@principles/core": patch
 ---
 
-Exclude non-UUID ledger rows (such as legacy T-01..T-10 bootstrap seeds) from exact-dedup survivors, reuse candidates, and canonical trusted-principle exposure so downstream identity resolution cannot fail with target_ineligible.
+Enforce canonical UUID targets across principle resolution and reuse evidence handling: exclude non-UUID rows from dedup/reuse/trusted target pools, ignore legacy non-UUID evidence on replay and identity resolution so explicit Owner decisions can recover stale target_ineligible state, reject non-UUID targets in appendReuseEvidence, require UUID consistency for getCanonicalPrincipleEligibility, and forbid completing a reuse decision with a different resulting principle.

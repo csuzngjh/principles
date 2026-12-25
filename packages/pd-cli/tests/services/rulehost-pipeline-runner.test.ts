@@ -1321,8 +1321,8 @@ describe('runRuleHostPipeline — Phase A governance publication boundary (ident
     await sm.initialize();
     await seedDreamerWithId(sm, 'dreamer-id-ambiguous', 'pain-id-ambiguous', 'code_tool_hook', 'cand-ambiguous');
     await sm.close();
-    seedLedger(tmpDir, 'ledger-A', 'cand-ambiguous');
-    seedLedger(tmpDir, 'ledger-B', 'cand-ambiguous');
+    seedLedger(tmpDir, 'aaaaaaaa-1111-4222-8333-444455556666', 'cand-ambiguous');
+    seedLedger(tmpDir, 'bbbbbbbb-2222-4333-8444-555566667777', 'cand-ambiguous');
 
     const adapter = makeAdapter();
     const result = await runRuleHostPipeline({
