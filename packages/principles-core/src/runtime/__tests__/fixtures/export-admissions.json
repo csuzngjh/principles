@@ -4091,13 +4091,13 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "ModeDeclarationV1",
-      "removedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "removedIn": "PRI-1375",
       "changeset": ".changeset/decision-chain-mode-declaration-v2.md"
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "validateModeDeclarationV1",
-      "removedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "removedIn": "PRI-1375",
       "changeset": ".changeset/decision-chain-mode-declaration-v2.md"
     }
   ]
