@@ -202,9 +202,9 @@ it('admits exactly one final attempt under contention through the CLI adapter', 
 
 it('charges both L2 turns and binds read_principles results to the next SDK request', async () => {
   const w = world();
-  const candidate = {valid:true,taskId:'task-dreamer-1',candidates:[{ candidateIndex:0, badDecision:'x',
+  const candidate = {candidates:[{ candidateIndex:0, badDecision:'x',
     betterDecision:'y', rationale:'r', confidence:0.5, riskLevel:'low', strategicPerspective:'s' }],
-    contextRefs:['ref-1'],generatedAt:'2026-06-16T00:00:00.000Z'};
+    contextRefs:['ref-1']};
   function tool(name:string,args:unknown) {
     const delta = {role:'assistant', tool_calls:[{index:0,id:'call_'+name,type:'function',
       function:{name,arguments:JSON.stringify(args)}}]};
@@ -218,12 +218,14 @@ it('charges both L2 turns and binds read_principles results to the next SDK requ
     .mockImplementation(()=>{throw new Error('unexpected extra send')});
   const adapter = w.resolve(true);
   expect(adapter.constructor.name).toBe('L2AgentLoopAdapter');
-  const handle = await adapter.startRun({agentSpec:{agentId:'dreamer',schemaVersion:'v1'},taskRef:{taskId:candidate.taskId},
+  const handle = await adapter.startRun({agentSpec:{agentId:'dreamer',schemaVersion:'v1'},taskRef:{taskId:'task-dreamer-1'},
     inputPayload:'fixture',contextItems:[],outputSchemaRef:'dreamer-output',timeoutMs:10000});
   expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(candidate);
   expect(transport).toHaveBeenCalledTimes(2);
   const second=JSON.parse(transport.mock.calls[1][1].body);
   expect(second.messages).toContainEqual(expect.objectContaining({role:'tool',tool_call_id:'call_read_principles'}));
+  expect(second.messages[0]?.content).toContain('submit your final candidates and contextRefs. The runner supplies the envelope.');
+  expect(second.messages[0]?.content).not.toContain('submit your final DreamerOutputV1');
   const result = second.messages.find((m:{role:string}) => m.role === 'tool');
   expect(result.content).toContain('No internalized active principles yet.');
   for (const principle of CORE_PRINCIPLES) {

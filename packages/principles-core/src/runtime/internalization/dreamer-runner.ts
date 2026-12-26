@@ -605,14 +605,14 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
     // its own output is still measurable.
     if (untrustedOutput !== null && typeof untrustedOutput === 'object' && !Array.isArray(untrustedOutput)) {
       const record = untrustedOutput as Record<string, unknown>;
-      if (record.valid !== true) {
+      if (Object.hasOwn(record, 'valid') && record.valid !== true) {
         this.emitEvent('self_attested_valid_overridden', taskId, {
           assertedValid: typeof record.valid === 'boolean' ? record.valid : (record.valid ?? null),
           assertedType: typeof record.valid,
           nextAction: 'valid_is_derived_from_validation_not_from_the_model',
         });
-        record.valid = true;
       }
+      record.valid = true;
     }
   }
 

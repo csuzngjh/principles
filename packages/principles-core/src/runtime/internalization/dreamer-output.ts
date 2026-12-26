@@ -86,6 +86,12 @@ export const DreamerOutputV1Schema = Type.Object({
   reason: Type.Optional(Type.String()),
 });
 
+/**
+ * Model-facing schema. The runner supplies the omitted envelope fields;
+ * DreamerOutputV1Schema remains the durable output contract.
+ */
+export const DreamerModelOutputSchema = Type.Omit(DreamerOutputV1Schema, ['valid', 'taskId', 'generatedAt', 'sourcePainId']);
+
 export type DreamerOutputV1 = Static<typeof DreamerOutputV1Schema>;
 
 // ── Validation Result ────────────────────────────────────────────────────────

@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DreamerRunner } from '../internalization/dreamer-runner.js';
-import { DefaultDreamerValidator } from '../internalization/dreamer-output.js';
+import { Value } from '@sinclair/typebox/value';
+import { DreamerOutputV1Schema, DefaultDreamerValidator } from '../internalization/dreamer-output.js';
 import { PhilosopherRunner } from '../internalization/philosopher-runner.js';
 import { DefaultPhilosopherValidator } from '../internalization/philosopher-output.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
@@ -277,3 +278,39 @@ it.each(['artifact insert', 'terminal update'] as const)(
     }
   },
 );
+
+
+it.each(['compact', 'historical-echo'] as const)('real Dreamer publication assembles the unchanged V1 envelope from %s raw output', async mode => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-dreamer-raw-envelope-'));
+  const network = vi.fn(() => { throw new Error('No external provider'); });
+  vi.stubGlobal('fetch', network);
+  const manager = new RuntimeStateManager({workspaceDir:temp});
+  const candidates = [{candidateIndex:0, badDecision:'ignored an observed note', betterDecision:'verify the current note', rationale:'the evidence matters', confidence:.8, riskLevel:'low', strategicPerspective:'reliability'}];
+  const raw = {
+    candidates, contextRefs:['observed-note'], sourcePrincipleId:'T-01',
+    ...(mode === 'historical-echo' ? { valid:false, taskId:'wrong-id', sourcePainId:'invented-pain', generatedAt:'1900-01-01T00:00:00Z' } : {}),
+  };
+  try {
+    await manager.initialize();
+    await manager.createTask({taskId:DREAMER,taskKind:'dreamer',status:'pending',attemptCount:0,maxAttempts:3,
+      diagnosticJson:JSON.stringify({...JSON.parse(createPITaskDiagnosticJson({channel:'prompt',dependencyTaskIds:[],timeoutMs:60000,inputArtifactRefs:[],outputArtifactRefs:[]})),sourcePainId:'authoritative-pain'})});
+    const {adapter} = fakeAdapter('unused');
+    vi.spyOn(adapter,'fetchOutput').mockImplementation(async runId => ({runId,payload:raw}));
+    const events = vi.spyOn(storeEmitter,'emitTelemetry');
+    const result = await dreamer(manager,adapter).run(DREAMER);
+    expect(result.status).toBe('succeeded');
+    if (result.status !== 'succeeded' || !result.runId || !result.artifactId || !result.output) throw new Error(JSON.stringify(result));
+    const run = await manager.runStore.getRun(result.runId);
+    const artifact = await manager.piArtifactStore.getArtifactById(result.artifactId);
+    const persisted: unknown = JSON.parse(run?.outputPayload ?? '{}');
+    expect(persisted).toEqual(result.output);
+    expect(JSON.parse(artifact?.contentJson ?? '{}')).toEqual(persisted);
+    expect(Value.Check(DreamerOutputV1Schema,persisted)).toBe(true);
+    expect(persisted).toEqual({valid:true,taskId:DREAMER,sourcePainId:'authoritative-pain',sourcePrincipleId:'T-01',candidates,contextRefs:['observed-note'],generatedAt:expect.any(String)});
+    expect(result.output.generatedAt).not.toBe('1900-01-01T00:00:00Z');
+    expect(events.mock.calls.filter(([event])=>event.eventType === 'dreamer_self_attested_valid_overridden')).toHaveLength(mode === 'compact' ? 0 : 1);
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    manager.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); fs.rmSync(temp,{recursive:true,force:true});
+  }
+});

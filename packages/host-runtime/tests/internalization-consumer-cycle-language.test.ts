@@ -99,7 +99,7 @@ async function seedDreamerTask(workspaceDir: string): Promise<string> {
  * LLM-boundary double: record every startRun inputPayload (the actual prompt
  * message) and its systemPrompt (PRI-633: the role/protocol instruction +
  * language directive travel on the system channel), then satisfy the dreamer
- * stage with a schema-valid DreamerOutput so the real validator + artifact
+ * stage with a model-facing Dreamer candidates so the real runner + validator + artifact
  * store complete the run.
  */
 function spyDreamerBoundary(): { messages: string[]; systemPrompts: string[] } {
@@ -125,17 +125,9 @@ function spyDreamerBoundary(): { messages: string[]; systemPrompts: string[] } {
     status: 'succeeded' as const, runId,
   }));
   vi.spyOn(L2AgentLoopAdapter.prototype, 'fetchOutput').mockImplementation(async (runId: string) => {
-    const taskId = runId.replace(/^run-/, '');
-    const message = messages.find((m) => m.includes(taskId)) ?? '';
-    const parsed: unknown = message === '' ? {} : JSON.parse(message);
-    const inputTaskId = (parsed !== null && typeof parsed === 'object' && Reflect.get(parsed, 'taskId') === taskId)
-      ? taskId
-      : 'dreamer-lang-001';
     return {
       runId,
       payload: {
-        valid: true,
-        taskId: inputTaskId,
         candidates: [{
           candidateIndex: 0,
           badDecision: 'recorded bad decision',
@@ -146,8 +138,6 @@ function spyDreamerBoundary(): { messages: string[]; systemPrompts: string[] } {
           strategicPerspective: 'safety',
         }],
         contextRefs: [],
-        sourcePainId: 'pain-lang',
-        generatedAt: new Date().toISOString(),
       },
     };
   });
@@ -202,6 +192,14 @@ describe('runInternalizationConsumerCycle — outputLanguage reaches adapter.sta
 
     expect(outcome.ran).toBe(true);
     expect(outcome.taskKind).toBe('dreamer');
+    const handle = await createRuntimeStateHandle({workspaceDir:workspace, readonly:true});
+    try {
+      const artifacts = await handle.stateManager.piArtifactStore.listBySourceTaskId('dreamer-lang-001');
+      expect(artifacts).toHaveLength(1);
+      expect(JSON.parse(artifacts[0]?.contentJson ?? '{}')).toMatchObject({valid:true,taskId:'dreamer-lang-001',generatedAt:expect.any(String),contextRefs:[]});
+    } finally {
+      await handle.close();
+    }
     expect(messages).toHaveLength(1);
     const message = messages[0] ?? '';
     const systemPrompt = systemPrompts[0] ?? '';
@@ -224,6 +222,14 @@ describe('runInternalizationConsumerCycle — outputLanguage reaches adapter.sta
 
     expect(outcome.ran).toBe(true);
     expect(outcome.taskKind).toBe('dreamer');
+    const handle = await createRuntimeStateHandle({workspaceDir:workspace, readonly:true});
+    try {
+      const artifacts = await handle.stateManager.piArtifactStore.listBySourceTaskId('dreamer-lang-001');
+      expect(artifacts).toHaveLength(1);
+      expect(JSON.parse(artifacts[0]?.contentJson ?? '{}')).toMatchObject({valid:true,taskId:'dreamer-lang-001',generatedAt:expect.any(String),contextRefs:[]});
+    } finally {
+      await handle.close();
+    }
     expect(messages).toHaveLength(1);
     const systemPrompt = systemPrompts[0] ?? '';
     expect(systemPrompt).toContain('LANGUAGE DIRECTIVE');

@@ -1,19 +1,21 @@
 /**
- * PRI-419 §M6 — typebox/@sinclair consistency proof for DreamerOutputV1.
+ * PRI-419 §M6 — typebox/@sinclair consistency proof for Dreamer model output.
  *
  * Proves the typebox redeclaration (dreamer-output-typebox.ts) is behaviourally
- * equivalent to the authoritative @sinclair/typebox DreamerOutputV1Schema for the
+ * equivalent to the model-facing @sinclair/typebox DreamerModelOutputSchema for the
  * set of valid + invalid candidate shapes. No `as` / no cast — the proof is that
  * both schemas, fed into a shared structural check, accept the same valid shapes
  * and reject the same invalid shapes.
  *
- * The shared structural check is PD's own DefaultDreamerValidator (field-by-field
- * runtime validation on `unknown`) — this is exactly what runs in production, so
- * if the validator accepts a shape, both schemas must be satisfied by it too.
+ * The final DreamerOutputV1Schema and DefaultDreamerValidator continue to validate the program-assembled output. The two model schema checks are tested independently.
  */
 import { describe, it, expect } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
-import { DreamerOutputV1Schema } from '../../internalization/dreamer-output.js';
+import { Check } from 'typebox/value';
+import { resolveOutputSchema } from '../../adapter/output-schema-registry.js';
+import { buildDreamerL2Tools } from '../agent-tool-contract.js';
+import { DreamerPromptBuilder } from '../../internalization/dreamer-prompt-builder.js';
+import { DreamerOutputV1Schema, DreamerModelOutputSchema } from '../../internalization/dreamer-output.js';
 import { DreamerOutputV1Typebox } from '../dreamer-output-typebox.js';
 import { DefaultDreamerValidator } from '../../internalization/dreamer-output.js';
 
@@ -115,11 +117,11 @@ describe('PRI-419 dreamer-output-typebox consistency', () => {
     expect(result.valid).toBe(true);
   });
 
-  it('the typebox and @sinclair schemas declare the same required property names', () => {
+  it('the typebox and @sinclair model schemas declare the same property names', () => {
     // typebox marks optional fields with a modifier; required = those without it.
     // Compare the set of property keys declared by both schemas.
     const typeboxKeys = Object.keys(DreamerOutputV1Typebox.properties).sort();
-    const sinclairKeys = Object.keys(DreamerOutputV1Schema.properties).sort();
+    const sinclairKeys = Object.keys(DreamerModelOutputSchema.properties).sort();
     expect(typeboxKeys).toEqual(sinclairKeys);
   });
 
@@ -134,4 +136,31 @@ describe('PRI-419 dreamer-output-typebox consistency', () => {
 
     expect(typeboxItemProps).toEqual(sinclairItemProps);
   });
+});
+
+
+it('raw model output omits only runner-owned envelope fields at both protocol entrances', async () => {
+  const schema = resolveOutputSchema('dreamer-output');
+  if (!schema) throw new Error('missing registered schema');
+  const capture = { output: null };
+  const submit = buildDreamerL2Tools({
+    artifactReader: { getArtifactById: async () => null, listBySourceTaskId: async () => [] },
+    principleReader: { listActivePrinciples: async () => [] },
+    outputCapture: capture,
+  }).find(tool => tool.name === 'submit_output');
+  if (!submit) throw new Error('missing live L2 tool');
+  const raw = { candidates: [validCandidate()], contextRefs: ['ref-1'] };
+  const prompt = new DreamerPromptBuilder().buildPrompt({ taskId: TASK_ID, contextHash: 'fixture', contextRefs: ['ref-1'], predecessorOutput: { example: 'synthetic' } });
+  expect(schema.required).toEqual(['candidates', 'contextRefs']);
+  expect(Reflect.get(submit.parameters,'required')).toEqual(schema.required);
+  expect(prompt.systemPrompt).toContain('omit valid, taskId, generatedAt and sourcePainId (runner-owned)');
+  expect(Value.Check(schema,raw)).toBe(true);
+  expect(Check(submit.parameters,raw)).toBe(true);
+  expect(Value.Check(DreamerOutputV1Schema,raw)).toBe(false);
+  for (const invalid of [{ candidates: [], contextRefs: ['ref-1'] }, { candidates: [validCandidate()] }, { candidates: [validCandidate({confidence:1.2})], contextRefs: ['ref-1'] }]) {
+    expect(Value.Check(schema,invalid)).toBe(false);
+    expect(Check(submit.parameters,invalid)).toBe(false);
+  }
+  await submit.execute('fixture', raw);
+  expect(capture.output).toEqual(raw);
 });
