@@ -31,7 +31,7 @@ import { CandidateIntakeService, type CandidateIntakeServiceOptions, type ReuseR
 import { readReusablePrinciples } from './principle-reuse/reuse-retrieval.js';
 import { ReuseEvaluationError, ReuseEvaluationRunner } from './principle-reuse/reuse-evaluation-runner.js';
 import { SqliteDiagnosticianCommitter } from './store/commit/diagnostician-committer.js';
-import { SqliteContextAssembler } from './store/context/sqlite-context-assembler.js';
+import { SqliteContextAssembler, type DecisionChainEvidenceReader } from './store/context/sqlite-context-assembler.js';
 import type { TrajectoryTurnReader } from './store/context/trajectory-turn-reader.js';
 import { SqliteHistoryQuery } from './store/history/sqlite-history-query.js';
 import { SqliteTrajectoryLocator } from './store/trajectory/sqlite-trajectory-locator.js';
@@ -99,6 +99,12 @@ export interface PainSignalRuntimeFactoryOptions {
    * consent-gated excerpts without an authorization check is the R2 gap.
    */
   sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
+  /**
+   * SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 §4.3: optional read-only reader
+   * returning time-isolated decision-chain evidence for diagnostician context
+   * assembly. Absent = decisionChainEvidence omitted.
+   */
+  decisionChainEvidenceReader?: DecisionChainEvidenceReader;
 }
 
 /** Default per-stage timeout (5 min). Same for monolith and split-per-stage. */
@@ -757,6 +763,8 @@ export interface CreateDiagnosticianRunnerBundleOptions {
   readonly intentDocReader: IntentDocReader;
   readonly trajectoryTurnReader: TrajectoryTurnReader;
   readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
+  /** Optional read-only decision-chain evidence reader forwarded to SqliteContextAssembler. */
+  readonly decisionChainEvidenceReader?: DecisionChainEvidenceReader;
   /** Workspace-scoped sink for runner telemetry; absent = storeEmitter singleton. */
   readonly telemetrySink?: { emitTelemetry: (event: TelemetryEvent) => void };
 }
@@ -812,6 +820,9 @@ export async function createDiagnosticianRunnerBundle(
         sourceTraceLocator,
         trajectoryTurnReader: options.trajectoryTurnReader,
         sourceMaterialAuthorization: options.sourceMaterialAuthorization,
+        ...(options.decisionChainEvidenceReader !== undefined
+          ? { decisionChainEvidenceReader: options.decisionChainEvidenceReader }
+          : {}),
       },
     );
 
@@ -987,6 +998,9 @@ async function constructBridge(
     intentDocReader: opts.intentDocReader,
     trajectoryTurnReader: opts.trajectoryTurnReader,
     sourceMaterialAuthorization: opts.sourceMaterialAuthorization,
+    ...(opts.decisionChainEvidenceReader !== undefined
+      ? { decisionChainEvidenceReader: opts.decisionChainEvidenceReader }
+      : {}),
     telemetrySink: opts.telemetrySink,
   });
 
@@ -1217,6 +1231,7 @@ async function createPainSignalBridgeInner(
     collaboratorToken(opts.intentDocReader),
     collaboratorToken(opts.trajectoryTurnReader),
     collaboratorToken(opts.sourceMaterialAuthorization),
+    collaboratorToken(opts.decisionChainEvidenceReader),
     collaboratorToken(opts.telemetrySink),
     collaboratorToken(opts.isAutoPainSubmissionAuthorized),
   ].join(':');

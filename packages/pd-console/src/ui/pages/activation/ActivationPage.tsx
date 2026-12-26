@@ -46,7 +46,8 @@ import {
 } from "./policy-enforcement.js";
 import { EnforcementStartSelect, isLevelOffered } from "./EnforcementStartSelect.js";
 import { parsePolicyEnforcementOptions } from "./policy-enforcement-options.js";
-import { RuleOverview } from "./RuleOverview.js";
+import { DecisionBasisSummaryLine, RuleOverview } from "./RuleOverview.js";
+import type { TranslateFn } from "./rule-activity.js";
 import { RulePolicyGovernancePanel, useRulePolicyOverview } from "./RulePolicyGovernancePanel.js";
 import { projectEvaluabilityNotice, type EvaluabilityNotice } from "./activation-evaluability-notice.js";
 
@@ -1161,11 +1162,13 @@ function GlobalPausePanel({ state, hasLiveRules, reload }: {
 
 export function ActivationPage() {
   const { t } = useTranslation();
+  const translate: TranslateFn = (key, params) => t(key, params);
   const [searchParams] = useSearchParams();
-  // ?activationId= deep link (治理焦点 RuleCode 决策卡直达): once the list has
-  // loaded, scroll the linked card into view and pulse a theme-token ring
+  // ?activationId= or ?ruleLineageId= deep link (治理焦点 RuleCode 决策卡直达 / 决策链关联规则跳转):
+  // once the list has loaded, scroll the linked card into view and pulse a theme-token ring
   // around it. Unknown id → plain landing (the list itself stays the truth).
   const deepLinkActivationId = searchParams.get("activationId");
+  const deepLinkRuleLineageId = searchParams.get("ruleLineageId");
   const requestEpoch = useRef(0);
   const [library, setLibrary] = useState<OwnerDecisionLibraryData["entries"]>({});
   const [activationsData, setActivationsData] = useState<ActivationsData | null>(null);
@@ -1293,16 +1296,20 @@ export function ActivationPage() {
     return () => { requestEpoch.current++; };
   }, [loadData]);
 
-  // Deep link (?activationId=): scroll the linked activation card into view
-  // and pulse a theme-token ring for a few seconds. Runs once the list has
-  // actually rendered; a card that is not on the page degrades to a plain
-  // landing (rc-9 — no fabricated focus). The URL param is untrusted (rc-1):
-  // CSS.escape (unquoted attribute selector) keeps a crafted id from breaking
-  // the selector.
+  // Deep link (?activationId= or ?ruleLineageId=): scroll the linked activation
+  // card into view and pulse a theme-token ring for a few seconds. Runs once
+  // the list has actually rendered; a card that is not on the page degrades to
+  // a plain landing (rc-9 — no fabricated focus). The URL param is untrusted
+  // (rc-1): CSS.escape (unquoted attribute selector) keeps a crafted id from
+  // breaking the selector.
+  const resolvedDeepLinkActivationId = deepLinkActivationId
+    ?? (deepLinkRuleLineageId === null
+      ? null
+      : (policyRead.overview?.lineages.find((lineage) => lineage.ruleLineageId === deepLinkRuleLineageId)?.activationId ?? null));
   useEffect(() => {
-    if (deepLinkActivationId === null || loadingState !== "loaded") return;
+    if (resolvedDeepLinkActivationId === null || loadingState !== "loaded") return;
     const card = document.querySelector(
-      `[data-testid=${CSS.escape(`activation-card-${deepLinkActivationId}`)}]`,
+      `[data-testid=${CSS.escape(`activation-card-${resolvedDeepLinkActivationId}`)}]`,
     );
     if (card === null) return;
     card.scrollIntoView({ block: "center" });
@@ -1313,7 +1320,7 @@ export function ActivationPage() {
       window.clearTimeout(timer);
       card.classList.remove(...HIGHLIGHT_CLASSES);
     };
-  }, [deepLinkActivationId, loadingState]);
+  }, [resolvedDeepLinkActivationId, loadingState]);
 
   const handleDisable = useCallback(async (record: ActivationRecord) => {
     setDisablingIds((prev) => new Set(prev).add(record.activationId));
@@ -1506,7 +1513,7 @@ export function ActivationPage() {
       )}
 
       {/* 2. Primary human-readable rule overview (promoted above legacy lists) */}
-      <RuleOverview />
+      <RuleOverview decisionBasisSummary={policyRead.overview?.decisionBasisSummary} />
 
       {!receiptCoverageNeedsAttention && receiptCoverageBlock}
 
@@ -1515,6 +1522,11 @@ export function ActivationPage() {
         <SectionTitle id="section-active">
           {t("pages.activation.sectionActive")}
         </SectionTitle>
+        {policyRead.overview?.decisionBasisSummary !== undefined && (
+          <div className="mt-3" data-testid="active-decision-basis-summary">
+            <DecisionBasisSummaryLine summary={policyRead.overview.decisionBasisSummary} t={translate} />
+          </div>
+        )}
 
         {ordinaryActive.length > 0 ? (
           <div className="mt-3 space-y-3.5">

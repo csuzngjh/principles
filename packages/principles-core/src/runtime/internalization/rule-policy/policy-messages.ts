@@ -847,9 +847,28 @@ function skeletonEntry(act: SkeletonAct, detail: SkeletonDetail): Record<string,
   return fields;
 }
 
+function skeletonDecisionBasis(detail: SkeletonDetail): Record<string, unknown> {
+  if (detail === 'full') {
+    return {
+      principles: [{ principleId: '<id>' }],
+      rationale: '<10-500 chars>',
+      conflictResolution: '<optional; if overridden:true>',
+      readOnly: '<optional bool; no scope/escalate>',
+    };
+  }
+  if (detail === 'fields') return { principles: [], rationale: '...' };
+  return {};
+}
+
 function skeletonJson(m: Model, level: Level, locale: PdLocale): string {
   const acts = Object.fromEntries(m.skeletonActs.map((act) => [act.id, skeletonEntry(act, level.skeleton)]));
-  const body = { version: 1, situation: { class: 'substantial', reason: wordingOf(locale).situationReason }, mode: m.label, acts };
+  const body = {
+    version: 2,
+    situation: { class: 'substantial', reason: wordingOf(locale).situationReason },
+    mode: m.label,
+    acts,
+    decisionBasis: skeletonDecisionBasis(level.skeleton),
+  };
   return level.skeleton === 'keys' ? JSON.stringify(body) : JSON.stringify(body, null, 2);
 }
 
@@ -1040,8 +1059,8 @@ const SITUATION_ZH_HEAD: readonly string[] = [
 ];
 
 const SITUATION_ZH_FORMAT: readonly string[] = [
-  '文件格式：{"version":1,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"状态名称","acts":{...每一步的产出...}}',
-  '每次只需登记本次完成的步骤。',
+  '文件格式：{"version":2,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"状态名称","acts":{...每一步的产出...},"decisionBasis":{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}}',
+  '每次只需登记本次完成的步骤；若无适用原则，principles 填 []。可选字段：principles[].overridden、conflictResolution（有 overridden:true 时必填）、readOnly（仅无 scope/escalate 时可用）。',
 ];
 
 const SITUATION_EN_HEAD: readonly string[] = [
@@ -1058,8 +1077,8 @@ const SITUATION_EN_HEAD: readonly string[] = [
 ];
 
 const SITUATION_EN_FORMAT: readonly string[] = [
-  'File format: {"version":1,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"state name","acts":{...output of each step...}}',
-  'Declare only the steps you completed this time.',
+  'File format: {"version":2,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"state name","acts":{...output of each step...},"decisionBasis":{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}}',
+  'Declare only the steps you completed this time; use principles: [] when none apply. Optional fields: principles[].overridden, conflictResolution (required when overridden:true), readOnly (only without scope/escalate).',
 ];
 
 /**

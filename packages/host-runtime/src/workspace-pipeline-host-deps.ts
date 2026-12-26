@@ -27,6 +27,7 @@
  */
 
 import {
+  SqliteConnection,
   storeEmitter,
   type EffectivePdConfig,
   type IntentDocReader,
@@ -36,12 +37,25 @@ import {
   type TrajectoryTurnReader,
 } from '@principles/core/runtime';
 import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
+import {
+  collectDecisionChainEvidenceForDiagnosis,
+  type DecisionChainDiagnosisEvidence,
+} from './decision-consistency.js';
 import { createGovernanceTrajectoryTurnReader } from './governance-trajectory-turn-reader.js';
 import { createHostIntentDocReader } from './intent-doc-reader.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 
-/** The five host collaborators a workspace pipeline entry must carry. */
+export interface WorkspaceDecisionChainEvidenceReader {
+  readForDecisionPoint(input: {
+    hostKind?: string;
+    projectWorkspacePath: string;
+    hostSessionId: string;
+    decisionPointAt: string;
+  }): DecisionChainDiagnosisEvidence | undefined;
+}
+
+/** The host collaborators a workspace pipeline entry must carry. */
 export interface WorkspacePipelineHostDeps {
   /** PRI-1230 / SPEC §9.2: neutral INTENT.md reader, flag-first on the entry-provided config. */
   readonly intentDocReader: IntentDocReader;
@@ -49,6 +63,8 @@ export interface WorkspacePipelineHostDeps {
   readonly trajectoryTurnReader: TrajectoryTurnReader;
   /** PRI-1283 R2: the SAME authorization instance the default trajectory reader was built with. */
   readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
+  /** SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 §4.3: read-only, time-isolated decision-chain evidence reader. */
+  readonly decisionChainEvidenceReader: WorkspaceDecisionChainEvidenceReader;
   /** PRI-939 Option A: workspace-scoped sink (allowlist persistence + singleton forwarding). */
   readonly telemetrySink: { emitTelemetry: (event: TelemetryEvent) => void };
   /** Pain Ingress SPEC §9.6: lazy `automatic_pain_submission` probe (revocation-safe). */
@@ -108,6 +124,34 @@ function authorizeTrajectoryTurnReaderOverride(input: {
   return wrapped;
 }
 
+function createWorkspaceDecisionChainEvidenceReader(workspaceDir: string): WorkspaceDecisionChainEvidenceReader {
+  return {
+    readForDecisionPoint(input) {
+      if (input.hostKind !== 'openclaw' && input.hostKind !== 'codex' && input.hostKind !== 'workbuddy') {
+        return undefined;
+      }
+      const connection = new SqliteConnection({
+        workspaceDir,
+        readonly: true,
+        bootstrapIfMissing: false,
+      });
+      try {
+        connection.getDb();
+        return collectDecisionChainEvidenceForDiagnosis({
+          governanceDb: connection,
+          workspaceDir,
+          hostKind: input.hostKind,
+          projectWorkspacePath: input.projectWorkspacePath,
+          hostSessionId: input.hostSessionId,
+          decisionPointAt: input.decisionPointAt,
+        });
+      } finally {
+        connection.close();
+      }
+    },
+  };
+}
+
 export function resolveWorkspacePipelineHostDeps(
   input: ResolveWorkspacePipelineHostDepsInput,
 ): WorkspacePipelineHostDeps {
@@ -140,6 +184,7 @@ export function resolveWorkspacePipelineHostDeps(
     }),
     trajectoryTurnReader,
     sourceMaterialAuthorization,
+    decisionChainEvidenceReader: createWorkspaceDecisionChainEvidenceReader(input.workspaceDir),
     // Same workspace-scoped semantics as the CLI wrapper: allowlisted critical
     // events persist to <workspace>/.pd/telemetry/critical-events.jsonl and
     // every event still forwards to the storeEmitter singleton. Persist

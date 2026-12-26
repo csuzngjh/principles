@@ -247,7 +247,7 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
       }
       latestSituationClass = record.situationClass;
       for (const actId of record.actIds) {
-        const crossCheck = record.crossCheck?.[actId];
+        const crossCheck = record.crossCheck?.acts[actId];
         acts[actId] = {
           recordedAt: record.recordedAt,
           revision: record.revision,

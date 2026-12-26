@@ -5,14 +5,14 @@ import { toast } from "sonner";
 import { fetchRulePolicyOverview, mutateRulePolicy } from "../../api.js";
 import { Button } from "../../components/ui/button.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
-import { RuleOverview } from "./RuleOverview.js";
+import { RuleOverview, type DecisionBasisPrincipleStatus, type DecisionBasisPrincipleSummaryView, type DecisionBasisSummaryView } from "./RuleOverview.js";
 import { renderEnforcementSentence, type TranslateFn } from "./rule-activity.js";
 import { EnforcementStartSelect, isLevelOffered } from "./EnforcementStartSelect.js";
 import { parsePolicyEnforcementOptions, type PolicyEnforcementOptionsView } from "./policy-enforcement-options.js";
 
 type Enforcement = { start: "observe" | "remind" | "block" | "pushback"; escalateAfterReminders: number | null; waiverQuota: number };
 type Lineage = {
-  ruleLineageId: string; ruleId: string; artifactId: string; enforcement: Enforcement;
+  ruleLineageId: string; ruleId: string; activationId: string | null; artifactId: string; enforcement: Enforcement;
   metrics: { status: string; unavailableReason?: string; triggerRate?: { rate: number | null }; complianceRate?: { rate: number | null }; appealRate?: { rate: number | null }; falseBlocks?: number; missedBlocks?: number };
   versions: Array<{ artifactId: string; versionSequence: number | null; ownerApproved: boolean; activeMode: string | null; enforcementOptions: PolicyEnforcementOptionsView | null }>;
 };
@@ -34,13 +34,57 @@ type Challenger = {
   };
 };
 type CrossCheckEntry = { kind: string; score: number | null };
+type PrincipleCrossCheckEntry = { principleId: string; status: Exclude<DecisionBasisPrincipleStatus, "unavailable"> };
+type PrincipleCrossCheck = { status: "checked" | "unavailable"; entries: PrincipleCrossCheckEntry[] };
+type ModeCrossCheckView = { acts: Record<string, CrossCheckEntry>; principles: PrincipleCrossCheck | null };
+type PrincipleRefView = { principleId: string; overridden?: boolean };
+type DecisionBasisView = { principles: PrincipleRefView[]; rationale: string; conflictResolution?: string; readOnly?: boolean };
+type ResolvedPrincipleView = { principleId: string; displayLabel: string; title: string | null; overridden: boolean; status: DecisionBasisPrincipleStatus };
+type DerivedPostureView = "await_owner" | "scoped_write" | "read_only" | "none";
+type ConsistencyStatusView = "consistent" | "mismatch" | "not_applicable" | "unproven_target" | "trajectory_unavailable";
+type MismatchReasonView =
+  | "write_out_of_scope"
+  | "write_before_owner_approval"
+  | "execute_before_owner_approval"
+  | "write_in_read_only"
+  | "mutating_execute_in_read_only";
+type MismatchDetailView = { tool: string; kind: string; target: string | null; createdAt: string; reason: MismatchReasonView };
+type DecisionConsistencyView = {
+  targetId: string;
+  derivedPosture: DerivedPostureView;
+  status: ConsistencyStatusView;
+  mismatchDetail: MismatchDetailView | null;
+  hasPrincipleTension: boolean;
+  windowActionCount: number;
+  computedAt: string;
+  unavailableReason?: string;
+};
 type DeclarationQualityLabel = { ruleLineageId: string; label: string; note: string | null; actorKind: string; createdAt: string };
-type Declaration = { recordKind: string; revision: number; recordedAt: string; content: unknown; crossCheck: Record<string, CrossCheckEntry> | null; qualityLabels: DeclarationQualityLabel[] };
+type Declaration = {
+  recordKind: string;
+  revision: number;
+  recordedAt: string;
+  content: unknown;
+  crossCheck: ModeCrossCheckView | null;
+  qualityLabels: DeclarationQualityLabel[];
+  decisionBasis: DecisionBasisView | null;
+  principleCrossCheck: PrincipleCrossCheck | null;
+  resolvedPrinciples: ResolvedPrincipleView[];
+  consistency: DecisionConsistencyView | null;
+  mismatchToolCallId: number | null;
+  hasAssociatedRule: boolean;
+  associatedRuleLineageId: string | null;
+  associatedDecisionId: string | null;
+  associatedActivationId: string | null;
+  associatedArtifactId: string | null;
+  associatedDecisionBlockEligible: boolean;
+};
 type FactRequest = { requestId: string; observe: string; why: string; possibleSource: string; principleIds: string[]; requestCount: number; status: string; createdAt: string; updatedAt: string };
 type Session = { hostKind: string; hostSessionId: string; projectWorkspacePath: string; lastAt: string; decisionCount: number; blockedCount: number; declarations: Declaration[] };
 type Overview = {
   strictness: { value: "loose" | "medium" | "strict"; triggerBudget: number; configured: boolean; status?: string; unavailableReason?: string };
   lineages: Lineage[]; challengers: Challenger[]; recentJudgments: Judgment[]; sessions: Session[]; factRequests: FactRequest[];
+  decisionBasisSummary?: DecisionBasisSummaryView | null;
   unavailable: Array<{ area: string; reason: string; nextAction: string }>;
 };
 
@@ -88,7 +132,7 @@ function parseLineage(value: Record<string, unknown>): Lineage | null {
   if (ruleLineageId === null || ruleId === null || artifactId === null || enforcement === null) return null;
   const metrics = record(value.metrics) ? value.metrics : {};
   return {
-    ruleLineageId, ruleId, artifactId, enforcement,
+    ruleLineageId, ruleId, activationId: text(value.activationId), artifactId, enforcement,
     metrics: {
       status: typeof metrics.status === "string" ? metrics.status : "unavailable",
       unavailableReason: typeof metrics.unavailableReason === "string" ? metrics.unavailableReason : undefined,
@@ -159,15 +203,192 @@ function parseChallenger(value: Record<string, unknown>): Challenger | null {
     },
   };
 }
-function parseCrossCheck(value: unknown): Record<string, CrossCheckEntry> | null {
-  if (value === null || value === undefined || !record(value)) return null;
-  const entries: Record<string, CrossCheckEntry> = {};
-  for (const [act, raw] of Object.entries(value)) {
-    if (!record(raw) || typeof raw.kind !== "string") continue;
-    entries[act] = { kind: raw.kind, score: finiteNumber(raw.score) };
-  }
-  return entries;
+const PRINCIPLE_CHECK_STATUSES = new Set<Exclude<DecisionBasisPrincipleStatus, "unavailable">>([
+  "active_in_workspace",
+  "inactive_in_workspace",
+  "unknown_id",
+]);
+const RESOLVED_PRINCIPLE_STATUSES = new Set<DecisionBasisPrincipleStatus>([
+  "active_in_workspace",
+  "inactive_in_workspace",
+  "unknown_id",
+  "unavailable",
+]);
+const DERIVED_POSTURES = new Set<DerivedPostureView>(["await_owner", "scoped_write", "read_only", "none"]);
+const CONSISTENCY_STATUSES = new Set<ConsistencyStatusView>([
+  "consistent",
+  "mismatch",
+  "not_applicable",
+  "unproven_target",
+  "trajectory_unavailable",
+]);
+const MISMATCH_REASONS = new Set<MismatchReasonView>([
+  "write_out_of_scope",
+  "write_before_owner_approval",
+  "execute_before_owner_approval",
+  "write_in_read_only",
+  "mutating_execute_in_read_only",
+]);
+
+function truncateDisplayId(id: string, maxCodePoints = 12): string {
+  const chars = Array.from(id.trim());
+  return chars.length > maxCodePoints ? `${chars.slice(0, maxCodePoints).join("")}…` : chars.join("");
 }
+
+function parsePrincipleCrossCheck(value: unknown): PrincipleCrossCheck | null {
+  if (!record(value)) return null;
+  if (value.status !== "checked" && value.status !== "unavailable") return null;
+  const entries = array(value.entries, (item) => {
+    const principleId = text(item.principleId);
+    const status = item.status;
+    if (principleId === null || typeof status !== "string" || !PRINCIPLE_CHECK_STATUSES.has(status as Exclude<DecisionBasisPrincipleStatus, "unavailable">)) {
+      return null;
+    }
+    return { principleId, status: status as Exclude<DecisionBasisPrincipleStatus, "unavailable"> };
+  });
+  return { status: value.status, entries };
+}
+
+function parseCrossCheck(value: unknown): ModeCrossCheckView | null {
+  if (value === null || value === undefined || !record(value) || !record(value.acts)) return null;
+  const acts: Record<string, CrossCheckEntry> = {};
+  for (const [act, raw] of Object.entries(value.acts)) {
+    if (!record(raw) || typeof raw.kind !== "string") continue;
+    acts[act] = { kind: raw.kind, score: finiteNumber(raw.score) };
+  }
+  const principles = parsePrincipleCrossCheck(value.principles);
+  return { acts, principles };
+}
+
+function parseDecisionBasis(value: unknown): DecisionBasisView | null {
+  if (!record(value)) return null;
+  const rationale = text(value.rationale);
+  if (rationale === null || !Array.isArray(value.principles)) return null;
+  const principles = array(value.principles, (item) => {
+    const principleId = text(item.principleId);
+    if (principleId === null) return null;
+    return typeof item.overridden === "boolean" ? { principleId, overridden: item.overridden } : { principleId };
+  });
+  const conflictResolution = text(value.conflictResolution);
+  return {
+    principles,
+    rationale,
+    ...(conflictResolution === null ? {} : { conflictResolution }),
+    ...(typeof value.readOnly === "boolean" ? { readOnly: value.readOnly } : {}),
+  };
+}
+
+function parseResolvedPrinciples(value: unknown): ResolvedPrincipleView[] {
+  return array(value, (item) => {
+    const principleId = text(item.principleId);
+    const displayLabel = text(item.displayLabel);
+    const status = item.status;
+    if (principleId === null || displayLabel === null || typeof status !== "string" || !RESOLVED_PRINCIPLE_STATUSES.has(status as DecisionBasisPrincipleStatus)) {
+      return null;
+    }
+    return {
+      principleId,
+      displayLabel,
+      title: text(item.title),
+      overridden: item.overridden === true,
+      status: status as DecisionBasisPrincipleStatus,
+    };
+  });
+}
+
+function parseConsistency(value: unknown): DecisionConsistencyView | null {
+  if (!record(value)) return null;
+  const targetId = text(value.targetId);
+  const derivedPosture = value.derivedPosture;
+  const status = value.status;
+  const windowActionCount = finiteNumber(value.windowActionCount);
+  const computedAt = text(value.computedAt);
+  if (
+    targetId === null
+    || typeof derivedPosture !== "string" || !DERIVED_POSTURES.has(derivedPosture as DerivedPostureView)
+    || typeof status !== "string" || !CONSISTENCY_STATUSES.has(status as ConsistencyStatusView)
+    || windowActionCount === null
+    || computedAt === null
+  ) {
+    return null;
+  }
+  let mismatchDetail: MismatchDetailView | null = null;
+  if (record(value.mismatchDetail)) {
+    const tool = text(value.mismatchDetail.tool);
+    const kind = text(value.mismatchDetail.kind);
+    const createdAt = text(value.mismatchDetail.createdAt);
+    const reason = value.mismatchDetail.reason;
+    if (
+      tool !== null && kind !== null && createdAt !== null
+      && typeof reason === "string" && MISMATCH_REASONS.has(reason as MismatchReasonView)
+    ) {
+      mismatchDetail = {
+        tool,
+        kind,
+        target: text(value.mismatchDetail.target),
+        createdAt,
+        reason: reason as MismatchReasonView,
+      };
+    }
+  }
+  const unavailableReason = text(value.unavailableReason);
+  return {
+    targetId,
+    derivedPosture: derivedPosture as DerivedPostureView,
+    status: status as ConsistencyStatusView,
+    mismatchDetail,
+    hasPrincipleTension: value.hasPrincipleTension === true,
+    windowActionCount,
+    computedAt,
+    ...(unavailableReason === null ? {} : { unavailableReason }),
+  };
+}
+
+function parseDecisionBasisSummary(value: unknown): DecisionBasisSummaryView | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!record(value)) return null;
+  const windowDays = finiteNumber(value.windowDays);
+  const windowSince = text(value.windowSince);
+  const totalDeclarations = finiteNumber(value.totalDeclarations);
+  const checkableCount = finiteNumber(value.checkableCount);
+  const consistentCount = finiteNumber(value.consistentCount);
+  const mismatchCount = finiteNumber(value.mismatchCount);
+  const tensionCount = finiteNumber(value.tensionCount);
+  if (
+    windowDays === null || windowSince === null || totalDeclarations === null
+    || checkableCount === null || consistentCount === null || mismatchCount === null || tensionCount === null
+  ) {
+    return null;
+  }
+  const byPrinciple = array(value.byPrinciple, (item): DecisionBasisPrincipleSummaryView | null => {
+    const principleId = text(item.principleId);
+    const displayLabel = text(item.displayLabel);
+    const status = item.status;
+    const citationCount = finiteNumber(item.citationCount);
+    const overrideCount = finiteNumber(item.overrideCount);
+    if (
+      principleId === null || displayLabel === null
+      || typeof status !== "string" || !RESOLVED_PRINCIPLE_STATUSES.has(status as DecisionBasisPrincipleStatus)
+      || citationCount === null || overrideCount === null
+    ) {
+      return null;
+    }
+    return { principleId, displayLabel, title: text(item.title), status: status as DecisionBasisPrincipleStatus, citationCount, overrideCount };
+  });
+  return {
+    windowDays,
+    windowSince,
+    totalDeclarations,
+    checkableCount,
+    consistentCount,
+    mismatchCount,
+    tensionCount,
+    consistentRate: finiteNumber(value.consistentRate),
+    byPrinciple,
+  };
+}
+
 function parseQualityLabel(value: Record<string, unknown>): DeclarationQualityLabel | null {
   const ruleLineageId = text(value.ruleLineageId); const label = text(value.label); const actorKind = text(value.actorKind); const createdAt = text(value.createdAt);
   if (ruleLineageId === null || label === null || actorKind === null || createdAt === null) return null;
@@ -176,7 +397,27 @@ function parseQualityLabel(value: Record<string, unknown>): DeclarationQualityLa
 function parseDeclaration(value: Record<string, unknown>): Declaration | null {
   const recordKind = text(value.recordKind); const revision = finiteNumber(value.revision); const recordedAt = text(value.recordedAt);
   if (recordKind === null || revision === null || recordedAt === null) return null;
-  return { recordKind, revision, recordedAt, content: value.content, crossCheck: parseCrossCheck(value.crossCheck), qualityLabels: array(value.qualityLabels, parseQualityLabel) };
+  const contentDecisionBasis = record(value.content) ? parseDecisionBasis(value.content.decisionBasis) : null;
+  const crossCheck = parseCrossCheck(value.crossCheck);
+  return {
+    recordKind,
+    revision,
+    recordedAt,
+    content: value.content,
+    crossCheck,
+    qualityLabels: array(value.qualityLabels, parseQualityLabel),
+    decisionBasis: parseDecisionBasis(value.decisionBasis) ?? contentDecisionBasis,
+    principleCrossCheck: parsePrincipleCrossCheck(value.principleCrossCheck) ?? crossCheck?.principles ?? null,
+    resolvedPrinciples: parseResolvedPrinciples(value.resolvedPrinciples),
+    consistency: parseConsistency(value.consistency),
+    mismatchToolCallId: typeof value.mismatchToolCallId === "number" && Number.isSafeInteger(value.mismatchToolCallId) ? value.mismatchToolCallId : null,
+    hasAssociatedRule: value.hasAssociatedRule === true,
+    associatedRuleLineageId: text(value.associatedRuleLineageId),
+    associatedDecisionId: text(value.associatedDecisionId),
+    associatedActivationId: text(value.associatedActivationId),
+    associatedArtifactId: text(value.associatedArtifactId),
+    associatedDecisionBlockEligible: value.associatedDecisionBlockEligible === true,
+  };
 }
 function parseFactRequest(value: Record<string, unknown>): FactRequest | null {
   const requestId = text(value.requestId); const observe = text(value.observe); const why = text(value.why); const possibleSource = text(value.possibleSource); const status = text(value.status); const createdAt = text(value.createdAt); const updatedAt = text(value.updatedAt);
@@ -207,12 +448,383 @@ function parseOverview(value: unknown): Overview | null {
     recentJudgments: array(value.recentJudgments, parseJudgment),
     sessions: array(value.sessions, parseSession),
     factRequests: array(value.factRequests, parseFactRequest),
+    decisionBasisSummary: parseDecisionBasisSummary(value.decisionBasisSummary),
     unavailable: array(value.unavailable, (x) => ({ area: String(x.area), reason: String(x.reason), nextAction: String(x.nextAction) })),
   };
 }
 
 function pct(rate: number | null | undefined): string { return rate === null || rate === undefined ? "—" : `${Math.round(rate * 100)}%`; }
 function scoreText(score: number | null): string { return score === null ? "—" : `${Math.round(score * 100)}%`; }
+
+function consistencyBadgeClass(status: ConsistencyStatusView): string {
+  if (status === "mismatch") return "border-danger/40 bg-danger/10 text-danger";
+  if (status === "consistent") return "border-green/40 bg-green/10 text-green";
+  if (status === "unproven_target" || status === "trajectory_unavailable") return "border-amber/40 bg-amber/10 text-amber";
+  return "border-line bg-surface text-ink-3";
+}
+
+function principleStatusClass(status: DecisionBasisPrincipleStatus): string {
+  if (status === "active_in_workspace") return "border-green/30 bg-green/10 text-green";
+  if (status === "unknown_id" || status === "unavailable") return "border-amber/40 bg-amber/10 text-amber";
+  return "border-line bg-surface text-ink-3";
+}
+
+type CausalAction =
+  | { kind: "link"; key: string; to: string; label: string; testId: string }
+  | { kind: "button"; key: string; label: string; testId: string; onClick: () => void };
+
+function DeclarationCausalCard({
+  sessionHostSessionId,
+  declaration,
+  busy,
+  onLabelDeviation,
+  t,
+}: {
+  sessionHostSessionId: string;
+  declaration: Declaration;
+  busy: boolean;
+  onLabelDeviation: (endpoint: string, body: Record<string, unknown>) => Promise<void>;
+  t: TranslateFn;
+}) {
+  const {
+    consistency,
+    decisionBasis,
+    principleCrossCheck,
+    mismatchToolCallId,
+    hasAssociatedRule,
+    associatedRuleLineageId,
+    associatedDecisionId,
+    associatedActivationId,
+    associatedArtifactId,
+    associatedDecisionBlockEligible,
+  } = declaration;
+  const fallbackResolved: ResolvedPrincipleView[] = declaration.resolvedPrinciples.length > 0
+    ? declaration.resolvedPrinciples
+    : (decisionBasis?.principles ?? []).map((ref) => {
+        const matched = principleCrossCheck?.entries.find((entry) => entry.principleId === ref.principleId);
+        const status: DecisionBasisPrincipleStatus = matched?.status
+          ?? (principleCrossCheck?.status === "unavailable" ? "unavailable" : "unknown_id");
+        return {
+          principleId: ref.principleId,
+          displayLabel: truncateDisplayId(ref.principleId),
+          title: null,
+          overridden: ref.overridden === true,
+          status,
+        };
+      });
+
+  const isMismatch = consistency?.status === "mismatch";
+  const hasOverridden = fallbackResolved.some((item) => item.overridden);
+  const hasTension = consistency?.hasPrincipleTension === true || hasOverridden;
+  const defaultOpen = isMismatch || hasTension;
+  const [expanded, setExpanded] = useState(defaultOpen);
+  useEffect(() => {
+    if (defaultOpen) setExpanded(true);
+  }, [defaultOpen]);
+
+  const cardBorder = isMismatch
+    ? "border-danger/40 border-l-[3px] border-l-danger"
+    : hasTension
+      ? "border-amber/40 border-l-[3px] border-l-amber"
+      : "border-line";
+
+  const overriddenKnown = fallbackResolved.find((item) => item.overridden && item.status !== "unknown_id" && item.status !== "unavailable");
+  const anyKnownPrinciple = fallbackResolved.find((item) => item.status !== "unknown_id" && item.status !== "unavailable");
+
+  const mismatchNote = consistency?.mismatchDetail === null || consistency?.mismatchDetail === undefined
+    ? undefined
+    : `Decision-chain mismatch: ${consistency.mismatchDetail.reason} (${consistency.mismatchDetail.tool})`;
+
+  const ruleTarget = associatedActivationId !== null
+    ? `/activation?activationId=${encodeURIComponent(associatedActivationId)}`
+    : (associatedRuleLineageId !== null ? `/activation?ruleLineageId=${encodeURIComponent(associatedRuleLineageId)}` : null);
+
+  const labelAction: CausalAction | null = (() => {
+    if (!hasAssociatedRule || !isMismatch) return null;
+    if (associatedDecisionId !== null && associatedDecisionBlockEligible) {
+      return {
+        kind: "button",
+        key: "deviation-label",
+        label: t("pages.rulePolicy.decisionChain.labelDeviation"),
+        testId: `causal-action-deviation-${sessionHostSessionId}-${declaration.revision}`,
+        onClick: () => void onLabelDeviation("/labels/decision", {
+          decisionId: associatedDecisionId,
+          label: "correct_block",
+          ...(mismatchNote === undefined ? {} : { note: mismatchNote }),
+        }),
+      };
+    }
+    if (associatedArtifactId !== null && mismatchToolCallId !== null) {
+      return {
+        kind: "button",
+        key: "deviation-label",
+        label: t("pages.rulePolicy.decisionChain.labelDeviation"),
+        testId: `causal-action-deviation-${sessionHostSessionId}-${declaration.revision}`,
+        onClick: () => void onLabelDeviation("/labels/missed", {
+          sessionId: sessionHostSessionId,
+          artifactId: associatedArtifactId,
+          toolCallId: mismatchToolCallId,
+          ...(mismatchNote === undefined ? {} : { note: mismatchNote }),
+        }),
+      };
+    }
+    return null;
+  })();
+
+  const reviewRuleAction: CausalAction | null = ruleTarget === null ? null : {
+    kind: "link",
+    key: "rule-review",
+    to: ruleTarget,
+    label: t("pages.rulePolicy.decisionChain.reviewAssociatedRule"),
+    testId: `causal-action-rule-${sessionHostSessionId}-${declaration.revision}`,
+  };
+
+  const overriddenPrincipleAction: CausalAction | null = hasTension && overriddenKnown !== undefined ? {
+    kind: "link",
+    key: "overridden-principle",
+    to: `/principles/${encodeURIComponent(overriddenKnown.principleId)}`,
+    label: t("pages.rulePolicy.decisionChain.viewOverriddenPrinciple"),
+    testId: `causal-action-principle-${sessionHostSessionId}-${declaration.revision}`,
+  } : null;
+
+  const actions: CausalAction[] = [];
+  if (hasAssociatedRule && isMismatch && associatedRuleLineageId !== null) {
+    if (overriddenPrincipleAction !== null) {
+      // Spec C#2: tension + overridden known principle ALWAYS keeps its link, max 2 actions total.
+      actions.push(overriddenPrincipleAction);
+      if (labelAction !== null) {
+        actions.push(labelAction);
+      } else if (reviewRuleAction !== null) {
+        actions.push(reviewRuleAction);
+      }
+    } else {
+      if (reviewRuleAction !== null) actions.push(reviewRuleAction);
+      if (labelAction !== null) actions.push(labelAction);
+    }
+  } else if (overriddenPrincipleAction !== null) {
+    actions.push(overriddenPrincipleAction);
+  } else if (anyKnownPrinciple !== undefined) {
+    actions.push({
+      kind: "link",
+      key: "view-principle",
+      to: `/principles/${encodeURIComponent(anyKnownPrinciple.principleId)}`,
+      label: t("pages.rulePolicy.decisionChain.viewPrinciple"),
+      testId: `causal-action-principle-${sessionHostSessionId}-${declaration.revision}`,
+    });
+  }
+
+  const boundedActions = actions.slice(0, 2);
+  const actEntries = declaration.crossCheck === null ? [] : Object.entries(declaration.crossCheck.acts);
+
+  return (
+    <details
+      className={`mt-2 rounded-[6px] border bg-surface p-2.5 ${cardBorder}`}
+      data-testid={`declaration-${sessionHostSessionId}-${declaration.revision}`}
+      data-consistency-status={consistency?.status ?? "unknown"}
+      data-has-tension={hasTension ? "true" : "false"}
+      open={expanded}
+      onToggle={(event) => {
+        if (event.target === event.currentTarget) setExpanded(event.currentTarget.open);
+      }}
+    >
+      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-caption [&::-webkit-details-marker]:hidden">
+        <span className="flex flex-wrap items-center gap-2 text-ink-2">
+          <span className="font-medium text-ink">
+            {t(`pages.rulePolicy.recordKind.${declaration.recordKind}`)} · rev {declaration.revision}
+          </span>
+          <span className="text-ink-3">{declaration.recordedAt}</span>
+          {consistency !== null && (
+            <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-ink-2">
+              {t(`pages.rulePolicy.derivedPosture.${consistency.derivedPosture}`)}
+            </span>
+          )}
+          {hasTension && (
+            <span className="rounded-full border border-amber/40 bg-amber/10 px-2 py-0.5 text-amber">
+              {t("pages.rulePolicy.decisionChain.tensionBadge")}
+            </span>
+          )}
+        </span>
+        <span className="flex flex-wrap items-center gap-1.5">
+          {consistency !== null && (
+            <span
+              className={`rounded-full border px-2 py-0.5 font-medium ${consistencyBadgeClass(consistency.status)}`}
+              data-testid={`causal-status-${sessionHostSessionId}-${declaration.revision}`}
+            >
+              {t(`pages.rulePolicy.consistencyStatus.${consistency.status}`)}
+            </span>
+          )}
+          {declaration.qualityLabels.length === 0 ? (
+            <span className="text-ink-4">{t("pages.rulePolicy.notAudited")}</span>
+          ) : (
+            declaration.qualityLabels.map((label) => (
+              <span key={`${label.ruleLineageId}-${label.createdAt}`} className="border border-line px-1 text-ink-2">
+                {t(`pages.rulePolicy.quality.${label.label}`)}
+              </span>
+            ))
+          )}
+        </span>
+      </summary>
+
+      <div className="mt-3 space-y-2.5 border-t border-line pt-2.5 text-caption" data-testid={`causal-body-${sessionHostSessionId}-${declaration.revision}`}>
+        <div className="grid gap-2 md:grid-cols-3">
+          {/* Step 1: Principle basis */}
+          <div className="rounded-[4px] border border-line bg-panel p-2.5">
+            <div className="font-medium text-ink">{t("pages.rulePolicy.decisionChain.stepBasis")}</div>
+            {principleCrossCheck?.status === "unavailable" && (
+              <p className="mt-1 text-amber">{t("pages.rulePolicy.principleCheckUnavailable")}</p>
+            )}
+            {fallbackResolved.length === 0 ? (
+              <p className="mt-1 text-ink-3">{t("pages.rulePolicy.decisionChain.noPrinciplesCited")}</p>
+            ) : (
+              <ul className="mt-1 space-y-1">
+                {fallbackResolved.map((item) => (
+                  <li key={item.principleId} className="flex flex-wrap items-center gap-1.5 text-ink-2">
+                    <span className={item.title === null ? "font-mono text-ink-3" : "text-ink"}>{item.displayLabel}</span>
+                    <span className={`rounded border px-1 py-0 text-caption ${principleStatusClass(item.status)}`}>
+                      {t(`pages.rulePolicy.principleStatus.${item.status}`)}
+                    </span>
+                    {item.overridden && (
+                      <span className="rounded border border-amber/40 bg-amber/10 px-1 py-0 text-caption text-amber">
+                        {t("pages.rulePolicy.decisionChain.overriddenBadge")}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* Step 2: Decision & commitment */}
+          <div className="rounded-[4px] border border-line bg-panel p-2.5">
+            <div className="font-medium text-ink">{t("pages.rulePolicy.decisionChain.stepDecision")}</div>
+            {consistency !== null && (
+              <p className="mt-1 text-ink-2">
+                <span className="text-ink-3">{t("pages.rulePolicy.decisionChain.postureLabel")}: </span>
+                {t(`pages.rulePolicy.derivedPosture.${consistency.derivedPosture}`)}
+              </p>
+            )}
+            {decisionBasis !== null && (
+              <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">
+                <span className="text-ink-3">{t("pages.rulePolicy.decisionChain.rationaleLabel")}: </span>
+                {decisionBasis.rationale}
+              </p>
+            )}
+            {hasTension && decisionBasis?.conflictResolution !== undefined && (
+              <div
+                className="mt-1.5 rounded-[4px] border-l-2 border-amber bg-amber/5 px-2 py-1.5 text-ink-2"
+                data-testid={`causal-conflict-${sessionHostSessionId}-${declaration.revision}`}
+              >
+                <span className="font-medium text-amber">{t("pages.rulePolicy.decisionChain.conflictResolutionLabel")}: </span>
+                <span className="whitespace-pre-wrap break-words">{decisionBasis.conflictResolution}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Step 3: Consistency result */}
+          <div className="rounded-[4px] border border-line bg-panel p-2.5">
+            <div className="font-medium text-ink">{t("pages.rulePolicy.decisionChain.stepConsistency")}</div>
+            {consistency === null ? (
+              <p className="mt-1 text-ink-3">{t("pages.rulePolicy.crossCheckUnavailable")}</p>
+            ) : (
+              <>
+                <p className="mt-1 text-ink-2">
+                  {t(`pages.rulePolicy.consistencyStatus.${consistency.status}`)}
+                </p>
+                <p className="mt-0.5 text-ink-3 tabular-nums">
+                  {t("pages.rulePolicy.decisionChain.windowCount", { count: consistency.windowActionCount })}
+                </p>
+                {consistency.status === "trajectory_unavailable" && consistency.unavailableReason !== undefined && (
+                  <p className="mt-1 break-all font-mono text-[11px] text-amber" data-testid={`causal-unavailable-${sessionHostSessionId}-${declaration.revision}`}>
+                    {consistency.unavailableReason}
+                  </p>
+                )}
+                {consistency.status === "mismatch" && consistency.mismatchDetail !== null && (
+                  <div
+                    className="mt-1.5 rounded-[4px] border-l-2 border-danger bg-danger/5 px-2 py-1.5 text-ink-2"
+                    data-testid={`causal-mismatch-${sessionHostSessionId}-${declaration.revision}`}
+                  >
+                    <div>
+                      <span className="text-ink-3">{t("pages.rulePolicy.decisionChain.mismatchReasonLabel")}: </span>
+                      <span className="font-medium text-danger">{t(`pages.rulePolicy.mismatchReason.${consistency.mismatchDetail.reason}`)}</span>
+                    </div>
+                    <div>
+                      <span className="text-ink-3">{t("pages.rulePolicy.decisionChain.mismatchTool")}: </span>
+                      <span className="font-mono text-ink">{consistency.mismatchDetail.tool}</span>
+                    </div>
+                    <div>
+                      <span className="text-ink-3">{t("pages.rulePolicy.decisionChain.mismatchTarget")}: </span>
+                      <span className="font-mono break-all text-ink-2">
+                        {consistency.mismatchDetail.target ?? t("pages.rulePolicy.decisionChain.unknownTarget")}
+                      </span>
+                    </div>
+                    <div className="text-ink-3">
+                      {t("pages.rulePolicy.decisionChain.mismatchTime")}: {consistency.mismatchDetail.createdAt}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Act evidence cross-check */}
+        <div className="text-ink-3">
+          <div className="font-medium text-ink">{t("pages.rulePolicy.crossCheckTitle")}</div>
+          {actEntries.length === 0 ? (
+            <p>{t("pages.rulePolicy.crossCheckUnavailable")}</p>
+          ) : (
+            actEntries.map(([act, check]) => (
+              <div key={act}>
+                {act} · {t(`pages.rulePolicy.crossCheckKind.${check.kind}`, { defaultValue: check.kind })} · {scoreText(check.score)}
+              </div>
+            ))
+          )}
+        </div>
+
+        {declaration.qualityLabels.map((label) => (
+          label.note !== null && (
+            <p key={`${label.ruleLineageId}-note`} className="text-ink-3">
+              {t("pages.rulePolicy.auditReason")}: {label.note}
+            </p>
+          )
+        ))}
+
+        {boundedActions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-1" data-testid={`causal-actions-${sessionHostSessionId}-${declaration.revision}`}>
+            {boundedActions.map((action) => (
+              action.kind === "link" ? (
+                <Link
+                  key={action.key}
+                  to={action.to}
+                  data-testid={action.testId}
+                  className="rounded-[4px] border border-line bg-panel px-2.5 py-1 text-caption text-gov hover:border-gov/40 hover:underline"
+                >
+                  {action.label}
+                </Link>
+              ) : (
+                <button
+                  key={action.key}
+                  type="button"
+                  disabled={busy}
+                  data-testid={action.testId}
+                  onClick={action.onClick}
+                  className="rounded-[4px] border border-line bg-panel px-2.5 py-1 text-caption text-gov hover:border-gov/40 hover:underline disabled:opacity-50"
+                >
+                  {action.label}
+                </button>
+              )
+            ))}
+          </div>
+        )}
+
+        <details className="pt-1">
+          <summary className="cursor-pointer text-gov">{t("pages.rulePolicy.declarationRaw")}</summary>
+          <pre className="mt-1 overflow-x-auto border border-line bg-panel p-2 text-[11px]">{JSON.stringify(declaration.content, null, 2)}</pre>
+        </details>
+      </div>
+    </details>
+  );
+}
 
 /** The starting level is the server's to offer (SPEC-PD-RULE-POLICY-IMPACT-001 R1); escalation and waiver stay the Owner's choice. */
 function EnforcementPicker({ value, onChange, prefix, options }: { value: Enforcement; onChange: (value: Enforcement) => void; prefix: string; options: PolicyEnforcementOptionsView | null }) {
@@ -320,7 +932,7 @@ export function RulePolicyGovernancePanel({ read, showOverview = true }: { read:
     {showOverview && (
       <>
         <div><SectionTitle id="rule-policy-title">{t("pages.rulePolicy.title")}</SectionTitle><p className="text-caption text-ink-3">{t("pages.rulePolicy.subtitle")}</p></div>
-        <RuleOverview />
+        <RuleOverview decisionBasisSummary={overview.decisionBasisSummary} />
       </>
     )}
     <details className="group rounded-[8px] border border-line bg-panel/60 px-4 py-3 space-y-6" data-testid="rule-policy-technical-details" open={technicalOpen} onToggle={(event) => { if (event.target === event.currentTarget) setTechnicalOpen(event.currentTarget.open); }}>
@@ -383,7 +995,7 @@ export function RulePolicyGovernancePanel({ read, showOverview = true }: { read:
     <div data-testid="policy-sessions"><h3 className="font-medium text-ink">{t("pages.rulePolicy.sessionsTitle")}</h3>{overview.sessions.length === 0 ? <p className="mt-2 text-body text-ink-3">{t("pages.rulePolicy.noSessions")}</p> : <div className="mt-2 space-y-2">{overview.sessions.map((session) => {
       const key = `${session.hostKind}:${session.projectWorkspacePath}:${session.hostSessionId}`;
       const artifactChoice = missedArtifact[key] ?? "";
-      return <details key={key} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`session-${session.hostSessionId}`}><summary className="cursor-pointer text-body text-ink">{session.hostKind} · {session.hostSessionId} · {t("pages.rulePolicy.sessionCounts", { decisions: session.decisionCount, blocks: session.blockedCount })}</summary><div className="mt-2 text-caption text-ink-3">{session.projectWorkspacePath} · {session.lastAt}</div><div className="mt-2"><h4 className="text-caption font-medium text-ink">{t("pages.rulePolicy.declarationsTitle")}</h4>{session.declarations.length === 0 ? <p className="text-caption text-ink-4">{t("pages.rulePolicy.noDeclarations")}</p> : session.declarations.map((declaration, index) => <article key={`${declaration.recordKind}-${declaration.revision}-${index}`} className="mt-2 border border-line bg-surface p-2" data-testid={`declaration-${session.hostSessionId}-${declaration.revision}`}><div className="flex flex-wrap justify-between gap-2 text-caption text-ink-3"><span>{t(`pages.rulePolicy.recordKind.${declaration.recordKind}`)} · rev {declaration.revision} · {declaration.recordedAt}</span>{declaration.qualityLabels.length === 0 ? <span className="text-ink-4">{t("pages.rulePolicy.notAudited")}</span> : <span className="flex gap-1">{declaration.qualityLabels.map((label) => <span key={`${label.ruleLineageId}-${label.createdAt}`} className="border border-line px-1">{t(`pages.rulePolicy.quality.${label.label}`)}</span>)}</span>}</div>{declaration.recordKind === "declaration" && <div className="mt-2 text-caption text-ink-3"><div className="font-medium text-ink">{t("pages.rulePolicy.crossCheckTitle")}</div>{declaration.crossCheck === null || Object.keys(declaration.crossCheck).length === 0 ? <p>{t("pages.rulePolicy.crossCheckUnavailable")}</p> : Object.entries(declaration.crossCheck).map(([act, check]) => <div key={act}>{act} · {check.kind} · {scoreText(check.score)}</div>)}</div>}{declaration.qualityLabels.map((label) => label.note !== null && <p key={`${label.ruleLineageId}-note`} className="mt-1 text-caption text-ink-3">{t("pages.rulePolicy.auditReason")}: {label.note}</p>)}{declaration.recordKind !== 'declaration' && typeof declaration.content === 'object' && declaration.content !== null && Object.hasOwn(declaration.content, 'reason') && 'reason' in declaration.content && typeof declaration.content.reason === 'string' && <p className="mt-2 whitespace-pre-wrap break-words">{declaration.content.reason}</p>}<details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.declarationRaw")}</summary><pre className="mt-1 overflow-x-auto border border-line bg-panel p-2 text-[11px]">{JSON.stringify(declaration.content, null, 2)}</pre></details></article>)}</div><div className="mt-3 flex items-end gap-2"><input className="border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.toolCallId")} value={missedToolCall[key] ?? ""} onChange={(event) => setMissedToolCall((current) => ({ ...current, [key]: event.target.value }))} /><select aria-label={t("pages.rulePolicy.missedRule")} className="border border-line bg-panel px-2 py-1 text-caption" data-testid={`missed-rule-${session.hostSessionId}`} value={artifactChoice} onChange={(event) => setMissedArtifact((current) => ({ ...current, [key]: event.target.value }))}><option value="">{t("pages.rulePolicy.chooseRule")}</option>{overview.lineages.map((lineage) => <option key={lineage.artifactId} value={lineage.artifactId}>{lineage.ruleId}</option>)}</select><Button size="sm" variant="outline" disabled={busy || artifactChoice === "" || !/^\d+$/.test(missedToolCall[key] ?? "")} onClick={() => void mutate("/labels/missed", { sessionId: session.hostSessionId, artifactId: artifactChoice, toolCallId: Number(missedToolCall[key]) }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.missedBlock")}</Button><Link className="text-caption text-gov hover:underline" to={`/report-problem?source=rule_policy_session&sessionId=${encodeURIComponent(session.hostSessionId)}`}>{t("pages.rulePolicy.markPain")}</Link></div></details>;
+      return <details key={key} className="border border-line bg-panel rounded-[4px] p-3" data-testid={`session-${session.hostSessionId}`}><summary className="cursor-pointer text-body text-ink">{session.hostKind} · {session.hostSessionId} · {t("pages.rulePolicy.sessionCounts", { decisions: session.decisionCount, blocks: session.blockedCount })}</summary><div className="mt-2 text-caption text-ink-3">{session.projectWorkspacePath} · {session.lastAt}</div><div className="mt-2"><h4 className="text-caption font-medium text-ink">{t("pages.rulePolicy.declarationsTitle")}</h4>{session.declarations.length === 0 ? <p className="text-caption text-ink-4">{t("pages.rulePolicy.noDeclarations")}</p> : session.declarations.map((declaration, index) => declaration.recordKind === "declaration" ? <DeclarationCausalCard key={`${declaration.recordKind}-${declaration.revision}-${index}`} sessionHostSessionId={session.hostSessionId} declaration={declaration} busy={busy} onLabelDeviation={(endpoint, body) => mutate(endpoint, body, "pages.rulePolicy.labelSaved")} t={translate} /> : <article key={`${declaration.recordKind}-${declaration.revision}-${index}`} className="mt-2 border border-line bg-surface p-2" data-testid={`declaration-${session.hostSessionId}-${declaration.revision}`}><div className="flex flex-wrap justify-between gap-2 text-caption text-ink-3"><span>{t(`pages.rulePolicy.recordKind.${declaration.recordKind}`)} · rev {declaration.revision} · {declaration.recordedAt}</span>{declaration.qualityLabels.length === 0 ? <span className="text-ink-4">{t("pages.rulePolicy.notAudited")}</span> : <span className="flex gap-1">{declaration.qualityLabels.map((label) => <span key={`${label.ruleLineageId}-${label.createdAt}`} className="border border-line px-1">{t(`pages.rulePolicy.quality.${label.label}`)}</span>)}</span>}</div>{declaration.qualityLabels.map((label) => label.note !== null && <p key={`${label.ruleLineageId}-note`} className="mt-1 text-caption text-ink-3">{t("pages.rulePolicy.auditReason")}: {label.note}</p>)}{typeof declaration.content === 'object' && declaration.content !== null && Object.hasOwn(declaration.content, 'reason') && 'reason' in declaration.content && typeof declaration.content.reason === 'string' && <p className="mt-2 whitespace-pre-wrap break-words">{declaration.content.reason}</p>}<details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.declarationRaw")}</summary><pre className="mt-1 overflow-x-auto border border-line bg-panel p-2 text-[11px]">{JSON.stringify(declaration.content, null, 2)}</pre></details></article>)}</div><div className="mt-3 flex items-end gap-2"><input className="border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.toolCallId")} value={missedToolCall[key] ?? ""} onChange={(event) => setMissedToolCall((current) => ({ ...current, [key]: event.target.value }))} /><select aria-label={t("pages.rulePolicy.missedRule")} className="border border-line bg-panel px-2 py-1 text-caption" data-testid={`missed-rule-${session.hostSessionId}`} value={artifactChoice} onChange={(event) => setMissedArtifact((current) => ({ ...current, [key]: event.target.value }))}><option value="">{t("pages.rulePolicy.chooseRule")}</option>{overview.lineages.map((lineage) => <option key={lineage.artifactId} value={lineage.artifactId}>{lineage.ruleId}</option>)}</select><Button size="sm" variant="outline" disabled={busy || artifactChoice === "" || !/^\d+$/.test(missedToolCall[key] ?? "")} onClick={() => void mutate("/labels/missed", { sessionId: session.hostSessionId, artifactId: artifactChoice, toolCallId: Number(missedToolCall[key]) }, "pages.rulePolicy.labelSaved")}>{t("pages.rulePolicy.missedBlock")}</Button><Link className="text-caption text-gov hover:underline" to={`/report-problem?source=rule_policy_session&sessionId=${encodeURIComponent(session.hostSessionId)}`}>{t("pages.rulePolicy.markPain")}</Link></div></details>;
     })}</div>}</div>
     </details>
   </section>;

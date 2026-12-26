@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { computeDeclarationCrossCheck, type CredibilityToolCall } from '../rule-policy/credibility.js';
-import type { ModeDeclarationV1 } from '../rule-policy/mode-declaration.js';
+import type { ModeDeclarationV2 } from '../rule-policy/mode-declaration.js';
 
-function declaration(acts: ModeDeclarationV1['acts']): ModeDeclarationV1 {
+function declaration(acts: ModeDeclarationV2['acts']): ModeDeclarationV2 {
   return {
-    version: 1,
+    version: 2,
     situation: { class: 'substantial', reason: 'test declaration' },
     mode: 'test',
     acts,
+    decisionBasis: { principles: [], rationale: 'Cross-check unit test declaration rationale.' },
   };
 }
 

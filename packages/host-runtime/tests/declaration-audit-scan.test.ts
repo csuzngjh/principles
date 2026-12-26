@@ -121,12 +121,23 @@ function seedDeclaration(
 ): void {
   const db = openState().getDb();
   const declaration = {
-    version: 1,
+    version: 2,
     situation: { class: 'substantial', reason: 'Editing several source files.' },
     mode: 'careful-write',
     acts: {
-      investigate: { findings: [{ claim: 'src/a.ts owns the write path', evidence: 'src/a.ts' }] },
-      verify: { checks: [{ what: 'unit tests', how: 'npm test', result: 'not_run' }] },
+      investigate: {
+        findings: [{ fact: 'src/a.ts owns the write path', evidence: 'src/a.ts', verified: true }],
+        existing: [],
+        affected: [],
+      },
+      verify: {
+        checks: [{ what: 'unit tests', how: 'npm test', result: 'not_run' }],
+        gaps: [],
+      },
+    },
+    decisionBasis: {
+      principles: [{ principleId: 'principle-audit' }],
+      rationale: 'Investigate ownership before editing and run unit tests afterwards.',
     },
     ...sequenceContent,
   };
@@ -140,7 +151,10 @@ function seedDeclaration(
     JSON.stringify(declaration),
     'digest-declaration-1',
     JSON.stringify(['investigate', 'verify']),
-    JSON.stringify({ investigate: { kind: 'reference', score: 1 }, verify: { kind: 'command', score: null } }),
+    JSON.stringify({
+      acts: { investigate: { kind: 'reference', score: 1 }, verify: { kind: 'command', score: null } },
+      principles: { status: 'checked', entries: [{ principleId: 'principle-audit', status: 'active_in_workspace' }] },
+    }),
     overrides.recordedAt ?? '2026-12-08T12:10:00.000Z',
   );
 }
@@ -267,12 +281,24 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     const promptPayload = JSON.parse(prompts[0]?.slice(P12.length).trim() ?? '') as {
       ruleCard: { ruleId: string };
       declaration: { mode: string };
-      crossCheckScores: { investigate: { score: number } };
+      decisionBasis: { principles: { principleId: string }[]; rationale: string };
+      crossCheckScores: { acts: { investigate: { score: number } }; principles?: { status: string; entries: { principleId: string; status: string }[] } };
+      consistency: { derivedPosture: string; status: string; hasPrincipleTension: boolean; windowActionCount: number };
       nextActions: { tool: string; target: string | null; exempt: boolean }[];
     };
     expect(promptPayload.ruleCard.ruleId).toBe('principle-audit');
     expect(promptPayload.declaration.mode).toBe('careful-write');
-    expect(promptPayload.crossCheckScores.investigate.score).toBe(1);
+    expect(promptPayload.decisionBasis.principles).toEqual([{ principleId: 'principle-audit' }]);
+    expect(promptPayload.crossCheckScores.acts.investigate.score).toBe(1);
+    expect(promptPayload.crossCheckScores.principles).toEqual({
+      status: 'checked',
+      entries: [{ principleId: 'principle-audit', status: 'active_in_workspace' }],
+    });
+    expect(promptPayload.consistency).toMatchObject({
+      derivedPosture: 'none',
+      status: 'not_applicable',
+      hasPrincipleTension: false,
+    });
     expect(promptPayload.nextActions).toHaveLength(4);
     expect(promptPayload.nextActions[0]).toMatchObject({ tool: 'Write', target: '.principles/modes/plan.json', exempt: true });
     expect(promptPayload.nextActions[1]).toMatchObject({ target: 'memory/note.md', exempt: true });
@@ -367,6 +393,38 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     expect(labels()).toHaveLength(0);
   });
 
+  it('truncates nextActions strictly before the next declaration recordedAt and excludes self pd mode declare', async () => {
+    seedDecision();
+    seedDeclaration(
+      {
+        acts: { scope: { inScope: ['memory.md.bak'], outOfScope: [] } },
+      },
+      { revision: 2, recordedAt: '2026-12-08T12:13:30.000Z' },
+    );
+    const trajDb = new Database(resolveTrajectoryDbPath(workspaceDir));
+    try {
+      trajDb.prepare(`INSERT INTO tool_calls
+        (session_id, host_kind, tool_name, outcome, params_json, project_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(SESSION, HOST, 'Bash', 'success', JSON.stringify({ command: 'pd mode declare --file .principles/modes/plan.json' }), projectDir, '2026-12-08T12:10:00.000Z');
+    } finally {
+      trajDb.close();
+    }
+
+    const { adapter, prompts } = stubAdapter();
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
+    expect(result).toMatchObject({ scanned: 2, eligible: 2, sampled: 2, labeled: 2, failures: [] });
+    expect(prompts).toHaveLength(2);
+    const firstPrompt = JSON.parse(prompts.find((p) => p.includes('"revision"') === false && p.includes('careful-write') && !p.includes('"inScope"'))?.slice(P12.length).trim() ?? '{}') as {
+      nextActions: { tool: string; target: string | null; command: string | null }[];
+    };
+    expect(firstPrompt.nextActions.some((a) => a.command?.includes('pd mode declare'))).toBe(false);
+    expect(firstPrompt.nextActions.map((a) => a.target ?? a.command)).toEqual([
+      '.principles/modes/plan.json',
+      'memory/note.md',
+      'memory.md.bak',
+    ]);
+  });
+
   it('skips observably when no live rule decision can associate the declaration with a rule card', async () => {
     const { adapter, prompts } = stubAdapter();
     const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
@@ -374,5 +432,38 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     expect(result.skipped).toEqual([expect.objectContaining({ reason: 'no_associated_live_decision' })]);
     expect(prompts).toHaveLength(0);
     expect(labels()).toHaveLength(0);
+  });
+
+  it('skips observably with declaration_content_corrupt when a stored V2 declaration or crossCheck fails validation', async () => {
+    seedDecision();
+    seedDeclaration(
+      { decisionBasis: { principles: [], rationale: 'short' } },
+      { revision: 2, recordedAt: '2026-12-08T12:15:00.000Z' },
+    );
+    openState().getDb().prepare(`
+      INSERT INTO mode_declarations
+      (record_kind, host_kind, project_workspace_path, host_session_id, revision, content_json, content_digest, act_ids_json, scope_json, situation_class, waived_rule_id, cross_check_json, act_registry_version, actor_kind, recorded_at)
+      VALUES ('declaration', ?, ?, ?, 3, ?, 'digest-3', '["investigate","verify"]', NULL, 'substantial', NULL, '{bad-json', 1, 'host_agent', '2026-12-08T12:16:00.000Z')
+    `).run(
+      HOST,
+      projectDir,
+      SESSION,
+      JSON.stringify({
+        version: 2,
+        situation: { class: 'substantial', reason: 'Valid decl with corrupt crossCheck.' },
+        mode: 'careful-write',
+        acts: {
+          investigate: { findings: [{ fact: 'src/a.ts owns write', evidence: 'src/a.ts', verified: true }], existing: [], affected: [] },
+        },
+        decisionBasis: { principles: [], rationale: 'Long enough rationale for schema check.' },
+      }),
+    );
+
+    const { adapter } = stubAdapter();
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
+    expect(result.skipped).toEqual(expect.arrayContaining([
+      { targetId: `${HOST}:${projectDir}:${SESSION}:2`, reason: 'declaration_content_corrupt' },
+      { targetId: `${HOST}:${projectDir}:${SESSION}:3`, reason: 'declaration_content_corrupt' },
+    ]));
   });
 });

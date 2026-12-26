@@ -522,6 +522,7 @@ export async function handleDiagnoseRun(opts: DiagnoseRunOptions): Promise<void>
       intentDocReader: hostDeps.intentDocReader,
       trajectoryTurnReader: hostDeps.trajectoryTurnReader,
       sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
+      decisionChainEvidenceReader: hostDeps.decisionChainEvidenceReader,
       telemetrySink: hostDeps.telemetrySink,
     });
     const { runner } = bundle;

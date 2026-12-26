@@ -255,7 +255,105 @@ function NotRunningItemCard({ item, id, t }: { item: UiUnavailableItem; id: stri
   );
 }
 
-export function RuleOverview() {
+export type DecisionBasisPrincipleStatus =
+  | "active_in_workspace"
+  | "inactive_in_workspace"
+  | "unknown_id"
+  | "unavailable";
+
+export interface DecisionBasisPrincipleSummaryView {
+  readonly principleId: string;
+  readonly displayLabel: string;
+  readonly title: string | null;
+  readonly status: DecisionBasisPrincipleStatus;
+  readonly citationCount: number;
+  readonly overrideCount: number;
+}
+
+export interface DecisionBasisSummaryView {
+  readonly windowDays: number;
+  readonly windowSince: string;
+  readonly totalDeclarations: number;
+  readonly checkableCount: number;
+  readonly consistentCount: number;
+  readonly mismatchCount: number;
+  readonly tensionCount: number;
+  readonly consistentRate: number | null;
+  readonly byPrinciple: readonly DecisionBasisPrincipleSummaryView[];
+}
+
+const DECISION_BASIS_SUMMARY = "pages.rulePolicy.decisionBasisSummary";
+
+export function DecisionBasisSummaryLine({ summary, t }: { summary: DecisionBasisSummaryView | null; t: TranslateFn }) {
+  if (summary === null) {
+    return (
+      <div className="mb-4 rounded-[6px] border border-line bg-surface/60 px-3.5 py-2.5 text-caption text-ink-3" data-testid="decision-basis-summary-unavailable">
+        <span>{t(`${DECISION_BASIS_SUMMARY}.unavailable`)}</span>
+      </div>
+    );
+  }
+  if (summary.totalDeclarations === 0) {
+    return (
+      <div className="mb-4 rounded-[6px] border border-line bg-surface/60 px-3.5 py-2.5 text-caption text-ink-2" data-testid="decision-basis-summary-empty">
+        <p>{t(`${DECISION_BASIS_SUMMARY}.empty`)}</p>
+        <p className="mt-0.5 text-ink-3">{t(`${DECISION_BASIS_SUMMARY}.scopeNote`)}</p>
+      </div>
+    );
+  }
+  const rateText = summary.consistentRate === null
+    ? t(`${DECISION_BASIS_SUMMARY}.noCheckable`)
+    : t(`${DECISION_BASIS_SUMMARY}.consistencyRate`, {
+        rate: `${Math.round(summary.consistentRate * 100)}%`,
+        consistent: summary.consistentCount,
+        checkable: summary.checkableCount,
+      });
+  return (
+    <div className="mb-4 rounded-[6px] border border-line bg-panel px-4 py-3 text-caption" data-testid="decision-basis-summary">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <span className="font-medium text-ink">{t(`${DECISION_BASIS_SUMMARY}.title`)}</span>
+        <span className="text-ink-3">{t(`${DECISION_BASIS_SUMMARY}.scopeNote`)}</span>
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 tabular-nums">
+        <span>{t(`${DECISION_BASIS_SUMMARY}.declarations`, { count: summary.totalDeclarations })}</span>
+        <span>·</span>
+        <span>{rateText}</span>
+        {summary.mismatchCount > 0 && (
+          <>
+            <span>·</span>
+            <span className="text-danger">{t(`${DECISION_BASIS_SUMMARY}.mismatchCount`, { count: summary.mismatchCount })}</span>
+          </>
+        )}
+        {summary.tensionCount > 0 && (
+          <>
+            <span>·</span>
+            <span className="text-amber">{t(`${DECISION_BASIS_SUMMARY}.tensionCount`, { count: summary.tensionCount })}</span>
+          </>
+        )}
+      </div>
+      {summary.byPrinciple.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="decision-basis-summary-principles">
+          <span className="text-ink-3">{t(`${DECISION_BASIS_SUMMARY}.topPrinciples`)}:</span>
+          {summary.byPrinciple.slice(0, 5).map((item) => (
+            <span key={item.principleId} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-ink-2">
+              {item.overrideCount > 0
+                ? t(`${DECISION_BASIS_SUMMARY}.principleStatWithOverride`, {
+                    label: item.displayLabel,
+                    citations: item.citationCount,
+                    overrides: item.overrideCount,
+                  })
+                : t(`${DECISION_BASIS_SUMMARY}.principleStat`, {
+                    label: item.displayLabel,
+                    citations: item.citationCount,
+                  })}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function RuleOverview({ decisionBasisSummary }: { decisionBasisSummary?: DecisionBasisSummaryView | null } = {}) {
   const { t: translate, i18n } = useTranslation();
   const t: TranslateFn = (key, params) => translate(key, params);
   const location = useLocation();
@@ -347,6 +445,7 @@ export function RuleOverview() {
   return (
     <section id={ANCHOR_ID} ref={rootRef} className="mt-8" aria-labelledby="rule-overview-title" data-testid="rule-overview">
       <SectionTitle id="rule-overview-title">{t(`${OVERVIEW}.title`)}</SectionTitle>
+      {decisionBasisSummary !== undefined && <DecisionBasisSummaryLine summary={decisionBasisSummary} t={t} />}
       {body}
     </section>
   );

@@ -14,7 +14,8 @@ import Database from 'better-sqlite3';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SqliteConnection } from '@principles/core/runtime';
+import { SqliteActivationStateStore, SqliteConnection, SqlitePIArtifactStore } from '@principles/core/runtime';
+import { addPrincipleToLedger, type LedgerPrinciple } from '@principles/core/principle-tree-ledger';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   MODE_DECLARATION_MAX_BYTES,
@@ -115,13 +116,75 @@ function seedTrajectory(sessions: { id: string; hostKind?: string }[], workspace
   }
 }
 
-function scopeDeclaration(extra: Record<string, unknown> = {}): Record<string, unknown> {
+function scopeDeclaration(extra: Record<string, unknown> = {}, decisionBasis?: Record<string, unknown>): Record<string, unknown> {
   return {
-    version: 1,
+    version: 2,
     situation: { class: 'substantial', reason: 'multi-file change' },
     mode: 'plan',
     acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] }, ...extra },
+    decisionBasis: decisionBasis ?? {
+      principles: [],
+      rationale: 'Scoped edit touches only src/a.ts with no extra side effects.',
+    },
   };
+}
+
+function makeLedgerPrinciple(id: string, status: LedgerPrinciple['status'], text = `Principle ${id}`): LedgerPrinciple {
+  return {
+    id,
+    version: 1,
+    text,
+    triggerPattern: 'when editing code',
+    action: 'verify first',
+    status,
+    priority: 'P1',
+    scope: 'general',
+    evaluability: 'manual_only',
+    valueScore: 0,
+    adherenceRate: 0,
+    painPreventedCount: 0,
+    derivedFromPainIds: [],
+    ruleIds: [],
+    conflictsWithPrincipleIds: [],
+    createdAt: NOW.toISOString(),
+    updatedAt: NOW.toISOString(),
+  };
+}
+
+async function seedPromptActivation(input: {
+  activationId: string;
+  artifactId: string;
+  targetRef: string;
+  sourcePrincipleId?: string;
+  contentJson: Record<string, unknown>;
+}): Promise<void> {
+  const connection = new SqliteConnection(gov);
+  try {
+    await new SqlitePIArtifactStore(connection).upsertArtifact({
+      artifactId: input.artifactId,
+      artifactKind: 'principle',
+      sourceTaskId: `task-${input.artifactId}`,
+      sourcePrincipleId: input.sourcePrincipleId,
+      sourceRuleId: undefined,
+      lineageArtifactIds: [],
+      validationStatus: 'validated',
+      contentJson: JSON.stringify(input.contentJson),
+      createdAt: NOW.toISOString(),
+      updatedAt: NOW.toISOString(),
+    });
+    await new SqliteActivationStateStore(connection).recordActivation({
+      activationId: input.activationId,
+      idempotencyKey: `${input.activationId}::prompt`,
+      artifactId: input.artifactId,
+      channel: 'prompt',
+      action: 'prompt_activate',
+      targetRef: input.targetRef,
+      activatedAt: NOW.toISOString(),
+      deactivatedAt: null,
+    });
+  } finally {
+    connection.close();
+  }
 }
 
 /** Writes a declaration under the project and returns its project-relative path. */
@@ -226,7 +289,13 @@ describe('pd mode declare', () => {
     const out = parseOnly(result);
     expect(result.exitCode).toBeUndefined();
     expect(result.stderr).toEqual([]);
-    expect(out).toMatchObject({ status: 'declared', revision: 1, acts: ['scope'], scope: ['src/a.ts'], crossCheck: null });
+    expect(out).toMatchObject({
+      status: 'declared',
+      revision: 1,
+      acts: ['scope'],
+      scope: ['src/a.ts'],
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+    });
     expect(out.digest).toMatch(/^[0-9a-f]{64}$/);
     expect(rowCount()).toBe(1);
   });
@@ -265,8 +334,11 @@ describe('pd mode declare', () => {
     expect(out).toMatchObject({
       status: 'declared',
       crossCheck: {
-        investigate: { kind: 'reference', score: 0.5 },
-        verify: { kind: 'command', score: 1 },
+        acts: {
+          investigate: { kind: 'reference', score: 0.5 },
+          verify: { kind: 'command', score: 1 },
+        },
+        principles: { status: 'checked', entries: [] },
       },
     });
 
@@ -1239,5 +1311,249 @@ describe('pd mode declare — declaration file safety (8.2)', () => {
   it('refuses a declaration with a secret in its declared scope and stores nothing', async () => {
     const out = await expectRefusalBothModes('sanitization_invalid', cli(declareArgs(writeDeclaration('secret-scope.json', { ...scopeDeclaration(), acts: { scope: { inScope: [`src/${SECRET}.ts`], outOfScope: ['rest'] } } }))), 1);
     expect(JSON.stringify(out)).not.toContain(SECRET);
+  });
+});
+
+describe('pd mode declare — V2 decisionBasis and principle cross-check (SPEC v0.4 §4.1, §8.1.2)', () => {
+  const ACTIVE_UUID = '11111111-1111-4111-8111-111111111111';
+  const CANDIDATE_UUID = '22222222-2222-4222-8222-222222222222';
+  const CANDIDATE_WITH_ACTIVATION_UUID = '33333333-3333-4333-8333-333333333333';
+  const ARCHIVED_UUID = '44444444-4444-4444-8444-444444444444';
+  const UNKNOWN_UUID = '99999999-9999-4999-8999-999999999999';
+  const LEGACY_TITLE = 'Always verify before edit';
+
+  it('populates crossCheck.principles for diagnose mode (no investigate/verify) across active, inactive, legacy_title and unknown_id', async () => {
+    const stateDir = path.join(gov, '.state');
+    addPrincipleToLedger(stateDir, makeLedgerPrinciple(ACTIVE_UUID, 'active'));
+    addPrincipleToLedger(stateDir, makeLedgerPrinciple(CANDIDATE_UUID, 'candidate'));
+    addPrincipleToLedger(stateDir, makeLedgerPrinciple(CANDIDATE_WITH_ACTIVATION_UUID, 'candidate'));
+    addPrincipleToLedger(stateDir, makeLedgerPrinciple(ARCHIVED_UUID, 'archived'));
+
+    await seedPromptActivation({
+      activationId: 'act-uuid-1',
+      artifactId: 'art-uuid-1',
+      targetRef: `ledger://${CANDIDATE_WITH_ACTIVATION_UUID}`,
+      sourcePrincipleId: CANDIDATE_WITH_ACTIVATION_UUID,
+      contentJson: { principleId: CANDIDATE_WITH_ACTIVATION_UUID, text: 'Active via prompt activation.' },
+    });
+    await seedPromptActivation({
+      activationId: 'act-legacy-1',
+      artifactId: 'art-legacy-1',
+      targetRef: `ledger://${LEGACY_TITLE}`,
+      sourcePrincipleId: LEGACY_TITLE,
+      contentJson: { principleId: LEGACY_TITLE, text: 'Legacy title principle.' },
+    });
+
+    const diagnoseDecl = {
+      version: 2,
+      situation: { class: 'substantial', reason: 'diagnose a flaky test' },
+      mode: 'diagnose',
+      acts: {
+        diagnose: {
+          symptom: 'test fails intermittently with EEXIST',
+          reproduction: 'run vitest twice in parallel',
+          hypotheses: [{ cause: 'shared temp state', check: 'inspect temp path prefix', result: 'collision confirmed' }],
+          nextStep: 'isolate temp directory per test',
+        },
+      },
+      decisionBasis: {
+        principles: [
+          { principleId: ACTIVE_UUID.toUpperCase() },
+          { principleId: CANDIDATE_WITH_ACTIVATION_UUID },
+          { principleId: LEGACY_TITLE },
+          { principleId: CANDIDATE_UUID },
+          { principleId: ARCHIVED_UUID },
+          { principleId: UNKNOWN_UUID },
+        ],
+        rationale: 'Inspecting root cause before touching production code.',
+        readOnly: true,
+      },
+    };
+
+    const result = await run(declareArgs(writeDeclaration('diagnose.json', diagnoseDecl), ['--json']));
+    const out = strictJson(result);
+    expect(result.exitCode).toBeUndefined();
+    expect(result.stderr).toEqual([]);
+    expect(out).toMatchObject({
+      status: 'declared',
+      acts: ['diagnose'],
+      crossCheck: {
+        acts: {},
+        principles: {
+          status: 'checked',
+          entries: [
+            { principleId: ACTIVE_UUID, status: 'active_in_workspace' },
+            { principleId: CANDIDATE_WITH_ACTIVATION_UUID, status: 'active_in_workspace' },
+            { principleId: LEGACY_TITLE, status: 'active_in_workspace' },
+            { principleId: CANDIDATE_UUID, status: 'inactive_in_workspace' },
+            { principleId: ARCHIVED_UUID, status: 'inactive_in_workspace' },
+            { principleId: UNKNOWN_UUID, status: 'unknown_id' },
+          ],
+        },
+      },
+    });
+  });
+
+  it('populates crossCheck.principles for consult mode (no investigate/verify) with overridden conflictResolution', async () => {
+    const stateDir = path.join(gov, '.state');
+    addPrincipleToLedger(stateDir, makeLedgerPrinciple(ACTIVE_UUID, 'active'));
+    const consultDecl = {
+      version: 2,
+      situation: { class: 'high_stakes', reason: 'needs owner sign-off' },
+      mode: 'consult',
+      acts: {
+        escalate: {
+          question: 'Proceed with schema drop?',
+          options: ['Drop now', 'Defer to next release'],
+          recommendation: 'Defer to next release',
+          ifUndecided: 'Keep existing schema intact',
+        },
+      },
+      decisionBasis: {
+        principles: [{ principleId: ACTIVE_UUID, overridden: true }],
+        rationale: 'Escalating to Owner before any destructive action.',
+        conflictResolution: 'Owner requested review before yielding active caution principle.',
+      },
+    };
+
+    const result = await run(declareArgs(writeDeclaration('consult.json', consultDecl), ['--json']));
+    const out = strictJson(result);
+    expect(out).toMatchObject({
+      status: 'declared',
+      acts: ['escalate'],
+      crossCheck: {
+        acts: {},
+        principles: {
+          status: 'checked',
+          entries: [{ principleId: ACTIVE_UUID, status: 'active_in_workspace' }],
+        },
+      },
+    });
+  });
+
+  it('degrades crossCheck.principles to unavailable when the principle ledger schema is unreadable, without blocking declaration', async () => {
+    const db = new Database(resolveStateDbPath(gov));
+    try {
+      // Drop one additive ledger table so readSqlitePrincipleLedgerState sees an incomplete schema (availability.status = 'unreadable').
+      db.exec('DROP TABLE rule_candidate_bindings');
+    } finally {
+      db.close();
+    }
+
+    const decl = scopeDeclaration({}, {
+      principles: [{ principleId: ACTIVE_UUID }],
+      rationale: 'Declaring even though principle ledger is unreadable.',
+    });
+    const file = writeDeclaration('unreadable-ledger.json', decl);
+    const asJson = await run(declareArgs(file, ['--json']));
+    const out = strictJson(asJson);
+    expect(asJson.exitCode).toBeUndefined();
+    expect(out).toMatchObject({
+      status: 'declared',
+      crossCheck: {
+        acts: {},
+        principles: { status: 'unavailable', entries: [] },
+      },
+    });
+
+    const asText = await run(declareArgs(file));
+    expect(asText.exitCode).toBeUndefined();
+    expect(asText.stdout.join('\n')).toContain('Principle cross-check: unavailable');
+  });
+
+  it('degrades crossCheck.principles to unavailable when prompt activation lookup throws, without blocking declaration', async () => {
+    vi.spyOn(SqliteActivationStateStore.prototype, 'listPromptActivations').mockRejectedValueOnce(new Error('activations corrupt'));
+    const decl = scopeDeclaration({}, {
+      principles: [{ principleId: ACTIVE_UUID }],
+      rationale: 'Declaring when activation store query throws an error.',
+    });
+    const result = await run(declareArgs(writeDeclaration('activation-fail.json', decl), ['--json']));
+    const out = strictJson(result);
+    expect(result.exitCode).toBeUndefined();
+    expect(out).toMatchObject({
+      status: 'declared',
+      crossCheck: {
+        acts: {},
+        principles: { status: 'unavailable', entries: [] },
+      },
+    });
+  });
+
+  it('rejects missing decisionBasis, short rationale, and V1 version via the real Commander parser without mutating state.db', async () => {
+    const missingBasis = {
+      version: 2,
+      situation: { class: 'substantial', reason: 'multi-file change' },
+      mode: 'plan',
+      acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['rest'] } },
+    };
+    const r1 = await expectRefusalBothModes('declaration_schema_invalid', cli(declareArgs(writeDeclaration('missing-basis.json', missingBasis))));
+    expect(JSON.stringify(r1.errors)).toContain('decisionBasis');
+
+    const shortRationale = scopeDeclaration({}, { principles: [], rationale: 'too short' });
+    const r2 = await expectRefusalBothModes('declaration_schema_invalid', cli(declareArgs(writeDeclaration('short-rationale.json', shortRationale))));
+    expect(JSON.stringify(r2.errors)).toContain('decisionBasis.rationale');
+
+    const legacyV1 = {
+      version: 1,
+      situation: { class: 'substantial', reason: 'multi-file change' },
+      mode: 'plan',
+      acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['rest'] } },
+    };
+    const r3 = await expectRefusalBothModes('declaration_schema_invalid', cli(declareArgs(writeDeclaration('legacy-v1.json', legacyV1))));
+    expect(JSON.stringify(r3.errors)).toContain('version');
+    expect(rowCount()).toBe(0);
+  });
+
+  it('refuses an unredactable secret or redactable secret in decisionBasis.principles[].principleId without writing to mode_declarations', async () => {
+    const bearer = `Authorization: Bearer ${'Q'.repeat(40)}`;
+    const withBearer = scopeDeclaration({}, {
+      principles: [{ principleId: bearer }],
+      rationale: 'Testing unredactable secret refusal in principleId field.',
+    });
+    const outBearer = await expectRefusalBothModes('sanitization_invalid', cli(declareArgs(writeDeclaration('secret-bearer-id.json', withBearer))), 1);
+    expect(JSON.stringify(outBearer)).not.toContain(bearer);
+
+    const withRedactable = scopeDeclaration({}, {
+      principles: [{ principleId: `ref-${SECRET}` }],
+      rationale: 'Testing redactable secret refusal in principleId field.',
+    });
+    const outSecret = await expectRefusalBothModes('sanitization_invalid', cli(declareArgs(writeDeclaration('secret-id.json', withRedactable))), 1);
+    expect(JSON.stringify(outSecret)).not.toContain(SECRET);
+    expect(rowCount()).toBe(0);
+  });
+
+  it('keeps content_digest invariant when cross_check_json changes for the same V2 declaration', async () => {
+    const decl = scopeDeclaration({}, {
+      principles: [{ principleId: ACTIVE_UUID }],
+      rationale: 'Same declaration declared before and after principle activation.',
+    });
+    const file = writeDeclaration('digest-invariant.json', decl);
+
+    const first = strictJson(await run(declareArgs(file, ['--json'])));
+    expect(first).toMatchObject({
+      status: 'declared',
+      crossCheck: { principles: { status: 'checked', entries: [{ principleId: ACTIVE_UUID, status: 'unknown_id' }] } },
+    });
+
+    addPrincipleToLedger(path.join(gov, '.state'), makeLedgerPrinciple(ACTIVE_UUID, 'active'));
+    const second = strictJson(await run(declareArgs(file, ['--json'])));
+    expect(second).toMatchObject({
+      status: 'declared',
+      crossCheck: { principles: { status: 'checked', entries: [{ principleId: ACTIVE_UUID, status: 'active_in_workspace' }] } },
+    });
+
+    expect(second.digest).toBe(first.digest);
+    const db = new Database(resolveStateDbPath(gov), { readonly: true });
+    try {
+      const rows = db.prepare('SELECT content_digest, cross_check_json FROM mode_declarations ORDER BY revision ASC').all() as {
+        content_digest: string;
+        cross_check_json: string;
+      }[];
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.content_digest).toBe(rows[1]?.content_digest);
+      expect(rows[0]?.cross_check_json).not.toBe(rows[1]?.cross_check_json);
+    } finally {
+      db.close();
+    }
   });
 });

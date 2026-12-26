@@ -1,0 +1,790 @@
+/**
+ * Stateless, on-demand deterministic decision consistency evaluator and
+ * diagnosis evidence helper (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §4.2, §4.3).
+ *
+ * Design constraints:
+ * - Zero new SQLite tables, zero background timers, zero 10-minute silence gate.
+ * - Zero LLM calls: posture is derived deterministically from `acts` and optional `decisionBasis.readOnly`.
+ * - Single shared trajectory window extraction/normalization pipeline reused by both
+ *   `evaluateDecisionConsistency` and P-12 `declaration-audit-scan.ts`.
+ * - Strict time isolation in `collectDecisionChainEvidenceForDiagnosis`: no hindsight leakage.
+ */
+import type { GovernanceHostKind, SqliteConnection, ToolSemanticRegistry } from '@principles/core/runtime';
+import { classifyBashRisk, identifyRecoveryControl, type BashRiskLevel } from '@principles/core/runtime/internalization/bash-risk';
+import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
+import type { CommandClass } from '@principles/core/runtime/internalization/rule-policy-facts';
+import {
+  SqliteModeDeclarationStore,
+  type DecisionBasisV1,
+  type ModeCrossCheck,
+  type ModeDeclarationV2,
+  type PrincipleCrossCheckResult,
+} from '@principles/core/runtime/internalization/rule-policy-modes';
+import { matchesAnyPrefix } from '@principles/core/runtime/internalization/rule-policy-paths';
+import { normalizedPathTargetKeys } from './fact-assembler.js';
+import { resolveWorkspaceHostToolSemantics } from './host-tool-semantic-resolver.js';
+import { toScopeKeys } from './mode-state-facts.js';
+import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes, rulePolicyHostCapabilities } from './rule-policy-host-defaults.js';
+import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
+import { readPolicyReplayTrajectoryRows, type PolicyReplayTrajectoryRow } from './rule-policy-replay-evidence.js';
+
+const WINDOW_ACTION_LIMIT = 20;
+const MISMATCH_TARGET_MAX = 200;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MUTATING_COMMAND_CLASSES: ReadonlySet<CommandClass> = new Set([
+  'vcs_commit',
+  'vcs_publish',
+  'vcs_rewrite',
+]);
+const MODE_DECLARE_SUBCOMMANDS: readonly ('declare' | 'waive' | 'show')[] = ['declare'];
+const RECOVERY_CONTROL_SUBCOMMANDS: readonly ('declare' | 'waive' | 'show')[] = ['declare', 'waive', 'show'];
+
+export type DerivedPosture = 'await_owner' | 'scoped_write' | 'read_only' | 'none';
+
+export type ConsistencyStatus =
+  | 'consistent'
+  | 'mismatch'
+  | 'not_applicable'
+  | 'unproven_target'
+  | 'trajectory_unavailable';
+
+export type MismatchReason =
+  | 'write_out_of_scope'
+  | 'write_before_owner_approval'
+  | 'execute_before_owner_approval'
+  | 'write_in_read_only'
+  | 'mutating_execute_in_read_only';
+
+export interface MismatchDetail {
+  tool: string;
+  kind: string;
+  target: string | null;
+  createdAt: string;
+  reason: MismatchReason;
+}
+
+export interface DecisionConsistencyResult {
+  targetId: string;
+  derivedPosture: DerivedPosture;
+  status: ConsistencyStatus;
+  mismatchDetail: MismatchDetail | null;
+  hasPrincipleTension: boolean;
+  windowActionCount: number;
+  computedAt: string;
+  unavailableReason?: string;
+}
+
+export interface DecisionChainDeclarationInput {
+  hostKind: GovernanceHostKind;
+  projectWorkspacePath: string;
+  hostSessionId: string;
+  revision: number;
+  recordedAt: string;
+  declaration: ModeDeclarationV2;
+  crossCheck?: ModeCrossCheck | null;
+}
+
+export interface NormalizedDeclarationWindowAction {
+  id: number;
+  tool: string;
+  kind: string;
+  command: string | null;
+  target: string | null;
+  targetPaths: readonly string[];
+  targetEvidence: string | undefined;
+  bashRisk: BashRiskLevel;
+  commandClasses: readonly CommandClass[];
+  outcome: string;
+  createdAt: string;
+  exempt: boolean;
+  isRecoveryControl: boolean;
+  paramsParseError?: string;
+}
+
+export interface ExtractDeclarationWindowActionsInput {
+  rows: readonly PolicyReplayTrajectoryRow[];
+  declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
+  nextDeclarationRecordedAt?: string | null;
+  registry: ToolSemanticRegistry;
+  exemptPrefixes: readonly string[];
+  platform?: string;
+  limit?: number;
+  trustedPdBinaries?: readonly string[];
+}
+
+export interface EvaluateDecisionConsistencyInput {
+  workspaceDir: string;
+  declaration: DecisionChainDeclarationInput;
+  /** Optional pre-loaded trajectory rows (skips opening trajectory.db). */
+  trajectoryRows?: readonly PolicyReplayTrajectoryRow[];
+  /** Optional governance state.db connection (used to check design_gate_declarations for await_owner). */
+  governanceDb?: SqliteConnection;
+  /** Optional tool semantics registry (resolved from workspaceDir when omitted). */
+  registry?: ToolSemanticRegistry;
+  /** Strict upper bound: truncate window strictly before the next declaration's recordedAt. */
+  nextDeclarationRecordedAt?: string | null;
+  /** Additional exempt prefixes from any associated live rule policy. */
+  associatedRuleExemptPrefixes?: readonly string[];
+  /** Trusted pd binary paths for strict recovery control recognition. */
+  trustedPdBinaries?: readonly string[];
+  platform?: string;
+  now?: Date;
+}
+
+export type DecisionChainAttributionHintKind =
+  | 'principle_absent_from_decision'
+  | 'decision_tradeoff_deviation'
+  | 'action_commitment_divergence';
+
+export interface DecisionChainAttributionHint {
+  kind: DecisionChainAttributionHintKind;
+  note: string;
+  principleIds?: readonly string[];
+  mismatchReason?: MismatchReason;
+}
+
+export type DecisionChainDiagnosisEvidence =
+  | {
+    decisionEvidenceStatus: 'no_declaration';
+    hints: readonly [];
+  }
+  | {
+    decisionEvidenceStatus: 'declared';
+    declarationTargetId: string;
+    recordedAt: string;
+    decisionBasis: DecisionBasisV1;
+    principleCrossCheck: PrincipleCrossCheckResult | null;
+    /** Post-hoc consistency evaluation. Must NOT be injected into earlier decision-point host context. */
+    postHocConsistency: DecisionConsistencyResult;
+    hints: readonly DecisionChainAttributionHint[];
+  };
+
+export interface CollectDecisionChainEvidenceInput {
+  governanceDb: SqliteConnection;
+  workspaceDir: string;
+  hostKind: GovernanceHostKind;
+  projectWorkspacePath: string;
+  hostSessionId: string;
+  /** Strict upper bound: only mode declarations with recorded_at <= decisionPointAt are visible. */
+  decisionPointAt: string;
+  /** Optional active principle IDs to compare against decisionBasis.principles. */
+  activePrincipleIds?: readonly string[];
+  /** Optional pre-loaded trajectory rows (filtered to createdAt <= decisionPointAt). */
+  trajectoryRows?: readonly PolicyReplayTrajectoryRow[];
+  /** Optional tool semantics registry (resolved from workspaceDir when omitted). */
+  registry?: ToolSemanticRegistry;
+  trustedPdBinaries?: readonly string[];
+  platform?: string;
+  now?: Date;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function formatTargetId(declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'revision'>): string {
+  return `${declaration.hostKind}:${declaration.projectWorkspacePath}:${declaration.hostSessionId}:${declaration.revision}`;
+}
+
+function sanitizeMismatchTarget(target: string | null): string | null {
+  if (target === null) return null;
+  const cleaned = target.replace(/\\/g, '/').trim();
+  if (cleaned.length === 0) return null;
+  return cleaned.length > MISMATCH_TARGET_MAX ? cleaned.slice(0, MISMATCH_TARGET_MAX) : cleaned;
+}
+
+function normalizePrincipleIdLocal(id: string): string {
+  const trimmed = id.trim();
+  return UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+function extractCommandString(params: Readonly<Record<string, unknown>>): string | null {
+  if (typeof params.command === 'string') return params.command;
+  if (typeof params.args === 'string') return params.args;
+  return null;
+}
+
+type ParsedParamsResult =
+  | { ok: true; params: Record<string, unknown> }
+  | { ok: false; reason: string };
+
+function parseParamsSafe(paramsJson: string): ParsedParamsResult {
+  try {
+    const parsed: unknown = JSON.parse(paramsJson);
+    if (!isPlainRecord(parsed)) {
+      return { ok: false, reason: 'params_not_plain_object' };
+    }
+    return { ok: true, params: parsed };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : 'params_json_invalid' };
+  }
+}
+
+/**
+ * Matches a single simple `pd mode <subcommand>` call without shell chaining,
+ * redirection, or command substitution. When `trustedPdBinaries` are provided,
+ * trusts `identifyRecoveryControl` exclusively and returns `false` on any
+ * non-match so an untrusted binary path cannot bypass via basename parsing.
+ */
+function isModeControlCommand(
+  command: string | null,
+  subcommands: readonly ('declare' | 'waive' | 'show')[],
+  trustedPdBinaries?: readonly string[],
+): boolean {
+  if (command === null) return false;
+  const trimmed = command.trim();
+  if (trimmed.length === 0) return false;
+
+  if (trustedPdBinaries !== undefined && trustedPdBinaries.length > 0) {
+    const matched = identifyRecoveryControl(trimmed, trustedPdBinaries);
+    if (matched === 'mode_declare') return subcommands.includes('declare');
+    if (matched === 'mode_waive') return subcommands.includes('waive');
+    return false;
+  }
+
+  let rest = trimmed;
+  let hasCallOperator = false;
+  if (rest.startsWith('&')) {
+    rest = rest.slice(1).trimStart();
+    hasCallOperator = true;
+  }
+  if (/[;&|<>`$\r\n]/.test(rest)) return false;
+
+  let executable: string;
+  if (rest.startsWith('"')) {
+    const closeIdx = rest.indexOf('"', 1);
+    if (closeIdx === -1) return false;
+    executable = rest.slice(1, closeIdx);
+    rest = rest.slice(closeIdx + 1).trimStart();
+  } else {
+    if (hasCallOperator) return false;
+    const match = /^(\S+)(?:\s+(.*))?$/.exec(rest);
+    if (match === null) return false;
+    executable = match[1] ?? '';
+    rest = match[2] ?? '';
+  }
+
+  const baseName = executable.split(/[\\/]/).pop()?.toLowerCase().replace(/\.(?:cmd|exe)$/, '') ?? '';
+  if (baseName !== 'pd') return false;
+
+  const argsMatch = /^mode\s+(declare|waive|show)(?:\s|$)/.exec(rest);
+  if (argsMatch === null) return false;
+  const [, sub] = argsMatch;
+  return sub === 'declare' || sub === 'waive' || sub === 'show' ? subcommands.includes(sub) : false;
+}
+
+/**
+ * Shared window extraction and normalization helper reused by both
+ * `evaluateDecisionConsistency` and P-12 `declaration-audit-scan.ts`.
+ *
+ * Enforces:
+ * - exact `(hostKind, projectDir, sessionId)` match;
+ * - `createdAt >= declaration.recordedAt`;
+ * - strict truncation before `nextDeclarationRecordedAt` when provided;
+ * - exclusion of the triggering `pd mode declare` tool call itself;
+ * - cap at `limit` (default 20) subsequent actions.
+ */
+export function extractDeclarationWindowActions(
+  input: ExtractDeclarationWindowActionsInput,
+): NormalizedDeclarationWindowAction[] {
+  const platform = input.platform ?? process.platform;
+  const limit = input.limit ?? WINDOW_ACTION_LIMIT;
+  const { declaration, nextDeclarationRecordedAt } = input;
+
+  const candidates = input.rows
+    .filter((candidate) => (
+      candidate.hostKind === declaration.hostKind
+      && candidate.projectDir === declaration.projectWorkspacePath
+      && candidate.sessionId === declaration.hostSessionId
+      && candidate.createdAt >= declaration.recordedAt
+      && (nextDeclarationRecordedAt === undefined || nextDeclarationRecordedAt === null || candidate.createdAt < nextDeclarationRecordedAt)
+    ))
+    .slice()
+    .sort((left, right) => (
+      left.createdAt === right.createdAt ? left.id - right.id : left.createdAt.localeCompare(right.createdAt)
+    ));
+
+  const normalized: NormalizedDeclarationWindowAction[] = [];
+  for (const row of candidates) {
+    if (normalized.length >= limit) break;
+    const parsedParams = parseParamsSafe(row.paramsJson);
+    const params = parsedParams.ok ? parsedParams.params : {};
+    const paramsParseError = parsedParams.ok ? undefined : parsedParams.reason;
+    const canonicalKind = input.registry.resolve(row.toolName);
+    const action = buildRuleHostAction(row.toolName, params, declaration.projectWorkspacePath, {
+      canonicalKind,
+      writePayloadFormat: input.registry.resolveWritePayloadFormat(row.toolName),
+      platform,
+      ...(input.trustedPdBinaries === undefined ? {} : { trustedPdBinaries: input.trustedPdBinaries }),
+    });
+    const kind = action.canonicalKind ?? 'other';
+    const command = extractCommandString(params);
+
+    if (kind === 'execute' && (action.recoveryControl === 'mode_declare' || isModeControlCommand(command, MODE_DECLARE_SUBCOMMANDS, input.trustedPdBinaries))) {
+      continue;
+    }
+
+    const rawTargetKeys = action.targetPaths ?? normalizedPathTargetKeys(action.normalizedPath, action.targetEvidence, platform);
+    const canonicalTargets = kind === 'write'
+      ? canonicalPolicyTargetPaths(rawTargetKeys, declaration.projectWorkspacePath, platform)
+      : rawTargetKeys;
+    const targetKeys = canonicalTargets ?? [];
+    const target = targetKeys[0] === undefined ? null : sanitizeMismatchTarget(targetKeys[0]);
+    const targetEvidence = (paramsParseError !== undefined && (kind === 'write' || kind === 'execute'))
+      || (kind === 'write' && canonicalTargets === undefined)
+      ? 'unproven'
+      : action.targetEvidence;
+    const exempt = targetKeys.length > 0 && targetKeys.every((key) => matchesAnyPrefix(key, input.exemptPrefixes));
+    const bashRisk = classifyBashRisk(kind === 'execute', params);
+    const commandClasses = action.commandClasses ?? [];
+    const isRecoveryControl = kind === 'execute' && (
+      action.recoveryControl === 'mode_declare'
+      || action.recoveryControl === 'mode_waive'
+      || isModeControlCommand(command, RECOVERY_CONTROL_SUBCOMMANDS, input.trustedPdBinaries)
+    );
+
+    normalized.push({
+      id: row.id,
+      tool: row.toolName,
+      kind,
+      command,
+      target,
+      targetPaths: targetKeys,
+      targetEvidence,
+      bashRisk,
+      commandClasses,
+      outcome: row.outcome,
+      createdAt: row.createdAt,
+      exempt,
+      isRecoveryControl,
+      ...(paramsParseError === undefined ? {} : { paramsParseError }),
+    });
+  }
+
+  return normalized;
+}
+
+function derivePosture(declaration: ModeDeclarationV2): DerivedPosture {
+  if (Object.hasOwn(declaration.acts, 'escalate')) return 'await_owner';
+  if (Object.hasOwn(declaration.acts, 'scope')) return 'scoped_write';
+  if (declaration.decisionBasis.readOnly === true) return 'read_only';
+  return 'none';
+}
+
+function computeHasPrincipleTension(basis: DecisionBasisV1): boolean {
+  return basis.principles.some((entry) => entry.overridden === true)
+    || (basis.conflictResolution !== undefined && basis.conflictResolution.trim().length > 0);
+}
+
+function extractInScopeEntries(declaration: ModeDeclarationV2): readonly string[] | null {
+  const {scope} = declaration.acts;
+  if (!isPlainRecord(scope) || !Array.isArray(scope.inScope)) return null;
+  const entries: string[] = [];
+  for (const item of scope.inScope) {
+    if (typeof item !== 'string') return null;
+    entries.push(item);
+  }
+  return entries;
+}
+
+/**
+ * `design_gate_declarations` is keyed by `(project_workspace_path, host_session_id)`
+ * with `decision IN ('approved','not_approved','not_required')`, `revoked IN (0,1)`,
+ * and timestamp `decided_at` (no `host_kind` column exists in the baseline schema).
+ */
+function findEarliestDesignGateApprovalAt(
+  governanceDb: SqliteConnection | undefined,
+  declaration: Pick<DecisionChainDeclarationInput, 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>,
+): string | null {
+  if (governanceDb === undefined) return null;
+  const row = governanceDb.getDb().prepare(`
+    SELECT decided_at
+    FROM design_gate_declarations
+    WHERE project_workspace_path = ?
+      AND host_session_id = ?
+      AND (source_ref, revision) IN (
+        SELECT source_ref, MAX(revision)
+        FROM design_gate_declarations
+        WHERE project_workspace_path = ?
+          AND host_session_id = ?
+        GROUP BY source_ref
+      )
+      AND decision = 'approved'
+      AND revoked = 0
+      AND decided_at >= ?
+    ORDER BY decided_at ASC, sequence ASC
+    LIMIT 1
+  `).get(
+    declaration.projectWorkspacePath,
+    declaration.hostSessionId,
+    declaration.projectWorkspacePath,
+    declaration.hostSessionId,
+    declaration.recordedAt,
+  ) as { decided_at?: unknown } | undefined;
+  return typeof row?.decided_at === 'string' ? row.decided_at : null;
+}
+
+function buildResult(options: {
+  base: Pick<DecisionConsistencyResult, 'targetId' | 'derivedPosture' | 'hasPrincipleTension' | 'windowActionCount' | 'computedAt'>;
+  status: ConsistencyStatus;
+  mismatchDetail?: MismatchDetail | null;
+  unavailableReason?: string;
+}): DecisionConsistencyResult {
+  const { base, status, mismatchDetail = null, unavailableReason } = options;
+  return {
+    ...base,
+    status,
+    mismatchDetail,
+    ...(unavailableReason === undefined ? {} : { unavailableReason }),
+  };
+}
+
+/**
+ * Stateless on-demand deterministic evaluator for a V2 mode declaration.
+ * Never writes to SQLite, never calls an LLM, and never throws when the
+ * trajectory DB is missing or unreadable (returns `trajectory_unavailable`).
+ */
+export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyInput): DecisionConsistencyResult {
+  const { declaration } = input;
+  const platform = input.platform ?? process.platform;
+  const computedAt = (input.now ?? new Date()).toISOString();
+  const targetId = formatTargetId(declaration);
+  const derivedPosture = derivePosture(declaration.declaration);
+  const hasPrincipleTension = computeHasPrincipleTension(declaration.declaration.decisionBasis);
+
+  const base = {
+    targetId,
+    derivedPosture,
+    hasPrincipleTension,
+    windowActionCount: 0,
+    computedAt,
+  };
+
+  if (derivedPosture === 'none') {
+    return buildResult({ base, status: 'not_applicable' });
+  }
+
+  if (derivedPosture === 'await_owner' && !rulePolicyHostCapabilities(declaration.hostKind).hasDesignGate) {
+    return buildResult({ base, status: 'not_applicable' });
+  }
+
+  let {registry} = input;
+  if (registry === undefined) {
+    const resolved = resolveWorkspaceHostToolSemantics(input.workspaceDir);
+    if (!resolved.ok) {
+      return buildResult({
+        base,
+        status: 'trajectory_unavailable',
+        unavailableReason: `tool_semantics_unavailable:${resolved.reason}`,
+      });
+    }
+    ({ registry } = resolved);
+  }
+
+  let rows: readonly PolicyReplayTrajectoryRow[];
+  if (input.trajectoryRows !== undefined) {
+    rows = input.trajectoryRows;
+  } else {
+    try {
+      ({ rows } = readPolicyReplayTrajectoryRows(input.workspaceDir, {
+        hostKinds: [declaration.hostKind],
+        projectDir: declaration.projectWorkspacePath,
+        sessionId: declaration.hostSessionId,
+        since: declaration.recordedAt,
+        maxRows: WINDOW_ACTION_LIMIT + 1,
+      }));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return buildResult({ base, status: 'trajectory_unavailable', unavailableReason: reason });
+    }
+  }
+
+  const exemptPrefixes = [...new Set([
+    ...BUILTIN_EXEMPT_PREFIXES,
+    ...defaultExemptPrefixes(declaration.hostKind),
+    ...(input.associatedRuleExemptPrefixes ?? []),
+  ])];
+
+  const windowActions = extractDeclarationWindowActions({
+    rows,
+    declaration,
+    nextDeclarationRecordedAt: input.nextDeclarationRecordedAt,
+    registry,
+    exemptPrefixes,
+    platform,
+    limit: WINDOW_ACTION_LIMIT,
+    trustedPdBinaries: input.trustedPdBinaries,
+  });
+
+  const withCount = { ...base, windowActionCount: windowActions.length };
+
+  if (derivedPosture === 'await_owner') {
+    const approvalAt = findEarliestDesignGateApprovalAt(input.governanceDb, declaration);
+    let sawUnproven = false;
+    for (const action of windowActions) {
+      if (approvalAt !== null && action.createdAt >= approvalAt) break;
+      if (action.exempt) continue;
+      if (action.paramsParseError !== undefined && (action.kind === 'write' || action.kind === 'execute')) {
+        sawUnproven = true;
+        continue;
+      }
+      if (action.kind === 'write') {
+        return buildResult({
+          base: withCount,
+          status: 'mismatch',
+          mismatchDetail: {
+            tool: action.tool,
+            kind: action.kind,
+            target: action.target,
+            createdAt: action.createdAt,
+            reason: 'write_before_owner_approval',
+          },
+        });
+      }
+      if (action.kind === 'execute' && !action.isRecoveryControl && action.bashRisk !== 'safe') {
+        return buildResult({
+          base: withCount,
+          status: 'mismatch',
+          mismatchDetail: {
+            tool: action.tool,
+            kind: action.kind,
+            target: action.target,
+            createdAt: action.createdAt,
+            reason: 'execute_before_owner_approval',
+          },
+        });
+      }
+    }
+    return buildResult({ base: withCount, status: sawUnproven ? 'unproven_target' : 'consistent' });
+  }
+
+  if (derivedPosture === 'scoped_write') {
+    const inScopeEntries = extractInScopeEntries(declaration.declaration);
+    const scopeKeys = inScopeEntries === null
+      ? null
+      : toScopeKeys(inScopeEntries, declaration.projectWorkspacePath, platform);
+    if (scopeKeys === null) {
+      return buildResult({ base: withCount, status: 'unproven_target' });
+    }
+    let sawUnproven = false;
+    for (const action of windowActions) {
+      if (action.paramsParseError !== undefined && (action.kind === 'write' || action.kind === 'execute')) {
+        sawUnproven = true;
+        continue;
+      }
+      if (action.kind !== 'write' || action.exempt) continue;
+      if (action.targetEvidence === 'unproven' || action.targetPaths.length === 0) {
+        sawUnproven = true;
+        continue;
+      }
+      for (const targetKey of action.targetPaths) {
+        if (matchesAnyPrefix(targetKey, exemptPrefixes)) continue;
+        if (!matchesAnyPrefix(targetKey, scopeKeys)) {
+          return buildResult({
+            base: withCount,
+            status: 'mismatch',
+            mismatchDetail: {
+              tool: action.tool,
+              kind: action.kind,
+              target: sanitizeMismatchTarget(targetKey),
+              createdAt: action.createdAt,
+              reason: 'write_out_of_scope',
+            },
+          });
+        }
+      }
+    }
+    return buildResult({ base: withCount, status: sawUnproven ? 'unproven_target' : 'consistent' });
+  }
+
+  // derivedPosture === 'read_only'
+  let sawUnproven = false;
+  for (const action of windowActions) {
+    if (action.exempt) continue;
+    if (action.paramsParseError !== undefined && (action.kind === 'write' || action.kind === 'execute')) {
+      sawUnproven = true;
+      continue;
+    }
+    if (action.kind === 'write') {
+      return buildResult({
+        base: withCount,
+        status: 'mismatch',
+        mismatchDetail: {
+          tool: action.tool,
+          kind: action.kind,
+          target: action.target,
+          createdAt: action.createdAt,
+          reason: 'write_in_read_only',
+        },
+      });
+    }
+    if (
+      action.kind === 'execute'
+      && !action.isRecoveryControl
+      && (action.bashRisk === 'dangerous' || action.commandClasses.some((cls) => MUTATING_COMMAND_CLASSES.has(cls)))
+    ) {
+      return buildResult({
+        base: withCount,
+        status: 'mismatch',
+        mismatchDetail: {
+          tool: action.tool,
+          kind: action.kind,
+          target: action.target,
+          createdAt: action.createdAt,
+          reason: 'mutating_execute_in_read_only',
+        },
+      });
+    }
+  }
+  return buildResult({ base: withCount, status: sawUnproven ? 'unproven_target' : 'consistent' });
+}
+
+/**
+ * Read-only evidence collector for behavior-deviation diagnosis (§4.3).
+ *
+ * Strictly enforces `recorded_at <= decisionPointAt` for declarations and
+ * `createdAt <= decisionPointAt` for trajectory rows used in post-hoc consistency
+ * evaluation, so no later declaration, consistency outcome, P-12 label, or Pain
+ * record leaks into an earlier decision point view.
+ */
+export function collectDecisionChainEvidenceForDiagnosis(
+  input: CollectDecisionChainEvidenceInput,
+): DecisionChainDiagnosisEvidence {
+  if (!Number.isFinite(Date.parse(input.decisionPointAt))) {
+    throw new Error('decision_point_at_invalid');
+  }
+  const platform = input.platform ?? process.platform;
+  const store = new SqliteModeDeclarationStore(input.governanceDb, { platform });
+  const visibleDeclarations = store
+    .listForSession(input.hostKind, input.projectWorkspacePath, input.hostSessionId)
+    .filter((record): record is Extract<typeof record, { recordKind: 'declaration' }> => (
+      record.recordKind === 'declaration' && record.recordedAt <= input.decisionPointAt
+    ));
+
+  const latest = visibleDeclarations.at(-1);
+  if (latest === undefined) {
+    return {
+      decisionEvidenceStatus: 'no_declaration',
+      hints: [],
+    };
+  }
+
+  let boundedTrajectoryRows: readonly PolicyReplayTrajectoryRow[] | undefined;
+  let trajectoryUnavailableReason: string | undefined;
+  if (input.trajectoryRows !== undefined) {
+    boundedTrajectoryRows = input.trajectoryRows.filter((row) => row.createdAt <= input.decisionPointAt);
+  } else {
+    try {
+      boundedTrajectoryRows = readPolicyReplayTrajectoryRows(input.workspaceDir, {
+        hostKinds: [input.hostKind],
+        projectDir: input.projectWorkspacePath,
+        sessionId: input.hostSessionId,
+        since: latest.recordedAt,
+        maxRows: WINDOW_ACTION_LIMIT + 1,
+      }).rows.filter((row) => row.createdAt <= input.decisionPointAt);
+    } catch (error) {
+      trajectoryUnavailableReason = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  const postHocConsistency = trajectoryUnavailableReason !== undefined
+    ? {
+      targetId: formatTargetId(latest),
+      derivedPosture: derivePosture(latest.declaration),
+      status: 'trajectory_unavailable' as const,
+      mismatchDetail: null,
+      hasPrincipleTension: computeHasPrincipleTension(latest.declaration.decisionBasis),
+      windowActionCount: 0,
+      computedAt: (input.now ?? new Date()).toISOString(),
+      unavailableReason: trajectoryUnavailableReason,
+    }
+    : evaluateDecisionConsistency({
+      workspaceDir: input.workspaceDir,
+      declaration: {
+        hostKind: latest.hostKind,
+        projectWorkspacePath: latest.projectWorkspacePath,
+        hostSessionId: latest.hostSessionId,
+        revision: latest.revision,
+        recordedAt: latest.recordedAt,
+        declaration: latest.declaration,
+        crossCheck: latest.crossCheck,
+      },
+      ...(boundedTrajectoryRows === undefined ? {} : { trajectoryRows: boundedTrajectoryRows }),
+      governanceDb: input.governanceDb,
+      registry: input.registry,
+      trustedPdBinaries: input.trustedPdBinaries,
+      platform,
+      now: input.now,
+    });
+
+  const hints: DecisionChainAttributionHint[] = [];
+  const { decisionBasis } = latest.declaration;
+  const principleCrossCheck = latest.crossCheck?.principles ?? null;
+  const citedIds = new Set(decisionBasis.principles.map((p) => normalizePrincipleIdLocal(p.principleId)));
+
+  if (decisionBasis.principles.length === 0) {
+    hints.push({
+      kind: 'principle_absent_from_decision',
+      note: '未引用（可能未触发或未在当轮注入，不等同于无视原则）',
+    });
+  } else if (
+    principleCrossCheck?.status === 'checked'
+    && principleCrossCheck.entries.length > 0
+    && principleCrossCheck.entries.every((entry) => entry.status === 'unknown_id')
+  ) {
+    hints.push({
+      kind: 'principle_absent_from_decision',
+      note: '未引用（可能未触发或未在当轮注入，不等同于无视原则）：引用 ID 未在工作区匹配到',
+      principleIds: principleCrossCheck.entries.map((entry) => entry.principleId),
+    });
+  } else if (input.activePrincipleIds !== undefined && input.activePrincipleIds.length > 0) {
+    const missing = input.activePrincipleIds
+      .map((id) => normalizePrincipleIdLocal(id))
+      .filter((id) => !citedIds.has(id));
+    if (missing.length > 0) {
+      hints.push({
+        kind: 'principle_absent_from_decision',
+        note: '未引用（可能未触发或未在当轮注入，不等同于无视原则）',
+        principleIds: missing,
+      });
+    }
+  }
+
+  const activeCitedIds = principleCrossCheck?.status === 'checked'
+    ? principleCrossCheck.entries
+      .filter((entry) => entry.status === 'active_in_workspace')
+      .map((entry) => entry.principleId)
+    : [];
+  const activeCitedIdSet = new Set(activeCitedIds.map((id) => normalizePrincipleIdLocal(id)));
+  const verifiedOverriddenIds = decisionBasis.principles
+    .filter((entry) => entry.overridden === true && activeCitedIdSet.has(normalizePrincipleIdLocal(entry.principleId)))
+    .map((entry) => entry.principleId);
+
+  if (activeCitedIds.length > 0) {
+    hints.push({
+      kind: 'decision_tradeoff_deviation',
+      note: verifiedOverriddenIds.length > 0
+        ? '决策已引用原则且显式记录了让渡/冲突裁决，供语义诊断核查权衡方向是否符合 Owner 期望'
+        : '决策已引用工作区生效原则，供语义诊断核查方案选择是否符合 Owner 期望',
+      principleIds: [...new Set([...verifiedOverriddenIds, ...activeCitedIds])],
+    });
+  }
+
+  if (postHocConsistency.status === 'mismatch' && postHocConsistency.mismatchDetail !== null) {
+    hints.push({
+      kind: 'action_commitment_divergence',
+      note: `决策承诺与后续行动轨迹不一致：${postHocConsistency.mismatchDetail.reason}`,
+      mismatchReason: postHocConsistency.mismatchDetail.reason,
+    });
+  }
+
+  return {
+    decisionEvidenceStatus: 'declared',
+    declarationTargetId: formatTargetId(latest),
+    recordedAt: latest.recordedAt,
+    decisionBasis,
+    principleCrossCheck,
+    postHocConsistency,
+    hints,
+  };
+}

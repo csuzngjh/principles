@@ -4156,6 +4156,74 @@
       "crossCheckUnavailable": "Cross-check unavailable or nothing checkable; this is not a zero score.",
       "auditReason": "Audit reason",
       "declarationRaw": "Raw declaration",
+      "derivedPosture": {
+        "await_owner": "Awaiting owner approval",
+        "scoped_write": "Scoped write",
+        "read_only": "Read-only commitment",
+        "none": "No explicit posture"
+      },
+      "consistencyStatus": {
+        "consistent": "Consistent with trajectory",
+        "mismatch": "Mismatch detected",
+        "not_applicable": "Not applicable",
+        "unproven_target": "Target path unproven",
+        "trajectory_unavailable": "Trajectory unavailable"
+      },
+      "mismatchReason": {
+        "write_out_of_scope": "Write outside declared scope",
+        "write_before_owner_approval": "Write before owner approval",
+        "execute_before_owner_approval": "Mutating command before owner approval",
+        "write_in_read_only": "Write during read-only commitment",
+        "mutating_execute_in_read_only": "Mutating command during read-only commitment"
+      },
+      "principleStatus": {
+        "active_in_workspace": "Active in workspace",
+        "inactive_in_workspace": "Inactive in workspace",
+        "unknown_id": "Unmatched principle",
+        "unavailable": "Status unavailable"
+      },
+      "crossCheckKind": {
+        "reference": "Reference check",
+        "command": "Command check"
+      },
+      "principleCheckUnavailable": "Principle check unavailable",
+      "decisionChain": {
+        "title": "3-step causal summary",
+        "stepBasis": "Principle basis",
+        "stepDecision": "Decision & commitment",
+        "stepConsistency": "Consistency result",
+        "noPrinciplesCited": "No applicable principles cited",
+        "overriddenBadge": "Overridden",
+        "rationaleLabel": "Rationale",
+        "postureLabel": "Derived posture",
+        "conflictResolutionLabel": "Conflict resolution",
+        "tensionBadge": "Principle tension",
+        "windowCount": "Checked {{count}} subsequent step(s)",
+        "mismatchTool": "Offending tool",
+        "mismatchTarget": "Target",
+        "mismatchReasonLabel": "Reason",
+        "mismatchTime": "Occurred at",
+        "unknownTarget": "No target recorded",
+        "viewPrinciple": "View principle",
+        "viewOverriddenPrinciple": "View overridden principle",
+        "reviewAssociatedRule": "Review associated rule",
+        "labelDeviation": "Mark as deviation",
+        "crossCheckActsTitle": "Act evidence cross-check"
+      },
+      "decisionBasisSummary": {
+        "title": "7-day mode decision basis",
+        "scopeNote": "Covers only key decisions recorded via mode declarations",
+        "empty": "No mode declaration decisions recorded in the past 7 days.",
+        "unavailable": "7-day decision basis summary is currently unavailable.",
+        "declarations": "{{count}} declaration(s)",
+        "consistencyRate": "Checkable consistency {{rate}} ({{consistent}}/{{checkable}})",
+        "noCheckable": "No checkable declarations yet",
+        "mismatchCount": "{{count}} mismatch(es)",
+        "tensionCount": "{{count}} with tension",
+        "topPrinciples": "Cited principles",
+        "principleStat": "{{label}} · {{citations}} citation(s)",
+        "principleStatWithOverride": "{{label}} · {{citations}} citation(s) ({{overrides}} overridden)"
+      },
       "impact": {
         "turnEndUnexecutable": "{{count}} verdict(s) after the reply ended called for a block. The reply was already out: the current level cannot stop it, and no follow-up was requested.",
         "turnEnd": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s). Whether the agent then did it, or will do it unprompted next time, is not known yet.",

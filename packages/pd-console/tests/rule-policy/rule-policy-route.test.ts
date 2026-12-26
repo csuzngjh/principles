@@ -4,6 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { SqliteConnection } from '@principles/core/runtime';
+import { SqliteDecisionLedgerStore, SqliteModeDeclarationStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { handleRulePolicyRoute } from '../../src/server/routes/rule-policy.js';
 
 function workspace(): string {
@@ -33,8 +35,8 @@ function workspace(): string {
   return dir;
 }
 
-async function invoke(route: string, method: string, body?: unknown, rawBody = false): Promise<{ status: number; json: Record<string, unknown> }> {
-  const dir = workspace();
+async function invoke(route: string, method: string, body?: unknown, rawBody = false, existingDir?: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  const dir = existingDir ?? workspace();
   const server: Server = createServer((req, res) => {
     void handleRulePolicyRoute(req, res, { workspaceDir: dir, subPath: route, ownerActor: null });
   });
@@ -59,6 +61,48 @@ describe('rule-policy production route boundary', () => {
     const data = result.json.data as Record<string, unknown>;
     expect(Array.isArray(data.unavailable)).toBe(true);
     expect(JSON.stringify(data.unavailable)).toContain('state.db missing');
+    expect(data.decisionBasisSummary).toMatchObject({ totalDeclarations: 0, checkableCount: 0, consistentRate: null });
+  });
+
+  it('exposes enriched V2 declaration DTO and 7-day decisionBasisSummary on /overview', async () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    const connection = new SqliteConnection(dir);
+    const now = new Date();
+    new SqliteDecisionLedgerStore(connection).recordDecision({
+      ruleId: 'policy_route_1', ruleLineageId: 'lineage-route', artifactId: 'artifact-route', activationId: 'activation-route',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-route', toolCallId: 'call-1',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['scope'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: true,
+    }, new Date(now.getTime() - 60_000));
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-route', now,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'routine', reason: 'route dto check' },
+        mode: 'plan',
+        acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] } },
+        decisionBasis: { principles: [], rationale: 'Checking route DTO projection for V2 declaration.' },
+      },
+    });
+    connection.close();
+
+    const result = await invoke('/overview', 'GET', undefined, false, dir);
+    expect(result.status).toBe(200);
+    expect(result.json.success).toBe(true);
+    const data = result.json.data as Record<string, unknown>;
+    expect(data.decisionBasisSummary).toMatchObject({ totalDeclarations: 1 });
+    const sessions = data.sessions as Array<Record<string, unknown>>;
+    const declarations = sessions[0]?.declarations as Array<Record<string, unknown>>;
+    expect(declarations[0]).toMatchObject({
+      hasAssociatedRule: true,
+      associatedRuleLineageId: 'lineage-route',
+      decisionBasis: { rationale: 'Checking route DTO projection for V2 declaration.' },
+      principleCrossCheck: { status: 'checked', entries: [] },
+      resolvedPrinciples: [],
+      consistency: { derivedPosture: 'scoped_write' },
+    });
   });
 
   it('refuses strictness writes without Owner authentication with a structured nextAction', async () => {
