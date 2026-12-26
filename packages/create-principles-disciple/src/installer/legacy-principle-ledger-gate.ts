@@ -109,8 +109,12 @@ export class LegacyLedgerMaintenance {
   async prepare(): Promise<void> {
     if (hasLedgerMaintenanceMarker(this.pdHome)) {
       const record: unknown = JSON.parse(fs.readFileSync(this.marker, 'utf8'));
-      if (record === null || typeof record !== 'object' || typeof (record as MaintenanceRecord).enabledBefore !== 'boolean' || typeof (record as MaintenanceRecord).committed !== 'boolean' || typeof (record as MaintenanceRecord).installerPid !== 'number' || !Number.isInteger((record as MaintenanceRecord).installerPid) || (record as MaintenanceRecord).installerPid < 1) throw new Error('Unreadable ledger maintenance marker. Source preserved.');
-      const saved = record as MaintenanceRecord;
+      if (record === null || typeof record !== 'object' || !Object.hasOwn(record, 'enabledBefore') || !Object.hasOwn(record, 'committed') || !Object.hasOwn(record, 'installerPid')) throw new Error('Unreadable ledger maintenance marker. Source preserved.');
+      const enabledBefore: unknown = Reflect.get(record, 'enabledBefore');
+      const committed: unknown = Reflect.get(record, 'committed');
+      const installerPid: unknown = Reflect.get(record, 'installerPid');
+      if (typeof enabledBefore !== 'boolean' || typeof committed !== 'boolean' || typeof installerPid !== 'number' || !Number.isInteger(installerPid) || installerPid < 1) throw new Error('Unreadable ledger maintenance marker. Source preserved.');
+      const saved: MaintenanceRecord = { enabledBefore, committed, installerPid };
       if (saved.installerPid !== process.pid) {
         // Never take ownership of another live installer's maintenance. An
         // uninspectable PID is treated as live, not as proof of its exit.

@@ -100,8 +100,10 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
     writeLedger(path.join(tmpDir, '.state'), {
       principles: {
         'p-active': makePrinciple({ id: 'p-active', text: 'Active one', status: 'active' }),
-        'p-regressed': makePrinciple({ id: 'p-regressed', text: 'Regressed one', status: 'regressed' }),
-        'p-deployed': makePrinciple({ id: 'p-deployed', text: 'Deployed one', status: 'deployed_pending_eval' }),
+        'p-probation': makePrinciple({ id: 'p-probation', text: 'Probation one', status: 'probation' }),
+        'p-deprecated': makePrinciple({ id: 'p-deprecated', text: 'Deprecated one', status: 'deprecated' }),
+        'p-candidate': makePrinciple({ id: 'p-candidate', text: 'Candidate one', status: 'candidate' }),
+        'p-archived': makePrinciple({ id: 'p-archived', text: 'Archived one', status: 'archived' }),
       },
     });
 
@@ -129,9 +131,8 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
     expect(result).toEqual([]);
   });
 
-  it('returns empty array on malformed ledger JSON', async () => {
-    // loadLedger internally catches JSON parse errors and returns empty tree.
-    // buildL2PrincipleReader should return [] without throwing.
+  it('returns empty array on malformed SQLite ledger', async () => {
+    // buildL2PrincipleReader must retain degraded behavior when the canonical ledger is unreadable.
     corruptSqliteLedger(path.join(tmpDir, '.state'));
 
     const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));

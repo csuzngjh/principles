@@ -40,6 +40,7 @@ const CLEAN_SLATE_FAIL_CLOSED_CASES = new Set([
   'ok-full',
   'pain-not-found',
   'partial',
+  'principle-not-found',
 ]);
 
 
@@ -122,10 +123,19 @@ describe('pd pain recall: golden equivalence (pre-migration outputs, migrated CL
 
       if (CLEAN_SLATE_FAIL_CLOSED_CASES.has(golden.name)) {
         expect(exitCode, `${golden.name}: pre-baseline workspace must be refused`).not.toBe(0);
-        const degraded = JSON.parse(stdout) as { status?: string; sources?: { stateDb?: string; trajectoryDb?: string } };
+        const degraded = JSON.parse(stdout) as { status?: string; sources?: { ledger?: string; stateDb?: string; trajectoryDb?: string } };
         expect(degraded.status).toBe('source_unreadable');
         expect(degraded.sources?.stateDb).toBe('unreadable');
-        expect(degraded.sources?.trajectoryDb).toBe('unreadable');
+        expect(degraded.sources?.ledger).toBe('unreadable');
+        expect(degraded.sources?.trajectoryDb).toBe('not_checked');
+        return;
+      }
+
+      if (golden.name === 'source-missing') {
+        // Canonical state.db is now the ledger authority. Missing is known for
+        // both, and there must be no detached source or mutation.
+        expect(exitCode).toBe(golden.exitCode);
+        expect(JSON.parse(stdout)).toEqual({ ...JSON.parse(golden.stdout), sources: { ledger: 'missing', trajectoryDb: 'not_checked', stateDb: 'missing' } });
         return;
       }
 

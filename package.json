@@ -1,6 +1,7 @@
 {
   "name": "principles-disciple-monorepo",
   "version": "2.14.6",
+  "dataSchemaForwardReadableFrom": "pending-next-product-release",
   "description": "Principles Disciple - OpenClaw Plugin Monorepo",
   "private": true,
   "license": "Apache-2.0",

@@ -17,6 +17,9 @@ import { normalizePrincipleText } from '../../principle-text-normalization.js';
 import { isCanonicalBindingPrincipleId, parseRuleCandidateBindings, RuleCandidateBindingCorruptionError } from '../principle-tree/rule-candidate-binding.js';
 import { isRecord, parseRules, parseImplementations, parseLegacyTrainingStore } from '../principle-tree/ledger-codec.js';
 import type { SqliteConnection } from './sqlite-connection.js';
+
+/** Native ledger operations need only a SQLite handle, including offline in-memory parity checks. */
+type LedgerConnection = Pick<SqliteConnection, 'getDb'>;
 import type {
   HybridLedgerStore,
   LedgerPrinciple,
@@ -363,7 +366,7 @@ function createEmptyTree(lastUpdated = new Date(0).toISOString()): LedgerTreeSto
   };
 }
 
-function hasTable(connection: SqliteConnection, tableName: string): boolean {
+function hasTable(connection: LedgerConnection, tableName: string): boolean {
   const row = connection
     .getDb()
     .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
@@ -371,7 +374,7 @@ function hasTable(connection: SqliteConnection, tableName: string): boolean {
   return row !== undefined;
 }
 
-export function ensurePrincipleLedgerSchema(connection: SqliteConnection): void {
+export function ensurePrincipleLedgerSchema(connection: LedgerConnection): void {
   const db = connection.getDb();
   db.transaction(() => {
     const count = ['principles', 'rule_candidate_bindings', 'principle_ledger_meta'].filter(table => hasTable(connection, table)).length;
@@ -531,7 +534,7 @@ function deserializeRevisionRow(row: Record<string, unknown>): RuleCandidateBind
 /**
  * Read-only-safe loader: never executes DDL on a `readonly` connection.
  */
-export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
+export function readSqlitePrincipleLedgerState(connection: LedgerConnection): {
   ledger: HybridLedgerStore;
   availability: SqliteLedgerAvailability;
 } {
@@ -860,7 +863,7 @@ export function ledgerEquivalent(left: HybridLedgerStore, right: HybridLedgerSto
 }
 
 /** One predicate for offline preflight and the actual immediate import transaction. */
-export function assessSqliteLedgerDestination(connection: SqliteConnection, source: HybridLedgerStore): 'empty' | 'identical' {
+export function assessSqliteLedgerDestination(connection: LedgerConnection, source: HybridLedgerStore): 'empty' | 'identical' {
   const current = readSqlitePrincipleLedgerState(connection);
   if (current.availability.status === 'unreadable') throw new Error(current.availability.problem);
   if (ledgerEquivalent(current.ledger, source)) return 'identical';
@@ -879,7 +882,7 @@ export function assessSqliteLedgerDestination(connection: SqliteConnection, sour
  * Guarded by `principle_ledger_meta.key = 'json_migrated_at'`.
  */
 export function importHybridLedgerIntoSqlite(
-  connection: SqliteConnection,
+  connection: LedgerConnection,
   store: HybridLedgerStore,
   options?: { readonly now?: string },
 ): ImportHybridLedgerResult {

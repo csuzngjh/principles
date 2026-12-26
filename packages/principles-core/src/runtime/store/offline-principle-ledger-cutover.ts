@@ -2,6 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import Database from 'better-sqlite3';
 import { parseHybridLedger } from '../principle-tree/ledger-codec.js';
 import { resolveStateDbPath } from '../storage-paths.js';
 import { SqliteConnection } from './sqlite-connection.js';
@@ -67,6 +68,15 @@ export function cutoverOfflinePrincipleLedger(workspace: string, mode: 'dry-run'
     bindingRevisionsCount: Object.values(bindings).reduce((acc,b) => acc+b.revisions.length,0),
   };
   if (mode === 'dry-run') {
+    // Prove native SQLite constraints and lossless readback BEFORE the installer
+    // commits its runtime. Exercise the very same importer, with no filesystem
+    // database, source copy, alternative validator, or retained backup.
+    const trialDb = new Database(':memory:');
+    try {
+      trialDb.pragma('foreign_keys = ON');
+      trialDb.pragma('temp_store = MEMORY');
+      importHybridLedgerIntoSqlite({ getDb: () => trialDb }, parsed);
+    } finally { trialDb.close(); }
     if (fs.existsSync(stateDbPath)) {
       // Exact same destination predicate as the transactional importer. No
       // bootstrap/DDL/writes; readonly SQLite may coordinate through WAL/SHM.

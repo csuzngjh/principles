@@ -408,6 +408,11 @@ jobs:
         id: train-identity
         run: |
           VERSION=$(node scripts/resolve-product-version.mjs)
+          # Do not publish any package of a breaking data cutover under the
+          # old product identity. The normal version allocator resolves the
+          # pending floor; ordinary historical and allocated cohorts pass.
+          node release-tools/scripts/release/data-schema-floor.mjs \
+            --check-allocation-only --cohort-package-json package.json --resolved-version "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Train product identity (at cohort SHA): $VERSION"
 

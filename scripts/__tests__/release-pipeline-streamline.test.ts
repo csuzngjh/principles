@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import * as jsyamlNs from 'js-yaml';
 import { afterEach, describe, expect, it } from 'vitest';
 import { decideAutoMetadataDispatch } from '../release/decide-auto-metadata-dispatch.mjs';
+import { PENDING_DATA_SCHEMA_FLOOR, validatePublicationDataSchemaFloor } from '../release/data-schema-floor.mjs';
+import { spawnSync } from 'node:child_process';
 import {
   bumpProductVersion,
   hasPendingInstallerChangeset,
@@ -153,6 +155,90 @@ describe('decideAutoMetadataDispatch', () => {
     });
     expect(res.shouldDispatch).toBe(true);
     expect(res.reason).toBe('product_version_advanced');
+  });
+});
+
+describe('irreversible data schema cutover release floor', () => {
+  it('does not auto-dispatch an unallocated cutover regardless of manually advanced root version', () => {
+    expect(decideAutoMetadataDispatch({ cohortProductVersion: '3.0.0', liveProductVersion: '2.14.6', forwardReadableFrom: '2.14.0', declaredForwardReadableFrom: PENDING_DATA_SCHEMA_FLOOR })).toMatchObject({ shouldDispatch: false, reason: 'invalid_cohort_data_schema_floor' });
+  });
+  it('normal allocator uses the exact first allocated version, then preserves it', () => {
+    const root = makeTempRepo('2.14.6');
+    const manifestPath = path.join(root, 'package.json');
+    fs.writeFileSync(manifestPath, JSON.stringify({ name: 'root', version: '2.14.6', dataSchemaForwardReadableFrom: PENDING_DATA_SCHEMA_FLOOR }));
+    prepareProductRelease({ repoRoot: root, bump: 'major' });
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    expect(manifest).toMatchObject({ version: '3.0.0', dataSchemaForwardReadableFrom: '3.0.0' });
+    expect(decideAutoMetadataDispatch({ cohortProductVersion: manifest.version, liveProductVersion: '2.14.6', forwardReadableFrom: '2.14.0', declaredForwardReadableFrom: manifest.dataSchemaForwardReadableFrom })).toMatchObject({ shouldDispatch: true, dataSchemaForwardReadableFrom: '3.0.0' });
+    prepareProductRelease({ repoRoot: root, bump: 'patch' });
+    const next = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    expect(next).toMatchObject({ version: '3.0.1', dataSchemaForwardReadableFrom: '3.0.0' });
+    expect(decideAutoMetadataDispatch({ cohortProductVersion: next.version, liveProductVersion: '3.0.0', forwardReadableFrom: '3.0.0', declaredForwardReadableFrom: next.dataSchemaForwardReadableFrom })).toMatchObject({ shouldDispatch: true, dataSchemaForwardReadableFrom: '3.0.0' });
+  });
+  it('also allocates the true patch or minor version, not a guessed major target', () => {
+    for (const [bump, expected] of [['patch', '2.14.7'], ['minor', '2.15.0']] as const) {
+      const root = makeTempRepo('2.14.6'); const pkg = path.join(root, 'package.json');
+      fs.writeFileSync(pkg, JSON.stringify({ version: '2.14.6', dataSchemaForwardReadableFrom: PENDING_DATA_SCHEMA_FLOOR }));
+      prepareProductRelease({ repoRoot: root, bump });
+      expect(JSON.parse(fs.readFileSync(pkg, 'utf8')).dataSchemaForwardReadableFrom).toBe(expected);
+    }
+  });
+  it('manual publication cannot use a stale floor or undo a later signed floor', () => {
+    const first = { cohortVersion: '3.0.0', declaredFloor: '3.0.0', liveProductVersion: '2.14.6', previousFloor: '2.14.0' };
+    expect(() => validatePublicationDataSchemaFloor({ ...first, requestedFloor: '2.14.0' })).toThrow(/official standalone installer/);
+    expect(() => validatePublicationDataSchemaFloor({ ...first, requestedFloor: '3.0.0' })).not.toThrow();
+    const next = { cohortVersion: '3.0.2', declaredFloor: '3.0.0', liveProductVersion: '3.0.1', previousFloor: '3.0.1' };
+    expect(() => validatePublicationDataSchemaFloor({ ...next, requestedFloor: '3.0.0' })).toThrow();
+    expect(() => validatePublicationDataSchemaFloor({ ...next, requestedFloor: '3.0.1' })).not.toThrow();
+    expect(() => validatePublicationDataSchemaFloor({ ...first, declaredFloor: PENDING_DATA_SCHEMA_FLOOR, requestedFloor: '3.0.0' })).toThrow(/Allocate the next product version/);
+  });
+  it('real CLI guard checks exact cohort manifest and previous channel metadata', () => {
+    const root = makeTempRepo('3.0.0'); const pkg = path.join(root, 'package.json');
+    fs.writeFileSync(pkg, JSON.stringify({ version: '3.0.0', dataSchemaForwardReadableFrom: '3.0.0' }));
+    fs.mkdirSync(path.join(root, 'targets', 'channels'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'targets', 'channels', 'stable.json'), JSON.stringify({ productVersion: '2.14.6', metadataPath: 'metadata.json' }));
+    fs.writeFileSync(path.join(root, 'metadata.json'), JSON.stringify({ compatibility: { dataSchemaForwardReadableFrom: '2.14.0' } }));
+    const run = (floor: string, version = '3.0.0') => spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts/release/data-schema-floor.mjs'), '--cohort-package-json', pkg, '--resolved-version', version, '--requested-forward-from', floor, '--prev-metadata-dir', root, '--channel', 'stable'], { encoding: 'utf8' });
+    expect(run('2.14.0').status).toBe(1);
+    expect(run('3.0.0').status).toBe(0);
+    expect(run('3.0.0', '3.0.1').status).toBe(1);
+  });
+  it('actual npm train preflight refuses pending and invalid allocation, before publishing any package', () => {
+    const root = makeTempRepo('2.14.6'); const pkg = path.join(root, 'package.json');
+    const run = (version: string, floor?: string) => {
+      fs.writeFileSync(pkg, JSON.stringify({version, dataSchemaForwardReadableFrom: floor}));
+      return spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts/release/data-schema-floor.mjs'), '--check-allocation-only', '--cohort-package-json', pkg, '--resolved-version', version], {encoding: 'utf8'});
+    };
+    expect(run('2.14.6', PENDING_DATA_SCHEMA_FLOOR).status).toBe(1);
+    expect(run('2.14.6', '3.0.0').status).toBe(1);
+    expect(run('3.0.0', '3.0.0').status).toBe(0);
+    expect(run('3.0.1', '3.0.0').status).toBe(0);
+    expect(run('2.14.6').status).toBe(0);
+    const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/publish-npm.yml'), 'utf8');
+    expect(workflow).toContain('--check-allocation-only --cohort-package-json package.json --resolved-version');
+    expect(workflow.indexOf('--check-allocation-only')).toBeLessThan(workflow.indexOf('- name: Publish 1/9'));
+  });
+  it('actual automatic dispatch CLI picks the allocated floor from the cohort package', () => {
+    const root = makeTempRepo('3.0.0'); const pkg = path.join(root, 'package.json');
+    fs.mkdirSync(path.join(root, 'targets', 'channels'), {recursive:true});
+    fs.writeFileSync(path.join(root, 'targets', 'channels', 'stable.json'), JSON.stringify({productVersion:'2.14.6', metadataPath:'metadata.json'}));
+    fs.writeFileSync(path.join(root, 'metadata.json'), JSON.stringify({compatibility:{dataSchemaForwardReadableFrom:'2.14.0'}}));
+    const run = (floor: string) => {
+      fs.writeFileSync(pkg, JSON.stringify({version:'3.0.0',dataSchemaForwardReadableFrom:floor}));
+      return spawnSync(process.execPath, [path.join(REPO_ROOT,'scripts/release/decide-auto-metadata-dispatch.mjs'), '--cohort-package-json',pkg,'--prev-metadata-dir',root,'--json'], {encoding:'utf8'});
+    };
+    const pending = run(PENDING_DATA_SCHEMA_FLOOR);
+    expect(pending.status).toBe(0);
+    expect(JSON.parse(pending.stdout)).toMatchObject({shouldDispatch:false,reason:'invalid_cohort_data_schema_floor'});
+    const allocated = run('3.0.0');
+    expect(allocated.status).toBe(0);
+    expect(JSON.parse(allocated.stdout)).toMatchObject({shouldDispatch:true,dataSchemaForwardReadableFrom:'3.0.0'});
+  });
+  it('manual workflow validates the resolved cohort before passing the compatibility floor to assembly', () => {
+    const raw = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/release-metadata.yml'), 'utf8');
+    expect(raw).toContain('git show "$RESOLVED_COMMIT:package.json"');
+    expect(raw).toContain('node scripts/release/data-schema-floor.mjs');
+    expect(raw.indexOf('node scripts/release/data-schema-floor.mjs')).toBeLessThan(raw.indexOf('echo "readable_from=$READABLE_FROM"'));
   });
 });
 

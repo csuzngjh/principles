@@ -76,6 +76,23 @@ describe('one-time offline principle ledger cutover',()=>{
     const reopened=new SqliteConnection({workspaceDir:workspace,readonly:true});
     try{expect(readSqlitePrincipleLedgerState(reopened).ledger.tree.principles[principle.id]).toEqual(principle);}finally{reopened.close();}
   });
+  it('rejects an incomplete legacy principle during dry-run before any filesystem database exists', () => {
+    const {workspace,source,original}=fixture({_tree:{principles:{[principle.id]:{id:principle.id,text:principle.text}}}});
+    expect(()=>cutoverOfflinePrincipleLedger(workspace,'dry-run')).toThrow();
+    expect(fs.readFileSync(source,'utf8')).toBe(original);
+    expect(fs.readdirSync(workspace)).toEqual(['.state']);
+    expect(fs.readdirSync(path.dirname(source))).toEqual([path.basename(source)]);
+  });
+  it('trials and confirms a valid legacy history extension with exact readback, no preflight files', () => {
+    const historical = {_tree:{principles:{[principle.id]:principle},rules:{},implementations:{},metrics:{},lastUpdated:timestamp,extension:{source:'historical owner record',ids:['legacy-1']}}};
+    const {workspace,source,original}=fixture(historical);
+    expect(cutoverOfflinePrincipleLedger(workspace,'dry-run')).toMatchObject({status:'dry_run',principlesCount:1});
+    expect(fs.readFileSync(source,'utf8')).toBe(original);
+    expect(fs.readdirSync(workspace)).toEqual(['.state']);
+    expect(cutoverOfflinePrincipleLedger(workspace,'confirmOffline')).toMatchObject({status:'migrated_and_removed'});
+    const reader=new SqliteConnection({workspaceDir:workspace,readonly:true});
+    try { expect(readSqlitePrincipleLedgerState(reader).ledger.tree).toEqual(historical._tree); } finally {reader.close();}
+  });
   it('refuses a destination containing only historical extension data', () => {
     const { workspace, source, original } = fixture();
     const conn = new SqliteConnection(workspace);

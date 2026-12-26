@@ -1,3 +1,4 @@
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 /**
  * Gate 4 (PRI-1071) — WorkBuddy UPDATE-FAILURE ROLLBACK with REAL fault
  * injection (SPEC-PD-MCP-GATE4-001 §11.3/§11.4 "更新失败 → 恢复上一版本",
@@ -98,30 +99,13 @@ function writePluginSkeleton(pluginDir: string): void {
 function seedLedger(workspaceDir: string, principleId: string): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
-    JSON.stringify({
-      _tree: {
-        principles: {
-          [principleId]: {
-            id: principleId,
-            version: 1,
-            text: `ledger principle ${principleId}`,
-            triggerPattern: 'when in doubt',
-            action: 'verify first',
-            status: 'active',
-            derivedFromPainIds: [],
-            createdAt: '2026-01-01T00:00:00.000Z',
-            updatedAt: '2026-01-01T00:00:00.000Z',
-          },
-        },
-        rules: {},
-        implementations: {},
-        metrics: {},
-        lastUpdated: '2026-01-01T00:00:00.000Z',
-      },
-    }, null, 2),
-  );
+  addPrincipleToLedger(stateDir, {
+    id: principleId, version: 1, text: `ledger principle ${principleId}`,
+    triggerPattern: 'when in doubt', action: 'verify first', status: 'active',
+    priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0,
+    adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [], conflictsWithPrincipleIds: [],
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  });
 }
 
 function cacheVersionDir(): string {

@@ -25,7 +25,7 @@ import {
 
 const tempDirs: string[] = [];
 
-function createWorkspace(): { workspaceDir: string; stateDir: string; trajectoryDbPath: string; stateDbPath: string } {
+function createWorkspace(nativeLedger = false): { workspaceDir: string; stateDir: string; trajectoryDbPath: string; stateDbPath: string } {
   const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-idle-audit-'));
   tempDirs.push(workspaceDir);
   const stateDir = path.join(workspaceDir, '.pd');
@@ -69,6 +69,9 @@ function createWorkspace(): { workspaceDir: string; stateDir: string; trajectory
   }
 
   const stateDbPath = path.join(stateDir, 'state.db');
+  // The production ledger writer bootstraps the full current SQLite schema.
+  // Keep the minimal legacy read fixtures for the other tests.
+  if (nativeLedger) return { workspaceDir, stateDir, trajectoryDbPath, stateDbPath };
   const sdb = new Database(stateDbPath);
   try {
     sdb.exec(`
@@ -818,7 +821,7 @@ describe('R5 idle audit evidence reuse (no duplicate trajectory.db read)', () =>
   });
 
   it('lets the production auditor use preloaded evidence without opening trajectory.db', async () => {
-    const { workspaceDir, trajectoryDbPath } = createWorkspace();
+    const { workspaceDir, trajectoryDbPath } = createWorkspace(true);
     addPrincipleToLedger(path.join(workspaceDir, '.state'), {
       id: 'p-idle-reuse',
       version: 1,

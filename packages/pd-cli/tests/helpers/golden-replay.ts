@@ -24,10 +24,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import Database from 'better-sqlite3';
-import type { SqliteConnection } from '../../../principles-core/src/runtime/store/sqlite-connection.js';
-import { importHybridLedgerIntoSqlite } from '../../../principles-core/src/runtime/store/sqlite-principle-ledger-store.js';
-import { parseHybridLedger } from '../../../principles-core/src/runtime/principle-tree/ledger-codec.js';
 
 /** Identifier-shaped case names only — never interpolated into a command. */
 const CASE_NAME_RE = /^[a-z0-9-]{1,64}$/;
@@ -43,6 +39,7 @@ const CASE_NAME_RE = /^[a-z0-9-]{1,64}$/;
 const MATERIALIZE_MAP: Readonly<Record<string, string>> = {
   'pd-state.db.fixture': '.pd/state.db',
   'state-trajectory.db.fixture': '.state/trajectory.db',
+  'state-ledger.json.fixture': '.state/principle_training_state.json',
 };
 
 /**
@@ -150,7 +147,6 @@ function sha256File(filePath: string): string {
 function materializeWorkspace(storedDir: string, dest: string): void {
   if (!fs.existsSync(storedDir)) return; // zero-file workspace (see docblock)
   for (const relPath of listFiles(storedDir)) {
-    if (relPath === 'state-ledger.json.fixture') continue; // imported below; never install a runtime JSON ledger
     const targetRel = MATERIALIZE_MAP[relPath];
     if (targetRel === undefined) {
       throw new Error(`golden corpus holds an unmapped stored file: ${relPath}`);
@@ -159,17 +155,10 @@ function materializeWorkspace(storedDir: string, dest: string): void {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(storedDir, ...relPath.split('/')), target);
   }
-  const sourceFixture = path.join(storedDir, 'state-ledger.json.fixture');
-  if (fs.existsSync(sourceFixture)) {
-    // Preserve the hash-pinned historical corpus while importing only in the
-    // isolated test materialization, before taking read-only replay hashes.
-    fs.mkdirSync(path.join(dest, '.pd'), { recursive: true });
-    const db = new Database(path.join(dest, '.pd', 'state.db'));
-    try {
-      const store = parseHybridLedger(JSON.parse(fs.readFileSync(sourceFixture, 'utf8')));
-      importHybridLedgerIntoSqlite({ getDb: () => db } as SqliteConnection, store, { now: '2026-11-01T06:15:01.102Z' });
-    } finally { db.close(); }
-  }
+  // Historical prebaseline corpus is intentionally materialized unchanged:
+  // malformed/old databases are negative fixtures, not valid migration targets.
+  // Do not synthesize a ledger inside corrupted state.db or bypass native schema validation.
+
 }
 
 /** Fork the built CLI with the literal argv for `caseName` against the

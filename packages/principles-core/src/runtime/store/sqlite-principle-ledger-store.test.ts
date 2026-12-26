@@ -270,12 +270,11 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
 
     const preview = run('--dry-run');
     expect(preview.error).toBeUndefined();
-    expect(preview.status).toBe(0);
-    expect(preview.stderr).toBe('');
-    expect(JSON.parse(preview.stdout)).toMatchObject({
-      ok: true, status: 'dry_run', principlesCount: 1, metricsCount: 1,
-      bindingsCount: 0, bindingRevisionsCount: 0,
-    });
+    // Preflight refuses the same conflicting destination as the real import,
+    // BEFORE upgrading or stopping old writers.
+    expect(preview.status).toBe(1);
+    expect(preview.stdout).toBe('');
+    expect(JSON.parse(preview.stderr)).toMatchObject({ ok: false });
     expect(fs.readdirSync(stateDir)).toEqual(['principle_training_state.json']);
     expect(fs.readFileSync(jsonPath)).toEqual(jsonBefore);
     expect(fs.readFileSync(dbPath)).toEqual(dbBefore);

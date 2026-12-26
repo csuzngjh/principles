@@ -931,20 +931,34 @@ describe('recallPrinciplePainsCapability: OUTER_STATUS mapping', () => {
     expect(notFound.error?.code).toBe('principle_not_found');
     expect(unwrapData(notFound).results).toEqual([]); // projected empty data, not null (§7.2)
 
-    // partial: corrupt state.db degrades diagnoses while pains survive.
+    // partial: only the diagnosis lane is unreadable. Canonical principle identity and pains remain available.
     const partialWs = await makeWorkspace({
       principles: [{ id: P1, reuseEvidence: [{ painId: PAIN_REUSE, candidateId: CAND_B }] }],
       pains: [{ canonical: PAIN_REUSE, reason: 'r', created: '2026-10-01T10:00:00.000Z' }],
-      corruptStateDb: true,
     });
+    const { RuntimeStateManager } = await import('../store/runtime-state-manager.js');
+    const diagnosisFailure = vi.spyOn(RuntimeStateManager.prototype, 'getDiagnosesByPainId').mockRejectedValueOnce(new Error('diagnosis lane read failed'));
     const partial = await recallPrinciplePainsCapability({ workspaceDir: partialWs, principleId: P1 });
+    expect(diagnosisFailure).toHaveBeenCalledWith(PAIN_REUSE);
+    diagnosisFailure.mockRestore();
     expect(partial.status).toBe('partial');
     expect(partial.error).toBeNull();
     const partialData = unwrapData(partial);
-    expect(partialData.sources.stateDb).toBe('unreadable');
+    expect(partialData.sources.stateDb).toBe('ok');
     const [partialEntry] = partialData.results;
     if (partialEntry === undefined) throw new Error('partial fixture lost its reuse entry');
     expect(partialEntry.availability.diagnoses).toBe('unreadable');
+
+    // A wholly unreadable canonical database now owns both identity and
+    // diagnoses, so surviving trajectory rows cannot authorize a partial link.
+    const corruptWs = await makeWorkspace({
+      principles: [{ id: P1, reuseEvidence: [{ painId: PAIN_REUSE, candidateId: CAND_B }] }],
+      pains: [{ canonical: PAIN_REUSE }], corruptStateDb: true,
+    });
+    const unavailable = await recallPrinciplePainsCapability({ workspaceDir: corruptWs, principleId: P1 });
+    expect(unavailable.status).toBe('unavailable');
+    expect(unavailable.error?.code).toBe('source_unreadable');
+    expect(unavailable.data).toBeNull();
 
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-recall-cap-src-'));
     tempDirs.push(emptyDir);
