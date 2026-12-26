@@ -8,8 +8,8 @@
  * Key business semantics:
  *   - Evaluator approved → must validate the principle-bearing Scribe artifact,
  *     NOT the Artificer plan artifact. This is the critical lineage contract.
- *   - resolvePrincipleBearerArtifact uses sourceTrace.scribeArtifactId first,
- *     then falls back to lineage search. Ambiguous candidates → fail loud.
+ *   - Scribe authority comes from the actual current Artificer input and
+ *     persisted lineage, never an Evaluator echo. Ambiguity fails closed.
  *   - updateValidationStatus returning false → structured telemetry, no silent skip.
  *
  * ERR considerations:
@@ -31,7 +31,6 @@ import { verifyArtifactCandidateIdentity } from './candidate-identity.js';
 import { attributionFromLayer } from './failure-attribution.js';
 import type {
   EvaluatorOutputV1,
-  EvaluatorOutputV2,
   EvaluatorValidator,
 } from './evaluator-output.js';
 import { isEvaluatorOutputV2 } from './evaluator-output.js';
@@ -183,6 +182,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         artifactStore: this.artifactStore,
         currentLeasedAttempt: this.currentLeasedAttempt,
         hashContextRefs: (refs) => EvaluatorRunner.hashContextRefs(refs),
+        resolveLineageArtifactIds: (id) => this.resolveLineageArtifactIds(id),
         emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
       },
       taskId,
@@ -302,6 +302,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   private async resolveCurrentArtificerInput(task: TaskRecord): Promise<{
     readonly artifactId: string;
     readonly contentJson: string;
+    readonly lineageArtifactIds: readonly string[];
     readonly repairPayload?: RepairPayload;
   }> {
     const piTask = hydratePITaskRecord(task);
@@ -318,6 +319,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     let selected: {
       artifactId: string;
       contentJson: string;
+      lineageArtifactIds: readonly string[];
       repairPayload?: RepairPayload;
     } | null = null;
     let artificerDependencyCount = 0;
@@ -345,6 +347,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       selected = {
         artifactId: artifact.artifactId,
         contentJson: artifact.contentJson,
+        lineageArtifactIds: artifact.lineageArtifactIds,
         ...(dependencyPi.repairPayload !== undefined ? { repairPayload: dependencyPi.repairPayload } : {}),
       };
     }
@@ -657,6 +660,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const ruleAssemblyInput = {
       artificerArtifact: context.artificerArtifact ?? null,
       sourceArtificerArtifactId: context.sourceArtificerArtifactId ?? null,
+      lineageArtifactIds: context.artificerLineageArtifactIds ?? [],
     };
     const sourceArtificerArtifactId = context.sourceArtificerArtifactId
       ?? finalOutput.sourceArtificerArtifactId
@@ -827,8 +831,17 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     // Idempotent: repeated updateValidationStatus('validated') is safe —
     // crash-resume re-applies without contradiction.
     if (decision === 'approved') {
-      const principleArtifactId = await this.resolvePrincipleBearerArtifact(finalOutput, taskId);
-      if (principleArtifactId) {
+      const principleBearer = await this.resolvePrincipleBearerArtifact(args.ruleAssemblyInput, taskId);
+      // A saved verdict bypasses invokeRuntime's input-identity preflight.
+      // A Scribe revision may have advanced before its Artificer successor.
+      // Treat this as stale input, not as successful completion without effects.
+      if (!principleBearer && this.ledgerIdentity?.resolveForCandidate) {
+        throw new PDRuntimeError('execution_failed', 'Reviewed Artificer Scribe source is unavailable or stale', {
+          reasonCode: 'verdict_source_stale',
+        });
+      }
+      if (principleBearer) {
+        const principleArtifactId = principleBearer.artifactId;
         try {
           const updated = await this.artifactStore.updateValidationStatus(
             principleArtifactId,
@@ -880,7 +893,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           });
         }
         const ruleArtifactId = await this.assembleRuleArtifact({
-          output: finalOutput,
+          principleBearer,
           taskId,
           runId,
           assemblyInput: args.ruleAssemblyInput,
@@ -1204,7 +1217,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       artifactId,
       contextHash,
       sourceArtificerArtifactId: assemblySourceId,
-      ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId },
+      ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId, lineageArtifactIds: currentInput.lineageArtifactIds },
       ...(intent.transitionOverrideReason === 'owner_golden_trace_provenance_missing'
         ? { transitionDecisionOverride: 'needs_revision' as const }
         : {}),
@@ -1355,7 +1368,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       artifactId,
       contextHash,
       sourceArtificerArtifactId: assemblySourceId,
-      ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId },
+      ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId, lineageArtifactIds: currentInput.lineageArtifactIds },
       decisionOverride: overrideDecision === 'approved' ? 'approved' : 'rejected',
       ownerResolutionId: resolution.resolutionId,
     });
@@ -1553,10 +1566,20 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       topFields.push({ field: 'sourceArtificerArtifactId', authoritativeValue: _context.sourceArtificerArtifactId });
       traceFields.push({ field: 'artificerArtifactId', authoritativeValue: _context.sourceArtificerArtifactId });
     }
+    if (_context.sourceScribeArtifactId !== null) {
+      traceFields.push({ field: 'scribeArtifactId', authoritativeValue: _context.sourceScribeArtifactId });
+    }
     const correctedFields = reconcileLineageEcho(untrustedOutput, {
       topFields,
       ...(traceFields.length > 0 ? { trace: { traceField: 'sourceTrace', fields: traceFields } } : {}),
     });
+    if (_context.sourceScribeArtifactId === null && untrustedOutput !== null && typeof untrustedOutput === 'object') {
+      const trace: unknown = Reflect.get(untrustedOutput, 'sourceTrace');
+      if (trace !== null && typeof trace === 'object' && Object.hasOwn(trace, 'scribeArtifactId')) {
+        Reflect.deleteProperty(trace, 'scribeArtifactId');
+        correctedFields.push('sourceTrace.scribeArtifactId');
+      }
+    }
     if (correctedFields.length > 0) {
       this.emitEvent('lineage_echo_corrected', taskId, { correctedFields });
     }
@@ -1571,7 +1594,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
 
   /**
    * Check lineage strip contract after validation passes.
-   * Validates sourceTrace.scribeArtifactId consistency (ERR-004, ERR-008).
+   * Validates sourceTrace.artificerArtifactId consistency (ERR-004, ERR-008).
+   * The Scribe reference is program-owned and normalized before this hook.
    */
   protected override checkLineageIntegrity(taskId: string, output: EvaluatorOutputV1, _context: EvaluatorContext): void {
     // sourceTrace.artificerArtifactId must match sourceArtificerArtifactId
@@ -1585,7 +1609,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   }
 
   private async assembleRuleArtifact(args: {
-    readonly output: EvaluatorOutputV2;
+    readonly principleBearer: PIArtifactRecord | null;
     readonly taskId: string;
     readonly runId: string;
     readonly assemblyInput: RuleAssemblyInput;
@@ -1605,16 +1629,20 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   }
 
   private async resolvePrincipleBearerArtifact(
-    output: EvaluatorOutputV1,
+    input: RuleAssemblyInput,
     taskId: string,
-  ): Promise<string | null> {
+  ): Promise<PIArtifactRecord | null> {
+    if (input.artificerArtifact === null) return null;
+    // Use the already matched input from context or the durable-intent recovery
+    // read; avoid a redundant by-ID query of the Artificer after matching.
     return resolvePrincipleBearerArtifactHelper(
       {
         artifactStore: this.artifactStore,
+        stateManager: this.stateManager,
         resolveLineageArtifactIds: (id) => this.resolveLineageArtifactIds(id),
         emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
       },
-      output,
+      { contentJson: input.artificerArtifact, lineageArtifactIds: input.lineageArtifactIds },
       taskId,
     );
   }
