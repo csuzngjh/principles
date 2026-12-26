@@ -1,5 +1,25 @@
 # Changelog
 
+## 14.6.2
+
+### Patch Changes
+
+- 01b3be2: Let genuine current instructions without a native turn ID receive per-callback Adaptive advice on OpenClaw and WorkBuddy without manufacturing an admission identity. OpenClaw prepared context uses only local bounded applicability matching over authorized appendable Native gaps, never replacing an existing directive and falling back to Native when uncertain. Protect mixed and unidentified input from session score caching and remote background scoring while retaining Always-On tiers.
+- 9a94204: Publish RootCause, Distiller, Philosopher, and Router execution output with their existing SQLite result and terminal-state units. Verify the exact lease/run identity and serialize public lifecycle writes through the existing transaction queue, so recovered work cannot be overwritten by an expired execution or accidentally rolled back by an unrelated transaction.
+- 4a70fe6: Consolidate workspace SQLite open primitive onto `@principles/core/runtime/sqlite-open` and remove duplicated `new Database(...)` logic from `@principles/host-runtime` (PRI-1360 P3-1).
+- 07326b7: Persist validated evaluator and rollout reviewer verdicts as execution-bound checkpoints, resume the same decision after interruption, and guard approval, repair and revision effects against stale decisions. Preserve existing Owner decision and review paths.
+- bbd2596: Add additive `004` SQLite schema tables (`principles`, `rule_candidate_bindings`, `principle_ledger_meta`) and offline importer preparation with read-only `scripts/migrate-principle-ledger-to-sqlite.mjs --dry-run`; confirmed migration is deferred until the P4-3c SQLite reader/writer cutover (PRI-1361 P4-3b).
+- c010e0e: Prune 14 zero-caller dead exports from `@principles/core/principle-tree-ledger` (and their re-exports in `openclaw-plugin`) as Track P4-3a of `PLAN-PD-ARCH-SLIMDOWN-001`.
+- 53c5ace: Keep an approved prompt visible when its first activation write fails, and resume it without requesting approval again.
+- 76e55b2: Keep Scribe principle publication and terminal task/run success in the existing fenced SQLite transaction, so an expired worker cannot replace the successful retry's principle artifact or overwrite its run output.
+- 07326b7: Finish transactional stage publication for Dreamer, Philosopher's downstream Scribe, Artificer, OwnerBrief and PolicyRefiner. Keep human-review refusal and fact requests in the same fenced settlement, retaining valid checkpoint recovery and eliminating the separate run-output success shortcut. Observer errors after committed verdicts no longer reverse their returned status.
+- 195eb63: Stage C now submits a routing-decision schema rather than requiring the model to copy Stage A root cause and evidence and Stage B confidence. The same deterministic assembly supplies those values in the unchanged final V2 output and quality-evaluation harness. Recommendation, association, evidence-reference, consent, retry, digest and commit validation remain in their existing paths.
+- 31ff643: Use the existing state.db as the sole runtime principle ledger authority. Preserve admission, reuse evidence, Owner decision history, activation and recall contracts with native row transactions. Provide a one-time offline lossless migration through the standalone installer for existing workspaces instead of a permanent JSON fallback.
+  
+  Remove obsolete JSON file APIs LedgerFileAvailability, getLedgerFilePathPublic, readLedgerFileState and saveLedger. External readers use readLedgerState. Existing principle add/update/evidence/metrics operations retain their contract.
+  
+  For the first SQLite-only release, existing users close their relevant host applications and run the official signed standalone installer once. The installer verifies and migrates their existing data; users do not run maintenance scripts or delete files. Subsequent compatible updates use the normal update path.
+
 ## 14.6.1
 
 ### Patch Changes

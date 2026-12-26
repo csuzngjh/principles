@@ -1,5 +1,24 @@
 # @principles/workbuddy-adapter
 
+## 0.12.1
+
+### Patch Changes
+
+- 01b3be2: Let genuine current instructions without a native turn ID receive per-callback Adaptive advice on OpenClaw and WorkBuddy without manufacturing an admission identity. OpenClaw prepared context uses only local bounded applicability matching over authorized appendable Native gaps, never replacing an existing directive and falling back to Native when uncertain. Protect mixed and unidentified input from session score caching and remote background scoring while retaining Always-On tiers.
+- Updated dependencies [01b3be2]
+- Updated dependencies [9a94204]
+- Updated dependencies [4a70fe6]
+- Updated dependencies [07326b7]
+- Updated dependencies [bbd2596]
+- Updated dependencies [c010e0e]
+- Updated dependencies [53c5ace]
+- Updated dependencies [76e55b2]
+- Updated dependencies [07326b7]
+- Updated dependencies [195eb63]
+- Updated dependencies [31ff643]
+  - @principles/core@14.6.2
+  - @principles/host-runtime@6.7.2
+
 ## 0.12.0
 
 ### Minor Changes

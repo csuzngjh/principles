@@ -1,5 +1,31 @@
 # @principles/host-runtime
 
+## 6.7.2
+
+### Patch Changes
+
+- 01b3be2: Let genuine current instructions without a native turn ID receive per-callback Adaptive advice on OpenClaw and WorkBuddy without manufacturing an admission identity. OpenClaw prepared context uses only local bounded applicability matching over authorized appendable Native gaps, never replacing an existing directive and falling back to Native when uncertain. Protect mixed and unidentified input from session score caching and remote background scoring while retaining Always-On tiers.
+- 4a70fe6: Consolidate workspace SQLite open primitive onto `@principles/core/runtime/sqlite-open` and remove duplicated `new Database(...)` logic from `@principles/host-runtime` (PRI-1360 P3-1).
+- 07326b7: Persist validated evaluator and rollout reviewer verdicts as execution-bound checkpoints, resume the same decision after interruption, and guard approval, repair and revision effects against stale decisions. Preserve existing Owner decision and review paths.
+- 07326b7: Finish transactional stage publication for Dreamer, Philosopher's downstream Scribe, Artificer, OwnerBrief and PolicyRefiner. Keep human-review refusal and fact requests in the same fenced settlement, retaining valid checkpoint recovery and eliminating the separate run-output success shortcut. Observer errors after committed verdicts no longer reverse their returned status.
+- 31ff643: Use the existing state.db as the sole runtime principle ledger authority. Preserve admission, reuse evidence, Owner decision history, activation and recall contracts with native row transactions. Provide a one-time offline lossless migration through the standalone installer for existing workspaces instead of a permanent JSON fallback.
+  
+  Remove obsolete JSON file APIs LedgerFileAvailability, getLedgerFilePathPublic, readLedgerFileState and saveLedger. External readers use readLedgerState. Existing principle add/update/evidence/metrics operations retain their contract.
+  
+  For the first SQLite-only release, existing users close their relevant host applications and run the official signed standalone installer once. The installer verifies and migrates their existing data; users do not run maintenance scripts or delete files. Subsequent compatible updates use the normal update path.
+- Updated dependencies [01b3be2]
+- Updated dependencies [9a94204]
+- Updated dependencies [4a70fe6]
+- Updated dependencies [07326b7]
+- Updated dependencies [bbd2596]
+- Updated dependencies [c010e0e]
+- Updated dependencies [53c5ace]
+- Updated dependencies [76e55b2]
+- Updated dependencies [07326b7]
+- Updated dependencies [195eb63]
+- Updated dependencies [31ff643]
+  - @principles/core@14.6.2
+
 ## 6.7.1
 
 ### Patch Changes
