@@ -176,6 +176,7 @@ describe('ActivationPage RulePolicy enforcement: the levels the server offers', 
       data: {
         ...base,
         activation: { ...base.activation, action: live },
+        repairHost: 'openclaw',
         policyEnforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 0 },
         policyEnforcementOptions: TURN_END_WITH_PUSHBACK,
       },
@@ -190,9 +191,15 @@ describe('ActivationPage RulePolicy enforcement: the levels the server offers', 
     fireEvent.change(screen.getByTestId('policy-enforcement-start-act-policy'), { target: { value: 'pushback' } });
     fireEvent.change(panel.querySelectorAll('select')[2]!, { target: { value: '0' } });
     expect(restart.hasAttribute('disabled')).toBe(false);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    mockDecision.mockClear();
     fireEvent.click(restart);
+    expect(mockDecision).not.toHaveBeenCalled();
+    fireEvent.click(restart);
+    confirm.mockRestore();
     expect(mockDecision).toHaveBeenCalledWith('act-policy', 'recover-to-shadow', expect.objectContaining({
-      reasonCode: 'restart_shadow_observation',
+      reasonCode: 'repair_incompatible_live', confirmed: true, hostKind: 'openclaw',
+      controlVersion: 7, artifactId: 'artifact-policy', artifactDigest: 'sha256:policy',
       enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 },
     }));
   });

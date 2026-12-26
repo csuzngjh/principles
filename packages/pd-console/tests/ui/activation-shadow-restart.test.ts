@@ -98,12 +98,25 @@ function mount(ownerDecisionEnabled: boolean, readiness: Partial<typeof reviewFi
       activationId: 'act-1', artifactId: 'artifact-1', principleId: 'principle-1', channel: 'code_tool_hook',
       action: 'code_tool_hook_shadow_activate', targetRef: 'impl://rule-1', activatedAt: '2026-06-01T10:00:00.000Z', status: 'active',
     } as Parameters<typeof ActivationFactCard>[0]['record'],
+    receiptCount: { principleId: 'principle-1', presenceCount: 188, effectCount: 2, lastEffectAt: null },
     lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged,
   })));
   return onChanged;
 }
 
 describe('ActivationFactCard — restart observation', () => {
+  it('T16 does not attribute principle totals to one RulePolicy activation', async () => {
+    mount(true);
+    await screen.findByTestId('shadow-history-incomplete-act-1');
+    expect(screen.queryByTestId('activation-receipts-act-1')).toBeNull();
+  });
+
+  it('T05 does not offer continued waiting to recover a lost window', async () => {
+    mount(true);
+    await screen.findByTestId('shadow-history-incomplete-act-1');
+    expect(screen.queryByRole('button', { name: 'Continue observing' })).toBeNull();
+  });
+
   it('names the incomplete history and restarts with the reason code the store requires', async () => {
     const onChanged = mount(true);
     ruleCodeDecisionMock.mockResolvedValueOnce({ success: true, data: { sourceActivationId: 'act-1', shadowActivationId: 'activation-recovery-1', decisionId: 'decision-1' } });

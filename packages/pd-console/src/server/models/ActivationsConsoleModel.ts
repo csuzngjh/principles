@@ -22,10 +22,10 @@ import {
   readPolicyShadowSummary,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { isRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { policyEnforcementConstraintOf, isRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
-import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, declaredPolicyEnforcementHost, loadActivePolicies, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
+import { singlePolicyEnforcementHost, createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, declaredPolicyEnforcementHost, loadActivePolicies, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
 import { assertOwnerEnforcementActs, policyEnforcementOptionsOf, type PolicyEnforcementOptions } from './policy-enforcement-options.js';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
@@ -196,6 +196,7 @@ export interface RuleCodeOwnerReview {
    * and why the rest is not offered. Absent when the artifact carries no
    * readable policy; the page then offers nothing and says so.
    */
+  repairHost?: string;
   policyEnforcementOptions?: PolicyEnforcementOptions;
   /**
    * The level the gate loads for this rule right now (the same loader the gate
@@ -235,6 +236,10 @@ interface RuleCodeTelemetryWindow {
 interface RuleCodeTelemetryMetrics { last24Hours: RuleCodeTelemetryWindow; last7Days: RuleCodeTelemetryWindow; representativeSamples: { toolName: string; decision: string; pathCategory: string }[] }
 
 export interface OwnerMutationInput {
+  confirmed?: boolean;
+  artifactId?: string;
+  artifactDigest?: string;
+  hostKind?: string;
   actor: OwnerPromotionActor;
   idempotencyKey: string;
   reasonCode: string;
@@ -1021,11 +1026,17 @@ export class ActivationsConsoleModel {
         ? live24.blocked / live24.eligible
         : null;
       const readiness = await reader.evaluate({ activationId, expectedArtifactId: artifact.artifactId, expectedArtifactDigest: digest });
+      const live = activation.action === 'code_tool_hook_live_activate';
+      const repairHost = live ? singlePolicyEnforcementHost(this.workspaceDir) : null;
+      const constraint = live ? policyEnforcementConstraintOf(content) : null;
       return {
         activation,
         artifact: { artifactId: artifact.artifactId, digest, sourceTaskId: artifact.sourceTaskId, lineageArtifactIds: [...artifact.lineageArtifactIds], content },
         readiness,
-        policyEnforcementOptions: policyEnforcementOptionsOf(readiness.policyEnforcement),
+        ...(repairHost ? { repairHost: repairHost.kind } : {}),
+        policyEnforcementOptions: policyEnforcementOptionsOf(live
+          ? constraint && repairHost ? { ...constraint, host: repairHost } : undefined
+          : readiness.policyEnforcement),
         policyEnforcement: loadActivePolicies(conn).active.find((policy) => policy.activationId === activationId)?.enforcement ?? null,
         controlState: await safetyStore.getControlState(activationId),
         decisions,
@@ -1094,7 +1105,13 @@ export class ActivationsConsoleModel {
         ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
         decision: 'recover_to_shadow',
         ...(enforcement === undefined ? {} : { enforcement }),
-      }, { expectedControlVersion, newActivationId: `activation-recovery-${randomUUID()}`, idempotencyKey: input.idempotencyKey });
+      }, {
+        expectedControlVersion, newActivationId: `activation-recovery-${randomUUID()}`, idempotencyKey: input.idempotencyKey,
+        ...(input.reasonCode === 'repair_incompatible_live' ? { repair: {
+          confirmed: input.confirmed === true, artifactId: input.artifactId ?? '', artifactDigest: input.artifactDigest ?? '',
+          hostKind: input.hostKind ?? '', resolveHost: () => singlePolicyEnforcementHost(this.workspaceDir),
+        } } : {}),
+      });
     });
   }
 
