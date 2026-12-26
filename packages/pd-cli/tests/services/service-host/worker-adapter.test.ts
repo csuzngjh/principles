@@ -9,7 +9,7 @@
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
 import { createCodexWorkerAdapter } from '../../../src/services/service-host/worker-adapter-codex.js';
 import { createWorkbuddyWorkerAdapter } from '../../../src/services/service-host/worker-adapter-workbuddy.js';
@@ -928,32 +928,50 @@ describe('final-closure review — post-cycle snapshot deadline (P1-02)', () => 
 
   it('a snapshot that starts inside the deadline but returns past it is still a TIMEOUT (P1-02)', async () => {
     const workspace = await workspaceWithStore();
+    const identity = sandboxIdentity();
     const adapter = createCodexWorkerAdapter();
     let reads = 0;
-    const result = await adapter.executeOnce({
-      workspaceDir: workspace,
-      activeRelease: { present: true, readable: true, valid: true, verdict: 'ok' },
-      invocationId: 'inv-snapshot-overrun',
-      timeoutMs: 60_000,
-      deadlineAtMs: performance.now() + 120,
-      identity: sandboxIdentity(),
-      probes: {
-        ...FIXTURE_ENTRY_PROBE,
-        readTaskProgressSnapshot: (dir, options) => {
-          reads += 1;
-          if (reads === 2) {
-            // The post-cycle read blocks past the deadline (slow disk I/O).
-            const waitUntil = performance.now() + 200;
-            while (performance.now() < waitUntil) { /* synchronous stall */ }
-          }
-          return readTaskProgressSnapshot(dir, options);
+    let spawns = 0;
+    const snapshotBudgets: number[] = [];
+    // Hold only the adapter's monotonic time steady through setup and the
+    // real SQLite reads. Under loaded CI a 120ms wall-clock budget could
+    // expire before spawning the fixture, exercising the wrong timeout path.
+    // Advance the clock inside the second read to simulate precisely the
+    // uninterruptible post-cycle I/O overrun.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      const result = await adapter.executeOnce({
+        workspaceDir: workspace,
+        activeRelease: { present: true, readable: true, valid: true, verdict: 'ok' },
+        invocationId: 'inv-snapshot-overrun',
+        timeoutMs: 60_000,
+        deadlineAtMs: 120,
+        identity,
+        probes: {
+          ...FIXTURE_ENTRY_PROBE,
+          readTaskProgressSnapshot: (dir, options) => {
+            reads += 1;
+            snapshotBudgets.push(options?.busyTimeoutMs ?? -1);
+            const snapshot = readTaskProgressSnapshot(dir, options);
+            if (reads === 2) clock.mockReturnValue(200);
+            return snapshot;
+          },
+          spawnWorkerProcess: async () => {
+            spawns += 1;
+            return procResult({ stdout: JSON.stringify({ workspaceDir: workspace, mode: 'ready' }) });
+          },
         },
-        spawnWorkerProcess: async () => procResult({ stdout: JSON.stringify({ workspaceDir: workspace, mode: 'ready' }) }),
-      },
-    });
-    expect(result.cycleOutcome).toBe('timeout');
-    expect(result.reason).toBe('workspace_timeout_budget_exhausted');
-    expect(result.worker.exitCode).toBe(0);
+      });
+      // Ensure this exercises the post-cycle read, not an earlier timeout.
+      expect(spawns).toBe(1);
+      expect(reads).toBe(2);
+      expect(snapshotBudgets[1]).toBeGreaterThan(0);
+      expect(result.cycleOutcome).toBe('timeout');
+      expect(result.reason).toBe('workspace_timeout_budget_exhausted');
+      expect(result.worker.exitCode).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it(
