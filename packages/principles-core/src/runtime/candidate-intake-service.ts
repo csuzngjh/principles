@@ -712,6 +712,64 @@ export class CandidateIntakeService {
     return this.#intake(candidateId, false, opts);
   }
 
+  /** Verify a persisted candidate's source without evaluating reuse or writing anything. */
+  async readValidatedRecommendation(candidate: CandidateRecord): Promise<Recommendation> {
+    const { candidateId } = candidate;
+    // 4. Load artifact (E-04)
+    const artifact = await this.#stateManager.getArtifact(candidate.artifactId);
+    if (!artifact) {
+      throw new CandidateIntakeError(
+        INTAKE_ERROR_CODES.ARTIFACT_NOT_FOUND,
+        `Artifact ${candidate.artifactId} not found for candidate ${candidateId}`,
+        { candidateId, artifactId: candidate.artifactId },
+      );
+    }
+
+    // 4a. PRI-1146 (SPEC v0.6 §4, Diagnostician V2 Only / Clean Break) — close
+    // the V1 compatibility entrance for Diagnostician-sourced candidates.
+    //
+    // The historical extraction below is deliberately permissive (it accepts
+    // V1 `{text,...}` payloads and manufactures `text` from a V1
+    // `description`). That is fine for legacy sources, but for a Diagnostician
+    // candidate it would let a V1 recommendation enter the Principle Ledger
+    // with no provenance at all. The source is classified by the OWNING TASK
+    // (rc-6: a persisted record, never a task-id string), and such candidates
+    // must instead prove the full V2 lineage before any ledger write.
+    const owningTask = await this.#stateManager.getTask(candidate.taskId);
+    if (!owningTask) {
+      // Unreachable through the production stores: principle_candidates.task_id
+      // is NOT NULL with a cascading FK (sqlite-connection.ts) and
+      // PRAGMA foreign_keys = ON. Fail loud rather than fall back to the
+      // permissive legacy path on a corrupt/mocked database (rc-3, rc-9).
+      throw new CandidateIntakeError(
+        INTAKE_ERROR_CODES.INPUT_INVALID,
+        `Candidate ${candidateId} references owning task ${candidate.taskId}, which does not exist. ` +
+          "The candidate's provenance cannot be classified, so no Principle Ledger entry was written and the candidate record was preserved. " +
+          'nextAction: repair the workspace state (pd runtime internalization integrity-repair) and retry intake.',
+        { candidateId, reason: 'owning_task_missing' },
+      );
+    }
+
+    let recommendation: Recommendation;
+    if (STRICT_V2_PROVENANCE_TASK_KINDS.has(owningTask.taskKind)) {
+      recommendation = await this.#verifyDiagnosticianV2Provenance(candidate, artifact);
+    } else {
+      // 4b/4c. Extract the recommendation via the SHARED semantics extraction
+      // (PRI-917 PR3A C4) — the exact logic `pd candidate review` uses to show
+      // the Owner what this candidate claims, so proposal and intake can never
+      // disagree about the input. Failures carry the same CandidateIntakeError
+      // this method always threw. Historical non-Diagnostician sources keep
+      // this behavior unchanged (PRI-1146).
+      const extracted = extractIntakeRecommendation(candidate, artifact);
+      if (!extracted.ok) {
+        throw extracted.error;
+      }
+      ({ recommendation } = extracted);
+    }
+
+    return recommendation;
+  }
+
   /** Whether the automatic recommendation channel is configured for read-only review. */
   get reuseReviewEnabled(): boolean {
     return this.#reuseRecommendation !== undefined && !this.#reuseDecision;
@@ -923,57 +981,7 @@ export class CandidateIntakeService {
       });
     }
 
-    // 4. Load artifact (E-04)
-    const artifact = await this.#stateManager.getArtifact(candidate.artifactId);
-    if (!artifact) {
-      throw new CandidateIntakeError(
-        INTAKE_ERROR_CODES.ARTIFACT_NOT_FOUND,
-        `Artifact ${candidate.artifactId} not found for candidate ${candidateId}`,
-        { candidateId, artifactId: candidate.artifactId },
-      );
-    }
-
-    // 4a. PRI-1146 (SPEC v0.6 §4, Diagnostician V2 Only / Clean Break) — close
-    // the V1 compatibility entrance for Diagnostician-sourced candidates.
-    //
-    // The historical extraction below is deliberately permissive (it accepts
-    // V1 `{text,...}` payloads and manufactures `text` from a V1
-    // `description`). That is fine for legacy sources, but for a Diagnostician
-    // candidate it would let a V1 recommendation enter the Principle Ledger
-    // with no provenance at all. The source is classified by the OWNING TASK
-    // (rc-6: a persisted record, never a task-id string), and such candidates
-    // must instead prove the full V2 lineage before any ledger write.
-    const owningTask = await this.#stateManager.getTask(candidate.taskId);
-    if (!owningTask) {
-      // Unreachable through the production stores: principle_candidates.task_id
-      // is NOT NULL with a cascading FK (sqlite-connection.ts) and
-      // PRAGMA foreign_keys = ON. Fail loud rather than fall back to the
-      // permissive legacy path on a corrupt/mocked database (rc-3, rc-9).
-      throw new CandidateIntakeError(
-        INTAKE_ERROR_CODES.INPUT_INVALID,
-        `Candidate ${candidateId} references owning task ${candidate.taskId}, which does not exist. ` +
-          "The candidate's provenance cannot be classified, so no Principle Ledger entry was written and the candidate record was preserved. " +
-          'nextAction: repair the workspace state (pd runtime internalization integrity-repair) and retry intake.',
-        { candidateId, reason: 'owning_task_missing' },
-      );
-    }
-
-    let recommendation: Recommendation;
-    if (STRICT_V2_PROVENANCE_TASK_KINDS.has(owningTask.taskKind)) {
-      recommendation = await this.#verifyDiagnosticianV2Provenance(candidate, artifact);
-    } else {
-      // 4b/4c. Extract the recommendation via the SHARED semantics extraction
-      // (PRI-917 PR3A C4) — the exact logic `pd candidate review` uses to show
-      // the Owner what this candidate claims, so proposal and intake can never
-      // disagree about the input. Failures carry the same CandidateIntakeError
-      // this method always threw. Historical non-Diagnostician sources keep
-      // this behavior unchanged (PRI-1146).
-      const extracted = extractIntakeRecommendation(candidate, artifact);
-      if (!extracted.ok) {
-        throw extracted.error;
-      }
-      ({ recommendation } = extracted);
-    }
+    const recommendation = await this.readValidatedRecommendation(candidate);
 
     // 4d. PRI-917 Slice 2 — reuse gate.
     //

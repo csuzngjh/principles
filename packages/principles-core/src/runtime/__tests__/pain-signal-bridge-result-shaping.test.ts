@@ -197,13 +197,15 @@ function createBridge(deps: MockDeps, autoIntakeEnabled = true): PainSignalBridg
 }
 
 function enableReplayReview(deps: MockDeps, candidates: CandidateRecord[], output = makeHighConfidenceOutput()): void {
-  Object.defineProperty(deps.intakeService, 'reuseReviewEnabled', { value: true, configurable: true });
-  deps.intakeService.reviewReuse = async (candidateId) => ({
-    outcome: 'refused', reason: 'reuse_pending_owner', candidateId,
-    rawRecommendationKind: 'principle', message: 'confirmed reuse recommendation',
-  });
+  deps.intakeService.readValidatedRecommendation = async () => {
+    const [recommendation] = output.recommendations;
+    if (!recommendation) throw new Error('missing test recommendation');
+    return recommendation;
+  };
+  deps.intakeService.reviewReuse = async () => { throw new Error('a result read must never request a proposal'); };
   deps.stateManager = {
     ...deps.stateManager,
+    getAdmissionDocument: async (candidateId: string) => ({ ok: true, document: deps.ledgerAdapter.existsForCandidate(candidateId) ? null : { schemaVersion: 1, currentEvaluationId: null, evaluations: [], processing: { state: 'awaiting_owner', blockedReason: 'reuse_pending_owner', attempts: 0 } } }),
     getTask: async () => ({ taskId: TASK_ID, status: 'succeeded', diagnosticJson: JSON.stringify({ provenance: 'owner_reported_no_host_trace', evidence: [{ sourceRef: 'input', note: 'submitted evidence' }] }) }),
     getRun: async (runId: string) => ({ runId, taskId: candidates.find((c) => c.sourceRunId === runId)?.taskId, executionStatus: 'succeeded', outputPayload: JSON.stringify(output) }),
   } as unknown as RuntimeStateManager;
@@ -584,9 +586,9 @@ describe('PRI-456: buildExistingResult result-shaping characterization', () => {
     expect(result.message).toBe('Task has no principle candidates — treating as failed');
   });
 
-  it('review_required (P2-3): replay admission and read-only reuse review confirm the pending candidate', async () => {
-    // Pending alone is insufficient: only an admitted candidate with a fresh
-    // read-only reuse recommendation receives the review disposition.
+  it('review_required (P2-3): replay validates admission and reports the persisted Owner park', async () => {
+    // Pending alone is insufficient: only an admitted candidate with a persisted
+    // Owner park receives the review disposition.
     const candidates = [makeCandidate('c1', 'principle')];
     const deps = makeMockDeps({ candidates, ledgerEntries: new Map() });
     enableReplayReview(deps, candidates);
@@ -652,6 +654,7 @@ describe('PRI-456: buildExistingResult result-shaping characterization', () => {
     expect(result.message).toContain('Task already succeeded');
     expect(result.message).toContain('reuse_review_required:c2');
     expect(result.message).toContain('pd candidate review');
+    expect(deps.updateCandidateStatusCalls).toEqual([]);
     // Only the parked subset appears on the replay path — admission results are
     // not replayed, so other dispositions stay unknown rather than fabricable.
     expect(result.candidateOutcomes).toHaveLength(1);
@@ -695,7 +698,7 @@ describe('PRI-456: buildExistingResult result-shaping characterization', () => {
     const candidates = [makeCandidate('c1', 'principle')];
     const deps = makeMockDeps({ candidates });
     enableReplayReview(deps, candidates);
-    deps.intakeService.reviewReuse = async () => { throw new Error('artifact missing'); };
+    deps.intakeService.readValidatedRecommendation = async () => { throw new Error('artifact missing'); };
     const result = await createBridge(deps).executePendingDiagnosis({ taskId: TASK_ID });
     expect(result.status).toBe('failed');
     expect(result.message).toContain('artifact missing');

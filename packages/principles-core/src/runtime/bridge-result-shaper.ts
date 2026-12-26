@@ -209,8 +209,7 @@ export function shapeBridgeResult(input: ShapeBridgeResultInput): PainSignalBrid
   // Existing path: no admission results, simpler decision tree.
   // Phase 1 / PR1: same reasoning as the fresh path — only ledger-eligible
   // candidates can be legitimately "missing" a ledger entry.
-  // The caller passes candidates whose replay admission and read-only reuse
-  // review confirmed a current reuse recommendation. Pending alone proves
+  // The caller passes candidates with a verified persisted Owner disposition. Pending alone proves
   // neither admission nor reuse.
   // A replay of a parked task used to flip from the fresh path's
   // review_required outcome into a bare intake failure here.
@@ -225,7 +224,7 @@ export function shapeBridgeResult(input: ShapeBridgeResultInput): PainSignalBrid
         artifactId,
         candidateIds,
         ledgerEntryIds,
-        message: `reuse_review_required:${parked.join(',')} — suspected duplicates confirmed by read-only reuse review; nextAction: pd candidate review --candidate-id <id> --decide reuse|create`,
+        message: `reuse_review_required:${parked.join(',')} — persisted candidates await Owner review or resumption; nextAction: pd candidate review --candidate-id <id>`,
       };
     }
     return {
