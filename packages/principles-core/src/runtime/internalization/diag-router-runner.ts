@@ -719,24 +719,24 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
     for (let i = 0; i < output.recommendations.length; i++) {
       const rec = output.recommendations[i];
       if (!rec) continue;
-      this.emitCommittedEvent('candidate_registered', taskId, {
+      this.emitEvent('candidate_registered', taskId, {
         candidateIndex: i,
         commitId: commitResult.commitId,
         kind: rec.kind,
         description: rec.description,
         sourceRunId: runId,
         recommendationRef: rec.recommendationRef,
-      });
+      }, true);
     }
 
     // Emit: artifact_committed
-    this.emitCommittedEvent('artifact_committed', taskId, {
+    this.emitEvent('artifact_committed', taskId, {
       commitId: commitResult.commitId,
       artifactId: commitResult.artifactId,
       candidateCount: commitResult.candidateCount,
       taskId,
       runId,
-    });
+    }, true);
 
     // 4. Emit diag_router_task_succeeded telemetry
     const recommendationKinds = output.recommendations.map((r) => r.kind);
@@ -745,13 +745,13 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
       kindHistogram[kind] = (kindHistogram[kind] ?? 0) + 1;
     }
 
-    this.emitCommittedEvent('task_succeeded', taskId, {
+    this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       commitId: commitResult.commitId,
       candidateCount: commitResult.candidateCount,
       recommendationKindHistogram: kindHistogram,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

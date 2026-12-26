@@ -428,12 +428,12 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
     }
 
     // 4. Emit diag_distiller_task_succeeded telemetry
-    this.emitCommittedEvent('task_succeeded', taskId, {
+    this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       groundedOnCorePrincipleIds: output.groundedOnCorePrincipleIds,
       scope: output.scope,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

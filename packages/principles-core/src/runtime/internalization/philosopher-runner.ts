@@ -440,11 +440,11 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       });
     }
 
-    this.emitCommittedEvent('task_succeeded', taskId, {
+    this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       principleTitle: output.principleCandidate.title,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

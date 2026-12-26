@@ -637,12 +637,12 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     }
 
     // 4. Emit diag_rootcause_task_succeeded telemetry
-    this.emitCommittedEvent('task_succeeded', taskId, {
+    this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       rootCauseCategory: output.rootCauseCategory,
       causalChainDepth: output.causalChain.length,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

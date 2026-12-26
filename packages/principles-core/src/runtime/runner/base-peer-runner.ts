@@ -837,26 +837,24 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
    * Emit a telemetry event with the runner's name prefix.
    * Event type: `{runnerName}_{eventType}`
    */
+  // eslint-disable-next-line @typescript-eslint/max-params -- a post-commit observer cannot invalidate the already committed stage
   protected emitEvent(
     eventType: string,
     taskId: string,
     payload: Record<string, unknown>,
+    committed = false,
   ): void {
-    this.eventEmitter.emitTelemetry({
-      eventType: `${this.config.runnerName}_${eventType}` as TelemetryEvent['eventType'],
-      traceId: taskId,
-      timestamp: new Date().toISOString(),
-      sessionId: this.resolvedOptions.owner,
-      agentId: this.resolvedOptions.agentId,
-      payload,
-    });
-  }
-
-  /** A committed outcome must stay successful even if a telemetry listener throws. */
-  protected emitCommittedEvent(eventType: string, taskId: string, payload: Record<string, unknown>): void {
     try {
-      this.emitEvent(eventType, taskId, payload);
+      this.eventEmitter.emitTelemetry({
+        eventType: `${this.config.runnerName}_${eventType}` as TelemetryEvent['eventType'],
+        traceId: taskId,
+        timestamp: new Date().toISOString(),
+        sessionId: this.resolvedOptions.owner,
+        agentId: this.resolvedOptions.agentId,
+        payload,
+      });
     } catch (error) {
+      if (!committed) throw error;
       console.warn('[PD] Publication committed; telemetry delivery failed', taskId, error instanceof Error ? error.message : String(error));
     }
   }
