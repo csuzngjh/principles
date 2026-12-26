@@ -48,7 +48,7 @@ it('PR2: a late scheduler callback must prove live verdict authority at the actu
       sourceTrace: { scribeArtifactId: reviewedArtifact }, risks: [], generatedAt: now() };
     // Prepare a realistic persisted, historically recoverable validated verdict
     // via the original production stores. The receiver, not the LLM, is tested.
-    await a.updateRunOutput(first.runId, JSON.stringify(output));
+    await a.runStore.updateRun(first.runId, { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
     await a.piArtifactStore.upsertArtifact({ artifactId: `pi-art-${reviewerId}-${first.runId}`, artifactKind: 'principle',
       sourceTaskId: reviewerId, validationStatus: 'pending', lineageArtifactIds: [reviewedArtifact], contentJson: JSON.stringify(output), createdAt: now(), updatedAt: now() });
     await a.updateTaskDiagnosticJson(reviewerId, meta([evaluatorId], { runnerDecision: 'approve_rollout',

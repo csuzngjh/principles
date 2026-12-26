@@ -111,7 +111,7 @@ async function seedDiagnosisToCandidate(
   // PRI-1267: the admission write gate revalidates each candidate against its
   // OWN source run's persisted DiagnosticianOutputV2 — production runners
   // capture that output on the run, so the fixture must too.
-  await sm.updateRunOutput(runId, JSON.stringify(diagnosticianOutput(painId)));
+  await sm.runStore.updateRun(runId, { outputPayload: JSON.stringify(diagnosticianOutput(painId)), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
 
   const candidates = await sm.getCandidatesByTaskId(taskId);
   const [candidate] = candidates;
@@ -162,7 +162,7 @@ async function seedDiagnosisToCandidateWithoutLineage(
     idempotencyKey: `idem-${taskId}`,
   });
   await sm.markTaskSucceeded(taskId, `artifact://${commitResult.artifactId}`, fence, runId);
-  await sm.updateRunOutput(runId, JSON.stringify(diagnosticianOutput(painId)));
+  await sm.runStore.updateRun(runId, { outputPayload: JSON.stringify(diagnosticianOutput(painId)), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
 
   const candidates = await sm.getCandidatesByTaskId(taskId);
   const [candidate] = candidates;
@@ -612,10 +612,10 @@ describe('candidate internalize resolves the production diag_router candidate ch
     // diagnosisId pointing back at the parent task) — the admission write gate
     // revalidates the candidate against THIS output, and the lineage resolver
     // follows the same diagnosisId field.
-    await sm.updateRunOutput(routerRun.runId, JSON.stringify({
+    await sm.runStore.updateRun(routerRun.runId, { outputPayload: JSON.stringify({
       ...diagnosticianOutput(painId),
       diagnosisId: seeded.taskId,
-    }));
+    }), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
     sm.connection.getDb().prepare(
       'UPDATE principle_candidates SET task_id = ?, source_run_id = ? WHERE candidate_id = ?',
     ).run(routerTaskId, routerRun.runId, seeded.candidateId);

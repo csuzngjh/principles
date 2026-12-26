@@ -290,6 +290,14 @@ async function makeRunner(outputs: readonly unknown[]) {
       updatedAt: '2026-12-08T12:00:00.000Z',
     })),
   };
+  manager.settleStageWithoutArtifact = vi.fn(async (input: Parameters<RuntimeStateManager['settleStageWithoutArtifact']>[0]) => {
+    if (input.factRequest) await factRequests.recordFactRequest(input.factRequest);
+    if (input.settlement.status === 'succeeded') {
+      return manager.markTaskSucceeded(input.fence.taskId, input.settlement.resultRef, input.fence, input.runId);
+    }
+    return manager.markTaskNeedsHumanReview({ taskId: input.fence.taskId, fence: input.fence, runId: input.runId,
+      failureReason: input.settlement.reason, diagnosticJson: input.settlement.diagnosticJson });
+  });
   const deps: ArtificerRunnerDeps = {
     stateManager: manager,
     runtimeAdapter,
@@ -297,7 +305,6 @@ async function makeRunner(outputs: readonly unknown[]) {
     artifactStore,
         behaviorExamplePack: pack(),
     policyEvidence: evidenceProvider(),
-    factRequests,
   };
   return {
     artifactStore,

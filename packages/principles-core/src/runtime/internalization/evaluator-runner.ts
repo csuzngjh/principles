@@ -609,7 +609,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
 
     // ── Round-2 R2 (Owner 指令 2026-09-08): 出界处置先于 intent 落库派生 ──
-    // deriveGovernanceEffect 只读 durable 事实 (重放已 updateRunOutput 持久化
+    // deriveGovernanceEffect 只读 durable 事实 (重放已原子封存裁决
     // 的 adversarialResult + durable artificer 工件 + durable repair 轮次)，
     // 不依赖任何瞬时变量。派生结果随 intent 持久化 —— fresh 与 resume 由同
     // 一 durable 判据得到同一处置，重启不改变已选定的治理动作 (R2 复现的
@@ -695,7 +695,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       evaluationDecision: finalOutput.evaluation.decision,
       evaluationScore: finalOutput.evaluation.score,
       ruleArtifactId: effectResult.ruleArtifactId,
-    });
+    }, true);
 
     return {
       status: 'succeeded',
@@ -800,7 +800,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         evaluationScore: finalOutput.evaluation.score,
         ruleArtifactId: null,
         reason: HUMAN_REVIEW_REASON.principlePainMismatch,
-      });
+      }, true);
       return {
         kind: 'human_review',
         result: {
@@ -923,7 +923,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           evaluationScore: finalOutput.evaluation.score,
           ruleArtifactId: null,
           reason: `repair_loop_${reasonCode}`,
-        });
+        }, true);
         return {
           kind: 'human_review',
           result: {
@@ -1176,7 +1176,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         evaluationScore: output2.evaluation?.score,
         ruleArtifactId: null,
         reason: `repair_loop_${reasonCode}`,
-      });
+      }, true);
       return {
         status: 'succeeded',
         taskId,
@@ -1230,7 +1230,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       evaluationScore: output.evaluation.score,
       ruleArtifactId: effectResult.ruleArtifactId,
       resumedFromCompletionIntent: true,
-    });
+    }, true);
     return {
       status: 'succeeded',
       taskId,
@@ -1277,7 +1277,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       evaluationScore: output.evaluation.score,
       ruleArtifactId: null,
       finalizedFromAppliedIntent: true,
-    });
+    }, true);
     return {
       status: 'succeeded',
       taskId,
@@ -1379,7 +1379,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       ruleArtifactId: effectResult.ruleArtifactId,
       ownerResolutionApplied: resolution.resolutionId,
       effectiveDecision: overrideDecision,
-    });
+    }, true);
     return {
       status: 'succeeded',
       taskId,
@@ -1395,7 +1395,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   /**
    * 从 runs 表恢复 intent 落库前已持久化的 validated output,并交叉核对
    * decision 与 intent 一致 (authority 记录一致性)。intent 的存在保证
-   * updateRunOutput 曾成功;缺失/损坏/漂移 = 存储腐坏 → fail loud。
+   * 裁决原子捕获曾成功;缺失/损坏/漂移 = 存储腐坏 → fail loud。
    */
   private async recoverIntentOutput(
     taskId: string,

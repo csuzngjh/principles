@@ -52,7 +52,7 @@ export function checkValidatorCategory(
     expect(result.failureReason).toBe(`${prefix}Validation failed: ${expectedErrors.join('; ')}`);
     expect(succeed).not.toHaveBeenCalled();
     expect(deps.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
-    expect(deps.stateManager.updateRunOutput).not.toHaveBeenCalled();
+    expect((deps.stateManager as unknown as { updateRunOutput: ReturnType<typeof vi.fn> }).updateRunOutput).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
     expect(await deps.artifactStore.listBySourceTaskId(taskId)).toHaveLength(0);

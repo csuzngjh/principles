@@ -58,6 +58,7 @@ function artifact(taskId: string, artifactId: string, content: unknown) {
     lineageArtifactIds: [], validationStatus: 'pending' as const,
     contentJson: JSON.stringify(content), createdAt: now, updatedAt: now };
 }
+// eslint-disable-next-line @typescript-eslint/max-params -- compact fixture for a task and its expected state
 async function task(manager: RuntimeStateManager, id: string, kind: string, deps: string[] = [], succeeded = false) {
   return manager.createTask({ taskId: id, taskKind: kind, status: succeeded ? 'succeeded' : 'pending',
     attemptCount: succeeded ? 1 : 0, maxAttempts: 3, diagnosticJson: diagnostic(deps) });
@@ -95,6 +96,7 @@ async function seed(m: RuntimeStateManager, stage: Stage) {
     await task(m, SCRIBE, 'scribe', [PHIL]);
   }
 }
+// eslint-disable-next-line @typescript-eslint/max-params -- synthetic model barrier/observer for native SQLite race tests
 function runner(m: RuntimeStateManager, stage: Stage, marker: string, wait?: Promise<void>, onModelWait?: () => void) {
   const output = stage === 'rootcause' ? rootOutput(ROOT, marker)
     : stage === 'distiller' ? distOutput(DIST, marker) : philOutput(marker);
@@ -214,7 +216,7 @@ async function acquire(m: RuntimeStateManager, taskId: string) {
   return { ...lease, fence: { taskId, owner: OPTS.owner, leaseGeneration: lease.leaseGeneration } };
 }
 function publication(id: string, lease: Awaited<ReturnType<typeof acquire>>) {
-  return { fence: lease.fence, runId: lease.runId, resultRef: 'fixture://' + lease.runId,
+  return { fence: lease.fence, runId: lease.runId, resultRef: 'fixture://' + lease.runId, outputPayload: JSON.stringify({ marker: WIN }),
     artifact: artifact(id, 'art-' + lease.runId, { marker: WIN }) };
 }
 
