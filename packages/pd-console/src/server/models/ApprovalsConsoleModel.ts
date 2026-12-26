@@ -1,3 +1,4 @@
+import { recordInitialPromptFailure, readInitialPromptReceipt, clearInitialPromptReceipt, promptRecoveryEligible, type InitialPromptReceipt } from './initial-prompt-recovery.js';
 import { Value } from '@sinclair/typebox/value';
 import { approvalReviewMaterial, type ApprovalReviewMaterial } from './approval-review-material.js';
 import * as fs from 'node:fs';
@@ -265,7 +266,7 @@ export class ApprovalsConsoleModel {
     };
   }
 
-  async getApprovalDetail(approvalId: string): Promise<(ApprovalWithContext & { isMvpProven: boolean; writeGuardVersion: 'approval-review'; initialShadowPending?: true; review: { expectedReview: ApprovalReviewGuard; material: ApprovalReviewMaterial } }) | null> {
+  async getApprovalDetail(approvalId: string): Promise<(ApprovalWithContext & { isMvpProven: boolean; writeGuardVersion: 'approval-review'; initialShadowPending?: true; initialPromptPending?: true; review: { expectedReview: ApprovalReviewGuard; material: ApprovalReviewMaterial } }) | null> {
     if (!stateDbExists(this.workspaceDir)) throw new ApprovalDetailStorageUnavailable();
     const { queue, connection } = this.createReadContext();
     const db = connection.getDb();
@@ -289,8 +290,12 @@ export class ApprovalsConsoleModel {
         && record.artifactDigest === expectedReview.artifactDigest && sourceRuleOwnerReview.isMachineArtifact(artifact.contentJson)
         && sourceRuleOwnerReview.preserveRecordedDecision(connection, record.artifactId)
         && db.prepare("SELECT 1 FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook' LIMIT 1").get(record.artifactId) === undefined;
+      const receipt = record.status === 'approved' && record.channel === 'prompt' ? readInitialPromptReceipt({workspace:this.workspaceDir},connection,record) : undefined;
+      const identity = receipt && artifact && expectedReview.artifactState === 'present' && expectedReview.artifactDigest === record.artifactDigest
+        ? await resolveLedgerPrincipleId(artifact,createArtifactPrincipleResolutionDeps(connection,new SqlitePIArtifactStore(connection),this.workspaceDir)) : undefined;
+      const initialPromptPending = promptRecoveryEligible(this.workspaceDir,receipt,identity?.status === 'resolved' ? identity.principleId : undefined);
       db.exec('COMMIT');
-      return { ...record, ...(initialShadowPending ? { initialShadowPending: true as const } : {}), confidenceLabel: mapConfidenceToLabel(record.confidence), isMvpProven: MVP_PROVEN_CHANNELS.has(record.channel),
+      return { ...record, ...(initialPromptPending ? {initialPromptPending:true as const} : {}), ...(initialShadowPending ? { initialShadowPending: true as const } : {}), confidenceLabel: mapConfidenceToLabel(record.confidence), isMvpProven: MVP_PROVEN_CHANNELS.has(record.channel),
         writeGuardVersion: 'approval-review', review: { expectedReview, material } };
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* Preserve the original read failure. */ } throw error;
     } finally { connection.close(); }
@@ -302,7 +307,7 @@ export class ApprovalsConsoleModel {
     options?: { note?: string; targetHost?: PromptInjectionTargetHost; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: boolean; expectedReview?: ApprovalReviewGuard; shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'] },
   ): Promise<ApproveWithActivationResult> {
     const note = options?.note;
-    const targetHost = options?.targetHost;
+    let targetHost = options?.targetHost;
     if (!stateDbExists(this.workspaceDir)) {
       return { ok: false, error: 'not_found' };
     }
@@ -315,6 +320,14 @@ export class ApprovalsConsoleModel {
     }
     if (existing.channel === 'code_tool_hook' && existing.status === 'approved' && options?.retryActivation === true) {
       return this.resumeInitialMachineShadow(existing, options);
+    }
+    let recovery: InitialPromptReceipt | undefined;
+    if (existing.channel === 'prompt' && existing.status === 'approved' && options?.retryActivation && options.expectedReview) {
+      const {connection} = this.createReadContext();
+      try { recovery=readInitialPromptReceipt({workspace:this.workspaceDir},connection,existing); }
+      finally { connection.close(); }
+      if (!reviewed?.initialPromptPending || !recovery) return {ok:false,error:'stale_review',reason:'Initial activation is no longer pending.',nextAction:'Refresh to see the current state.'};
+      targetHost = recovery.host;
     }
     // RulePolicy shadow approval: the activation must commit together with the
     // Owner's digest-binding decision, which needs the authenticated Owner
@@ -365,6 +378,9 @@ export class ApprovalsConsoleModel {
         }
         supersedeActivationId = detection.target?.supersededActivationId;
         supersedeArtifactId = detection.target?.supersededArtifactId;
+        if (recovery && (recovery.supersedes !== supersedeActivationId || recovery.principleId !== precheckSnapshot?.resolvedPrincipleId)) {
+          return {ok:false,error:'stale_review',reason:'The original activation target changed.',nextAction:'Refresh to see the current state.'};
+        }
         if (existing.status === 'pending' && detection.target !== null && (options?.intentReviewed !== true || options.reviewedArtifactId !== existing.artifactId)) {
           return { ok: false, error: 'prompt_replacement_refused', reason: 'revision_intent_review_required', nextAction: 'review the old and new statements and retained intent fields, then confirm intent review on the existing approval action' };
         }
@@ -441,12 +457,25 @@ export class ApprovalsConsoleModel {
       return { ok: false, error: 'not_found' };
     }
 
-    const activation = await this.dispatchActivationAfterApproval(approvalResult.record, approvalResult.record.decidedBy ?? 'unknown', { supersedeActivationId, supersedeArtifactId, shadowOwnerDecision: options?.shadowOwnerDecision });
+    const activation = await this.dispatchActivationAfterApproval(approvalResult.record, approvalResult.record.decidedBy ?? 'unknown', { supersedeActivationId, supersedeArtifactId, shadowOwnerDecision: options?.shadowOwnerDecision, initialPrompt: recovery });
 
     // Prompt failures retain the Owner decision; other channels preserve their existing rollback contract.
     if (!isActivationSuccess(activation)) {
       // eslint-disable-next-line no-restricted-syntax -- 'in' required for discriminated union narrowing (ActivationDecision)
       const detail = 'reason' in activation ? activation.reason : activation.decision;
+      if (existing.status === 'pending' && existing.channel === 'prompt' && precheckSnapshot?.resolvedPrincipleId
+        && activation.decision === 'refused' && ['activation_record_failed','prompt_replacement_failed'].includes(activation.reason)) {
+        const recorded=recordInitialPromptFailure(this.workspaceDir,approvalResult.record,{principleId:precheckSnapshot.resolvedPrincipleId,host:targetHost,supersedes:supersedeActivationId});
+        // Only retry once for SQLite contention on this specific write. All gates run again;
+        // retryActivation takes the approved path and never rewrites the decision.
+        if (recorded && options?.expectedReview && /cause=(?:database is locked|database is busy)$/iu.test(activation.nextAction ?? '')) {
+          try { return await this.approve(approvalId,decidedBy,{...options,retryActivation:true}); }
+          catch { /* The database can still be busy. The saved receipt remains discoverable. */ }
+        }
+        return {ok:false,error:'activation_failed',reason:detail,approvalRolledBack:false,
+          nextAction:recorded ? 'Your approval is saved. Continue activation from the Workbench once the workspace is available.'
+            : 'Your approval is saved. A recovery receipt could not be saved; check the workspace storage.'};
+      }
       if(preserveMachineDecision){
         return {ok:false,error:'activation_failed',reason:'系统没有启动观察，你的批准已保留。',approvalRolledBack:false,
           nextAction:'来源证据和权限重新核实之前，这条规则不会启动。你不需要重新关联或批准。'};
@@ -473,6 +502,7 @@ export class ApprovalsConsoleModel {
         ...(activationNextAction !== undefined ? { nextAction: activationNextAction } : {}) };
     }
 
+    if (recovery) clearInitialPromptReceipt(this.workspaceDir,approvalResult.record);
     // Bug-O L3b fix: after a successful activation, upgrade the corresponding
     // ledger principle from 'candidate' to 'active'. The activation is already
     // committed to SQLite; a ledger failure here is non-fatal and surfaced as
@@ -1015,6 +1045,7 @@ export class ApprovalsConsoleModel {
       supersedeActivationId?: string; supersedeArtifactId?: string;
       shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'];
       resumeInitial?: { assertedHost?: PromptInjectionTargetHost };
+      initialPrompt?: InitialPromptReceipt;
     },
   ): Promise<ActivationDecision> {
     const { connection } = this.createWriteContext();
@@ -1039,7 +1070,10 @@ export class ApprovalsConsoleModel {
         },
       };
       const machineProof=(this.composeMachineRuleProof??createWorkspaceSourceRuleGovernance(this.workspaceDir))(connection);
-      const activationStateStore = new SqliteActivationStateStore(connection,machineProof?.machineSourceDecisionAuthority);
+      const recovery = replacement?.initialPrompt;
+      const activationStateStore = new SqliteActivationStateStore(connection,machineProof?.machineSourceDecisionAuthority,
+        recovery && existing.artifactDigest ? {artifactId:existing.artifactId,digest:existing.artifactDigest,
+          stillEligible:()=>promptRecoveryEligible(this.workspaceDir,readInitialPromptReceipt({workspace:this.workspaceDir},connection,existing),recovery.principleId)} : undefined);
       const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
         workspaceDir: this.workspaceDir, connection,
         getArtifactById: artifactReadModel.getArtifactById,

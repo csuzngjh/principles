@@ -1,3 +1,4 @@
+import { listInitialPromptReceiptKeys, readInitialPromptReceipt, promptRecoveryEligible } from './initial-prompt-recovery.js';
 import {
   SqliteConnection,
   SqliteApprovalQueueStore,
@@ -135,6 +136,7 @@ export interface ApprovalGroup {
      * siblings. Rejecting stays legal — that is the Owner's exit for a record
      * that can never be approved (the history is kept, not hidden).
      */
+    initialPromptPending?: true;
     approveBlock?: ApprovalApproveBlock;
     /**
      * This record's own revision review is incomplete (the group flag also
@@ -436,6 +438,10 @@ export class ApprovalsGroupedConsoleModel {
       const artifactStrategicMap = new Map<string, StrategicConflictView>();
       const stateDir = path.join(this.workspaceDir, '.state');
       const outputLanguage = getPrinciplesOutputLanguage(this.workspaceDir);
+      const keys = listInitialPromptReceiptKeys(this.workspaceDir);
+      const initialReceipts = new Map(allApprovals.map(item=>[item.approvalId, keys.size ? readInitialPromptReceipt({workspace:this.workspaceDir,keys},conn,item) : undefined]));
+      const recoveryArtifacts = new Set(allApprovals.filter(item => initialReceipts.get(item.approvalId)).map(item => item.artifactId));
+      const recoveryDigests = new Map<string,string>();
       const resolutionDeps = createArtifactPrincipleResolutionDeps(conn, artifactStore, this.workspaceDir);
       for (const approval of allApprovals) {
         if (!artifactPrincipleMap.has(approval.artifactId)) {
@@ -446,6 +452,7 @@ export class ApprovalsGroupedConsoleModel {
             // not share the same Owner-facing verdict.
             const resolution = artifact ? await resolveLedgerPrincipleId(artifact, resolutionDeps) : null;
             const mappedId = resolution?.status === 'resolved' ? resolution.principleId : null;
+            if (artifact && recoveryArtifacts.has(artifact.artifactId)) recoveryDigests.set(artifact.artifactId,computeArtifactDigest(artifact));
             const identityUnresolvedReason = resolution?.status === 'unresolved' ? resolution.reason : undefined;
             artifactPrincipleMap.set(approval.artifactId, mappedId);
             if (artifact?.contentJson) {
@@ -536,6 +543,7 @@ export class ApprovalsGroupedConsoleModel {
         channel: string;
         createdAt: string;
         status: 'pending' | 'approved' | 'rejected';
+        initialPromptPending?: true;
         approveBlock?: ApprovalApproveBlock;
         revisionReviewUnavailable?: boolean;
       }[]>();
@@ -588,7 +596,11 @@ export class ApprovalsGroupedConsoleModel {
           ? artifactApproveBlockMap.get(approval.artifactId)
           : undefined;
         const recordApproveBlock = strategicBlock ?? promptBlock;
+        const initialPromptPending = approval.artifactDigest !== undefined
+          && recoveryDigests.get(approval.artifactId) === approval.artifactDigest
+          && promptRecoveryEligible(this.workspaceDir,initialReceipts.get(approval.approvalId),mappedPrincipleId);
         records.push({
+          ...(initialPromptPending ? {initialPromptPending:true as const} : {}),
           id: approval.approvalId,
           artifactId: approval.artifactId,
           channel: approval.channel,

@@ -377,7 +377,7 @@ export function FocusPage(_props: FocusPageProps) {
 function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed, next, error, initialShadow }: {
   item?: OwnerWorkItem; approval?: ReviewItem; grouped?: ApprovalsGroupedData; selected: string; ready: boolean;
   completed?: string; next?: string; error?: boolean;
-  initialShadow?: { approvalId: string; locked: boolean };
+  initialShadow?: { approvalId: string; locked: boolean; onResolved: (message: string) => void };
 }) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -641,7 +641,14 @@ function FullWorkbench() {
 
   const sourcesUncertain = pendingSources.length > 0 || conclusionDisplay.mode === 'degraded' || experienceData?.dataQuality.degraded === true
     || ruleCodeErrorReason !== null || errorMessage !== null || ownerDecisionError !== null || groupedErrorReason !== null || bindingError !== null || ownerInboxError !== null;
+  const recoveryItems:OwnerWorkItem[] = (groupedData?.groups ?? []).flatMap(group => group.records
+    .filter(record => record.initialPromptPending === true && record.status === 'approved' && record.channel === 'prompt')
+    .map(record => ({key:'prompt-recovery:'+record.id, title:splitReadingTitleBody(selectApprovalGroupDisplayTitle(group) ?? t('pages.focus.untitledCandidate')).title,
+      kind:approvalWorkKind('prompt'), summary:t('pages.focus.workbench.initialPromptPending'),
+      content:<InitialShadowContinuation key={record.id} approvalId={record.id} locked={ownerActionsLockedReason !== null}
+        onResolved={()=>{setCompletedMessage({key:'prompt-recovery:'+record.id,message:t('pages.focus.workbench.initialPromptStarted')});void loadData();}} />})));
   const workItems: OwnerWorkItem[] = [
+    ...recoveryItems,
     ...ruleCodePending.filter(item => !decisionItems.some(decision => decision.kind === 'rulecode_decision' && decision.taskId === item.activationId)).map(item => ({ key: `activation:${item.activationId}`, title: splitReadingTitleBody(t('pages.focus.workbench.rulePromotion')).title,
       kind: 'promotion' as const, summary: t('pages.focus.workbench.promotionSummary'), reference: item.activationId,
       content: <div className="text-sm leading-relaxed text-ink-2"><p>{t('pages.focus.workbench.promotionSummary')}</p><Link to={`/activation?activationId=${encodeURIComponent(item.activationId)}`} className="mt-4 inline-block text-gov underline">{t('pages.focus.workbench.openActivation')}</Link></div> })),
@@ -696,10 +703,12 @@ function FullWorkbench() {
     // one of them. Authority still lives in the existing review/submit action.
     const item = selectedKey.startsWith('approval:') && matched.length !== 1 ? undefined : chosen;
     const historical = item === undefined && matched.length === 0 ? (groupedData?.groups ?? []).flatMap(group => group.records
-      .filter(record => record.status === 'approved' && record.channel === 'code_tool_hook' && `approval:${record.id}` === selectedKey)) : [];
+      .filter(record => record.status === 'approved' && (record.channel === 'code_tool_hook' || record.initialPromptPending === true) && `approval:${record.id}` === selectedKey)) : [];
     const [initial] = historical;
     const initialShadow = initial && historical.length === 1
-      ? { approvalId: initial.id, locked: ownerActionsLockedReason !== null } : undefined;
+      ? { approvalId: initial.id, locked: ownerActionsLockedReason !== null, onResolved: (message: string) => {
+        setCompletedMessage({ key: selectedKey, message }); void loadData();
+      } } : undefined;
     return <WorkbenchJudgment key={location.key} item={item} approval={approval && matched.length === 1 ? {
       id, kind: 'approval', title: approval.group.principleTitle, createdAt: approval.record.createdAt, approval,
     } : undefined}

@@ -110,3 +110,20 @@ it('opens the existing Workbench approval URL after reload with no unrelated pen
   await screen.findByText(prefix + 'initialShadowStarted');
   expect(requests[2]).toEqual({ pathname: '/api/approvals/approval-current/approve', method: 'POST', body: { expectedReview, retryActivation: true } });
 });
+
+it('restores a failed prompt on refresh, and clicking continues the saved approval rather than deciding again',async()=>{
+  const receipt={...wire(false),channel:'prompt',initialPromptPending:true,
+    review:{...wire(false).review,expectedReview:{...expectedReview,channel:'prompt'}, material:{...wire(false).review.material,exactBody:{kind:'principle',text:'A prompt.'}}}};
+  const posts:unknown[]=[];
+  vi.stubGlobal('fetch',async(_input:string,options?:RequestInit)=>{
+    if(options?.method==='POST') posts.push(JSON.parse(String(options.body)));
+    return new Response(JSON.stringify({success:true,data:receipt}),{status:200});
+  });
+  const onResolved=vi.fn();
+  const open=()=>render(createElement(InitialShadowContinuation,{approvalId,locked:false,onResolved}));
+  const first=open(); await screen.findByText(prefix+'initialPromptPending'); first.unmount(); open();
+  const button=await screen.findByRole('button',{name:prefix+'initialPromptContinue'}); expect(posts).toEqual([]);
+  fireEvent.click(button); await screen.findByText(prefix+'initialPromptStarted');
+  expect(onResolved).toHaveBeenCalledExactlyOnceWith(prefix+'initialPromptStarted');
+  expect(posts).toEqual([{expectedReview:receipt.review.expectedReview,retryActivation:true}]);
+});
