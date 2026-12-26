@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
 import { computeDeclarationCrossCheck } from '../rule-policy/credibility.js';
-import type { ModeDeclarationV1 } from '../rule-policy/mode-declaration.js';
+import type { ModeDeclarationV2 } from '../rule-policy/mode-declaration.js';
 
 /**
  * Property 29 (design.md): cross-check scores are proportions of parseable
@@ -97,11 +97,12 @@ const generatedCall: fc.Arbitrary<GeneratedCall> = fc.oneof(
   }),
 );
 
-function declaration(cited: readonly string[], claimed: readonly string[], includeNotRun: boolean): ModeDeclarationV1 {
+function declaration(cited: readonly string[], claimed: readonly string[], includeNotRun: boolean): ModeDeclarationV2 {
   return {
-    version: 1,
+    version: 2,
     situation: { class: 'substantial', reason: 'property declaration' },
     mode: 'plan',
+    decisionBasis: { principles: [], rationale: 'Cross-check property test declaration rationale.' },
     acts: {
       investigate: {
         findings: cited.length === 0

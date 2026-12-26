@@ -108,12 +108,13 @@ describe('RulePolicyGovernancePanel', () => {
     expect(screen.getByText('pages.rulePolicy.strictnessUnavailable')).toBeTruthy();
   });
 
-  it('renders declaration cross-checks, audit quality and fact requests', async () => {
+  it('renders V2 declaration cross-checks, audit quality and fact requests', async () => {
     vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
       factRequests: [{ requestId: 'fr-1', observe: 'whether reminder was visible', why: 'needed for compliance', possibleSource: 'host UI event', principleIds: ['p1'], requestCount: 2, status: 'open', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' }],
       sessions: [{ hostKind: 'codex', hostSessionId: 'sess-1', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0, declarations: [{
-        recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:00:00Z', content: { mode: 'plan' },
-        crossCheck: { investigate: { kind: 'reference', score: 0.5 } },
+        recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:00:00Z',
+        content: { mode: 'plan' },
+        crossCheck: { acts: { investigate: { kind: 'reference', score: 0.5 } }, principles: { status: 'checked', entries: [] } },
         qualityLabels: [{ ruleLineageId: 'lin-1', label: 'substantive', note: 'specific evidence', actorKind: 'offline_review', createdAt: '2026-01-01T00:00:00Z' }],
       }] }],
     }) });
@@ -124,6 +125,268 @@ describe('RulePolicyGovernancePanel', () => {
     expect(declaration.textContent).toContain('50%');
     expect(declaration.textContent).toContain('pages.rulePolicy.quality.substantive');
     expect(declaration.textContent).toContain('specific evidence');
+  });
+
+  it('renders collapsed quiet state for consistent, auto-expands mismatch and tension, and guards rule actions by hasAssociatedRule', async () => {
+    const baseConsistency = {
+      targetId: 'codex:/w:sess-1:1',
+      derivedPosture: 'scoped_write',
+      windowActionCount: 4,
+      computedAt: '2026-01-01T00:05:00Z',
+    };
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      decisionBasisSummary: {
+        windowDays: 7,
+        windowSince: '2025-12-25T00:00:00Z',
+        totalDeclarations: 0,
+        checkableCount: 0,
+        consistentCount: 0,
+        mismatchCount: 0,
+        tensionCount: 0,
+        consistentRate: null,
+        byPrinciple: [],
+      },
+      sessions: [{
+        hostKind: 'codex', hostSessionId: 'sess-1', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0,
+        declarations: [
+          {
+            recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:00:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+            qualityLabels: [],
+            decisionBasis: { principles: [], rationale: 'Stay inside src/a.ts for this small update.' },
+            resolvedPrinciples: [],
+            consistency: { ...baseConsistency, status: 'consistent', mismatchDetail: null, hasPrincipleTension: false },
+            hasAssociatedRule: false,
+          },
+          {
+            recordKind: 'declaration', revision: 2, recordedAt: '2026-01-01T00:01:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [{ principleId: 'unknown-principle-id-99999', status: 'unknown_id' }] } },
+            qualityLabels: [],
+            decisionBasis: {
+              principles: [{ principleId: 'unknown-principle-id-99999' }],
+              rationale: 'Modify only src/a.ts as planned.',
+            },
+            resolvedPrinciples: [{
+              principleId: 'unknown-principle-id-99999',
+              displayLabel: 'unknown-prin…',
+              title: null,
+              overridden: false,
+              status: 'unknown_id',
+            }],
+            consistency: {
+              ...baseConsistency,
+              targetId: 'codex:/w:sess-1:2',
+              status: 'mismatch',
+              hasPrincipleTension: false,
+              mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/other.ts', createdAt: '2026-01-01T00:01:30Z', reason: 'write_out_of_scope' },
+            },
+            hasAssociatedRule: false,
+          },
+          {
+            recordKind: 'declaration', revision: 3, recordedAt: '2026-01-01T00:02:00Z',
+            content: { version: 2, mode: 'decide' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [{ principleId: 'p-active-1', status: 'active_in_workspace' }] } },
+            qualityLabels: [],
+            decisionBasis: {
+              principles: [{ principleId: 'p-active-1', overridden: true }],
+              rationale: 'Hotfix takes priority over full refactor.',
+              conflictResolution: 'Owner asked for minimal urgent fix first.',
+            },
+            resolvedPrinciples: [{
+              principleId: 'p-active-1',
+              displayLabel: 'Verify carefully',
+              title: 'Verify carefully',
+              overridden: true,
+              status: 'active_in_workspace',
+            }],
+            consistency: {
+              ...baseConsistency,
+              targetId: 'codex:/w:sess-1:3',
+              status: 'consistent',
+              mismatchDetail: null,
+              hasPrincipleTension: true,
+            },
+            hasAssociatedRule: true,
+            associatedRuleLineageId: 'lin-1',
+          },
+        ],
+      }],
+    }) });
+
+    renderPanel();
+    // Empty summary renders guidance text without 0 / 0% metrics
+    const emptySummary = await screen.findByTestId('decision-basis-summary-empty');
+    expect(emptySummary.textContent).toContain('pages.rulePolicy.decisionBasisSummary.empty');
+    expect(emptySummary.textContent).toContain('pages.rulePolicy.decisionBasisSummary.scopeNote');
+    expect(emptySummary.textContent).not.toContain('0%');
+
+    // rev 1: consistent + no tension -> collapsed single-line state
+    const consistentCard = (await screen.findByTestId('declaration-sess-1-1')) as HTMLDetailsElement;
+    expect(consistentCard.open).toBe(false);
+
+    // rev 2: mismatch -> auto-expanded + mismatch highlight + truncated unknown principle + NO rule actions
+    const mismatchCard = (await screen.findByTestId('declaration-sess-1-2')) as HTMLDetailsElement;
+    expect(mismatchCard.open).toBe(true);
+    expect(screen.getByTestId('causal-mismatch-sess-1-2').textContent).toContain('src/other.ts');
+    expect(screen.getByTestId('causal-mismatch-sess-1-2').textContent).toContain('pages.rulePolicy.mismatchReason.write_out_of_scope');
+    expect(mismatchCard.textContent).toContain('unknown-prin…');
+    expect(mismatchCard.textContent).toContain('pages.rulePolicy.principleStatus.unknown_id');
+    expect(screen.queryByTestId('causal-action-rule-sess-1-2')).toBeNull();
+    expect(screen.queryByTestId('causal-action-deviation-sess-1-2')).toBeNull();
+
+    // rev 3: tension + hasAssociatedRule=true + consistent -> NO rule/deviation actions, ONLY viewOverriddenPrinciple!
+    const tensionCard = (await screen.findByTestId('declaration-sess-1-3')) as HTMLDetailsElement;
+    expect(tensionCard.open).toBe(true);
+    expect(screen.getByTestId('causal-conflict-sess-1-3').textContent).toContain('Owner asked for minimal urgent fix first.');
+    expect(screen.getByTestId('causal-action-principle-sess-1-3')).toBeTruthy();
+    expect(screen.queryByTestId('causal-action-rule-sess-1-3')).toBeNull();
+    expect(screen.queryByTestId('causal-action-deviation-sess-1-3')).toBeNull();
+    expect(screen.getByTestId('causal-actions-sess-1-3').querySelectorAll('a, button').length).toBeLessThanOrEqual(2);
+  });
+
+  it('keeps viewOverriddenPrinciple on mismatch + tension + associated rule and calls real label APIs', async () => {
+    const baseConsistency = {
+      derivedPosture: 'scoped_write',
+      windowActionCount: 4,
+      computedAt: '2026-01-01T00:05:00Z',
+    };
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      sessions: [{
+        hostKind: 'codex', hostSessionId: 'sess-lbl', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 2, blockedCount: 1,
+        declarations: [
+          {
+            recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:01:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [{ principleId: 'p-ovr', status: 'active_in_workspace' }] } },
+            qualityLabels: [],
+            decisionBasis: {
+              principles: [{ principleId: 'p-ovr', overridden: true }],
+              rationale: 'Urgent patch overriding usual refactor.',
+              conflictResolution: 'Owner asked for minimal fix.',
+            },
+            resolvedPrinciples: [{
+              principleId: 'p-ovr',
+              displayLabel: 'Keep clean boundaries',
+              title: 'Keep clean boundaries',
+              overridden: true,
+              status: 'active_in_workspace',
+            }],
+            consistency: {
+              ...baseConsistency,
+              targetId: 'codex:/w:sess-lbl:1',
+              status: 'mismatch',
+              hasPrincipleTension: true,
+              mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/other.ts', createdAt: '2026-01-01T00:01:30Z', reason: 'write_out_of_scope' },
+            },
+            hasAssociatedRule: true,
+            associatedRuleLineageId: 'lin-1',
+            associatedActivationId: 'act-1',
+            associatedDecisionId: 'dec-block-1',
+            associatedArtifactId: 'art-1',
+            associatedDecisionBlockEligible: true,
+          },
+          {
+            recordKind: 'declaration', revision: 2, recordedAt: '2026-01-01T00:02:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+            qualityLabels: [],
+            decisionBasis: { principles: [], rationale: 'Only touch src/a.ts.' },
+            resolvedPrinciples: [],
+            consistency: {
+              ...baseConsistency,
+              targetId: 'codex:/w:sess-lbl:2',
+              status: 'mismatch',
+              hasPrincipleTension: false,
+              mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/b.ts', createdAt: '2026-01-01T00:02:30Z', reason: 'write_out_of_scope' },
+            },
+            mismatchToolCallId: 77,
+            hasAssociatedRule: true,
+            associatedRuleLineageId: 'lin-2',
+            associatedDecisionId: 'dec-remind-2',
+            associatedArtifactId: 'art-2',
+            associatedDecisionBlockEligible: false,
+          },
+        ],
+      }],
+    }) });
+
+    renderPanel();
+    // rev 1: mismatch + tension + overridden known + eligible decision -> [viewOverriddenPrinciple, labelDeviation(/labels/decision)]
+    const rev1Actions = await screen.findByTestId('causal-actions-sess-lbl-1');
+    expect(rev1Actions.querySelectorAll('a, button').length).toBe(2);
+    expect(screen.getByTestId('causal-action-principle-sess-lbl-1').getAttribute('href')).toBe('/principles/p-ovr');
+    const rev1LabelBtn = screen.getByTestId('causal-action-deviation-sess-lbl-1');
+    expect(rev1LabelBtn.tagName).toBe('BUTTON');
+    fireEvent.click(rev1LabelBtn);
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith(
+      '/labels/decision',
+      expect.objectContaining({ decisionId: 'dec-block-1', label: 'correct_block' }),
+    ));
+
+    // rev 2: mismatch + non-eligible decision + mismatchToolCallId -> deep link uses ruleLineageId fallback + /labels/missed
+    const rev2RuleLink = screen.getByTestId('causal-action-rule-sess-lbl-2');
+    expect(rev2RuleLink.getAttribute('href')).toBe('/activation?ruleLineageId=lin-2');
+    const rev2LabelBtn = screen.getByTestId('causal-action-deviation-sess-lbl-2');
+    expect(rev2LabelBtn.tagName).toBe('BUTTON');
+    fireEvent.click(rev2LabelBtn);
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith(
+      '/labels/missed',
+      expect.objectContaining({ sessionId: 'sess-lbl', artifactId: 'art-2', toolCallId: 77 }),
+    ));
+  });
+
+  it('links reviewAssociatedRule to ?activationId= when associatedActivationId is present', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      sessions: [{
+        hostKind: 'codex', hostSessionId: 'sess-act', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0,
+        declarations: [{
+          recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:01:00Z',
+          content: { version: 2, mode: 'plan' },
+          crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+          qualityLabels: [],
+          decisionBasis: { principles: [], rationale: 'Only touch src/a.ts.' },
+          resolvedPrinciples: [],
+          consistency: {
+            targetId: 'codex:/w:sess-act:1',
+            derivedPosture: 'scoped_write',
+            status: 'mismatch',
+            hasPrincipleTension: false,
+            windowActionCount: 2,
+            computedAt: '2026-01-01T00:05:00Z',
+            mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/c.ts', createdAt: '2026-01-01T00:01:30Z', reason: 'write_out_of_scope' },
+          },
+          hasAssociatedRule: true,
+          associatedRuleLineageId: 'lin-act',
+          associatedActivationId: 'act-exact-9',
+        }],
+      }],
+    }) });
+    renderPanel();
+    const ruleLink = await screen.findByTestId('causal-action-rule-sess-act-1');
+    expect(ruleLink.getAttribute('href')).toBe('/activation?activationId=act-exact-9');
+    expect(screen.queryByTestId('causal-action-deviation-sess-act-1')).toBeNull();
+  });
+
+  it('shows noCheckable instead of 0% when declarations exist but none are checkable', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      decisionBasisSummary: {
+        windowDays: 7,
+        windowSince: '2025-12-25T00:00:00Z',
+        totalDeclarations: 2,
+        checkableCount: 0,
+        consistentCount: 0,
+        mismatchCount: 0,
+        tensionCount: 0,
+        consistentRate: null,
+        byPrinciple: [],
+      },
+    }) });
+    renderPanel();
+    const summary = await screen.findByTestId('decision-basis-summary');
+    expect(summary.textContent).toContain('pages.rulePolicy.decisionBasisSummary.noCheckable');
+    expect(summary.textContent).not.toContain('0%');
   });
 });
 

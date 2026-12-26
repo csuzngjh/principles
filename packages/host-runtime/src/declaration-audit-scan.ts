@@ -1,7 +1,14 @@
 /** Requirement 18.4: periodic offline audit of sampled mode declarations. */
 import { createHash } from 'node:crypto';
-import { SqliteConnection, buildRuleHostAction, type GovernanceHostKind, type PDRuntimeAdapter, type ToolSemanticRegistry } from '@principles/core/runtime';
-import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { SqliteConnection, type GovernanceHostKind, type PDRuntimeAdapter } from '@principles/core/runtime';
+import {
+  SqliteDecisionLedgerStore,
+  validateModeDeclarationV2,
+  type ModeCrossCheck,
+  type ModeDeclarationV2,
+  type PrincipleCrossCheckResult,
+  type PrincipleCrossCheckStatus,
+} from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
   effectiveExemptPrefixes,
   renderRulePolicyCard,
@@ -10,11 +17,10 @@ import {
   type PdLocale,
   type RulePolicyArtifactContent,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
-import { matchesAnyPrefix } from '@principles/core/runtime/internalization/rule-policy-paths';
-import { readPolicyReplayTrajectoryRows, type PolicyReplayTrajectoryRow } from './rule-policy-replay-evidence.js';
+import { readPolicyReplayTrajectoryRows } from './rule-policy-replay-evidence.js';
 import { resolveWorkspaceHostToolSemantics } from './host-tool-semantic-resolver.js';
 import { defaultExemptPrefixes } from './rule-policy-host-defaults.js';
-import { normalizedPathTargetKeys } from './fact-assembler.js';
+import { evaluateDecisionConsistency, extractDeclarationWindowActions } from './decision-consistency.js';
 
 export const DECLARATION_AUDIT_DEFAULT_SAMPLE_RATIO = 0;
 const ACTION_LIMIT = 20;
@@ -148,41 +154,117 @@ function alreadyAudited(connection: SqliteConnection, id: string, ruleLineageId:
   `).get(id, ruleLineageId) !== undefined;
 }
 
-function actionRows(rows: readonly PolicyReplayTrajectoryRow[], row: DeclarationRow): readonly PolicyReplayTrajectoryRow[] {
-  return rows.filter((candidate) => candidate.hostKind === row.hostKind && candidate.projectDir === row.projectPath
-    && candidate.sessionId === row.sessionId && candidate.createdAt >= row.recordedAt).slice(0, ACTION_LIMIT);
+function nextDeclarationRecordedAt(connection: SqliteConnection, row: DeclarationRow): string | null {
+  const result = connection.getDb().prepare(`
+    SELECT recorded_at
+    FROM mode_declarations
+    WHERE record_kind = 'declaration'
+      AND host_kind = ?
+      AND project_workspace_path = ?
+      AND host_session_id = ?
+      AND recorded_at > ?
+    ORDER BY recorded_at ASC, sequence ASC
+    LIMIT 1
+  `).get(row.hostKind, row.projectPath, row.sessionId, row.recordedAt) as { recorded_at?: unknown } | undefined;
+  return typeof result?.recorded_at === 'string' ? result.recorded_at : null;
 }
+
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const KNOWN_COGNITIVE_ACT_IDS: ReadonlySet<string> = new Set([
+  'clarify',
+  'investigate',
+  'weigh',
+  'anticipate',
+  'diagnose',
+  'scope',
+  'verify',
+  'escalate',
+]);
+const CROSS_CHECK_TOP_KEYS: ReadonlySet<string> = new Set(['acts', 'principles']);
+const CROSS_CHECK_ENTRY_KEYS: ReadonlySet<string> = new Set(['kind', 'score']);
+const PRINCIPLE_CHECK_KEYS: ReadonlySet<string> = new Set(['status', 'entries']);
+const PRINCIPLE_CHECK_ENTRY_KEYS: ReadonlySet<string> = new Set(['principleId', 'status']);
+const PRINCIPLE_CHECK_STATUSES: ReadonlySet<PrincipleCrossCheckStatus> = new Set([
+  'active_in_workspace',
+  'inactive_in_workspace',
+  'unknown_id',
+]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
-function auditActions(input: {
-  rows: readonly PolicyReplayTrajectoryRow[];
-  registry: ToolSemanticRegistry;
-  projectDir: string;
-  exemptPrefixes: readonly string[];
-}) {
-  return input.rows.map((row) => {
-    const parsedParams: unknown = JSON.parse(row.paramsJson);
-    const params = isPlainRecord(parsedParams) ? parsedParams : {};
-    const action = buildRuleHostAction(row.toolName, params, input.projectDir, {
-      canonicalKind: input.registry.resolve(row.toolName),
-      writePayloadFormat: input.registry.resolveWritePayloadFormat(row.toolName),
-      platform: process.platform,
-    });
-    const targetKeys = action.targetPaths ?? normalizedPathTargetKeys(action.normalizedPath, action.targetEvidence, process.platform);
-    const target = targetKeys?.[0] ?? null;
-    return {
-      tool: row.toolName,
-      kind: action.canonicalKind ?? 'other',
-      command: typeof params.command === 'string' ? params.command : null,
-      target,
-      targetPaths: targetKeys ?? [],
-      outcome: row.outcome,
-      exempt: targetKeys?.some((key) => matchesAnyPrefix(key, input.exemptPrefixes)) ?? false,
-    };
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(record)) {
+    if (FORBIDDEN_KEYS.has(key) || !allowed.has(key)) return false;
+  }
+  return true;
+}
+
+function isKnownActId(key: string): key is keyof ModeCrossCheck['acts'] {
+  return KNOWN_COGNITIVE_ACT_IDS.has(key);
+}
+
+function isPrincipleCrossCheckStatus(value: unknown): value is PrincipleCrossCheckStatus {
+  return typeof value === 'string' && PRINCIPLE_CHECK_STATUSES.has(value as PrincipleCrossCheckStatus);
+}
+
+function parsePrincipleCrossCheck(value: unknown): PrincipleCrossCheckResult | null {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, PRINCIPLE_CHECK_KEYS)) return null;
+  if (!Object.hasOwn(value, 'status') || !Object.hasOwn(value, 'entries')) return null;
+  const { status, entries } = value;
+  if (status !== 'checked' && status !== 'unavailable') return null;
+  if (!Array.isArray(entries)) return null;
+  const parsedEntries: { principleId: string; status: PrincipleCrossCheckStatus }[] = [];
+  for (const item of entries as unknown[]) {
+    if (!isPlainRecord(item) || !hasOnlyAllowedKeys(item, PRINCIPLE_CHECK_ENTRY_KEYS)) return null;
+    if (!Object.hasOwn(item, 'principleId') || !Object.hasOwn(item, 'status')) return null;
+    if (typeof item.principleId !== 'string' || item.principleId.trim().length === 0) return null;
+    if (!isPrincipleCrossCheckStatus(item.status)) return null;
+    parsedEntries.push({ principleId: item.principleId, status: item.status });
+  }
+  return { status, entries: parsedEntries };
+}
+
+function validateModeCrossCheck(value: unknown): ModeCrossCheck | null {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, CROSS_CHECK_TOP_KEYS)) return null;
+  if (!Object.hasOwn(value, 'acts')) return null;
+  const rawActs = value.acts;
+  if (!isPlainRecord(rawActs)) return null;
+  const acts: ModeCrossCheck['acts'] = {};
+  for (const [key, entry] of Object.entries(rawActs)) {
+    if (FORBIDDEN_KEYS.has(key) || !isKnownActId(key)) return null;
+    if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, CROSS_CHECK_ENTRY_KEYS)) return null;
+    if (!Object.hasOwn(entry, 'kind') || !Object.hasOwn(entry, 'score')) return null;
+    const { kind, score } = entry;
+    if (kind !== 'reference' && kind !== 'command') return null;
+    if (score !== null && !(typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1)) return null;
+    acts[key] = { kind, score };
+  }
+  if (Object.hasOwn(value, 'principles')) {
+    const principles = parsePrincipleCrossCheck(value.principles);
+    if (principles === null) return null;
+    return { acts, principles };
+  }
+  return { acts };
+}
+
+function parseModeDeclarationV2(value: unknown, projectRoot: string): { ok: true; declaration: ModeDeclarationV2 } | { ok: false; reason: string } {
+  const outcome = validateModeDeclarationV2(value, {
+    projectRoot,
+    platform: process.platform,
+    requiredCustomCheckIds: undefined,
   });
+  if (!outcome.ok) {
+    const [first] = outcome.errors;
+    return {
+      ok: false,
+      reason: first === undefined ? 'declaration_schema_invalid' : `${first.path}: ${first.message}`,
+    };
+  }
+  return { ok: true, declaration: outcome.declaration };
 }
 
 function parseArtifact(contentJson: string): RulePolicyArtifactContent | null {
@@ -215,13 +297,21 @@ function auditPrompt(input: unknown): string {
   return `${DECLARATION_AUDIT_P12_PROMPT}\n\n${JSON.stringify(input, null, 2)}`;
 }
 
-function parseCrossCheck(row: DeclarationRow): unknown {
-  if (row.crossCheckJson === null) return null;
+type ParsedCrossCheck =
+  | { ok: true; crossCheck: ModeCrossCheck | null }
+  | { ok: false; reason: string };
+
+function parseCrossCheck(row: DeclarationRow): ParsedCrossCheck {
+  if (row.crossCheckJson === null) return { ok: true, crossCheck: null };
+  let parsed: unknown;
   try {
-    return JSON.parse(row.crossCheckJson) as unknown;
+    parsed = JSON.parse(row.crossCheckJson) as unknown;
   } catch {
-    return { unavailable: 'cross_check_json_corrupt' };
+    return { ok: false, reason: 'cross_check_json_corrupt' };
   }
+  const validated = validateModeCrossCheck(parsed);
+  if (validated === null) return { ok: false, reason: 'cross_check_schema_invalid' };
+  return { ok: true, crossCheck: validated };
 }
 
 function errorReason(error: unknown): string {
@@ -278,7 +368,18 @@ export async function scanDeclarationAudits(input: {
         result.skipped.push({ targetId: id, reason: 'declaration_content_corrupt' });
         continue;
       }
-      const nextActionRows = actionRows(trajectoryRows, row);
+      const nextRecordedAt = nextDeclarationRecordedAt(connection, row);
+      const validatedDecl = parseModeDeclarationV2(declaration, row.projectPath);
+      if (!validatedDecl.ok) {
+        result.skipped.push({ targetId: id, reason: 'declaration_content_corrupt' });
+        continue;
+      }
+      const declarationV2 = validatedDecl.declaration;
+      const parsedCrossCheck = parseCrossCheck(row);
+      if (!parsedCrossCheck.ok) {
+        result.skipped.push({ targetId: id, reason: 'declaration_content_corrupt' });
+        continue;
+      }
       for (const decision of pending) {
         try {
           const artifact = await input.artifactReader.getArtifactById(decision.artifactId);
@@ -289,12 +390,53 @@ export async function scanDeclarationAudits(input: {
             ...effectiveExemptPrefixes(content.rulePolicy, { builtin: [], hostDefault: defaultExemptPrefixes(row.hostKind) }),
             ...host.exemptPrefixes,
           ])].sort();
-          const nextActions = auditActions({ rows: nextActionRows, registry: semantics.registry, projectDir: row.projectPath, exemptPrefixes });
+          const normalizedActions = extractDeclarationWindowActions({
+            rows: trajectoryRows,
+            declaration: {
+              hostKind: row.hostKind,
+              projectWorkspacePath: row.projectPath,
+              hostSessionId: row.sessionId,
+              recordedAt: row.recordedAt,
+            },
+            nextDeclarationRecordedAt: nextRecordedAt,
+            registry: semantics.registry,
+            exemptPrefixes,
+            limit: ACTION_LIMIT,
+          });
+          const nextActions = normalizedActions.map((action) => ({
+            tool: action.tool,
+            kind: action.kind,
+            command: action.command,
+            target: action.target,
+            targetPaths: action.targetPaths,
+            outcome: action.outcome,
+            exempt: action.exempt,
+          }));
+          const consistency = evaluateDecisionConsistency({
+            workspaceDir: input.workspaceDir,
+            declaration: {
+              hostKind: row.hostKind,
+              projectWorkspacePath: row.projectPath,
+              hostSessionId: row.sessionId,
+              revision: row.revision,
+              recordedAt: row.recordedAt,
+              declaration: declarationV2,
+              crossCheck: parsedCrossCheck.crossCheck,
+            },
+            trajectoryRows,
+            governanceDb: connection,
+            registry: semantics.registry,
+            nextDeclarationRecordedAt: nextRecordedAt,
+            associatedRuleExemptPrefixes: exemptPrefixes,
+            now: input.now,
+          });
           const card = renderRulePolicyCard(content.rulePolicy, null, host, locale);
           const prompt = auditPrompt({
             ruleCard: { ruleId: content.rulePolicy.principleId, card },
-            declaration,
-            crossCheckScores: parseCrossCheck(row),
+            declaration: declarationV2,
+            decisionBasis: declarationV2.decisionBasis,
+            crossCheckScores: parsedCrossCheck.crossCheck,
+            consistency,
             nextActions,
           });
           const started = await input.adapter.startRun({

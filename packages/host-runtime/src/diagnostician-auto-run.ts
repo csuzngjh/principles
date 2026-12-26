@@ -178,6 +178,7 @@ export async function runPendingDiagnosticianOnce(
           intentDocReader: hostDeps.intentDocReader,
           trajectoryTurnReader: hostDeps.trajectoryTurnReader,
           sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
+          decisionChainEvidenceReader: hostDeps.decisionChainEvidenceReader,
           // PRI-939 Option A: allowlisted runner/bridge events persist to the
           // workspace sink instead of vanishing in the unsubscribed singleton.
           telemetrySink: hostDeps.telemetrySink,

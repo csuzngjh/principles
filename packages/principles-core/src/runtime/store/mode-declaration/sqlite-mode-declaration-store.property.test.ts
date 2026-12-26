@@ -147,14 +147,21 @@ const actsArb: fc.Arbitrary<Rec> = fc
   .chain((ids) => fc.tuple(...ids.map((id) => actWithAnswer(id).map((out): [string, Rec] => [id, out]))))
   .map((entries) => Object.fromEntries(entries));
 
+const decisionBasisArb: fc.Arbitrary<Rec> = fc.record({
+  principles: fc.uniqueArray(fc.constantFrom('p-1', 'p-2', 'p-3'), { minLength: 0, maxLength: 3 })
+    .map((ids) => ids.map((principleId) => ({ principleId }))),
+  rationale: fc.integer({ min: 10, max: 40 }).map((n) => 'r'.repeat(n)),
+});
+
 const declarationArb: fc.Arbitrary<Rec> = fc.record({
-  version: fc.constant(1),
+  version: fc.constant(2),
   situation: fc.record({
     class: fc.constantFrom('routine', 'substantial', 'high_stakes', 'blocked', 'closing'),
     reason: shortText(500),
   }),
   mode: shortText(40),
   acts: actsArb,
+  decisionBasis: decisionBasisArb,
 });
 
 /** Follow-up ids that the declaration's own answers require, for every act. */
@@ -461,10 +468,11 @@ describe('Property 6: sanitize first, digest second (Mode_Store)', () => {
       projectWorkspacePath: projectDir,
       hostSessionId: sessionId,
       declaration: {
-        version: 1,
+        version: 2,
         situation: { class: 'routine', reason: `token ${secret} leaked` },
         mode: 'plan',
         acts: { scope: { inScope: ['src'], outOfScope: [] } },
+        decisionBasis: { principles: [], rationale: 'Property test rationale for secret redaction check.' },
       },
       now: NOW,
     });

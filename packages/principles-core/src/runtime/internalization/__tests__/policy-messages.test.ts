@@ -8,7 +8,7 @@
  * edit this file too and therefore pass review. The snapshots pin the full text.
  */
 import { describe, expect, it } from 'vitest';
-import { COGNITIVE_ACTS, type CognitiveActId, type PdLocale } from '../rule-policy/cognitive-acts.js';
+import { COGNITIVE_ACTS, STATE_PRESETS, type CognitiveActId, type PdLocale } from '../rule-policy/cognitive-acts.js';
 import {
   MAX_MESSAGE_CHARS,
   createPolicyMessageRenderer,
@@ -156,6 +156,13 @@ describe('renderBlockMessage (P-3)', () => {
     const text = renderBlockMessage(args(EN, { evaluation: makeEvaluation({ missing: { acts: ['scope'], customChecks: ['c0'] } }) }));
     const skeleton = JSON.parse(text.slice(text.indexOf('{\n'), text.indexOf('\n}\n') + 2)) as { mode: string; acts: Record<string, { customAnswers?: Record<string, string> }> };
     expect(skeleton.mode).toBe('Large change');
+    expect((skeleton as { version?: unknown }).version).toBe(2);
+    expect((skeleton as { decisionBasis?: unknown }).decisionBasis).toEqual({
+      principles: [{ principleId: '<id>' }],
+      rationale: '<10-500 chars>',
+      conflictResolution: '<optional; if overridden:true>',
+      readOnly: '<optional bool; no scope/escalate>',
+    });
     expect(Object.keys(skeleton.acts)).toEqual(['investigate', 'scope']);
     expect(skeleton.acts.investigate?.customAnswers).toEqual({ c0: '...' });
     expect(skeleton.acts.scope?.customAnswers).toBeUndefined();
@@ -256,6 +263,60 @@ describe('length limit and shortening order (design section 12)', () => {
         expect(previous, `${locale} ${n} acts reach the last steps`).toBeGreaterThanOrEqual(2);
       }
     }
+  });
+
+  it('all 5 preset modes stay within MAX_MESSAGE_CHARS and emit valid V2 decisionBasis skeletons across full, fields, and keys levels', () => {
+    const extractSkeleton = (text: string): { version: number; decisionBasis: Record<string, unknown> } => {
+      const marker = text.indexOf('2. Write the output to') >= 0 ? '2. Write the output to' : '2. 把产出写进';
+      const start = text.indexOf('{', text.indexOf(marker));
+      const end = text.indexOf('\n3.', start);
+      return JSON.parse(text.slice(start, end)) as { version: number; decisionBasis: Record<string, unknown> };
+    };
+    const levelFromBasis = (basis: Record<string, unknown>): 'full' | 'fields' | 'keys' => {
+      if (Object.keys(basis).length === 0) return 'keys';
+      return Array.isArray(basis.principles) && basis.principles.length === 0 ? 'fields' : 'full';
+    };
+
+    const seenLevels = new Set<'full' | 'fields' | 'keys'>();
+    for (const preset of Object.values(STATE_PRESETS)) {
+      for (const locale of [ZH, EN] as const) {
+        const policy = makePolicy({ label: preset.name[locale], acts: preset.acts });
+        const evaluation = makeEvaluation({ missing: { acts: preset.acts, customChecks: [] } });
+        const normal = renderBlockMessage(args(locale, { policy, evaluation }));
+        expect(normal.length, `${preset.id} ${locale} normal`).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+        const normalSkeleton = extractSkeleton(normal);
+        expect(normalSkeleton.version).toBe(2);
+        expect(normalSkeleton.decisionBasis).toBeDefined();
+        seenLevels.add(levelFromBasis(normalSkeleton.decisionBasis));
+
+        for (let pad = 200; pad <= 2400; pad += 100) {
+          const reduced = renderBlockMessage(args(locale, {
+            policy,
+            evaluation,
+            ctx: { declareHint: `pd mode declare ${'d'.repeat(pad)}` },
+          }));
+          expect(reduced.length, `${preset.id} ${locale} pad ${pad}`).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+          const skeleton = extractSkeleton(reduced);
+          expect(skeleton.version).toBe(2);
+          expect(skeleton.decisionBasis).toBeDefined();
+          const lvl = levelFromBasis(skeleton.decisionBasis);
+          if (lvl === 'full') {
+            expect(skeleton.decisionBasis).toEqual({
+              principles: [{ principleId: '<id>' }],
+              rationale: '<10-500 chars>',
+              conflictResolution: '<optional; if overridden:true>',
+              readOnly: '<optional bool; no scope/escalate>',
+            });
+          } else if (lvl === 'fields') {
+            expect(skeleton.decisionBasis).toEqual({ principles: [], rationale: '...' });
+          } else {
+            expect(skeleton.decisionBasis).toEqual({});
+          }
+          seenLevels.add(lvl);
+        }
+      }
+    }
+    expect(seenLevels).toEqual(new Set(['full', 'fields', 'keys']));
   });
 
   it('keeps every required part when the text is shortened as far as it can be', () => {
@@ -523,11 +584,14 @@ describe('renderSituationGuidance (P-1)', () => {
   it('starts and ends with the template wording', () => {
     const zh = renderSituationGuidance({ declareHint: DECLARE, livePromptLines: ['规则甲：…'], locale: ZH });
     expect(zh.startsWith('[PD 工作状态]\n动手之前，先判断当前情况属于哪一类，再决定投入多少思考：\n- 例行：')).toBe(true);
-    expect(zh).toContain(`然后运行：\n${DECLARE}\n文件格式：`);
-    expect(zh.endsWith('每次只需登记本次完成的步骤。\n\n本工作区当前生效的规则：\n- 规则甲：…')).toBe(true);
+    expect(zh).toContain(`然后运行：\n${DECLARE}\n文件格式：{"version":2,`);
+    expect(zh).toContain('"decisionBasis":{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}');
+    expect(zh.endsWith('本工作区当前生效的规则：\n- 规则甲：…')).toBe(true);
     const en = renderSituationGuidance({ declareHint: DECLARE, livePromptLines: ['Rule A: ...'], locale: EN });
     expect(en.startsWith('[PD working state]\nBefore you act, decide which kind of situation this is, then spend thinking accordingly:\n- Routine:')).toBe(true);
-    expect(en.endsWith('Declare only the steps you completed this time.\n\nRules active in this workspace:\n- Rule A: ...')).toBe(true);
+    expect(en).toContain('File format: {"version":2,');
+    expect(en).toContain('"decisionBasis":{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}');
+    expect(en.endsWith('Rules active in this workspace:\n- Rule A: ...')).toBe(true);
   });
 
   it('leaves out the rule section when no rule is live, and uses the fallback line without a declare command', () => {

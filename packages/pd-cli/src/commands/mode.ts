@@ -24,11 +24,16 @@ import { openSqliteDatabase } from '@principles/host-runtime/workspace-database'
 import type { Command } from 'commander';
 import {
   PDRuntimeError,
+  SqliteActivationStateStore,
   SqliteConnection,
+  SqlitePIArtifactStore,
   buildRuleHostAction,
   buildToolSemanticRegistry,
+  filterPromptActivations,
+  resolvePrincipleFromArtifact,
   type ToolSemanticRegistry,
 } from '@principles/core/runtime';
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   MODE_DECLARATION_MAX_BYTES,
@@ -39,11 +44,15 @@ import {
   computeDeclarationCrossCheck,
   isDeclarationFilePath,
   isWaiverReasonFilePath,
-  validateModeDeclarationV1,
+  validateModeDeclarationV2,
   validateWaiverV1,
   type CredibilityToolCall,
   type DeclarationCrossCheck,
-  type ModeDeclarationV1,
+  type ModeCrossCheck,
+  type ModeDeclarationV2,
+  type PrincipleCrossCheckResult,
+  type PrincipleCrossCheckStatus,
+  type PrincipleReference,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { realPathForPolicyTarget } from '@principles/host-runtime/rule-policy-paths-fs';
 import { parseLang } from './intent.js';
@@ -334,6 +343,85 @@ function trajectoryCommand(params: Record<string, unknown>): string | undefined 
   return undefined;
 }
 
+const LEDGER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizePrincipleRefId(value: string): string {
+  const trimmed = value.trim();
+  return LEDGER_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+/**
+ * Checks referenced principles against the governance workspace's authoritative
+ * principle ledger (`principles` table) and active prompt activations
+ * (`activations` + `pi_artifacts` via `filterPromptActivations` /
+ * `resolvePrincipleFromArtifact`). Runs for ALL 5 modes as a sibling of
+ * `computeCrossCheckFromTrajectory`. Never blocks declaration: unreadable or
+ * failing storage produces `{ status: 'unavailable', entries: [] }`.
+ */
+async function computePrincipleCrossCheck(
+  governanceWorkspace: string,
+  principles: readonly PrincipleReference[],
+): Promise<PrincipleCrossCheckResult> {
+  if (principles.length === 0) return { status: 'checked', entries: [] };
+  let connection: SqliteConnection | null = null;
+  try {
+    connection = new SqliteConnection({
+      workspaceDir: governanceWorkspace,
+      readonly: true,
+      bootstrapIfMissing: false,
+    });
+    const ledgerResult = readLedgerState(path.join(governanceWorkspace, '.state'), connection);
+    if (ledgerResult.availability.status === 'unreadable') {
+      return { status: 'unavailable', entries: [] };
+    }
+    const ledgerStatusById = new Map<string, string>();
+    for (const [id, principle] of Object.entries(ledgerResult.ledger.tree.principles)) {
+      ledgerStatusById.set(normalizePrincipleRefId(id), principle.status);
+    }
+
+    const activationStore = new SqliteActivationStateStore(connection);
+    const activations = filterPromptActivations(await activationStore.listPromptActivations());
+    const activeIds = new Set<string>();
+    if (activations.length > 0) {
+      const artifactStore = new SqlitePIArtifactStore(connection);
+      const artifactsById = await artifactStore.getArtifactsByIds(activations.map((a) => a.artifactId));
+      for (const activation of activations) {
+        const artifact = artifactsById.get(activation.artifactId);
+        if (!artifact) continue;
+        const resolved = resolvePrincipleFromArtifact({
+          artifact_id: artifact.artifactId,
+          artifact_kind: artifact.artifactKind,
+          content_json: artifact.contentJson,
+          validation_status: artifact.validationStatus,
+          source_principle_id: artifact.sourcePrincipleId,
+        }, activation);
+        if (!resolved.ok) continue;
+        activeIds.add(normalizePrincipleRefId(resolved.principle.principleId));
+      }
+    }
+
+    const entries = principles.map((ref): { principleId: string; status: PrincipleCrossCheckStatus } => {
+      const normalized = normalizePrincipleRefId(ref.principleId);
+      const ledgerStatus = ledgerStatusById.get(normalized);
+      if (ledgerStatus === 'active' || activeIds.has(normalized)) {
+        return { principleId: ref.principleId, status: 'active_in_workspace' };
+      }
+      if (ledgerStatus !== undefined) {
+        return { principleId: ref.principleId, status: 'inactive_in_workspace' };
+      }
+      return { principleId: ref.principleId, status: 'unknown_id' };
+    });
+    return { status: 'checked', entries };
+  } catch (error) {
+    // Surface storage/query failure explicitly as unavailable rather than
+    // misclassifying principles as unknown_id or blocking mode declaration (EP-03).
+    void error;
+    return { status: 'unavailable', entries: [] };
+  } finally {
+    connection?.close();
+  }
+}
+
 /**
  * Reads this session's tool history oldest-first and converts it with the same
  * action snapshot builder used by production/replay. Malformed per-row params
@@ -346,7 +434,7 @@ function computeCrossCheckFromTrajectory(input: {
   projectRoot: string;
   sessionId: string;
   hostKind: string;
-  declaration: ModeDeclarationV1;
+  declaration: ModeDeclarationV2;
   platform: string;
 }): CrossCheckRead {
   const needsInvestigate = Object.hasOwn(input.declaration.acts, 'investigate');
@@ -684,7 +772,7 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
     }));
     return;
   }
-  const validated = validateModeDeclarationV1(loaded.parsed, { projectRoot, platform, requiredCustomCheckIds: required });
+  const validated = validateModeDeclarationV2(loaded.parsed, { projectRoot, platform, requiredCustomCheckIds: required });
   if (!validated.ok) {
     refuse(json, {
       status: 'refused',
@@ -708,9 +796,11 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
     return;
   }
 
-  // 7. Requirement 18: score declaration evidence against the session trajectory
-  // before writing. A corrupt/unreadable history is a pre-write refusal; sparse
-  // evidence is not — it simply produces 0 or null scores.
+  // 7. Requirement 18 + SPEC v0.4 §4.1: score declaration evidence against the
+  // session trajectory and check referenced principles against the governance
+  // workspace before writing. A corrupt/unreadable trajectory history is a
+  // pre-write refusal; principle lookup failures degrade to `unavailable`
+  // without blocking the declaration.
   const crossCheck = computeCrossCheckFromTrajectory({
     governanceWorkspace: workspace,
     projectRoot,
@@ -723,6 +813,14 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
     refuse(json, crossCheck.refusal);
     return;
   }
+  const principleCrossCheck = await computePrincipleCrossCheck(
+    workspace,
+    validated.declaration.decisionBasis.principles,
+  );
+  const combinedCrossCheck: ModeCrossCheck = {
+    acts: crossCheck.crossCheck ?? {},
+    principles: principleCrossCheck,
+  };
 
   // 8. Write.
   let record: ReturnType<SqliteModeDeclarationStore['declare']>;
@@ -733,7 +831,7 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
       hostSessionId: sessionCheck.sessionId,
       declaration: loaded.parsed,
       requiredCustomCheckIds: required,
-      crossCheck: crossCheck.crossCheck,
+      crossCheck: combinedCrossCheck,
       now: (deps.now ?? (() => new Date()))(),
     }));
   } catch (error) {
@@ -760,13 +858,21 @@ export async function handleModeDeclare(opts: ModeDeclareOptions, deps: ModeDeps
       `Scope: ${output.scope === null ? 'none declared' : output.scope.join(', ')}`,
       `Host: ${output.hostKind} (${output.hostKindSource})`,
     ];
-    if (output.crossCheck?.investigate !== undefined) {
-      const { score } = output.crossCheck.investigate;
+    if (output.crossCheck?.acts.investigate !== undefined) {
+      const { score } = output.crossCheck.acts.investigate;
       lines.push(`Investigate reference score: ${score === null ? 'n/a' : score.toFixed(2)}`);
     }
-    if (output.crossCheck?.verify !== undefined) {
-      const { score } = output.crossCheck.verify;
+    if (output.crossCheck?.acts.verify !== undefined) {
+      const { score } = output.crossCheck.acts.verify;
       lines.push(`Verify command score: ${score === null ? 'n/a' : score.toFixed(2)}`);
+    }
+    if (output.crossCheck?.principles?.status === 'unavailable') {
+      lines.push('Principle cross-check: unavailable');
+    } else if ((output.crossCheck?.principles?.entries.length ?? 0) > 0) {
+      const summary = output.crossCheck?.principles?.entries
+        .map((entry) => `${entry.principleId}=${entry.status}`)
+        .join(', ');
+      lines.push(`Principles: ${summary}`);
     }
     return lines.join('\n');
   });

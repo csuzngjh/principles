@@ -1,10 +1,22 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { describe, expect, it, vi } from 'vitest';
+import * as hostRuntime from '@principles/host-runtime';
 import { RulePolicyConsoleModel } from '../../src/server/models/RulePolicyConsoleModel.js';
-import { SqliteConnection, type OwnerPromotionActor } from '@principles/core/runtime';
+import {
+  SqliteActivationStateStore,
+  SqliteConnection,
+  computeArtifactDigest,
+  mapPiArtifactRow,
+  type OwnerPromotionActor,
+  type PiArtifactRow,
+} from '@principles/core/runtime';
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
+import * as principleTreeLedger from '@principles/core/principle-tree-ledger';
 import { SqliteDecisionLedgerStore, SqliteFactRequestStore, SqliteModeDeclarationStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { validPolicyArtifact } from '../helpers/policy-artifact.js';
 
 function workspace(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'pd-rule-policy-console-'));
@@ -87,47 +99,166 @@ describe('RulePolicyConsoleModel mutation authorization and honest strictness st
 
 
 describe('RulePolicyConsoleModel task 28/29 evidence display reads', () => {
-  it('surfaces declaration cross-checks, offline quality labels and fact requests', () => {
+  it('surfaces V2 declaration cross-checks, resolved principle titles, consistency, associated rule and fact requests', () => {
     const dir = workspace();
     const projectDir = path.join(dir, 'project');
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    const knownId = '11111111-1111-4111-8111-111111111111';
+    const unknownId = 'unmatched-custom-principle-identifier-12345';
     const connection = new SqliteConnection(dir);
     connection.getDb();
+    addPrincipleToLedger(path.join(dir, '.state'), {
+      id: knownId,
+      text: 'Verify before claiming done\nAlways inspect outputs directly.',
+      status: 'active',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      source: 'owner_manual',
+    } as Parameters<typeof addPrincipleToLedger>[1]);
     const ledger = new SqliteDecisionLedgerStore(connection);
-    const now = new Date('2026-12-08T10:00:00.000Z');
+    const now = new Date();
+    const decisionTime = new Date(now.getTime() - 2 * 60 * 1000);
+    const declaredTime = new Date(now.getTime() - 60 * 1000);
     ledger.recordDecision({
       ruleId: 'policy_rule1', ruleLineageId: 'lineage-1', artifactId: 'artifact-1', activationId: 'activation-1',
       mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', toolCallId: 'call-1',
       exprResult: 'true', conclusion: 'remind', missing: { acts: ['investigate'], customChecks: [] },
       trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: true,
-    }, now);
+    }, decisionTime);
     const modeStore = new SqliteModeDeclarationStore(connection);
     modeStore.declare({
-      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', now,
-      crossCheck: { investigate: { kind: 'reference', score: 0.5 } },
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1', now: declaredTime,
+      crossCheck: {
+        acts: { investigate: { kind: 'reference', score: 0.5 } },
+        principles: {
+          status: 'checked',
+          entries: [
+            { principleId: knownId, status: 'active_in_workspace' },
+            { principleId: unknownId, status: 'unknown_id' },
+          ],
+        },
+      },
       declaration: {
-        version: 1,
+        version: 2,
         situation: { class: 'substantial', reason: 'multi-file change' },
         mode: 'plan',
         acts: {
           investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
           scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
         },
+        decisionBasis: {
+          principles: [
+            { principleId: knownId },
+            { principleId: unknownId, overridden: true },
+          ],
+          rationale: 'Keep edits scoped to src/a.ts and note the principle tension explicitly.',
+          conflictResolution: 'Prioritized the active workspace verification rule over the unknown reference.',
+        },
+      },
+    });
+    // Spontaneous declaration in a separate session with NO policy_decisions rows.
+    modeStore.declare({
+      hostKind: 'openclaw', projectWorkspacePath: projectDir, hostSessionId: 'session-spontaneous', now: declaredTime,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'routine', reason: 'quick note' },
+        mode: 'diagnose',
+        acts: {
+          diagnose: {
+            symptom: 'unexpected output in cache lookup',
+            reproduction: 'run lookup twice after modifying config',
+            hypotheses: [{ cause: 'stale cache entry', check: 'inspect cache timestamp', result: 'confirmed older than config' }],
+            nextStep: 'clear cache and re-run lookup',
+          },
+        },
+        decisionBasis: {
+          principles: [],
+          rationale: 'No specific workspace principle applied to this quick read-only diagnosis.',
+        },
       },
     });
     ledger.addLabel({
       ruleLineageId: 'lineage-1', targetKind: 'declaration', targetId: `codex:${projectDir}:session-1:1`,
       label: 'substantive', note: 'Specific evidence and matching next actions.', actorKind: 'offline_review',
-    }, now);
+    }, declaredTime);
     new SqliteFactRequestStore(connection).recordFactRequest({
       observe: 'whether the host displayed the reminder', why: 'The rule cannot tell whether guidance was visible.',
-      possibleSource: 'host UI event', principleId: 'principle-1', now,
+      possibleSource: 'host UI event', principleId: 'principle-1', now: declaredTime,
     });
     connection.close();
 
     const overview = new RulePolicyConsoleModel(dir, owner).getOverview();
-    const declaration = overview.sessions[0]?.declarations[0];
-    expect(declaration?.crossCheck).toEqual({ investigate: { kind: 'reference', score: 0.5 } });
+    const associatedSession = overview.sessions.find((item) => item.hostSessionId === 'session-1');
+    const declaration = associatedSession?.declarations[0];
+    expect(declaration?.crossCheck).toEqual({
+      acts: { investigate: { kind: 'reference', score: 0.5 } },
+      principles: {
+        status: 'checked',
+        entries: [
+          { principleId: knownId, status: 'active_in_workspace' },
+          { principleId: unknownId, status: 'unknown_id' },
+        ],
+      },
+    });
+    expect(declaration?.hasAssociatedRule).toBe(true);
+    expect(declaration?.associatedRuleLineageId).toBe('lineage-1');
+    expect(declaration?.decisionBasis?.principles).toHaveLength(2);
+    expect(declaration?.resolvedPrinciples).toEqual([
+      {
+        principleId: knownId,
+        displayLabel: 'Verify before claiming done',
+        title: 'Verify before claiming done',
+        overridden: false,
+        status: 'active_in_workspace',
+      },
+      {
+        principleId: unknownId,
+        displayLabel: 'unmatched-cu…',
+        title: null,
+        overridden: true,
+        status: 'unknown_id',
+      },
+    ]);
+    expect(declaration?.consistency).toMatchObject({
+      derivedPosture: 'scoped_write',
+      hasPrincipleTension: true,
+    });
     expect(declaration?.qualityLabels[0]).toMatchObject({ label: 'substantive', note: 'Specific evidence and matching next actions.' });
+
+    const spontaneousSession = overview.sessions.find((item) => item.hostSessionId === 'session-spontaneous');
+    const spontaneousDecl = spontaneousSession?.declarations[0];
+    expect(spontaneousDecl?.hasAssociatedRule).toBe(false);
+    expect(spontaneousDecl?.associatedRuleLineageId).toBeUndefined();
+    expect(spontaneousDecl?.consistency).toMatchObject({
+      derivedPosture: 'none',
+      status: 'not_applicable',
+      hasPrincipleTension: false,
+    });
+
+    expect(overview.decisionBasisSummary).not.toBeNull();
+    expect(overview.decisionBasisSummary?.totalDeclarations).toBe(2);
+    expect(overview.decisionBasisSummary?.tensionCount).toBe(1);
+    expect(overview.decisionBasisSummary?.checkableCount).toBe(0);
+    expect(overview.decisionBasisSummary?.consistentRate).toBeNull();
+    expect(overview.decisionBasisSummary?.byPrinciple).toEqual([
+      {
+        principleId: knownId,
+        displayLabel: 'Verify before claiming done',
+        title: 'Verify before claiming done',
+        status: 'active_in_workspace',
+        citationCount: 1,
+        overrideCount: 0,
+      },
+      {
+        principleId: unknownId,
+        displayLabel: 'unmatched-cu…',
+        title: null,
+        status: 'unknown_id',
+        citationCount: 1,
+        overrideCount: 1,
+      },
+    ]);
     expect(overview.factRequests[0]).toMatchObject({ observe: 'whether the host displayed the reminder', requestCount: 1, status: 'open' });
   });
 });
@@ -181,6 +312,274 @@ describe('RulePolicy block feedback targets', () => {
       expect(db.prepare("SELECT COUNT(*) AS n FROM policy_label_cases").get()).toEqual({ n: 4 });
       expect(db.prepare("SELECT COUNT(*) AS n FROM policy_label_cases WHERE expect='trigger'").get()).toEqual({ n: 2 });
     } finally { verify.close(); }
+  });
+});
+
+function writeTrajectoryToolCalls(
+  workspaceDir: string,
+  rows: ReadonlyArray<{
+    hostKind: string;
+    projectDir: string;
+    sessionId: string;
+    toolName: string;
+    outcome: string;
+    params: Record<string, unknown>;
+    createdAt: string;
+  }>,
+): void {
+  const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+  mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS tool_calls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL,
+      host_kind TEXT,
+      tool_name TEXT,
+      outcome TEXT,
+      params_json TEXT,
+      project_dir TEXT,
+      tool_use_id TEXT,
+      created_at TEXT
+    )`);
+    const insert = db.prepare(`
+      INSERT INTO tool_calls (session_id, host_kind, tool_name, outcome, params_json, project_dir, tool_use_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const [index, row] of rows.entries()) {
+      insert.run(row.sessionId, row.hostKind, row.toolName, row.outcome, JSON.stringify(row.params), row.projectDir, `use-${index + 1}`, row.createdAt);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+async function seedLivePolicyWithExemptPrefix(
+  connection: SqliteConnection,
+  input: { ruleId: string; lineageId: string; artifactId: string; activationId: string; extraExemptPrefixes: string[] },
+): Promise<void> {
+  const base = validPolicyArtifact();
+  const baseRulePolicy = base.rulePolicy as Record<string, unknown>;
+  const content = {
+    ...base,
+    ruleId: input.ruleId,
+    ruleLineageId: input.lineageId,
+    meta: { ruleId: input.ruleId, versionSequence: 1, ruleLineageId: input.lineageId },
+    rulePolicy: {
+      ...baseRulePolicy,
+      extraExemptPrefixes: input.extraExemptPrefixes,
+    },
+  };
+  const row: PiArtifactRow = {
+    artifact_id: input.artifactId,
+    artifact_kind: 'rule',
+    source_task_id: `task-${input.artifactId}`,
+    source_principle_id: 'P-EXEMPT-1',
+    source_rule_id: input.ruleId,
+    lineage_artifact_ids: '[]',
+    validation_status: 'validated',
+    content_json: JSON.stringify(content),
+    created_at: '2026-12-05T00:00:00.000Z',
+    updated_at: '2026-12-05T00:00:00.000Z',
+  };
+  connection.getDb().prepare(`
+    INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(row.artifact_id, row.artifact_kind, row.source_task_id, row.source_principle_id, row.source_rule_id, row.lineage_artifact_ids, row.validation_status, row.content_json, row.created_at, row.updated_at);
+  await new SqliteActivationStateStore(connection).recordActivation({
+    activationId: input.activationId,
+    idempotencyKey: `${input.artifactId}::code_tool_hook`,
+    artifactId: input.artifactId,
+    channel: 'code_tool_hook',
+    action: 'code_tool_hook_live_activate',
+    targetRef: `rule:${input.ruleId}`,
+    activatedAt: '2026-12-05T00:00:00.000Z',
+  });
+  const digest = computeArtifactDigest(mapPiArtifactRow(row));
+  connection.getDb().prepare(`
+    INSERT INTO activation_decisions (
+      decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+      decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
+    ) VALUES (?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', 'owner-test', 'console_token', 'cred-test', 'owner_live_promotion', ?)
+  `).run(
+    `dec-${input.activationId}`,
+    input.activationId,
+    input.artifactId,
+    digest,
+    JSON.stringify({ start: 'block', escalateAfterReminders: null, waiverQuota: 0 }),
+    '2026-12-05T00:00:00.000Z',
+  );
+}
+
+describe('RulePolicyConsoleModel Pass B: exempt prefixes, decision linkage, degradation and bounded queries', () => {
+  it('merges associated live rule exempt prefixes so writes to rule-exempt paths are not flagged as mismatch', async () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1,
+      hostKind: 'codex',
+      mappings: [{ rawToolName: 'Write', canonicalKind: 'write' }],
+      declaredAt: '2026-12-05T00:00:00.000Z',
+    });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    await seedLivePolicyWithExemptPrefix(connection, {
+      ruleId: 'rule-exempt',
+      lineageId: 'lineage-exempt',
+      artifactId: 'art-exempt',
+      activationId: 'act-exempt',
+      extraExemptPrefixes: ['generated/'],
+    });
+    const now = new Date();
+    const decisionTime = new Date(now.getTime() - 2 * 60 * 1000);
+    const declaredTime = new Date(now.getTime() - 60 * 1000);
+    const actionTime = new Date(now.getTime() - 30 * 1000);
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    const recordedDecision = ledger.recordDecision({
+      ruleId: 'rule-exempt', ruleLineageId: 'lineage-exempt', artifactId: 'art-exempt', activationId: 'act-exempt',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-exempt', toolCallId: 'call-exempt',
+      exprResult: 'true', conclusion: 'block', missing: { acts: ['investigate'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: false,
+    }, decisionTime);
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-exempt', now: declaredTime,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'scoped edit' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+        decisionBasis: { principles: [], rationale: 'Only edit src/a.ts; generated/ is exempt by the active rule.' },
+      },
+    });
+    connection.close();
+
+    writeTrajectoryToolCalls(dir, [{
+      hostKind: 'codex',
+      projectDir,
+      sessionId: 'session-exempt',
+      toolName: 'Write',
+      outcome: 'success',
+      params: { file_path: path.join(projectDir, 'generated', 'types.ts') },
+      createdAt: actionTime.toISOString(),
+    }]);
+
+    const overview = new RulePolicyConsoleModel(dir, owner).getOverview();
+    const declaration = overview.sessions.find((s) => s.hostSessionId === 'session-exempt')?.declarations[0];
+    expect(declaration?.consistency?.status).toBe('consistent');
+    expect(declaration?.associatedRuleLineageId).toBe('lineage-exempt');
+    expect(declaration?.associatedDecisionId).toBe(recordedDecision.decisionId);
+    expect(declaration?.associatedActivationId).toBe('act-exempt');
+    expect(declaration?.associatedArtifactId).toBe('art-exempt');
+    expect(declaration?.associatedDecisionBlockEligible).toBe(true);
+    expect(overview.decisionBasisSummary?.mismatchCount).toBe(0);
+    expect(overview.decisionBasisSummary?.consistentCount).toBe(1);
+  });
+
+  it('surfaces mismatchToolCallId for a unique matching offending trajectory row', () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1,
+      hostKind: 'codex',
+      mappings: [{ rawToolName: 'Write', canonicalKind: 'write' }],
+      declaredAt: '2026-12-05T00:00:00.000Z',
+    });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    const now = new Date();
+    const decisionTime = new Date(now.getTime() - 2 * 60 * 1000);
+    const declaredTime = new Date(now.getTime() - 60 * 1000);
+    const actionTime = new Date(now.getTime() - 30 * 1000);
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    const decision = ledger.recordDecision({
+      ruleId: 'rule-miss', ruleLineageId: 'lineage-miss', artifactId: 'art-miss', activationId: 'act-miss',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-miss', toolCallId: 'call-miss',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['investigate'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: true,
+    }, decisionTime);
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-miss', now: declaredTime,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'scoped edit' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+        decisionBasis: { principles: [], rationale: 'Only edit src/a.ts.' },
+      },
+    });
+    connection.close();
+
+    writeTrajectoryToolCalls(dir, [{
+      hostKind: 'codex',
+      projectDir,
+      sessionId: 'session-miss',
+      toolName: 'Write',
+      outcome: 'success',
+      params: { file_path: path.join(projectDir, 'src', 'other.ts') },
+      createdAt: actionTime.toISOString(),
+    }]);
+
+    const overview = new RulePolicyConsoleModel(dir, owner).getOverview();
+    const declaration = overview.sessions.find((s) => s.hostSessionId === 'session-miss')?.declarations[0];
+    expect(declaration?.consistency?.status).toBe('mismatch');
+    expect(declaration?.mismatchToolCallId).toBe(1);
+    expect(declaration?.associatedDecisionId).toBe(decision.decisionId);
+    expect(declaration?.associatedActivationId).toBe('act-miss');
+    expect(declaration?.associatedArtifactId).toBe('art-miss');
+    expect(declaration?.associatedDecisionBlockEligible).toBe(false);
+  });
+
+  it('records structured unavailable entries when principle lookup or trajectory read fails and passes bounded maxRows', () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-degraded', now: new Date(),
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'scoped edit' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+        decisionBasis: { principles: [], rationale: 'Only edit src/a.ts.' },
+      },
+    });
+    connection.close();
+
+    const ledgerSpy = vi.spyOn(principleTreeLedger, 'readLedgerState').mockReturnValueOnce({
+      ledger: { trainingStore: {}, tree: { version: 1, nodes: {}, principles: {}, rootIds: [] } } as never,
+      availability: { status: 'unreadable', reason: 'ledger_corrupt_test' } as never,
+    });
+    const trajectorySpy = vi.spyOn(hostRuntime, 'readPolicyReplayTrajectoryRows');
+    try {
+      const overview = new RulePolicyConsoleModel(dir, owner).getOverview();
+      expect(overview.unavailable.some((item) => item.area === 'principle lookup' && item.reason === 'ledger_corrupt_test' && item.nextAction.length > 0)).toBe(true);
+      expect(overview.unavailable.some((item) => item.area === 'trajectory (codex:session-degraded)' && item.reason.length > 0 && item.nextAction.length > 0)).toBe(true);
+      expect(trajectorySpy).toHaveBeenCalled();
+      for (const call of trajectorySpy.mock.calls) {
+        expect(call[1]?.maxRows).toBe(21);
+      }
+    } finally {
+      ledgerSpy.mockRestore();
+      trajectorySpy.mockRestore();
+    }
   });
 });
 

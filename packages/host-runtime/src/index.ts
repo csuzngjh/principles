@@ -732,3 +732,17 @@ export { evaluateRuleActivation, type RuleActivationEvaluability } from './rule-
 
 export { readOwnerBrief } from './owner-brief.js';
 export { createWorkspaceSourceRuleEvidence, createWorkspaceSourceRuleGovernance } from './workspace-source-rule-evidence.js';
+export {
+  evaluateDecisionConsistency,
+  collectDecisionChainEvidenceForDiagnosis,
+  type DerivedPosture,
+  type ConsistencyStatus,
+  type MismatchReason,
+  type MismatchDetail,
+  type DecisionConsistencyResult,
+  type DecisionChainAttributionHintKind,
+  type DecisionChainAttributionHint,
+  type DecisionChainDiagnosisEvidence,
+  type NormalizedDeclarationWindowAction,
+  type DecisionChainDeclarationInput,
+} from './decision-consistency.js';
