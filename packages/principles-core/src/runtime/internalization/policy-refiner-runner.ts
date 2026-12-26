@@ -248,7 +248,6 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       ruleCard: context.input.ruleCard ?? null,
       principle: context.input.principle ?? null,
       intentContract: context.input.intentContract ?? null,
-      ruleTests: context.input.currentPolicy.tests,
       hostCapabilities: context.input.host,
       labeledCases: context.input.labelCases,
       metrics: context.input.metrics,
