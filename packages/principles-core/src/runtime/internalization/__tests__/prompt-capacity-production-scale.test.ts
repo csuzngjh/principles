@@ -3,14 +3,14 @@
  *
  * The Owner profile is a 1,000,000-token window with 16,384 output tokens, so the
  * effective cap is the 200,000-char runaway ceiling. The size gate derives the
- * policy budget from 0.8 x cap - EVALUATOR_FIXED_OVERHEAD_CHARS (52,500) = 107,500, and the
+ * policy budget from 0.8 x cap - EVALUATOR_FIXED_OVERHEAD_CHARS (48,000) = 112,000, and the
  * evaluator prompt for a rule AT that budget on a REPAIR round (30 tests, every optional block
  * at its bound: formationContext, validator feedback, previousEvaluation with 10 concerns +
  * 20 requirements + 800-char repairSummary, 64 host tool kinds, a 96-name tool catalog,
  * 3 failing generation rounds x 76 details) must stay at or below 0.8 x cap.
  *
- * Slack at budget 107,500 (measured 2026-12-17): message 159,846 chars vs the
- * 160,000 line = 154 chars (0.08% of the cap). The slack is small BY DESIGN: the
+ * Slack at budget 112,000 (v16): message 159,700 chars vs the
+ * 160,000 line = 300 chars (0.15% of the cap). The slack is small BY DESIGN: the
  * budget is floor-to-100 of (0.8 x cap - overhead), so the slack is the 100-char
  * rounding plus EVALUATOR_FIXED_OVERHEAD_CHARS minus the measured overhead. The
  * overhead constant itself is calibrated in prompt-capacity-overhead-calibration.test.ts
