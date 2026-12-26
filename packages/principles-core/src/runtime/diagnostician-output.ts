@@ -199,6 +199,19 @@ export const DiagnosticianOutputV2Schema = Type.Object({
 
 export type DiagnosticianOutputV2 = Static<typeof DiagnosticianOutputV2Schema>;
 
+/**
+ * Stage C provider decision only. The three required upstream facts are not a
+ * model decision and must not be copied by the provider. The runner fills them
+ * from its validated A/B artifacts, then validates the unchanged final V2.
+ * This schema is never the persisted diagnosis or receipt contract.
+ */
+export const DiagRouterOutputSchema = Type.Omit(
+  DiagnosticianOutputV2Schema,
+  ['rootCause', 'evidence', 'confidence'],
+  { additionalProperties: false },
+);
+
+
 // ── Persisted-envelope reader (single source for consumers) ──────────────────
 
 /**

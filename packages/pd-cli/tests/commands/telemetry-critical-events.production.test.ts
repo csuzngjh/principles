@@ -69,18 +69,18 @@ const MOCK_DISTILLER_OUTPUTS: { R6: DiagDistillerOutputV1 } = {
   },
 };
 
-const MOCK_ROUTER_OUTPUTS: { R6: DiagnosticianOutputV2 } = {
+// The provider emits Stage C decisions only; the real runner assembles final
+// V2 using Stage A rootCause/evidence and Stage B confidence.
+const MOCK_ROUTER_OUTPUTS: { R6: Omit<DiagnosticianOutputV2, 'rootCause' | 'evidence' | 'confidence'> } = {
   R6: {
     schemaVersion: 'diagnostician-output-v2',
     valid: true,
     diagnosisId: 'diag-manual_1781081305247',
     summary: 'PRI-363 重构因缺乏影响面评估与向后兼容机制导致枚举变更破坏下游契约；需建立重构前全面评估与兼容性保障规范，避免破坏性变更波及依赖。',
-    rootCause: 'Design: 缺乏系统性的向后兼容性保障机制与重构影响面评估规范，导致枚举变更直接破坏下游控制流契约。',
     violatedPrinciples: [
       { principleId: 'T-01', title: '先理解结构再修改', rationale: '重构未充分评估枚举变更对下游控制流的影响，违背了修改前需全面理解系统结构与依赖关系的原则。' },
       { principleId: 'T-07', title: '限制爆炸半径', rationale: '缺乏适配层或兼容性设计导致底层契约变更直接破坏核心诊断逻辑，违背了通过隔离机制限制变更影响范围的原则。' },
     ],
-    evidence: [{ sourceRef: 'owner_reported:cli', note: 'PRI-363 重构后 pain.test.ts 出现行为回归：stage 枚举值从 gate_admitted/triage_evidence_only 改为 trigger_rejected，导致2条现有测试断言失败；auto-entry-gate 集成测试 TC2 中 repeated failures 不再触发诊断，emitSync 未被调用，行为等价承诺破裂' }],
     recommendations: [
       { kind: 'principle', description: '重构或修改核心契约前，必须全面评估影响范围并建立向后兼容机制，避免破坏性变更直接波及下游依赖。', recommendationRef: 'principle-1', abstractedPrinciple: '重构或修改核心契约前，必须全面评估影响范围并建立向后兼容机制，避免破坏性变更直接波及下游依赖。' },
       {
@@ -93,7 +93,6 @@ const MOCK_ROUTER_OUTPUTS: { R6: DiagnosticianOutputV2 } = {
       },
       { kind: 'implementation', description: '在核心控制流与底层枚举之间引入版本兼容层或适配器模式，隔离重构变更对下游逻辑的直接冲击。', recommendationRef: 'implementation-1' },
     ],
-    confidence: 0.85,
     ambiguityNotes: ['Fixture: R6 — PRI-363 refactor behavior regression (stage enum change broke tests)', '关联核心公理: T-01 (先理解结构再修改), T-07 (限制爆炸半径)'],
   },
 };
@@ -216,7 +215,6 @@ function wireScriptedProvider(): void {
     return makeAssistantMessage(JSON.stringify({
       ...MOCK_ROUTER_OUTPUTS.R6,
       diagnosisId: 'diag-p101',
-      evidence: [{ ...MOCK_ROUTER_OUTPUTS.R6.evidence[0], sourceRef: currentSourceRef }],
       // This fixture only exercises telemetry + intake success; the
       // `implementation` candidate kind is MVP-disabled downstream and would
       // make `pd pain record` exit non-zero for an unrelated reason.

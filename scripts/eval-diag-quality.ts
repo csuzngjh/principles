@@ -7,12 +7,13 @@ import { Value } from '@sinclair/typebox/value';
 import { RootCausePromptBuilder } from '../packages/principles-core/src/runtime/diagnostician/rootcause-prompt-builder.ts';
 import { DistillerPromptBuilder } from '../packages/principles-core/src/runtime/diagnostician/distiller-prompt-builder.ts';
 import { RouterPromptBuilder } from '../packages/principles-core/src/runtime/diagnostician/router-prompt-builder.ts';
+import { applyRouterUpstreamFacts } from '../packages/principles-core/src/runtime/diagnostician/router-output-assembly.ts';
 import { isCorePrincipleId } from '../packages/principles-core/src/runtime/core-principles/core-principle-registry.ts';
 
 // Schemas for validation
 import { DiagRootCauseOutputV1Schema } from '../packages/principles-core/src/runtime/diagnostician/diag-rootcause-output.ts';
 import { DiagDistillerOutputV1Schema } from '../packages/principles-core/src/runtime/diagnostician/diag-distiller-output.ts';
-import { DiagnosticianOutputV2Schema, type DiagnosticianOutputV2 } from '../packages/principles-core/src/runtime/diagnostician-output.ts';
+import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema, type DiagnosticianOutputV2 } from '../packages/principles-core/src/runtime/diagnostician-output.ts';
 
 const SENSENOVA_BASE_URL = 'https://token.sensenova.cn/v1/chat/completions';
 const API_KEY = process.env.SENSENOVA_API_KEY ?? '';
@@ -582,7 +583,9 @@ async function runArm3(model: ModelConfig, fixture: Fixture): Promise<ArmResult>
       rootCauseArtifactId,
       rootCauseOutput: outputA,
       distillerArtifactId,
-      distillerOutput: outputB
+      distillerOutput: outputB,
+      // The offline fixture has no verified canonical principle exposure.
+      trustedContext: { status: 'available' as const, principles: [] },
     };
     const routerResult = routerBuilder.buildPrompt(routerCtx, {
       outputLanguage
@@ -595,7 +598,11 @@ async function runArm3(model: ModelConfig, fixture: Fixture): Promise<ArmResult>
       throw new Error(`Stage C (Router) JSON parse failed: ${parsedC.error.message}`);
     }
     const outputC = parsedC.value;
-    if (!outputC || !Value.Check(DiagnosticianOutputV2Schema, outputC)) {
+    if (!outputC || !Value.Check(DiagRouterOutputSchema, outputC)) {
+      throw new Error('Stage C (Router) decision failed validation: ' + getValidationErrorString(DiagRouterOutputSchema, outputC));
+    }
+    applyRouterUpstreamFacts(outputC, routerCtx, { taskId: outputA.taskId });
+    if (!Value.Check(DiagnosticianOutputV2Schema, outputC)) {
       throw new Error('Stage C (Router) failed validation: ' + getValidationErrorString(DiagnosticianOutputV2Schema, outputC));
     }
 
@@ -761,9 +768,6 @@ function writeCombinedReport(modelResults: ModelResults[]) {
         const a3 = r.arms['Arm 3 (Split)'];
         lines.push(`#### ${r.fixtureId} (Arm 3 Failed)`);
         lines.push(`* **Error**: \`${a3.error || 'Unknown error'}\``);
-        if (r.fixtureId === 'R11') {
-          lines.push(`* **Risk Analysis**: DeepSeek V4 Flash failed at the Stage C Router for Scenario R11. The model output was missing the required fields \`rootCause\`, \`evidence\`, and \`confidence\`, which caused schema validation to fail. This indicates that even with a strong model, the split pipeline carries a non-zero risk of structured schema failures in production (completion rate of 93%). A fallback mechanism to the monolith baseline or a retry/repair loop should be considered during cutover.`);
-        }
         lines.push('');
       }
     } else {
@@ -823,8 +827,8 @@ function writeCombinedReport(modelResults: ModelResults[]) {
   lines.push('');
   lines.push(`* **Strict Unified Verdict (Both Models Pass)**: **${finalGo ? 'GO' : 'NO-GO'}**`);
   lines.push('');
-  lines.push('### **FINAL RECOMMENDATION: Owner override: strong-model-only GO**');
-  lines.push('While the weak model (SenseNova) did not meet the strict +0.7 lift threshold (+0.64) resulting in a strict unified NO-GO, the strong model (DeepSeek) achieved a massive quality leap (+2.35) with zero axiom ID fabrication and 93% completion rate. Since production environments run on strong models, the owner overrides the unified verdict to a **GO** specifically for strong models, recommending proceeding with the split pipeline cutover (PRI-373) for strong models, while keeping the monolith baseline for weak models or implementing a feature flag to disable the split pipeline if issues arise.');
+  lines.push('### **Historical Owner override (PRI-373; not the result of this run)**');
+  lines.push('In the earlier historical evaluation, the weak model (SenseNova) did not meet the strict +0.7 lift threshold (+0.64) resulting in a strict unified NO-GO, while the strong model (DeepSeek) achieved a massive quality leap (+2.35) with zero axiom ID fabrication and 93% completion rate. Since production environments run on strong models, the owner overrides the unified verdict to a **GO** specifically for strong models, recommending proceeding with the split pipeline cutover (PRI-373) for strong models, while keeping the monolith baseline for weak models or implementing a feature flag to disable the split pipeline if issues arise.');
 
   // Write report to docs
   const reportPath = path.resolve(process.cwd(), 'docs/plans/2026-06-diagnostician-split/05-comparison-report.md');

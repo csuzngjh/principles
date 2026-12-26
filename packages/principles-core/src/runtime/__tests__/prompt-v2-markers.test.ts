@@ -40,18 +40,18 @@ describe('PD-SPEC-001 Prompt V2 markers', () => {
     expect(grounded).toContain('TWO-DIRECTION VALIDATION');
   });
 
-  it('router: raw output contract replaces the auto-fill instruction', () => {
+  it('router: validates the raw routing decision, then assembles upstream facts before final V2 validation', () => {
     const instruction = new RouterPromptBuilder().buildRouterInstruction({});
     expect(instruction).toContain('RAW OUTPUT CONTRACT');
-    expect(instruction).toContain('schema-validated BEFORE any system post-processing');
+    expect(instruction).toContain('schema-validated BEFORE system assembly');
     expect(instruction).toContain('diagnosisId: copy EXACTLY from rootCauseOutput.diagnosisId');
-    expect(instruction).toContain('rootCause: copy rootCauseOutput.rootCause');
-    expect(instruction).toContain('evidence: copy the rootCauseOutput.evidence array');
-    expect(instruction).toContain('confidence: copy distillerOutput.confidence');
-    expect(instruction).toContain('never omit them');
+    expect(instruction).toContain('Do NOT emit rootCause, evidence, or confidence');
+    expect(instruction).toContain('from Stage A rootCauseOutput and Stage B distillerOutput');
+    expect(instruction).toContain('The final V2 still requires those fields');
     expect(instruction).toContain('intentTension: DO NOT generate');
-    // The removed V1 instruction that contradicted the raw-schema gate.
-    expect(instruction).not.toContain('auto-filled by the system from upstream artifacts');
+    expect(instruction).not.toContain('rootCause: copy rootCauseOutput.rootCause');
+    expect(instruction).not.toContain('evidence: copy the rootCauseOutput.evidence array');
+    expect(instruction).not.toContain('confidence: copy distillerOutput.confidence');
   });
 
   it('dreamer (V2.1): exploration-before-selection, pairwise distinctness, global cap', () => {
