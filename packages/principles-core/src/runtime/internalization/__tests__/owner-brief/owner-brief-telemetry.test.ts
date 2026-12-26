@@ -34,7 +34,6 @@ const OWNER_BRIEF_EVENTS = [
   'owner_brief_diag_llm_rate_limit_degraded',
   // runner-specific terminal events
   'owner_brief_task_succeeded',
-  'owner_brief_update_output_failed',
   'owner_brief_artifact_write_failed',
   // degradation / rewrite observability (rc-9): a templated fallback and the single rewrite round must be visible
   'owner_brief_templated_fallback',
