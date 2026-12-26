@@ -1,3 +1,5 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
+import * as path from 'node:path';
 /**
  * Optional workspace seeds for AI User scenarios (Owner Decision Experience v1).
  *
@@ -16,7 +18,7 @@ const TECH_TEXT = '读取 source-of-truth.json 的 mtime 与 MD5 值，与 CURRE
 
 function writeLedger(workspaceDir: string): void {
   fs.mkdirSync(join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify({ _tree: { principles: {
+  writeLedgerFixture(path.join(workspaceDir, '.state'), JSON.stringify({ _tree: { principles: {
     'prin-pending': { id: 'prin-pending', status: 'probation', text: HUMAN_TEXT, evaluability: 'weak_heuristic', derivedFromPainIds: ['cand-pending'], ruleIds: [], createdAt: '2026-09-17T00:00:00.000Z', updatedAt: '2026-09-17T00:00:00.000Z' },
     'prin-blocked': { id: 'prin-blocked', status: 'candidate', text: TECH_TEXT, evaluability: 'weak_heuristic', derivedFromPainIds: ['cand-blocked'], ruleIds: [], createdAt: '2026-09-13T00:00:00.000Z', updatedAt: '2026-09-13T00:00:00.000Z' },
     'prin-history': { id: 'prin-history', status: 'active', text: HUMAN_TEXT, evaluability: 'weak_heuristic', derivedFromPainIds: ['cand-history'], ruleIds: ['rule-h'], createdAt: '2026-09-13T00:00:00.000Z', updatedAt: '2026-09-15T23:31:11.835Z' },

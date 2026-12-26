@@ -1,3 +1,4 @@
+import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
 /**
  * SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §5 — the Core submit capability behind
  * the `pd_submit_pain` MCP tool.
@@ -87,7 +88,7 @@ function writeLedger(principles: { id: string; version?: number; status?: string
     metrics: {},
     lastUpdated: '2026-01-01T00:00:00.000Z',
   };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({ _tree: tree }, null, 2));
+  seedSqliteLedger(stateDir, JSON.stringify({ _tree: tree }, null, 2));
 }
 
 const BASE_INPUT = {
@@ -166,7 +167,7 @@ describe('validateSubmissionAnchor (§5.6.1)', () => {
   });
 
   it('reports an unreadable ledger as unverifiable, never as not-found', () => {
-    fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), '{ not json');
+    corruptSqliteLedger(stateDir);
     expect(validateSubmissionAnchor({ stateDir, anchorType: 'established_principle', anchorRef: 'P-42@1' }))
       .toMatchObject({ ok: false, code: 'anchor_unverifiable' });
   });

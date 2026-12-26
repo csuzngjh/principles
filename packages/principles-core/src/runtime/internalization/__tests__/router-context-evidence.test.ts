@@ -1,3 +1,4 @@
+import { corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 /**
  * Trusted router context evidence tests (PRI-1146 / SPEC v0.6 §5).
  *
@@ -307,7 +308,7 @@ describe('PrincipleTreeLedgerAdapter.readTrustedPrinciples', () => {
   it('returns typed unavailable for an unreadable ledger file', () => {
     // A raw JSON parse failure is 'unreadable' without the binding-corruption
     // flag, so the port maps it to ledger_unavailable — typed, never a guess.
-    fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), '{ not json');
+    corruptSqliteLedger(stateDir);
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     expect(adapter.readTrustedPrinciples()).toMatchObject({ status: 'unavailable', reason: 'ledger_unavailable' });
   });
@@ -330,15 +331,14 @@ describe('PrincipleTreeLedgerAdapter.readTrustedPrinciples', () => {
   });
 
   it('getCanonicalPrincipleEligibility classifies an unreadable ledger as ledger_unavailable, never missing', () => {
-    fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), '{ not json');
+    corruptSqliteLedger(stateDir);
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     expect(adapter.getCanonicalPrincipleEligibility('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'))
       .toEqual({ eligible: false, reason: 'ledger_unavailable' });
   });
 
   it('getCanonicalPrincipleEligibility classifies binding corruption as ledger_corrupt', () => {
-    fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'),
-      JSON.stringify({ tree: { principles: {}, ruleCandidateBindings: 'not-an-object' } }));
+    corruptSqliteLedger(stateDir, 'binding');
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     expect(adapter.getCanonicalPrincipleEligibility('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'))
       .toEqual({ eligible: false, reason: 'ledger_corrupt' });

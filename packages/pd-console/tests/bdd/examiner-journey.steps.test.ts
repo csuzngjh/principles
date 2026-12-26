@@ -1,3 +1,5 @@
+import { useUnavailableExaminerLanes } from '../helpers/unavailable-examiner-lanes.js';
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * SPEC-PD-EXAMINER-001 v0.10.1 BDD: the Owner evaluation journey — binds to
  * the REAL handleExaminerRoute against a real temp workspace (repo lab) and
@@ -102,8 +104,7 @@ function writeLedger(): void {
     painPreventedCount: 0, derivedFromPainIds: id === 'pri-target' ? ['pain-e2e-1'] : [], ruleIds: [],
     createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', version: 1, ...extra,
   });
-  fs.writeFileSync(
-    path.join(workspaceDir, '.state', 'principle_training_state.json'),
+  writeLedgerFixture(path.join(workspaceDir, '.state'),
     JSON.stringify({
       _tree: {
         principles: {
@@ -145,8 +146,10 @@ async function waitForSettle(studyId: string, runId: string): Promise<void> {
   throw new Error(`console run ${runId} did not settle`);
 }
 
-registry.given(/一个已安装 PD 的工作区(（[^）]*）)?$/, () => {
+let restoreUnavailableLanes: (()=>void) | undefined;
+registry.given(/一个已安装 PD 的工作区(（[^）]*）)?$/, (_:unknown, qualifier?:string) => {
   writeLedger();
+  if (qualifier?.includes('运行时证据查询不可用')) restoreUnavailableLanes = useUnavailableExaminerLanes(path.join(workspaceDir,'missing-evidence-source'));
 });
 
 registry.given(/一个已安装 PD 的工作区，原则 pri-target 为 active 且无 RuleCode 耦合，Pain 溯源为 pain-e2e-1$/, () => {
@@ -477,6 +480,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  restoreUnavailableLanes?.(); restoreUnavailableLanes=undefined;
   delete process.env.PD_EXAMINER_STUDIES_ROOT;
   fs.rmSync(tempDir, { recursive: true, force: true });
 });

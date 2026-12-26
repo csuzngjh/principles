@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -229,7 +230,7 @@ describe('CR8 Backend Data Contract Routes', () => {
     it('returns 200 with correct top-level keys for a known principle', async () => {
       // Seed a principle into the ledger
       const stateDir = path.join(tmpDir, '.state');
-      const ledgerPath = path.join(stateDir, 'principle_training_state.json');
+      const ledgerPath = stateDir;
       const principleId = 'cr8-test-principle-1';
       const ledgerData = {
         _tree: {
@@ -260,7 +261,7 @@ describe('CR8 Backend Data Contract Routes', () => {
           lastUpdated: new Date().toISOString(),
         },
       };
-      fs.writeFileSync(ledgerPath, JSON.stringify(ledgerData, null, 2), 'utf-8');
+      writeLedgerFixture(ledgerPath, JSON.stringify(ledgerData, null, 2), 'utf-8');
 
       const { status, body } = await fetchJson(`/api/lifecycle/principles/${principleId}`);
       expect(status).toBe(200);
@@ -287,7 +288,7 @@ describe('CR8 Backend Data Contract Routes', () => {
     it('returns insufficientData=true with note and adherenceRate=null when principle has no rules', async () => {
       const principleId = 'cr8-no-rules-principle';
       const stateDir = path.join(tmpDir, '.state');
-      const ledgerPath = path.join(stateDir, 'principle_training_state.json');
+      const ledgerPath = stateDir;
       const ledgerData = {
         _tree: {
           principles: {
@@ -317,7 +318,7 @@ describe('CR8 Backend Data Contract Routes', () => {
           lastUpdated: new Date().toISOString(),
         },
       };
-      fs.writeFileSync(ledgerPath, JSON.stringify(ledgerData, null, 2), 'utf-8');
+      writeLedgerFixture(ledgerPath, JSON.stringify(ledgerData, null, 2), 'utf-8');
 
       const { status, body } = await fetchJson(`/api/lifecycle/principles/${principleId}`);
       expect(status).toBe(200);
@@ -438,8 +439,7 @@ describe('CR8 Backend Data Contract Routes', () => {
           lastUpdated: new Date().toISOString(),
         },
       };
-      fs.writeFileSync(
-        path.join(groupedStateDir, 'principle_training_state.json'),
+      writeLedgerFixture(groupedStateDir,
         JSON.stringify(groupedLedger, null, 2),
         'utf-8',
       );

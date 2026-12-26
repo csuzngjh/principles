@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../tests/ledger-fixture.js';
 /**
  * E2E 测试数据 seed 脚本：在临时 workspace 中初始化完整 schema + 插入测试数据。
  *
@@ -6,7 +7,7 @@
  *
  * Seed 内容覆盖 3 个 flow test 的需求：
  * - focus-approve-flow + BDD: isolated prompt approvals for each mutable flow
- * - principle-detail-flow: principles ledger JSON + approvals + pi_artifacts
+ * - principle-detail-flow: principles ledger SQLite + approvals + pi_artifacts
  * - pain-intent-flow: trajectory.db pain_events + state.db tasks + candidates
  */
 import { SqliteConnection, applyTrajectorySchemaBase, createPITaskDiagnosticJson, computeArtifactDigest, SqliteDiagnosticianCommitter, type DiagnosticianOutputV2 } from '@principles/core/runtime';
@@ -1044,12 +1045,11 @@ insertPainEvent.run(
 trajDb.close();
 console.log('[e2e-seed] trajectory.db seeded: 1 pain_event');
 
-// ── 9. 写入 principle_training_state.json ───────────────────────────────────
+// ── 9. 写入 SQLite principles ledger ───────────────────────────────────
 // Every seeded pi_artifact points at a ledger principle here (PR #1856). The
 // activation boundary now requires both a UUID-shaped `source_principle_id` and
 // a matching ledger entry (`hasPrinciple`); seeding one without the other makes
 // the happy-path approvals fail closed instead of activating.
-const ledgerPath = path.join(trajectoryDir, 'principle_training_state.json');
 const ledgerPrinciples: Record<string, ReturnType<typeof seededLedgerPrinciple>> = {
   'p-001': {
     id: 'p-001',
@@ -1165,8 +1165,8 @@ const ledger = {
     internalizationStatus: 'needs_training',
   },
 };
-fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2), 'utf8');
-console.log(`[e2e-seed] principle_training_state.json written: ${Object.keys(ledgerPrinciples).length} principles (p-001 + ${Object.keys(PRINCIPLE_IDS).length} seeded UUID identities)`);
+writeLedgerFixture(path.join(workspaceDir, '.state'), ledger);
+console.log(`[e2e-seed] SQLite principle ledger written: ${Object.keys(ledgerPrinciples).length} principles (p-001 + ${Object.keys(PRINCIPLE_IDS).length} seeded UUID identities)`);
 
 // ── 10. 写入最小有效 .pd/config.yaml ─────────────────────────────────────────
 // 必须包含 validatePdConfig 要求的所有 required sections（version/runtimeProfiles/

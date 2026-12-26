@@ -21,7 +21,7 @@ describe('canonical PD workspace path contract', () => {
     expect(PD_FILES.CONFIG).toBe('.pd/config.yaml');
     expect(PD_FILES.STATE_DB).toBe('.pd/state.db');
     expect(PD_FILES.TRAJECTORY_DB).toBe('.state/trajectory.db');
-    expect(PD_FILES.PRINCIPLE_TRAINING_STATE).toBe('.state/principle_training_state.json');
+    expect(Object.hasOwn(PD_FILES, 'PRINCIPLE_TRAINING_STATE')).toBe(false);
     expect(WORKSPACE_STATE_DB_RELATIVE_PATH).toBe('.pd/state.db');
     expect(WORKSPACE_TRAJECTORY_DB_RELATIVE_PATH).toBe('.state/trajectory.db');
   });

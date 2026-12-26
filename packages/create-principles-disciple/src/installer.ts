@@ -8,11 +8,11 @@ import { logger } from './utils/logger.js';
 import { checkOpenClawGateway, stopOpenClawGateway, restartOpenClawGateway, type OpenClawGatewayStatus } from './utils/env.js';
 import { t } from './i18n.js';
 import { type InstallOptions } from './prompts.js';
-import { getConfigYamlPath, getInstallManifestPath, getPluginExtDir, getPdBackupsDir, type ComponentStatus, type VerificationResult } from './mvp-config.js';
+import { getConfigYamlPath, getPdDir, getPdRuntimeDir, getInstallManifestPath, getPluginExtDir, getPdBackupsDir, type ComponentStatus, type VerificationResult } from './mvp-config.js';
 import { detectInstalledHosts } from './installers/index.js';
 import { runWorkbuddyEarlyPreflight } from './installers/workbuddy-host-installer.js';
-import { type OpenClawGatewayQuiesce } from './service-host-provisioning.js';
-import { resolveInstallManifestHosts, readPersistedInstallHosts, withDetectedHosts, planUpgradeHosts } from './installer/manifest-and-hosts.js';
+import { scanLegacyLedgerWriters, type OpenClawGatewayQuiesce } from './service-host-provisioning.js';
+import { resolveInstallManifestHosts, readPersistedInstallHosts, withDetectedHosts, planUpgradeHosts, readManifestWorkspacesForProvisioning } from './installer/manifest-and-hosts.js';
 import { setActiveHostTarget, installsOpenClaw, installsWorkbuddy } from './installer/host-target.js';
 import { SELF_CONTAINED_DEPENDENCY_NEXT_ACTION, SelfContainedDependencyError, missingNpmDistributedComponents, decideInstallPayloadMode, activePayloadMode, setActivePayloadMode, preflightSelfContainedReleaseAsset } from './installer/payload-dependencies.js';
 import { assertUsableWorkspaceDir } from './installer/workspace-paths.js';
@@ -24,12 +24,15 @@ import { checkBuiltPlugin, describeRestoredStateGaps } from './installer/plugin-
 import { CONSOLE_CHILD_GRACEFUL_EXIT_TIMEOUT_MS, CONSOLE_CHILD_KILL_EXIT_TIMEOUT_MS, terminateAndJoinChild, ConsoleVerifyError } from './installer/console-verification.js';
 import type { ChildJoinResult } from './installer/console-verification.js';
 import { assertOpenClawWorkspaceDeclarationCompatible } from './installer/workspace-declaration.js';
-import { openClawGatewayQuiesceFromObservedStatus, openClawMigrationRequiresGatewayCheck } from './installer/workspace-binding.js';
+import { openClawGatewayQuiesceFromObservedStatus, openClawMigrationRequiresGatewayCheck, readHostWorkspaceBinding, legacyLedgerHostDefaultWorkspaces } from './installer/workspace-binding.js';
 import type { InstallResult, LegacyBackupMigrationFailure, InstallRunMode } from './installer/host-orchestration.js';
 import { resolveInstallerPayloadIdentity, beginInstallerJournal, journalInstallerTransition, journalInstallerTransitionDegrading, installerJournalRecord } from './installer/journal.js';
 import type { InstallerJournal, InstallerPayloadIdentity } from './installer/journal.js';
 import { executeInstallRuntimeDeployment } from './installer/install-runtime-deployment.js';
 import type { InstallDeploymentRunState } from './installer/install-runtime-deployment.js';
+import { inspectLegacyLedgerUpgrade, hasLedgerMaintenanceMarker, LegacyLedgerMaintenance, loadPackagedLedgerMigration, type LedgerMaintenancePorts } from './installer/legacy-principle-ledger-gate.js';
+
+import { runServiceHostCli } from './service-host-bridge.js';
 
 type GatewayAction = 'stop' | 'proceed' | 'abort';
 
@@ -240,11 +243,33 @@ export async function install(
   // run may refresh an already-installed OpenClaw sibling even when this
   // invocation names only Codex/none. This is a read-only plan; the identical
   // persisted/detected state is planned again inside the transaction below.
+  const persistedHostsForPreflight = freshInstallRun ? [] : readPersistedInstallHosts();
+  const detectedHostsForPreflight = detectInstalledHosts();
   const preflightHostPlan = planUpgradeHosts(
     options.host,
-    freshInstallRun ? [] : readPersistedInstallHosts(),
-    freshInstallRun ? [] : detectInstalledHosts(),
+    persistedHostsForPreflight,
+    freshInstallRun ? [] : detectedHostsForPreflight,
   );
+  // The packaged new runtime refuses legacy ledger reads. Detect legacy
+  // sources across all authoritative existing workspaces BEFORE stopping a
+  // host, touching the runtime, or entering rollback. The existing gateway /
+  // scheduler ownership checks cannot attest that every old writer is gone.
+  // Never advertise a successful update that would strand that data.
+  const knownHosts = [...new Set([...persistedHostsForPreflight, ...detectedHostsForPreflight.map((host) => host.hostId)])];
+  const ledgerHosts = knownHosts.filter((host): host is 'codex' | 'openclaw' | 'workbuddy' => host === 'codex' || host === 'openclaw' || host === 'workbuddy');
+  const ledgerGate = inspectLegacyLedgerUpgrade({
+    workspaceDir: options.workspaceDir,
+    manifest: freshInstallRun ? { workspaces: [] } : readManifestWorkspacesForProvisioning(),
+    bindings: ledgerHosts.map(readHostWorkspaceBinding),
+    defaultWorkspaces: ledgerHosts.flatMap(legacyLedgerHostDefaultWorkspaces),
+  });
+  const needsLedgerMaintenance = !ledgerGate.ok || hasLedgerMaintenanceMarker(getPdDir());
+  if ((!ledgerGate.ok && !ledgerGate.scopeVerified) || (needsLedgerMaintenance && transaction !== undefined)) {
+    return buildGatewayRefusalResult(options, {
+      reason: ledgerGate.ok ? 'legacy_ledger_standalone_installer_required' : ledgerGate.reason,
+      nextAction: 'Close all PD hosts and use the official standalone installer for this one-time data upgrade. Do not delete the old ledger.',
+    });
+  }
   const requiresGatewayCheck = openClawMigrationRequiresGatewayCheck({
     ...options,
     refreshTargets: preflightHostPlan.refreshTargets,
@@ -263,7 +288,7 @@ export async function install(
     const action = await resolveGatewayAction(gatewayStatus, {
       stopGateway: options.stopGateway,
       interactive: !nonInteractive,
-      allowProceed: !explicitOwnershipMigration,
+      allowProceed: !explicitOwnershipMigration && !needsLedgerMaintenance,
     });
     if (action === 'abort') {
       logger.warn(t('gateway_aborted_reason'));
@@ -275,7 +300,7 @@ export async function install(
     if (action === 'stop') {
       if (!quiet) logger.info(t('gateway_stopping'));
       const stopRes = await stopOpenClawGateway(gatewayStatus, {
-        requireProcessExit: explicitOwnershipMigration,
+        requireProcessExit: explicitOwnershipMigration || needsLedgerMaintenance,
       });
       if (!stopRes.ok) {
         logger.error(`${t('gateway_stop_failed')} ${stopRes.error ?? ''}`);
@@ -368,7 +393,24 @@ export async function install(
     return aggregated;
   };
 
+  let packagedMigration: LedgerMaintenancePorts['migrate'] | undefined;
+  const maintenance = needsLedgerMaintenance ? new LegacyLedgerMaintenance(getPdDir(), ledgerGate.ok ? [] : ledgerGate.pendingWorkspaces, {
+    scheduler: (op) => runServiceHostCli(getPdDir(), ['service', op]),
+    scan: () => scanLegacyLedgerWriters(),
+    migrate: (workspace, migrationMode) => {
+      if (!packagedMigration) throw new Error('Packaged ledger migration unavailable.');
+      return packagedMigration(workspace, migrationMode);
+    },
+  }) : undefined;
   try {
+    if (maintenance) {
+      try {
+        await maintenance.prepare();
+      } catch (error) {
+        pendingResult = buildGatewayRefusalResult(options, { reason: 'legacy_ledger_maintenance_not_quiescent', nextAction: String(error) });
+        return pendingResult;
+      }
+    }
     // CP-9 (2026-09-05 investigation): the workspace must exist before any
     // step touches it — console verification spawns the server with
     // --workspace and `pd-cli runtime init` writes under it, while workspace
@@ -492,10 +534,27 @@ export async function install(
       verification,
       runState,
       killConsoleChild,
+      ...(maintenance ? { ledgerMaintenance: {
+        hosts: ledgerHosts,
+        async beforeCommit() {
+          packagedMigration = await loadPackagedLedgerMigration(getPdRuntimeDir());
+          maintenance.validateBeforeCommit();
+        },
+        async afterCommit() {
+          runState.ledgerRuntimeCommitted = true;
+          await maintenance.completeAfterCommit();
+        },
+      } } : {}),
     });
     return pendingResult;
   } catch (error) {
     if (spinner) spinner.fail('Install failed');
+    if (runState.ledgerRuntimeCommitted) {
+      // The old runtime may no longer read the data. Never restore it after
+      // the new runtime and one-time data upgrade reached the commit point.
+      pendingResult = { ...buildGatewayRefusalResult(options, { reason: 'legacy_ledger_runtime_committed_retry', nextAction: 'Keep all PD hosts closed and re-run the official installer to finish the one-time upgrade.', error: String(error) }), components, verification, ...(journal ? { journal: installerJournalRecord(journal) } : {}) };
+      return pendingResult;
+    }
 
     // P0-2: terminate + join the child BEFORE any restore attempt. An
     // unconfirmed child may hold native-module handles inside the runtime
@@ -699,7 +758,18 @@ export async function install(
     // install outcome (success or failure) — never leave the gateway down.
     // rc-9: a restart failure is reported but does not override the install
     // result already computed above.
-    if (restartedGateway) {
+    if (maintenance && !runState.ledgerRuntimeCommitted && !maintenance.committed) {
+      try { await maintenance.restoreScheduler(); }
+      catch (error) {
+        if (pendingResult) {
+          pendingResult.success = false;
+          pendingResult.nextAction = String(error);
+          pendingResult.reason = 'legacy_ledger_scheduler_restore_failed';
+        }
+        logger.error(String(error));
+      }
+    }
+    if (restartedGateway && (!maintenance || maintenance.completed || (!runState.ledgerRuntimeCommitted && !maintenance.committed))) {
       if (!quiet) logger.info(t('gateway_restarting'));
       const restartRes = await restartOpenClawGateway();
       if (restartRes.ok) {

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { LedgerIntegrityError } from '@principles/core/principle-tree-ledger';
 import { LifecycleConsoleModel } from '../models/LifecycleConsoleModel.js';
 import { sendSuccess, sendError, sendNotFound, errorMessage } from '../utils/response.js';
 
@@ -67,6 +68,16 @@ export async function handleLifecycleRoute(
       }
       sendSuccess(res, result);
     } catch (err: unknown) {
+      if (err instanceof LedgerIntegrityError) {
+        // The optional metrics panel can render a degraded answer, but an
+        // unreadable ledger must not be mistaken for a principle with no rules.
+        sendSuccess(res, {
+          principleId,
+          adherence: { insufficientData: true, rate: null, note: '原则账本暂时不可读取，无法计算依从率' },
+          ruleMetrics: [],
+        });
+        return;
+      }
       const message = errorMessage(err);
       sendError(res, 500, 'lifecycle_metrics_error', message);
     }

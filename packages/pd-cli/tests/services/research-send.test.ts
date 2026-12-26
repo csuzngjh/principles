@@ -55,7 +55,7 @@ function world() {
         internalAgents:{defaultRuntime:'fixture',agents:{}}}));
     }
     return resolveRuntimeAdapterFromConfig({workspaceDir:workspace,
-    ...(l2 ? {runnerKind:'dreamer' as const,l2StateDir:workspace,l2ArtifactReader:{getArtifactById:async()=>null,listBySourceTaskId:async()=>[]}} : {}),runtimeKind:'pi-ai',configOptional:true,
+    ...(l2 ? {runnerKind:'dreamer' as const,l2StateDir:join(workspace,'.state'),l2ArtifactReader:{getArtifactById:async()=>null,listBySourceTaskId:async()=>[]}} : {}),runtimeKind:'pi-ai',configOptional:true,
     piAiOverrides:{provider:model.provider,model:model.modelId,apiKeyEnv:'PD_TEST_ONLY_KEY',baseUrl:'https://offline.invalid/v1',maxRetries:0}});
   };
   return {budget,resolve,registry,file,decision,bind};

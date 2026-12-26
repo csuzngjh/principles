@@ -504,7 +504,7 @@ export class ActivationsConsoleModel {
       const ledger = new PrincipleTreeLedgerAdapter({ stateDir: path.join(this.workspaceDir, '.state') });
       return await previewApprovedRuleRevision({ stateManager: handle.stateManager,
         ledger: { resolveForCandidate: async id => ledger.resolveCandidatePrincipleIdentity(id, 'rule'),
-          withLockedRuleCandidateIdentity: (id, operation) => ledger.withLockedRuleCandidateIdentity(id, operation) }, activationId });
+          withLockedRuleCandidateIdentity: (id, operation, connection) => ledger.withLockedRuleCandidateIdentity(id, operation, connection) }, activationId });
     } finally { await handle.close(); }
   }
 
@@ -514,7 +514,7 @@ export class ActivationsConsoleModel {
       const ledger = new PrincipleTreeLedgerAdapter({ stateDir: path.join(this.workspaceDir, '.state') });
       return await reviseApprovedRuleOnce({ stateManager: handle.stateManager,
         ledger: { resolveForCandidate: async id => ledger.resolveCandidatePrincipleIdentity(id, 'rule'),
-          withLockedRuleCandidateIdentity: (id, operation) => ledger.withLockedRuleCandidateIdentity(id, operation) }, activationId, ...input, actor });
+          withLockedRuleCandidateIdentity: (id, operation, connection) => ledger.withLockedRuleCandidateIdentity(id, operation, connection) }, activationId, ...input, actor });
     } finally { await handle.close(); }
   }
 

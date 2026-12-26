@@ -3,46 +3,23 @@
  * cleanup-principle-baseline.mjs — Principle Knowledge Baseline Reset (design + tool).
  *
  * STATUS: Owner-review artifact. NOT executed against production.
- *         Default mode is --dry-run; --apply is required for any write.
+ *         Read-only report; legacy --apply is retired.
  *
  * PURPOSE
- *   The Principle Tree Ledger (`<ws>/.state/principle_training_state.json`, `_tree.principles`)
- *   currently carries 122 entries whose source candidates were of four different
- *   `recommendation_kind` values (principle 49 / rule 40 / prompt 17 / implementation 16).
- *   This tool separates the genuine behavioural-principle assets (the new baseline)
- *   from rule material, prompt instructions, implementation suggestions and
- *   domain-overfit/self-referential/redundant entries — WITHOUT deleting anything.
- *
- * AUTHORITY / SAFETY MODEL (see docs/audit/principle-baseline-reset.md)
- *   - The ledger is the SSOT and has a single locked writer. This tool NEVER
- *     hand-writes the ledger file: it mutates the in-memory store returned by
- *     `loadLedger()` and persists it through the ledger's own `saveLedger()`,
- *     so the cross-process file lock (PRI-459) and the atomic rename are reused.
- *   - No deletion. Excluded entries are MARKED in place
- *     (`sourceRecommendationKind` / `baselineExcluded` / `baselineExit` / `baselineReason`).
- *     `_tree` extra namespaces are DROPPED by `parseTree()` on the next
- *     read-modify-write, so an "archive namespace inside _tree" would silently
- *     lose data — the archive is therefore written to a SEPARATE EXPORT FILE.
- *   - `--apply` REQUIRES a successful snapshot first (verified by sha256).
- *   - Live-injected entries (currently in `activations` with `deactivated_at IS NULL`)
- *     are excluded from marking by default: removing them from the baseline view
- *     would change runtime injection behaviour and needs an explicit Owner opt-in
- *     (`--include-live`), ideally after a staged deactivation.
+ *   Historical baseline reset classifier. The old apply workflow rewrote a JSON
+ *   ledger and emitted backup copies; it is retired after SQLite cutover.
+ *   Keep this report read-only against the current canonical ledger.
  *
  * USAGE
  *   node scripts/cleanup-principle-baseline.mjs --workspace <ws>              # dry run
  *   node scripts/cleanup-principle-baseline.mjs --workspace <ws> --json
- *   node scripts/cleanup-principle-baseline.mjs --workspace <ws> --apply
- *   node scripts/cleanup-principle-baseline.mjs --workspace <ws> --apply --include-live
  *
  * CONSTRAINTS HONOURED
- *   no production data change without --apply · no file deletion · no migration ·
- *   no embedding · no Resolver · never touches ~/.pd / ~/.openclaw/extensions / <ws>/.pd
+ *   no production data change · no file deletion · no migration · no embedding
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
@@ -64,9 +41,6 @@ const DOMAIN_DETECTORS = {
   PD_INTERNAL: /疼痛报告|会话绑定|跟踪可用性|Gate ?[AB]|毕业验证|hook执行日志|诊断流程|诊断工具|诊断者|RuleCode|内化|原则库|intentTension|promote_to_rulehost|source-of-truth|CURRENT_STATE|event.?trace|数据库连接状态|子代理|sessions_yield|graduation/i,
 };
 
-/** Forbidden write targets — never touch the installer-owned paths. */
-const FORBIDDEN_PREFIXES = ['.pd', '.openclaw'];
-
 // ── CLI ────────────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
@@ -79,7 +53,6 @@ function parseArgs(argv) {
     else if (a === '--include-live') out.includeLive = true;
     else if (a === '--workspace') out.workspace = argv[++i];
     else if (a === '--state-dir') out.stateDir = argv[++i];
-    else if (a === '--out-dir') out.outDir = argv[++i];
     else if (a === '--overrides') out.overrides = argv[++i];
     else if (a === '--help' || a === '-h') out.help = true;
     else throw new Error(`Unknown argument: ${a}`);
@@ -92,17 +65,13 @@ cleanup-principle-baseline — separate genuine Principle assets from non-princi
 
   --workspace <path>   PD workspace root (required; contains .state/ and .pd/)
   --state-dir <path>   override ledger dir (default: <workspace>/.state)
-  --out-dir <path>     snapshot/archive output dir (default: <workspace>/.state)
   --overrides <path>   JSON { forceKeep: [id...], forceExclude: [id...] }
-  --apply              perform the marking write (default: dry run, zero writes)
-  --include-live       also mark entries that currently have a LIVE activation (opt-in)
+  --apply              retired; rejected without any write
+  --include-live       include live-activated entries in classification (opt-in)
   --json               machine-readable output
 `;
 
 // ── helpers ────────────────────────────────────────────────────────────────
-
-const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-const ts = () => new Date().toISOString().replace(/[:.]/g, '-');
 
 function bigrams(s) {
   const t = String(s || '').replace(/\s+/g, '');
@@ -114,14 +83,6 @@ function jaccard(a, b) {
   let inter = 0;
   a.forEach((x) => { if (b.has(x)) inter++; });
   return inter / ((a.size + b.size - inter) || 1);
-}
-
-function assertNotForbidden(target) {
-  const rel = path.relative(REPO_ROOT, target).replace(/\\/g, '/');
-  const parts = rel.split('/');
-  if (parts.some((p) => FORBIDDEN_PREFIXES.includes(p))) {
-    throw new Error(`Refusing to write into an installer-owned path: ${target}`);
-  }
 }
 
 // ── core: classification (pure; identical rules to the audit) ──────────────
@@ -197,7 +158,6 @@ async function main() {
 
   const workspace = path.resolve(opts.workspace);
   const stateDir = path.resolve(opts.stateDir || path.join(workspace, '.state'));
-  const outDir = path.resolve(opts.outDir || stateDir);
   const dbPath = path.join(workspace, '.pd', 'state.db');
 
   if (!fs.existsSync(LEDGER_MODULE)) {
@@ -207,9 +167,10 @@ async function main() {
 
   // Reuse the ledger's own SSOT read/mutate API (never hand-write the file).
   const ledgerMod = await import(pathToFileURL(LEDGER_MODULE).href);
-  const { loadLedger, saveLedger, getLedgerFilePathPublic } = ledgerMod;
-  const ledgerPath = getLedgerFilePathPublic(stateDir);
-  if (!fs.existsSync(ledgerPath)) throw new Error(`Ledger not found: ${ledgerPath}`);
+  const { loadLedger } = ledgerMod;
+  const ledgerPath = dbPath;
+  if (opts.apply) throw new Error("Legacy baseline marking/backup workflow retired; use canonical PD governance.");
+  if (stateDir !== path.join(workspace, ".state")) throw new Error("The ledger is tied to the workspace state.db.");
 
   const require = createRequire(import.meta.url);
   const Database = require(BETTER_SQLITE3);
@@ -298,112 +259,9 @@ async function main() {
     }
   }
 
-  // INVARIANT: classification must be complete before any write.
-  if (unclassified > 0 && opts.apply) {
-    throw new Error(`Refusing to apply: ${unclassified} unclassifiable entr(ies). Inspect and resolve first.`);
-  }
+  if (opts.json) console.log(JSON.stringify({ ...summary, rows: rows.map(briefRow) }, null, 2));
+  else console.log('\nDRY RUN — nothing written. Use the canonical PD governance controls to change principles.');
 
-  if (!opts.apply) {
-    if (opts.json) console.log(JSON.stringify({ ...summary, rows: rows.map(briefRow) }, null, 2));
-    else console.log('\nDRY RUN — nothing written. Re-run with --apply to mark entries.');
-    return;
-  }
-
-  // ── P2 SNAPSHOT (mandatory before any write) ──
-  assertNotForbidden(outDir);
-  fs.mkdirSync(outDir, { recursive: true });
-  const stamp = ts();
-  const ledgerRaw = fs.readFileSync(ledgerPath);
-  const ledgerDigest = sha256(ledgerRaw);
-  const backupPath = path.join(outDir, `principle_training_state.backup-${stamp}.json`);
-  fs.writeFileSync(backupPath, ledgerRaw);
-
-  const dbDump = path.join(outDir, `principle-candidates-${stamp}.json`);
-  {
-    const db2 = new Database(dbPath, { readonly: true, fileMustExist: true });
-    const snap = db2.prepare('SELECT candidate_id, recommendation_kind, status, title, description, trigger_pattern, action, abstracted_principle, confidence, created_at, source_recommendation_json FROM principle_candidates').all();
-    db2.close();
-    fs.writeFileSync(dbDump, JSON.stringify(snap, null, 2));
-  }
-  const backupDigest = sha256(fs.readFileSync(backupPath));
-  if (backupDigest !== ledgerDigest) throw new Error('Backup verification failed (digest mismatch) — aborting.');
-
-  console.log('\n=== P2 SNAPSHOT ===');
-  console.log(`ledger backup : ${backupPath}  sha256=${ledgerDigest}`);
-  console.log(`candidate dump: ${dbDump}`);
-
-  // ── P3 ARCHIVE EXPORT (recovery artifact; separate file, NOT an in-`_tree` namespace) ──
-  const archivePath = path.join(outDir, `principle-baseline-archive-${stamp}.json`);
-  fs.writeFileSync(archivePath, JSON.stringify({
-    generatedAt: new Date().toISOString(),
-    note: 'Full copies of every entry excluded from the baseline. This file is a RECOVERY ARTIFACT, not a source of truth.',
-    sourceLedger: ledgerPath,
-    ledgerSha256: ledgerDigest,
-    entries: toExclude.map((r) => ({
-      id: r.entry.id,
-      category: r.category,
-      reason: r.reason,
-      sourceCandidateId: r.candId,
-      sourceRecommendationKind: r.kind,
-      liveActivation: r.isLive,
-      entry: r.entry,
-      candidate: candByCid.get(r.candId) || null,
-    })),
-  }, null, 2));
-  console.log('\n=== P3 ARCHIVE EXPORT ===');
-  console.log(`archive: ${archivePath}  (${toExclude.length} entries)`);
-
-  // ── P4 MARK (in place, additive only) ──
-  const markedIds = [];
-  for (const r of toMark) {
-    const e = r.entry;
-    store.tree.principles[e.id] = {
-      ...e,
-      sourceRecommendationKind: r.kind,
-      baselineExcluded: true,
-      baselineExit: r.category === 'B' ? 'rule-material' : r.category === 'D' ? 'invalid' : 'archive',
-      baselineReason: r.reason,
-    };
-    markedIds.push(e.id);
-  }
-  // single locked persist through the ledger's own SSOT mutator
-  saveLedger(stateDir, store);
-
-  console.log('\n=== P4 MARK ===');
-  console.log(`marked ${markedIds.length} entr(ies) via saveLedger() (locked + atomic rename).`);
-
-  // ── P5 VERIFY ──
-  const after = loadLedger(stateDir);
-  const afterEntries = Object.values(after.tree.principles || {});
-  const problems = [];
-  if (afterEntries.length !== entries.length) problems.push(`entry count changed: ${entries.length} -> ${afterEntries.length}`);
-  for (const id of markedIds) {
-    const e = after.tree.principles[id];
-    if (!e || e.baselineExcluded !== true || typeof e.sourceRecommendationKind !== 'string') {
-      problems.push(`entry not correctly marked: ${id}`);
-    }
-  }
-  for (const r of rows) {
-    const before = r.entry; const now = after.tree.principles[before.id];
-    if (!now) { problems.push(`entry vanished: ${before.id}`); continue; }
-    for (const field of ['text', 'status', 'derivedFromPainIds', 'ruleIds', 'createdAt']) {
-      if (JSON.stringify(now[field]) !== JSON.stringify(before[field])) {
-        problems.push(`immutable field mutated on ${before.id}: ${field}`);
-      }
-    }
-  }
-  console.log('\n=== P5 VERIFY ===');
-  console.log(`entries after: ${afterEntries.length} (expected ${entries.length})`);
-  console.log(`marked: ${markedIds.length}`);
-  if (problems.length) {
-    console.error('VERIFICATION FAILED:');
-    for (const p of problems.slice(0, 20)) console.error('  - ' + p);
-    console.error(`Roll back with: cp "${backupPath}" "${ledgerPath}"`);
-    process.exitCode = 1;
-    return;
-  }
-  console.log('OK — count unchanged, marks applied, immutable fields untouched.');
-  console.log(`Rollback: cp "${backupPath}" "${ledgerPath}"`);
 }
 
 function briefRow(r) {

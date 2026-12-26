@@ -20,6 +20,7 @@ import * as path from 'path';
 import * as os from 'node:os';
 import { getPdRuntimeDir, getPluginExtDir } from '../src/mvp-config.js';
 import { install } from '../src/installer.js';
+import { detectInstalledHosts } from '../src/installers/index.js';
 import { checkOpenClawGateway, stopOpenClawGateway, restartOpenClawGateway } from '../src/utils/env.js';
 import { setLanguage } from '../src/i18n.js';
 import type { InstallOptions } from '../src/prompts.js';
@@ -41,6 +42,12 @@ vi.mock('node:os', async (importOriginal) => {
   const realHomedir = actual.homedir.bind(actual);
   return { ...actual, homedir: () => (homeRef.value === '' ? realHomedir() : homeRef.value) };
 });
+// The smoke fixture seeds only a real OpenClaw extension tree (when needed).
+// Host registration discovery must not read the broad payload exists mock.
+vi.mock('../src/installers/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/installers/index.js')>()),
+  detectInstalledHosts: vi.fn(),
+}));
 vi.mock('../src/utils/env.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/utils/env.js')>();
   return {
@@ -102,6 +109,9 @@ describe('install() release-manager dependency install + authority import smoke 
     process.env.HOME = tempHome;
     process.env.USERPROFILE = tempHome;
     homeRef.value = tempHome;
+    vi.mocked(detectInstalledHosts).mockImplementation(() => realFs.existsSync(getPluginExtDir())
+      ? [{ hostId: 'openclaw', evidence: getPluginExtDir() }]
+      : []);
     vi.mocked(checkOpenClawGateway).mockResolvedValue({ isRunning: false });
     vi.mocked(stopOpenClawGateway).mockResolvedValue({ ok: true });
     vi.mocked(restartOpenClawGateway).mockResolvedValue({ ok: true });
@@ -113,7 +123,7 @@ describe('install() release-manager dependency install + authority import smoke 
       if (s.endsWith(path.join('.pd', 'state.db'))) return false;
       // The PD workspace declaration is a real file the install preflight
       // reads/never overwrites: answer from the throwaway HOME, not `true`.
-      if (s.endsWith('principles-disciple.json')) return realFs.existsSync(s);
+      if (s.endsWith('principles-disciple.json') || s.endsWith('mcp-binding.json')) return realFs.existsSync(s);
       return true;
     });
     vi.mocked(fs.readFileSync).mockImplementation((value) => {

@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from './ledger-fixture.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -102,8 +103,7 @@ export async function createTestWorkspace(seed?: Partial<WorkspaceSeedData>): Pr
   }
 
   if (seed?.trainingState) {
-    fs.writeFileSync(
-      path.join(stateDir, 'principle_training_state.json'),
+    writeLedgerFixture(stateDir,
       JSON.stringify(seed.trainingState, null, 2),
       'utf8',
     );
@@ -188,7 +188,7 @@ function writePrincipleLedger(stateDir: string, principles: PrincipleSeed[]): vo
     principles: Object.fromEntries(entries.map(e => [e.id, e])),
   };
 
-  const ledgerPath = path.join(stateDir, 'principle_training_state.json');
+  const ledgerPath = stateDir;
   const content: Record<string, unknown> = {};
   for (const e of entries) {
     content[e.id] = {
@@ -206,7 +206,7 @@ function writePrincipleLedger(stateDir: string, principles: PrincipleSeed[]): vo
     };
   }
   content._tree = tree;
-  fs.writeFileSync(ledgerPath, JSON.stringify(content, null, 2), 'utf8');
+  writeLedgerFixture(ledgerPath, JSON.stringify(content, null, 2), 'utf8');
 }
 
 export function sampleThinkingOsMd(): string {

@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -27,7 +28,7 @@ function writeLedger(principles: Record<string, { status: string; broken?: boole
       : { id, status: spec.status, createdAt: '2026-08-20T08:00:00.000Z', updatedAt: '2026-08-20T09:00:00.000Z' };
   }
   tree.principles = entries;
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({ _tree: tree }));
+  writeLedgerFixture(stateDir, JSON.stringify({ _tree: tree }));
 }
 
 function openStateDb(): SqliteConnection {
@@ -205,9 +206,9 @@ describe('PRI-585 query budget (SPEC §16.1) — no Principles × Source Scan', 
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it('state_db unavailable (no .pd/state.db) → degraded, never blocked, views carry source_unavailable', () => {
+  it('state_db source query failure → degraded, never blocked, views carry source_unavailable', () => {
     writeLedger({ 'principle-1': { status: 'candidate' } });
-    const snapshot = new GovernanceExperienceCollector(workspaceDir).collectSnapshot({ ownerConfig: OWNER_CONFIG, asOf: AS_OF });
+    const snapshot = new GovernanceExperienceCollector(workspaceDir).collectSnapshot({ ownerConfig: OWNER_CONFIG, asOf: AS_OF, tableReader: () => { throw new Error('synthetic unavailable runtime source query'); } });
     expect(snapshot.activity.primaryAttention).toBe('degraded');
     expect(snapshot.activity.categories.map(category => category.category)).toEqual([]);
     expect(snapshot.trustContext.environmentContext.environment).toBe('unknown');
@@ -215,9 +216,17 @@ describe('PRI-585 query budget (SPEC §16.1) — no Principles × Source Scan', 
     expect(unavailable).toBe(true);
   });
 
+  it('with no canonical state.db there are no detached principle views', () => {
+    const collector = new GovernanceExperienceCollector(workspaceDir);
+    const inputs = collector.buildInputs({ ownerConfig: OWNER_CONFIG, asOf: AS_OF });
+    expect(inputs.governanceViews).toEqual([]);
+    expect(inputs.sourceAvailability).toContainEqual({ sourceId: 'state_db', available: false, reasonCode: 'state_db_missing' });
+    expect(collector.collectSnapshot({ ownerConfig: OWNER_CONFIG, asOf: AS_OF }).activity.primaryAttention).toBe('degraded');
+  });
+
   it('ledger unreadable + active tasks with established task↔artifact linkage → blocked (SPEC §8.1)', () => {
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not-json');
+    writeLedgerFixture(path.join(workspaceDir, '.state'), '{not-json');
     const connection = openStateDb();
     const db = connection.getDb();
     insertTask(db, 'task-1', { status: 'pending' });
@@ -233,7 +242,7 @@ describe('PRI-585 query budget (SPEC §16.1) — no Principles × Source Scan', 
 
   it('ledger unreadable + tasks WITHOUT artifact linkage → degraded, never blocked (no relationship evidence)', () => {
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not-json');
+    writeLedgerFixture(path.join(workspaceDir, '.state'), '{not-json');
     const connection = openStateDb();
     const db = connection.getDb();
     insertTask(db, 'task-orphan', { status: 'pending' });

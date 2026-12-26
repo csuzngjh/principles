@@ -1,10 +1,11 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * PRI-956 (F15, R1 merge-readiness D1/D2/D3/D5): REAL-DB route tests for the
  * runtime-revocation disclosure on GET /api/principles.
  *
  * Unlike the model-level tests (which only pin annotation given an ID set),
  * these drive `handlePrinciplesRoute` against a REAL workspace: a real
- * principle_training_state.json ledger plus a real state.db seeded with
+ * principle ledger in a real state.db seeded with
  * activations rows in every lifecycle shape the review called out:
  * - deactivated old activation + active newer activation (re-activation /
  *   supersede) → NOT revoked;
@@ -38,7 +39,7 @@ function response(): ServerResponse & { body: string; statusCode: number } {
 
 function seedLedger(): void {
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify({ _tree: { principles: {
+  writeLedgerFixture(path.join(workspaceDir, '.state'), JSON.stringify({ _tree: { principles: {
     'principle-revoked': { id: 'principle-revoked', status: 'active', text: 'All activations deactivated', triggerPattern: '', action: '', createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
     'principle-reactivated': { id: 'principle-reactivated', status: 'active', text: 'Deactivated then re-activated', triggerPattern: '', action: '', createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
     'principle-superseded': { id: 'principle-superseded', status: 'active', text: 'Old deactivated, newer active exists', triggerPattern: '', action: '', createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
@@ -91,10 +92,8 @@ describe('PRI-956 runtime-revocation disclosure (real activations table, D1/D2/D
     expect(byId.get('principle-never-activated')).toBe(false);
   });
 
-  it('D3: an unreadable activations table propagates revocationCheckUnavailable (status cannot be confirmed)', async () => {
+  it('D3: broken activation schema makes the canonical DB unreadable, never confirmed zero or revoked', async () => {
     seedLedger();
-    // Real state.db whose activations table is BROKEN: the column the query
-    // needs does not exist, so the read fails loudly at the SQL layer.
     const connection = new SqliteConnection({ workspaceDir, readonly: false });
     const db = connection.getDb();
     db.prepare('DROP TABLE activations').run();
@@ -102,13 +101,8 @@ describe('PRI-956 runtime-revocation disclosure (real activations table, D1/D2/D
     connection.close();
     const res = response();
     await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '', featureFlags: {} });
-    expect(res.statusCode).toBe(200);
-    const data = JSON.parse(res.body).data;
-    expect(typeof data.revocationCheckUnavailable).toBe('string');
-    expect(data.revocationCheckUnavailable).toContain('activation_query_failed');
-    // D3: must not default — no principle may be flagged revoked on a failed read
-    for (const p of data.principles) {
-      expect(p.runtimeDeactivated ?? false).toBe(false);
-    }
+    expect(res.statusCode).toBe(500);
+    expect(JSON.parse(res.body)).toMatchObject({success:false,error:'principles_list_error'});
+    expect(JSON.parse(res.body).data).toBeUndefined();
   });
 });

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'fs';
+import { seedSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import { mkdirSync, rmSync } from 'fs';
@@ -54,12 +54,12 @@ const CANDIDATE_ABOUT_EVIDENCE: ReuseCandidateInput = {
 };
 
 beforeEach(() => {
-  stateDir = join(process.env.TEMP ?? '.', `pd-reuse-test-${randomUUID()}`);
+  stateDir = join(process.env.TEMP ?? '.', `pd-reuse-test-${randomUUID()}`, '.state');
   mkdirSync(stateDir, { recursive: true });
 });
 
 afterEach(() => {
-  try { rmSync(stateDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  try { rmSync(join(stateDir, '..'), { recursive: true, force: true }); } catch { /* best effort */ }
 });
 
 // ---------------------------------------------------------------------------
@@ -253,9 +253,7 @@ describe('T5 — non-principle candidate kinds are refused', () => {
   it('never exposes a non-UUID ledger row (T-01) as a reuse target', () => {
     // Seed a legacy non-UUID row directly with text identical to the candidate so it would rank first if included.
     const row = makePrinciple({ id: 'T-01', status: 'active', text: CANDIDATE_ABOUT_EVIDENCE.text });
-    writeFileSync(
-      join(stateDir, 'principle_training_state.json'),
-      JSON.stringify({
+    seedSqliteLedger(stateDir, JSON.stringify({
         _tree: {
           principles: { 'T-01': row },
           rules: {}, implementations: {}, metrics: {},

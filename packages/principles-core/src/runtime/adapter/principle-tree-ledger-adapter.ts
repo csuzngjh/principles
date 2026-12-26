@@ -13,16 +13,14 @@ import {
   createRuleCandidateBindingReview,
   mutateRuleCandidateBinding,
   appendReuseEvidence as appendReuseEvidenceToLedger,
-  loadLedger,
-  readLedgerFileState,
+  readLedgerState,
   updatePrinciple,
   validateReuseEvidenceEntry,
-  getLedgerFilePathPublic,
-  withLock,
 } from '../../principle-tree-ledger.js';
 // Phase 7.2 P1-02: the async lock twin is INTERNAL to core (relative import;
 // not on the package exports map) - an in-core consumer never widens the
 // public surface.
+import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { withLockAsync, type LockOptions } from '../../ledger-file-lock.js';
 import { isCanonicalBindingPrincipleId } from '../principle-tree/rule-candidate-binding.js';
 import type { CandidatePrincipleIdentityResolution, RuleCandidateBindingSources, RuleCandidateBindingReview, RuleCandidateBindingMutation, RuleCandidateBindingMutationResult } from '../types/rule-candidate-binding.js';
@@ -120,8 +118,9 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   }
 
   /** Keep the binding authority stable through a synchronous state-store CAS. */
-  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T): T {
-    return withLock(getLedgerFilePathPublic(this.#stateDir), () => operation(this.resolveCandidatePrincipleIdentity(candidateId, 'rule')));
+  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T, connection: SqliteConnection): T {
+    return connection.getDb().transaction(() =>
+      operation(this.resolveCandidatePrincipleIdentity(candidateId, 'rule', readLedgerState(this.#stateDir, connection)))).immediate();
   }
 
   /**
@@ -129,8 +128,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * the intake critical section (admission re-read → park / owner-decision
    * check → ledger identity re-confirm → write / evidence → state transition)
    * for ONE candidate across processes. Different candidates never contend;
-   * the ledger file lock nests INSIDE (candidate lock → ledger lock, never
-   * the reverse). Fail-loud on timeout (LockAcquisitionError) — a contender
+   * ledger row transactions execute inside this candidate coordination. Fail-loud on timeout (LockAcquisitionError) — a contender
    * NEVER bypasses the lock to write (P1-C06). The locked section is bounded
    * file/SQLite I/O only: callers must not await LLM/network inside.
    * Crash recovery: PID-liveness stale cleanup, same discipline as the
@@ -148,11 +146,11 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   resolveCandidatePrincipleIdentity(
     candidateId: string,
     candidateKind: unknown,
-    preloadedState?: ReturnType<typeof readLedgerFileState>,
+    preloadedState?: ReturnType<typeof readLedgerState>,
   ): CandidatePrincipleIdentityResolution {
     const unresolved = (reason: Extract<CandidatePrincipleIdentityResolution, { status: 'unresolved' }>['reason']): CandidatePrincipleIdentityResolution =>
       ({ status: 'unresolved', reason, nextAction: 'Review the candidate identity and current ledger evidence in the Owner Console.' });
-    const state = preloadedState ?? readLedgerFileState(this.#stateDir);
+    const state = preloadedState ?? readLedgerState(this.#stateDir);
     if (state.availability.status === 'unreadable') return unresolved(state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable');
     if (!candidateId.trim()) return unresolved('candidate_missing');
     // A candidate's DELIVERY channel is not its ledger identity. Lineage
@@ -230,7 +228,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       readonly sourceRecommendationJson: string;
     }[];
     /** Explicit snapshot for callers taking a matched target/version fact. */
-    readonly ledgerSnapshot?: ReturnType<typeof readLedgerFileState>;
+    readonly ledgerSnapshot?: ReturnType<typeof readLedgerState>;
   }):
     | {
       readonly mode: 'shadow';
@@ -302,7 +300,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       );
     }
 
-    const ledgerState = input.ledgerSnapshot ?? readLedgerFileState(this.#stateDir);
+    const ledgerState = input.ledgerSnapshot ?? readLedgerState(this.#stateDir);
     const resolveCanonicalEligibility = (
       principleId: string,
     ): { eligible: true } | { eligible: false; reason: 'missing' | 'ineligible' | 'ledger_unavailable' | 'ledger_corrupt' } => {
@@ -428,7 +426,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
     const cached = this.#entryMap.get(candidateId);
     if (cached) return cached;
 
-    const ledger = loadLedger(this.#stateDir);
+    const { ledger } = readLedgerState(this.#stateDir);
     const found = Object.values(ledger.tree.principles).find((p) =>
       isCanonicalBindingPrincipleId(p.id) && p.derivedFromPainIds.includes(candidateId),
     );
@@ -457,7 +455,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * "several". Returns every ledger principle referencing the candidate.
    */
   listForCandidate(candidateId: string): { id: string }[] {
-    const ledger = loadLedger(this.#stateDir);
+    const { ledger } = readLedgerState(this.#stateDir);
     return Object.values(ledger.tree.principles)
       .filter((p) => p.derivedFromPainIds.includes(candidateId))
       .map((p) => ({ id: p.id }));
@@ -473,7 +471,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * skipped rather than trusted (rc-2).
    */
   findReuseResolutionForCandidate(candidateId: string): { principleId: string; evidence: ReuseEvidenceEntry } | null {
-    const ledger = loadLedger(this.#stateDir);
+    const { ledger } = readLedgerState(this.#stateDir);
     for (const principle of Object.values(ledger.tree.principles)) {
       // Non-UUID legacy rows cannot be canonical reuse targets (consistent with
       // resolveCandidatePrincipleIdentity); skip their stored evidence on replay.
@@ -510,7 +508,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * real ledger principle ("验证目标确实存在").
    */
   hasPrinciple(principleId: string): boolean {
-    const ledger = loadLedger(this.#stateDir);
+    const { ledger } = readLedgerState(this.#stateDir);
     return Object.hasOwn(ledger.tree.principles, principleId);
   }
 
@@ -522,7 +520,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * first. A missing file is `true` (a true empty ledger), not an outage.
    */
   isAvailable(): boolean {
-    return readLedgerFileState(this.#stateDir).availability.status !== 'unreadable';
+    return readLedgerState(this.#stateDir).availability.status !== 'unreadable';
   }
 
   /**
@@ -538,7 +536,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * content digests.
    */
   readTrustedPrinciples(): ReturnType<RouterTrustedPrincipleSource['readTrustedPrinciples']> {
-    const state = readLedgerFileState(this.#stateDir);
+    const state = readLedgerState(this.#stateDir);
     if (state.availability.status === 'unreadable') {
       return { status: 'unavailable', reason: state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' };
     }
@@ -567,7 +565,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * absent" from "cannot prove the target's state" (rc-9-no-silent-fallback).
    */
   getCanonicalPrincipleEligibility(principleId: string): { eligible: true } | { eligible: false; reason: 'missing' | 'ineligible' | 'ledger_unavailable' | 'ledger_corrupt' } {
-    const state = readLedgerFileState(this.#stateDir);
+    const state = readLedgerState(this.#stateDir);
     if (state.availability.status === 'unreadable') {
       return { eligible: false, reason: state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' };
     }
@@ -617,7 +615,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    */
   completeActivation(principleId: string): { ok: true; outcome: 'activated' | 'already_active' } | { ok: false; reason: string } {
     try {
-      const state = readLedgerFileState(this.#stateDir);
+      const state = readLedgerState(this.#stateDir);
       if (state.availability.status === 'unreadable') {
         throw new Error(`ledger_${state.availability.corrupt ? 'corrupt' : 'unavailable'}`);
       }

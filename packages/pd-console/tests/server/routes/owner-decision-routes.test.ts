@@ -1,3 +1,4 @@
+import { writeLedgerFixture, readLedgerFixture } from '../../ledger-fixture.js';
 /**
  * Owner Decision Experience v1 — canonical read endpoints (SPEC §15).
  *
@@ -40,7 +41,7 @@ function seedWorkspace(): void {
   // Ledger: A = unbound candidate (diagnosis readable); B = bound active with
   // approved + deactivated; C = unbound technical text; D = bound with pending.
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify({ _tree: { principles: {
+  writeLedgerFixture(path.join(workspaceDir, '.state'), JSON.stringify({ _tree: { principles: {
     'prin-a': { id: 'prin-a', status: 'candidate', text: HUMAN_TEXT, evaluability: 'weak_heuristic', derivedFromPainIds: ['cand-a'], ruleIds: [], createdAt: '2026-09-13T00:00:00.000Z', updatedAt: '2026-09-13T00:00:00.000Z' },
     'prin-b': { id: 'prin-b', status: 'active', text: HUMAN_TEXT, evaluability: 'weak_heuristic', derivedFromPainIds: ['cand-b'], ruleIds: ['rule-b'], createdAt: '2026-09-13T00:00:00.000Z', updatedAt: '2026-09-15T23:31:11.835Z' },
     'prin-c': { id: 'prin-c', status: 'candidate', text: TECH_TEXT, evaluability: 'weak_heuristic', derivedFromPainIds: ['cand-c'], ruleIds: [], createdAt: '2026-09-13T00:00:00.000Z', updatedAt: '2026-09-13T00:00:00.000Z' },
@@ -242,18 +243,18 @@ describe('GET /api/principles/:id/owner-decision-view', () => {
     expect(res.body).not.toContain('no-such-principle');
   });
 
-  it('read-only proof: GETs leave ledger and state.db byte-identical', async () => {
+  it('read-only proof: GETs leave ledger rows and state.db unchanged', async () => {
     seedWorkspace();
-    const ledgerPath = path.join(workspaceDir, '.state', 'principle_training_state.json');
+    const ledgerPath = path.join(workspaceDir, '.state');
     const dbPath = path.join(workspaceDir, '.pd', 'state.db');
-    const beforeLedger = fileHash(ledgerPath);
+    const beforeLedger = readLedgerFixture(ledgerPath);
     const beforeDb = fileHash(dbPath);
     for (const sub of ['/prin-a/owner-decision-view', '/prin-b/owner-decision-view', '/prin-d/owner-decision-view']) {
       const res = response();
       await handleOwnerDecisionViewRoute({ req: request(), res, workspaceDir, featureFlags: enableFlag(true), now: () => AS_OF, subPath: sub });
       expect(res.statusCode, res.body).toBe(200);
     }
-    expect(fileHash(ledgerPath)).toBe(beforeLedger);
+    expect(readLedgerFixture(ledgerPath)).toBe(beforeLedger);
     expect(fileHash(dbPath)).toBe(beforeDb);
   });
 });
@@ -370,21 +371,15 @@ describe('T12 — multi-channel / multi-revision subject folding', () => {
     expect(data.availableActions.some((action: { key: string }) => action.key === 'reject:apr-d-hook')).toBe(true);
   });
 
-  it('Codex P2 — missing principle_applications table surfaces as an UNAVAILABLE source, not available-zero', async () => {
+  it('Codex P2 — corrupt canonical state.db refuses decision instead of producing detached ledger facts or available-zero', async () => {
     seedWorkspace();
-    // Drop the applications table behind the model's back (damaged workspace).
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
     conn.getDb().prepare('DROP TABLE principle_applications').run();
     conn.close();
     const res = response();
     await handleOwnerDecisionViewRoute({ req: request(), res, workspaceDir, featureFlags: enableFlag(true), now: () => AS_OF, subPath: '/prin-b/owner-decision-view' });
-    expect(res.statusCode).toBe(200);
-    const data = JSON.parse(res.body).data;
-    const stateRead = data.sourceReads.find((read: { source: string }) => read.source === 'state.db');
-    expect(stateRead?.status).toBe('unavailable');
-    expect(stateRead?.reason).toContain('state.db schema baseline is incompatible');
-    // Counts are unknown because the whole incompatible state.db is unavailable.
-    expect(data.sourceReadStatus).toBe('partial');
+    expect(res.statusCode).toBe(503);
+    expect(JSON.parse(res.body)).toMatchObject({ success:false, error:'ledger_unavailable', nextAction:'check_principle_ledger' });
   });
 });
 

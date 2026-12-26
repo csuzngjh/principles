@@ -1,3 +1,4 @@
+import { createTestStateDir } from './fixtures/sqlite-ledger.js';
 /**
  * Phase 7.2 B1 — deterministic exact-duplicate guard for principle writes.
  *
@@ -16,7 +17,6 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -127,10 +127,10 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
   let stateDir: string;
 
   beforeEach(() => {
-    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-exact-dedup-'));
+    stateDir = createTestStateDir('pd-ledger-exact-dedup-');
   });
   afterEach(() => {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
   });
 
   function principleCount(): number {
@@ -174,14 +174,14 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
 
   it('candidate, probation and active principles all participate in comparison', () => {
     for (const status of ['candidate', 'probation', 'active'] as const) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-exact-dedup-status-'));
+      const dir = createTestStateDir('pd-ledger-exact-dedup-status-');
       try {
         addPrincipleToLedger(dir, makePrinciple(STATUS_IDS[status], { text: 'Eligible statement.', status }));
         const survivor = addPrincipleToLedger(dir, makePrinciple('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { text: 'Eligible statement.' }));
         expect(survivor.id).toBe(STATUS_IDS[status]);
         expect(Object.keys(loadLedger(dir).tree.principles)).toHaveLength(1);
       } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(path.dirname(dir), { recursive: true, force: true });
       }
     }
   });
@@ -234,25 +234,13 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
   });
 
   it('never chooses a non-UUID legacy core row (T-01) as an exact-dedup survivor', () => {
-    // Seed a historical bootstrap-shaped row directly (non-UUID key, bypassing dedup on write).
+    // Seed a historical bootstrap row through the canonical writer; non-UUID rows must never become survivors.
     const legacyRow = makePrinciple('T-01', {
       status: 'active',
       text: 'Legacy core statement identical across seed and candidate.',
       derivedFromPainIds: [],
     });
-    fs.writeFileSync(
-      path.join(stateDir, 'principle_training_state.json'),
-      JSON.stringify({
-        _tree: {
-          principles: { 'T-01': legacyRow },
-          rules: {},
-          implementations: {},
-          metrics: {},
-          lastUpdated: new Date().toISOString(),
-        },
-      }, null, 2),
-      'utf8',
-    );
+    addPrincipleToLedger(stateDir, legacyRow);
 
     const incomingId = 'abcdef12-3456-4789-8abc-def012345678';
     const survivor = addPrincipleToLedger(
@@ -272,10 +260,10 @@ describe('Phase 7.2 B1 — PrincipleTreeLedgerAdapter.writeProbationEntry dedup 
   let stateDir: string;
 
   beforeEach(() => {
-    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-exact-dedup-adapter-'));
+    stateDir = createTestStateDir('pd-ledger-exact-dedup-adapter-');
   });
   afterEach(() => {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
   });
 
   function probationEntry(id: string, candidateId: string, text: string) {
@@ -332,7 +320,7 @@ describe('Phase 7.2 B1 — PrincipleTreeLedgerAdapter.writeProbationEntry dedup 
 
 describe('Phase 7.2 B1 — cross-process exact-duplicate registration', () => {
   it('concurrent writers adding the same normalized text register exactly one entry', { timeout: 60_000 }, async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-exact-dedup-conc-'));
+    const stateDir = createTestStateDir('pd-ledger-exact-dedup-conc-');
     try {
       const testsDir = path.dirname(fileURLToPath(import.meta.url));
       const childScript = path.join(testsDir, 'fixtures', 'exact-dedup-concurrent-child.mjs');
@@ -402,8 +390,9 @@ describe('Phase 7.2 B1 — cross-process exact-duplicate registration', () => {
 
       const ledger = loadLedger(stateDir);
       expect(Object.keys(ledger.tree.principles)).toHaveLength(1);
+      expect(fs.existsSync(path.join(path.dirname(stateDir), '.pd', 'state.db.bootstrap.lock'))).toBe(false);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 });

@@ -139,7 +139,7 @@ function isUsablePrincipleEntry(entry) {
 }
 
 /**
- * Map a readLedgerFileState() result to the measurement class. FAIL-LOUD:
+ * Map a readLedgerState() result to the measurement class. FAIL-LOUD:
  * only the core authority's explicitly known statuses are recognized; a
  * missing or unknown availability.status returns
  * 'unmeasurable_unknown_availability' and is NEVER inferred as ok/empty.
@@ -226,7 +226,7 @@ export function measureLedgerPrinciples({ coreResult, authorization, trueZeroEvi
         reasonCode: malformed ? 'malformed_ledger_entries__semantic_review_required' : 'availability_status_unknown',
         note: malformed
           ? 'ledger entries are structurally unusable (non-object or id-less entries) — the parsed population is NOT a proven empty ledger; semantic review required before any M1 report'
-          : `readLedgerFileState availability.status=${JSON.stringify(coreResult?.availability?.status ?? null)} is not a recognized authority state — measurement refused rather than inferred`,
+          : `readLedgerState availability.status=${JSON.stringify(coreResult?.availability?.status ?? null)} is not a recognized authority state — measurement refused rather than inferred`,
       },
       m2: { count: null, reasonCode: malformed ? 'malformed_ledger_entries' : 'availability_status_unknown' },
       m3: { count: null, reasonCode: malformed ? 'malformed_ledger_entries' : 'availability_status_unknown' },
@@ -259,7 +259,7 @@ export function measureLedgerPrinciples({ coreResult, authorization, trueZeroEvi
           ? (trueZeroProven ? 'ledger_empty_with_independent_true_zero_evidence' : 'ledger_empty__true_zero_unproven_requires_independent_evidence')
           : 'ledger_unreadable',
         note: availabilityClass === 'empty'
-          ? 'parsed count is 0, but readLedgerFileState empty covers missing/zero-byte/lenient states and cannot alone prove a genuinely empty ledger — trueZero stays false without independent auditable evidence'
+          ? 'parsed count is 0, but readLedgerState empty covers missing or empty states and cannot alone prove a genuinely empty ledger — trueZero stays false without independent auditable evidence'
           : 'unreadable ledger must never be reported as 0 eligible principles',
       },
       // Owner review round 4, P2: M2~M5 may only return numbers when the
@@ -450,10 +450,10 @@ export function measureLedgerPrinciples({ coreResult, authorization, trueZeroEvi
  */
 export async function readSyntheticLedger(stateDir) {
   const core = await import('@principles/core/principle-tree-ledger');
-  if (typeof core.readLedgerFileState !== 'function') {
-    return { problem: 'core readLedgerFileState unavailable — authority reuse broken' };
+  if (typeof core.readLedgerState !== 'function') {
+    return { problem: 'core readLedgerState unavailable — authority reuse broken' };
   }
-  const coreResult = core.readLedgerFileState(stateDir);
+  const coreResult = core.readLedgerState(stateDir);
   return { coreResult };
 }
 

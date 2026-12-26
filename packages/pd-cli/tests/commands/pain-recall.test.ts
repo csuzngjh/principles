@@ -1,3 +1,4 @@
+import { seedLedgerFixture } from "../sqlite-ledger-fixture.js";
 /**
  * pd pain recall command-shell tests — SPEC-PD-PAIN-RECALL-CLI-001.
  *
@@ -109,7 +110,7 @@ function writeLedger(dir: string, principles: PrincipleFixture[]): void {
     metrics: {},
     lastUpdated: '2026-01-01T00:00:00.000Z',
   };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({ _tree: tree }, null, 2));
+  seedLedgerFixture(stateDir, { _tree: tree });
 }
 
 function writeTrajectory(dir: string, pains: PainRow[]): void {

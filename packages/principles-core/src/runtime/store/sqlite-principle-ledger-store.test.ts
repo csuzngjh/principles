@@ -15,7 +15,6 @@ import {
   updateSqlitePrinciple,
   writeSqlitePrincipleLedger,
 } from './sqlite-principle-ledger-store.js';
-import { serializeLedger } from '../principle-tree/ledger-codec.js';
 import type { HybridLedgerStore, LedgerPrinciple } from '../types/ledger-store.js';
 import type { RuleCandidateBindingRevision } from '../types/rule-candidate-binding.js';
 
@@ -53,15 +52,15 @@ function makePrinciple(overrides: Partial<LedgerPrinciple> = {}): LedgerPrincipl
 function makeBindingRevision(overrides: Partial<RuleCandidateBindingRevision> = {}): RuleCandidateBindingRevision {
   return {
     revision: 1,
-    decisionId: 'dec-1',
+    decisionId: '22222222-2222-4222-8222-222222222222',
     requestId: 'req-1',
     action: 'bind',
     principleId: '11111111-2222-4222-8222-222222222222',
     reason: 'Matches principle.',
     decidedAt: '2026-01-02T00:00:00.000Z',
     owner: { actorId: 'owner', source: 'authenticated_console' },
-    reviewedCandidateDigest: 'cand-digest',
-    reviewedPrincipleDigest: 'prin-digest',
+    reviewedCandidateDigest: 'sha256:' + 'a'.repeat(64),
+    reviewedPrincipleDigest: 'sha256:' + 'b'.repeat(64),
     ...overrides,
   };
 }
@@ -176,13 +175,13 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
       addSqlitePrinciple(conn, p);
 
       const first = appendSqliteReuseEvidence(conn, p.id, {
-        candidateId: 'cand-r1',
-        recordedAt: '2026-05-01T00:00:00.000Z',
-      } as never);
+        candidateId: 'cand-r1', painId: 'pain-1', decision: 'reuse', actor: { kind: 'owner', id: 'owner' }, reason: 'matches',
+        decidedAt: '2026-05-01T00:00:00.000Z',
+      });
       const second = appendSqliteReuseEvidence(conn, p.id, {
-        candidateId: 'cand-r1',
-        recordedAt: '2026-05-02T00:00:00.000Z',
-      } as never);
+        candidateId: 'cand-r1', painId: 'pain-1', decision: 'reuse', actor: { kind: 'owner', id: 'owner' }, reason: 'matches',
+        decidedAt: '2026-05-02T00:00:00.000Z',
+      });
       expect(first.appended).toBe(true);
       expect(second.appended).toBe(false);
       expect(readSqlitePrincipleLedgerState(conn).ledger.tree.principles[p.id]?.updatedAt).toBe('2026-01-01T00:00:00.000Z');
@@ -230,7 +229,7 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
   });
 
 
-  it('refuses the maintenance script confirm before JSON authority is switched; dry-run keeps both stores unchanged', () => {
+  it('refuses migration when destination differs; dry-run keeps both stores unchanged', () => {
     const ws = makeWorkspace();
     const stateDir = path.join(ws, '.state');
     const jsonPath = path.join(stateDir, 'principle_training_state.json');
@@ -247,7 +246,7 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
       },
     };
     fs.mkdirSync(stateDir, { recursive: true });
-    fs.writeFileSync(jsonPath, serializeLedger(source));
+    fs.writeFileSync(jsonPath, JSON.stringify({ ...source.trainingStore, _tree: source.tree }));
 
     const conn = new SqliteConnection({ workspaceDir: ws });
     const existing = makePrinciple({ id: '33333333-4444-4444-8444-444444444444' });
@@ -266,17 +265,16 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
     const confirmed = run('--confirm');
     expect(confirmed.error).toBeUndefined();
     expect(confirmed.status).toBe(1);
-    expect(JSON.parse(confirmed.stderr)).toMatchObject({ ok: false, status: 'cutover_not_ready' });
+    expect(JSON.parse(confirmed.stderr)).toMatchObject({ ok: false });
     expect(confirmed.stdout).toBe('');
 
     const preview = run('--dry-run');
     expect(preview.error).toBeUndefined();
-    expect(preview.status).toBe(0);
-    expect(preview.stderr).toBe('');
-    expect(JSON.parse(preview.stdout)).toMatchObject({
-      ok: true, status: 'dry_run', principlesCount: 1, metricsCount: 1,
-      bindingsCount: 0, bindingRevisionsCount: 0,
-    });
+    // Preflight refuses the same conflicting destination as the real import,
+    // BEFORE upgrading or stopping old writers.
+    expect(preview.status).toBe(1);
+    expect(preview.stdout).toBe('');
+    expect(JSON.parse(preview.stderr)).toMatchObject({ ok: false });
     expect(fs.readdirSync(stateDir)).toEqual(['principle_training_state.json']);
     expect(fs.readFileSync(jsonPath)).toEqual(jsonBefore);
     expect(fs.readFileSync(dbPath)).toEqual(dbBefore);

@@ -309,6 +309,11 @@ describe('install() gateway lock pre-flight', () => {
     process.env.PD_ALLOW_LEGACY_NPM_INSTALL = '1';
     setLanguage('en');
     const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
+    vi.mocked(fs.lstatSync).mockImplementation((value) => {
+      const file = String(value);
+      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+    });
     const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
     const realPath = await vi.importActual<typeof import('node:path')>('node:path');
     npmBundleFixtureDir = actualFs.mkdtempSync(realPath.join(actualFs.realpathSync.native(actualOs.tmpdir()), 'pd-npm-bundle-'));
@@ -361,6 +366,11 @@ describe('install() gateway lock pre-flight', () => {
     setLanguage(savedLang);
     if (npmBundleFixtureDir) {
       const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
+    vi.mocked(fs.lstatSync).mockImplementation((value) => {
+      const file = String(value);
+      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+    });
       actualFs.rmSync(npmBundleFixtureDir, { recursive: true, force: true });
     }
   });
@@ -689,6 +699,11 @@ describe('install() failure-path honesty (CP-6) and workspace creation (CP-9)', 
     setLanguage('en');
     deployedPhase = false;
     const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
+    vi.mocked(fs.lstatSync).mockImplementation((value) => {
+      const file = String(value);
+      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+    });
     realExistsSync = (p: string) => actualFs.existsSync(p);
     const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
     const realPath = await vi.importActual<typeof import('node:path')>('node:path');
@@ -725,6 +740,11 @@ describe('install() failure-path honesty (CP-6) and workspace creation (CP-9)', 
     else process.env.PD_ALLOW_LEGACY_NPM_INSTALL = savedLegacyNpmInstall;
     if (fixtureDir) {
       const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
+    vi.mocked(fs.lstatSync).mockImplementation((value) => {
+      const file = String(value);
+      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+    });
       actualFs.rmSync(fixtureDir, { recursive: true, force: true });
       fixtureDir = '';
     }

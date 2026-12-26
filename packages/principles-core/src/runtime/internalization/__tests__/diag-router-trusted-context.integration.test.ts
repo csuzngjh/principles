@@ -1,3 +1,4 @@
+import { corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 /**
  * P2-01 real-runner integration: trusted-context exposure across ledger states.
  *
@@ -37,7 +38,7 @@ import { SqliteHistoryQuery } from '../../store/history/sqlite-history-query.js'
 import { PainSignalBridge } from '../../pain-signal-bridge.js';
 import { CandidateIntakeService } from '../../candidate-intake-service.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
-import { addPrincipleToLedger, readLedgerFileState } from '../../../principle-tree-ledger.js';
+import { addPrincipleToLedger, readLedgerState } from '../../../principle-tree-ledger.js';
 import type { LedgerPrinciple } from '../../types/ledger-store.js';
 import { DiagRootCauseRunner } from '../diag-rootcause-runner.js';
 import { DiagDistillerRunner } from '../diag-distiller-runner.js';
@@ -77,13 +78,12 @@ function makeMockEventEmitter() {
 }
 
 function seedLedger(ledgerStateDir: string, seed: LedgerSeed, principleText?: string): void {
-  const file = path.join(ledgerStateDir, 'principle_training_state.json');
   if (seed === 'populated') {
     addPrincipleToLedger(ledgerStateDir, makePrinciple(SEEDED_PRINCIPLE_ID, 'active', principleText));
   } else if (seed === 'unreadable') {
-    fs.writeFileSync(file, '{ not json');
+    corruptSqliteLedger(ledgerStateDir);
   } else if (seed === 'corrupt') {
-    fs.writeFileSync(file, JSON.stringify({ tree: { principles: {}, ruleCandidateBindings: 'not-an-object' } }));
+    corruptSqliteLedger(ledgerStateDir, 'binding');
   }
 }
 
@@ -310,7 +310,7 @@ describe('DiagRouterRunner trusted-context real-runner integration (P2-01)', () 
     for (const seed of ['empty', 'populated'] as const) {
       const h = await setupPipeline(seed);
       try {
-        const state = readLedgerFileState(h.ledgerStateDir);
+        const state = readLedgerState(h.ledgerStateDir);
         expect(state.availability.status).not.toBe('unreadable');
         const bindings = state.ledger.tree.ruleCandidateBindings;
         expect(bindings === undefined || Object.keys(bindings).length === 0).toBe(true);
@@ -322,7 +322,7 @@ describe('DiagRouterRunner trusted-context real-runner integration (P2-01)', () 
       const h = await setupPipeline(seed);
       try {
         expect((await h.stateManager.getTask(h.routerTaskId))?.status).toBe('succeeded');
-        expect(readLedgerFileState(h.ledgerStateDir).availability.status).toBe('unreadable');
+        expect(readLedgerState(h.ledgerStateDir).availability.status).toBe('unreadable');
       } finally { cleanup(h); }
     }
   });

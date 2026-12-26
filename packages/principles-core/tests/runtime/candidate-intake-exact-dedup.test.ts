@@ -1,3 +1,4 @@
+import { createTestStateDir } from '../fixtures/sqlite-ledger.js';
 /**
  * Phase 7.2 B1 — CandidateIntakeService exact-duplicate downstream contract.
  *
@@ -16,7 +17,6 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -199,7 +199,7 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
   });
 
   it('retry after an audit failure records exactly one evidence entry (INV-R07 through the real ledger)', async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-intake-dedup-retry-'));
+    const stateDir = createTestStateDir('pd-intake-dedup-retry-');
     try {
       const realAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
       // First candidate registers the principle.
@@ -245,12 +245,12 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       // Exactly one principle in the ledger — no parallel entry was created.
       expect(Object.keys(loadLedger(stateDir).tree.principles)).toHaveLength(1);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 
   it('end-to-end with the REAL adapter: second identical candidate resolves onto the first principle', async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-intake-dedup-e2e-'));
+    const stateDir = createTestStateDir('pd-intake-dedup-e2e-');
     try {
       const realAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
       const firstService = new CandidateIntakeService({
@@ -307,7 +307,7 @@ describe('Phase 7.2 B1 — CandidateIntakeService exact-duplicate resolution', (
       expect(replay.selectedPrincipleId).toBe(firstId);
       expect(Object.keys(loadLedger(stateDir).tree.principles)).toHaveLength(1);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 });
@@ -346,7 +346,7 @@ describe('Phase 7.2 P2-01 — same-candidate dedup is an idempotent replay, neve
   });
 
   it('real adapter: a retried write of the SAME candidate lands on its own principle with owned=true and no evidence', async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-intake-dedup-self-'));
+    const stateDir = createTestStateDir('pd-intake-dedup-self-');
     try {
       const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
       const first = adapter.writeProbationEntry(mintedEntry());
@@ -373,7 +373,7 @@ describe('Phase 7.2 P2-01 — same-candidate dedup is an idempotent replay, neve
       expect(Object.keys(ledger.tree.principles)).toHaveLength(1);
       expect(ledger.tree.principles['11111111-2222-4333-8444-555555555555']?.reuseEvidence ?? []).toHaveLength(0);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 
@@ -462,7 +462,7 @@ describe('Phase 7.2 P2-01 — cross-process writeProbationEntry ownership', () =
   }
 
   it('two processes racing the SAME candidateId register one principle and the loser sees owned=true (no self-reuse)', { timeout: 60_000 }, async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-intake-dedup-conc-self-'));
+    const stateDir = createTestStateDir('pd-intake-dedup-conc-self-');
     try {
       const barrier = path.join(stateDir, 'start.txt');
       const children = [
@@ -491,12 +491,12 @@ describe('Phase 7.2 P2-01 — cross-process writeProbationEntry ownership', () =
       const principle = Object.values(loadLedger(stateDir).tree.principles)[0];
       expect(principle?.reuseEvidence ?? []).toHaveLength(0);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 
   it('two processes racing DIFFERENT candidateIds register one principle and the loser sees owned=false (a genuine reuse to audit)', { timeout: 60_000 }, async () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-intake-dedup-conc-cross-'));
+    const stateDir = createTestStateDir('pd-intake-dedup-conc-cross-');
     try {
       const barrier = path.join(stateDir, 'start.txt');
       const children = [
@@ -520,7 +520,7 @@ describe('Phase 7.2 P2-01 — cross-process writeProbationEntry ownership', () =
       expect(loser).toBeDefined();
       expect(loser?.owned).toBe(false); // different candidate — a real reuse
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 });

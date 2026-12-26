@@ -1,3 +1,5 @@
+import { useUnavailableExaminerLanes } from '../../helpers/unavailable-examiner-lanes.js';
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * SPEC-PD-EXAMINER-001 v0.10.1 §4/§5/§9/§12 — Examiner Console API route tests.
  *
@@ -115,8 +117,7 @@ beforeEach(() => {
   studiesRoot = path.join(tempDir, 'studies');
   fs.mkdirSync(studiesRoot, { recursive: true });
   process.env.PD_EXAMINER_STUDIES_ROOT = studiesRoot;
-  fs.writeFileSync(
-    path.join(workspaceDir, '.state', 'principle_training_state.json'),
+  writeLedgerFixture(path.join(workspaceDir, '.state'),
     JSON.stringify({
       _tree: {
         principles: {
@@ -206,17 +207,19 @@ describe('Examiner v0.10.1 — production evidence aggregate (§4/§5)', () => {
   });
 
   it('aggregates the ledger principle and reports EVERY unavailable lane as degraded — never as zero events', async () => {
+    const restore = useUnavailableExaminerLanes(path.join(workspaceDir,'missing-evidence-source'));
+    try {
     const res = await call('GET', '/principles/pri-target/evidence');
     expect(res.statusCode).toBe(200);
     const data = res.body.data;
-    // Ledger facts come from the real ledger file.
+    // Ledger facts come from the real canonical SQLite database.
     expect(data.principle.id).toBe('pri-target');
     expect(data.principle.status).toBe('active');
     expect(data.principle.derivedFromPainIds).toEqual(['pain-e2e-1']);
     // 2026-11 rework: the static ledgerStatusNote prose field was removed —
     // the "asset status ≠ runtime activation" explanation is UI copy now.
     expect(data.principle.ledgerStatusNote).toBeUndefined();
-    // No state.db in this fixture: activations degrade with a reason, not an empty "ok".
+    // Independent lane failures are genuinely unavailable; never substitute an empty "ok".
     expect(data.activation.status).toBe('degraded');
     expect(typeof data.activation.reason).toBe('string');
     expect(data.activation.reasonCode).toBe('state_db_missing');
@@ -237,6 +240,7 @@ describe('Examiner v0.10.1 — production evidence aggregate (§4/§5)', () => {
     expect(data.evidenceAudit.deliveryConfirmations).toEqual({ prepared: 0, submitted: 0, hostAccepted: 0, contextPresent: 0, runtimeLoaded: 0 });
     expect(data.evidenceAudit.applicationProof).toEqual({ agentClaimed: 0, runtimeVerified: 0 });
     expect(typeof data.asOf).toBe('string');
+    } finally { restore(); }
   });
 });
 
@@ -383,6 +387,7 @@ describe('Examiner v0.10.1 — activation schema degradation (§6.4)', () => {
     // the read model must say "table not found" with a next action, and the
     // snapshots derived from it must never conclude independence.
     const Database = (await import('better-sqlite3')).default;
+    fs.rmSync(path.join(workspaceDir,'.pd'), {recursive:true,force:true});
     fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
     const db = new Database(path.join(workspaceDir, '.pd', 'state.db'));
     try {

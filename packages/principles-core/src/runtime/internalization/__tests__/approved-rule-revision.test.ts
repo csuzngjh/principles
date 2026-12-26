@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRuntimeStateHandle, type RuntimeStateHandle } from '../../runtime-state-handle.js';
@@ -11,7 +11,7 @@ import { createPITaskDiagnosticJson, hydratePITaskRecord, mergePITaskMetadata, p
 import type { CandidatePrincipleIdentityResolution } from '../../types/rule-candidate-binding.js';
 import { InternalizationOrchestrator } from '../internalization-orchestrator.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
-import { getLedgerFilePathPublic, loadLedger, saveLedger, withLock } from '../../../principle-tree-ledger.js';
+import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 
 const NOW = '2026-11-01T00:00:00.000Z';
@@ -256,9 +256,9 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
     ledger.withLockedRuleCandidateIdentity = (_id, operation) => operation({ status: 'unresolved', reason: 'binding_revoked', nextAction: 'review' });
     expect(await reviseApprovedRuleOnce(input)).toMatchObject({ status: 'refused' });
     expect(await snapshot()).toEqual(before);
-    ledger.withLockedRuleCandidateIdentity = (id, operation) => {
+    ledger.withLockedRuleCandidateIdentity = (id, operation, connection) => {
       handle.stateManager.connection.getDb().prepare('UPDATE tasks SET max_attempts = 4 WHERE task_id = ?').run(ids.evaluator);
-      return locked(id, operation);
+      return locked(id, operation, connection);
     };
     expect(await reviseApprovedRuleOnce(input)).toMatchObject({ status: 'refused' });
     expect((await meta()).approvedRuleRevisions).toBeUndefined();
@@ -312,20 +312,22 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
     expect(parsePITaskMetadata(JSON.stringify(raw))).toBeNull();
   });
 
-  it('the production adapter holds the canonical cross-process ledger lock until the synchronous CAS callback finishes', () => {
+  it('production adapter holds the same SQLite transaction through CAS and releases on rollback', () => {
     const stateDir = join(workspaceDir, '.state');
-    mkdirSync(stateDir, { recursive: true });
-    saveLedger(stateDir, loadLedger(stateDir));
-    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
-    const filePath = getLedgerFilePathPublic(stateDir);
-    expect(adapter.withLockedRuleCandidateIdentity(candidateId, current => {
-      expect(current).toMatchObject({ status: 'unresolved', reason: 'missing' });
-      expect(existsSync(filePath + '.lock')).toBe(true);
-      expect(() => withLock(filePath, () => 'should not run', { maxRetries: 1 })).toThrow();
-      return 'callback completed';
-    })).toBe('callback completed');
-    expect(existsSync(filePath + '.lock')).toBe(false);
-    expect(() => adapter.withLockedRuleCandidateIdentity(candidateId, () => { throw new Error('CAS abort'); })).toThrow('CAS abort');
-    expect(existsSync(filePath + '.lock')).toBe(false);
+    const conn = handle.stateManager.connection;
+    const rival = new SqliteConnection({ workspaceDir, busyTimeoutMs: 1 });
+    const rivalDb = rival.getDb();
+    try {
+      const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+      expect(adapter.withLockedRuleCandidateIdentity(candidateId, current => {
+        expect(current).toMatchObject({ status: 'unresolved', reason: 'missing' });
+        expect(conn.getDb().inTransaction).toBe(true);
+        expect(() => rivalDb.prepare('BEGIN IMMEDIATE').run()).toThrow();
+        return 'callback completed';
+      }, conn)).toBe('callback completed');
+      expect(conn.getDb().inTransaction).toBe(false);
+      expect(() => adapter.withLockedRuleCandidateIdentity(candidateId, () => { throw new Error('CAS abort'); }, conn)).toThrow('CAS abort');
+      expect(conn.getDb().inTransaction).toBe(false);
+    } finally { rival.close(); }
   });
 });

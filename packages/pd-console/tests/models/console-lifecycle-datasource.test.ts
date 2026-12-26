@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * ConsoleLifecycleDatasource Tests — PRI-CR8
  *
@@ -52,7 +53,7 @@ describe('ConsoleLifecycleDatasource — loadLedger', () => {
   });
 
   it('returns valid ledger tree when file exists', () => {
-    // The ledger file is principle_training_state.json
+    // The ledger is in state.db
     const ledgerContent = {
       _tree: {
         principles: {
@@ -69,8 +70,7 @@ describe('ConsoleLifecycleDatasource — loadLedger', () => {
       },
     };
     
-    fs.writeFileSync(
-      path.join(stateDir, 'principle_training_state.json'),
+    writeLedgerFixture(stateDir,
       JSON.stringify(ledgerContent)
     );
 
@@ -93,8 +93,7 @@ describe('ConsoleLifecycleDatasource — loadLedger', () => {
       },
     };
     
-    fs.writeFileSync(
-      path.join(stateDir, 'principle_training_state.json'),
+    writeLedgerFixture(stateDir,
       JSON.stringify(ledgerContent)
     );
 
@@ -116,8 +115,7 @@ describe('ConsoleLifecycleDatasource — loadLedger', () => {
       },
     };
     
-    fs.writeFileSync(
-      path.join(stateDir, 'principle_training_state.json'),
+    writeLedgerFixture(stateDir,
       JSON.stringify(ledgerContent)
     );
 
@@ -133,8 +131,7 @@ describe('ConsoleLifecycleDatasource — loadLedger', () => {
       invalid: true,
     };
     
-    fs.writeFileSync(
-      path.join(stateDir, 'principle_training_state.json'),
+    writeLedgerFixture(stateDir,
       JSON.stringify(ledgerContent)
     );
 

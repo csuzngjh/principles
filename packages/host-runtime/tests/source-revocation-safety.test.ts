@@ -1,3 +1,4 @@
+import { seedLedgerFixture } from "./sqlite-ledger-fixture.js";
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -1041,7 +1042,7 @@ describe('PRI-1283 r2 B — Owner statement survives the sweep; automatic materi
         rules: {}, implementations: {}, metrics: {}, lastUpdated: NOW.toISOString(),
       },
     };
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify(ledger, null, 2));
+    seedLedgerFixture(path.join(workspaceDir, '.state'), ledger);
     const recall = await recallPains(workspaceDir, { requestedPrincipleId: 'p-recall-1', limit: 10 }, {
       sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir),
     });
@@ -1335,7 +1336,7 @@ function writeRecallLedger(painIds: readonly string[]): void {
       rules: {}, implementations: {}, metrics: {}, lastUpdated: NOW.toISOString(),
     },
   };
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify(ledger, null, 2));
+  seedLedgerFixture(path.join(workspaceDir, '.state'), ledger);
 }
 
 async function recallTexts(): Promise<readonly (string | null)[]> {

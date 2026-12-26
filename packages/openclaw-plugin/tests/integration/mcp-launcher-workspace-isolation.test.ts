@@ -1,3 +1,5 @@
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
+import { fixturePrinciple } from '../../../principles-core/tests/fixtures/sqlite-ledger.js';
 /**
  * Gate 4 (PRI-1071) — REAL launcher/process evidence for OpenClaw multi-agent
  * workspace isolation.
@@ -40,30 +42,8 @@ function fingerprint(workspaceDir: string): string {
 function seedLedger(workspaceDir: string, principleId: string): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
-    JSON.stringify({
-      _tree: {
-        principles: {
-          [principleId]: {
-            id: principleId,
-            version: 1,
-            text: `ledger principle ${principleId}`,
-            triggerPattern: 'when in doubt',
-            action: 'verify first',
-            status: 'active',
-            derivedFromPainIds: [],
-            createdAt: '2026-01-01T00:00:00.000Z',
-            updatedAt: '2026-01-01T00:00:00.000Z',
-          },
-        },
-        rules: {},
-        implementations: {},
-        metrics: {},
-        lastUpdated: '2026-01-01T00:00:00.000Z',
-      },
-    }, null, 2),
-  );
+  addPrincipleToLedger(stateDir, { ...fixturePrinciple(principleId),
+    text: `ledger principle ${principleId}`, triggerPattern: 'when in doubt', action: 'verify first', status: 'active' });
 }
 
 function makePayload(name: string, workspaceDir: string): string {

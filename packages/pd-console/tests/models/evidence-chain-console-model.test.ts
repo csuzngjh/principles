@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * EvidenceChainConsoleModel Tests — PRI-331
  *
@@ -664,7 +665,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
   function writeLedger(content: string): void {
     const ledgerDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(ledgerDir, { recursive: true });
-    fs.writeFileSync(path.join(ledgerDir, 'principle_training_state.json'), content, 'utf-8');
+    writeLedgerFixture(ledgerDir, content, 'utf-8');
   }
 
   it('returns degraded when ledger contains invalid JSON', async () => {
@@ -680,7 +681,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     writeLedger('{ invalid json !!!');
 
     const result = await model.getEvidenceChain();
-    expect(result.degradedReason).toContain('invalid JSON');
+    expect(result.degradedReason).toContain('Failed to read principle ledger');
     expect(result.nextAction).toBeTruthy();
     // Records from pain_events should still appear
     expect(result.records.length).toBeGreaterThanOrEqual(1);
@@ -699,7 +700,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     writeLedger('"just a string"');
 
     const result = await model.getEvidenceChain();
-    expect(result.degradedReason).toContain('not a JSON object');
+    expect(result.degradedReason).toContain('Failed to read principle ledger');
     expect(result.nextAction).toBeTruthy();
   });
 
@@ -716,7 +717,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     writeLedger(JSON.stringify({ _tree: 42 }));
 
     const result = await model.getEvidenceChain();
-    expect(result.degradedReason).toContain('tree is not a JSON object');
+    expect(result.degradedReason).toContain('Failed to read principle ledger');
     expect(result.nextAction).toBeTruthy();
   });
 
@@ -733,7 +734,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     writeLedger(JSON.stringify({ _tree: { other: 'data' } }));
 
     const result = await model.getEvidenceChain();
-    expect(result.degradedReason).toContain('principles field');
+    expect(result.degradedReason).toContain('Failed to read principle ledger');
     expect(result.nextAction).toBeTruthy();
   });
 
@@ -769,7 +770,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     expect(result.degradedReason).toBeFalsy();
   });
 
-  it('no ledger file = no degraded (distinguished from malformed)', async () => {
+  it('no ledger rows = no degraded (distinguished from malformed)', async () => {
     const trajDb = createTrajectoryDb();
     insertPainEvent(trajDb, {
       source: 'manual',
@@ -786,7 +787,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     expect(result.records[0].state).toBe('recorded-only');
   });
 
-  it('empty ledger file = no degraded (distinguished from malformed)', async () => {
+  it('empty SQLite ledger = no degraded (distinguished from malformed)', async () => {
     const trajDb = createTrajectoryDb();
     insertPainEvent(trajDb, {
       source: 'manual',
@@ -796,7 +797,7 @@ describe('EvidenceChainConsoleModel — malformed principle ledger', () => {
     trajDb.close();
     const stateDb = createStateDb(); stateDb.close();
 
-    writeLedger('');
+    writeLedger(JSON.stringify({_tree:{principles:{}}}));
     const result = await model.getEvidenceChain();
     expect(result.degradedReason).toBeFalsy();
     expect(result.records).toHaveLength(1);

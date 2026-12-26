@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { STRICT_SEMVER } from '../lib/product-version-order.mjs';
+import { PENDING_DATA_SCHEMA_FLOOR, readDeclaredDataSchemaFloor } from './data-schema-floor.mjs';
 
 const VALID_BUMPS = new Set(['patch', 'minor', 'major']);
 
@@ -76,6 +77,11 @@ export function prepareProductRelease({ repoRoot, bump = 'patch', summary = 'Pro
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const previousVersion = String(pkg.version ?? '');
   const nextVersion = bumpProductVersion(previousVersion, bump);
+  if (pkg.dataSchemaForwardReadableFrom === PENDING_DATA_SCHEMA_FLOOR) {
+    pkg.dataSchemaForwardReadableFrom = nextVersion;
+  } else {
+    readDeclaredDataSchemaFloor(pkg.dataSchemaForwardReadableFrom, previousVersion);
+  }
   pkg.version = nextVersion;
   fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
 

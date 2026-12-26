@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * SPEC-PD-CONSOLE-READABILITY-002 切片 1 — R1 静态乱码修复（模型层）。
  *
@@ -341,8 +342,7 @@ describe("审查卡可批准性 — 存量身份与结构化阻断", () => {
       `).run(`apr_prompt_${artifactId}`, artifactId, "2026-10-13T08:00:00.000Z", `${artifactId} summary`);
       // An unreadable ledger is an OUTAGE, not an empty ledger (PRI-915):
       // isAvailable() must be false so the verdict is the transient one.
-      fs.writeFileSync(
-        path.join(dir, ".state", "principle_training_state.json"),
+      writeLedgerFixture(path.join(dir, ".state"),
         "{ not valid json",
         "utf8",
       );

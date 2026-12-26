@@ -392,6 +392,7 @@ jobs:
         id: inputs
         env:
           RESOLVED_VERSION: ${{ steps.release.outputs.version }}
+          RESOLVED_COMMIT: ${{ steps.release.outputs.commit }}
           CHANNEL_PRODUCT_VERSION: ${{ steps.prev.outputs.prev_product_version }}
           # PRI-874 fix: a step mapping may not repeat the `env:` key. MODE and
           # CHANNEL belong to THIS block — the trailing duplicate made the file
@@ -479,6 +480,16 @@ jobs:
               exit 1
             fi
           fi
+          # An irreversible data cutover is declared in the exact npm cohort,
+          # not the mutable tools checkout. Refuse both automatic and manual
+          # publication with an obsolete compatibility floor.
+          git show "$RESOLVED_COMMIT:package.json" > "$RUNNER_TEMP/cohort-package.json"
+          node scripts/release/data-schema-floor.mjs \
+            --cohort-package-json "$RUNNER_TEMP/cohort-package.json" \
+            --resolved-version "$RESOLVED_VERSION" \
+            --requested-forward-from "$READABLE_FROM" \
+            --prev-metadata-dir "$RUNNER_TEMP/prev-metadata" \
+            --channel "$CHANNEL"
           echo "publication_sequence=$SEQ" >> "$GITHUB_OUTPUT"
           echo "channel_version=$PTR" >> "$GITHUB_OUTPUT"
           echo "expires_at=$EXPIRES" >> "$GITHUB_OUTPUT"

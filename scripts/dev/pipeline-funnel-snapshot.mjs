@@ -4,7 +4,7 @@
  * (PRI-1290).
  *
  * Read-only funnel statistics over a PRODUCTION workspace's two SQLite
- * databases plus the principle ledger file:
+ * databases, including the principle ledger in state.db:
  *
  *   Pain → 诊断 → 候选准入 → 账本入库 → 内化 → 激活 → 注入/拦截
  *
@@ -93,6 +93,7 @@ import Database from 'better-sqlite3';
 import * as painRecall from '@principles/core/runtime/pain-recall';
 import * as storagePaths from '@principles/core/runtime/storage-paths';
 import * as principleTreeLedger from '@principles/core/principle-tree-ledger';
+import { SqliteConnection } from '@principles/core/runtime';
 
 /** Suggested (uncalibrated) snapshot skew window between the two T1 points. */
 export const SNAPSHOT_SKEW_MAX_MS = 5_000;
@@ -420,7 +421,7 @@ export function snapshotPair(stateDbPath, trajectoryDbPath, { stage = stageWalSn
     if (owned.delete(staged)) staged.dispose();
   };
   try {
-    const state = acquire(stateDbPath, ['funnel', 'state.db'], 'state.db');
+    const state = acquire(stateDbPath, ['.pd', 'state.db'], 'state.db');
     const trajectory = acquire(trajectoryDbPath, ['funnel', 'trajectory.db'], 'trajectory.db');
     const skewMs = Math.abs(Date.parse(state.staged.capturedAt) - Date.parse(trajectory.staged.capturedAt));
     if (skewMs > SNAPSHOT_SKEW_MAX_MS) {
@@ -428,7 +429,7 @@ export function snapshotPair(stateDbPath, trajectoryDbPath, { stage = stageWalSn
       const earlier = earlierIsState ? state : trajectory;
       const replacement = acquire(
         earlierIsState ? stateDbPath : trajectoryDbPath,
-        earlierIsState ? ['funnel', 'state.db'] : ['funnel', 'trajectory.db'],
+        earlierIsState ? ['.pd', 'state.db'] : ['funnel', 'trajectory.db'],
         earlierIsState ? 'state.db' : 'trajectory.db',
       );
       release(earlier.staged);
@@ -466,7 +467,7 @@ export function snapshotPair(stateDbPath, trajectoryDbPath, { stage = stageWalSn
   }
 }
 
-// ── Funnel collection (staged copies + ledger file) ──────────────────────────
+// ── Funnel collection (staged copies only) ──────────────────────────
 
 function parseAdmissionSummary(admissionJson) {
   if (admissionJson === null || admissionJson === undefined) return { kind: 'absent' };
@@ -533,9 +534,14 @@ function isAwaitingOwnerAction(admission) {
   return isAwaitingOwnerDecision(admission);
 }
 
-function collectLedgerStats(workspaceDir) {
-  const readAt = new Date().toISOString();
-  const state = principleTreeLedger.readLedgerFileState(path.join(workspaceDir, '.state'));
+function collectLedgerStats(workspaceDir, stateSnapshot) {
+  const readAt = stateSnapshot.capturedAt;
+  const connection = new SqliteConnection({ workspaceDir: stateSnapshot.root, readonly: true, bootstrapIfMissing: false });
+  // The old-source presence check uses the real workspace; the actual rows
+  // come exclusively from the SAME fingerprinted staged state.db as tasks.
+  let state;
+  try { state = principleTreeLedger.readLedgerState(path.join(workspaceDir, '.state'), connection); }
+  finally { connection.close(); }
   if (state.availability.status !== 'ok') {
     return { readAt, availability: state.availability.status, principles: null, derivedCandidateIds: new Set(), reuseCandidateIds: new Set() };
   }
@@ -1173,7 +1179,7 @@ function renderReport(model) {
   push();
   push('- 两个数据库均通过 `stageWalSnapshot`（WAL 双文件 T0/T1 指纹校验暂存快照）复制到系统临时目录后以 `{ readonly: true, fileMustExist: true }` 打开；源库从未被 SQLite 打开，源目录零 `-shm` 新增。');
   push('- 数据库路径经 canonical `resolveStateDbPath` / `resolveTrajectoryDbPath` 解析（`.pd/state.db`、`.state/trajectory.db`），无硬编码路径。');
-  push('- 账本为纯 JSON 文件，经既有 `readLedgerFileState` 只读读取（无 WAL 语义）。');
+  push('- 账本由同一个已验证的 state.db 暂存快照提供，经 `readLedgerState` 只读读取（与任务同一 T1）。');
   push('- 报告是本脚本唯一的写入：目标路径经白名单校验（仅限仓库 `docs/reports/` 下、真实父目录逐字相等、文件名固定、拒绝符号链接/硬链接/非常规文件），经同目录临时文件原子替换写入；被拒绝时不产生任何写入。');
   push('- 快照所有权在取得时即登记：第二个库失败或超差补拍失败时，本轮已创建的全部暂存副本都会被释放。');
   push();
@@ -1183,7 +1189,7 @@ function renderReport(model) {
   push('|---|---|---|---|---|---|---|');
   push(`| state.db | ${model.meta.stateT1} | \`${model.meta.stateFingerprint.mainSha256}\` | ${model.meta.stateFingerprint.mainSize} | ${model.meta.stateFingerprint.walState} | ${model.meta.stateFingerprint.walSha256 ? '`' + model.meta.stateFingerprint.walSha256 + '`' : '—'} | ${model.meta.stateAttempts} |`);
   push(`| trajectory.db | ${model.meta.trajectoryT1} | \`${model.meta.trajectoryFingerprint.mainSha256}\` | ${model.meta.trajectoryFingerprint.mainSize} | ${model.meta.trajectoryFingerprint.walState} | ${model.meta.trajectoryFingerprint.walSha256 ? '`' + model.meta.trajectoryFingerprint.walSha256 + '`' : '—'} | ${model.meta.trajectoryAttempts} |`);
-  push(`| ledger.json | ${model.meta.ledgerReadAt} | （整文件读取，availability=${model.meta.ledgerAvailability}） | — | — | — | 1 |`);
+  push(`| state.db principle ledger | ${model.meta.ledgerReadAt} | （SQLite 只读，availability=${model.meta.ledgerAvailability}） | — | — | — | 1 |`);
   push();
   push('## 3. 快照偏差窗口（两 T1 之差）');
   push();
@@ -1253,7 +1259,7 @@ function renderReport(model) {
     push('- 准入文档：_表缺失_');
   }
   push();
-  push('### 账本（ledger.json）');
+  push('### 账本（state.db principle ledger）');
   push();
   if (model.meta.ledgerPrinciples === null) {
     push(`- availability = ${model.meta.ledgerAvailability}（未计入漏斗）`);
@@ -1506,7 +1512,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const windowT1Iso = new Date(Math.min(stateT1Ms, trajectoryT1Ms)).toISOString();
     const cutoffIso = new Date(Date.parse(windowT1Iso) - options.days * 24 * 60 * 60 * 1000).toISOString();
 
-    const ledger = collectLedgerStats(workspace);
+    const ledger = collectLedgerStats(workspace, pair.state.staged);
     const state = collectStateFunnel(stateDb, cutoffIso, windowT1Iso);
     const trajectory = collectTrajectoryFunnel(trajectoryDb, cutoffIso, windowT1Iso);
     const linkage = collectLinkage(stateDb, trajectoryDb, pair.state.staged.capturedAt, pair.trajectory.staged.capturedAt, ledger);

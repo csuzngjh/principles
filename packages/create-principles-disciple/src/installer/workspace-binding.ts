@@ -380,6 +380,10 @@ function hostDefaultClaimOptions(): { readonly homeDir: string; readonly codexHo
   };
 }
 
+export function legacyLedgerHostDefaultWorkspaces(host: 'codex' | 'openclaw' | 'workbuddy'): readonly string[] {
+  return getHostDefaultWorkspaceDirs(host, hostDefaultClaimOptions());
+}
+
 /** The workspace a host is ACTUALLY bound to, read from that host's own record. */
 export function readHostWorkspaceBinding(host: 'codex' | 'openclaw' | 'workbuddy'): HostWorkspaceBinding {
   if (host === 'workbuddy') {

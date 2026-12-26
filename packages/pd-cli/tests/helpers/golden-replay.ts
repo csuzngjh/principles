@@ -155,6 +155,10 @@ function materializeWorkspace(storedDir: string, dest: string): void {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(storedDir, ...relPath.split('/')), target);
   }
+  // Historical prebaseline corpus is intentionally materialized unchanged:
+  // malformed/old databases are negative fixtures, not valid migration targets.
+  // Do not synthesize a ledger inside corrupted state.db or bypass native schema validation.
+
 }
 
 /** Fork the built CLI with the literal argv for `caseName` against the

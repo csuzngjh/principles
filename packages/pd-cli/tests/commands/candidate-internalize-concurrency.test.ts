@@ -1,3 +1,4 @@
+import { seedLedgerFixture, readLedgerFixtureSnapshot } from "../sqlite-ledger-fixture.js";
 /**
  * SPEC-PD-PIPELINE-SPINE-001 review round 2 (P1-3) — `pd candidate internalize`
  * under concurrency, against REAL state.
@@ -46,7 +47,7 @@ function makeWorkspace(): string {
 /** A real principle already in the ledger, eligible as a reuse target. */
 function writeLedgerWithExistingPrinciple(stateDir: string): void {
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  seedLedgerFixture(stateDir, {
     trainingStore: {},
     _tree: {
       principles: {
@@ -77,7 +78,7 @@ function writeLedgerWithExistingPrinciple(stateDir: string): void {
       ruleCandidateBindings: {},
       lastUpdated: '2026-01-01T00:00:00.000Z',
     },
-  }, null, 2));
+  });
 }
 
 function diagnosticJson(painId: string): string {
@@ -319,7 +320,7 @@ describe('P1-3 — pd candidate internalize under concurrency (real lock, real S
       await phaseBAttempted;
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
       expect(ownerCompletionSettled).toBe(false);
-      const ledgerBeforeRelease = JSON.parse(fs.readFileSync(path.join(stateDir, 'principle_training_state.json'), 'utf8')) as {
+      const ledgerBeforeRelease = readLedgerFixtureSnapshot(stateDir) as {
         _tree: { principles: Record<string, { reuseEvidence?: unknown[] }> };
       };
       expect(ledgerBeforeRelease._tree.principles[EXISTING_PRINCIPLE_ID]?.reuseEvidence ?? []).toEqual([]);

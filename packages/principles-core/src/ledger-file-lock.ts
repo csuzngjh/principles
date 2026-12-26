@@ -24,15 +24,8 @@ import * as path from 'path';
 // ---------------------------------------------------------------------------
 /* global NodeJS */
 //
-// The principle_training_state.json file has a SINGLE writer contract. Before
-// PRI-459, core wrote it UNLOCKED and the plugin wrote it WITH a lock — but
-// neither knew about the other's lock, so concurrent writers (e.g.
-// evolution-worker async + a pd-cli command) could lose updates. The atomic
-// rename only prevents torn files; it does NOT prevent lost updates.
-//
-// The lock is now owned by core (the single mutator source of truth). Both
-// the sync and async mutate paths acquire it. Acquisition failure fails LOUD
-// (EP-03 / ERR-009) — never silently swallowed.
+// Candidate coordination serializes the existing multi-step intake decision. The
+// principle ledger itself uses SQLite transactions, not file locks.
 
 export class LockAcquisitionError extends Error {
   public readonly filePath: string;
@@ -128,25 +121,21 @@ export function safeReleaseLock(lockPath: string, expectedPid: number): void {
   }
 }
 
-export function cleanupStaleLock(lockPath: string, _staleMs: number): boolean {
-  // PRI-459 review: reclaim ONLY when the holder is dead/unknown. The file
-  // age must NEVER be the sole eviction signal — a legitimately long write
-  // that exceeds lockStaleMs would otherwise let a second writer steal the
-  // lock and re-introduce the lost-update class this PR exists to eliminate.
-  // PID liveness is the sole authority. `_staleMs` is retained on the
-  // signature for back-compat with callers but is intentionally unused.
+export function cleanupStaleLock(lockPath: string, staleMs: number): boolean {
+  // A live PID must NEVER be evicted by age. An empty lock, however, is
+  // observable between O_EXCL creation and PID publication. Give that owner
+  // the existing bounded grace period before reclaiming unknown ownership.
   try {
+    const before = fs.statSync(lockPath);
     const pid = readLockPid(lockPath);
-    const isDead = pid === null || !isProcessAlive(pid);
-    if (isDead) {
-      try {
-        fs.unlinkSync(lockPath);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    return false;
+    if (pid === null) {
+      if (Date.now() - before.mtimeMs < staleMs) return false;
+    } else if (isProcessAlive(pid)) return false;
+    // Do not remove a replacement or a lock whose PID appeared since probing.
+    const current = fs.statSync(lockPath);
+    if (current.dev !== before.dev || current.ino !== before.ino || current.mtimeMs !== before.mtimeMs || readLockPid(lockPath) !== pid) return false;
+    fs.unlinkSync(lockPath);
+    return true;
   } catch {
     return false;
   }

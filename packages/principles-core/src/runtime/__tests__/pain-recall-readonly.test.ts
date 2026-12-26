@@ -1,3 +1,4 @@
+import { seedSqliteLedger } from './sqlite-ledger-fixture.js';
 /**
  * pd pain recall strict read-only contract tests — SPEC-PD-PAIN-RECALL-CLI-001 §6/§9.2.
  *
@@ -62,8 +63,8 @@ function makeFullWorkspace(): string {
   // Ledger
   const stateDir = path.join(dir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
+  seedSqliteLedger(
+    stateDir,
     JSON.stringify({
       _tree: {
         principles: {
@@ -110,18 +111,20 @@ function makeFullWorkspace(): string {
  * mode (the production resting state) with a clean writer close, i.e. no
  * sidecar files remain. The ledger gains explicit reuseEvidence edges so a
  * recall returns real rows (freshness is observable through the result). */
+function appendFixtureEvidence(dir: string, entry: Record<string, string>): void {
+  const db = new Database(path.join(dir, '.pd', 'state.db'));
+  try {
+    const row = db.prepare('SELECT reuse_evidence_json FROM principles WHERE id=?').get(P1) as { reuse_evidence_json: string | null };
+    const current = row.reuse_evidence_json ? JSON.parse(row.reuse_evidence_json) as unknown[] : [];
+    db.prepare('UPDATE principles SET reuse_evidence_json=? WHERE id=?').run(JSON.stringify([...current, entry]), P1);
+  } finally { db.close(); }
+}
+
 function makeWalWorkspace(): string {
   const dir = makeFullWorkspace();
   const stateDir = path.join(dir, '.state');
-  const ledgerPath = path.join(stateDir, 'principle_training_state.json');
-  const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as {
-    _tree: { principles: Record<string, Record<string, unknown>> };
-  };
-  parsed._tree.principles[P1]!.reuseEvidence = [ // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    { painId: PAIN_1, candidateId: 'cand-1', decidedAt: '2026-01-02T00:00:00.000Z' },
-    { painId: PAIN_2, candidateId: 'cand-2', decidedAt: '2026-01-03T00:00:00.000Z' },
-  ];
-  fs.writeFileSync(ledgerPath, JSON.stringify(parsed));
+  appendFixtureEvidence(dir, { painId: PAIN_1, candidateId: 'cand-1', decidedAt: '2026-01-02T00:00:00.000Z' });
+  appendFixtureEvidence(dir, { painId: PAIN_2, candidateId: 'cand-2', decidedAt: '2026-01-03T00:00:00.000Z' });
 
   const tdb = new Database(path.join(stateDir, 'trajectory.db'));
   tdb.pragma('journal_mode = WAL');
@@ -190,7 +193,7 @@ describe('recallPains: strict read-only side effects', () => {
     const dir = makeFullWorkspace();
     fs.rmSync(path.join(dir, '.pd', 'state.db'));
     const result = await recallPains(dir, { requestedPrincipleId: P1, limit: 3 });
-    expect(result.status).toBe('no_matches'); // principle has no edges at all
+    expect(result.status).toBe('source_missing'); // the canonical ledger shares state.db
     expect(result.sources.stateDb).toBe('missing');
     expect(fs.existsSync(path.join(dir, '.pd', 'state.db'))).toBe(false);
   });
@@ -233,7 +236,7 @@ describe('recallPains: WAL-mode strict read-only (production journal mode)', () 
     expect(sidecarFiles(tdbPath)).toEqual([]);
     expect(sidecarFiles(sdbPath)).toEqual([]);
     expect(fs.readdirSync(path.join(dir, '.state')).sort()).toEqual(
-      ['principle_training_state.json', 'trajectory.db'],
+      ['trajectory.db'],
     );
     expect(fs.readdirSync(path.join(dir, '.pd')).sort()).toEqual(['state.db']);
     expect(sha256(tdbPath)).toBe(before.t);
@@ -251,14 +254,7 @@ describe('recallPains: WAL-mode strict read-only (production journal mode)', () 
       VALUES ('s3', 'manual', 60, 'live writer', 'moderate', 'user_manual', NULL, NULL, 'pain-readonly-003', NULL, NULL, '2026-10-03T10:00:00.000Z')`).run();
     // Give the live-session row a ledger edge so seeing it proves the read
     // went through the live -wal (un-checkpointed), not a stale snapshot.
-    const ledgerPath = path.join(dir, '.state', 'principle_training_state.json');
-    const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as {
-      _tree: { principles: Record<string, { reuseEvidence?: unknown[] }> };
-    };
-    const evidence = (parsed._tree.principles[P1]!.reuseEvidence ?? []) as Record<string, unknown>[]; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    evidence.push({ painId: 'pain-readonly-003', candidateId: 'cand-3', decidedAt: '2026-01-04T00:00:00.000Z' });
-    parsed._tree.principles[P1]!.reuseEvidence = evidence; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    fs.writeFileSync(ledgerPath, JSON.stringify(parsed));
+    appendFixtureEvidence(dir, { painId: 'pain-readonly-003', candidateId: 'cand-3', decidedAt: '2026-01-04T00:00:00.000Z' });
     const stateBefore = fs.readdirSync(path.join(dir, '.state')).sort();
     const pdBefore = fs.readdirSync(path.join(dir, '.pd')).sort();
     const walBefore = sha256(`${tdbPath}-wal`);
@@ -316,21 +312,13 @@ describe('recallPains: WAL-mode strict read-only (production journal mode)', () 
     fs.copyFileSync(tdbPath, path.join(crashDir, '.state', 'trajectory.db'));
     fs.copyFileSync(`${tdbPath}-wal`, path.join(crashDir, '.state', 'trajectory.db-wal'));
     fs.copyFileSync(`${tdbPath}-shm`, path.join(crashDir, '.state', 'trajectory.db-shm'));
-    fs.copyFileSync(path.join(dir, '.state', 'principle_training_state.json'), path.join(crashDir, '.state', 'principle_training_state.json'));
     fs.copyFileSync(path.join(dir, '.pd', 'state.db'), path.join(crashDir, '.pd', 'state.db'));
     writer.close();
     // Give the WAL-only row (pain-readonly-004, committed but never
     // checkpointed into the copied main file) a ledger edge, so seeing it in
     // the result proves the read recovered -wal content, not a stale
     // main-file-only view.
-    const crashLedger = path.join(crashDir, '.state', 'principle_training_state.json');
-    const crashParsed = JSON.parse(fs.readFileSync(crashLedger, 'utf8')) as {
-      _tree: { principles: Record<string, { reuseEvidence?: unknown[] }> };
-    };
-    const evidence = (crashParsed._tree.principles[P1]!.reuseEvidence ?? []) as Record<string, unknown>[]; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    evidence.push({ painId: 'pain-readonly-004', candidateId: 'cand-4', decidedAt: '2026-01-04T00:00:00.000Z' });
-    crashParsed._tree.principles[P1]!.reuseEvidence = evidence; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    fs.writeFileSync(crashLedger, JSON.stringify(crashParsed));
+    appendFixtureEvidence(crashDir, { painId: 'pain-readonly-004', candidateId: 'cand-4', decidedAt: '2026-01-04T00:00:00.000Z' });
 
     const crashTdb = path.join(crashDir, '.state', 'trajectory.db');
     const filesBefore = fs.readdirSync(path.join(crashDir, '.state')).sort();
@@ -371,17 +359,9 @@ describe('recallPains: WAL-mode strict read-only (production journal mode)', () 
     fs.copyFileSync(tdbPath, path.join(crashDir, '.state', 'trajectory.db'));
     fs.copyFileSync(`${tdbPath}-wal`, path.join(crashDir, '.state', 'trajectory.db-wal'));
     // deliberately NO -shm copy
-    fs.copyFileSync(path.join(dir, '.state', 'principle_training_state.json'), path.join(crashDir, '.state', 'principle_training_state.json'));
     fs.copyFileSync(path.join(dir, '.pd', 'state.db'), path.join(crashDir, '.pd', 'state.db'));
     writer.close();
-    const crashLedger = path.join(crashDir, '.state', 'principle_training_state.json');
-    const crashParsed = JSON.parse(fs.readFileSync(crashLedger, 'utf8')) as {
-      _tree: { principles: Record<string, { reuseEvidence?: unknown[] }> };
-    };
-    const evidence = (crashParsed._tree.principles[P1]!.reuseEvidence ?? []) as Record<string, unknown>[]; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    evidence.push({ painId: 'pain-readonly-005', candidateId: 'cand-5', decidedAt: '2026-01-05T00:00:00.000Z' });
-    crashParsed._tree.principles[P1]!.reuseEvidence = evidence; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    fs.writeFileSync(crashLedger, JSON.stringify(crashParsed));
+    appendFixtureEvidence(crashDir, { painId: 'pain-readonly-005', candidateId: 'cand-5', decidedAt: '2026-01-05T00:00:00.000Z' });
 
     const crashTdb = path.join(crashDir, '.state', 'trajectory.db');
     const filesBefore = fs.readdirSync(path.join(crashDir, '.state')).sort();
@@ -513,20 +493,12 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
     fs.copyFileSync(sourceTdb, path.join(dir, '.state', 'trajectory.db'));
     fs.copyFileSync(`${sourceTdb}-wal`, path.join(dir, '.state', 'trajectory.db-wal'));
-    fs.copyFileSync(path.join(sourceDir, '.state', 'principle_training_state.json'), path.join(dir, '.state', 'principle_training_state.json'));
     fs.copyFileSync(path.join(sourceDir, '.pd', 'state.db'), path.join(dir, '.pd', 'state.db'));
     writer.close();
     // A stale-ok WOULD return pain-race-006 (it is in the copied -wal) — give
     // it a ledger edge so "accepted the old copy" is maximally distinguishable
     // from "rejected".
-    const ledgerPath = path.join(dir, '.state', 'principle_training_state.json');
-    const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as {
-      _tree: { principles: Record<string, { reuseEvidence?: unknown[] }> };
-    };
-    const evidence = (ledger._tree.principles[P1]!.reuseEvidence ?? []) as Record<string, unknown>[]; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    evidence.push({ painId: 'pain-race-006', candidateId: 'cand-race', decidedAt: '2026-01-06T00:00:00.000Z' });
-    ledger._tree.principles[P1]!.reuseEvidence = evidence; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    fs.writeFileSync(ledgerPath, JSON.stringify(ledger));
+    appendFixtureEvidence(dir, { painId: 'pain-race-006', candidateId: 'cand-race', decidedAt: '2026-01-06T00:00:00.000Z' });
 
     const tdbPath = path.join(dir, '.state', 'trajectory.db');
     const mainBefore = sha256(tdbPath);
@@ -585,7 +557,7 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     expect(walStatCalls.count).toBeGreaterThan(0); // injection sanity: the stat replacement fired
     // P2-1: an undecidable -wal state is unverifiable → source unreadable.
     expect(result.status).toBe('source_unreadable');
-    expect(result.sources.trajectoryDb).toBe('unreadable');
+    expect(result.sources.trajectoryDb).toBe('not_checked');
     expect(result.sources.stateDb).toBe('unreadable');
     expect(sha256(tdbPath)).toBe(before.t);
     expect(sha256(stateDbPath)).toBe(before.s);
@@ -606,7 +578,7 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     // a classified result instead of throwing; state.db degrades while
     // trajectory.db (the pain authority) fails as source_unreadable.
     expect(result.status).toBe('source_unreadable');
-    expect(result.sources.trajectoryDb).toBe('unreadable');
+    expect(result.sources.trajectoryDb).toBe('not_checked');
     expect(result.sources.stateDb).toBe('unreadable');
     expect(fs.readdirSync(path.join(dir, '.state')).sort()).toEqual(stateDirFiles);
   });
@@ -628,7 +600,7 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     const result = await recallPains(dir, { requestedPrincipleId: P1, limit: 3 });
     expect(copyHookCalls.count).toBeGreaterThan(0); // injection sanity: the failing hook fired
     expect(result.status).toBe('source_unreadable');
-    expect(createdRoots.length).toBeGreaterThanOrEqual(2); // state.db + trajectory.db both staged
+    expect(createdRoots.length).toBeGreaterThanOrEqual(1); // canonical state.db staging failed before trajectory
     for (const root of createdRoots) {
       expect(fs.existsSync(root)).toBe(false); // cleanup ran on every failure path
     }
@@ -752,10 +724,10 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     expect(inj.calls).toBeGreaterThan(0); // injection sanity
     // trajectory.db (the pain authority) still reads; state.db degrades per
     // its optional-source contract while the reuse-evidence rows survive.
-    expect(result.sources.trajectoryDb).toBe('ok');
+    expect(result.sources.trajectoryDb).toBe('not_checked');
     expect(result.sources.stateDb).toBe('unreadable');
-    expect(result.status).toBe('partial');
-    expect(result.summary.returned).toBe(2);
+    expect(result.status).toBe('source_unreadable');
+    expect(result.summary.returned).toBe(0);
   });
 
   // ── T1 non-atomic pair sampling (round-4 directive) ──────────────────────
@@ -786,14 +758,7 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     const tdbPath = path.join(dir, '.state', 'trajectory.db');
     // Give the mid-window row a ledger edge so a stale-ok would return 2 rows
     // while the database has 3 committed — the staleness is observable.
-    const ledgerPath = path.join(dir, '.state', 'principle_training_state.json');
-    const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as {
-      _tree: { principles: Record<string, { reuseEvidence?: unknown[] }> };
-    };
-    const evidence = (ledger._tree.principles[P1]!.reuseEvidence ?? []) as Record<string, unknown>[]; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    evidence.push({ painId: 'pain-interleave-1', candidateId: 'cand-il1', decidedAt: '2026-01-07T00:00:00.000Z' });
-    ledger._tree.principles[P1]!.reuseEvidence = evidence; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- fixture key written above
-    fs.writeFileSync(ledgerPath, JSON.stringify(ledger));
+    appendFixtureEvidence(dir, { painId: 'pain-interleave-1', candidateId: 'cand-il1', decidedAt: '2026-01-07T00:00:00.000Z' });
 
     const mainBefore = sha256(tdbPath);
     const inj = injectMidRecheckCycle('trajectory.db', `INSERT INTO pain_events
@@ -829,7 +794,7 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     }
   });
 
-  it('state.db mid-recheck cycle: optional source degrades unreadable, verifiable rows survive (interleave-2)', async () => {
+  it('state.db mid-recheck cycle: canonical ledger is unreadable, no unverifiable association returned (interleave-2)', async () => {
     const dir = makeWalWorkspace();
     const sdbPath = path.join(dir, '.pd', 'state.db');
     const filesBefore = fs.readdirSync(path.join(dir, '.pd')).sort();
@@ -844,10 +809,10 @@ describe('recallPains: deterministic snapshot-race and failure injection', () =>
     // state.db is an optional source: it degrades unreadable while the
     // trajectory-verified rows survive — distinct from interleave-1's
     // authority-source rejection.
-    expect(result.status).toBe('partial');
+    expect(result.status).toBe('source_unreadable');
     expect(result.sources.stateDb).toBe('unreadable');
-    expect(result.sources.trajectoryDb).toBe('ok');
-    expect(result.summary.returned).toBe(2);
+    expect(result.sources.trajectoryDb).toBe('not_checked');
+    expect(result.summary.returned).toBe(0);
     expect(fs.readdirSync(path.join(dir, '.pd')).sort()).toEqual(filesBefore);
     expect(fs.existsSync(`${sdbPath}-shm`)).toBe(false);
   });

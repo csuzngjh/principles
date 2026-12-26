@@ -4,7 +4,7 @@
  * Tests verify:
  * 1. parseHybridLedger correctly parses a valid ledger JSON
  * 2. parseHybridLedger handles missing/malformed data gracefully
- * 3. serializeLedger produces correct JSON output
+ * 3. accepts historical TREE_NAMESPACE for one-time import
  * 4. createEmptyTree returns a valid empty tree
  * 5. The module has zero fs/path imports
  */
@@ -14,7 +14,6 @@ import { resolve } from 'node:path';
 
 import {
   parseHybridLedger,
-  serializeLedger,
   createEmptyTree,
   isRecord,
   stringArray,
@@ -99,7 +98,7 @@ describe('PRI-443: ledger-codec.ts pure parse/serialize module', () => {
     expect(result.tree.principles).toEqual({});
   });
 
-  it('serializeLedger produces correct JSON with TREE_NAMESPACE', () => {
+  it('imports historical TREE_NAMESPACE lastUpdated without changing it', () => {
     const store: HybridLedgerStore = {
       trainingStore: {},
       tree: {
@@ -110,10 +109,8 @@ describe('PRI-443: ledger-codec.ts pure parse/serialize module', () => {
         lastUpdated: '2026-01-01T00:00:00Z',
       },
     };
-    const json = serializeLedger(store);
-    const parsed = JSON.parse(json);
-    expect(parsed._tree).toBeDefined();
-    expect(parsed._tree.lastUpdated).toBeDefined();
+    const imported = parseHybridLedger({ _tree: store.tree });
+    expect(imported.tree.lastUpdated).toBe(store.tree.lastUpdated);
   });
 
   it('isRecord correctly identifies records', () => {
@@ -397,7 +394,7 @@ describe('PRI-443: ledger-codec.ts pure parse/serialize module', () => {
     expect(result.tree.implementations['impl-001']).toBeUndefined();
   });
 
-  it('serializeLedger preserves TREE_NAMESPACE key', () => {
+  it('imports historical flat training store alongside TREE_NAMESPACE', () => {
     const store: HybridLedgerStore = {
       trainingStore: {
         'pri-001': {
@@ -422,14 +419,9 @@ describe('PRI-443: ledger-codec.ts pure parse/serialize module', () => {
         lastUpdated: '2026-01-01T00:00:00Z',
       },
     };
-    const json = serializeLedger(store);
-    const parsed = JSON.parse(json);
-    // TREE_NAMESPACE key should be present
-    expect(parsed._tree).toBeDefined();
-    // trainingStore entries should be at top level
-    expect(parsed['pri-001']).toBeDefined();
-    // TREE_NAMESPACE should NOT contain trainingStore entries
-    expect(parsed._tree['pri-001']).toBeUndefined();
+    const imported = parseHybridLedger({ ...store.trainingStore, _tree: store.tree });
+    expect(imported.trainingStore['pri-001']).toEqual(store.trainingStore['pri-001']);
+    expect(imported.tree['pri-001']).toBeUndefined();
   });
 
   it('parseHybridLedger handles deeply nested malformed data', () => {

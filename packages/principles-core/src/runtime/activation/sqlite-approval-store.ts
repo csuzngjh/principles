@@ -1,6 +1,5 @@
 import {
   captureOwnerReviewedRuleBoundaryInTransaction,
-  withOwnerReviewedRuleBoundaryLock,
 } from '../internalization/rule-policy/owner-reviewed-rule-boundary.js';
 import { matchesApprovalReview, staleApprovalReview, type ApprovalReviewGuard } from './approval-review-guard.js';
 import { isArtifactRevisionOf } from './activation-types.js';
@@ -544,7 +543,7 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
     if (ownerReviewDigest !== undefined) {
       if (verifiedSourceArtifactDigest !== undefined) return staleApprovalReview();
       try {
-        return withOwnerReviewedRuleBoundaryLock(this.connection, () => commit.immediate());
+        return commit.immediate();
       } catch {
         // Ledger lock/read, proof conflict and SQLite write outages cannot leave
         // the Owner decision committed without the boundary. Existing stale-

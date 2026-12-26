@@ -5,7 +5,7 @@
  * - pain_events table in trajectory.db
  * - tasks table in state.db (diagnostician tasks)
  * - principle_candidates table in state.db
- * - principle ledger JSON
+ * - principle ledger in state.db
  *
  * Returns structured EvidenceChainRecord items that the frontend can
  * render as single-record cards with proper state grouping.
@@ -33,6 +33,7 @@ import {
   sanitizeString,
   assembleEvidenceChain,
 } from '@principles/core/runtime';
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import { openTrajectoryDbReadonly } from '@principles/core/trajectory-store';
 import { readSourceMaterialAuthorization } from '@principles/host-runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -172,64 +173,15 @@ interface LedgerReadResult {
 }
 
 function readLedgerPrinciples(workspaceDir: string): LedgerReadResult {
-  const ledgerPath = path.join(workspaceDir, '.state', 'principle_training_state.json');
-  if (!fs.existsSync(ledgerPath)) return { principles: [] };
-
-  let content: string;
-  try {
-    content = fs.readFileSync(ledgerPath, 'utf-8');
-  } catch {
+  const state = readLedgerState(path.join(workspaceDir, '.state'));
+  if (state.availability.status === 'unreadable') {
     return {
       principles: [],
-      degradedReason: 'Failed to read principle ledger file',
-      nextAction: 'Check file permissions for .state/principle_training_state.json',
+      degradedReason: 'Failed to read principle ledger in state.db',
+      nextAction: 'Inspect workspace ledger health via pd health --json before retrying.',
     };
   }
-
-  if (!content || content.trim() === '') return { principles: [] };
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch {
-    return {
-      principles: [],
-      degradedReason: 'Principle ledger contains invalid JSON',
-      nextAction: 'Review .state/principle_training_state.json for syntax errors. Consider restoring from backup or re-running internalization.',
-    };
-  }
-
-  if (!isRecord(parsed)) {
-    return {
-      principles: [],
-      degradedReason: 'Principle ledger root is not a JSON object',
-      nextAction: 'Review .state/principle_training_state.json structure. Expected { _tree: { principles: {...} } } or { tree: { principles: {...} } }.',
-    };
-  }
-
-  const treeValue: unknown = Object.hasOwn(parsed, '_tree')
-    ? getOwnValue(parsed, '_tree')
-    : Object.hasOwn(parsed, 'tree')
-      ? getOwnValue(parsed, 'tree')
-      : parsed;
-
-  if (!isRecord(treeValue)) {
-    return {
-      principles: [],
-      degradedReason: 'Principle ledger tree is not a JSON object',
-      nextAction: 'Review .state/principle_training_state.json structure. The _tree or tree field must be an object.',
-    };
-  }
-
-  const principlesValue = getOwnValue(treeValue, 'principles');
-  if (!isRecord(principlesValue)) {
-    return {
-      principles: [],
-      degradedReason: 'Principle ledger principles field is missing or not an object',
-      nextAction: 'Review .state/principle_training_state.json structure. Expected principles to be an object.',
-    };
-  }
-
+  const principlesValue = state.ledger.tree.principles;
   const result: LedgerPrinciple[] = [];
   for (const [, entry] of Object.entries(principlesValue)) {
     if (isRecord(entry)) {

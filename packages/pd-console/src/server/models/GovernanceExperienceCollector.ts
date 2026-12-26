@@ -305,7 +305,7 @@ export class GovernanceExperienceCollector {
     };
     let parsed: unknown;
     try {
-      parsed = GovernanceProjectionCollector.parsePrincipleLedgerFile(this.workspaceDir);
+      parsed = GovernanceProjectionCollector.readPrincipleLedger(this.workspaceDir);
     } catch {
       scan.available = false;
       scan.reasonCode = 'ledger_unreadable';

@@ -1,37 +1,16 @@
-/**
- * PRI-459 Stage 1.4: round-trip preservation + async/trainingStore coverage.
- *
- * Two contracts are pinned here that had NO dedicated test before PRI-459:
- *
- *  1. Extra-field preservation. parsePrinciples uses `{ ...value }` spread,
- *     so fields NOT in the declared Principle interface (suggestedRules,
- *     lastTriggeredAt, compilationRetryCount, ...) survive a save→load cycle.
- *     This is load-bearing: plugin consumers (evolution-reducer writes
- *     compilationRetryCount; suggestedRules is part of the bootstrap flow)
- *     depend on these surviving. If a future refactor tightens the codec to a
- *     whitelist, this test must fail LOUD rather than silently drop data
- *     (EP-09 / ERR-007 / ERR-025).
- *
- *  2. The async mutator (saveLedgerAsync) and updateTrainingStore go through
- *     the same locked read-modify-write path as the sync mutators, so a
- *     concurrent sync write cannot lose an async update (EP-07).
- *
- * Fixtures mirror the real on-disk hybrid schema (top-level training records
- * + _tree subtree).
- */
+import { createTestStateDir } from './fixtures/sqlite-ledger.js';
+/** SQLite round-trip of plugin-owned extension fields. */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 
 import {
   loadLedger,
-  saveLedger,
+  addPrincipleToLedger,
   updatePrinciple,
 } from '../src/principle-tree-ledger.js';
 import type {
   LedgerPrinciple,
-  HybridLedgerStore,
 } from '../src/runtime/types/ledger-store.js';
 
 function makePrinciple(id: string): LedgerPrinciple {
@@ -56,31 +35,22 @@ function makePrinciple(id: string): LedgerPrinciple {
   };
 }
 
-function emptyStore(): HybridLedgerStore {
-  return {
-    trainingStore: {},
-    tree: { principles: {}, rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-06-24T00:00:00.000Z' },
-  };
-}
 
-describe('PRI-459 Stage 1.4 — round-trip + async + trainingStore', () => {
+describe('principle round-trip through the canonical ledger', () => {
   let stateDir: string;
 
   beforeEach(() => {
-    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-rt-'));
+    stateDir = createTestStateDir('pd-ledger-rt-');
   });
   afterEach(() => {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
   });
 
   describe('extra-field preservation through save → load', () => {
     it('preserves suggestedRules and lastTriggeredAt on a principle', () => {
       // Seed the principle, THEN update with extras (updatePrinciple requires
       // the entity to already exist — fail-loud, EP-03).
-      saveLedger(stateDir, emptyStore());
-      const store1 = loadLedger(stateDir);
-      store1.tree.principles['p1'] = makePrinciple('p1');
-      saveLedger(stateDir, store1);
+      addPrincipleToLedger(stateDir, makePrinciple('p1'));
 
       // Attach optional/extra fields the way plugin consumers do.
       const withExtras = {
@@ -98,10 +68,7 @@ describe('PRI-459 Stage 1.4 — round-trip + async + trainingStore', () => {
     it('preserves an arbitrary extension field (compilationRetryCount)', () => {
       // evolution-reducer writes compilationRetryCount via updatePrinciple; it
       // is not in the Principle interface but MUST survive a round trip.
-      saveLedger(stateDir, emptyStore());
-      const store1 = loadLedger(stateDir);
-      store1.tree.principles['p2'] = makePrinciple('p2');
-      saveLedger(stateDir, store1);
+      addPrincipleToLedger(stateDir, makePrinciple('p2'));
 
       const withExtra = { ...makePrinciple('p2'), compilationRetryCount: 3 } as LedgerPrinciple & { compilationRetryCount: number };
       updatePrinciple(stateDir, 'p2', { ...withExtra });
@@ -111,10 +78,7 @@ describe('PRI-459 Stage 1.4 — round-trip + async + trainingStore', () => {
     });
 
     it('preserves array fields (ruleIds / derivedFromPainIds) without duplication', () => {
-      saveLedger(stateDir, emptyStore());
-      const store1 = loadLedger(stateDir);
-      store1.tree.principles['p3'] = makePrinciple('p3');
-      saveLedger(stateDir, store1);
+      addPrincipleToLedger(stateDir, makePrinciple('p3'));
 
       updatePrinciple(stateDir, 'p3', {
         ruleIds: ['r1', 'r2', 'r1'],

@@ -60,7 +60,7 @@ function buildLedgerIdentityDeps(
  * `ApprovalsConsoleModel.upgradeLedgerPrinciple`. A committed activation says
  * the principle is live; the ledger entry must say so too. Only the Console
  * entry performed this step, so a CLI approval left
- * `principle_training_state.json` at 'candidate' while `activations` said live.
+ * the principle ledger at 'candidate' while `activations` said live.
  * Both entries resolve the approved artifact through the SAME core resolver
  * the dispatcher used for the commit, then apply the same upgrade.
  *

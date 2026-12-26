@@ -474,7 +474,12 @@ export function parseDarwinArgvReaderOutput(output: string): LegacyWorkerProcess
   return rows;
 }
 
-function listDarwinProcessRows(afterEnumeration?: () => void): LegacyWorkerProcessRow[] {
+function isLedgerHostExecutable(executable: string): boolean {
+  const name = executable.replace(/\\/g, '/').split('/').at(-1)?.toLowerCase() ?? '';
+  return /^(?:codex|workbuddy|codebuddy|openclaw|principles[- ]?disciple|pd[- ]?companion|pd[- ]?console|pd)(?:[. -]|$)/i.test(name);
+}
+
+function listDarwinProcessRows(afterEnumeration?: () => void, ledgerCutover = false): LegacyWorkerProcessRow[] {
   // `-x` is NOT a same-user filter on Darwin: it also exposes unrelated
   // daemons, and KERN_PROCARGS2 can return EINVAL for another account's
   // process. Legacy installer-spawned workers belong to the install user, so
@@ -495,7 +500,7 @@ function listDarwinProcessRows(afterEnumeration?: () => void): LegacyWorkerProce
     // Legacy workers are Node processes. Restricting the expensive
     // KERN_PROCARGS2 pass to Node keeps the scan bounded on a real macOS host
     // while preserving exact argv evidence for every process that can match.
-    if (user !== currentUser || stat.startsWith('Z') || path.basename(commandText) !== 'node') continue;
+    if (user !== currentUser || stat.startsWith('Z') || (path.basename(commandText) !== 'node' && !(ledgerCutover && (isLedgerHostExecutable(trimmed.split(/\s+/).slice(3).join(' ')) || path.basename(commandText).toLowerCase() === 'electron')))) continue;
     pids.push(pid);
   }
   if (pids.length === 0) return [];
@@ -562,7 +567,7 @@ export function parseWindowsProcessRows(output: string): LegacyWorkerProcessRow[
 }
 
 /** Platform process table as (pid, commandLine/argv) rows — bounded, read-only. */
-function listProcessRows(platform: string, afterDarwinEnumeration?: () => void): LegacyWorkerProcessRow[] {
+function listProcessRows(platform: string, afterDarwinEnumeration?: () => void, ledgerCutover = false): LegacyWorkerProcessRow[] {
   if (platform === 'win32') {
     // powershell.exe is the project-allowlisted process-query host (wmic is
     // gone since Windows 11 24H2). EncodedCommand because Node→PowerShell
@@ -570,7 +575,10 @@ function listProcessRows(platform: string, afterDarwinEnumeration?: () => void):
     // only ENUMERATES pid/owner/command-line evidence here; ownership policy
     // and fail-closed parsing stay in parseWindowsProcessRows where adversarial
     // owner/unreadable combinations are directly testable.
-    const script = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; "CURRENT\`t$([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)"; Get-CimInstance Win32_Process -Filter "Name='node.exe'" | ForEach-Object { $processId = $_.ProcessId; $cmd = $_.CommandLine; $processState = 'present'; if ($null -eq $cmd -or $cmd.Length -eq 0) { try { $null = [System.Diagnostics.Process]::GetProcessById($processId); $processState = 'present' } catch [System.ArgumentException] { $processState = 'exited' } catch { $processState = 'unknown' } }; $ownerState = 'unresolved'; $owner = ''; if ($processState -ne 'exited') { try { $ownerResult = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction Stop; if ($ownerResult.ReturnValue -eq 0) { $ownerState = 'resolved'; $owner = "$($ownerResult.Domain)\\$($ownerResult.User)" } } catch { $ownerState = 'query_failed' } }; if ($null -eq $cmd) { $cmd = '' }; $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd)); "$processId\`t$ownerState\`t$owner\`t$encodedCmd\`t$processState" }`;
+    const filter = ledgerCutover
+      ? "Name='node.exe' OR Name='pd.exe' OR Name LIKE '%codex%' OR Name LIKE '%workbuddy%' OR Name LIKE '%codebuddy%' OR Name='electron.exe' OR Name LIKE '%openclaw%' OR Name LIKE '%principles%' OR Name LIKE '%pd-companion%' OR Name LIKE '%pd-console%'"
+      : "Name='node.exe'";
+    const script = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; "CURRENT\`t$([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)"; Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { $processId = $_.ProcessId; $cmd = $_.CommandLine; $processState = 'present'; if ($null -eq $cmd -or $cmd.Length -eq 0) { try { $null = [System.Diagnostics.Process]::GetProcessById($processId); $processState = 'present' } catch [System.ArgumentException] { $processState = 'exited' } catch { $processState = 'unknown' } }; $ownerState = 'unresolved'; $owner = ''; if ($processState -ne 'exited') { try { $ownerResult = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction Stop; if ($ownerResult.ReturnValue -eq 0) { $ownerState = 'resolved'; $owner = "$($ownerResult.Domain)\\$($ownerResult.User)" } } catch { $ownerState = 'query_failed' } }; if ($null -eq $cmd) { $cmd = '' }; $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd)); "$processId\`t$ownerState\`t$owner\`t$encodedCmd\`t$processState" }`;
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
     // 60s (was 30s, before that 15s): the enumeration runs GetOwner per
     // node.exe process, and its cost scales with the node process count ×
@@ -613,11 +621,35 @@ function listProcessRows(platform: string, afterDarwinEnumeration?: () => void):
     }
     return rows;
   }
-  if (platform === 'darwin') return listDarwinProcessRows(afterDarwinEnumeration);
+  if (platform === 'darwin') return listDarwinProcessRows(afterDarwinEnumeration, ledgerCutover);
   // Other POSIX process APIs do not expose a portable argv-boundary-safe table.
   // Returning a flat `ps args` parse would fabricate confidence; quiesce is
   // unverifiable instead (the caller's fail-closed gate stays pending).
   throw new Error(`legacy worker scan unsupported on platform ${platform}: argv boundaries cannot be verified`);
+}
+
+// The maintenance installer runs outside the active runtime. Require known
+// host apps and any PD runtime/host-cache Node process to have exited, not
+// just the historical continuous-worker command. No process is force-killed.
+
+export function scanLegacyLedgerWriters(options: {
+  readonly platform?: string;
+  readonly rows?: () => readonly LegacyWorkerProcessRow[];
+  readonly selfPid?: number;
+} = {}): { ok: true; writerPids: readonly number[] } | { ok: false; writerPids: readonly number[] } {
+  try {
+    const rows = options.rows?.() ?? listProcessRows(options.platform ?? process.platform, undefined, true);
+    const pids = rows.filter((row) => {
+      if (row.pid === (options.selfPid ?? process.pid)) return false;
+      if (!row.argv?.length) throw new Error('unverifiable process argv');
+      return isLedgerHostExecutable(row.argv[0] ?? '') || row.argv.some((arg) => {
+        const normalized = arg.replace(/\\/g, '/').toLowerCase();
+        return /\/(?:\.pd|\.openclaw|\.codex|\.workbuddy|\.codebuddy)\//.test(normalized)
+          || /\/(?:pd-cli|pd-mcp-server|pd-console|openclaw-plugin|codex-adapter|workbuddy-adapter|openclaw|codex|workbuddy|codebuddy)\/(?:dist|bin)\//.test(normalized);
+      });
+    }).map((row) => row.pid);
+    return { ok: true, writerPids: pids };
+  } catch { return { ok: false, writerPids: [] }; }
 }
 
 /**

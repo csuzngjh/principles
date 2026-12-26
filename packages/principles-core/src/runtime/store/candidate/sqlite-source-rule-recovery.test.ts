@@ -186,7 +186,9 @@ describe('committed structural rule evidence recovery', () => {
       const rows = await commitDiagnosis(workspaceDir, 'codex', { admitted: true });
       intakeTarget(workspaceDir, rows.target.candidateId, rows.reviewedText);
       const first = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false });
-      const second = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+      // The nested rival runs synchronously while the first IMMEDIATE transaction
+      // is held; real SQLite contention must fail, not wait for its own caller.
+      const second = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false, busyTimeoutMs: 25 });
       let raced: { recoveryFailed: boolean; facts: number } | undefined;
       const other = { connection: second, sourceMaterialAuthorization: {
         isHostSourceMaterialAuthorized: () => ({ authorized: true as const }),

@@ -32,6 +32,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import * as painRecall from '@principles/core/runtime/pain-recall';
+import { addPrincipleToLedger, loadLedger } from '@principles/core/principle-tree-ledger';
 
 import {
   parseArgs,
@@ -737,6 +738,42 @@ describe('main (synthetic workspace)', () => {
     } finally {
       ws.close();
     }
+  });
+
+  it('reads native ledger and tasks from the same state snapshot despite a later live commit', async () => {
+    const fixture = seedWorkspace();
+    const workspace = makeTempDir('pd-funnel-native-ledger-');
+    const stateDir = path.join(workspace, '.state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.copyFileSync(fixture.trajectoryDbPath, path.join(stateDir, 'trajectory.db'));
+    const add = (id) => addPrincipleToLedger(stateDir, {
+      id, version: 1, text: `principle ${id}`, triggerPattern: 'test', action: 'test',
+      status: 'active', priority: 'P1', scope: 'general', evaluability: 'manual_only',
+      valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [],
+      ruleIds: [], conflictsWithPrincipleIds: [], createdAt: SEED_AT, updatedAt: SEED_AT,
+    });
+    add('11111111-1111-4111-8111-111111111111');
+    let committed = false;
+    const reportsDir = makeTempDir('pd-funnel-native-reports-');
+    const model = await main(['--workspace', workspace], { reportsDir, stageSnapshot(dbPath, relSegments) {
+      const staged = painRecall.stageWalSnapshot(dbPath, relSegments);
+      if (staged.ok && path.basename(dbPath) === 'state.db' && !committed) {
+        add('22222222-2222-4222-8222-222222222222');
+        committed = true;
+      }
+      return staged;
+    } });
+    expect(committed).toBe(true);
+    expect(model.meta.ledgerAvailability).toBe('ok');
+    expect(model.meta.ledgerPrinciples.total).toBe(1);
+    expect(model.meta.ledgerReadAt).toBe(model.meta.stateT1);
+    expect(Object.keys(loadLedger(stateDir).tree.principles)).toHaveLength(2);
+    const legacyPath = path.join(stateDir, 'principle_training_state.json');
+    fs.writeFileSync(legacyPath, '{}');
+    const pending = await main(['--workspace', workspace], { reportsDir });
+    expect(pending.meta.ledgerAvailability).toBe('unreadable');
+    expect(pending.meta.ledgerPrinciples).toBeNull();
+    expect(fs.readFileSync(legacyPath, 'utf8')).toBe('{}');
   });
 
   it('emits exactly one JSON object with --json (meta, skew summary and the full model)', async () => {

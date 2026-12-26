@@ -50,7 +50,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from '../workspace-database.js';
-import { loadLedger } from '@principles/core/principle-tree-ledger';
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import type { ProductTelemetryMilestoneInput, TelemetryFact } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
@@ -202,44 +202,11 @@ export function readMilestoneFacts(workspaceDir: string): MilestoneReadResult {
   );
   facts.painObserved = trajectoryResults.painEvents ?? null;
 
-  // Ledger fallback. loadLedger is fail-soft by contract (returns an empty
-  // tree for anything it cannot read), which would silently render a
-  // malformed ledger as "definitely no principles" — exactly the unknown→false
-  // collapse this remediation removes. Preflight the raw file so parse
-  // failures surface as null; loadLedger still owns the shape interpretation.
-  let ledgerFact: TelemetryFact = false;
-  const stateDir = path.join(workspace, '.state');
-  const ledgerPath = path.join(stateDir, 'principle_training_state.json');
-  const ledgerFilePresent = (() => {
-    try {
-      return fs.existsSync(ledgerPath);
-    } catch {
-      return false;
-    }
-  })();
-  if (ledgerFilePresent) {
-    const preflightOk = (() => {
-      try {
-        JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    if (!preflightOk) {
-      ledgerFact = null;
-      notes.push('principle_ledger_malformed');
-    } else {
-      try {
-        const ledger = loadLedger(stateDir);
-        const principles = ledger?.tree?.principles;
-        ledgerFact = principles !== null && typeof principles === 'object' && Object.keys(principles).length > 0 ? true : false;
-      } catch {
-        ledgerFact = null;
-        notes.push('principle_ledger_malformed');
-      }
-    }
-  }
+  // Canonical principle ledger shares state.db with the pipeline candidates.
+  const state = readLedgerState(path.join(workspace, '.state'));
+  const ledgerFact: TelemetryFact = state.availability.status === 'unreadable'
+    ? null : Object.keys(state.ledger.tree.principles).length > 0;
+  if (ledgerFact === null) notes.push('principle_ledger_malformed');
   facts.principleObserved = kleeneOr(facts.principleObserved, ledgerFact);
 
   return { facts, notes };

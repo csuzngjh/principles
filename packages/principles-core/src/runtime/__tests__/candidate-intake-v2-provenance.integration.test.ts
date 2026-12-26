@@ -1,6 +1,7 @@
+import { loadLedger } from '../../principle-tree-ledger.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
+import { mkdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
@@ -221,10 +222,7 @@ function service(): CandidateIntakeService {
 }
 
 function ledgerEntryCount(): number {
-  const ledgerPath = join(workspaceDir, '.state', 'principle_training_state.json');
-  if (!existsSync(ledgerPath)) return 0;
-  const raw = JSON.parse(readFileSync(ledgerPath, 'utf-8')) as { _tree?: { principles?: Record<string, unknown> } };
-  return Object.keys(raw._tree?.principles ?? {}).length;
+  return Object.keys(loadLedger(join(workspaceDir, '.state')).tree.principles).length;
 }
 
 function readCandidateRow(candidateId: string): { status: string; source_recommendation_json: string; description: string } {

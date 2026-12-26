@@ -1,11 +1,12 @@
+import { corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, rmSync } from 'fs';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
-import { addPrincipleToLedger, loadLedger } from '../../../principle-tree-ledger.js';
+import { addPrincipleToLedger, loadLedger, readLedgerState } from '../../../principle-tree-ledger.js';
 import { buildOwnerDecisionIntent } from '../../store/candidate/admission-document.js';
 import type { LedgerPrinciple } from '../../../principle-tree-ledger.js';
 import { CandidateIntakeService } from '../../candidate-intake-service.js';
@@ -230,21 +231,12 @@ afterEach(() => {
 });
 
 function ledgerEntryCount(): number {
-  try {
-    const raw = readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf-8');
-    return Object.keys(JSON.parse(raw)._tree.principles).length;
-  } catch {
-    return 0;
-  }
+  return Object.keys(loadLedger(join(workspaceDir, '.state')).tree.principles).length;
 }
-
-function ledgerPath(): string {
-  return join(workspaceDir, '.state', 'principle_training_state.json');
+function ledgerBytes(): string {
+  return JSON.stringify(readLedgerState(join(workspaceDir, '.state')));
 }
-
-function ledgerExists(): boolean {
-  return existsSync(ledgerPath());
-}
+function ledgerExists(): boolean { return ledgerEntryCount() !== 0; }
 
 // ---------------------------------------------------------------------------
 // T1 — no credible existing principle: intake proceeds to create
@@ -403,7 +395,7 @@ describe('T5 — retrieval failure never manufactures a duplicate', () => {
     // A CORRUPT ledger is the real unavailability case: the corpus exists but
     // cannot be read, so "no candidates" would be a lie.
     mkdirSync(join(workspaceDir, '.state'), { recursive: true });
-    writeFileSync(ledgerPath(), '{ this is not json', 'utf8');
+    corruptSqliteLedger(join(workspaceDir, '.state'));
 
     await expect(
       service({ decision: () => ({ decision: 'create' }) }).intake(candidateId),
@@ -412,14 +404,14 @@ describe('T5 — retrieval failure never manufactures a duplicate', () => {
 
   it('writes nothing after a failed check — the ledger is unchanged', async () => {
     const candidateId = await seedPrincipleCandidate();
-    const corrupt = '{ this is not json';
     mkdirSync(join(workspaceDir, '.state'), { recursive: true });
-    writeFileSync(ledgerPath(), corrupt, 'utf8');
+    corruptSqliteLedger(join(workspaceDir, '.state'));
+    const beforeCorrupt = ledgerBytes();
     await expect(
       service({ decision: () => ({ decision: 'create' }) }).intake(candidateId),
     ).rejects.toMatchObject({ code: INTAKE_ERROR_CODES.REUSE_CHECK_FAILED });
     // Untouched: the failed check neither repaired nor extended the ledger.
-    expect(readFileSync(ledgerPath(), 'utf8')).toBe(corrupt);
+    expect(ledgerBytes()).toBe(beforeCorrupt);
   });
 
   it('treats a MISSING ledger as an empty corpus, not a failure (nothing to reuse → create)', async () => {
@@ -706,7 +698,7 @@ describe('PR3B Phase 2 — reuse_selected writes durable evidence', () => {
     // succeeded against the readable file): the append must fail loud, the
     // candidate must stay pending, and the corrupt file must NOT be replaced
     // by a near-empty ledger write.
-    const ledgerFile = join(workspaceDir, '.state', 'principle_training_state.json');
+    let corruptedSnapshot = '';
     const realAdapter = new PrincipleTreeLedgerAdapter({ stateDir: join(workspaceDir, '.state') });
     const sabotagingService = new CandidateIntakeService({
       stateManager,
@@ -715,7 +707,8 @@ describe('PR3B Phase 2 — reuse_selected writes durable evidence', () => {
         existsForCandidate: (id) => realAdapter.existsForCandidate(id),
         findReuseResolutionForCandidate: (id) => realAdapter.findReuseResolutionForCandidate(id),
         appendReuseEvidence: (principleId, entry) => {
-          writeFileSync(ledgerFile, '{ corrupt after proposal', 'utf8');
+          corruptSqliteLedger(join(workspaceDir, '.state'));
+          corruptedSnapshot = ledgerBytes();
           return realAdapter.appendReuseEvidence(principleId, entry);
         },
       },
@@ -726,7 +719,7 @@ describe('PR3B Phase 2 — reuse_selected writes durable evidence', () => {
     await expect(sabotagingService.intake(candidateId)).rejects.toMatchObject({
       code: INTAKE_ERROR_CODES.REUSE_CHECK_FAILED,
     });
-    expect(readFileSync(ledgerFile, 'utf8')).toBe('{ corrupt after proposal');
+    expect(ledgerBytes()).toBe(corruptedSnapshot);
   });
 });
 
@@ -896,7 +889,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       const [candidate] = candidates;
       if (!candidate) throw new Error('expected the committed router candidate');
       const { candidateId } = candidate;
-      const before = readFileSync(ledgerPath(), 'utf8');
+      const before = ledgerBytes();
       let evaluations = 0;
       const intake = service({ recommendation: async () => { evaluations += 1; return recommendationOf(principle.id); } });
       const runner = { run: async (): Promise<never> => { throw new Error('replay must not diagnose again'); } };
@@ -907,7 +900,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       expect(replay.status).toBe('degraded');
       expect(replay.candidateOutcomes?.[0]?.reason).toBe('reuse_review_required');
       expect(evaluations).toBe(2);
-      expect(readFileSync(ledgerPath(), 'utf8')).toBe(before);
+      expect(ledgerBytes()).toBe(before);
       expect(await candidateStatus(candidateId)).toBe('pending');
       const disabled = new PainSignalBridge({ stateManager, runner, intakeService: service({}), ledgerAdapter: adapter, autoIntakeEnabled: true });
       expect((await disabled.executePendingDiagnosis({ taskId: topId })).status).toBe('failed');
@@ -918,7 +911,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
         expect(result.candidateOutcomes).toBeUndefined();
       }
       expect(evaluations).toBe(2);
-      expect(readFileSync(ledgerPath(), 'utf8')).toBe(before);
+      expect(ledgerBytes()).toBe(before);
     } finally {
       connection.close();
     }
@@ -927,7 +920,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
     const principle = makePrinciple();
     addPrincipleToLedger(join(workspaceDir, '.state'), principle);
     const candidateId = await seedPrincipleCandidate();
-    const before = readFileSync(ledgerPath(), 'utf8');
+    const before = ledgerBytes();
     for (const outcome of [
       { status: 'recommended', recommendation: 'create', confidence: 0.8, rationale: 'new experience' },
       { status: 'recommended', recommendation: 'uncertain', confidence: 0.4, rationale: 'ambiguous' },
@@ -935,7 +928,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
     ] as const) {
       const intake = service({ recommendation: async () => outcome });
       expect(await intake.reviewReuse(candidateId)).toBeNull();
-      expect(readFileSync(ledgerPath(), 'utf8')).toBe(before);
+      expect(ledgerBytes()).toBe(before);
       expect(await candidateStatus(candidateId)).toBe('pending');
     }
   });
@@ -944,16 +937,16 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
     const principle = makePrinciple();
     addPrincipleToLedger(join(workspaceDir, '.state'), principle);
     const candidateId = await seedPrincipleCandidate();
-    const before = readFileSync(ledgerPath(), 'utf8');
+    const before = ledgerBytes();
     const intake = service({ recommendation: async () => recommendationOf(principle.id) });
     expect(intake.reuseReviewEnabled).toBe(true);
     expect(await intake.reviewReuse(candidateId)).toMatchObject({ outcome: 'refused', reason: 'reuse_pending_owner' });
-    expect(readFileSync(ledgerPath(), 'utf8')).toBe(before);
+    expect(ledgerBytes()).toBe(before);
     expect(await candidateStatus(candidateId)).toBe('pending');
     const disabled = service({});
     expect(disabled.reuseReviewEnabled).toBe(false);
     expect(await disabled.reviewReuse(candidateId)).toBeNull();
-    expect(readFileSync(ledgerPath(), 'utf8')).toBe(before);
+    expect(ledgerBytes()).toBe(before);
   });
   it('no recommendation hook injected → not_configured gate, plain CREATE', async () => {
     const principle = makePrinciple();
@@ -981,7 +974,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
     const principle = makePrinciple();
     addPrincipleToLedger(join(workspaceDir, '.state'), principle);
     const candidateId = await seedPrincipleCandidate();
-    const before = readFileSync(ledgerPath(), 'utf8');
+    const before = ledgerBytes();
     let decisionCalls = 0;
     let hookCalls = 0;
     expect(() => service({
@@ -997,7 +990,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
     }));
     expect(decisionCalls).toBe(0);
     expect(hookCalls).toBe(0);
-    expect(readFileSync(ledgerPath(), 'utf8')).toBe(before);
+    expect(ledgerBytes()).toBe(before);
     expect(await candidateStatus(candidateId)).toBe('pending');
   });
 });

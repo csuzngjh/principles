@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as fs from 'node:fs';
@@ -23,7 +24,7 @@ function response(): ServerResponse & { body: string; statusCode: number } {
 
 function seedProjection(): void {
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify({ _tree: { principles: {
+  writeLedgerFixture(path.join(workspaceDir, '.state'), JSON.stringify({ _tree: { principles: {
     'principle-1': { id: 'principle-1', status: 'candidate', createdAt: '2026-08-20T08:00:00.000Z', updatedAt: '2026-08-20T09:00:00.000Z' },
   }, rules: {}, implementations: {}, metrics: {}, lastUpdated: AS_OF } }));
   const connection = new SqliteConnection({ workspaceDir, readonly: false });
@@ -61,7 +62,7 @@ describe('PRI-552 GET /api/principles/:id/governance', () => {
 
   it('fails loud with reason and next action for corrupt persisted state', async () => {
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{broken');
+    writeLedgerFixture(path.join(workspaceDir, '.state'), '{broken');
     const res = response();
     await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '/principle-1/governance', now: () => AS_OF });
     expect(res.statusCode).toBe(404);

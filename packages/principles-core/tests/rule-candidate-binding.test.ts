@@ -1,8 +1,8 @@
+import { createTestStateDir, withTestLedgerDb } from './fixtures/sqlite-ledger.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { addPrincipleToLedger, appendReuseEvidence, loadLedger, saveLedger, updatePrinciple } from '../src/principle-tree-ledger.js';
+import { rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { addPrincipleToLedger, appendReuseEvidence, loadLedger, updatePrinciple } from '../src/principle-tree-ledger.js';
 import { PrincipleTreeLedgerAdapter } from '../src/runtime/adapter/principle-tree-ledger-adapter.js';
 import type { LedgerPrinciple } from '../src/runtime/types/ledger-store.js';
 import type { RuleCandidateBindingRequest, RuleCandidateMaterial } from '../src/runtime/types/rule-candidate-binding.js';
@@ -36,13 +36,12 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
   let adapter: PrincipleTreeLedgerAdapter;
   const owner = { actorId: 'owner', source: 'authenticated_console' as const };
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'pd-rule-binding-'));
+    dir = createTestStateDir('pd-rule-binding-');
     materials = new Map([['rule', material('rule', 'rule')], ['source', material('source', 'principle')]]);
     addPrincipleToLedger(dir, principle());
     adapter = new PrincipleTreeLedgerAdapter({ stateDir: dir, reviewSources: { loadCandidateMaterial: async id => materials.get(id) ?? null } });
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
-  const file = () => join(dir, 'principle_training_state.json');
+  afterEach(() => rmSync(dirname(dir), { recursive: true, force: true }));
   async function request(): Promise<Extract<RuleCandidateBindingRequest, { action: 'bind' }>> {
     const review = await adapter.createRuleCandidateBindingReview('rule');
     expect(review.ok).toBe(true);
@@ -56,6 +55,45 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
     expect(Object.keys(loadLedger(dir).tree.principles)).toEqual([PID]);
     expect(loadLedger(dir).tree.principles[PID]?.status).toBe(status);
     expect(new PrincipleTreeLedgerAdapter({ stateDir: dir }).resolveCandidatePrincipleIdentity('rule', 'rule')).toMatchObject({ status: 'resolved', basis: 'owner_rule_binding', principleId: PID, bindingRevision: 1 });
+  });
+  it('shares the caller transaction for rule revision and refuses stale SQLite identity before cutover', async () => {
+    expect(await bind()).toMatchObject({ status: 'bound' });
+    const snapshot = loadLedger(dir);
+    const binding = snapshot.tree.ruleCandidateBindings!.rule!;
+    const revision = binding.revisions[0]!;
+    withTestLedgerDb(dir, conn => {
+      const result = adapter.withLockedRuleCandidateIdentity('rule', identity => {
+        expect(identity).toMatchObject({ status: 'resolved', bindingRevision: 1 });
+        expect(conn.getDb().inTransaction).toBe(true);
+        return conn.getDb().transaction(() => conn.getDb()
+          .prepare('UPDATE principles SET updated_at=? WHERE id=?')
+          .run('2026-10-26T00:00:00.000Z', PID)).immediate().changes;
+      }, conn);
+      expect(result).toBe(1);
+      expect(conn.getDb().inTransaction).toBe(false);
+    });
+    // A stopped but unmigrated installation may have an older SQLite projection
+    // and a later Owner revocation in the legacy authoritative file.
+    const sourcePath = join(dir, 'principle_training_state.json');
+    const legacy = JSON.stringify({ _tree: { ...snapshot.tree, ruleCandidateBindings: {
+      ...snapshot.tree.ruleCandidateBindings, rule: { ...binding, revisions: [...binding.revisions, {
+        ...revision, revision: 2, action: 'revoke', reason: 'Withdraw before cutover.',
+        decisionId: '87654321-4321-4321-8321-123456789abc', requestId: 'legacy-revoked',
+      }] }
+    } } });
+    writeFileSync(sourcePath, legacy);
+    expect(adapter.resolveCandidatePrincipleIdentity('rule', 'rule')).toMatchObject({ status: 'unresolved', reason: 'ledger_unavailable' });
+    withTestLedgerDb(dir, conn => {
+      const committed = adapter.withLockedRuleCandidateIdentity('rule', identity => {
+        expect(identity).toMatchObject({ status: 'unresolved', reason: 'ledger_unavailable' });
+        if (identity.status !== 'resolved') return false;
+        throw new Error('Stale authority would authorize a write');
+      }, conn);
+      expect(committed).toBe(false);
+      expect(conn.getDb().prepare('SELECT revision FROM rule_candidate_bindings').all()).toEqual([{ revision: 1 }]);
+      expect(conn.getDb().inTransaction).toBe(false);
+    });
+    expect(readFileSync(sourcePath, 'utf8')).toBe(legacy);
   });
   it('same pain and derived evidence never create rule identity without an Owner binding', () => {
     expect(adapter.resolveCandidatePrincipleIdentity('source', 'rule')).toMatchObject({ status: 'unresolved', reason: 'missing' });
@@ -79,21 +117,19 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
       reason: 'candidate_kind_invalid',
     });
   });
-  it('replays the same request without rewriting bytes; changed request semantics conflict', async () => {
+  it('replays the same request without adding a revision; changed request semantics conflict', async () => {
     const req = await request();
     const first = await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: req, owner });
-    const bytes = readFileSync(file(), 'utf8');
+    const before = loadLedger(dir);
     expect(await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: req, owner })).toMatchObject({ ok: true, status: 'already_bound' });
-    expect(readFileSync(file(), 'utf8')).toBe(bytes);
+    expect(loadLedger(dir)).toEqual(before);
     expect(await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: { ...req, reason: 'different' }, owner })).toMatchObject({ ok: false, reason: 'idempotency_conflict' });
     expect(first.ok).toBe(true);
   });
   // Regression (PR review P1): a load→modify→save caller's stale snapshot must
   // not delete binding revisions appended after the snapshot was taken — a
   // lost revoke would silently re-activate a withdrawn binding.
-  it.each([
-    ['saveLedger', async (store: ReturnType<typeof loadLedger>) => { saveLedger(dir, store); }],
-  ])('a stale %s snapshot cannot overwrite a concurrently appended revoke', async (_name, save) => {
+  it('updating an unrelated field from a stale row cannot overwrite an appended revoke', async () => {
     expect(await bind()).toMatchObject({ status: 'bound' });
     // The caller's snapshot CARRIES the binding map (the clobbering shape).
     const snapshot = loadLedger(dir);
@@ -102,7 +138,7 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
     const revoked = await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: { action: 'revoke', expectedRevision: 1, reason: 'Withdraw before the stale save.', requestId: 'revoke-stale-save', resumeOnce: false }, owner });
     expect(revoked).toMatchObject({ ok: true, status: 'revoked' });
     snapshot.tree.principles[PID] = { ...snapshot.tree.principles[PID]!, text: 'Unrelated caller edit.' };
-    await save(snapshot);
+    updatePrinciple(dir, PID, { text: snapshot.tree.principles[PID]!.text });
     const stored = loadLedger(dir);
     expect(stored.tree.ruleCandidateBindings?.rule?.revisions).toHaveLength(2);
     expect(stored.tree.ruleCandidateBindings?.rule?.revisions[1]?.action).toBe('revoke');
@@ -119,9 +155,9 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
   it('changed candidate material or target version refuses without writing', async () => {
     const req = await request();
     materials.set('rule', { ...material('rule', 'rule'), candidate: { changed: true } });
-    const bytes = readFileSync(file(), 'utf8');
+    const before = loadLedger(dir);
     expect(await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: req, owner })).toMatchObject({ ok: false });
-    expect(readFileSync(file(), 'utf8')).toBe(bytes);
+    expect(loadLedger(dir)).toEqual(before);
     materials.set('rule', material('rule', 'rule'));
     updatePrinciple(dir, PID, { version: 2 });
     expect(await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: req, owner })).toMatchObject({ reason: 'stale_digest' });
@@ -142,23 +178,21 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
   });
   it('corrupt binding data cannot be treated as empty or overwritten by an ordinary writer', async () => {
     await bind();
-    const parsed = JSON.parse(readFileSync(file(), 'utf8'));
-    parsed._tree.ruleCandidateBindings.rule.revisions[0].revision = 99;
-    const bytes = JSON.stringify(parsed);
-    writeFileSync(file(), bytes);
+    withTestLedgerDb(dir, conn => conn.getDb().prepare("UPDATE rule_candidate_bindings SET revision = 99 WHERE candidate_id = ?").run('rule'));
     expect(adapter.resolveCandidatePrincipleIdentity('rule', 'rule')).toMatchObject({ reason: 'ledger_corrupt' });
     expect(() => updatePrinciple(dir, PID, { text: 'overwritten' })).toThrow();
-    expect(readFileSync(file(), 'utf8')).toBe(bytes);
+    withTestLedgerDb(dir, conn => {
+      expect(conn.getDb().prepare('SELECT revision FROM rule_candidate_bindings').get()).toEqual({ revision: 99 });
+      expect(conn.getDb().prepare('SELECT text FROM principles WHERE id=?').pluck().get(PID)).toBe(principle().text);
+    });
   });
   it('preserves new binding history and unknown tree fields through unrelated writes', async () => {
     await bind();
-    const parsed = JSON.parse(readFileSync(file(), 'utf8'));
-    parsed._tree.futureExtension = { preserved: true };
-    writeFileSync(file(), JSON.stringify(parsed));
+    withTestLedgerDb(dir, conn => conn.getDb().prepare("INSERT OR REPLACE INTO principle_ledger_meta(key, value, updated_at) VALUES ('historical_projection', ?, ?)").run(JSON.stringify({ trainingStore: {}, tree: { futureExtension: { preserved: true } } }), NOW));
     updatePrinciple(dir, PID, { text: 'An ordinary update.' });
-    const stored = JSON.parse(readFileSync(file(), 'utf8'));
-    expect(stored._tree.futureExtension).toEqual({ preserved: true });
-    expect(stored._tree.ruleCandidateBindings.rule.revisions).toHaveLength(1);
+    const stored = loadLedger(dir);
+    expect(stored.tree).toMatchObject({ futureExtension: { preserved: true } });
+    expect(stored.tree.ruleCandidateBindings?.rule?.revisions).toHaveLength(1);
   });
   it('resolves explicit reuse, but refuses ambiguity/conflicting derivation across the full Ledger', () => {
     appendReuseEvidence(dir, PID, { candidateId: 'reused', painId: 'pain', decision: 'reuse', actor: { kind: 'owner', id: 'owner' }, reason: 'reuse', decidedAt: NOW });
@@ -169,11 +203,9 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
     expect(adapter.resolveCandidatePrincipleIdentity('reused', 'principle')).toMatchObject({ status: 'unresolved', reason: 'conflicting_authorities' });
   });
   it('a candidateId-only reuse entry is corruption, not an Owner reuse decision', () => {
-    const parsed = JSON.parse(readFileSync(file(), 'utf8'));
-    parsed._tree.principles[PID].reuseEvidence = [{ candidateId: 'reused' }];
-    const bytes = JSON.stringify(parsed);
-    writeFileSync(file(), bytes);
+    const evidence = JSON.stringify([{ candidateId: 'reused' }]);
+    withTestLedgerDb(dir, conn => conn.getDb().prepare('UPDATE principles SET reuse_evidence_json=? WHERE id=?').run(evidence, PID));
     expect(adapter.resolveCandidatePrincipleIdentity('reused', 'principle')).toMatchObject({ status: 'unresolved', reason: 'ledger_corrupt' });
-    expect(readFileSync(file(), 'utf8')).toBe(bytes);
+    expect(withTestLedgerDb(dir, conn => conn.getDb().prepare('SELECT reuse_evidence_json FROM principles WHERE id=?').pluck().get(PID))).toBe(evidence);
   });
 });

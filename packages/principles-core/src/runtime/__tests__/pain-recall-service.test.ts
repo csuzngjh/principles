@@ -1,3 +1,4 @@
+import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
 /**
  * recallPains service behavior tests — SPEC-PD-PAIN-RECALL-CLI-001.
  *
@@ -109,7 +110,7 @@ function writeLedger(dir: string, principles: PrincipleFixture[]): void {
     metrics: {},
     lastUpdated: '2026-01-01T00:00:00.000Z',
   };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({ _tree: tree }, null, 2));
+  seedSqliteLedger(stateDir, JSON.stringify({ _tree: tree }, null, 2));
 }
 
 // ── Schema templates ─────────────────────────────────────────────────────────
@@ -256,9 +257,13 @@ async function writeStateDb(dir: string, spec: WorkspaceSpec): Promise<void> {
 async function makeWorkspace(spec: WorkspaceSpec): Promise<string> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pain-recall-'));
   tempDirs.push(dir);
-  if (!spec.skipLedger) writeLedger(dir, spec.principles ?? []);
   if (!spec.skipTrajectory) writeTrajectory(dir, spec.pains ?? []);
   if (!spec.skipStateDb) await writeStateDb(dir, spec);
+  if (!spec.skipLedger && !spec.corruptStateDb && !spec.stateDbWithoutTasksTable && !spec.skipStateDb) writeLedger(dir, spec.principles ?? []);
+  if (spec.skipLedger && !spec.skipStateDb && !spec.corruptStateDb) {
+    const db = new Database(path.join(dir, '.pd', 'state.db'));
+    try { db.exec('DROP TABLE IF EXISTS principles; DROP TABLE IF EXISTS rule_candidate_bindings; DROP TABLE IF EXISTS principle_ledger_meta'); } finally { db.close(); }
+  }
   return dir;
 }
 
@@ -624,16 +629,15 @@ describe('recallPains: availability', () => {
     expect(result.status).toBe('ok');
   });
 
-  it('unreadable state.db keeps pains, marks diagnoses unreadable, top-level partial (avail-2)', async () => {
+  it('unreadable canonical state.db cannot establish principle or pain association (avail-2)', async () => {
     const spec = standardSpec();
     spec.corruptStateDb = true;
     spec.candidates = []; // no lineage edges to resolve — reuse edge only
     const ws = await makeWorkspace(spec);
     const result = await recallPains(ws, { requestedPrincipleId: P1, limit: 10 });
-    expect(result.status).toBe('partial');
-    expect(result.results.map((r) => r.painId)).toContain(PAIN_REUSE);
-    const reuse = result.results.find((r) => r.painId === PAIN_REUSE)!; // eslint-disable-line @typescript-eslint/no-non-null-assertion -- reuse edge asserted in the status/contain assertions
-    expect(reuse.availability.diagnoses).toBe('unreadable');
+    expect(result.status).toBe('source_unreadable');
+    expect(result.results).toEqual([]);
+    expect(result.sources.ledger).toBe('unreadable');
     expect(result.sources.stateDb).toBe('unreadable');
   });
 
@@ -650,7 +654,7 @@ describe('recallPains: availability', () => {
   it('unreadable ledger file → source_unreadable (avail-4)', async () => {
     const spec = standardSpec();
     const ws = await makeWorkspace(spec);
-    fs.writeFileSync(path.join(ws, '.state', 'principle_training_state.json'), '{not json');
+    corruptSqliteLedger(path.join(ws, '.state'));
     const result = await recallPains(ws, { requestedPrincipleId: P1, limit: 3 });
     expect(result.status).toBe('source_unreadable');
     expect(result.sources.ledger).toBe('unreadable');

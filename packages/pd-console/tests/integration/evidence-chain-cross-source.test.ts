@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * Evidence-Chain Cross-Source Integration Tests
  *
@@ -238,8 +239,8 @@ function writeLedger(workspaceDir: string, principles: Array<{
   text?: string;
   derivedFromPainIds?: string[];
 }>): void {
-  const ledgerPath = path.join(workspaceDir, '.state', 'principle_training_state.json');
-  fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+  const ledgerPath = path.join(workspaceDir, '.state');
+  fs.mkdirSync(ledgerPath, { recursive: true });
   const principlesMap: Record<string, unknown> = {};
   for (const p of principles) {
     principlesMap[p.id] = {
@@ -252,7 +253,7 @@ function writeLedger(workspaceDir: string, principles: Array<{
     };
   }
   const ledger = { _tree: { principles: principlesMap, rules: {} } };
-  fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2), 'utf8');
+  writeLedgerFixture(ledgerPath, JSON.stringify(ledger, null, 2), 'utf8');
 }
 
 // ── Integration Tests ───────────────────────────────────────────────────────

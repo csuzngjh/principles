@@ -7,7 +7,7 @@
  * writes nothing, and creates no second evidence truth (P4) — every fact is
  * read through the authority that already owns it:
  *
- *   ledger          PrinciplesConsoleModel (principle_training_state.json)
+ *   ledger          PrinciplesConsoleModel (state.db)
  *   activations     ActivationsConsoleModel (state.db activations + artifacts)
  *   prompt inject.  readPromptActivationInjectionStatuses (host-runtime,
  *                   built on the SAME production projection the runtime uses)

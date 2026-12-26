@@ -1,7 +1,7 @@
+import { createTestStateDir } from './fixtures/sqlite-ledger.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { addPrincipleToLedger, loadLedger } from '../src/principle-tree-ledger.js';
 import { PrincipleTreeLedgerAdapter } from '../src/runtime/adapter/principle-tree-ledger-adapter.js';
 import type { RuleCandidateMaterial, RuleCandidateBindingRequest } from '../src/runtime/types/rule-candidate-binding.js';
@@ -34,12 +34,12 @@ describe('split diagnosis provenance through the public Ledger adapter', () => {
   let materials: Map<string, RuleCandidateMaterial>;
   const owner = { actorId: 'fixture-owner', source: 'authenticated_console' as const };
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'pd-binding-split-'));
+    dir = createTestStateDir('pd-binding-split-');
     materials = new Map([['rule', material('rule', 'rule')], ['source', material('source', 'principle')]]);
     addPrincipleToLedger(dir, principle());
     adapter = new PrincipleTreeLedgerAdapter({ stateDir: dir, reviewSources: { loadCandidateMaterial: async id => materials.get(id) ?? null } });
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => rmSync(dirname(dir), { recursive: true, force: true }));
   async function request(): Promise<Extract<RuleCandidateBindingRequest, { action: 'bind' }>> {
     const review = await adapter.createRuleCandidateBindingReview('rule');
     expect(review).toMatchObject({ ok: true, eligibleTargets: [{ principle: { id: PID } }] });
@@ -54,7 +54,7 @@ describe('split diagnosis provenance through the public Ledger adapter', () => {
   it.each(['rule', 'source'])('rejects broken parent, task type, run and payload provenance for %s without mutation', async id => {
     const req = await request();
     const original = material(id, id === 'rule' ? 'rule' : 'principle');
-    const bytes = readFileSync(join(dir, 'principle_training_state.json'), 'utf8');
+    const before = loadLedger(dir);
     const differentPayload = original.run.outputPayload.replace('Protect the approved scope.', 'Unrelated recommendation.');
     for (const patch of [
       { parentTask: undefined },
@@ -71,7 +71,7 @@ describe('split diagnosis provenance through the public Ledger adapter', () => {
     ]) {
       materials.set(id, { ...original, ...patch });
       expect(await adapter.mutateRuleCandidateBinding({ candidateId: 'rule', request: req, owner })).toMatchObject({ ok: false, reason: id === 'rule' ? 'candidate_ineligible' : 'target_ineligible' });
-      expect(readFileSync(join(dir, 'principle_training_state.json'), 'utf8')).toBe(bytes);
+      expect(loadLedger(dir)).toEqual(before);
     }
   });
 });

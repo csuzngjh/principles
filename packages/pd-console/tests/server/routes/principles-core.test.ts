@@ -1,3 +1,4 @@
+import { writeLedgerFixture, readLedgerFixture } from '../../ledger-fixture.js';
 /**
  * PRI-641 — Core Principles Console Boundary: route-level contracts.
  *
@@ -57,18 +58,14 @@ function createMockResponse(): ServerResponse & { _body: string; statusCode: num
 function writeLedger(workspaceDir: string, tree: Record<string, unknown>): void {
   const stateDir = path.join(workspaceDir, ".state");
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, "principle_training_state.json"),
+  writeLedgerFixture(stateDir,
     JSON.stringify({ _tree: tree }, null, 2),
     "utf8",
   );
 }
 
 function readLedgerRaw(workspaceDir: string): string {
-  return fs.readFileSync(
-    path.join(workspaceDir, ".state", "principle_training_state.json"),
-    "utf8",
-  );
+  return readLedgerFixture(path.join(workspaceDir, ".state"));
 }
 
 function coreLedgerFixture(): Record<string, unknown> {

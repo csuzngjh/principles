@@ -1,3 +1,4 @@
+import { LedgerIntegrityError } from '@principles/core/principle-tree-ledger';
 /**
  * SPEC-PD-EXAMINER-001 v0.9 §8 + v0.10.1 §4/§5/§6/§12 — Examiner Console API.
  *
@@ -226,12 +227,17 @@ export async function handleExaminerRoute(
     : null;
   if (evidencePrincipleId !== null && PRINCIPLE_ID_PATTERN.test(evidencePrincipleId) && method === 'GET') {
     const model = new ExaminerEvidenceModel(workspaceDir);
-    const evidence = await model.getPrincipleEvidence(evidencePrincipleId);
-    if (!evidence) {
-      sendError(res, 404, 'principle_not_found', 'the principle was not found in the workspace ledger');
-      return;
+    try {
+      const evidence = await model.getPrincipleEvidence(evidencePrincipleId);
+      if (!evidence) {
+        sendError(res, 404, 'principle_not_found', 'the principle was not found in the workspace ledger');
+        return;
+      }
+      sendSuccess(res, { ...evidence });
+    } catch (error) {
+      if (!(error instanceof LedgerIntegrityError)) throw error;
+      sendError(res, 503, 'ledger_unavailable', 'The principle ledger is currently unavailable.', { nextAction: 'Check workspace ledger health and retry.' });
     }
-    sendSuccess(res, { ...evidence });
     return;
   }
 

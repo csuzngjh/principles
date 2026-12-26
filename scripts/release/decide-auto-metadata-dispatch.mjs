@@ -8,9 +8,9 @@
  * skips metadata publication.
  */
 import fs from 'node:fs';
-import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compareProductVersions, STRICT_SEMVER } from '../lib/product-version-order.mjs';
+import { readDeclaredDataSchemaFloor, readJsonIfExists, resolveLiveMetadataState } from './data-schema-floor.mjs';
 
 /**
  * Decide whether to dispatch `release-metadata.yml` for the `stable` channel.
@@ -20,6 +20,7 @@ import { compareProductVersions, STRICT_SEMVER } from '../lib/product-version-or
  * @param {string|null|undefined} input.cohortProductVersion
  * @param {string|null|undefined} input.liveProductVersion
  * @param {string|null|undefined} input.forwardReadableFrom
+ * @param {string|undefined} [input.declaredForwardReadableFrom]
  * @returns {{
  *   shouldDispatch: boolean,
  *   reason:
@@ -29,6 +30,7 @@ import { compareProductVersions, STRICT_SEMVER } from '../lib/product-version-or
  *     | 'root_version_unchanged'
  *     | 'cohort_behind_live'
  *     | 'invalid_forward_readable_from'
+ *     | 'invalid_cohort_data_schema_floor'
  *     | 'product_version_advanced',
  *   message: string,
  *   cohortProductVersion: string,
@@ -41,6 +43,7 @@ export function decideAutoMetadataDispatch({
   cohortProductVersion,
   liveProductVersion,
   forwardReadableFrom,
+  declaredForwardReadableFrom,
 }) {
   const skipped =
     skipReleaseMetadata === true ||
@@ -115,40 +118,29 @@ export function decideAutoMetadataDispatch({
     };
   }
 
+  let effectiveFloor = forwardFrom;
+  try {
+    const declaredFloor = readDeclaredDataSchemaFloor(declaredForwardReadableFrom, cohort);
+    if (declaredFloor !== undefined && compareProductVersions(declaredFloor, effectiveFloor) > 0) effectiveFloor = declaredFloor;
+    if (compareProductVersions(effectiveFloor, cohort) > 0) throw new Error('The data schema floor exceeds the candidate product version.');
+  } catch (error) {
+    return {
+      shouldDispatch: false,
+      reason: 'invalid_cohort_data_schema_floor',
+      message: `Skipping automatic release-metadata dispatch: ${error.message}`,
+      cohortProductVersion: cohort,
+      liveProductVersion: live,
+      dataSchemaForwardReadableFrom: forwardFrom,
+    };
+  }
   return {
     shouldDispatch: true,
     reason: 'product_version_advanced',
-    message: `Auto-dispatching release-metadata.yml for stable: product version advanced from ${live} to ${cohort} (dataSchemaForwardReadableFrom=${forwardFrom}).`,
+    message: `Auto-dispatching release-metadata.yml for stable: product version advanced from ${live} to ${cohort} (dataSchemaForwardReadableFrom=${effectiveFloor}).`,
     cohortProductVersion: cohort,
     liveProductVersion: live,
-    dataSchemaForwardReadableFrom: forwardFrom,
+    dataSchemaForwardReadableFrom: effectiveFloor,
   };
-}
-
-function readJsonIfExists(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-}
-
-function resolveLiveMetadataState(prevMetadataDir) {
-  if (!prevMetadataDir) {
-    return { liveProductVersion: '', forwardReadableFrom: '' };
-  }
-  const pointer = readJsonIfExists(path.join(prevMetadataDir, 'targets', 'channels', 'stable.json'));
-  const liveProductVersion = typeof pointer?.productVersion === 'string' ? pointer.productVersion : '';
-
-  let metadata = null;
-  if (typeof pointer?.metadataPath === 'string' && pointer.metadataPath.length > 0) {
-    metadata = readJsonIfExists(path.join(prevMetadataDir, pointer.metadataPath));
-  }
-  if (!metadata && typeof pointer?.releaseId === 'string' && pointer.releaseId.length > 0) {
-    metadata = readJsonIfExists(
-      path.join(prevMetadataDir, 'targets', 'releases', pointer.releaseId, 'metadata.json'),
-    );
-  }
-  const rawForwardFrom = metadata?.compatibility?.dataSchemaForwardReadableFrom;
-  const forwardReadableFrom = typeof rawForwardFrom === 'string' ? rawForwardFrom : '';
-  return { liveProductVersion, forwardReadableFrom };
 }
 
 function argValue(flag) {
@@ -176,6 +168,7 @@ if (invokedAsScript) {
     cohortProductVersion,
     liveProductVersion,
     forwardReadableFrom,
+    declaredForwardReadableFrom: cohortPkg?.dataSchemaForwardReadableFrom,
   });
 
   if (outputPath) {

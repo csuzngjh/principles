@@ -66,7 +66,6 @@ export const PD_FILES = {
   SESSION_DIR: PD_DIRS.SESSIONS,
   DICTIONARY: posixJoin(PD_DIRS.STATE, 'pain_dictionary.json'),
   PRINCIPLE_BLACKLIST: posixJoin(PD_DIRS.STATE, 'principle_blacklist.json'),
-  PRINCIPLE_TRAINING_STATE: posixJoin(PD_DIRS.STATE, 'principle_training_state.json'),
   WORKFLOWS_YAML: posixJoin(PD_DIRS.STATE, 'workflows.yaml'),
   CONVERSATION_INGESTION_CONSENT: posixJoin(PD_DIRS.STATE, 'conversation-ingestion-consent.json'),
   IMPL_CODE_DIR: PD_DIRS.IMPL_CODE_DIR,

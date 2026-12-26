@@ -28,7 +28,7 @@ packages/principles-core/tests/fixtures/
 ## 2. 运行方式
 
 ```bash
-# 1) 生成源码快照（默认 origin/main；可显式指定任意 ref/SHA）
+# 1) 生成源码快照（默认重放历史基线 f2539e07e；不要用这套旧夹具验收当前 SQLite 账本）
 node packages/principles-core/tests/fixtures/gate-a-reproducibility/prepare-mirror.mjs [ref]
 
 # 2) 跑重放——必须在【仓库根目录】执行，并带 --root=.

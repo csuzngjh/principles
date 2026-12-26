@@ -7,6 +7,7 @@
  */
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
+import { withLock } from '../../ledger-file-lock.js';
 import { PDRuntimeError } from '../error-categories.js';
 import { guardWorkspaceLeak } from './workspace-leak-guard.js';
 import { resolveStateDbDir, resolveStateDbPath } from './storage-paths.js';
@@ -856,7 +857,19 @@ export class SqliteConnection {
 
   getDb(): Database.Database {
     if (this.db) return this.db;
+    // First-ever schema creation, not normal ledger access, needs a shared
+    // coordinator: opening the SQLite file precedes writing its baseline
+    // marker. Another first opener must not mistake that interval for a
+    // pre-existing incompatible database. Recheck existence inside the lock;
+    // an actual old/unversioned file still follows the strict refusal path.
+    const bootstrapSuffix = '.bootstrap.lock';
+    if (!this.readonlyMode && ((this.bootstrapIfMissing && !fs.existsSync(this.dbPath)) || fs.existsSync(this.dbPath + bootstrapSuffix))) {
+      return withLock(this.dbPath, () => this.openDb(), { lockSuffix: bootstrapSuffix });
+    }
+    return this.openDb();
+  }
 
+  private openDb(): Database.Database {
     const existedBeforeOpen = fs.existsSync(this.dbPath);
     if (this.readonlyMode && !existedBeforeOpen) {
       throw new PDRuntimeError(
@@ -917,7 +930,7 @@ export class SqliteConnection {
       }
 
       if (!existedBeforeOpen) {
-        this.initSchema();
+        this.db.transaction(() => this.initSchema()).immediate();
       }
     } catch (err) {
       if (err instanceof PDRuntimeError) {
@@ -983,14 +996,15 @@ export class SqliteConnection {
     }
   }
 
-  close(): void {
+  close(options?: { checkpoint?: boolean }): void {
     if (!this.db) return;
     try {
-      if (!this.readonlyMode) this.db.pragma('wal_checkpoint(TRUNCATE)');
-      this.db.close();
-    } catch {
-      // ignore errors during close (e.g., if db file was removed externally)
-    } finally {
+      // A pending transaction must be released (rolled back by close), not
+      // checkpointed. A failed checkpoint must never skip closing the handle.
+      if (options?.checkpoint !== false && !this.readonlyMode && !this.db.inTransaction) this.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch { /* best effort checkpoint */ }
+    finally {
+      try { this.db.close(); } catch { /* best effort close */ }
       this.db = null;
     }
   }

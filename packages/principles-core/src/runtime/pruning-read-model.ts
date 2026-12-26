@@ -15,9 +15,11 @@
  */
 import * as path from 'path';
 import * as fs from 'fs';
-import { loadLedger, saveLedger } from '../principle-tree-ledger.js';
+import { loadLedger } from '../principle-tree-ledger.js';
 import { DEFAULT_L1_HARD_CAP, validateL1CapConfig } from './l1-hard-cap.js';
 import { SqliteConnection } from './store/sqlite-connection.js';
+import { withLedgerConnection } from './store/principle-ledger-access.js';
+import { readSqlitePrincipleLedgerState, updateSqlitePrinciple } from './store/sqlite-principle-ledger-store.js';
 import { resolveStateDbPath } from './store/storage-paths.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────────
@@ -165,7 +167,7 @@ export class PruningReadModel {
    * Build per-principle signals for the current workspace ledger.
    *
    * Reads:
-   *   - .state/principle_training_state.json (ledger)
+   *   - .pd/state.db (ledger)
    *   - .pd/state.db principle_candidates (candidate table)
    *
    * Returns one signal per ledger principle entry.
@@ -354,33 +356,20 @@ export interface RemovedOrphanReference {
   removedIds: string[];
 }
 
-export function removeOrphanReferencesFromLedger(
-  stateDir: string,
-  orphanIdsByPrinciple: Map<string, Set<string>>,
-): RemovedOrphanReference[] {
-  const ledger = loadLedger(stateDir);
-  const nextLedger = JSON.parse(JSON.stringify(ledger)) as typeof ledger;
-  const removedFromPrinciples: RemovedOrphanReference[] = [];
-
-  for (const [principleId, orphanIds] of orphanIdsByPrinciple) {
-    const entry = nextLedger.tree.principles[principleId];
-    if (!entry) continue;
-
-    const originalIds = entry.derivedFromPainIds ?? [];
-    const filteredIds = originalIds.filter((id: string) => !orphanIds.has(id));
-
-    if (filteredIds.length !== originalIds.length) {
-      entry.derivedFromPainIds = filteredIds;
-      removedFromPrinciples.push({
-        principleId,
-        removedIds: originalIds.filter((id: string) => orphanIds.has(id)),
-      });
+/** Recompute deletion in the same row transaction; never save a stale ledger snapshot. */
+export function removeOrphanReferencesFromLedger(stateDir: string, orphanIdsByPrinciple: Map<string, Set<string>>): RemovedOrphanReference[] {
+  return withLedgerConnection(stateDir, connection => connection.getDb().transaction(() => {
+    const snapshot = readSqlitePrincipleLedgerState(connection);
+    if (snapshot.availability.status === 'unreadable') throw new Error(snapshot.availability.problem);
+    const removed: { principleId: string; removedIds: string[] }[] = [];
+    for (const [principleId, orphanIds] of orphanIdsByPrinciple) {
+      const entry = snapshot.ledger.tree.principles[principleId];
+      if (!entry) continue;
+      const ids = entry.derivedFromPainIds.filter(id => orphanIds.has(id));
+      if (!ids.length) continue;
+      updateSqlitePrinciple(connection, principleId, { updates: { derivedFromPainIds: entry.derivedFromPainIds.filter(id => !orphanIds.has(id)) } });
+      removed.push({ principleId, removedIds: ids });
     }
-  }
-
-  if (removedFromPrinciples.length > 0) {
-    saveLedger(stateDir, nextLedger);
-  }
-
-  return removedFromPrinciples;
+    return removed;
+  }).immediate());
 }

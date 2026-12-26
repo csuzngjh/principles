@@ -1,3 +1,4 @@
+import { writeLedgerFixture, readLedgerFixture } from '../../ledger-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as fs from "fs";
@@ -47,17 +48,15 @@ function createMockResponse(): ServerResponse & { _body: string; statusCode: num
 function writeLedger(workspaceDir: string, tree: Record<string, unknown>): void {
   const stateDir = path.join(workspaceDir, ".state");
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, "principle_training_state.json"),
+  writeLedgerFixture(stateDir,
     JSON.stringify({ _tree: tree }, null, 2),
     "utf8",
   );
 }
 
 function readLedger(workspaceDir: string): Record<string, unknown> | null {
-  const ledgerPath = path.join(workspaceDir, ".state", "principle_training_state.json");
-  if (!fs.existsSync(ledgerPath)) return null;
-  const content = fs.readFileSync(ledgerPath, "utf8");
+  const ledgerPath = path.join(workspaceDir, ".state");
+  const content = readLedgerFixture(ledgerPath);
   const parsed = JSON.parse(content) as Record<string, unknown>;
   return (parsed._tree ?? parsed.tree) as Record<string, unknown>;
 }
@@ -187,14 +186,14 @@ describe("Principles archive and unarchive routes", () => {
       const db = conn.getDb();
       db.prepare("INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, content_json, created_at, updated_at) VALUES ('a1','test','t1',?,'{}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')").run(id);
       db.prepare("INSERT INTO approvals (approval_id, artifact_id, channel, risk_level, status, requested_at) VALUES ('apr-1','a1','prompt','low','pending','2026-01-01T00:00:00Z')").run();
-      const before = fs.readFileSync(path.join(tempDir, '.state', 'principle_training_state.json'), 'utf8');
+      const before = readLedgerFixture(path.join(tempDir, '.state'));
       for (const op of ['archive', 'unarchive']) {
         const subPath = `/${id}/${op}`;
         const res = createMockResponse();
         await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath }), res, workspaceDir: tempDir, subPath });
         expect(res.statusCode).toBe(409);
       }
-      expect(fs.readFileSync(path.join(tempDir, '.state', 'principle_training_state.json'), 'utf8')).toBe(before);
+      expect(readLedgerFixture(path.join(tempDir, '.state'))).toBe(before);
       expect(db.prepare("SELECT status FROM approvals WHERE approval_id = 'apr-1'").get()).toEqual({ status: 'pending' });
       expect(db.prepare('SELECT COUNT(*) AS count FROM activations').get()).toEqual({ count: 0 });
       expect(validateSubmissionAnchor({ stateDir: path.join(tempDir, '.state'), anchorType: 'established_principle', anchorRef: id + '@1' })).toMatchObject({ ok: false, code: 'anchor_not_currently_valid' });
@@ -206,14 +205,14 @@ describe("Principles archive and unarchive routes", () => {
       principles: { p1: { id: 'p1', version: 1, status: 'archived', text: 'Historical principle', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' } },
       rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-02T00:00:00Z',
     });
-    const file = path.join(tempDir, '.state', 'principle_training_state.json');
-    const before = fs.readFileSync(file, 'utf8');
+    const file = path.join(tempDir, '.state');
+    const before = readLedgerFixture(file);
     const subPath = '/p1/unarchive';
     const res = createMockResponse();
     await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath }), res, workspaceDir: tempDir, subPath });
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res._body).error).toBe('undo_not_available');
-    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(readLedgerFixture(file)).toBe(before);
   });
 
   it.each(['expired', 'changed'] as const)("refuses a %s undo without modifying the current ledger", async (kind) => {
@@ -221,7 +220,7 @@ describe("Principles archive and unarchive routes", () => {
       principles: { p1: { id: 'p1', version: 1, status: 'active', text: 'Current principle', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } },
       rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00Z',
     });
-    const file = path.join(tempDir, '.state', 'principle_training_state.json');
+    const file = path.join(tempDir, '.state');
     const archived = createMockResponse();
     await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath: '/p1/archive' }), res: archived, workspaceDir: tempDir, subPath: '/p1/archive' });
     expect(archived.statusCode).toBe(200);
@@ -229,16 +228,16 @@ describe("Principles archive and unarchive routes", () => {
     const time = kind === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(now + 61_000) : undefined;
     try {
       if (kind === 'changed') {
-        const ledger = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const ledger = JSON.parse(readLedgerFixture(file));
         ledger._tree.principles.p1.updatedAt = '2026-01-02T00:00:00Z';
-        fs.writeFileSync(file, JSON.stringify(ledger), 'utf8');
+        writeLedgerFixture(file, JSON.stringify(ledger), 'utf8');
       }
-      const before = fs.readFileSync(file, 'utf8');
+      const before = readLedgerFixture(file);
       const subPath = '/p1/unarchive';
       const res = createMockResponse();
       await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath }), res, workspaceDir: tempDir, subPath });
       expect(res.statusCode).toBe(409);
-      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(readLedgerFixture(file)).toBe(before);
     } finally { time?.mockRestore(); }
   });
 

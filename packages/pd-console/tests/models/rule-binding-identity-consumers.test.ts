@@ -1,3 +1,5 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -199,7 +201,7 @@ describe('rule-binding identity consumers follow canonical Ledger identity', () 
   });
 
   it('keeps approval consumers visibly unlinked while the Ledger is unreadable', async () => {
-    writeFileSync(join(fixture.workspaceDir, '.state', 'principle_training_state.json'), '{truncated', 'utf8');
+    writeLedgerFixture(path.join(fixture.workspaceDir, '.state'), '{truncated', 'utf8');
     const artifact = await readArtifact(fixture.handle, fixture.artifactId);
     expect(await resolveLedgerPrincipleId(artifact, dependencies())).toMatchObject({
       status: 'unresolved', reason: 'ledger_unavailable',

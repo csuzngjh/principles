@@ -3,7 +3,7 @@
  * Owner-facing decision projection (Owner Decision Experience v1, Phase B).
  *
  * Gathers the sources `deriveOwnerDecisionView` needs and stays READ-ONLY:
- *   - ledger entry (principle_training_state.json, via the collector's parser)
+ *   - ledger entry (state.db, via the collector's parser)
  *   - GovernanceFacts (GovernanceProjectionCollector — same 4-table batch read
  *     the existing governance endpoint uses; one snapshot per request)
  *   - candidate / generic diagnosis artifact / PI scribe + philosopher texts
@@ -257,7 +257,7 @@ export class OwnerDecisionViewModel {
   }
 
   private parseLedger(): unknown {
-    return GovernanceProjectionCollector.parsePrincipleLedgerFile(this.workspaceDir);
+    return GovernanceProjectionCollector.readPrincipleLedger(this.workspaceDir);
   }
 
   private buildInputsFor(input: {
