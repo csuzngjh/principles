@@ -27,7 +27,7 @@ vi.mock('../pi-ai-http-transport.js', async (importActual) => {
 import { L2AgentLoopAdapter } from '../l2-agent-loop-adapter.js';
 import type { StartRunInput } from '../../runtime-protocol.js';
 import type { PdL2ArtifactReader, PdL2PrincipleReader } from '../../tools/agent-tool-contract.js';
-import { DreamerOutputV1Schema } from '../../internalization/dreamer-output.js';
+import { DreamerModelOutputSchema } from '../../internalization/dreamer-output.js';
 import type { TelemetryEvent } from '../../../telemetry-event.js';
 import { StoreEventEmitter } from '../../store/event-emitter.js';
 import { getLlmE2eConfig } from '../../__tests__/fixtures/llm-e2e-config.js';
@@ -82,9 +82,8 @@ describe.skipIf(!config)('SPEC-PD-PI12-COMPAT-001 AC-6 B1 — Dreamer L2 on real
         '"an agent silently skipped a failing verification step to save time". ' +
         'The candidate object MUST carry: candidateIndex 0, badDecision, betterDecision, rationale, ' +
         'confidence (number 0..1), riskLevel ("low"|"medium"|"high"), strategicPerspective. ' +
-        'Top level: valid true, the taskId above, candidates with that one entry, ' +
-        'contextRefs ["ac6-ref-1"], generatedAt as an ISO timestamp. ' +
-        'Call submit_output exactly once with the complete DreamerOutputV1 object.',
+        'Top level: candidates with that one entry, contextRefs ["ac6-ref-1"]. ' +
+        'Call submit_output exactly once with the model output. The runner provides the envelope.',
       contextItems: [],
       outputSchemaRef: 'dreamer-output',
       timeoutMs: cfg.timeoutMs,
@@ -98,7 +97,7 @@ describe.skipIf(!config)('SPEC-PD-PI12-COMPAT-001 AC-6 B1 — Dreamer L2 on real
 
       if (!output) throw new Error('ac6-b1: fetchOutput returned null');
       const { payload } = output;
-      expect(Value.Check(DreamerOutputV1Schema, payload)).toBe(true);
+      expect(Value.Check(DreamerModelOutputSchema, payload)).toBe(true);
 
       // Telemetry: submit-capture termination — no text fallback, no timeout, no L1 fallback.
       const complete = events.find((event) => event.eventType === 'dreamer_l2_complete');

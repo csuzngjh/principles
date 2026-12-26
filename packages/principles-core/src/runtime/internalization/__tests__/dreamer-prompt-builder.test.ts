@@ -45,7 +45,7 @@ const MINIMAL_INPUT = {
 function extractExampleJson(instruction: string): string | null {
   const marker = instruction.indexOf('COMPLETE EXAMPLE OUTPUT');
   if (marker < 0) return null;
-  const start = instruction.indexOf('{"valid":true', marker);
+  const start = instruction.indexOf('{"candidates":[', marker);
   if (start < 0) return null;
   let depth = 0;
   let inString = false;
@@ -96,11 +96,11 @@ describe('DreamerPromptBuilder', () => {
     });
 
     // PRI-862 (CIL-006): the prompt must stop teaching fabricated lineage.
-    it('systemPrompt forbids inventing sourcePainId and contains no invented pain-id example', () => {
+    it('systemPrompt omits runner-owned sourcePainId and contains no invented pain-id example', () => {
       const builder = new DreamerPromptBuilder();
       const result = builder.buildPrompt(MINIMAL_INPUT);
 
-      expect(result.systemPrompt).toMatch(/Do NOT invent sourcePainId/i);
+      expect(result.systemPrompt).toContain('omit valid, taskId, generatedAt and sourcePainId (runner-owned)');
       expect(result.systemPrompt).not.toContain('pain-null-crash');
       expect(result.systemPrompt).not.toContain('"sourcePainId"');
     });
@@ -110,12 +110,12 @@ describe('DreamerPromptBuilder', () => {
       const result = builder.buildPrompt(MINIMAL_INPUT);
 
       const instruction = result.systemPrompt;
-      expect(instruction).toContain('"valid"');
-      expect(instruction).toContain('"taskId"');
+      expect(instruction).not.toContain('"valid"');
+      expect(instruction).not.toContain('"taskId"');
       expect(instruction).toContain('"candidates"');
       expect(instruction).toContain('"candidateIndex"');
       expect(instruction).toContain('"riskLevel"');
-      expect(instruction).toContain('"generatedAt"');
+      expect(instruction).not.toContain('"generatedAt"');
     });
 
     it('dreamerInstruction specifies riskLevel must be low|medium|high', () => {
@@ -132,8 +132,8 @@ describe('DreamerPromptBuilder', () => {
 
       const instruction = result.systemPrompt;
       expect(instruction).toContain('COMPLETE EXAMPLE OUTPUT');
-      expect(instruction).toContain('"valid":true');
-      expect(instruction).toContain('"taskId":"task-dreamer-001"');
+      expect(instruction).not.toContain('"valid":true');
+      expect(instruction).not.toContain('"taskId":"task-dreamer-001"');
       expect(instruction).toContain('"badDecision"');
       expect(instruction).toContain('"betterDecision"');
       expect(instruction).toContain('"rationale"');
@@ -151,8 +151,7 @@ describe('DreamerPromptBuilder', () => {
       expect(example).not.toBeNull();
       if (example) {
         const parsed: unknown = JSON.parse(example);
-        expect(parsed).toHaveProperty('valid', true);
-        expect(parsed).toHaveProperty('taskId', 'task-dreamer-001');
+        for (const field of ['valid', 'taskId', 'generatedAt', 'sourcePainId']) expect(parsed).not.toHaveProperty(field);
         expect(Array.isArray((parsed as { candidates?: unknown[] }).candidates)).toBe(true);
       }
     });
@@ -272,7 +271,7 @@ describe('DreamerPromptBuilder', () => {
     });
 
     it('output contract forbids new fields and lists exactly the DreamerOutputV1 fields', () => {
-      expect(instruction).toContain('OUTPUT CONTRACT — MUST REMAIN UNCHANGED');
+      expect(instruction).toContain('MODEL OUTPUT CONTRACT — omit valid, taskId, generatedAt and sourcePainId (runner-owned):');
       expect(instruction).toContain('- Do NOT add any new fields, metadata, ranking fields, diversity scores, evidenceRefs, or candidate categories.');
       expect(instruction).toContain('- candidateIndex MUST be a number, zero-based, and sequential.');
       expect(instruction).toContain('- contextRefs MUST be copied exactly from the input contextRefs array, preserving its contents and order.');
@@ -303,12 +302,12 @@ describe('DreamerPromptBuilder', () => {
       const en = new DreamerPromptBuilder({ outputLanguage: 'en' }).buildPrompt(MINIMAL_INPUT).systemPrompt;
       expect(en).toContain('LANGUAGE DIRECTIVE (PRI-336)');
       expect(en).toContain('English');
-      expect(en).toContain('OUTPUT CONTRACT — MUST REMAIN UNCHANGED');
+      expect(en).toContain('MODEL OUTPUT CONTRACT — omit valid, taskId, generatedAt and sourcePainId (runner-owned):');
 
       const zh = new DreamerPromptBuilder({ outputLanguage: 'zh-CN' }).buildPrompt(MINIMAL_INPUT).systemPrompt;
       expect(zh).toContain('LANGUAGE DIRECTIVE (PRI-336)');
       expect(zh).toContain('Simplified Chinese (简体中文)');
-      expect(zh).toContain('OUTPUT CONTRACT — MUST REMAIN UNCHANGED');
+      expect(zh).toContain('MODEL OUTPUT CONTRACT — omit valid, taskId, generatedAt and sourcePainId (runner-owned):');
       // The directive is appended at the very end, after the output contract.
       expect(zh.trimEnd().endsWith('preserving the original meaning and technical accuracy.')).toBe(true);
     });

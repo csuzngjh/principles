@@ -4,7 +4,7 @@
  * PRI-107: The Dreamer runner previously sent only `{ taskId, contextHash }` as
  * inputPayload, giving the LLM no instructions about what to produce. This builder
  * follows the DiagnosticianPromptBuilder pattern: it packages context data + an
- * explicit instruction telling the LLM to produce DreamerOutputV1 JSON.
+ * explicit instruction telling the LLM to produce Dreamer model output JSON. The runner assembles the durable DreamerOutputV1.
  *
  * ## Contract
  *
@@ -295,15 +295,13 @@ ${coreAxiomsBlock}CRITICAL: Your ENTIRE response must be ONLY the JSON object be
 
 COMPLETE EXAMPLE OUTPUT (follow this exact structure):
 
-{"valid":true,"taskId":"task-dreamer-001","candidates":[{"candidateIndex":0,"badDecision":"The agent selected a configuration value from an old example without confirming the active source of truth.","betterDecision":"Before acting, verify the effective configuration source and version, then base the decision on that source.","rationale":"This prevents stale reference information from being treated as authoritative before a consequential decision.","confidence":0.85,"riskLevel":"low","strategicPerspective":"Pre-action context validation: establish which information is authoritative before choosing."},{"candidateIndex":1,"badDecision":"The agent reported a change as complete after a successful command exit without checking the resulting state.","betterDecision":"After acting, inspect the effective state and compare it with the intended outcome before reporting completion.","rationale":"This independently prevents an operation-success signal from being mistaken for a verified outcome.","confidence":0.9,"riskLevel":"low","strategicPerspective":"Post-action outcome verification: validate the resulting state rather than infer success from the action signal."}],"contextRefs":["ref-diag-001"],"generatedAt":"<current ISO-8601 timestamp>"}
+{"candidates":[{"candidateIndex":0,"badDecision":"The agent selected a configuration value from an old example without confirming the active source of truth.","betterDecision":"Before acting, verify the effective configuration source and version, then base the decision on that source.","rationale":"This prevents stale reference information from being treated as authoritative before a consequential decision.","confidence":0.85,"riskLevel":"low","strategicPerspective":"Pre-action context validation: establish which information is authoritative before choosing."},{"candidateIndex":1,"badDecision":"The agent reported a change as complete after a successful command exit without checking the resulting state.","betterDecision":"After acting, inspect the effective state and compare it with the intended outcome before reporting completion.","rationale":"This independently prevents an operation-success signal from being mistaken for a verified outcome.","confidence":0.9,"riskLevel":"low","strategicPerspective":"Post-action outcome verification: validate the resulting state rather than infer success from the action signal."}],"contextRefs":["ref-diag-001"]}
 
 IMPORTANT: The example is illustrative only. Do not copy its scenario or candidate content. Always derive candidates from the actual predecessorOutput.
 
-OUTPUT CONTRACT — MUST REMAIN UNCHANGED:
+MODEL OUTPUT CONTRACT — omit valid, taskId, generatedAt and sourcePainId (runner-owned):
 
 - Output ONLY valid JSON.
-- valid MUST be true on success.
-- taskId MUST match the input taskId exactly.
 - candidates MUST contain 1-5 items globally.
 - candidateIndex MUST be a number, zero-based, and sequential.
 - badDecision, betterDecision, rationale, strategicPerspective MUST be non-empty strings.
@@ -311,9 +309,7 @@ ${DREAMER_SIA_V12_OUTPUT_CONSTRAINT}
 - confidence MUST be a number between 0.0 and 1.0.
 - riskLevel MUST be exactly "low", "medium", or "high".
 - contextRefs MUST be copied exactly from the input contextRefs array, preserving its contents and order.
-- generatedAt MUST be the actual current ISO-8601 timestamp, not a placeholder.
 - sourcePrincipleId is optional. Only use a supported exact ID from the supplied CORE AXIOMS section.
-- Do NOT invent sourcePainId. Only use an identifier supplied by authoritative upstream evidence; otherwise omit it.
 - Do NOT add any new fields, metadata, ranking fields, diversity scores, evidenceRefs, or candidate categories.
 - Do NOT omit any required field.
 - Do NOT add explanatory text outside the JSON object.
