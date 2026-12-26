@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readSqlitePrincipleLedgerState } from '../../store/sqlite-principle-ledger-store.js';
+import { readLedgerState } from '../../../principle-tree-ledger.js';
+import { resolvePdPath } from '../../store/storage-paths.js';
 import { computeArtifactDigest } from '../../activation/promotion-evidence-snapshot.js';
 import { isPiArtifactRow, mapPiArtifactRow } from '../../store/artifact/sqlite-pi-artifact-store.js';
 import type { SourceRuleAssociationFact } from '../../store/candidate/sqlite-source-rule-association.js';
@@ -55,11 +56,7 @@ type OwnerReviewedRuleBoundaryInput = {
   readonly authenticatedOwnerId:string;readonly reviewedArtifactDigest:string;
 };
 
-export function withOwnerReviewedRuleBoundaryLock<T>(connection: SqliteConnection, work: () => T): T {
-  return connection.getDb().transaction(work).immediate();
-}
-
-/** Caller holds the ledger lock before opening its SQLite write transaction. */
+/** Caller holds the same SQLite write transaction for identity and reviewed boundary. */
 export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReviewedRuleBoundaryInput): boolean {
   const {connection}=input;
   const db=connection.getDb();
@@ -76,7 +73,7 @@ export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReview
   const statement=statementFrom(JSON.parse(artifact.contentJson));
   const boundary=statement===null?null:interpretOwnerReviewedRuleBoundary(statement);
   if(!boundary)return false;
-  const snapshot=readSqlitePrincipleLedgerState(connection);
+  const snapshot=readLedgerState(resolvePdPath(connection.workspaceDir, 'STATE_DIR'), connection);
   if(snapshot.availability.status==='unreadable')throw new Error('Reviewed principle ledger unavailable');
   const p=snapshot.ledger.tree.principles[principleId];
   if(!p||p.version!==1||p.scope!=='general'||p.text!==statement||!['candidate','probation','active'].includes(p.status))return false;
@@ -95,8 +92,7 @@ export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReview
 
 export function captureOwnerReviewedRuleBoundary(input: OwnerReviewedRuleBoundaryInput): boolean {
   try {
-    return withOwnerReviewedRuleBoundaryLock(input.connection, () =>
-      input.connection.getDb().transaction(() => captureOwnerReviewedRuleBoundaryInTransaction(input)).immediate());
+    return input.connection.getDb().transaction(() => captureOwnerReviewedRuleBoundaryInTransaction(input)).immediate();
   } catch { return false; }
 }
 

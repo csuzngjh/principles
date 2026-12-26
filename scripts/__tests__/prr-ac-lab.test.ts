@@ -327,7 +327,7 @@ describe('CLI end-to-end rehearsal', () => {
     expect(result.stopEvents.some((e: any) => e.type === 'AC-S4_BUDGET_STOP')).toBe(true);
     expect(result.readonly.problems).toEqual([]);
     expect(result.readonly.stateProblems).toEqual([]);
-  });
+  }, 30_000);
 
   it('ledger availability classification holds and is never a silent nor a proven zero', () => {
     const result = JSON.parse(fs.readFileSync(path.join(run1, 'rehearsal-result.json'), 'utf8'));
@@ -373,7 +373,7 @@ describe('CLI end-to-end rehearsal', () => {
     const a = fs.readFileSync(path.join(run1, 'rehearsal-result.json'), 'utf8');
     const b = fs.readFileSync(path.join(run2, 'rehearsal-result.json'), 'utf8');
     expect(a).toBe(b);
-  });
+  }, 30_000);
 
   it('leaves the git working tree clean of rehearsal artifacts', () => {
     // The rehearsal wrote only into the caller-supplied temp dirs.

@@ -98,6 +98,10 @@ async function buildLedgerFixture(stateDir, principlesByStatus, corrupt = false)
     conn.getDb().exec('PRAGMA ignore_check_constraints=ON');
     writeSqlitePrincipleLedger(conn, ledger);
     if (corrupt) conn.getDb().prepare("UPDATE principle_ledger_meta SET value='{broken' WHERE key='historical_projection'").run();
+    // Synthetic offline fixture uses rollback journal exactly like the existing
+    // S2 read-only probe, so SQLite's normal WAL/SHM sidecar creation cannot
+    // counterfeit a logical write. Production journal settings are untouched.
+    conn.getDb().pragma('journal_mode = DELETE');
   } finally { conn.close(); }
 }
 

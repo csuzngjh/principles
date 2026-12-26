@@ -4,7 +4,7 @@ import * as path from 'path';
 import { execFileSync, type ChildProcess } from 'child_process';
 import { logger } from '../utils/logger.js';
 import { type InstallOptions } from '../prompts.js';
-import { readEnabledChannelsFromConfigYaml, getPdDir, getPdRuntimeDir, getPluginExtDir, getInstalledPdCliDir, getInstalledBinDir, getInstalledConsoleDir, getHomeDir, type ComponentStatus, type VerificationResult } from '../mvp-config.js';
+import { readEnabledChannelsFromConfigYaml, getPdDir, getPdRuntimeDir, getPluginExtDir, getInstalledPdCliDir, getInstalledBinDir, getInstalledConsoleDir, getHomeDir, getCodexHomeDir, type ComponentStatus, type VerificationResult } from '../mvp-config.js';
 import { type HostInstallContext, type HostInstallResult } from '@principles/core/host';
 import { detectOpenClawMainWorkspaceDivergence } from '../utils/workspace-divergence.js';
 import { reconcileServiceHostScheduler } from '../service-host-bridge.js';
@@ -33,12 +33,14 @@ import { collectHostWarnings, partitionHostInstallResults, summarizeTouchedHosts
 import type { InstallResult, ServiceHostInstallOutcome, LegacyBackupMigrationFailure, InstallRunMode } from './host-orchestration.js';
 import { journalInstallerTransitionDegrading, installerJournalRecord } from './journal.js';
 import type { InstallerJournal } from './journal.js';
+import { readCanonicalRuntimeCohort, readPinnedRuntimeCohort, readInstalledRuntimeCohort, cohortsEqual, resolvePluginDataRoot } from '../installers/codex-host-installer.js';
 
 export interface InstallDeploymentRunState {
   consoleProcess: ChildProcess | null;
   unconfirmedProbeChildren: ChildProcess[];
   mutationStarted: boolean;
   globalShimRecord: GlobalPdShimResult | null;
+  ledgerRuntimeCommitted?: boolean;
 }
 
 export interface InstallRuntimeDeploymentContext {
@@ -60,6 +62,7 @@ export interface InstallRuntimeDeploymentContext {
   verification: VerificationResult;
   runState: InstallDeploymentRunState;
   killConsoleChild: () => Promise<ChildJoinResult | null>;
+  ledgerMaintenance?: { hosts: readonly string[]; beforeCommit(): Promise<void>; afterCommit(): Promise<void> };
 }
 
 export async function executeInstallRuntimeDeployment(context: InstallRuntimeDeploymentContext): Promise<InstallResult> {
@@ -604,6 +607,29 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     }
   }
 
+  if (context.ledgerMaintenance) {
+    // Unlike normal refresh, this compatibility-breaking upgrade cannot
+    // retire old data while any host still points at the previous runtime.
+    const results = [...hostResults, ...refreshedResults];
+    const affected = partitionHostInstallResults(results);
+    if (affected.failures.length || affected.manualActions.length || context.ledgerMaintenance.hosts.some((host) => !results.some((result) => result.hostId === host && result.success))) throw new Error('Complete all installed host refreshes before the one-time ledger cutover.');
+    // Codex can report a normal refresh as successful even when its cached
+    // payload freshness is unverifiable. For retiring the old reader, verify
+    // the actual PLUGIN_DATA cohort against the exact new canonical version.
+    const codex = results.find((result) => result.hostId === 'codex');
+    if (codex) {
+      const pluginRoot = codex.configPath;
+      const canonical = readCanonicalRuntimeCohort(getPdRuntimeDir());
+      const pin = pluginRoot ? readPinnedRuntimeCohort(pluginRoot) : undefined;
+      const marketplace = pluginRoot ? path.basename(path.dirname(path.dirname(pluginRoot))) : '';
+      const dataRoot = marketplace ? resolvePluginDataRoot(getCodexHomeDir(), marketplace) : undefined;
+      const installed = dataRoot ? readInstalledRuntimeCohort(path.join(dataRoot, 'runtime')) : undefined;
+      if (!canonical || !pin || !installed || !cohortsEqual(pin, canonical) || !cohortsEqual(installed, canonical)) throw new Error('Codex cached runtime version is not verified against the new PD release. Source preserved.');
+    }
+    const child = await killConsoleChild();
+    if (child && !child.exited) throw new Error('PD verification process did not exit; source preserved.');
+    await context.ledgerMaintenance.beforeCommit();
+  }
   // ADR-0024 D-2: host installers completed and the install manifest is
   // written — the new installation is fully activated (backups not yet
   // discarded, so a crash here still recovers via the backup).
@@ -633,7 +659,14 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   journalInstallerTransitionDegrading(journal, journal.lastState, 'confirmed', 'previous release retained; older sets pruned; install complete');
   // PRI-709 P0-2: active.json is the deployment identity source, written
   // journal-first — after `confirmed`, never before it.
-  commitInstallerActiveRecord(journal);
+  if (context.ledgerMaintenance && (journal.degraded || journal.lastState !== 'confirmed')) throw new Error('Runtime commit was not recorded durably; source preserved.');
+  const activeRecord = commitInstallerActiveRecord(journal);
+  if (context.ledgerMaintenance) {
+    if (!activeRecord.written) throw new Error('New runtime identity was not committed; source preserved.');
+    // Runtime is authoritative before data cleanup; a failure here is a
+    // forward retry, never a rollback to a reader of the retired JSON file.
+    await context.ledgerMaintenance.afterCommit();
+  }
   // G1 (review 2026-11-02 Minor: recovery alarm never clears): now that this
   // install physically completed (confirmed), any prior recovery-pending
   // failed transaction it just superseded IS resolved — record that fact so

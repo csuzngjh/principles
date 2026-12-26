@@ -456,7 +456,7 @@ export class GovernanceProjectionCollector {
   /** Reads the canonical principle ledger (shared by single + batch collectors). */
   static readPrincipleLedger(workspaceDir: string): unknown {
     const state = readLedgerState(path.join(workspaceDir, '.state'));
-    if (state.availability.status === 'unreadable') {
+    if (state.availability.status !== 'ok') {
       throw new GovernanceProjectionCollectionError('principle_not_found', 'check_principle_ledger');
     }
     return state.ledger;

@@ -1,7 +1,7 @@
 import { writeLedgerFixture } from '../ledger-fixture.js';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -99,6 +99,7 @@ async function createFixture(): Promise<Fixture> {
 
   // Pain events behind both signals (trajectory store, same DDL as the e2e seed).
   const stateDir = join(workspaceDir, '.state');
+  mkdirSync(stateDir, { recursive: true });
   const traj = new Database(join(stateDir, 'trajectory.db'));
   applyTrajectorySchemaBase(traj);
   traj.prepare(`INSERT INTO pain_events (session_id, source, score, text, created_at, canonical_pain_id)

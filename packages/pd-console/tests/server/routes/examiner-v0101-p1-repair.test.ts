@@ -18,7 +18,8 @@ import { writeLedgerFixture } from '../../ledger-fixture.js';
  *         for the dry-run probe.
  * All fixtures live in temp dirs; no real workspace, host or model is touched.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { ActivationsConsoleModel } from '../../../src/server/models/ActivationsConsoleModel.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -260,21 +261,31 @@ describe('P1-1 — production snapshot inside the preregistration binding chain'
 // ── P1-2: degraded runtime activation is UNKNOWN, never zero ────────────────
 
 describe('P1-2 — degraded activation read is frozen as UNKNOWN (not zero activations)', () => {
-  it('a workspace without state.db freezes the DEGRADED marker and never independence=true', async () => {
-    // This fixture workspace has NO state.db: the activation read model
-    // degrades, so the frozen snapshot must carry status/reason/nextAction
-    // and the ACTIVATION_DATA_DEGRADED marker — and the created study must
-    // still verify (the ledger remains readable evidence).
+  it('an activation source query failure freezes the DEGRADED marker and never independence=true', async () => {
+    // The authoritative principle and activation rows share one state.db. A
+    // missing database cannot simultaneously prove the principle exists. Fault
+    // inject the independent activation projection read at the route boundary.
+    const missing = new ActivationsConsoleModel(path.join(workspaceDir,'missing-activation-source'));
+    const unavailable = await missing.getActivations();
+    missing.dispose();
+    expect(unavailable.status).toBe('degraded');
+    const activationRead = vi.spyOn(ActivationsConsoleModel.prototype, 'getActivations').mockResolvedValue(unavailable);
+    try {
+      const studyId = await createStudy();
+      const snapshot = JSON.parse(fs.readFileSync(path.join(studyDirOf(studyId), 'production-snapshot.json'), 'utf8'));
+      expect(snapshot.runtimeActivation.status).toBe('degraded');
+      expect(typeof snapshot.runtimeActivation.reason).toBe('string');
+      expect(snapshot.experimentVsProduction.markers).toContain('ACTIVATION_DATA_DEGRADED');
+      const preflight = await call('POST', `/studies/${studyId}/preflight`);
+      expect(preflight.body.data.ok).toBe(true);
+    } finally { activationRead.mockRestore(); }
+  });
+  it('a missing canonical state.db cannot freeze a study for a detached principle', async () => {
     for (const suffix of ['state.db', 'state.db-wal', 'state.db-shm']) {
       fs.rmSync(path.join(workspaceDir, '.pd', suffix), { force: true });
     }
-    const studyId = await createStudy();
-    const snapshot = JSON.parse(fs.readFileSync(path.join(studyDirOf(studyId), 'production-snapshot.json'), 'utf8'));
-    expect(snapshot.runtimeActivation.status).toBe('degraded');
-    expect(typeof snapshot.runtimeActivation.reason).toBe('string');
-    expect(snapshot.experimentVsProduction.markers).toContain('ACTIVATION_DATA_DEGRADED');
-    const preflight = await call('POST', `/studies/${studyId}/preflight`);
-    expect(preflight.body.data.ok).toBe(true);
+    const response = await call('POST', '/studies', { targetPrincipleId: 'pri-target', experimentMode: 'full_library_incremental', repetitionsPerCase: 1, suiteKey: 'didactic-pair' });
+    expect(response.statusCode).toBeGreaterThanOrEqual(400);
   });
 });
 

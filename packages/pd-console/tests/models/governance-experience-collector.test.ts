@@ -206,14 +206,22 @@ describe('PRI-585 query budget (SPEC §16.1) — no Principles × Source Scan', 
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it('state_db unavailable (no .pd/state.db) → degraded, never blocked, views carry source_unavailable', () => {
+  it('state_db source query failure → degraded, never blocked, views carry source_unavailable', () => {
     writeLedger({ 'principle-1': { status: 'candidate' } });
-    const snapshot = new GovernanceExperienceCollector(workspaceDir).collectSnapshot({ ownerConfig: OWNER_CONFIG, asOf: AS_OF });
+    const snapshot = new GovernanceExperienceCollector(workspaceDir).collectSnapshot({ ownerConfig: OWNER_CONFIG, asOf: AS_OF, tableReader: () => { throw new Error('synthetic unavailable runtime source query'); } });
     expect(snapshot.activity.primaryAttention).toBe('degraded');
     expect(snapshot.activity.categories.map(category => category.category)).toEqual([]);
     expect(snapshot.trustContext.environmentContext.environment).toBe('unknown');
     const unavailable = snapshot.dataQuality.issueGroups.some(group => group.reasonCode === 'source_unavailable');
     expect(unavailable).toBe(true);
+  });
+
+  it('with no canonical state.db there are no detached principle views', () => {
+    const collector = new GovernanceExperienceCollector(workspaceDir);
+    const inputs = collector.buildInputs({ ownerConfig: OWNER_CONFIG, asOf: AS_OF });
+    expect(inputs.governanceViews).toEqual([]);
+    expect(inputs.sourceAvailability).toContainEqual({ sourceId: 'state_db', available: false, reasonCode: 'state_db_missing' });
+    expect(collector.collectSnapshot({ ownerConfig: OWNER_CONFIG, asOf: AS_OF }).activity.primaryAttention).toBe('degraded');
   });
 
   it('ledger unreadable + active tasks with established task↔artifact linkage → blocked (SPEC §8.1)', () => {

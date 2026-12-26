@@ -62,6 +62,12 @@ vi.mock('http', () => ({
   default: { get: vi.fn() },
   get: vi.fn(),
 }));
+// This harness is a fresh install, with no pre-existing host registrations.
+// Its catch-all existsSync mock otherwise fabricates legacy host discoveries.
+vi.mock('../src/installers/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/installers/index.js')>()),
+  detectInstalledHosts: vi.fn(() => []),
+}));
 vi.mock('../src/utils/env.js', async (importOriginal) => {
   const actual = await importOriginal() as Record<string, unknown>;
   return {
@@ -125,6 +131,10 @@ describe('install() — gateway restart failure rides the success result (PRI-72
   beforeEach(async () => {
     vi.clearAllMocks();
     realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    vi.mocked(fs.lstatSync).mockImplementation((value) => {
+      const file = String(value);
+      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? realFs.lstatSync(file) as never : undefined as never;
+    });
     savedHome = process.env.HOME;
     savedUserProfile = process.env.USERPROFILE;
     savedLegacyNpmInstall = process.env.PD_ALLOW_LEGACY_NPM_INSTALL;
@@ -281,7 +291,7 @@ describe('install() — gateway restart failure rides the success result (PRI-72
     // §8 critical semantics: the payload committed — a degraded SUCCESS,
     // never a failure, never a rollback trigger.
     // (60s: PRI-850 bootstrap delivery copies the dependency closure.)
-    expect(result.success).toBe(true);
+    expect(result.success, JSON.stringify(result)).toBe(true);
     expect(result.gatewayNotice).toBeDefined();
     // Review round: anchor on the i18n copy itself, not a substring the
     // injected error happens to share — dropping the reusable copy source
@@ -296,7 +306,7 @@ describe('install() — gateway restart failure rides the success result (PRI-72
 
     const result = await install(baseInstallOptions, payloadDir, { quiet: true });
 
-    expect(result.success).toBe(true);
+    expect(result.success, JSON.stringify(result)).toBe(true);
     expect(result.gatewayNotice).toBeUndefined();
   });
 });

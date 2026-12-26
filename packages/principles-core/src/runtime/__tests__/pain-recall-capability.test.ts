@@ -1,4 +1,4 @@
-import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
+import { seedSqliteLedger } from './sqlite-ledger-fixture.js';
 /**
  * Pain Recall Capability Facade contract tests — SPEC-PD-AGENT-CAPABILITY-API-001
  * v0.5 §7/§8/§11 B/D.

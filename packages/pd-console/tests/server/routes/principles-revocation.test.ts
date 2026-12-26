@@ -92,10 +92,8 @@ describe('PRI-956 runtime-revocation disclosure (real activations table, D1/D2/D
     expect(byId.get('principle-never-activated')).toBe(false);
   });
 
-  it('D3: an unreadable activations table propagates revocationCheckUnavailable (status cannot be confirmed)', async () => {
+  it('D3: broken activation schema makes the canonical DB unreadable, never confirmed zero or revoked', async () => {
     seedLedger();
-    // Real state.db whose activations table is BROKEN: the column the query
-    // needs does not exist, so the read fails loudly at the SQL layer.
     const connection = new SqliteConnection({ workspaceDir, readonly: false });
     const db = connection.getDb();
     db.prepare('DROP TABLE activations').run();
@@ -103,13 +101,8 @@ describe('PRI-956 runtime-revocation disclosure (real activations table, D1/D2/D
     connection.close();
     const res = response();
     await handlePrinciplesRoute({ req: request(), res, workspaceDir, subPath: '', featureFlags: {} });
-    expect(res.statusCode).toBe(200);
-    const data = JSON.parse(res.body).data;
-    expect(typeof data.revocationCheckUnavailable).toBe('string');
-    expect(data.revocationCheckUnavailable).toContain('activation_query_failed');
-    // D3: must not default — no principle may be flagged revoked on a failed read
-    for (const p of data.principles) {
-      expect(p.runtimeDeactivated ?? false).toBe(false);
-    }
+    expect(res.statusCode).toBe(500);
+    expect(JSON.parse(res.body)).toMatchObject({success:false,error:'principles_list_error'});
+    expect(JSON.parse(res.body).data).toBeUndefined();
   });
 });

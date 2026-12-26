@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { resolvePdPath } from '../storage-paths.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
-import { readSqlitePrincipleLedgerState } from '../sqlite-principle-ledger-store.js';
+import { readLedgerState } from '../../../principle-tree-ledger.js';
 import { computeTrustedPrincipleDigest, readRouterContextReceipt } from '../../internalization/router-context-evidence.js';
 import { denyAllSourceMaterialAuthorization, findUnauthorizedSourceRef, type SourceMaterialAuthorizationPort } from '../../source-material-authorization.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
@@ -70,11 +70,11 @@ type SourceRuleAssociationInput = {
   readonly candidateId: string;
   readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 };
-type LedgerSnapshot = ReturnType<typeof readSqlitePrincipleLedgerState>;
+type LedgerSnapshot = ReturnType<typeof readLedgerState>;
 
 /** Snapshot and fact publication share the same SQLite transaction. */
 function withLockedSourceRuleLedger<T>(connection: SqliteConnection, use: (snapshot: LedgerSnapshot) => T): T {
-  return connection.getDb().transaction(() => use(readSqlitePrincipleLedgerState(connection))).immediate();
+  return connection.getDb().transaction(() => use(readLedgerState(resolvePdPath(connection.workspaceDir, 'STATE_DIR'), connection))).immediate();
 }
 
 function recordSourceRuleAssociationInSnapshot(input: SourceRuleAssociationInput, ledgerState: LedgerSnapshot, readOnly = false): AssociationResult {
@@ -199,7 +199,7 @@ export function withRecordedSourceRuleAssociation<T>(
   use: (outcome: AssociationResult) => T,
 ): T {
   const db = input.connection.getDb();
-  return db.transaction(() => use(recordSourceRuleAssociationInSnapshot(input, readSqlitePrincipleLedgerState(input.connection), true))).deferred();
+  return db.transaction(() => use(recordSourceRuleAssociationInSnapshot(input, readLedgerState(resolvePdPath(input.connection.workspaceDir, 'STATE_DIR'), input.connection), true))).deferred();
 }
 
 const COMMITTED_SOURCE_ASSOCIATION_SCOPE = 'committed-source-rule-association';

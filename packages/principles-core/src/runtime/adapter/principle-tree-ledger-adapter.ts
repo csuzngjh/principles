@@ -20,8 +20,7 @@ import {
 // Phase 7.2 P1-02: the async lock twin is INTERNAL to core (relative import;
 // not on the package exports map) - an in-core consumer never widens the
 // public surface.
-import { SqliteConnection } from '../store/sqlite-connection.js';
-import { readSqlitePrincipleLedgerState } from '../store/sqlite-principle-ledger-store.js';
+import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { withLockAsync, type LockOptions } from '../../ledger-file-lock.js';
 import { isCanonicalBindingPrincipleId } from '../principle-tree/rule-candidate-binding.js';
 import type { CandidatePrincipleIdentityResolution, RuleCandidateBindingSources, RuleCandidateBindingReview, RuleCandidateBindingMutation, RuleCandidateBindingMutationResult } from '../types/rule-candidate-binding.js';
@@ -119,12 +118,9 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   }
 
   /** Keep the binding authority stable through a synchronous state-store CAS. */
-  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T, existingConnection?: SqliteConnection): T {
-    const connection = existingConnection ?? new SqliteConnection(path.dirname(this.#stateDir));
-    try {
-      return connection.getDb().transaction(() =>
-        operation(this.resolveCandidatePrincipleIdentity(candidateId, 'rule', readSqlitePrincipleLedgerState(connection)))).immediate();
-    } finally { if (!existingConnection) connection.close(); }
+  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T, connection: SqliteConnection): T {
+    return connection.getDb().transaction(() =>
+      operation(this.resolveCandidatePrincipleIdentity(candidateId, 'rule', readLedgerState(this.#stateDir, connection)))).immediate();
   }
 
   /**
@@ -132,8 +128,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
    * the intake critical section (admission re-read → park / owner-decision
    * check → ledger identity re-confirm → write / evidence → state transition)
    * for ONE candidate across processes. Different candidates never contend;
-   * the ledger file lock nests INSIDE (candidate lock → ledger lock, never
-   * the reverse). Fail-loud on timeout (LockAcquisitionError) — a contender
+   * ledger row transactions execute inside this candidate coordination. Fail-loud on timeout (LockAcquisitionError) — a contender
    * NEVER bypasses the lock to write (P1-C06). The locked section is bounded
    * file/SQLite I/O only: callers must not await LLM/network inside.
    * Crash recovery: PID-liveness stale cleanup, same discipline as the

@@ -1,5 +1,4 @@
-import { seedSqliteLedger, corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
-import { writeFileSync } from 'fs';
+import { seedSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import { mkdirSync, rmSync } from 'fs';

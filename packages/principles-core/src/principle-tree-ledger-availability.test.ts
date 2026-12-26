@@ -8,21 +8,14 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join, dirname } from 'path';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { addPrincipleToLedger, loadLedger, readLedgerState } from './principle-tree-ledger.js';
 import { corruptSqliteLedger } from './runtime/__tests__/sqlite-ledger-fixture.js';
 import { SqliteConnection } from './runtime/store/sqlite-connection.js';
 import type { LedgerPrinciple } from './principle-tree-ledger.js';
 
-const LEDGER_FILE = 'principle_training_state.json';
-
 let stateDir: string;
-
-function mkdirAndWrite(content: string): void {
-  mkdirSync(stateDir, { recursive: true });
-  writeFileSync(join(stateDir, LEDGER_FILE), content, 'utf-8');
-}
 
 beforeEach(() => {
   stateDir = join(mkdtempSync(join(tmpdir(), 'pd-ledger-availability-')), '.state');

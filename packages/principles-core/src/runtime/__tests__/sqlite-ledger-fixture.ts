@@ -13,7 +13,7 @@ export function seedSqliteLedger(stateDir: string, raw: unknown, _encoding?: str
       priority: 'P1', scope: 'general', evaluability: 'manual_only', valueScore: 0, adherenceRate: 0,
       painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [], conflictsWithPrincipleIds: [],
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-    }, row) as LedgerPrinciple;
+    }, row);
     if (!['P0', 'P1', 'P2'].includes(principle.priority)) principle.priority = 'P1';
     if (!['general', 'domain', 'scenario'].includes(principle.scope)) principle.scope = 'general';
     store.tree.principles[id] = principle;

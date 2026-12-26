@@ -55,16 +55,9 @@ describe('PRI-550 GovernanceProjectionCollector production boundary', () => {
     ).resolves.toHaveProperty('GovernanceProjectionCollector');
   });
 
-  it('reports the runtime source as unavailable when state.db does not exist', async () => {
-    const facts = await new GovernanceProjectionCollector(workspaceDir).collect('principle-1', AS_OF);
-
-    expect(facts.principle.state).toBe('candidate');
-    expect(facts.lineage).toMatchObject({ confidence: 'unknown', artifactIds: [], taskIds: [] });
-    expect(facts.collectionIssues).toContainEqual(expect.objectContaining({
-      source: 'lineage',
-      reasonCode: 'source_unavailable',
-      nextActionCode: 'initialize_runtime_state',
-    }));
+  it('reports the canonical ledger unavailable when state.db does not exist', async () => {
+    fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    await expect(new GovernanceProjectionCollector(workspaceDir).collect('principle-1', AS_OF)).rejects.toMatchObject({ reasonCode: 'principle_not_found', nextActionCode: 'check_principle_ledger' });
   });
 
   it('returns ledger-only facts with explicit unknown lineage when no artifact root exists', async () => {

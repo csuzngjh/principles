@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseHybridLedger } from '../principle-tree/ledger-codec.js';
 import { resolveStateDbPath } from '../storage-paths.js';
 import { SqliteConnection } from './sqlite-connection.js';
-import { importHybridLedgerIntoSqlite, readSqlitePrincipleLedgerState, ledgerEquivalent } from './sqlite-principle-ledger-store.js';
+import { assessSqliteLedgerDestination, importHybridLedgerIntoSqlite, readSqlitePrincipleLedgerState, ledgerEquivalent } from './sqlite-principle-ledger-store.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -19,7 +19,10 @@ function preserved(before: unknown, after: unknown): boolean {
 }
 
 function parseSource(sourceBytes: Buffer) {
-  const raw: unknown = JSON.parse(sourceBytes.toString('utf8'));
+  const content = sourceBytes.toString('utf8');
+  // The old authority classified zero-byte/whitespace as genuinely empty.
+  // Preserve that explicit case only; malformed nonempty text is rejected.
+  const raw: unknown = content.trim() === '' ? {} : JSON.parse(content);
   if (!isRecord(raw) || (Object.hasOwn(raw, '_tree') && Object.hasOwn(raw, 'tree'))) {
     throw new Error('Invalid or ambiguous legacy ledger root. Source preserved.');
   }
@@ -50,7 +53,7 @@ export function cutoverOfflinePrincipleLedger(workspace: string, mode: 'dry-run'
   let sourceStat: fs.Stats;
   try { sourceStat = fs.lstatSync(jsonPath); }
   catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { ok: true as const, status: 'no_json_ledger' as const, workspaceDir, stateDbPath };
+    if (typeof err === 'object' && err !== null && Reflect.get(err, 'code') === 'ENOENT') return { ok: true as const, status: 'no_json_ledger' as const, workspaceDir, stateDbPath };
     throw err;
   }
   if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw new Error('Legacy ledger must be a regular file, not a symlink.');
@@ -63,7 +66,17 @@ export function cutoverOfflinePrincipleLedger(workspace: string, mode: 'dry-run'
     bindingsCount: Object.keys(bindings).length,
     bindingRevisionsCount: Object.values(bindings).reduce((acc,b) => acc+b.revisions.length,0),
   };
-  if (mode === 'dry-run') return { ok: true as const, status: 'dry_run' as const, workspaceDir, jsonPath, stateDbPath, ...counts };
+  if (mode === 'dry-run') {
+    if (fs.existsSync(stateDbPath)) {
+      // Exact same destination predicate as the transactional importer. No
+      // bootstrap/DDL/writes; readonly SQLite may coordinate through WAL/SHM.
+      const reader = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+      try {
+        assessSqliteLedgerDestination(reader, parsed);
+      } finally { reader.close(); }
+    }
+    return { ok: true as const, status: 'dry_run' as const, workspaceDir, jsonPath, stateDbPath, ...counts };
+  }
   if (mode !== 'confirmOffline') throw new Error('Explicit offline confirmation required.');
   const connection = new SqliteConnection(workspaceDir);
   let imported;

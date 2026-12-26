@@ -407,7 +407,7 @@ describe('EvidenceChainConsoleModel — diagnosis failed', () => {
     const failedRecord = result.records.find(r => r.id === `pain_${rowId}`);
     expect(failedRecord).toBeDefined();
     expect(failedRecord!.state).toBe('diagnosis-failed');
-    expect(failedRecord!.failureReason).toContain('Failed to read principle ledger');
+    expect(failedRecord!.failureReason).toContain('invalid JSON');
     expect(failedRecord!.nextAction).toBeTruthy();
   });
 

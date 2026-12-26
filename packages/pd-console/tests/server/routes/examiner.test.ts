@@ -351,17 +351,13 @@ describe('Examiner Console API (offline-first, SPEC v0.9 §8)', () => {
     expect(res.body.error).toBe('principle_not_found');
   });
 
-  it('production evidence keeps ledger facts when state.db exists but cannot be read', async () => {
-    // A directory at the DB path makes the SQLite open fail — the ACTIVATION
-    // lane must degrade with reason/nextAction, never fail the whole route.
-    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    fs.mkdirSync(path.join(workspaceDir, '.pd', 'state.db'));
+  it('production evidence refuses unavailable canonical state.db instead of presenting detached ledger facts', async () => {
+    fs.rmSync(path.join(workspaceDir, '.pd'), {recursive:true,force:true});
+    fs.mkdirSync(path.join(workspaceDir, '.pd', 'state.db'), {recursive:true});
     const res = await call('GET', '/principles/pri-target/evidence');
-    expect(res.statusCode).toBe(200);
-    expect(res.body.data.activation.status).toBe('degraded');
-    expect(res.body.data.activation.reason).toContain('activation read failed');
-    expect(typeof res.body.data.activation.nextAction).toBe('string');
-    expect(res.body.data.principle.id).toBe('pri-target');
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toMatchObject({success:false,error:'ledger_unavailable', nextAction:expect.any(String)});
+    expect(res.body.data).toBeUndefined();
   });
 
   it('refuses real execution modes at the route boundary (403, no runner call)', async () => {

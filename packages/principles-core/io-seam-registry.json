@@ -5,12 +5,14 @@
   "seams": [
     {
       "name": "ledger-tree",
-      "description": "Canonical SQLite principle ledger API and host adapter. The one-time offline cutover imports and verifies old source, then removes it. Per-candidate cross-process coordination remains independent of principle storage.",
+      "description": "Canonical SQLite principle ledger API and host adapter. The one-time offline cutover imports and verifies old source, then removes it. Per-candidate cross-process coordination remains independent of principle storage. The temporary SQLite fixture is test-only and excluded from production build.",
       "files": [
         "ledger-file-lock.ts",
         "principle-tree-ledger.ts",
         "runtime/adapter/principle-tree-ledger-adapter.ts",
-        "runtime/store/offline-principle-ledger-cutover.ts"
+        "runtime/store/offline-principle-ledger-cutover.ts",
+        "runtime/store/principle-ledger-access.ts",
+        "runtime/__tests__/sqlite-ledger-fixture.ts"
       ]
     },
     {

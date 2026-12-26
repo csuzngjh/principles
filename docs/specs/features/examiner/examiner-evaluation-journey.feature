@@ -7,7 +7,7 @@ Feature: Examiner v0.10.1 — Owner-controlled Behavioral Evaluation journey (SP
   运行、重启恢复 RESULT_UNKNOWN 不自动重试）与 F2 授权门在路由层强制执行。
 
   Scenario: 生产证据聚合——不可用通道如实降级而非零事件
-    Given 一个已安装 PD 的工作区（无 state.db 的运行时数据）
+    Given 一个已安装 PD 的工作区（独立运行时证据查询不可用）
     When Owner 查询原则 pri-target 的生产证据聚合
     Then 返回 ledger 原则事实与 asOf
     And activation 通道为 degraded 且带结构化原因

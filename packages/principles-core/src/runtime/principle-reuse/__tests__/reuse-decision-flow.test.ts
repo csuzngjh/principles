@@ -1,7 +1,7 @@
 import { corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, rmSync } from 'fs';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
@@ -404,7 +404,6 @@ describe('T5 — retrieval failure never manufactures a duplicate', () => {
 
   it('writes nothing after a failed check — the ledger is unchanged', async () => {
     const candidateId = await seedPrincipleCandidate();
-    const corrupt = '{ this is not json';
     mkdirSync(join(workspaceDir, '.state'), { recursive: true });
     corruptSqliteLedger(join(workspaceDir, '.state'));
     const beforeCorrupt = ledgerBytes();

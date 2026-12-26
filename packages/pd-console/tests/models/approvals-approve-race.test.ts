@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PrincipleTreeLedgerAdapter, SqliteActivationStateStore, SqliteConnection } from "@principles/core/runtime";
-import { loadLedger, saveLedger } from "@principles/core/principle-tree-ledger";
+import { loadLedger } from "@principles/core/principle-tree-ledger";
 import { ApprovalsConsoleModel } from "../../src/server/models/ApprovalsConsoleModel.js";
 
 let tmpDir: string;
@@ -153,7 +153,7 @@ describe("approve precheck vs durable write (P1 race window)", () => {
     mutateAfterPrecheck = () => {
       const store = loadLedger(path.join(tmpDir, ".state"));
       delete store.tree.principles[principleId];
-      saveLedger(path.join(tmpDir, ".state"), store);
+      writeLedgerFixture(path.join(tmpDir, ".state"), store);
     };
 
     const result = await decide(approvalId);
@@ -177,7 +177,7 @@ describe("approve precheck vs durable write (P1 race window)", () => {
       if (!entry) throw new Error("seed principle missing");
       delete store.tree.principles[principleId];
       store.tree.principles[otherPrincipleId] = { ...entry, id: otherPrincipleId, title: "Race principle (rewritten)" };
-      saveLedger(stateDir, store);
+      writeLedgerFixture(stateDir, store);
     };
 
     const result = await decide(approvalId);

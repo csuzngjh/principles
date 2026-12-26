@@ -878,10 +878,10 @@ describe('PRI-416: type single-ownership guards', () => {
     expect(hits).toEqual([]);
   });
 
-  it('atomicWriteFileSync is defined exactly once as a private function in principle-tree-ledger.ts (PRI-443 Phase 4)', () => {
-    // The function is now a private (non-exported) helper inlined in principle-tree-ledger.ts
+  it('retired ledger file writer is absent from core; SQLite owns durable mutations', () => {
     const hits = findDefinitions(/function\s+atomicWriteFileSync\s*\(/);
-    expect(hits).toEqual(['principle-tree-ledger.ts']);
+    expect(hits).toEqual([]);
+    expect(findDefinitions(/function\s+withLedgerConnection\s*</)).toEqual(['runtime/store/principle-ledger-access.ts']);
   });
 });
 // The I/O seam registry below protects the pure modules' imports. Export

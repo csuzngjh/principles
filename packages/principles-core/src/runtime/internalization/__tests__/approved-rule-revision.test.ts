@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRuntimeStateHandle, type RuntimeStateHandle } from '../../runtime-state-handle.js';
@@ -256,9 +256,9 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
     ledger.withLockedRuleCandidateIdentity = (_id, operation) => operation({ status: 'unresolved', reason: 'binding_revoked', nextAction: 'review' });
     expect(await reviseApprovedRuleOnce(input)).toMatchObject({ status: 'refused' });
     expect(await snapshot()).toEqual(before);
-    ledger.withLockedRuleCandidateIdentity = (id, operation) => {
+    ledger.withLockedRuleCandidateIdentity = (id, operation, connection) => {
       handle.stateManager.connection.getDb().prepare('UPDATE tasks SET max_attempts = 4 WHERE task_id = ?').run(ids.evaluator);
-      return locked(id, operation);
+      return locked(id, operation, connection);
     };
     expect(await reviseApprovedRuleOnce(input)).toMatchObject({ status: 'refused' });
     expect((await meta()).approvedRuleRevisions).toBeUndefined();

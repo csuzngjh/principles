@@ -80,6 +80,10 @@ export async function handleOwnerDecisionViewRoute(params: OwnerDecisionRoutePar
     sendSuccess(res, view);
   } catch (error: unknown) {
     if (error instanceof GovernanceProjectionCollectionError && error.reasonCode === 'principle_not_found') {
+      if (error.nextActionCode === 'check_principle_ledger') {
+        sendError(res, 503, 'ledger_unavailable', 'The principle ledger is currently unavailable.', { nextAction: 'check_principle_ledger' });
+        return true;
+      }
       sendError(res, 404, 'principle_not_found', 'Principle not found', { nextAction: 'Check the principle ID.' });
       return true;
     }

@@ -1,7 +1,7 @@
 import { createTestStateDir, withTestLedgerDb } from './fixtures/sqlite-ledger.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { addPrincipleToLedger, appendReuseEvidence, loadLedger, updatePrinciple } from '../src/principle-tree-ledger.js';
 import { PrincipleTreeLedgerAdapter } from '../src/runtime/adapter/principle-tree-ledger-adapter.js';
 import type { LedgerPrinciple } from '../src/runtime/types/ledger-store.js';
@@ -55,6 +55,45 @@ describe('Owner rule-candidate binding uses the real append-only Ledger', () => 
     expect(Object.keys(loadLedger(dir).tree.principles)).toEqual([PID]);
     expect(loadLedger(dir).tree.principles[PID]?.status).toBe(status);
     expect(new PrincipleTreeLedgerAdapter({ stateDir: dir }).resolveCandidatePrincipleIdentity('rule', 'rule')).toMatchObject({ status: 'resolved', basis: 'owner_rule_binding', principleId: PID, bindingRevision: 1 });
+  });
+  it('shares the caller transaction for rule revision and refuses stale SQLite identity before cutover', async () => {
+    expect(await bind()).toMatchObject({ status: 'bound' });
+    const snapshot = loadLedger(dir);
+    const binding = snapshot.tree.ruleCandidateBindings!.rule!;
+    const revision = binding.revisions[0]!;
+    withTestLedgerDb(dir, conn => {
+      const result = adapter.withLockedRuleCandidateIdentity('rule', identity => {
+        expect(identity).toMatchObject({ status: 'resolved', bindingRevision: 1 });
+        expect(conn.getDb().inTransaction).toBe(true);
+        return conn.getDb().transaction(() => conn.getDb()
+          .prepare('UPDATE principles SET updated_at=? WHERE id=?')
+          .run('2026-10-26T00:00:00.000Z', PID)).immediate().changes;
+      }, conn);
+      expect(result).toBe(1);
+      expect(conn.getDb().inTransaction).toBe(false);
+    });
+    // A stopped but unmigrated installation may have an older SQLite projection
+    // and a later Owner revocation in the legacy authoritative file.
+    const sourcePath = join(dir, 'principle_training_state.json');
+    const legacy = JSON.stringify({ _tree: { ...snapshot.tree, ruleCandidateBindings: {
+      ...snapshot.tree.ruleCandidateBindings, rule: { ...binding, revisions: [...binding.revisions, {
+        ...revision, revision: 2, action: 'revoke', reason: 'Withdraw before cutover.',
+        decisionId: '87654321-4321-4321-8321-123456789abc', requestId: 'legacy-revoked',
+      }] }
+    } } });
+    writeFileSync(sourcePath, legacy);
+    expect(adapter.resolveCandidatePrincipleIdentity('rule', 'rule')).toMatchObject({ status: 'unresolved', reason: 'ledger_unavailable' });
+    withTestLedgerDb(dir, conn => {
+      const committed = adapter.withLockedRuleCandidateIdentity('rule', identity => {
+        expect(identity).toMatchObject({ status: 'unresolved', reason: 'ledger_unavailable' });
+        if (identity.status !== 'resolved') return false;
+        throw new Error('Stale authority would authorize a write');
+      }, conn);
+      expect(committed).toBe(false);
+      expect(conn.getDb().prepare('SELECT revision FROM rule_candidate_bindings').all()).toEqual([{ revision: 1 }]);
+      expect(conn.getDb().inTransaction).toBe(false);
+    });
+    expect(readFileSync(sourcePath, 'utf8')).toBe(legacy);
   });
   it('same pain and derived evidence never create rule identity without an Owner binding', () => {
     expect(adapter.resolveCandidatePrincipleIdentity('source', 'rule')).toMatchObject({ status: 'unresolved', reason: 'missing' });

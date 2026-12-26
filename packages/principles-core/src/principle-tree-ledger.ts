@@ -1,12 +1,13 @@
 /** Canonical principle ledger API. All production reads and row mutations use .pd/state.db. */
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { computeRuleCandidateReviewDigest, isRuleCandidateMaterial, isCanonicalBindingPrincipleId, isBindingDigest, isEligibleRuleBindingTarget } from './runtime/principle-tree/rule-candidate-binding.js';
 import type { RuleCandidateBindingSources, RuleCandidateBindingMutation, RuleCandidateBindingMutationResult, RuleCandidateBindingReview, RuleCandidateBindingFailure } from './runtime/types/rule-candidate-binding.js';
 import { SqliteConnection } from './runtime/store/sqlite-connection.js';
 import { resolveStateDbPath } from './runtime/store/storage-paths.js';
-import { readSqlitePrincipleLedgerState, addSqlitePrinciple, updateSqlitePrinciple, appendSqliteReuseEvidence, updateSqlitePrincipleMetrics, appendSqliteRuleCandidateBindingRevision, ensurePrincipleLedgerSchema, validateReuseEvidenceEntry, type SqliteLedgerAvailability } from './runtime/store/sqlite-principle-ledger-store.js';
+import { readSqlitePrincipleLedgerState, addSqlitePrinciple, updateSqlitePrinciple, appendSqliteReuseEvidence, updateSqlitePrincipleMetrics, appendSqliteRuleCandidateBindingRevision, validateReuseEvidenceEntry, type SqliteLedgerAvailability } from './runtime/store/sqlite-principle-ledger-store.js';
+import { workspaceFor, assertMigrated, withLedgerConnection, LedgerIntegrityError } from './runtime/store/principle-ledger-access.js';
+export { LedgerIntegrityError } from './runtime/store/principle-ledger-access.js';
 export { validateReuseEvidenceEntry } from './runtime/store/sqlite-principle-ledger-store.js';
 // PRI-443: Types and constants now live in the pure module
 import type {
@@ -52,44 +53,6 @@ export type { ReuseEvidenceActor, ReuseEvidenceEntry };
 export { TREE_NAMESPACE };
 
 
-export class LedgerIntegrityError extends Error {
-  public readonly filePath: string;
-  constructor(message: string, filePath: string) {
-    super(message);
-    this.name = 'LedgerIntegrityError';
-    this.filePath = filePath;
-  }
-}
-
-/** The existing public stateDir argument is the workspace's canonical .state directory. */
-function workspaceFor(stateDir: string): string {
-  if (path.basename(path.resolve(stateDir)) !== '.state') throw new Error('Expected canonical workspace .state directory');
-  return path.dirname(path.resolve(stateDir));
-}
-
-function assertMigrated(stateDir: string): void {
-  // Existence only: never parse or read the old ledger in normal runtime.
-  // A stopped, explicit one-time importer must verify parity and remove it.
-  if (fs.existsSync(path.join(stateDir, 'principle_training_state.json'))) {
-    throw new LedgerIntegrityError('ledger_cutover_required: Principle ledger cutover required; stop PD and run the one-time migration before retrying.', resolveStateDbPath(workspaceFor(stateDir)));
-  }
-}
-
-/** Opens the sole authoritative store for short row transactions. */
-function withLedgerConnection<T>(stateDir: string, operation: (connection: SqliteConnection) => T): T {
-  const workspaceDir = workspaceFor(stateDir);
-  assertMigrated(stateDir);
-  const connection = new SqliteConnection(workspaceDir);
-  try {
-    ensurePrincipleLedgerSchema(connection);
-    return connection.getDb().transaction(() => {
-      const state = readSqlitePrincipleLedgerState(connection);
-      if (state.availability.status === 'unreadable') throw new LedgerIntegrityError('ledger_unavailable: ' + state.availability.problem, resolveStateDbPath(workspaceDir));
-      return operation(connection);
-    }).immediate();
-  } finally { connection.close(); }
-}
-
 export function readLedgerState(stateDir: string, existingConnection?: SqliteConnection): { ledger: HybridLedgerStore; availability: SqliteLedgerAvailability } {
   const empty = { trainingStore: {}, tree: createEmptyTree() };
   try {
@@ -114,6 +77,7 @@ export function addPrincipleToLedger(stateDir: string, principle: LedgerPrincipl
   return withLedgerConnection(stateDir, connection => addSqlitePrinciple(connection, principle));
 }
 
+// eslint-disable-next-line @typescript-eslint/max-params -- existing API carries optional lifecycle precondition
 export function updatePrinciple(stateDir: string, principleId: string, updates: Partial<LedgerPrinciple>,
   options?: { readonly onlyFromStatus?: readonly PrincipleStatus[] }): LedgerPrinciple {
   assertMigrated(stateDir);
@@ -131,24 +95,6 @@ export function appendReuseEvidence(stateDir: string, principleId: string, entry
 
 export function updatePrincipleValueMetrics(stateDir: string, principleId: string, metrics: PrincipleValueMetrics): PrincipleValueMetrics {
   return withLedgerConnection(stateDir, connection => updateSqlitePrincipleMetrics(connection, principleId, metrics));
-}
-
-/** Recompute deletion in the same row transaction; never save a stale ledger snapshot. */
-export function removeLedgerOrphanReferences(stateDir: string, orphanIdsByPrinciple: Map<string, Set<string>>): { principleId: string; removedIds: string[] }[] {
-  return withLedgerConnection(stateDir, connection => connection.getDb().transaction(() => {
-    const snapshot = readSqlitePrincipleLedgerState(connection);
-    if (snapshot.availability.status === 'unreadable') throw new Error(snapshot.availability.problem);
-    const removed: { principleId: string; removedIds: string[] }[] = [];
-    for (const [principleId, orphanIds] of orphanIdsByPrinciple) {
-      const entry = snapshot.ledger.tree.principles[principleId];
-      if (!entry) continue;
-      const ids = entry.derivedFromPainIds.filter(id => orphanIds.has(id));
-      if (!ids.length) continue;
-      updateSqlitePrinciple(connection, principleId, { updates: { derivedFromPainIds: entry.derivedFromPainIds.filter(id => !orphanIds.has(id)) } });
-      removed.push({ principleId, removedIds: ids });
-    }
-    return removed;
-  }).immediate());
 }
 
 // Independent evidence recovery and candidate coordination retain their existing lock primitive.

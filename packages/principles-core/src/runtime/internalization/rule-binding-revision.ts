@@ -1,4 +1,5 @@
-import { readSqlitePrincipleLedgerState } from '../store/sqlite-principle-ledger-store.js';
+import { readLedgerState } from '../../principle-tree-ledger.js';
+import { resolvePdPath } from '../store/storage-paths.js';
 import type { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import type { CandidateIdentityPort } from './candidate-identity.js';
 import { candidateIdFromDreamerSeed } from '../activation/ledger-identity.js';
@@ -66,7 +67,7 @@ function isOriginalUnstartedBindingPark(diagnosticJson: string | null | undefine
 
 /** Recheck exact review material under the ledger lock and the SQLite write transaction. */
 async function historicalReviewStillMatches(args: RevisionRequest, replay: HistoricalReplay): Promise<boolean> {
-  const state = readSqlitePrincipleLedgerState(args.stateManager.connection);
+  const state = readLedgerState(resolvePdPath(args.stateManager.connection.workspaceDir, 'STATE_DIR'), args.stateManager.connection);
   if (state.availability.status === 'unreadable') return false;
   const { principles, ruleCandidateBindings } = state.ledger.tree;
   const current = ruleCandidateBindings && Object.hasOwn(ruleCandidateBindings, args.candidateId)

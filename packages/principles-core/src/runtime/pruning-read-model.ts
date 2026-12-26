@@ -15,9 +15,11 @@
  */
 import * as path from 'path';
 import * as fs from 'fs';
-import { loadLedger, removeLedgerOrphanReferences } from '../principle-tree-ledger.js';
+import { loadLedger } from '../principle-tree-ledger.js';
 import { DEFAULT_L1_HARD_CAP, validateL1CapConfig } from './l1-hard-cap.js';
 import { SqliteConnection } from './store/sqlite-connection.js';
+import { withLedgerConnection } from './store/principle-ledger-access.js';
+import { readSqlitePrincipleLedgerState, updateSqlitePrinciple } from './store/sqlite-principle-ledger-store.js';
 import { resolveStateDbPath } from './store/storage-paths.js';
 
 // ── Types ───────────────────────────────────────────────────────────────────────
@@ -354,9 +356,20 @@ export interface RemovedOrphanReference {
   removedIds: string[];
 }
 
-export function removeOrphanReferencesFromLedger(
-  stateDir: string,
-  orphanIdsByPrinciple: Map<string, Set<string>>,
-): RemovedOrphanReference[] {
-  return removeLedgerOrphanReferences(stateDir, orphanIdsByPrinciple);
+/** Recompute deletion in the same row transaction; never save a stale ledger snapshot. */
+export function removeOrphanReferencesFromLedger(stateDir: string, orphanIdsByPrinciple: Map<string, Set<string>>): RemovedOrphanReference[] {
+  return withLedgerConnection(stateDir, connection => connection.getDb().transaction(() => {
+    const snapshot = readSqlitePrincipleLedgerState(connection);
+    if (snapshot.availability.status === 'unreadable') throw new Error(snapshot.availability.problem);
+    const removed: { principleId: string; removedIds: string[] }[] = [];
+    for (const [principleId, orphanIds] of orphanIdsByPrinciple) {
+      const entry = snapshot.ledger.tree.principles[principleId];
+      if (!entry) continue;
+      const ids = entry.derivedFromPainIds.filter(id => orphanIds.has(id));
+      if (!ids.length) continue;
+      updateSqlitePrinciple(connection, principleId, { updates: { derivedFromPainIds: entry.derivedFromPainIds.filter(id => !orphanIds.has(id)) } });
+      removed.push({ principleId, removedIds: ids });
+    }
+    return removed;
+  }).immediate());
 }

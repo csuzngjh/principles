@@ -382,6 +382,7 @@ describe('readPrincipleEffectiveness', () => {
     it('includes verified unstamped prompt activation identity, never an ambiguous target', async () => {
       const ws = makeWorkspace();
       ws.seed((db) => {
+        // eslint-disable-next-line @typescript-eslint/max-params -- fixture options exercise existing channel and action matrix
         const seedUnstamped = (id: string, content: object, targetRef: string, channel = 'prompt', action = 'prompt_activate') => {
           db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
             VALUES (?, 'principle', ?, NULL, '[]', 'validated', ?, ?, ?)`).run(`art-${id}`, `task-${id}`, JSON.stringify(content), ACTIVATED_AT, ACTIVATED_AT);

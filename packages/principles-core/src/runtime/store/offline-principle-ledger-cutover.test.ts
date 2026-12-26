@@ -41,6 +41,11 @@ describe('one-time offline principle ledger cutover',()=>{
     const {workspace,source,original}=fixture();const conn=new SqliteConnection(workspace);
     try{importHybridLedgerIntoSqlite(conn,parseHybridLedger(JSON.parse(original)));}finally{conn.close();}
     expect(fs.existsSync(source)).toBe(true);
+    const database = path.join(workspace,'.pd','state.db');
+    const before = fs.readFileSync(database);
+    expect(cutoverOfflinePrincipleLedger(workspace,'dry-run')).toMatchObject({status:'dry_run'});
+    expect(fs.readFileSync(database)).toEqual(before);
+    expect(fs.readFileSync(source,'utf8')).toBe(original);
     expect(cutoverOfflinePrincipleLedger(workspace,'confirmOffline')).toMatchObject({status:'migrated_and_removed',imported:{status:'already_migrated'}});
     expect(fs.existsSync(source)).toBe(false);
   });
@@ -48,10 +53,40 @@ describe('one-time offline principle ledger cutover',()=>{
     const {workspace,source,original}=fixture();const conn=new SqliteConnection(workspace);
     const conflicting=parseHybridLedger(JSON.parse(original));conflicting.tree.principles[principle.id]={...principle,text:'Different approved source'};
     try{importHybridLedgerIntoSqlite(conn,conflicting);}finally{conn.close();}
+    const database=path.join(workspace,'.pd','state.db');const before=fs.readFileSync(database);
+    expect(()=>cutoverOfflinePrincipleLedger(workspace,'dry-run')).toThrow('differs from source');
+    expect(fs.readFileSync(database)).toEqual(before);
+    expect(fs.readFileSync(source,'utf8')).toBe(original);
     expect(()=>cutoverOfflinePrincipleLedger(workspace,'confirmOffline')).toThrow();
     expect(fs.readFileSync(source,'utf8')).toBe(original);
     const reopened = new SqliteConnection({workspaceDir:workspace,readonly:true});
     try { expect(readSqlitePrincipleLedgerState(reopened).ledger.tree.principles[principle.id]?.text).toBe('Different approved source'); } finally { reopened.close(); }
+  });
+  it.each(['','   \r\n\t'])('accepts an explicitly empty legacy source %j with empty destination',original=>{
+    const {workspace,source}=fixture();fs.writeFileSync(source,original);
+    expect(cutoverOfflinePrincipleLedger(workspace,'confirmOffline')).toMatchObject({status:'migrated_and_removed',principlesCount:0});
+    expect(fs.existsSync(source)).toBe(false);
+  });
+  it('never replaces nonempty SQLite with an empty legacy file',()=>{
+    const {workspace,source,original}=fixture();const conn=new SqliteConnection(workspace);
+    try{importHybridLedgerIntoSqlite(conn,parseHybridLedger(JSON.parse(original)));}finally{conn.close();}
+    fs.writeFileSync(source,'  ');
+    expect(()=>cutoverOfflinePrincipleLedger(workspace,'confirmOffline')).toThrow();
+    expect(fs.readFileSync(source,'utf8')).toBe('  ');
+    const reopened=new SqliteConnection({workspaceDir:workspace,readonly:true});
+    try{expect(readSqlitePrincipleLedgerState(reopened).ledger.tree.principles[principle.id]).toEqual(principle);}finally{reopened.close();}
+  });
+  it('refuses a destination containing only historical extension data', () => {
+    const { workspace, source, original } = fixture();
+    const conn = new SqliteConnection(workspace);
+    try { conn.getDb().prepare("INSERT INTO principle_ledger_meta(key,value,updated_at) VALUES ('historical_projection',?,?)")
+      .run(JSON.stringify({ trainingStore: {}, tree: { extension: { preserve: 'owner data' } } }), timestamp);
+    } finally { conn.close(); }
+    expect(() => cutoverOfflinePrincipleLedger(workspace, 'confirmOffline')).toThrow(/nonempty/);
+    expect(fs.readFileSync(source, 'utf8')).toBe(original);
+    const reopened = new SqliteConnection({ workspaceDir: workspace, readonly: true });
+    try { expect(readSqlitePrincipleLedgerState(reopened).ledger.tree.extension).toEqual({ preserve: 'owner data' }); }
+    finally { reopened.close(); }
   });
   it.each([42,{_tree:42},{_tree:{principles:{invalid:'not a principle'}}}])('rejects malformed source %j before DB creation',raw=>{
     const {workspace,source,original}=fixture(raw);

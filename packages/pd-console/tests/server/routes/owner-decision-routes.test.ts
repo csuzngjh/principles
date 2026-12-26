@@ -371,21 +371,15 @@ describe('T12 — multi-channel / multi-revision subject folding', () => {
     expect(data.availableActions.some((action: { key: string }) => action.key === 'reject:apr-d-hook')).toBe(true);
   });
 
-  it('Codex P2 — missing principle_applications table surfaces as an UNAVAILABLE source, not available-zero', async () => {
+  it('Codex P2 — corrupt canonical state.db refuses decision instead of producing detached ledger facts or available-zero', async () => {
     seedWorkspace();
-    // Drop the applications table behind the model's back (damaged workspace).
     const conn = new SqliteConnection({ workspaceDir, readonly: false });
     conn.getDb().prepare('DROP TABLE principle_applications').run();
     conn.close();
     const res = response();
     await handleOwnerDecisionViewRoute({ req: request(), res, workspaceDir, featureFlags: enableFlag(true), now: () => AS_OF, subPath: '/prin-b/owner-decision-view' });
-    expect(res.statusCode).toBe(200);
-    const data = JSON.parse(res.body).data;
-    const stateRead = data.sourceReads.find((read: { source: string }) => read.source === 'state.db');
-    expect(stateRead?.status).toBe('unavailable');
-    expect(stateRead?.reason).toContain('state.db schema baseline is incompatible');
-    // Counts are unknown because the whole incompatible state.db is unavailable.
-    expect(data.sourceReadStatus).toBe('partial');
+    expect(res.statusCode).toBe(503);
+    expect(JSON.parse(res.body)).toMatchObject({ success:false, error:'ledger_unavailable', nextAction:'check_principle_ledger' });
   });
 });
 

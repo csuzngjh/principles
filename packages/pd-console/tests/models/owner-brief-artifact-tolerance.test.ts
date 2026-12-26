@@ -100,6 +100,7 @@ describe('governance projection', () => {
     seed();
     const without = await facts();
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    writeLedger();
     seed({ brief: 'unlinked' });
     const withBrief = await facts();
     expect(withBrief).toEqual(without);
@@ -111,6 +112,7 @@ describe('governance projection', () => {
     seed();
     const without = await facts();
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    writeLedger();
     seed({ brief: 'runner' });
     const withBrief = await facts();
     expect(withBrief).toEqual(without);
@@ -127,6 +129,7 @@ describe('governance projection', () => {
     seed();
     const without = await facts();
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    writeLedger();
     seed({ brief: 'lineage' });
     const edged = await facts();
     expect(edged.lineage.artifactIds).toContain('brief-artifact');
@@ -157,6 +160,7 @@ describe('Owner decision view', () => {
     seed();
     const without = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    writeLedger();
     seed({ brief: 'unlinked' });
     const withBrief = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     expect(withBrief).toEqual(without);
@@ -166,6 +170,7 @@ describe('Owner decision view', () => {
     seed();
     const without = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    writeLedger();
     seed({ brief: 'runner' });
     const withBrief = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     expect(withBrief).toEqual(without);
@@ -177,6 +182,7 @@ describe('Owner decision view', () => {
     seed();
     const without = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    writeLedger();
     seed({ brief: 'linked' });
     const linked = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     expect(linked).toEqual(without);

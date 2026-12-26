@@ -847,6 +847,32 @@ export function appendSqliteRuleCandidateBindingRevision(
   return { inserted: result.changes > 0 };
 }
 
+/** Compare parsed historical values, not property order or undefined optional keys. */
+export function ledgerEquivalent(left: HybridLedgerStore, right: HybridLedgerStore): boolean {
+  const canonical = (store: HybridLedgerStore): unknown => {
+    const { ruleCandidateBindings, ...tree } = store.tree;
+    return JSON.parse(JSON.stringify({ trainingStore: store.trainingStore, tree: {
+      ...tree,
+      ...(Object.keys(ruleCandidateBindings ?? {}).length ? { ruleCandidateBindings } : {}),
+    } }));
+  };
+  return isDeepStrictEqual(canonical(left), canonical(right));
+}
+
+/** One predicate for offline preflight and the actual immediate import transaction. */
+export function assessSqliteLedgerDestination(connection: SqliteConnection, source: HybridLedgerStore): 'empty' | 'identical' {
+  const current = readSqlitePrincipleLedgerState(connection);
+  if (current.availability.status === 'unreadable') throw new Error(current.availability.problem);
+  if (ledgerEquivalent(current.ledger, source)) return 'identical';
+  const marker = hasTable(connection, 'principle_ledger_meta')
+    ? connection.getDb().prepare("SELECT value FROM principle_ledger_meta WHERE key = 'json_migrated_at' LIMIT 1").get()
+    : undefined;
+  if (!ledgerEquivalent(current.ledger, { trainingStore: {}, tree: createEmptyTree() }) || marker !== undefined) {
+    throw new Error('Ledger migration destination is nonempty and differs from source');
+  }
+  return 'empty';
+}
+
 /**
  * One-time idempotent offline import from a validated `HybridLedgerStore`
  * inside a `BEGIN IMMEDIATE` transaction.
@@ -865,25 +891,11 @@ export function importHybridLedgerIntoSqlite(
   const upsertMeta = db.prepare(UPSERT_META_SQL);
 
   const tx = db.transaction((): ImportHybridLedgerResult => {
-    const marker = db
-      .prepare("SELECT value FROM principle_ledger_meta WHERE key = 'json_migrated_at' LIMIT 1")
-      .get() as { value?: unknown } | undefined;
-    const current = readSqlitePrincipleLedgerState(connection);
-    if (current.availability.status === 'unreadable') throw new Error(current.availability.problem);
-    const existing = current.ledger;
-    const empty = Object.keys(existing.tree.principles).length === 0
-      && Object.keys(existing.tree.metrics).length === 0
-      && Object.keys(existing.tree.ruleCandidateBindings ?? {}).length === 0
-      && Object.keys(existing.trainingStore).length === 0
-      && Object.keys(existing.tree.rules).length === 0
-      && Object.keys(existing.tree.implementations).length === 0
-      && existing.tree.lastUpdated === new Date(0).toISOString();
-    if (ledgerEquivalent(existing, store)) {
+    if (assessSqliteLedgerDestination(connection, store) === 'identical') {
       return { status: 'already_migrated', principlesCount: Object.keys(store.tree.principles).length,
         metricsCount: Object.keys(store.tree.metrics).length, bindingsCount: Object.keys(store.tree.ruleCandidateBindings ?? {}).length,
         bindingRevisionsCount: Object.values(store.tree.ruleCandidateBindings ?? {}).reduce((sum, b) => sum + b.revisions.length, 0) };
     }
-    if (!empty || typeof marker?.value === 'string') throw new Error('Ledger migration destination is nonempty and differs from source');
 
     let principlesCount = 0;
     let metricsCount = 0;
@@ -947,16 +959,4 @@ export function importHybridLedgerIntoSqlite(
   });
 
   return tx.immediate();
-}
-
-/** Compare parsed historical values, not property order or undefined optional keys. */
-export function ledgerEquivalent(left: HybridLedgerStore, right: HybridLedgerStore): boolean {
-  const canonical = (store: HybridLedgerStore): unknown => {
-    const { ruleCandidateBindings, ...tree } = store.tree;
-    return JSON.parse(JSON.stringify({ trainingStore: store.trainingStore, tree: {
-      ...tree,
-      ...(Object.keys(ruleCandidateBindings ?? {}).length ? { ruleCandidateBindings } : {}),
-    } }));
-  };
-  return isDeepStrictEqual(canonical(left), canonical(right));
 }

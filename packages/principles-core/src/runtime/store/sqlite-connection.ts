@@ -983,12 +983,12 @@ export class SqliteConnection {
     }
   }
 
-  close(): void {
+  close(options?: { checkpoint?: boolean }): void {
     if (!this.db) return;
     try {
       // A pending transaction must be released (rolled back by close), not
       // checkpointed. A failed checkpoint must never skip closing the handle.
-      if (!this.readonlyMode && !this.db.inTransaction) this.db.pragma('wal_checkpoint(TRUNCATE)');
+      if (options?.checkpoint !== false && !this.readonlyMode && !this.db.inTransaction) this.db.pragma('wal_checkpoint(TRUNCATE)');
     } catch { /* best effort checkpoint */ }
     finally {
       try { this.db.close(); } catch { /* best effort close */ }

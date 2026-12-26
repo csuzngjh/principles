@@ -16,8 +16,8 @@ import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact
 
 export const MAX_APPROVED_RULE_REVISION_FEEDBACK_LENGTH = 4000;
 export interface ApprovedRuleRevisionLedger extends CandidateIdentityPort {
-  /** Canonical ledger lock held until the synchronous SQLite CAS returns. */
-  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T, connection?: RuntimeStateManager['connection']): T;
+  /** Canonical identity and synchronous CAS share the supplied SQLite connection. */
+  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T, connection: RuntimeStateManager['connection']): T;
 }
 interface RevisionBaseArgs {
   readonly stateManager: RuntimeStateManager;

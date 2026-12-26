@@ -1,4 +1,4 @@
-import { seedSqliteLedger, corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
+import { corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 /**
  * Trusted router context evidence tests (PRI-1146 / SPEC v0.6 §5).
  *
