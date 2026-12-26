@@ -20,6 +20,8 @@ import {
 // Phase 7.2 P1-02: the async lock twin is INTERNAL to core (relative import;
 // not on the package exports map) - an in-core consumer never widens the
 // public surface.
+import { withLedgerConnection } from '../store/principle-ledger-access.js';
+import { tryAppendExactReuseEvidence } from '../store/sqlite-principle-ledger-store.js';
 import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { withLockAsync, type LockOptions } from '../../ledger-file-lock.js';
 import { isCanonicalBindingPrincipleId } from '../principle-tree/rule-candidate-binding.js';
@@ -364,6 +366,10 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
   async mutateRuleCandidateBinding(input: RuleCandidateBindingMutation): Promise<RuleCandidateBindingMutationResult> {
     // Revocation intentionally never calls candidate sources, even after source deletion.
     return mutateRuleCandidateBinding(this.#stateDir, input, this.#reviewSources ?? { loadCandidateMaterial: async () => null });
+  }
+
+  tryAppendExactReuseEvidence(text: string, evidence: ReuseEvidenceEntry): { principleId: string; evidence: ReuseEvidenceEntry } | null {
+    return withLedgerConnection(this.#stateDir, connection => tryAppendExactReuseEvidence(connection, text, evidence));
   }
 
   writeProbationEntry(entry: LedgerPrincipleEntry): LedgerPrincipleEntry {

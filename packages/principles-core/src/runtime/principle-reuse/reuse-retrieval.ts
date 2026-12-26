@@ -10,6 +10,8 @@
  * @see docs/archive/specs/PRI-917-reuse-before-create-v0.1.md (SPEC v0.2)
  */
 
+import { normalizePrincipleText } from '../../principle-text-normalization.js';
+import { findExactDuplicatePrinciple } from '../store/sqlite-principle-ledger-store.js';
 import { loadLedger } from '../../principle-tree-ledger.js';
 import { isPrincipleLedgerEligibleKind } from '../store/candidate/recommendation-kind-resolver.js';
 import { PRINCIPLE_STATUSES } from '../types/principle-enums.js';
@@ -98,4 +100,11 @@ export function buildReuseShortlist(
     };
   }
   return selectReuseShortlist(input, readReusablePrinciples(stateDir), shortlistOptions);
+}
+
+/** One canonical snapshot for the exact-match hint and existing semantic shortlist. */
+export function buildIntakeReuseShortlist(input: ReuseCandidateInput, stateDir: string): { exactMatch: boolean; shortlist: ReuseShortlist } {
+  const principles = readReusablePrinciples(stateDir);
+  const exactMatch = findExactDuplicatePrinciple(principles, normalizePrincipleText(input.text)) !== null;
+  return { exactMatch, shortlist: selectReuseShortlist(input, principles) };
 }
