@@ -24,6 +24,7 @@ import {
   type PainEvidenceEntry,
   type PainCorrectionEvidence,
   type TraceTimelineEntry,
+  DecisionChainDiagnosisEvidenceSchema,
   DiagnosticianContextPayloadSchema,
   validateFullTracePayload,
   sanitizeFullTracePayload,
@@ -130,6 +131,15 @@ function resolveDiagnosticianHostKind(value: string | undefined): 'openclaw' | '
   return value === 'openclaw' || value === 'codex' || value === 'workbuddy' ? value : undefined;
 }
 
+export interface DecisionChainEvidenceReader {
+  readForDecisionPoint(input: {
+    hostKind?: string;
+    projectWorkspacePath: string;
+    hostSessionId: string;
+    decisionPointAt: string;
+  }): unknown | undefined;
+}
+
 // ── SqliteContextAssembler ──
 
 export class SqliteContextAssembler implements ContextAssembler {
@@ -149,16 +159,24 @@ export class SqliteContextAssembler implements ContextAssembler {
        * exact R2 gap this option exists to close.
        */
       sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
+      /**
+       * SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 §4.3: optional read-only port
+       * returning time-isolated mode-declaration / decision-chain evidence at
+       * the decision boundary. Never mutates `conversationWindow`.
+       */
+      decisionChainEvidenceReader?: DecisionChainEvidenceReader;
     },
   ) {
     this.sourceTraceLocator = options?.sourceTraceLocator;
     this.trajectoryTurnReader = options?.trajectoryTurnReader;
     this.sourceMaterialAuthorization = options?.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
+    this.decisionChainEvidenceReader = options?.decisionChainEvidenceReader;
   }
 
   private readonly sourceTraceLocator?: SourceTraceLocator;
   private readonly trajectoryTurnReader?: TrajectoryTurnReader;
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
+  private readonly decisionChainEvidenceReader?: DecisionChainEvidenceReader;
 
   async assemble(taskId: string): Promise<DiagnosticianContextPayload> {
     const task = await this.taskStore.getTask(taskId);
@@ -637,6 +655,44 @@ export class SqliteContextAssembler implements ContextAssembler {
       ));
     }
 
+    // SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 §4.3: attach optional read-only
+    // time-isolated decision-chain evidence when the host port is wired.
+    // Never mutates conversationWindow; uses the validated decisionBoundaryAt
+    // (or task creation time when uncorroborated) so post-correction boundaries
+    // never leak into the reader.
+    let decisionChainEvidence: DiagnosticianContextPayload['decisionChainEvidence'];
+    const evidenceDecisionPointAt = decisionBoundaryAt ?? dt.createdAt;
+    if (
+      !unresolvedMcpTarget
+      && this.decisionChainEvidenceReader !== undefined
+      && typeof dt.sessionIdHint === 'string'
+      && dt.sessionIdHint.length > 0
+      && dt.workspaceDir !== '<unknown>'
+      && parseIsoTimestampMs(evidenceDecisionPointAt) !== null
+    ) {
+      try {
+        const rawEvidence = this.decisionChainEvidenceReader.readForDecisionPoint({
+          ...(diagnosisTarget.hostKind !== undefined ? { hostKind: diagnosisTarget.hostKind } : {}),
+          projectWorkspacePath: dt.workspaceDir,
+          hostSessionId: dt.sessionIdHint,
+          decisionPointAt: evidenceDecisionPointAt,
+        });
+        if (rawEvidence !== undefined) {
+          if (Value.Check(DecisionChainDiagnosisEvidenceSchema, rawEvidence)) {
+            decisionChainEvidence = rawEvidence;
+          } else {
+            ambiguityNotes.push(
+              'decision_chain_evidence_invalid: reader returned payload that did not match DecisionChainDiagnosisEvidenceSchema; omitted',
+            );
+          }
+        }
+      } catch (err) {
+        ambiguityNotes.push(
+          `decision_chain_evidence_unavailable: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     // Compute contextHash after trajectory fallback and visibility tagging so it
     // reflects the final serialized conversationWindow (CR-11).
     const serialized = JSON.stringify(conversationEntries);
@@ -656,6 +712,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       conversationWindow: conversationEntries,
       ambiguityNotes: ambiguityNotes.length > 0 ? ambiguityNotes : undefined,
       fullTrace,
+      ...(decisionChainEvidence !== undefined ? { decisionChainEvidence } : {}),
     };
 
     if (!Value.Check(DiagnosticianContextPayloadSchema, payload)) {

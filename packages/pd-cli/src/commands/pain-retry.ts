@@ -695,6 +695,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       intentDocReader: hostDeps.intentDocReader,
       trajectoryTurnReader: hostDeps.trajectoryTurnReader,
       sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
+      decisionChainEvidenceReader: hostDeps.decisionChainEvidenceReader,
       telemetrySink: hostDeps.telemetrySink,
     });
     const { runner } = bundle;

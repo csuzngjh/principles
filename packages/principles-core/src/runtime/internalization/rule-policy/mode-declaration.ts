@@ -1,6 +1,6 @@
 /**
- * Mode declaration (ModeDeclarationV1) and Waiver (WaiverV1) structural
- * validation (Requirement 3; design.md §3).
+ * Mode declaration (ModeDeclarationV2) and Waiver (WaiverV1) structural
+ * validation (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §3).
  *
  * Pure module, no I/O. Inputs are untrusted `unknown`; every rejection carries
  * the path of the offending field and a reason. Per-act output validation is
@@ -12,14 +12,36 @@ import {
   type ValidationError,
 } from './cognitive-acts.js';
 import { isWithinPrefix, toPolicyPathKey } from './rule-policy-paths.js';
+import { LEDGER_PRINCIPLE_ID_RE, normalizePrincipleId } from '../../principle-id-normalize.js';
+
+export { LEDGER_PRINCIPLE_ID_RE, normalizePrincipleId };
 
 export type SituationClass = 'routine' | 'substantial' | 'high_stakes' | 'blocked' | 'closing';
 
-export interface ModeDeclarationV1 {
-  version: 1;
+export interface PrincipleReference {
+  /** Referenced principle id (directly from prompt `<directive id="...">` or workspace principle id). */
+  principleId: string;
+  /** `true` when this principle was consciously yielded due to tension/conflict; omitted or `false` otherwise. */
+  overridden?: boolean;
+}
+
+export interface DecisionBasisV1 {
+  /** PD principles grounding this decision; explicitly `[]` when none apply. */
+  principles: PrincipleReference[];
+  /** Brief decision rationale (trimmed length 10..500 characters). */
+  rationale: string;
+  /** Required when any entry in `principles` has `overridden: true` (trimmed length 1..400 characters). */
+  conflictResolution?: string;
+  /** Allowed to be `true` only when `acts` contains neither `scope` nor `escalate`. */
+  readOnly?: boolean;
+}
+
+export interface ModeDeclarationV2 {
+  version: 2;
   situation: { class: SituationClass; reason: string };
   mode: string;
   acts: Partial<Record<CognitiveActId, unknown>>;
+  decisionBasis: DecisionBasisV1;
 }
 
 export interface WaiverV1 {
@@ -35,7 +57,7 @@ export interface ModeDeclarationContext {
 }
 
 export type ModeDeclarationOutcome =
-  | { ok: true; declaration: ModeDeclarationV1 }
+  | { ok: true; declaration: ModeDeclarationV2 }
   | { ok: false; errors: readonly ValidationError[] };
 
 export type WaiverOutcome =
@@ -51,8 +73,17 @@ const SITUATION_REASON_MAX = 500;
 const MODE_MAX = 40;
 const RULE_ID_MAX = 200;
 const RULE_ID_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const DECISION_BASIS_PRINCIPLES_MAX = 8;
+const PRINCIPLE_ID_MIN = 1;
+const PRINCIPLE_ID_MAX = 120;
+const RATIONALE_MIN = 10;
+const RATIONALE_MAX = 500;
+const CONFLICT_RESOLUTION_MIN = 1;
+const CONFLICT_RESOLUTION_MAX = 400;
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
-const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set(['version', 'situation', 'mode', 'acts']);
+const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set(['version', 'situation', 'mode', 'acts', 'decisionBasis']);
+const DECISION_BASIS_KEYS: ReadonlySet<string> = new Set(['principles', 'rationale', 'conflictResolution', 'readOnly']);
+const PRINCIPLE_REF_KEYS: ReadonlySet<string> = new Set(['principleId', 'overridden']);
 function isActId(key: string): key is CognitiveActId {
   return Object.hasOwn(COGNITIVE_ACTS, key);
 }
@@ -117,7 +148,135 @@ function measureSerialized(value: unknown): { ok: true; bytes: number } | { ok: 
   return { ok: true, bytes: Buffer.byteLength(json, 'utf8') };
 }
 
-export function validateModeDeclarationV1(value: unknown, ctx: ModeDeclarationContext): ModeDeclarationOutcome {
+function validateDecisionBasis(
+  raw: unknown,
+  rawActs: unknown,
+  errors: ValidationError[],
+): DecisionBasisV1 | null {
+  if (!isPlainRecord(raw)) {
+    errors.push({ path: 'decisionBasis', message: `expected an object, got ${describeType(raw)}` });
+    return null;
+  }
+  checkKeys(raw, { allowed: DECISION_BASIS_KEYS, prefix: 'decisionBasis' }, errors);
+
+  let principles: PrincipleReference[] | null = null;
+  let hasOverridden = false;
+  if (!Object.hasOwn(raw, 'principles')) {
+    errors.push({ path: 'decisionBasis.principles', message: 'required field is missing' });
+  } else if (!Array.isArray(raw.principles)) {
+    errors.push({ path: 'decisionBasis.principles', message: `expected an array, got ${describeType(raw.principles)}` });
+  } else {
+    const entries: unknown[] = raw.principles;
+    if (entries.length > DECISION_BASIS_PRINCIPLES_MAX) {
+      errors.push({
+        path: 'decisionBasis.principles',
+        message: `must contain at most ${DECISION_BASIS_PRINCIPLES_MAX} entries, got ${entries.length}`,
+      });
+    }
+    const seenIds = new Set<string>();
+    const validEntries: PrincipleReference[] = [];
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      const entryPath = `decisionBasis.principles[${index}]`;
+      if (!isPlainRecord(entry)) {
+        errors.push({ path: entryPath, message: `expected an object, got ${describeType(entry)}` });
+        continue;
+      }
+      checkKeys(entry, { allowed: PRINCIPLE_REF_KEYS, prefix: entryPath }, errors);
+      let principleId: string | null = null;
+      if (!Object.hasOwn(entry, 'principleId')) {
+        errors.push({ path: `${entryPath}.principleId`, message: 'required field is missing' });
+      } else {
+        const checkedId = checkString(
+          entry.principleId,
+          { path: `${entryPath}.principleId`, min: PRINCIPLE_ID_MIN, max: PRINCIPLE_ID_MAX },
+          errors,
+        );
+        if (checkedId !== null) {
+          const normalized = normalizePrincipleId(checkedId);
+          if (seenIds.has(normalized)) {
+            errors.push({ path: `${entryPath}.principleId`, message: `duplicate principleId "${normalized}"` });
+          } else {
+            seenIds.add(normalized);
+            principleId = normalized;
+          }
+        }
+      }
+      let overridden: boolean | undefined;
+      if (Object.hasOwn(entry, 'overridden')) {
+        if (typeof entry.overridden !== 'boolean') {
+          errors.push({
+            path: `${entryPath}.overridden`,
+            message: `expected a boolean, got ${describeType(entry.overridden)}`,
+          });
+        } else {
+          ({ overridden } = entry);
+          if (overridden) hasOverridden = true;
+        }
+      }
+      if (principleId !== null) {
+        validEntries.push(overridden === undefined ? { principleId } : { principleId, overridden });
+      }
+    }
+    principles = validEntries;
+  }
+
+  let rationale: string | null = null;
+  if (!Object.hasOwn(raw, 'rationale')) {
+    errors.push({ path: 'decisionBasis.rationale', message: 'required field is missing' });
+  } else {
+    rationale = checkString(
+      raw.rationale,
+      { path: 'decisionBasis.rationale', min: RATIONALE_MIN, max: RATIONALE_MAX },
+      errors,
+    );
+  }
+
+  let conflictResolution: string | undefined;
+  if (Object.hasOwn(raw, 'conflictResolution')) {
+    const checked = checkString(
+      raw.conflictResolution,
+      { path: 'decisionBasis.conflictResolution', min: CONFLICT_RESOLUTION_MIN, max: CONFLICT_RESOLUTION_MAX },
+      errors,
+    );
+    if (checked !== null) conflictResolution = checked;
+  } else if (hasOverridden) {
+    errors.push({
+      path: 'decisionBasis.conflictResolution',
+      message: 'required when any principle has overridden: true',
+    });
+  }
+
+  let readOnly: boolean | undefined;
+  if (Object.hasOwn(raw, 'readOnly')) {
+    if (typeof raw.readOnly !== 'boolean') {
+      errors.push({
+        path: 'decisionBasis.readOnly',
+        message: `expected a boolean, got ${describeType(raw.readOnly)}`,
+      });
+    } else {
+      ({ readOnly } = raw);
+      if (
+        readOnly
+        && isPlainRecord(rawActs)
+        && (Object.hasOwn(rawActs, 'scope') || Object.hasOwn(rawActs, 'escalate'))
+      ) {
+        errors.push({
+          path: 'decisionBasis.readOnly',
+          message: 'cannot be true when acts contains scope or escalate',
+        });
+      }
+    }
+  }
+
+  if (principles === null || rationale === null) return null;
+  const basis: DecisionBasisV1 = { principles, rationale };
+  if (conflictResolution !== undefined) basis.conflictResolution = conflictResolution;
+  if (readOnly !== undefined) basis.readOnly = readOnly;
+  return basis;
+}
+
+export function validateModeDeclarationV2(value: unknown, ctx: ModeDeclarationContext): ModeDeclarationOutcome {
   if (!isPlainRecord(value)) {
     return { ok: false, errors: [{ path: '$', message: `expected an object, got ${describeType(value)}` }] };
   }
@@ -136,11 +295,11 @@ export function validateModeDeclarationV1(value: unknown, ctx: ModeDeclarationCo
     if (!Object.hasOwn(value, key)) errors.push({ path: key, message: 'required field is missing' });
   }
 
-  if (Object.hasOwn(value, 'version') && value.version !== 1) {
-    errors.push({ path: 'version', message: 'must be 1' });
+  if (Object.hasOwn(value, 'version') && value.version !== 2) {
+    errors.push({ path: 'version', message: 'must be 2' });
   }
 
-  let situation: ModeDeclarationV1['situation'] | null = null;
+  let situation: ModeDeclarationV2['situation'] | null = null;
   if (Object.hasOwn(value, 'situation')) {
     const { situation: raw } = value;
     if (!isPlainRecord(raw)) {
@@ -169,12 +328,12 @@ export function validateModeDeclarationV1(value: unknown, ctx: ModeDeclarationCo
   if (Object.hasOwn(value, 'mode')) mode = checkString(value.mode, { path: 'mode', min: 1, max: MODE_MAX }, errors);
 
   const acts: Partial<Record<CognitiveActId, unknown>> = {};
+  const rawActs: unknown = Object.hasOwn(value, 'acts') ? value.acts : undefined;
   if (Object.hasOwn(value, 'acts')) {
-    const { acts: raw } = value;
-    if (!isPlainRecord(raw)) {
-      errors.push({ path: 'acts', message: `expected an object, got ${describeType(raw)}` });
+    if (!isPlainRecord(rawActs)) {
+      errors.push({ path: 'acts', message: `expected an object, got ${describeType(rawActs)}` });
     } else {
-      const keys = Object.keys(raw);
+      const keys = Object.keys(rawActs);
       if (keys.length === 0) errors.push({ path: 'acts', message: 'must contain at least one act' });
       for (const key of keys) {
         if (FORBIDDEN_KEYS.has(key)) {
@@ -182,13 +341,13 @@ export function validateModeDeclarationV1(value: unknown, ctx: ModeDeclarationCo
         } else if (!isActId(key)) {
           errors.push({ path: `acts.${key}`, message: `unknown act id; expected one of: ${ACT_IDS.join(', ')}` });
         } else {
-          const outcome = COGNITIVE_ACTS[key].validateOutput(raw[key], {
+          const outcome = COGNITIVE_ACTS[key].validateOutput(rawActs[key], {
             projectRoot: ctx.projectRoot,
             platform: ctx.platform,
             requiredCustomCheckIds: ctx.requiredCustomCheckIds?.[key] ?? [],
           });
           if (outcome.ok) {
-            acts[key] = raw[key];
+            acts[key] = rawActs[key];
           } else {
             for (const error of outcome.errors) {
               const path = error.path === '$' ? `acts.${key}` : `acts.${key}.${error.path}`;
@@ -200,10 +359,15 @@ export function validateModeDeclarationV1(value: unknown, ctx: ModeDeclarationCo
     }
   }
 
-  if (errors.length > 0 || situation === null || mode === null) {
+  let decisionBasis: DecisionBasisV1 | null = null;
+  if (Object.hasOwn(value, 'decisionBasis')) {
+    decisionBasis = validateDecisionBasis(value.decisionBasis, rawActs, errors);
+  }
+
+  if (errors.length > 0 || situation === null || mode === null || decisionBasis === null) {
     return { ok: false, errors };
   }
-  return { ok: true, declaration: { version: 1, situation, mode, acts } };
+  return { ok: true, declaration: { version: 2, situation, mode, acts, decisionBasis } };
 }
 
 export const MODE_DECLARATION_DIR_KEY = '.principles/modes';
@@ -272,7 +436,7 @@ export function validateWaiverV1(value: unknown): WaiverOutcome {
 }
 
 /** `acts.scope.inScope` as stored by the registration, or null when absent or malformed. */
-export function extractScopeInScope(declaration: ModeDeclarationV1): readonly string[] | null {
+export function extractScopeInScope(declaration: ModeDeclarationV2): readonly string[] | null {
   const { scope } = declaration.acts;
   if (!isPlainRecord(scope) || !Object.hasOwn(scope, 'inScope')) return null;
   const { inScope } = scope;
@@ -288,6 +452,6 @@ export function extractScopeInScope(declaration: ModeDeclarationV1): readonly st
 }
 
 /** Act ids present in the declaration, in registry order. */
-export function summarizeActIds(declaration: ModeDeclarationV1): readonly CognitiveActId[] {
+export function summarizeActIds(declaration: ModeDeclarationV2): readonly CognitiveActId[] {
   return ACT_IDS.filter((id) => Object.hasOwn(declaration.acts, id));
 }

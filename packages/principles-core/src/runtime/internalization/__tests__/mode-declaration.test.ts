@@ -3,8 +3,9 @@ import {
   extractScopeInScope,
   isDeclarationFilePath,
   MODE_DECLARATION_MAX_BYTES,
+  normalizePrincipleId,
   summarizeActIds,
-  validateModeDeclarationV1,
+  validateModeDeclarationV2,
   validateWaiverV1,
   type ModeDeclarationContext,
 } from '../rule-policy/mode-declaration.js';
@@ -22,38 +23,159 @@ function emptyRequired(): Record<'clarify' | 'investigate' | 'weigh' | 'anticipa
   return { clarify: [], investigate: [], weigh: [], anticipate: [], diagnose: [], scope: [], verify: [], escalate: [] };
 }
 
+const DEFAULT_BASIS = {
+  principles: [{ principleId: 'p-1' }],
+  rationale: 'Based on active workspace principles and current task scope.',
+};
+
 function base(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    version: 1,
+    version: 2,
     situation: { class: 'substantial', reason: 'multi-file change' },
     mode: 'plan',
     acts: { investigate },
+    decisionBasis: DEFAULT_BASIS,
     ...overrides,
   };
 }
 
 function paths(value: unknown, c: ModeDeclarationContext = ctx): string[] {
-  const outcome = validateModeDeclarationV1(value, c);
+  const outcome = validateModeDeclarationV2(value, c);
   return outcome.ok ? [] : outcome.errors.map((error) => error.path);
 }
 
-describe('validateModeDeclarationV1', () => {
-  it('accepts a single-act declaration and returns it unchanged', () => {
+describe('validateModeDeclarationV2', () => {
+  it('accepts a single-act V2 declaration and returns it unchanged', () => {
     const input = base();
-    const outcome = validateModeDeclarationV1(input, ctx);
+    const outcome = validateModeDeclarationV2(input, ctx);
     expect(outcome.ok).toBe(true);
     if (outcome.ok) expect(outcome.declaration).toEqual(input);
   });
 
+  it('accepts principles: [], overridden: true with conflictResolution, and readOnly: true without scope/escalate', () => {
+    const emptyPrinciples = validateModeDeclarationV2(base({
+      decisionBasis: { principles: [], rationale: 'No workspace principle directly applies here.' },
+    }), ctx);
+    expect(emptyPrinciples.ok).toBe(true);
+
+    const overridden = validateModeDeclarationV2(base({
+      decisionBasis: {
+        principles: [{ principleId: 'p-1', overridden: true }, { principleId: 'p-2', overridden: false }],
+        rationale: 'Owner explicitly instructed a narrower emergency hotfix.',
+        conflictResolution: 'Deferred p-1 cleanup to a follow-up PR per Owner direction.',
+      },
+    }), ctx);
+    expect(overridden.ok).toBe(true);
+
+    const readOnly = validateModeDeclarationV2(base({
+      mode: 'diagnose',
+      acts: { diagnose: { symptom: 's', reproduction: 'r', hypotheses: [{ cause: 'c', check: 'k' }], nextStep: 'n' } },
+      decisionBasis: { principles: [], rationale: 'Read-only investigation before any code edit.', readOnly: true },
+    }), ctx);
+    expect(readOnly.ok).toBe(true);
+  });
+
+  it('normalizes UUID principleIds to lowercase and rejects case-insensitive duplicates', () => {
+    const upper = '123E4567-E89B-12D3-A456-426614174000';
+    const lower = upper.toLowerCase();
+    expect(normalizePrincipleId(`  ${upper}  `)).toBe(lower);
+    expect(normalizePrincipleId('  custom-id  ')).toBe('custom-id');
+
+    const normalized = validateModeDeclarationV2(base({
+      decisionBasis: {
+        principles: [{ principleId: `  ${upper}  ` }],
+        rationale: 'Normalized UUID should be stored in lowercase.',
+      },
+    }), ctx);
+    expect(normalized.ok).toBe(true);
+    if (normalized.ok) expect(normalized.declaration.decisionBasis.principles).toEqual([{ principleId: lower }]);
+
+    expect(paths(base({
+      decisionBasis: {
+        principles: [{ principleId: upper }, { principleId: lower }],
+        rationale: 'Duplicate UUID in different casing must fail.',
+      },
+    }))).toEqual(['decisionBasis.principles[1].principleId']);
+  });
+
+  it('rejects missing decisionBasis, missing/short/long rationale, >8 principles, and invalid optional fields', () => {
+    const { decisionBasis: _omitted, ...noBasis } = base();
+    expect(paths(noBasis)).toContain('decisionBasis');
+    expect(paths(base({ decisionBasis: { principles: [] } }))).toContain('decisionBasis.rationale');
+    expect(paths(base({ decisionBasis: { principles: [], rationale: '   123456789   ' } }))).toEqual(['decisionBasis.rationale']);
+    expect(paths(base({ decisionBasis: { principles: [], rationale: 'x'.repeat(10) } }))).toEqual([]);
+    expect(paths(base({ decisionBasis: { principles: [], rationale: 'x'.repeat(500) } }))).toEqual([]);
+    expect(paths(base({ decisionBasis: { principles: [], rationale: 'x'.repeat(501) } }))).toEqual(['decisionBasis.rationale']);
+
+    const ninePrinciples = Array.from({ length: 9 }, (_, i) => ({ principleId: `p-${i}` }));
+    expect(paths(base({ decisionBasis: { principles: ninePrinciples, rationale: 'Too many principles listed here.' } }))).toEqual(['decisionBasis.principles']);
+
+    expect(paths(base({
+      decisionBasis: {
+        principles: [{ principleId: 'p-1', overridden: true }],
+        rationale: 'Overriding a principle without conflictResolution.',
+      },
+    }))).toEqual(['decisionBasis.conflictResolution']);
+
+    expect(paths(base({
+      decisionBasis: {
+        principles: [{ principleId: 'p-1' }],
+        rationale: 'Optional conflictResolution must still be non-empty when present.',
+        conflictResolution: '   ',
+      },
+    }))).toEqual(['decisionBasis.conflictResolution']);
+
+    expect(paths(base({
+      decisionBasis: {
+        principles: [{ principleId: 'p-1', overridden: 'yes' }],
+        rationale: 'Non-boolean overridden field must be rejected.',
+      },
+    }))).toEqual(['decisionBasis.principles[0].overridden']);
+
+    expect(paths(base({
+      decisionBasis: {
+        principles: [{ principleId: 'p-1', extra: 1 }],
+        rationale: 'Unknown nested field inside principle entry.',
+      },
+    }))).toEqual(['decisionBasis.principles[0].extra']);
+
+    expect(paths(base({
+      decisionBasis: {
+        principles: [],
+        rationale: 'Unknown field inside decisionBasis object.',
+        unknownField: true,
+      },
+    }))).toEqual(['decisionBasis.unknownField']);
+  });
+
+  it('rejects readOnly: true when acts contains scope or escalate', () => {
+    const escalate = { question: 'q', options: ['a'], recommendation: 'a', ifUndecided: 'stop' };
+    expect(paths(base({
+      acts: { scope },
+      decisionBasis: { principles: [], rationale: 'Read-only conflicts with declared scope.', readOnly: true },
+    }))).toEqual(['decisionBasis.readOnly']);
+    expect(paths(base({
+      acts: { escalate },
+      decisionBasis: { principles: [], rationale: 'Read-only conflicts with escalate act.', readOnly: true },
+    }))).toEqual(['decisionBasis.readOnly']);
+  });
+
+  it('rejects forbidden keys inside decisionBasis and decisionBasis.principles', () => {
+    const badBasis = JSON.parse('{"version":2,"situation":{"class":"routine","reason":"r"},"mode":"m","acts":{"investigate":{"findings":[{"fact":"f","evidence":"e","verified":true}],"existing":[],"affected":[]}},"decisionBasis":{"__proto__":{},"principles":[],"rationale":"Valid rationale text here."}}');
+    expect(paths(badBasis)).toContain('decisionBasis.__proto__');
+    const badEntry = JSON.parse('{"version":2,"situation":{"class":"routine","reason":"r"},"mode":"m","acts":{"investigate":{"findings":[{"fact":"f","evidence":"e","verified":true}],"existing":[],"affected":[]}},"decisionBasis":{"principles":[{"__proto__":{},"principleId":"p-1"}],"rationale":"Valid rationale text here."}}');
+    expect(paths(badEntry)).toContain('decisionBasis.principles[0].__proto__');
+  });
+
   it('accepts several acts and reports them in registry order', () => {
-    const outcome = validateModeDeclarationV1(base({ acts: { scope, investigate } }), ctx);
+    const outcome = validateModeDeclarationV2(base({ acts: { scope, investigate } }), ctx);
     expect(outcome.ok).toBe(true);
     if (outcome.ok) expect(summarizeActIds(outcome.declaration)).toEqual(['investigate', 'scope']);
   });
 
   it('accepts required customAnswers and rejects them when missing', () => {
     const c: ModeDeclarationContext = { ...ctx, requiredCustomCheckIds: { ...emptyRequired(), investigate: ['q1'] } };
-    expect(validateModeDeclarationV1(base({ acts: { investigate: { ...investigate, customAnswers: { q1: 'answer' } } } }), c).ok).toBe(true);
+    expect(validateModeDeclarationV2(base({ acts: { investigate: { ...investigate, customAnswers: { q1: 'answer' } } } }), c).ok).toBe(true);
     expect(paths(base(), c)).toEqual(['acts.investigate.customAnswers.q1']);
   });
 
@@ -75,7 +197,7 @@ describe('validateModeDeclarationV1', () => {
   it('rejects an oversized mode and a wrong version', () => {
     expect(paths(base({ mode: 'm'.repeat(41) }))).toEqual(['mode']);
     expect(paths(base({ mode: 'm'.repeat(40) }))).toEqual([]);
-    expect(paths(base({ version: 2 }))).toEqual(['version']);
+    expect(paths(base({ version: 1 }))).toEqual(['version']);
   });
 
   it('rejects empty acts and ids outside the registry, naming the key', () => {
@@ -94,14 +216,14 @@ describe('validateModeDeclarationV1', () => {
   });
 
   it('rejects own __proto__ keys at top level and inside acts', () => {
-    expect(paths(JSON.parse('{"version":1,"__proto__":{},"situation":{"class":"routine","reason":"r"},"mode":"m","acts":{}}'))).toContain('__proto__');
-    const nested = JSON.parse('{"version":1,"situation":{"class":"routine","reason":"r"},"mode":"m","acts":{"__proto__":{}}}');
+    expect(paths(JSON.parse('{"version":2,"__proto__":{},"situation":{"class":"routine","reason":"r"},"mode":"m","acts":{},"decisionBasis":{"principles":[],"rationale":"Valid rationale text here."}}'))).toContain('__proto__');
+    const nested = JSON.parse('{"version":2,"situation":{"class":"routine","reason":"r"},"mode":"m","acts":{"__proto__":{}},"decisionBasis":{"principles":[],"rationale":"Valid rationale text here."}}');
     expect(paths(nested)).toContain('acts.__proto__');
   });
 
   it('rejects values over 32KB', () => {
     const big = { ...investigate, existing: Array.from({ length: 20 }, () => 'x'.repeat(500)) };
-    const outcome = validateModeDeclarationV1(base({ acts: { investigate: big, scope: { ...scope, outOfScope: [] } }, pad: 'p'.repeat(MODE_DECLARATION_MAX_BYTES) }), ctx);
+    const outcome = validateModeDeclarationV2(base({ acts: { investigate: big, scope: { ...scope, outOfScope: [] } }, pad: 'p'.repeat(MODE_DECLARATION_MAX_BYTES) }), ctx);
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.errors[0]?.message).toContain('32768');
   });
@@ -109,10 +231,10 @@ describe('validateModeDeclarationV1', () => {
   it('rejects circular and non-serializable input with a reason', () => {
     const circular: Record<string, unknown> = base();
     circular.self = circular;
-    const a = validateModeDeclarationV1(circular, ctx);
+    const a = validateModeDeclarationV2(circular, ctx);
     expect(a.ok).toBe(false);
     if (!a.ok) expect(a.errors[0]?.message).toContain('cannot be serialized');
-    const b = validateModeDeclarationV1(base({ mode: 10n }), ctx);
+    const b = validateModeDeclarationV2(base({ mode: 10n }), ctx);
     expect(b.ok).toBe(false);
     if (!b.ok) expect(b.errors[0]?.message).toContain('cannot be serialized');
   });
@@ -157,9 +279,9 @@ describe('validateWaiverV1', () => {
 
 describe('extractScopeInScope', () => {
   it('returns inScope when the scope act is present and null otherwise', () => {
-    const withScope = validateModeDeclarationV1(base({ acts: { scope } }), ctx);
+    const withScope = validateModeDeclarationV2(base({ acts: { scope } }), ctx);
     expect(withScope.ok && extractScopeInScope(withScope.declaration)).toEqual(['src/a.ts', 'docs']);
-    const without = validateModeDeclarationV1(base(), ctx);
+    const without = validateModeDeclarationV2(base(), ctx);
     expect(without.ok && extractScopeInScope(without.declaration)).toBeNull();
   });
 });

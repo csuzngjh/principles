@@ -447,3 +447,160 @@ describe('SPEC-PD-RULE-POLICY-IMPACT-001 R1: a level the server refuses is visib
     expect(screen.getByTestId('challenger-enforcement-chal-1-start-point').textContent).toBe('This rule is checked after a reply has ended. A reply that was already sent cannot be taken back.');
   });
 });
+
+describe('SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §8.3.2: localized enums and honest scope note', () => {
+  const RAW_SNAKE_ENUMS = [
+    'await_owner',
+    'scoped_write',
+    'read_only',
+    'not_applicable',
+    'unproven_target',
+    'trajectory_unavailable',
+    'write_out_of_scope',
+    'write_before_owner_approval',
+    'execute_before_owner_approval',
+    'write_in_read_only',
+    'mutating_execute_in_read_only',
+    'active_in_workspace',
+    'inactive_in_workspace',
+    'unknown_id',
+  ];
+
+  it('localizes all decision-chain enums and scope note in zh-CN with zero raw snake_case leaks', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      decisionBasisSummary: {
+        windowDays: 7,
+        windowSince: '2025-12-25T00:00:00Z',
+        totalDeclarations: 2,
+        checkableCount: 2,
+        consistentCount: 1,
+        mismatchCount: 1,
+        tensionCount: 1,
+        consistentRate: 0.5,
+        byPrinciple: [{ principleId: 'p1', displayLabel: '先查后改', title: '先查后改', status: 'active_in_workspace', citationCount: 2, overrideCount: 1 }],
+      },
+      sessions: [{
+        hostKind: 'codex', hostSessionId: 's-v2', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0,
+        declarations: [
+          {
+            recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:00:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: { investigate: { kind: 'reference', score: 1 } }, principles: { status: 'checked', entries: [{ principleId: 'p1', status: 'active_in_workspace' }] } },
+            qualityLabels: [],
+            decisionBasis: { principles: [{ principleId: 'p1', overridden: true }], rationale: 'Keep changes minimal.', conflictResolution: 'Deferred refactor.' },
+            resolvedPrinciples: [{ principleId: 'p1', displayLabel: '先查后改', title: '先查后改', overridden: true, status: 'active_in_workspace' }],
+            consistency: {
+              targetId: 'codex:/w:s-v2:1',
+              derivedPosture: 'scoped_write',
+              status: 'mismatch',
+              mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/outside.ts', createdAt: '2026-01-01T00:00:10Z', reason: 'write_out_of_scope' },
+              hasPrincipleTension: true,
+              windowActionCount: 3,
+              computedAt: '2026-01-01T00:01:00Z',
+            },
+            hasAssociatedRule: true,
+            associatedRuleLineageId: 'lin-v2',
+          },
+        ],
+      }],
+    }) });
+
+    renderPanel();
+    const summary = await screen.findByTestId('decision-basis-summary');
+    expect(summary.textContent).toContain('统计仅涵盖进入模式登记的关键决策');
+    expect(summary.textContent).toContain('50%');
+
+    const card = await screen.findByTestId('declaration-s-v2-1');
+    const renderedText = card.textContent ?? '';
+    expect(renderedText).toContain('限定范围写入');
+    expect(renderedText).toContain('发现越界行为');
+    expect(renderedText).toContain('写入超出声明范围');
+    expect(renderedText).toContain('当前生效');
+    expect(renderedText).toContain('Deferred refactor.');
+    for (const rawEnum of RAW_SNAKE_ENUMS) {
+      expect(renderedText).not.toContain(rawEnum);
+    }
+  });
+
+  it('localizes decision-chain scope note and enums in English', async () => {
+    await i18n.changeLanguage('en');
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      decisionBasisSummary: {
+        windowDays: 7,
+        windowSince: '2025-12-25T00:00:00Z',
+        totalDeclarations: 0,
+        checkableCount: 0,
+        consistentCount: 0,
+        mismatchCount: 0,
+        tensionCount: 0,
+        consistentRate: null,
+        byPrinciple: [],
+      },
+    }) });
+    renderPanel();
+    const emptySummary = await screen.findByTestId('decision-basis-summary-empty');
+    expect(emptySummary.textContent).toContain('Covers only key decisions recorded via mode declarations');
+    expect(emptySummary.textContent).not.toContain('0%');
+  });
+
+  it('never routes deviation-label action to /report-problem and hides rule actions when consistent', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      sessions: [{
+        hostKind: 'codex', hostSessionId: 's-guard', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0,
+        declarations: [
+          {
+            recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:00:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+            qualityLabels: [],
+            decisionBasis: { principles: [], rationale: 'Stay in scope.' },
+            resolvedPrinciples: [],
+            consistency: {
+              targetId: 'codex:/w:s-guard:1',
+              derivedPosture: 'scoped_write',
+              status: 'consistent',
+              mismatchDetail: null,
+              hasPrincipleTension: false,
+              windowActionCount: 2,
+              computedAt: '2026-01-01T00:01:00Z',
+            },
+            hasAssociatedRule: true,
+            associatedRuleLineageId: 'lin-guard',
+            associatedActivationId: 'act-guard',
+          },
+          {
+            recordKind: 'declaration', revision: 2, recordedAt: '2026-01-01T00:02:00Z',
+            content: { version: 2, mode: 'plan' },
+            crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+            qualityLabels: [],
+            decisionBasis: { principles: [], rationale: 'Stay in scope.' },
+            resolvedPrinciples: [],
+            consistency: {
+              targetId: 'codex:/w:s-guard:2',
+              derivedPosture: 'scoped_write',
+              status: 'mismatch',
+              mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/outside.ts', createdAt: '2026-01-01T00:02:10Z', reason: 'write_out_of_scope' },
+              hasPrincipleTension: false,
+              windowActionCount: 2,
+              computedAt: '2026-01-01T00:03:00Z',
+            },
+            hasAssociatedRule: true,
+            associatedRuleLineageId: 'lin-guard',
+            associatedActivationId: 'act-guard',
+            associatedDecisionId: 'dec-guard',
+            associatedDecisionBlockEligible: true,
+          },
+        ],
+      }],
+    }) });
+
+    renderPanel();
+    await screen.findByTestId('declaration-s-guard-1');
+    expect(screen.queryByTestId('causal-action-rule-s-guard-1')).toBeNull();
+    expect(screen.queryByTestId('causal-action-deviation-s-guard-1')).toBeNull();
+    const mismatchCard = await screen.findByTestId('declaration-s-guard-2');
+    expect(mismatchCard.querySelector('a[href*="/report-problem"]')).toBeNull();
+    expect(screen.getByTestId('causal-action-rule-s-guard-2').getAttribute('href')).toBe('/activation?activationId=act-guard');
+    expect(screen.getByTestId('causal-action-deviation-s-guard-2').tagName).toBe('BUTTON');
+  });
+});

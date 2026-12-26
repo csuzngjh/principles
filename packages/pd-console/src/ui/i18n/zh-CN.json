@@ -4156,6 +4156,74 @@
       "crossCheckUnavailable": "核对不可用或没有可核对内容；这不是 0 分。",
       "auditReason": "抽查理由",
       "declarationRaw": "原始登记",
+      "derivedPosture": {
+        "await_owner": "等待拥有者审批",
+        "scoped_write": "限定范围写入",
+        "read_only": "承诺只读",
+        "none": "无特定约束"
+      },
+      "consistencyStatus": {
+        "consistent": "与轨迹一致",
+        "mismatch": "发现越界行为",
+        "not_applicable": "不适用核对",
+        "unproven_target": "目标路径无法证明",
+        "trajectory_unavailable": "轨迹暂不可用"
+      },
+      "mismatchReason": {
+        "write_out_of_scope": "写入超出声明范围",
+        "write_before_owner_approval": "拥有者批准前发生写入",
+        "execute_before_owner_approval": "拥有者批准前执行变更命令",
+        "write_in_read_only": "只读声明后发生写入",
+        "mutating_execute_in_read_only": "只读声明后执行变更命令"
+      },
+      "principleStatus": {
+        "active_in_workspace": "当前生效",
+        "inactive_in_workspace": "未生效",
+        "unknown_id": "未匹配到原则",
+        "unavailable": "状态暂不可用"
+      },
+      "crossCheckKind": {
+        "reference": "引用核对",
+        "command": "命令核对"
+      },
+      "principleCheckUnavailable": "原则存在性核对暂不可用",
+      "decisionChain": {
+        "title": "三段因果摘要",
+        "stepBasis": "原则依据",
+        "stepDecision": "决策与承诺",
+        "stepConsistency": "核对结果",
+        "noPrinciplesCited": "未引用适用原则",
+        "overriddenBadge": "已让渡",
+        "rationaleLabel": "决策理由",
+        "postureLabel": "推导约束",
+        "conflictResolutionLabel": "冲突裁决",
+        "tensionBadge": "存在原则张力",
+        "windowCount": "扫描后续 {{count}} 步",
+        "mismatchTool": "越界工具",
+        "mismatchTarget": "目标路径",
+        "mismatchReasonLabel": "越界原因",
+        "mismatchTime": "发生时间",
+        "unknownTarget": "未记录目标",
+        "viewPrinciple": "查看原则详情",
+        "viewOverriddenPrinciple": "查看被让渡原则",
+        "reviewAssociatedRule": "前往关联规则治理",
+        "labelDeviation": "标记偏差",
+        "crossCheckActsTitle": "动作证据核对"
+      },
+      "decisionBasisSummary": {
+        "title": "近 7 天模式决策依据",
+        "scopeNote": "统计仅涵盖进入模式登记的关键决策",
+        "empty": "近 7 天暂无模式登记决策记录。",
+        "unavailable": "近 7 天模式决策依据摘要暂不可用。",
+        "declarations": "共登记 {{count}} 次",
+        "consistencyRate": "可核对一致率 {{rate}}（{{consistent}}/{{checkable}}）",
+        "noCheckable": "暂无可核对记录",
+        "mismatchCount": "越界 {{count}} 次",
+        "tensionCount": "含原则张力 {{count}} 次",
+        "topPrinciples": "引用原则",
+        "principleStat": "{{label}} · 引用 {{citations}} 次",
+        "principleStatWithOverride": "{{label}} · 引用 {{citations}} 次（让渡 {{overrides}} 次）"
+      },
       "impact": {
         "turnEndUnexecutable": "{{count}} 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。",
         "turnEnd": "回复结束后检查：过去 7 天已要求补做 {{requested}} 次。智能体随后有没有补做、下次会不会主动做到，目前没有结论。",

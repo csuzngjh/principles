@@ -66,10 +66,27 @@ function verifyAct(result = 'pass'): Record<string, unknown> {
 }
 
 function declaration(acts: Record<string, unknown>, situation = 'substantial'): Record<string, unknown> {
-  return { version: 1, situation: { class: situation, reason: 'test' }, mode: 'plan', acts };
+  return {
+    version: 2,
+    situation: { class: situation, reason: 'test' },
+    mode: 'plan',
+    acts,
+    decisionBasis: {
+      principles: [],
+      rationale: 'Test declaration for mode-state fact loading.',
+    },
+  };
 }
 
-function declare(minute: number, acts: Record<string, unknown>, extra: { situation?: string; required?: Record<string, readonly string[]>; crossCheck?: Record<string, { kind: 'reference' | 'command'; score: number | null }> } = {}) {
+function declare(
+  minute: number,
+  acts: Record<string, unknown>,
+  extra: {
+    situation?: string;
+    required?: Record<string, readonly string[]>;
+    crossCheck?: { acts: Record<string, { kind: 'reference' | 'command'; score: number | null }>; principles?: { status: 'checked' | 'unavailable'; entries: { principleId: string; status: 'active_in_workspace' | 'inactive_in_workspace' | 'unknown_id' }[] } };
+  } = {},
+) {
   return modeStore.declare({
     hostKind: 'codex',
     projectWorkspacePath: project,
@@ -132,7 +149,7 @@ describe('loadModeStateFact', () => {
 
   it('reports declared with the latest registration of every act', () => {
     declare(1, { scope: { inScope: ['src/a.ts'], outOfScope: ['rest'] }, verify: verifyAct('fail') }, { situation: 'routine' });
-    const second = declare(2, { verify: verifyAct('pass') }, { situation: 'high_stakes', crossCheck: { verify: { kind: 'command', score: 0.5 } } });
+    const second = declare(2, { verify: verifyAct('pass') }, { situation: 'high_stakes', crossCheck: { acts: { verify: { kind: 'command', score: 0.5 } } } });
     const fact = loadModeStateFact(query());
     expect(fact.status).toBe('declared');
     expect(Object.keys(fact.acts).sort()).toEqual(['scope', 'verify']);

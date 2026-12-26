@@ -78,9 +78,10 @@ it('rechecks frozen evidence after 200 same-session calls without ignoring lost 
     await record('negative', 1, 12_000);
     await record('complete', 1, 13_000);
     expect(new SqliteModeDeclarationStore(state.connection).declare({ hostKind, projectWorkspacePath: workspaceDir, hostSessionId: 'complete',
-      declaration: { version: 1, mode: 'fixture review', situation: { class: 'substantial', reason: 'Independently review the fixture.' },
+      declaration: { version: 2, mode: 'fixture review', situation: { class: 'substantial', reason: 'Independently review the fixture.' },
         acts: { investigate: { findings: [{ fact: 'The two targets are distinct.', evidence: 'Compared the fixture files.', verified: true }],
-          existing: [], affected: [] } } }, now: new Date(stamp(13_800)) }).recordKind).toBe('declaration');
+          existing: [], affected: [] } },
+        decisionBasis: { principles: [], rationale: 'Independently reviewed the fixture files before proceeding.' } }, now: new Date(stamp(13_800)) }).recordKind).toBe('declaration');
     await record('complete', 2, 14_000);
 
     const trajectory = new Database(resolveTrajectoryDbPath(workspaceDir));

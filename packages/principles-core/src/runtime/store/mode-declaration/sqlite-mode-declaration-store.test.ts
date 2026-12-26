@@ -35,15 +35,21 @@ describe('SqliteModeDeclarationStore', () => {
     if (workspaceDir) fs.rmSync(workspaceDir, { recursive: true, force: true });
   });
 
+  const DEFAULT_BASIS = {
+    principles: [{ principleId: 'p-1' }],
+    rationale: 'Based on active workspace principles and current task scope.',
+  };
+
   function declaration(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {
-      version: 1,
+      version: 2,
       situation: { class: 'substantial', reason: 'multi-file change' },
       mode: 'plan',
       acts: {
         investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
         scope: { inScope: ['src/a.ts', 'docs'], outOfScope: ['everything else'] },
       },
+      decisionBasis: DEFAULT_BASIS,
       ...overrides,
     };
   }
@@ -259,6 +265,7 @@ describe('SqliteModeDeclarationStore', () => {
       expect(row.content_digest).toBe(sha256(text));
       expect(record.digest).toBe(sha256(text));
       expect(text.startsWith('{"acts":{')).toBe(true);
+      expect(text.indexOf('"decisionBasis"')).toBeLessThan(text.indexOf('"mode"'));
       expect(text.indexOf('"mode"')).toBeLessThan(text.indexOf('"situation"'));
       expect(text.indexOf('"situation"')).toBeLessThan(text.indexOf('"version"'));
     });
@@ -267,12 +274,13 @@ describe('SqliteModeDeclarationStore', () => {
       const first = store.declare(declareInput());
       const reordered = {
         mode: 'plan',
+        decisionBasis: { rationale: DEFAULT_BASIS.rationale, principles: [{ principleId: 'p-1' }] },
         acts: {
           scope: { outOfScope: ['everything else'], inScope: ['src/a.ts', 'docs'] },
           investigate: { affected: ['y'], existing: ['x'], findings: [{ verified: true, evidence: 'e', fact: 'f' }] },
         },
         situation: { reason: 'multi-file change', class: 'substantial' },
-        version: 1,
+        version: 2,
       };
       expect(store.declare(declareInput({ declaration: reordered })).digest).toBe(first.digest);
     });
@@ -307,6 +315,50 @@ describe('SqliteModeDeclarationStore', () => {
       expect(error.code).toBe('sanitization_invalid');
       expect(error.issues.map((issue) => issue.path)).toEqual(['reason']);
       expect(error.nextAction).toMatch(/Remove secrets/);
+      expect(rowCount()).toBe(0);
+    });
+
+    it('refuses a declaration whose decisionBasis.principles[].principleId would be altered by redaction', () => {
+      const error = storeError(() => store.declare(declareInput({
+        declaration: declaration({
+          decisionBasis: {
+            principles: [{ principleId: `p-${SECRET}` }],
+            rationale: 'Principle id containing a secret token must be rejected.',
+          },
+        }),
+      })));
+      expect(error.code).toBe('sanitization_invalid');
+      expect(error.message).toMatch(/decisionBasis\.principles\[0\]\.principleId/);
+      expect(error.nextAction).toMatch(/directive id/);
+      expect(rowCount()).toBe(0);
+    });
+
+    it('refuses a declaration when crossCheck contains an unredactable secret or redacted principleId', () => {
+      const unredactable = storeError(() => store.declare(declareInput({
+        crossCheck: {
+          acts: {},
+          principles: {
+            status: 'checked',
+            entries: [{ principleId: 'AKIAIOSFODNN7EXAMPLE', status: 'unknown_id' }],
+          },
+        },
+      })));
+      expect(unredactable.code).toBe('sanitization_invalid');
+      expect(unredactable.message).toMatch(/crossCheck\.principles/);
+      expect(unredactable.message).not.toContain('AKIAIOSFODNN7EXAMPLE');
+      expect(rowCount()).toBe(0);
+
+      const redacted = storeError(() => store.declare(declareInput({
+        crossCheck: {
+          acts: {},
+          principles: {
+            status: 'checked',
+            entries: [{ principleId: `p-${SECRET}`, status: 'unknown_id' }],
+          },
+        },
+      })));
+      expect(redacted.code).toBe('sanitization_invalid');
+      expect(redacted.message).toMatch(/crossCheck\.principles\.entries\[0\]\.principleId/);
       expect(rowCount()).toBe(0);
     });
 
@@ -431,16 +483,56 @@ describe('SqliteModeDeclarationStore', () => {
       expect(record.scopePaths).toBeNull();
     });
 
-    it('round-trips a cross-check and rejects a malformed one', () => {
+    it('round-trips a cross-check with acts and principles and rejects malformed ones', () => {
       const record = store.declare(declareInput({
-        crossCheck: { investigate: { kind: 'reference', score: 0.5 }, verify: { kind: 'command', score: null } },
+        crossCheck: {
+          acts: { investigate: { kind: 'reference', score: 0.5 }, verify: { kind: 'command', score: null } },
+          principles: {
+            status: 'checked',
+            entries: [
+              { principleId: 'p-1', status: 'active_in_workspace' },
+              { principleId: 'p-2', status: 'inactive_in_workspace' },
+              { principleId: 'p-3', status: 'unknown_id' },
+            ],
+          },
+        },
       }));
       expect(store.listForSession('codex', projectDir, 'session-1')[0]).toMatchObject({
-        crossCheck: { investigate: { kind: 'reference', score: 0.5 }, verify: { kind: 'command', score: null } },
+        crossCheck: {
+          acts: { investigate: { kind: 'reference', score: 0.5 }, verify: { kind: 'command', score: null } },
+          principles: {
+            status: 'checked',
+            entries: [
+              { principleId: 'p-1', status: 'active_in_workspace' },
+              { principleId: 'p-2', status: 'inactive_in_workspace' },
+              { principleId: 'p-3', status: 'unknown_id' },
+            ],
+          },
+        },
       });
       expect(record.revision).toBe(1);
-      const error = storeError(() => store.declare(declareInput({ crossCheck: { investigate: { kind: 'reference', score: 2 } } })));
-      expect(error.code).toBe('invalid_input');
+      const badScore = storeError(() => store.declare(declareInput({
+        crossCheck: { acts: { investigate: { kind: 'reference', score: 2 } } },
+      })));
+      expect(badScore.code).toBe('invalid_input');
+      const badStatus = storeError(() => store.declare(declareInput({
+        crossCheck: {
+          acts: {},
+          principles: { status: 'checked', entries: [{ principleId: 'p-1', status: 'bogus' as never }] },
+        },
+      })));
+      expect(badStatus.code).toBe('invalid_input');
+      const badEntryId = storeError(() => store.declare(declareInput({
+        crossCheck: {
+          acts: {},
+          principles: { status: 'checked', entries: [{ principleId: 123 as never, status: 'unknown_id' }] },
+        },
+      })));
+      expect(badEntryId.code).toBe('invalid_input');
+      const unknownTopKey = storeError(() => store.declare(declareInput({
+        crossCheck: { acts: {}, extra: true } as never,
+      })));
+      expect(unknownTopKey.code).toBe('invalid_input');
       expect(rowCount()).toBe(1);
     });
   });
@@ -470,7 +562,7 @@ describe('SqliteModeDeclarationStore', () => {
     it('throws when content_json is valid JSON but not a valid declaration', () => {
       store.declare(declareInput());
       allowTamper();
-      const forged = '{"version":1}';
+      const forged = '{"version":2}';
       connection.getDb().prepare('UPDATE mode_declarations SET content_json = ?, content_digest = ?').run(forged, sha256(forged));
       expectCorrupt(/declaration content failed validation/);
     });
@@ -490,6 +582,8 @@ describe('SqliteModeDeclarationStore', () => {
       ['waived_rule_id on a declaration', "waived_rule_id = 'rule-a'", /waived_rule_id/],
       ['recorded_at', "recorded_at = 'yesterday'", /recorded_at/],
       ['cross_check_json', "cross_check_json = '{\"nope\":1}'", /cross_check_json/],
+      ['cross_check_json unknown principle status', "cross_check_json = '{\"acts\":{},\"principles\":{\"status\":\"checked\",\"entries\":[{\"principleId\":\"p-1\",\"status\":\"bad\"}]}}'", /cross_check_json/],
+      ['cross_check_json forbidden key', "cross_check_json = '{\"acts\":{},\"__proto__\":{}}'", /cross_check_json/],
     ])('throws when %s disagrees with the content', (_label, assignment, detail) => {
       store.declare(declareInput());
       allowTamper();

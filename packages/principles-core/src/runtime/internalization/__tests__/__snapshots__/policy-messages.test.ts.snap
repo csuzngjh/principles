@@ -16,7 +16,7 @@ exports[`renderBlockMessage (P-3) > renders the full Chinese text (snapshot) 1`]
 1. 真正完成上面的步骤，不要只是填表。每一步的要求见下面。
 2. 把产出写进 .principles/modes/s1.json（这个目录不会被拦截），格式：
 {
-  "version": 1,
+  "version": 2,
   "situation": {
     "class": "substantial",
     "reason": "一句话说明为什么属于这一类"
@@ -49,6 +49,16 @@ exports[`renderBlockMessage (P-3) > renders the full Chinese text (snapshot) 1`]
       "recommendation": "...",
       "ifUndecided": "..."
     }
+  },
+  "decisionBasis": {
+    "principles": [
+      {
+        "principleId": "<id>"
+      }
+    ],
+    "rationale": "<10-500 chars>",
+    "conflictResolution": "<optional; if overridden:true>",
+    "readOnly": "<optional bool; no scope/escalate>"
   }
 }
 3. 运行：pd mode declare --session s1 --file .principles/modes/s1.json
@@ -94,7 +104,7 @@ What to do:
 1. Actually do the steps above; do not just fill in the form. The details for each step are below.
 2. Write the output to .principles/modes/s1.json (this directory is never blocked), in this format:
 {
-  "version": 1,
+  "version": 2,
   "situation": {
     "class": "substantial",
     "reason": "one sentence on why this fits"
@@ -127,6 +137,16 @@ What to do:
       "recommendation": "...",
       "ifUndecided": "..."
     }
+  },
+  "decisionBasis": {
+    "principles": [
+      {
+        "principleId": "<id>"
+      }
+    ],
+    "rationale": "<10-500 chars>",
+    "conflictResolution": "<optional; if overridden:true>",
+    "readOnly": "<optional bool; no scope/escalate>"
   }
 }
 3. Run: pd mode declare --session s1 --file .principles/modes/s1.json
@@ -141,18 +161,12 @@ Do:
 - Look for what already exists: is the capability partly there? Is it missing, or just not connected?
 - Find the blast radius: which modules, callers, and tests the change will affect.
 - Give evidence for every finding (file and line, command and output, record), and mark whether it is verified or inferred.
-Don't:
-- Conclude from a single file.
-- Change code while investigating.
 
 [Escalate]
 Do:
 - Stop. Do not carry out this step yet.
 - Write the question clearly: background, options, your recommendation, and what happens if nobody decides.
 - Bring the question to the Owner and wait for the Owner's decision in PD.
-Don't:
-- Assume you have approval.
-- Treat a user's "go ahead" as approval for this step.
 Only the Owner's decision recorded in PD counts for this step. Your declaration only records the question."
 `;
 
@@ -214,8 +228,8 @@ exports[`renderSituationGuidance (P-1) > renders the guidance with live rule lin
 
 进入例行以外的状态时，把每一步的产出写进 .principles/modes/ 下的一个 JSON 文件，然后运行：
 pd mode declare --session s1 --file .principles/modes/s1.json
-文件格式：{"version":1,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"状态名称","acts":{...每一步的产出...}}
-每次只需登记本次完成的步骤。
+文件格式：{"version":2,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"状态名称","acts":{...每一步的产出...},"decisionBasis":{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}}
+每次只需登记本次完成的步骤；若无适用原则，principles 填 []。可选字段：principles[].overridden、conflictResolution（有 overridden:true 时必填）、readOnly（仅无 scope/escalate 时可用）。
 
 本工作区当前生效的规则：
 - Large change: when the lower bound on files modified in this session is at least 3, first complete Investigate.
@@ -234,8 +248,8 @@ When unsure, treat it as the next level up.
 
 When you enter any state other than routine, write the output of each step to a JSON file under .principles/modes/ and run:
 pd mode declare --session s1 --file .principles/modes/s1.json
-File format: {"version":1,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"state name","acts":{...output of each step...}}
-Declare only the steps you completed this time.
+File format: {"version":2,"situation":{"class":"routine|substantial|high_stakes|blocked|closing","reason":"..."},"mode":"state name","acts":{...output of each step...},"decisionBasis":{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}}
+Declare only the steps you completed this time; use principles: [] when none apply. Optional fields: principles[].overridden, conflictResolution (required when overridden:true), readOnly (only without scope/escalate).
 
 Rules active in this workspace:
 - Large change: when the lower bound on files modified in this session is at least 3, first complete Investigate.
