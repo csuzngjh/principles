@@ -374,10 +374,10 @@ export class PrinciplesConsoleModel {
     if (isCorePrincipleId(principleId)) {
       throw new ImmutableCorePrincipleError(principleId);
     }
-    const current = loadLedger(this.getLedgerStateDir()).tree.principles[principleId];
-    if (!current) return false;
-    if (current.status !== 'active') throw new PrincipleArchiveStateError('Only an active principle can be archived here. Review any pending approval instead.');
     try {
+      const current = loadLedger(this.getLedgerStateDir()).tree.principles[principleId];
+      if (!current) return false;
+      if (current.status !== 'active') throw new PrincipleArchiveStateError('Only an active principle can be archived here. Review any pending approval instead.');
       const stateDir = path.join(this.workspaceDir, '.state');
       const archivedAt = new Date().toISOString();
       updatePrinciple(stateDir, principleId, {
@@ -393,6 +393,7 @@ export class PrinciplesConsoleModel {
       this.cacheTimestamp = 0;
       return true;
     } catch (e) {
+      if (e instanceof PrincipleArchiveStateError) throw e;
       console.error('Failed to archive principle:', sanitizeForLog(principleId), e);
       return false;
     }
@@ -403,15 +404,15 @@ export class PrinciplesConsoleModel {
     if (isCorePrincipleId(principleId)) {
       throw new ImmutableCorePrincipleError(principleId);
     }
-    const current = loadLedger(this.getLedgerStateDir()).tree.principles[principleId];
-    if (!current) return false;
-    const archivedAt = this.recentArchives.get(principleId);
-    if (archivedAt === undefined || Date.now() - Date.parse(archivedAt) > ARCHIVE_UNDO_WINDOW_MS
-      || current.status !== 'archived' || current.updatedAt !== archivedAt) {
-      this.recentArchives.delete(principleId);
-      throw new PrincipleArchiveStateError('This archive can no longer be undone. Refresh the principle list.');
-    }
     try {
+      const current = loadLedger(this.getLedgerStateDir()).tree.principles[principleId];
+      if (!current) return false;
+      const archivedAt = this.recentArchives.get(principleId);
+      if (archivedAt === undefined || Date.now() - Date.parse(archivedAt) > ARCHIVE_UNDO_WINDOW_MS
+        || current.status !== 'archived' || current.updatedAt !== archivedAt) {
+        this.recentArchives.delete(principleId);
+        throw new PrincipleArchiveStateError('This archive can no longer be undone. Refresh the principle list.');
+      }
       const stateDir = path.join(this.workspaceDir, '.state');
       updatePrinciple(stateDir, principleId, {
         status: 'active',
@@ -423,6 +424,7 @@ export class PrinciplesConsoleModel {
       this.cacheTimestamp = 0;
       return true;
     } catch (e) {
+      if (e instanceof PrincipleArchiveStateError) throw e;
       console.error('Failed to unarchive principle:', sanitizeForLog(principleId), e);
       return false;
     }

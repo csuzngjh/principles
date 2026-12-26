@@ -397,9 +397,9 @@ export async function install(
   const maintenance = needsLedgerMaintenance ? new LegacyLedgerMaintenance(getPdDir(), ledgerGate.ok ? [] : ledgerGate.pendingWorkspaces, {
     scheduler: (op) => runServiceHostCli(getPdDir(), ['service', op]),
     scan: () => scanLegacyLedgerWriters(),
-    migrate: (workspace, mode) => {
+    migrate: (workspace, migrationMode) => {
       if (!packagedMigration) throw new Error('Packaged ledger migration unavailable.');
-      return packagedMigration(workspace, mode);
+      return packagedMigration(workspace, migrationMode);
     },
   }) : undefined;
   try {

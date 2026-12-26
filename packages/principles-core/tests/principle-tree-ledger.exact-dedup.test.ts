@@ -390,6 +390,7 @@ describe('Phase 7.2 B1 — cross-process exact-duplicate registration', () => {
 
       const ledger = loadLedger(stateDir);
       expect(Object.keys(ledger.tree.principles)).toHaveLength(1);
+      expect(fs.existsSync(path.join(path.dirname(stateDir), '.pd', 'state.db.bootstrap.lock'))).toBe(false);
     } finally {
       fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }

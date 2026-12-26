@@ -47,4 +47,3 @@ export function withLedgerConnection<T>(stateDir: string, operation: (connection
   // WAL snapshot. SQLite retains committed frames and checkpoints normally.
   } finally { connection.close({ checkpoint: false }); }
 }
-

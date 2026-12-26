@@ -474,6 +474,11 @@ export function parseDarwinArgvReaderOutput(output: string): LegacyWorkerProcess
   return rows;
 }
 
+function isLedgerHostExecutable(executable: string): boolean {
+  const name = executable.replace(/\\/g, '/').split('/').at(-1)?.toLowerCase() ?? '';
+  return /^(?:codex|workbuddy|codebuddy|openclaw|principles[- ]?disciple|pd[- ]?companion|pd[- ]?console|pd)(?:[. -]|$)/i.test(name);
+}
+
 function listDarwinProcessRows(afterEnumeration?: () => void, ledgerCutover = false): LegacyWorkerProcessRow[] {
   // `-x` is NOT a same-user filter on Darwin: it also exposes unrelated
   // daemons, and KERN_PROCARGS2 can return EINVAL for another account's
@@ -626,10 +631,7 @@ function listProcessRows(platform: string, afterDarwinEnumeration?: () => void, 
 // The maintenance installer runs outside the active runtime. Require known
 // host apps and any PD runtime/host-cache Node process to have exited, not
 // just the historical continuous-worker command. No process is force-killed.
-function isLedgerHostExecutable(executable: string): boolean {
-  const name = executable.replace(/\\/g, '/').split('/').at(-1)?.toLowerCase() ?? '';
-  return /^(?:codex|workbuddy|codebuddy|openclaw|principles[- ]?disciple|pd[- ]?companion|pd[- ]?console|pd)(?:[. -]|$)/i.test(name);
-}
+
 export function scanLegacyLedgerWriters(options: {
   readonly platform?: string;
   readonly rows?: () => readonly LegacyWorkerProcessRow[];

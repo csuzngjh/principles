@@ -2,7 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import Database from 'better-sqlite3';
+import { openCoreSqliteDatabase } from './sqlite-open.js';
 import { parseHybridLedger } from '../principle-tree/ledger-codec.js';
 import { resolveStateDbPath } from '../storage-paths.js';
 import { SqliteConnection } from './sqlite-connection.js';
@@ -71,7 +71,7 @@ export function cutoverOfflinePrincipleLedger(workspace: string, mode: 'dry-run'
     // Prove native SQLite constraints and lossless readback BEFORE the installer
     // commits its runtime. Exercise the very same importer, with no filesystem
     // database, source copy, alternative validator, or retained backup.
-    const trialDb = new Database(':memory:');
+    const trialDb = openCoreSqliteDatabase(':memory:', { wal: false });
     try {
       trialDb.pragma('foreign_keys = ON');
       trialDb.pragma('temp_store = MEMORY');

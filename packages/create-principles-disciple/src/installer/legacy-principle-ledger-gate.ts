@@ -48,7 +48,7 @@ export function inspectLegacyLedgerUpgrade(input: {
       fs.lstatSync(source);
       pending.push(workspaceDir);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      if ((error as { code?: string }).code !== 'ENOENT') {
         uncertain.push(`Could not inspect the ledger source for ${workspaceDir}.`);
       }
     }
@@ -75,7 +75,7 @@ type MaintenanceRecord = { enabledBefore: boolean; committed: boolean; installer
 const markerPath = (pdHome: string): string => path.join(pdHome, 'legacy-ledger-maintenance.json');
 export function hasLedgerMaintenanceMarker(pdHome: string): boolean {
   try { fs.lstatSync(markerPath(pdHome)); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  catch (error) { return (error as { code?: string }).code !== 'ENOENT'; }
 }
 export function assertLedgerWritersStopped(ports: Pick<LedgerMaintenancePorts, 'scan'>): void {
   const scan = ports.scan();
@@ -120,7 +120,7 @@ export class LegacyLedgerMaintenance {
         // uninspectable PID is treated as live, not as proof of its exit.
         let exited = false;
         try { process.kill(saved.installerPid, 0); }
-        catch (error) { exited = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+        catch (error) { exited = (error as { code?: string }).code === 'ESRCH'; }
         if (!exited) throw new Error('Another installer is still performing the ledger maintenance. Wait for it to finish.');
         this.save({ ...saved, installerPid: process.pid });
       } else this.record = saved;

@@ -197,7 +197,7 @@ describe('pd principles effectiveness — handler contract (real read model)', (
     const ws = makeWorkspace({ ledger: false, trajectoryDb: false });
     // Model a table-less pre-cutover 004 store, not a missing JSON file.
     const db = new Database(path.join(ws, '.pd', 'state.db'));
-    try { db.exec('DROP TABLE IF EXISTS principles'); } finally { db.close(); }
+    try { db.exec('DROP TABLE IF EXISTS principles; DROP TABLE IF EXISTS rule_candidate_bindings; DROP TABLE IF EXISTS principle_ledger_meta'); } finally { db.close(); }
 
     await handlePrinciplesEffectiveness({ principleId: P1, workspace: ws, json: true });
 

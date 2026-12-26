@@ -420,7 +420,7 @@ describe('PRI-443: ledger-codec.ts pure parse/serialize module', () => {
       },
     };
     const imported = parseHybridLedger({ ...store.trainingStore, _tree: store.tree });
-    expect(imported.trainingStore['pri-001']).toMatchObject(store.trainingStore['pri-001']);
+    expect(imported.trainingStore['pri-001']).toEqual(store.trainingStore['pri-001']);
     expect(imported.tree['pri-001']).toBeUndefined();
   });
 

@@ -326,9 +326,8 @@ describe('lifecycle route — error paths', () => {
   });
 
   it('returns 200 + insufficientData when stateDir is malformed (graceful degradation, not 500)', async () => {
-    // The datasource builds a read model from files; a malformed stateDir yields
-    // an empty read model (model returns null). The route MUST treat this the
-    // same as "principle not in ledger" — return 200 + insufficientData, not 500.
+    // A malformed stateDir makes the ledger unreadable. Preserve the optional
+    // metrics panel response but distinguish unavailable storage from no rules.
     // This is the EP-03 / ERR-002 contract: graceful degradation includes a reason.
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.writeFileSync(stateDir, 'not a directory');
@@ -344,7 +343,7 @@ describe('lifecycle route — error paths', () => {
       success: true,
       data: {
         principleId: 'principle-001',
-        adherence: { insufficientData: true, rate: null },
+        adherence: { insufficientData: true, rate: null, note: '原则账本暂时不可读取，无法计算依从率' },
         ruleMetrics: [],
       },
     });

@@ -23,6 +23,13 @@ vi.mock('child_process', () => ({
   execFileSync: vi.fn(() => ''),
   execSync: vi.fn(() => ''),
 }));
+// These journal fixtures explicitly represent a fresh HOME with no installed
+// host records. The generic existsSync mock models payload components, not
+// host registration or legacy ledger files.
+vi.mock('../src/installers/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/installers/index.js')>()),
+  detectInstalledHosts: vi.fn(() => []),
+}));
 vi.mock('../src/utils/env.js', async (importOriginal) => {
   const actual = await importOriginal() as Record<string, unknown>;
   return {
@@ -70,8 +77,13 @@ function capturedTransitions(): JournalTransition[] {
 describe('install() transaction journal integration (ADR-0024 D-2)', () => {
   let savedLegacyNpmInstall: string | undefined;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const realFs = await vi.importActual<typeof fs>('fs');
+    vi.mocked(fs.lstatSync).mockImplementation((value) => {
+      const file = String(value);
+      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? realFs.lstatSync(file) as never : undefined as never;
+    });
     // Default: journal appends succeed as a recorded no-op (fs is auto-mocked).
     vi.mocked(appendJournalTransition).mockImplementation(() => undefined);
     savedLegacyNpmInstall = process.env.PD_ALLOW_LEGACY_NPM_INSTALL;
