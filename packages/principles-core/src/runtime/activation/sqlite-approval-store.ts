@@ -1,3 +1,4 @@
+import { assertVerdictAuthority, assertVerdictApprovalCandidate } from '../store/lifecycle/verdict-authority.js';
 import {
   captureOwnerReviewedRuleBoundaryInTransaction,
   withOwnerReviewedRuleBoundaryLock,
@@ -360,6 +361,10 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
   enqueueSync(input: ApprovalEnqueueInput, now: string): ApprovalRecord {
     const db = this.connection.getDb();
     const write = (): ApprovalRecord => {
+      if (input.verdictAuthority) {
+        assertVerdictAuthority(db, input.verdictAuthority, 'approval');
+        assertVerdictApprovalCandidate(db, input.verdictAuthority, input);
+      }
       // P1-3: Application-layer FK check (DB-layer FK deferred to post-MVP table rebuild).
       // Fail loud if artifact_id references non-existent pi_artifact (ERR-009/ERR-010/ERR-002).
       const artifactExists = db.prepare('SELECT 1 FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
@@ -404,7 +409,7 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
       }
       return record;
     };
-    return input.expectedArtifactDigest === undefined ? write() : db.transaction(write).immediate();
+    return input.expectedArtifactDigest === undefined && !input.verdictAuthority ? write() : db.transaction(write).immediate();
   }
 
   async getById(approvalId: string): Promise<ApprovalRecord | null> {

@@ -1,3 +1,4 @@
+import type { VerdictAuthority } from '../lifecycle/verdict-authority.js';
 /**
  * TaskStore — abstract interface for task CRUD operations.
  *
@@ -147,6 +148,7 @@ export interface TaskStore {
        * returning null — it is a programming error, not a CAS miss.
        */
       readonly transitionAuthority?: TaskTransitionAuthority;
+      readonly verdictAuthority?: VerdictAuthority;
     },
   ): Promise<TaskRecord | null>;
 

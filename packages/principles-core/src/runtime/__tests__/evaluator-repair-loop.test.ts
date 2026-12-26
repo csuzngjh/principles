@@ -35,7 +35,7 @@ import {
 } from '../internalization/pitask-metadata.js';
 import type { RepairPayload } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from './fixtures/fenced-state-manager.js';
 
 const ARTIFICER_TASK_ID = 'artificer-001';
 const ARTIFICER_REPAIR_TASK_ID_PREFIX = 'artificer-repair-';
@@ -365,6 +365,7 @@ function createMockDeps(overrides: {
   const shouldInjectSeeder = overrides.isRepairLoopEnabled !== undefined
     && overrides.omitSeeder !== true;
 
+  installVerdictCommitMock(stateManager, artifactStore);
   const deps: EvaluatorRunnerDeps = {
     stateManager,
     runtimeAdapter,

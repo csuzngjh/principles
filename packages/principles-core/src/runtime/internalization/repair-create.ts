@@ -1,3 +1,5 @@
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
+import { PDRuntimeError } from '../error-categories.js';
 /**
  * repair-create.ts — Repair task creation 的唯一权威 (PRI-1299 Phase 1 / OD-1).
  *
@@ -27,6 +29,7 @@ import {
 
 /** RepairCreationAuthority 对任务存储的最窄写侧需求。 */
 export interface RepairCreationAuthorityStore {
+  assertVerdictEffectAuthority?(authority: VerdictAuthority): void;
   getTask(taskId: string): Promise<TaskRecord | null>;
   createTask(record: Omit<TaskRecord, 'createdAt' | 'updatedAt'>): Promise<TaskRecord>;
   withWriteTransaction<T>(fn: () => Promise<T>): Promise<T>;
@@ -34,6 +37,7 @@ export interface RepairCreationAuthorityStore {
 
 /** 与 SeedArtificerRepairParams 同构,但保持 authority 输入自包含。 */
 export interface RepairCreationRequest {
+  readonly verdictAuthority?: VerdictAuthority;
   readonly repairPayload: RepairPayload;
   readonly inheritedDependencyTaskIds: readonly string[];
   readonly inheritedChannel: InternalizationChannel;
@@ -205,6 +209,10 @@ export async function createRepairTask(
   params: RepairCreationRequest,
 ): Promise<RepairCreationResult> {
   return store.withWriteTransaction(async () => {
+    if (params.verdictAuthority) {
+      if (!store.assertVerdictEffectAuthority) throw new PDRuntimeError('execution_failed', 'Verdict authority receiver unavailable');
+      store.assertVerdictEffectAuthority(params.verdictAuthority);
+    }
     if (!isValidRepairPayload(params.repairPayload)) {
       return fail('malformed_repair_payload', 'repairPayload failed structural validation');
     }
@@ -224,6 +232,7 @@ export async function createRepairTask(
     }
 
     try {
+      if (params.verdictAuthority) store.assertVerdictEffectAuthority?.(params.verdictAuthority);
       const task = await store.createTask({
         taskId: repairTaskId,
         taskKind: 'artificer',

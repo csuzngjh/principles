@@ -1,3 +1,4 @@
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
 /**
  * Types, options, dependencies, and pure artifact/identity helpers for
  * EvaluatorRunner (PRI-1359 P2-2 decomposition of evaluator-runner.ts).
@@ -229,6 +230,7 @@ export function resolveEvaluatorRunnerOptions(options: EvaluatorRunnerOptions): 
 // ── Dependencies (backward-compatible; extends PeerRunnerDeps) ────────────────
 
 export interface SeedArtificerRepairParams {
+  readonly verdictAuthority?: VerdictAuthority;
   readonly repairPayload: RepairPayload;
   readonly inheritedDependencyTaskIds: readonly string[];
   readonly inheritedChannel: InternalizationChannel;

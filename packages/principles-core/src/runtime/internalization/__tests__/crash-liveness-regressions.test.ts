@@ -91,18 +91,13 @@ function scriptedAdapter(output: RolloutReviewerOutputV1) {
   } as never;
 }
 
-/** 包装 stateManager: 对 ROLLOUT_ID 的 rolloutRevisionPayload 元数据写入前 failN 次失败 */
-function wrapRoutingWriteFailure(failures: { count: number }): typeof stateManager {
-  const inner = stateManager as unknown as Record<string, unknown>;
-  const orig = inner.updateTaskDiagnosticJson as (taskId: string, json: string) => Promise<void>;
-  inner.updateTaskDiagnosticJson = async (taskId: string, json: string): Promise<void> => {
-    if (taskId === ROLLOUT_ID && json.includes('"rolloutRevisionPayload"') && failures.count > 0) {
-      failures.count -= 1;
-      throw new Error('injected routing metadata write failure (disk)');
-    }
-    return orig.call(stateManager, taskId, json);
-  };
-  return stateManager;
+/** Fail the actual SQLite routing receipt write (not a retired API mock). */
+function injectRoutingWriteFailure(): () => void {
+  const conn = new SqliteConnection(workspaceDir);
+  conn.getDb().exec(`CREATE TRIGGER pr2_routing_write_failure BEFORE UPDATE OF diagnostic_json ON tasks
+    WHEN NEW.task_id = '${ROLLOUT_ID}' AND json_extract(NEW.diagnostic_json, '$.pi_metadata.rolloutRevisionPayload.status') = 'pending'
+    BEGIN SELECT RAISE(ABORT, 'injected routing metadata write failure'); END`);
+  return () => { conn.getDb().exec('DROP TRIGGER pr2_routing_write_failure'); conn.close(); };
 }
 
 async function resetRolloutForRerun(): Promise<void> {
@@ -178,9 +173,8 @@ describe('C — rollout revision budget persistence fail-closed (record-first)',
     conn.close();
 
     // ── 1) 注入: 第一次 routing 元数据写失败 ──
-    const failures = { count: 1 };
-    const injected = wrapRoutingWriteFailure(failures);
-    const r1 = await makeRunner(injected).run(ROLLOUT_ID);
+    const stopFailure = injectRoutingWriteFailure();
+    const r1 = await makeRunner(stateManager).run(ROLLOUT_ID).finally(stopFailure);
 
     // fail-closed: 任务未 succeeded (retry 路径),scribe 未被 reopen
     expect(r1.status).not.toBe('succeeded');
@@ -248,10 +242,6 @@ describe('B — revision intent materialization state machine', () => {
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     conn.close();
-  }
-
-  function runnerWithInjectedWriteFailure(failures: { count: number }): RolloutReviewerRunner {
-    return makeRunner(wrapRoutingWriteFailure(failures));
   }
 
   async function readIntent(): Promise<{ iteration?: number; status?: string }> {
@@ -341,7 +331,8 @@ describe('B — revision intent materialization state machine', () => {
   it('B4: intent 写失败 → 无 reopen,任务重试,budget/intent 不变', async () => {
     await seedLineage();
     const before = await readIntent();
-    const r = await runnerWithInjectedWriteFailure({ count: 1 }).run(ROLLOUT_ID);
+    const stopFailure = injectRoutingWriteFailure();
+    const r = await makeRunner(stateManager).run(ROLLOUT_ID).finally(stopFailure);
     expect(r.status).not.toBe('succeeded');
     expect((await stateManager.getTask(SCRIBE_ID))?.status).toBe('succeeded'); // 未 reopen
     expect(await readIntent()).toEqual(before); // budget 未写

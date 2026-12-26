@@ -29,6 +29,7 @@ import type { RunStore, RunRecord, TolerantRunListResult } from './run/run-store
 import type { LeaseManager, AcquireLeaseOptions, LeaseAcquisition } from './lifecycle/lease-manager.js';
 import type { LeaseFence } from './lifecycle/lease-fence.js';
 import { assertAcquiredLeaseRun } from './lifecycle/lease-run-binding.js';
+import { assertCurrentVerdictInput, assertVerdictAuthority, type VerdictAuthority } from './lifecycle/verdict-authority.js';
 import { SqliteFencedTaskLifecycle } from './lifecycle/fenced-task-writer.js';
 import type { RetryPolicy, RetryPolicyConfig } from './lifecycle/retry-policy.js';
 import type { RecoverySweep, RecoveryResult } from './lifecycle/recovery-sweep.js';
@@ -632,6 +633,74 @@ export class RuntimeStateManager {
     return { ...outcome, resultRef: input.resultRef };
   }
 
+  /** Prepare a validated machine verdict without claiming stage completion.
+   * The durable intent owns the captured output after lease recovery. */
+  async commitVerdictIntent(input: {
+    fence: LeaseFence;
+    runId: string;
+    artifact: PIArtifactRecord;
+    outputPayload: string;
+    reviewedArtifactId: string;
+    expectedDiagnosticJson: string | null;
+    diagnosticJson: string;
+  }): Promise<void> {
+    this.assertInitialized();
+    if (input.artifact.sourceTaskId !== input.fence.taskId) {
+      throw new PDRuntimeError('input_invalid', 'Verdict artifact belongs to a different task');
+    }
+    const db = this._connection.getDb();
+    await this._taskStore.commitWriteUnit(() => {
+      assertAcquiredLeaseRun(db, input.fence, input.runId);
+      assertCurrentVerdictInput(db, input.fence.taskId, input.reviewedArtifactId);
+      this._piArtifactStore.upsertArtifactSync(input.artifact);
+      db.prepare(`UPDATE runs SET output_payload = ?, reason = 'output_captured', updated_at = ?
+                  WHERE run_id = ? AND task_id = ?`).run(input.outputPayload, new Date().toISOString(), input.runId, input.fence.taskId);
+      this.writeVerdictMetadataSync(input);
+    });
+  }
+
+  /** Only for an existing write transaction (repair creation authority). */
+  assertVerdictEffectAuthority(authority: VerdictAuthority): void {
+    const db = this._connection.getDb();
+    if (!db.inTransaction) throw new PDRuntimeError('input_invalid', 'Verdict effects require a write transaction');
+    assertVerdictAuthority(db, authority, 'repair');
+  }
+
+  /** Checkpoint metadata and terminal settlement must commit together, including
+   * Owner-handled NHR. The caller's semantic sourceRunId is in the metadata;
+   * runId here is always the live acquisition. */
+  async finalizeVerdictIntent(input: {
+    fence: LeaseFence;
+    runId: string;
+    expectedDiagnosticJson: string | null;
+    diagnosticJson: string;
+    settlement: { status: 'succeeded'; resultRef: string } | { status: 'needs_human_review'; reason: string };
+  }): Promise<TaskRecord> {
+    this.assertInitialized();
+    const db = this._connection.getDb();
+    const task = await this._taskStore.commitWriteUnit(() => {
+      assertAcquiredLeaseRun(db, input.fence, input.runId);
+      this.writeVerdictMetadataSync(input);
+      const common = { fence: input.fence, runId: input.runId, errorCategory: null } as const;
+      return input.settlement.status === 'succeeded'
+        ? this.fencedLifecycle.markSucceededSync({ ...common, resultRef: input.settlement.resultRef })
+        : this.fencedLifecycle.markNeedsHumanReviewSync({ ...common, failureReason: input.settlement.reason });
+    });
+    const event = { traceId: input.fence.taskId, timestamp: new Date().toISOString(), sessionId: input.fence.owner,
+      payload: { taskId: input.fence.taskId, runId: input.runId, leaseGeneration: input.fence.leaseGeneration } };
+    if (input.settlement.status === 'succeeded') this.emitCommittedTelemetry({ eventType: 'task_succeeded', ...event });
+    else this.emitCommittedTelemetry({ eventType: 'task_needs_human_review', ...event });
+    return task;
+  }
+
+  private writeVerdictMetadataSync(input: { fence: LeaseFence; runId: string; expectedDiagnosticJson: string | null; diagnosticJson: string }): void {
+    const db = this._connection.getDb();
+    assertAcquiredLeaseRun(db, input.fence, input.runId);
+    const updated = db.prepare('UPDATE tasks SET diagnostic_json = ?, updated_at = ? WHERE task_id = ? AND diagnostic_json IS ?')
+      .run(input.diagnosticJson, new Date().toISOString(), input.fence.taskId, input.expectedDiagnosticJson);
+    if (updated.changes !== 1) throw new PDRuntimeError('execution_failed', 'Verdict metadata changed before transaction');
+  }
+
   private emitCommittedRunOutput(taskId: string, runId: string, outputPayload: string): void {
     this.emitCommittedTelemetry({
       eventType: 'run_completed',
@@ -772,6 +841,7 @@ export class RuntimeStateManager {
       readonly expectedLeaseGeneration?: number;
       /** SPEC-002 §4.3: exceptional-edge authority — see task-status-transitions.ts. */
       readonly transitionAuthority?: TaskTransitionAuthority;
+      readonly verdictAuthority?: VerdictAuthority;
     },
   ): Promise<TaskRecord | null> {
     this.assertInitialized();

@@ -1,3 +1,5 @@
+import { assertVerdictAuthority, type VerdictAuthority } from '../lifecycle/verdict-authority.js';
+import { PDRuntimeError } from '../../error-categories.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { PIArtifactRecord, PIArtifactStore } from '../../internalization/pi-artifact.js';
 import { parsePITaskMetadata, PI_METADATA_KEY } from '../../internalization/pitask-metadata.js';
@@ -108,8 +110,9 @@ export class SqlitePIArtifactStore implements PIArtifactStore {
     return record;
   }
 
-  async upsertArtifact(record: PIArtifactRecord): Promise<PIArtifactRecord> {
-    return this.upsertArtifactSync(record);
+  async upsertArtifact(record: PIArtifactRecord, authority?: VerdictAuthority): Promise<PIArtifactRecord> {
+    if (!authority) return this.upsertArtifactSync(record);
+    return this.verdictWrite(authority, () => this.upsertArtifactSync(record));
   }
 
   /**
@@ -251,13 +254,15 @@ export class SqlitePIArtifactStore implements PIArtifactStore {
     return rows.map(mapPiArtifactRow);
   }
 
-  async updateValidationStatus(artifactId: string, validationStatus: PIArtifactRecord['validationStatus']): Promise<boolean> {
+  private verdictWrite<T>(authority: VerdictAuthority, write: () => T): T {
     const db = this.connection.getDb();
-    const now = new Date().toISOString();
-    const result = db.prepare(`
-      UPDATE pi_artifacts SET validation_status = ?, updated_at = ?
-      WHERE artifact_id = ?
-    `).run(validationStatus, now, artifactId);
-    return result.changes > 0;
+    if (db.inTransaction) throw new PDRuntimeError('execution_failed', 'Verdict artifact write cannot join an unowned transaction');
+    return db.transaction(() => { assertVerdictAuthority(db, authority, 'validate'); return write(); }).immediate();
+  }
+
+  async updateValidationStatus(artifactId: string, validationStatus: PIArtifactRecord['validationStatus'], authority?: VerdictAuthority): Promise<boolean> {
+    const write = () => this.connection.getDb().prepare(`UPDATE pi_artifacts SET validation_status = ?, updated_at = ? WHERE artifact_id = ?`)
+      .run(validationStatus, new Date().toISOString(), artifactId).changes > 0;
+    return authority ? this.verdictWrite(authority, write) : write();
   }
 }

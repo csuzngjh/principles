@@ -1,3 +1,4 @@
+import { PDRuntimeError } from '../error-categories.js';
 import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
 import { computeArtifactDigest } from './promotion-evidence-snapshot.js';
 import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
@@ -468,7 +469,8 @@ export class ActivationDispatcher {
       const record = await this.approvalQueueStore.enqueue(
         {
           artifactId: input.artifactId,
-          ...(machineAssociation ? { expectedArtifactDigest: computeArtifactDigest(artifact) } : {}),
+          ...(machineAssociation || input.verdictAuthority ? { expectedArtifactDigest: computeArtifactDigest(artifact) } : {}),
+          verdictAuthority: input.verdictAuthority,
           channel: input.channel,
           riskLevel,
           confidence: input.confidence,
@@ -483,7 +485,8 @@ export class ActivationDispatcher {
         channel: input.channel,
         riskLevel,
       };
-    } catch {
+    } catch (error) {
+      if (input.verdictAuthority && error instanceof PDRuntimeError) throw error;
       return { decision: 'refused', reason: 'approval_enqueue_failed', channel: input.channel, riskLevel };
     }
   }

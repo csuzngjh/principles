@@ -6,6 +6,7 @@
  * Strictly acyclic: depends only on evaluator-runner-types.ts and narrow store
  * / telemetry callbacks — never on EvaluatorRunner.
  */
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
 import { PDRuntimeError } from '../error-categories.js';
 import { verifyArtifactCandidateIdentity } from './candidate-identity.js';
 import type { CandidateIdentityReceipt } from '../types/rule-candidate-binding.js';
@@ -25,6 +26,7 @@ import {
 
 export interface RuleArtifactAssemblyPorts {
   readonly artifactStore: PeerRunnerDeps['artifactStore'];
+  readonly verdictAuthority?: VerdictAuthority;
   readonly stateManager: PeerRunnerDeps['stateManager'];
   readonly ledgerIdentity: NonNullable<EvaluatorRunnerDeps['ledgerIdentity']> | null;
   readonly resolveLineageArtifactIds: (taskId: string) => Promise<{ readonly ids: string[] }>;
@@ -214,9 +216,10 @@ export async function assembleEvaluatorRuleArtifact(
         contentJson: JSON.stringify(validatedAssembly.content),
         createdAt: nowIso,
         updatedAt: nowIso,
-      });
+      }, ports.verdictAuthority);
       return ruleArtifactId;
     } catch (error: unknown) {
+      if (error instanceof PDRuntimeError && error.category === 'lease_conflict') throw error;
       const message = error instanceof Error ? error.message : String(error);
       ports.emitEvent('rule_assembly_failed', taskId, {
         runId,

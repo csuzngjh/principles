@@ -1,3 +1,5 @@
+import { PDRuntimeError } from '../error-categories.js';
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
 /**
  * Artificer repair loop seeding & prior-iteration resolution extracted from
  * EvaluatorRunner (PRI-1359 P2-2).
@@ -93,6 +95,10 @@ export async function invokeRepairTaskSeeder(
   try {
     return await ports.repairTaskSeeder(params);
   } catch (seedErr) {
+    // A verified source replacement is ordinary automatic retry/re-evaluation,
+    // not a technical seed failure that needs an Owner to press Recover.
+    if (seedErr instanceof PDRuntimeError && (seedErr.category === 'lease_conflict'
+      || (seedErr.category === 'execution_failed' && seedErr.details?.reasonCode === 'verdict_source_stale'))) throw seedErr;
     ports.emitEvent('repair_task_seed_failed', evaluatorTaskId, {
       runId: evaluatorRunId,
       errorMessage: seedErr instanceof Error ? seedErr.message : String(seedErr),
@@ -105,6 +111,7 @@ export async function maybeSeedArtificerRepair(
   ports: RepairSeederPorts,
   evaluatorTaskId: string,
   ctx: {
+    verdictAuthority?: VerdictAuthority;
     runId: string;
     output: EvaluatorOutputV1;
     sourceArtificerArtifactId: string | null;
@@ -176,7 +183,7 @@ export async function maybeSeedArtificerRepair(
         return { kind: 'max_iterations_reached', detail: 'seed_failed' };
       }
       const repairTaskId = await invokeRepairTaskSeeder(ports, { evaluatorTaskId, evaluatorRunId, params: {
-        repairPayload: existingPayload,
+        verdictAuthority: ctx.verdictAuthority, repairPayload: existingPayload,
         inheritedDependencyTaskIds: inheritedDeps,
         inheritedChannel,
         inheritedPipelineMode,
@@ -236,7 +243,7 @@ export async function maybeSeedArtificerRepair(
   };
 
   const repairTaskId = await invokeRepairTaskSeeder(ports, { evaluatorTaskId, evaluatorRunId, params: {
-    repairPayload,
+    verdictAuthority: ctx.verdictAuthority, repairPayload,
     inheritedDependencyTaskIds: inheritedDeps,
     inheritedChannel,
     inheritedPipelineMode,

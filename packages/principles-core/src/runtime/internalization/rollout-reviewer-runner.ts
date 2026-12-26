@@ -10,13 +10,17 @@ import type { RolloutReviewerOutputV1, RolloutReviewerValidator, RolloutReviewMo
 import type { PIArtifactStore } from './pi-artifact.js';
 import type { TaskRecord } from '../task-status.js';
 import { leaseFenceOf, type LeaseFence } from '../store/lifecycle/lease-fence.js';
+import { resolveExecutionTiming } from '../config/execution-timing.js';
+import { LeaseHeartbeat } from '../store/lifecycle/lease-heartbeat.js';
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
+import { settleVerdict } from './verdict-completion.js';
+import type { PIArtifactRecord } from './pi-artifact.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
 import type { TelemetryEvent } from '../../telemetry-event.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata, hasConsumedRevisionCause, type PITaskMetadata, type RolloutRevisionPayload, type RunnerDecision, type HumanReviewContext } from './pitask-metadata.js';
 import {
   planOwnerVerdictOverrideResume,
-  markOwnerResolutionApplied,
   canonicalHumanReviewReasonCode,
   computeArtifactContentHash,
   type OwnerOverrideResumePlan,
@@ -124,6 +128,7 @@ export interface RolloutReviewerRunnerDeps {
 
 /** approve_rollout 自动 dispatch 的输入 (host 负责接线 ActivationDispatcher) */
 export interface RolloutAutoDispatchInput {
+  readonly verdictAuthority?: VerdictAuthority;
   /** 被评审且已 validated 的 principle/rule artifact (dispatch 目标) */
   readonly artifactId: string;
   readonly channel: string;
@@ -139,6 +144,7 @@ export interface RolloutAutoDispatchOutcome {
 
 /** needs_revision 修订路由输入 (host 层经 orchestrator 的 revision-reopen 能力实现,注入式) */
 export interface RolloutRevisionRoutingInput {
+  readonly verdictAuthority?: VerdictAuthority;
   readonly targetTaskId: string;
   readonly targetKind: 'scribe' | 'artificer';
   readonly revisionFeedback: string;
@@ -168,6 +174,7 @@ interface SucceedContext {
   readonly reviewMode?: RolloutReviewMode;
   /** 本 lineage 的 activation channel (路由修订目标 + dispatch 用) */
   readonly channel?: string;
+  readonly ownerResolutionId?: string;
 }
 
 /**
@@ -216,6 +223,7 @@ export class RolloutReviewerRunner {
   /** Identity of the acquisition this execution holds (SPEC §5.3). */
   private leaseFence: LeaseFence | null = null;
   private executionRunId: string | null = null;
+  private deadline = 0;
 
   private readonly dispatchActivation?: RolloutReviewerRunnerDeps['dispatchActivation'];
   private readonly reopenRevisionTarget?: RolloutReviewerRunnerDeps['reopenRevisionTarget'];
@@ -254,13 +262,15 @@ export class RolloutReviewerRunner {
     this.phase = RunnerPhase.Idle;
     this.leaseFence = null;
     this.executionRunId = null;
+    const timing = resolveExecutionTiming({ stageTimeoutMs: this.resolvedOptions.timeoutMs });
+    this.deadline = performance.now() + timing.stageTimeoutMs;
 
     let leasedTask: TaskRecord;
     try {
       const acquisition = await this.stateManager.acquireLeaseDetailed({
         taskId,
         owner: this.resolvedOptions.owner,
-        runtimeKind: this.resolvedOptions.runtimeKind,
+        runtimeKind: this.resolvedOptions.runtimeKind, durationMs: timing.leaseTtlMs,
       });
       leasedTask = acquisition.task;
       this.executionRunId = acquisition.runId;
@@ -269,6 +279,21 @@ export class RolloutReviewerRunner {
       return await this.handleLeaseOrPhaseError(taskId, error);
     }
 
+    const fence = this.leaseFence;
+    if (!fence) return this.handleLeaseOrPhaseError(taskId, new PDRuntimeError('lease_conflict', 'Rollout acquisition has no execution fence'));
+    const heartbeat = new LeaseHeartbeat({
+      taskId, owner: fence.owner, leaseGeneration: fence.leaseGeneration, leaseTtlMs: timing.leaseTtlMs,
+      intervalMs: timing.heartbeatIntervalMs, renewLease: (f, ms) => { this.remainingBudget(); return this.stateManager.renewLease(f, ms); },
+      readOwnership: async id => await this.stateManager.getTask(id),
+      emit: event => {
+        const payload = { owner: event.owner, renewalCount: event.renewalCount, detail: event.detail };
+        if (event.type === 'renewed') this.emitRolloutReviewerEvent('lease_renewed', taskId, payload);
+        else if (event.type === 'renewal_failed') this.emitRolloutReviewerEvent('lease_renewal_failed', taskId, payload);
+        else this.emitRolloutReviewerEvent('lease_ownership_lost', taskId, payload);
+      },
+    });
+    heartbeat.start();
+    try {
     if (leasedTask.taskKind !== 'rollout_reviewer') {
       this.emitRolloutReviewerEvent('rollout_reviewer_wrong_task_kind', taskId, {
         expectedKind: 'rollout_reviewer',
@@ -382,6 +407,7 @@ export class RolloutReviewerRunner {
     } catch (error) {
       return await this.handlePostLeaseError(taskId, leasedTask, error);
     }
+    } finally { await heartbeat.stop(); }
   }
 
   /**
@@ -481,7 +507,7 @@ export class RolloutReviewerRunner {
         continue;
       }
 
-      const artifacts = await this.artifactStore.listBySourceTaskId(depId);
+      const artifacts = (await this.artifactStore.listBySourceTaskId(depId)).filter(artifact => artifact.artifactKind === 'principle');
       if (artifacts.length > 0) {
         const [firstArtifact] = artifacts;
         if (!firstArtifact) continue;
@@ -521,15 +547,6 @@ export class RolloutReviewerRunner {
       hash = (Math.imul(31, hash) + str.charCodeAt(i)) | 0;
     }
     return `ctx-${Math.abs(hash).toString(16)}`;
-  }
-
-  private async markSucceededFenced(taskId: string, resultRef: string | undefined): Promise<TaskRecord> {
-    return this.stateManager.markTaskSucceeded(
-      taskId,
-      resultRef,
-      this.requireLeaseFence(),
-      this.requireExecutionRunId(),
-    );
   }
 
   private requireLeaseFence(): LeaseFence {
@@ -580,7 +597,7 @@ export class RolloutReviewerRunner {
       inputPayload: message,
       contextItems: [],
       outputSchemaRef: 'rollout-reviewer-output',
-      timeoutMs: this.resolvedOptions.timeoutMs,
+      timeoutMs: this.remainingBudget(),
       systemPrompt,
     };
 
@@ -588,10 +605,10 @@ export class RolloutReviewerRunner {
   }
 
   private async pollUntilTerminal(runHandle: RunHandle): Promise<RunStatus> {
-    const deadline = Date.now() + this.resolvedOptions.timeoutMs;
+    const { deadline } = this;
     const terminalStatuses: readonly string[] = ['succeeded', 'failed', 'timed_out', 'cancelled'];
 
-    while (Date.now() < deadline) {
+    while (performance.now() < deadline) {
       const status = await this.runtimeAdapter.pollRun(runHandle.runId);
       if (terminalStatuses.includes(status.status)) {
         return status;
@@ -620,6 +637,12 @@ export class RolloutReviewerRunner {
     throw new PDRuntimeError('timeout', `Run ${runHandle.runId} timed out after ${this.resolvedOptions.timeoutMs}ms${cancelNote}`);
   }
 
+  private remainingBudget(): number {
+    const remaining = Math.floor(this.deadline - performance.now());
+    if (remaining <= 0) throw new PDRuntimeError('timeout', 'Rollout review execution budget exhausted');
+    return remaining;
+  }
+
   private async fetchAndParseOutput(runId: string): Promise<RolloutReviewerOutputV1> {
     const result = await this.runtimeAdapter.fetchOutput(runId);
     if (!result || !result.payload) {
@@ -636,16 +659,7 @@ export class RolloutReviewerRunner {
   }
 
   private async succeedTask(ctx: SucceedContext): Promise<RolloutReviewerRunnerResult> {
-    try {
-      await this.stateManager.updateRunOutput(ctx.runId, JSON.stringify(ctx.output));
-    } catch (updateErr) {
-      this.emitRolloutReviewerEvent('rollout_reviewer_update_output_failed', ctx.taskId, {
-        runId: ctx.runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
+    this.remainingBudget();
     const artifactId = `pi-art-${ctx.taskId}-${ctx.runId}`;
     const now = new Date().toISOString();
 
@@ -665,48 +679,25 @@ export class RolloutReviewerRunner {
       }
     } catch { /* lineage resolution failure is non-fatal */ }
 
-    try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: ctx.taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        contentJson: JSON.stringify(ctx.output),
-        createdAt: now,
-        updatedAt: now,
-      });
-    } catch (artifactErr) {
-      this.emitRolloutReviewerEvent('rollout_reviewer_artifact_write_failed', ctx.taskId, {
-        runId: ctx.runId,
-        errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
-      });
-      return this.retryOrFail({
-        taskId: ctx.taskId,
-        task: ctx.task,
-        errorCategory: 'artifact_commit_failed',
-        failureReason: `PIArtifact write failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
-      });
-    }
-
     const resultRef = `rollout-reviewer://${ctx.runId}`;
 
     // ── P0 (verdict drift): decision + completion intent 原子落库 ──
-    // 单次 metadata 写同时持久 verdict 与 completion intent — intent 存在即
-    // 证明该 verdict 的 output/run 均已 durable (updateRunOutput 与 artifact
-    // 写均在前)。同 epoch crash/retry 重跑经入口门 resume 此 intent,不再
+    // 同一事务保存 output、artifact、verdict 和 completionIntent。
+    // 同 epoch crash/retry 重跑经入口门 resume 此 intent,不再
     // 调用 LLM。needs_revision 的 iteration 在此锁定,resume 据此继续同一轮。
     const { decision } = ctx.output.review;
-    const recorded = await this.recordCompletionOrThrow(ctx.taskId, ctx.runId, decision);
+    const recorded = await this.recordCompletionOrThrow(ctx.taskId, ctx.runId, { decision, artifact: {
+      artifactId, artifactKind: 'principle', sourceTaskId: ctx.taskId, lineageArtifactIds,
+      validationStatus: 'pending', contentJson: JSON.stringify(ctx.output), createdAt: now, updatedAt: now,
+    }, output: ctx.output, reviewedArtifactId: ctx.sourceScribeArtifactId ?? ctx.sourceEvaluatorArtifactId ?? '' });
     if (recorded.kind === 'budget_exhausted') {
       // P0-A: verdict + completion intent (effect=needs_human_review) 已
       // durable;执行终态效果后标 applied — crash 窗口内 resume 会重写
       // needs_human_review,绝不重问 LLM。
       await this.markNeedsHumanReviewOrThrow(ctx.taskId, `rollout_revision_budget_exhausted_applied_${recorded.appliedCount}`, {
         runId: ctx.runId,
-        detail: RolloutReviewerRunner.describeRevisionBudgetExhaustion(recorded.appliedCount),
+        detail: RolloutReviewerRunner.describeRevisionBudgetExhaustion(recorded.appliedCount), intentApplied: true,
       });
-      await this.markCompletionIntentAppliedOrThrow(ctx.taskId);
       this.phase = RunnerPhase.Completed;
       return RolloutReviewerRunner.buildSucceededResult(ctx, artifactId, resultRef);
     }
@@ -722,10 +713,9 @@ export class RolloutReviewerRunner {
     }
 
     // ── P0 invariant 5: intent APPLIED 后才允许 terminal ──
-    await this.markCompletionIntentAppliedOrThrow(ctx.taskId);
 
     try {
-      await this.markSucceededFenced(ctx.taskId, resultRef);
+      await this.settleSuccess(ctx.runId, resultRef);
     } catch (stateErr) {
       this.emitRolloutReviewerEvent('rollout_reviewer_mark_succeeded_failed', ctx.taskId, {
         taskId: ctx.taskId,
@@ -919,7 +909,7 @@ export class RolloutReviewerRunner {
       throw new PDRuntimeError('input_invalid', `principle semantic approve requires sourceScribeArtifactId on task ${ctx.taskId}`);
     }
     try {
-      const updated = await this.artifactStore.updateValidationStatus(principleArtifactId, 'validated');
+      const updated = await this.artifactStore.updateValidationStatus(principleArtifactId, 'validated', this.effectAuthority(ctx));
       if (!updated) {
         this.emitRolloutReviewerEvent('rollout_principle_validation_update_not_found', ctx.taskId, {
           runId: ctx.runId,
@@ -951,6 +941,12 @@ export class RolloutReviewerRunner {
    * queued_for_approval);false = 已转入 needs_human_review。
    * transient 异常直接冒泡 (caller → retryOrFail → retry_wait 自动重试)。
    */
+  private effectAuthority(ctx: SucceedContext): VerdictAuthority {
+    this.remainingBudget();
+    return { fence: this.requireLeaseFence(), executionRunId: this.requireExecutionRunId(), sourceRunId: ctx.runId,
+      reviewedArtifactId: ctx.sourceScribeArtifactId ?? ctx.sourceEvaluatorArtifactId ?? '', ownerResolutionId: ctx.ownerResolutionId };
+  }
+
   private async dispatchOrRouteFailure(ctx: SucceedContext, candidateArtifactId: string): Promise<boolean> {
     if (!this.dispatchActivation) {
       this.emitRolloutReviewerEvent('rollout_dispatch_not_wired', ctx.taskId, {
@@ -965,7 +961,7 @@ export class RolloutReviewerRunner {
       artifactId: candidateArtifactId,
       channel: ctx.channel ?? 'prompt',
       confidence: ctx.output.review.confidence,
-      rolloutTaskId: ctx.taskId,
+      rolloutTaskId: ctx.taskId, verdictAuthority: this.effectAuthority(ctx),
     });
 
     const completed = outcome.decision === 'activated'
@@ -988,7 +984,7 @@ export class RolloutReviewerRunner {
       // (如 no_golden_trace、gate_decision_not_accepted_shadow)。此前它被丢弃,
       // Owner 只拿到规范化的 rollout_dispatch_refused,无法自助定位。
       await this.markNeedsHumanReviewOrThrow(ctx.taskId, `rollout_dispatch_${outcome.decision}`, {
-        runId: ctx.runId,
+        runId: ctx.runId, ownerResolutionId: ctx.ownerResolutionId,
         ...(outcome.reason !== undefined ? { detail: outcome.reason } : {}),
       });
       return false;
@@ -1033,7 +1029,7 @@ export class RolloutReviewerRunner {
     const feedback = RolloutReviewerRunner.formatRevisionFeedback(ctx.output);
     // intent 载荷先持久化 (status=pending, N): 失败 = transient 存储错误 →
     // throw (B4: 无 reopen、budget 不增;重试经入口门 resume,不重问 LLM)。
-    await this.recordRolloutRevisionRoutingOrThrow(ctx.taskId, {
+    await this.recordRolloutRevisionRoutingOrThrow(ctx.taskId, ctx.runId, {
       requiredChanges: [...ctx.output.review.requiredChanges],
       revisionIteration: iteration,
       sourceRolloutTaskId: ctx.taskId,
@@ -1060,7 +1056,7 @@ export class RolloutReviewerRunner {
           revisionFeedback: feedback,
           revisionIteration: iteration,
           sourceRolloutTaskId: ctx.taskId,
-          sourceArtifactId: ctx.taskId,
+          sourceArtifactId: ctx.taskId, verdictAuthority: this.effectAuthority(ctx),
         });
         if (!outcome.ok) {
           await this.markNeedsHumanReviewOrThrow(ctx.taskId, `rollout_revision_reopen_failed_${outcome.reason}`, ctx);
@@ -1069,7 +1065,7 @@ export class RolloutReviewerRunner {
       }
       // transition materialized → 载荷标 applied (写失败 fail loud,
       // 重放经上面的 materialize 检查安全收敛)
-      await this.markRevisionIntentAppliedOrThrow(ctx.taskId, iteration, {
+      await this.markRevisionIntentAppliedOrThrow(ctx.taskId, ctx.runId, { revisionIteration: iteration,
         requiredChanges: [...ctx.output.review.requiredChanges],
         sourceRolloutTaskId: ctx.taskId,
         sourceArtifactId: ctx.taskId,
@@ -1114,7 +1110,7 @@ export class RolloutReviewerRunner {
   private async markNeedsHumanReviewOrThrow(
     taskId: string,
     reason: string,
-    review: { runId: string; detail?: string },
+    review: { runId: string; detail?: string; intentApplied?: boolean; ownerResolutionId?: string },
   ): Promise<void> {
     this.emitRolloutReviewerEvent('rollout_reviewer_task_needs_human_review', taskId, {
       reason,
@@ -1143,19 +1139,10 @@ export class RolloutReviewerRunner {
         ...(typeof review.detail === 'string' && review.detail.length > 0 ? { detail: review.detail } : {}),
         createdAt: new Date().toISOString(),
       };
-      const merged: PITaskMetadata = mergePITaskMetadata(piTask, { humanReviewContext: context });
-      await this.stateManager.updateTask(taskId, {
-        status: 'needs_human_review',
-        diagnosticJson: createPITaskDiagnosticJson(merged),
-      });
-      // read-back invariant (INV-2): 只有 effect durable 才允许 caller 标 applied
-      const current = await this.stateManager.getTask(taskId);
-      if (!current || current.status !== 'needs_human_review') {
-        throw new PDRuntimeError(
-          'storage_unavailable',
-          `needs_human_review effect not durable for task ${taskId} (read-back status: ${current?.status ?? 'task_missing'})`,
-        );
-      }
+      this.remainingBudget();
+      await settleVerdict({ stateManager: this.stateManager, fence: this.requireLeaseFence(), executionRunId: this.requireExecutionRunId(),
+        sourceRunId: review.runId, resultRef: `rollout-reviewer://${review.runId}`, ownerResolutionId: review.ownerResolutionId,
+        humanReview: context, intentApplied: review.intentApplied ?? false });
     } catch (err) {
       this.emitRolloutReviewerEvent('rollout_mark_human_review_failed', taskId, {
         errorMessage: err instanceof Error ? err.message : String(err),
@@ -1189,11 +1176,12 @@ export class RolloutReviewerRunner {
   private async recordCompletionOrThrow(
     taskId: string,
     runId: string,
-    decision: string,
+    input: { decision: string; artifact: PIArtifactRecord; output: RolloutReviewerOutputV1; reviewedArtifactId: string },
   ): Promise<
     | { kind: 'intent'; iteration?: number }
     | { kind: 'budget_exhausted'; appliedCount: number }
   > {
+    const { decision, artifact, output, reviewedArtifactId } = input;
     const stored = await this.readRolloutRevisionPayload(taskId);
     let iteration: number | undefined;
     let budgetExhausted = false;
@@ -1224,7 +1212,9 @@ export class RolloutReviewerRunner {
           ...(budgetExhausted ? { effect: 'needs_human_review' as const } : {}),
         },
       });
-      await this.stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(merged));
+      await this.stateManager.commitVerdictIntent({ fence: this.requireLeaseFence(), runId, artifact,
+        outputPayload: JSON.stringify(output), reviewedArtifactId, expectedDiagnosticJson: raw.diagnosticJson ?? null,
+        diagnosticJson: createPITaskDiagnosticJson(merged) });
     } catch (err) {
       this.emitRolloutReviewerEvent('rollout_completion_record_failed', taskId, {
         errorMessage: err instanceof Error ? err.message : String(err),
@@ -1267,7 +1257,7 @@ export class RolloutReviewerRunner {
       if (!candidateId) {
         // PRI-634: rejectionDetail 透传给 Owner —— 说明候选为何不合格
         await this.markNeedsHumanReviewOrThrow(ctx.taskId, 'rollout_activation_candidate_unresolved', {
-          runId: ctx.runId,
+          runId: ctx.runId, ownerResolutionId: ctx.ownerResolutionId,
           ...(rejectionDetail !== undefined ? { detail: rejectionDetail } : {}),
         });
         return { kind: 'human_review' };
@@ -1289,31 +1279,12 @@ export class RolloutReviewerRunner {
   }
 
   /** intent APPLIED 后才允许 terminal (P0 invariant 5)。写失败 fail loud。 */
-  private async markCompletionIntentAppliedOrThrow(taskId: string): Promise<void> {
-    try {
-      const raw = await this.stateManager.getTask(taskId);
-      if (!raw) throw new Error(`task ${taskId} not found`);
-      const pi = hydratePITaskRecord(raw);
-      if (!pi?.completionIntent) return; // budget_exhausted 路径无 intent
-      const merged: PITaskMetadata = mergePITaskMetadata(pi, {
-        completionIntent: { ...pi.completionIntent, status: 'applied' },
-      });
-      await this.stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(merged));
-    } catch (err) {
-      this.emitRolloutReviewerEvent('rollout_completion_mark_applied_failed', taskId, {
-        errorMessage: err instanceof Error ? err.message : String(err),
-        nextAction: 'task_will_retry; resume re-passes materialize checks',
-      });
-      throw err;
-    }
+  private async settleSuccess(sourceRunId: string, resultRef: string, ownerResolutionId?: string): Promise<void> {
+    this.remainingBudget();
+    await settleVerdict({ stateManager: this.stateManager, fence: this.requireLeaseFence(), executionRunId: this.requireExecutionRunId(),
+      sourceRunId, resultRef, ownerResolutionId, intentApplied: true });
   }
 
-  /**
-   * PRI-720: dep-aware review mode for a hydrated task (resume/owner-override
-   * paths, where buildContext did not run). Structural rule — see
-   * resolveRolloutReviewMode: a scribe dep without an evaluator dep is a
-   * principle semantic chain; anything else keeps the code-chain contract.
-   */
   private async resolveReviewModeForTask(piTask?: PITaskRecord): Promise<RolloutReviewMode> {
     if (!piTask) return 'code_chain';
     const kinds: string[] = [];
@@ -1329,6 +1300,13 @@ export class RolloutReviewerRunner {
    * 返回非 null = 本次 run 以 resume 完成 (LLM 未被调用);
    * 返回 null = 走正常 LLM 管线。epoch 不匹配的残留 intent 视为 stale。
    */
+  private async matchesCurrentSource(taskId: string, sourceRunId: string): Promise<boolean> {
+    const current = await this.buildContext(taskId);
+    const output = await this.recoverIntentOutput(taskId, sourceRunId);
+    return current.sourceArtifactId !== null && (current.reviewMode === 'principle_semantic'
+      ? output.sourceScribeArtifactId : output.sourceEvaluatorArtifactId) === current.sourceArtifactId;
+  }
+
   private async maybeResumePendingIntent(
     taskId: string,
     leasedTask: TaskRecord,
@@ -1339,6 +1317,19 @@ export class RolloutReviewerRunner {
     // override,不重新调用 LLM;applied 未 terminal 的 crash 窗口同样收敛。
     const ownerOverride = piTask ? planOwnerVerdictOverrideResume(piTask) : null;
     if (ownerOverride) {
+      if (!await this.matchesCurrentSource(taskId, ownerOverride.resolution.sourceRunId)) {
+        const id = ownerOverride.resolution.resolutionId;
+        await this.stateManager.applyFencedDiagnosticJson(this.requireLeaseFence(), diagnostic => {
+          const pi = hydratePITaskRecord({ ...leasedTask, diagnosticJson: diagnostic ?? undefined });
+          const current = pi && planOwnerVerdictOverrideResume(pi);
+          if (!pi || !current || current.resolution.resolutionId !== id || current.resolution.status !== 'pending') {
+            throw new PDRuntimeError('execution_failed', 'Owner resolution no longer matches current source');
+          }
+          return createPITaskDiagnosticJson(mergePITaskMetadata(pi, { ownerResolutions: pi.ownerResolutions?.map(r => r.resolutionId === id
+            ? { ...r, status: 'superseded', supersededAt: new Date().toISOString(), supersededReason: 'input_artifact_stale' } : r) }));
+        });
+        return null;
+      }
       this.phase = RunnerPhase.Completed;
       return await this.applyOwnerVerdictOverrideAndFinalize(taskId, leasedTask, ownerOverride);
     }
@@ -1351,6 +1342,7 @@ export class RolloutReviewerRunner {
       if (piTask && intent && intent.status === 'applied'
         && intent.revisionEpoch === (piTask.revisionCount ?? 0)
         && leasedTask.status !== 'needs_human_review') {
+        if (intent.decision !== 'needs_revision' && !await this.matchesCurrentSource(taskId, intent.sourceRunId)) return null;
         return await this.finalizeAppliedIntentTerminal(taskId, intent.sourceRunId, leasedTask);
       }
       return null;
@@ -1362,6 +1354,16 @@ export class RolloutReviewerRunner {
         nextAction: 'reopen should have cleared intent; verify reopenTaskForRevision path',
       });
       return null;
+    }
+    if (!await this.matchesCurrentSource(taskId, intent.sourceRunId)) {
+      if (intent.decision !== 'needs_revision' || intent.revisionIteration === undefined) return null;
+      const target = await resolveRolloutRevisionTarget(this.stateManager, taskId, piTask.channel);
+      const targetTask = target ? await this.stateManager.getTask(target.taskId) : null;
+      const targetPi = targetTask ? hydratePITaskRecord(targetTask) : null;
+      if (!targetPi || !hasConsumedRevisionCause(targetPi, `rollout-${taskId}-r${intent.revisionIteration}`)) return null;
+      // This exact revision effect happened before the receipt/terminal commit;
+      // its own action may retire the reviewed Scribe. Resume the old receipt,
+      // rather than spend another model call on the newly opened target.
     }
     this.emitRolloutReviewerEvent('rollout_completion_intent_resumed', taskId, {
       decision: intent.decision,
@@ -1377,9 +1379,8 @@ export class RolloutReviewerRunner {
       const appliedCount = stored && stored.status !== 'pending' ? stored.revisionIteration : RolloutReviewerRunner.ROLLOUT_REVISION_HARD_CAP;
       await this.markNeedsHumanReviewOrThrow(taskId, `rollout_revision_budget_exhausted_applied_${appliedCount}`, {
         runId: intent.sourceRunId,
-        detail: RolloutReviewerRunner.describeRevisionBudgetExhaustion(appliedCount),
+        detail: RolloutReviewerRunner.describeRevisionBudgetExhaustion(appliedCount), intentApplied: true,
       });
-      await this.markCompletionIntentAppliedOrThrow(taskId);
       this.phase = RunnerPhase.Completed;
       return RolloutReviewerRunner.buildResumeResult({
         taskId,
@@ -1412,9 +1413,8 @@ export class RolloutReviewerRunner {
       this.phase = RunnerPhase.Completed;
       return RolloutReviewerRunner.buildResumeResult({ taskId, runId: intent.sourceRunId, artifactId, resultRef, output, attemptCount: leasedTask.attemptCount });
     }
-    await this.markCompletionIntentAppliedOrThrow(taskId);
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(intent.sourceRunId, resultRef);
     } catch (stateErr) {
       this.emitRolloutReviewerEvent('rollout_reviewer_mark_succeeded_failed', taskId, {
         taskId,
@@ -1480,7 +1480,7 @@ export class RolloutReviewerRunner {
       ...(overrideReviewMode === 'principle_semantic'
         ? { reviewMode: overrideReviewMode, sourceScribeArtifactId: output.sourceScribeArtifactId }
         : { reviewMode: overrideReviewMode, sourceEvaluatorArtifactId: output.sourceEvaluatorArtifactId }),
-      channel: overridePiTask?.channel,
+      channel: overridePiTask?.channel, ownerResolutionId: resolution.resolutionId,
     };
     const artifactId = `pi-art-${taskId}-${resolution.sourceRunId}`;
     const resultRef = `rollout-reviewer://${resolution.sourceRunId}`;
@@ -1491,35 +1491,11 @@ export class RolloutReviewerRunner {
       overrideDecision === 'approve_rollout' ? 'approve_rollout' : 'reject',
     );
     if (effect.kind === 'human_review') {
-      // P0 评审修复: override 后效果仍进 NHR (candidate unresolved / dispatch
-      // refused) 属 recovery 类技术故障——但 Owner 裁决 **已被执行**,resolution
-      // 必须标 applied。若停留 pending,任务将死胡同: Focus 不再显示决策
-      // (recovery 原因),Recover 又被 guard 拒绝 (存在 resolution)。
-      // 标 applied 后: 现在及未来 Recover 放行 (只拒 pending),resume 门会
-      // 基于 applied override 确定性重放 dispatch,不重问 LLM。
-      await markOwnerResolutionApplied({
-        updateDiagnosticJson: (tid: string, json: string) => this.stateManager.updateTaskDiagnosticJson(tid, json),
-        getTask: (tid: string) => this.stateManager.getTask(tid),
-        taskId,
-        resolutionId: resolution.resolutionId,
-        appliedAt: new Date().toISOString(),
-      });
       this.phase = RunnerPhase.Completed;
-      return RolloutReviewerRunner.buildResumeResult({
-        taskId, runId: resolution.sourceRunId, artifactId, resultRef, output,
-        attemptCount: leasedTask.attemptCount,
-      });
+      return RolloutReviewerRunner.buildResumeResult({ taskId, runId: resolution.sourceRunId, artifactId, resultRef, output, attemptCount: leasedTask.attemptCount });
     }
-    await this.markCompletionIntentAppliedOrThrow(taskId);
-    await markOwnerResolutionApplied({
-      updateDiagnosticJson: (tid: string, json: string) => this.stateManager.updateTaskDiagnosticJson(tid, json),
-      getTask: (tid: string) => this.stateManager.getTask(tid),
-      taskId,
-      resolutionId: resolution.resolutionId,
-      appliedAt: new Date().toISOString(),
-    });
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(resolution.sourceRunId, resultRef, resolution.resolutionId);
     } catch (stateErr) {
       this.emitRolloutReviewerEvent('rollout_reviewer_mark_succeeded_failed', taskId, {
         taskId,
@@ -1560,7 +1536,7 @@ export class RolloutReviewerRunner {
     const output = await this.recoverIntentOutput(taskId, sourceRunId);
     const resultRef = `rollout-reviewer://${sourceRunId}`;
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(sourceRunId, resultRef);
     } catch (stateErr) {
       this.emitRolloutReviewerEvent('rollout_reviewer_mark_succeeded_failed', taskId, {
         taskId,
@@ -1647,12 +1623,12 @@ export class RolloutReviewerRunner {
    */
   private async markRevisionIntentAppliedOrThrow(
     taskId: string,
-    iteration: number,
-    payload: { requiredChanges: string[]; sourceRolloutTaskId: string; sourceArtifactId: string; targetTaskKind: 'scribe' | 'artificer' },
+    sourceRunId: string,
+    payload: { revisionIteration: number; requiredChanges: string[]; sourceRolloutTaskId: string; sourceArtifactId: string; targetTaskKind: 'scribe' | 'artificer' },
   ): Promise<void> {
-    await this.recordRolloutRevisionRouting(taskId, {
+    await this.recordRolloutRevisionRouting(taskId, sourceRunId, {
       requiredChanges: payload.requiredChanges,
-      revisionIteration: iteration,
+      revisionIteration: payload.revisionIteration,
       sourceRolloutTaskId: payload.sourceRolloutTaskId,
       sourceArtifactId: payload.sourceArtifactId,
       targetTaskKind: payload.targetTaskKind,
@@ -1663,17 +1639,19 @@ export class RolloutReviewerRunner {
   /** 记录修订路由 (budget 依据) */
   private async recordRolloutRevisionRouting(
     taskId: string,
+    sourceRunId: string,
     payload: { requiredChanges: string[]; revisionIteration: number; sourceRolloutTaskId: string; sourceArtifactId: string; targetTaskKind: 'scribe' | 'artificer'; status?: 'pending' | 'applied' },
   ): Promise<void> {
     try {
       const raw = await this.stateManager.getTask(taskId);
-      if (!raw) return;
-      const piTask = hydratePITaskRecord(raw);
-      if (!piTask) return;
-      const merged: PITaskMetadata = mergePITaskMetadata(piTask, {
-        rolloutRevisionPayload: payload,
+      if (!raw) throw new PDRuntimeError('storage_unavailable', 'Rollout verdict metadata missing');
+      await this.stateManager.applyFencedDiagnosticJson(this.requireLeaseFence(), diagnosticJson => {
+        const piTask = hydratePITaskRecord({ ...raw, diagnosticJson: diagnosticJson ?? undefined });
+        if (!piTask || piTask.completionIntent?.sourceRunId !== sourceRunId || piTask.completionIntent?.revisionIteration !== payload.revisionIteration) {
+          throw new PDRuntimeError('execution_failed', 'Rollout revision intent changed before receipt write');
+        }
+        return createPITaskDiagnosticJson(mergePITaskMetadata(piTask, { rolloutRevisionPayload: payload }));
       });
-      await this.stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(merged));
     } catch (err) {
       // C (外部复核): routing intent 持久化失败必须 fail loud (caller 已把
       // record 前置于 reopen — 此 throw 阻止无 budget 记录的 reopen 发生)
@@ -1688,9 +1666,10 @@ export class RolloutReviewerRunner {
   /** C: 显式 fail-loud 包装 — routing intent 是 transition 的组成部分。 */
   private async recordRolloutRevisionRoutingOrThrow(
     taskId: string,
+    sourceRunId: string,
     payload: { requiredChanges: string[]; revisionIteration: number; sourceRolloutTaskId: string; sourceArtifactId: string; targetTaskKind: 'scribe' | 'artificer'; status?: 'pending' | 'applied' },
   ): Promise<void> {
-    await this.recordRolloutRevisionRouting(taskId, payload);
+    await this.recordRolloutRevisionRouting(taskId, sourceRunId, payload);
   }
 
   private async handleRuntimeFailure(
@@ -1772,6 +1751,10 @@ export class RolloutReviewerRunner {
     error: unknown,
   ): Promise<RolloutReviewerRunnerResult> {
     const { category } = this.classifyError(error);
+    if (category === 'lease_conflict' || !await this.stateManager.assertLeaseOwned(this.requireLeaseFence())) {
+      return { status: 'failed', taskId, errorCategory: 'lease_conflict', failureReason: 'Rollout lease no longer owned', attemptCount: task.attemptCount };
+    }
+
 
     this.emitRolloutReviewerEvent('rollout_reviewer_run_failed', taskId, {
       errorCategory: category,

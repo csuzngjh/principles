@@ -10,12 +10,11 @@ import { RolloutReviewerRunner } from '../internalization/rollout-reviewer-runne
 import type { RolloutReviewerRunnerDeps } from '../internalization/rollout-reviewer-runner.js';
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle } from '../runtime-protocol.js';
-import type { StoreEventEmitter } from '../store/event-emitter.js';
 import type { RolloutReviewerOutputV1 } from '../internalization/rollout-reviewer-output.js';
 import { DefaultRolloutReviewerValidator } from '../internalization/rollout-reviewer-output.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from './fixtures/fenced-state-manager.js';
 
 const ROLLOUT_ID = 'rollout-reviewer-err';
 const EVAL_ID = 'evaluator-err';
@@ -61,7 +60,7 @@ function makeOutput(decision: 'needs_revision' | 'approve_rollout', requiredChan
 }
 
 async function makeDeps(output: RolloutReviewerOutputV1, overrides: Partial<RolloutReviewerRunnerDeps> & {
-  rolloutStatus?: string; rolloutMeta?: Record<string, unknown>;
+  rolloutStatus?: string; rolloutMeta?: Record<string, unknown>; brokenDependencyChain?: boolean;
 } = {}): Promise<{ deps: RolloutReviewerRunnerDeps; stateManager: Record<string, unknown> }> {
   const rolloutTask = { ...makeTask({ taskId: ROLLOUT_ID, taskKind: 'rollout_reviewer', deps: [EVAL_ID], status: overrides.rolloutStatus ?? 'pending' }) };
   if (overrides.rolloutMeta) {
@@ -77,6 +76,11 @@ async function makeDeps(output: RolloutReviewerOutputV1, overrides: Partial<Roll
     [ARTIFER_ID, makeTask({ taskId: ARTIFER_ID, taskKind: 'artificer', deps: [SCRIBE_ID] })],
     [SCRIBE_ID, makeTask({ taskId: SCRIBE_ID, taskKind: 'scribe' })],
   ]);
+  if (overrides.brokenDependencyChain) {
+    tasks.set(EVAL_ID, makeTask({ taskId: EVAL_ID, taskKind: 'evaluator', deps: ['missing-artificer'] }));
+    tasks.delete(ARTIFER_ID);
+    tasks.delete(SCRIBE_ID);
+  }
   const artifactStoreEarly = new MemoryPIArtifactStore();
   // P0-1: 合法 activation 候选 = scribe 的 validated principle artifact
   await artifactStoreEarly.upsertArtifact({
@@ -142,11 +146,12 @@ async function makeDeps(output: RolloutReviewerOutputV1, overrides: Partial<Roll
   const deps: RolloutReviewerRunnerDeps = {
     stateManager: fenced(stateManager),
     runtimeAdapter,
-    eventEmitter: { emitTelemetry: vi.fn() } as unknown as StoreEventEmitter,
+    eventEmitter: { emitTelemetry: vi.fn() },
     validator: new DefaultRolloutReviewerValidator(),
     artifactStore,
     ...overrides,
   };
+  installVerdictCommitMock(deps.stateManager, deps.artifactStore);
   return { deps, stateManager };
 }
 
@@ -237,20 +242,9 @@ describe('RolloutReviewerRunner verdict out-edge error paths', () => {
   });
 
   it('needs_revision 路由目标缺失 (dep 链断) → needs_human_review (target_unresolved)', async () => {
-    const { deps, stateManager } = await makeDeps(makeOutput('needs_revision'));
-    // 断链: evaluator 的 dep 指向不存在的 artificer;getTask 单独 override,
-    // 状态用本地变量回写 (PART A read-back 依赖 getTask 能读到 updateTask 的效果)
-    let rolloutStatus: TaskRecord['status'] = 'pending';
-    (deps.stateManager.getTask as unknown as { mockImplementation: (fn: (id: string) => Promise<TaskRecord | null>) => void })
-      .mockImplementation(async (id: string) => id === EVAL_ID
-        ? { ...makeTask({ taskId: EVAL_ID, taskKind: 'evaluator', deps: ['missing-artificer'] }) }
-        : id === ROLLOUT_ID ? { ...makeTask({ taskId: ROLLOUT_ID, taskKind: 'rollout_reviewer', deps: [EVAL_ID] }), status: rolloutStatus }
-        : null);
-    (stateManager.updateTask as { mockImplementation: (fn: (id: string, patch: { status?: TaskRecord['status'] }) => Promise<undefined>) => void })
-      .mockImplementation(async (id: string, patch: { status?: TaskRecord['status'] }) => {
-        if (id === ROLLOUT_ID && typeof patch.status === 'string') rolloutStatus = patch.status;
-        return undefined;
-      });
+    // Seed the broken chain before installing the fenced state-manager adapter,
+    // so lease ownership and durable verdict metadata remain observable.
+    const { deps, stateManager } = await makeDeps(makeOutput('needs_revision'), { brokenDependencyChain: true });
     const result = await makeRunner({ ...deps, reopenRevisionTarget: vi.fn() }).run(ROLLOUT_ID);
     expect(result.status).toBe('succeeded');
     expectNeedsHumanReviewWrite(stateManager, 'rollout_revision_target_unresolved');
