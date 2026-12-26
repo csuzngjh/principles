@@ -344,7 +344,7 @@ async function craftOwnerReviewState(intentStatus: 'applied' | 'pending'): Promi
   // The acquisition owns the run identity; do not re-derive "the latest run".
   const acquired = await stateManager.acquireLeaseDetailed({ taskId: TASK_ID, owner: 'owner-retry', runtimeKind: 'test-double' });
   const runId = acquired.runId;
-  await stateManager.updateRunOutput(runId, JSON.stringify(rolloutOutput('needs_revision')));
+  await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(rolloutOutput('needs_revision')), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
   const raw = await readTask();
   const pi = raw ? hydratePITaskRecord(raw) : null;
   if (!pi) throw new Error('craft: not hydratable');

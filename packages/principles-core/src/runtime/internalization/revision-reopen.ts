@@ -1,3 +1,4 @@
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
 /**
  * revision-reopen.ts — revision reopen / 修订目标解析的单一核心实现 (PRI-629 提取)。
  *
@@ -146,6 +147,7 @@ export interface ReopenRevisionOptions {
    * 新修订轮。生产调用方必须传。
    */
   revisionCauseId?: string;
+  verdictAuthority?: VerdictAuthority;
   /**
    * Write-critical validation executed against the exact post-lineage snapshot
    * whose diagnosticJson/status/lease fields are then CASed. Use this for
@@ -345,7 +347,7 @@ export async function reopenTaskForRevision(
       expectedLeaseOwner: rawTask2.leaseOwner ?? null,
       expectedLeaseExpiresAt: rawTask2.leaseExpiresAt ?? null,
       expectedLeaseGeneration: rawTask2.leaseGeneration ?? 0,
-      transitionAuthority: 'revision_reopen',
+      transitionAuthority: 'revision_reopen', verdictAuthority: options?.verdictAuthority,
     },
   );
   if (casResult === null) {

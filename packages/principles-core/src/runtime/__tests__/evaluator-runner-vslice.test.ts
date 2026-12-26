@@ -11,7 +11,7 @@ import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.j
 import type { TaskRecord } from '../task-status.js';
 import { TestDoubleRuntimeAdapter } from '../adapter/test-double-runtime-adapter.js';
 import { RunnerPhase } from '../runner/runner-phase.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from './fixtures/fenced-state-manager.js';
 import { checkValidatorCategory } from './fixtures/validator-category.js';
 
 const ARTIFICER_TASK_ID = 'artificer-001';
@@ -201,6 +201,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
 
     const validator = new DefaultEvaluatorValidator();
 
+    installVerdictCommitMock(overrides.stateManager ?? stateManager, artifactStore);
     return {
       stateManager,
       runtimeAdapter,
@@ -657,6 +658,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
       validator: new DefaultEvaluatorValidator(),
       artifactStore: store,
     };
+    installVerdictCommitMock(deps.stateManager, deps.artifactStore);
 
     const runner = new EvaluatorRunner(deps, {
       owner: 'test',
@@ -775,6 +777,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
       validator: new DefaultEvaluatorValidator(),
       artifactStore: store,
     };
+    installVerdictCommitMock(deps.stateManager, deps.artifactStore);
 
     const runner = new EvaluatorRunner(deps, {
       owner: 'test',
@@ -906,6 +909,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
       validator: new DefaultEvaluatorValidator(),
       artifactStore: store,
     };
+    installVerdictCommitMock(deps.stateManager, deps.artifactStore);
 
     const runner = new EvaluatorRunner(deps, {
       owner: 'test',
@@ -1514,6 +1518,7 @@ describe('EvaluatorRunner integration: test-double captures sourceArtificerArtif
       validator: new DefaultEvaluatorValidator(),
       artifactStore,
     };
+    installVerdictCommitMock(deps.stateManager, deps.artifactStore);
 
     const runner = new EvaluatorRunner(deps, {
       owner: 'test-integration',

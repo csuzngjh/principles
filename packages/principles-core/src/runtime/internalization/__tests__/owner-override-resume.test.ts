@@ -24,7 +24,7 @@ import { MemoryTaskStore } from '../../store/task/memory-task-store.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, type PITaskMetadata, type OwnerResolutionRecord, type HumanReviewContext } from '../pitask-metadata.js';
 import { HUMAN_REVIEW_REASON } from '../owner-review.js';
 import type { TaskRecord } from '../../task-status.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 
 const EVAL_ID = 'evaluator-001';
 const ARTIFER_ID = 'artificer-repair-evaluator-001-r2';
@@ -182,6 +182,7 @@ function makeHarness(tasks: TaskRecord[], artifacts: MemoryPIArtifactStore, runO
     async markTaskFailed(id: string, lastError: TaskRecord['lastError']) { await store.updateTask(id, { status: 'failed' as const, lastError }); },
     getRetryPolicy: () => ({ shouldRetry: () => false }),
   });
+  installVerdictCommitMock(stateManager, artifacts);
   const runtimeAdapter = {
     startRun,
     pollRun: vi.fn(),
@@ -388,6 +389,7 @@ function rolloutHarness(res: OwnerResolutionRecord, dispatchDecision: string | n
     async markTaskSucceeded(id: string, resultRef: string) { await store.updateTask(id, { status: 'succeeded', resultRef }); },
     getRetryPolicy: () => ({ shouldRetry: () => false }),
   });
+  installVerdictCommitMock(stateManager, artifacts);
   const runner = new RolloutReviewerRunner(
     {
       stateManager: stateManager,

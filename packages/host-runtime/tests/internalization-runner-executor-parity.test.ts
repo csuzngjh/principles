@@ -276,10 +276,10 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
     // 两入口的 ledgerIdentity.resolveForCandidate 同契约。
     expect(typeof (consumer.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
     expect(typeof (runOnce.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
-    // Requirement 21: both production entries must assemble the durable Fact_Request write port;
-    // an optional port silently absent here would make fact_unavailable look reviewed without durable evidence.
-    expect(typeof (consumer.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
-    expect(typeof (runOnce.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
+    // Fact_Request writes now settle atomically inside RuntimeStateManager's fenced SQLite transaction,
+    // so neither entry injects a separate factRequests port.
+    expect(consumer.factRequests).toBeUndefined();
+    expect(runOnce.factRequests).toBeUndefined();
   });
 
   it('EvaluatorRunner: 不再装配 RuleCode sandbox gateDeps；repair 接线必在、ledgerIdentity 含 hasPrinciple、host 目录/语义透传', async () => {
@@ -316,7 +316,7 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
       expect(runner.refinerEvidence).toBeDefined();
       expect(typeof (runner.refinerEvidence as Record<string, unknown>).prepareInput).toBe('function');
       expect(typeof (runner.refinerEvidence as Record<string, unknown>).prepare).toBe('function');
-      expect(typeof (runner.factRequests as Record<string, unknown>)?.recordFactRequest).toBe('function');
+      expect(runner.factRequests).toBeUndefined();
     }
     expect((consumer.resolvedOptions as Record<string, unknown>).owner).toBe(OWNER_CONSUMER);
     expect((runOnce.resolvedOptions as Record<string, unknown>).owner).toBe(OWNER_RUN_ONCE);

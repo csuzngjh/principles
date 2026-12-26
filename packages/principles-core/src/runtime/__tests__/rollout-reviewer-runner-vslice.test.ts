@@ -10,7 +10,7 @@ import { DefaultRolloutReviewerValidator } from '../internalization/rollout-revi
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
 import { TestDoubleRuntimeAdapter } from '../adapter/test-double-runtime-adapter.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from './fixtures/fenced-state-manager.js';
 
 const EVALUATOR_TASK_ID = 'evaluator-001';
 const ROLLOUT_REVIEWER_TASK_ID = 'rollout-reviewer-001';
@@ -210,6 +210,7 @@ describe('RolloutReviewerRunner (vertical slice)', () => {
 
       void artifactStore.upsertArtifact(makeScribeValidatedArtifact());
 
+    installVerdictCommitMock(overrides.stateManager ?? stateManager, artifactStore);
     return {
       stateManager,
       runtimeAdapter,
@@ -927,6 +928,7 @@ describe('RolloutReviewerRunner integration: test-double captures sourceEvaluato
       artifactStore,
       dispatchActivation: async () => ({ decision: 'activated', activationId: 'act-integration-001' }),
     };
+    installVerdictCommitMock(deps.stateManager, deps.artifactStore);
 
     const runner = new RolloutReviewerRunner(deps, {
       owner: 'test-integration',

@@ -179,7 +179,7 @@ describe('P0-3 — durable verdict required, even for successful runs', () => {
     const runs = await stateManager.getRunsByTask(taskId);
     const runId = runs.at(-1)?.runId;
     expect(runId).toBeDefined();
-    await stateManager.updateRunOutput(runId ?? '', JSON.stringify(output));
+    await stateManager.runStore.updateRun(runId ?? '', { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
 
     expect(await orchestrator.previewNextTaskTransitionGate(taskId)).toMatchObject({ decision: 'blocked_missing_verdict' });
     expect(await orchestrator.commitNextTaskProposal(taskId)).toMatchObject({ decision: 'blocked_missing_verdict' });
@@ -196,7 +196,7 @@ describe('P0-3 — durable verdict required, even for successful runs', () => {
     const r1 = await orchestrator.commitNextTaskProposal(EVAL_ID);
     expect(r1.decision).toBe('blocked_missing_verdict');
 
-    await stateManager.updateRunOutput(runId, 'not-json');
+    await stateManager.runStore.updateRun(runId, { outputPayload: 'not-json', executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
     const r2 = await orchestrator.commitNextTaskProposal(EVAL_ID);
     expect(r2.decision).toBe('blocked_missing_verdict');
   });

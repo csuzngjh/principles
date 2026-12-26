@@ -166,7 +166,7 @@ async function commitDiagnosis(world: World, painId: string, kinds: readonly Rec
   const fence = { taskId, owner: 'seed-refusal-test', leaseGeneration: lease.leaseGeneration };
   const committed = await committer.commit({ runId: lease.runId, taskId, output, idempotencyKey: `idem-${taskId}` });
   await stateManager.markTaskSucceeded(taskId, `artifact://${committed.artifactId}`, fence, lease.runId);
-  await stateManager.updateRunOutput(lease.runId, JSON.stringify(output));
+  await stateManager.runStore.updateRun(lease.runId, { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
   return { taskId, output, candidates: await stateManager.getCandidatesByTaskId(taskId) };
 }
 

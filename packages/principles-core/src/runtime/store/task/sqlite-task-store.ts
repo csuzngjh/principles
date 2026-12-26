@@ -1,3 +1,4 @@
+import { assertVerdictAuthority, type VerdictAuthority } from '../lifecycle/verdict-authority.js';
 /**
  * SQLite implementation of TaskStore.
  *
@@ -289,6 +290,7 @@ export class SqliteTaskStore implements TaskStore {
       readonly expectedLeaseGeneration?: number;
       /** SPEC-002 §4.3: exceptional-edge authority — see TaskStore. */
       readonly transitionAuthority?: TaskTransitionAuthority;
+      readonly verdictAuthority?: VerdictAuthority;
     },
   ): Promise<TaskRecord | null> {
     return this.updateTaskWithPreconditions({
@@ -302,7 +304,7 @@ export class SqliteTaskStore implements TaskStore {
       expectedLeaseOwner: options?.expectedLeaseOwner,
       expectedLeaseExpiresAt: options?.expectedLeaseExpiresAt,
       expectedLeaseGeneration: options?.expectedLeaseGeneration,
-      transitionAuthority: options?.transitionAuthority,
+      transitionAuthority: options?.transitionAuthority, verdictAuthority: options?.verdictAuthority,
     });
   }
 
@@ -339,6 +341,7 @@ export class SqliteTaskStore implements TaskStore {
       readonly expectedLeaseGeneration?: number;
       /** SPEC-002 §4.3: exceptional-edge authority — see TaskStore. */
       readonly transitionAuthority?: TaskTransitionAuthority;
+      readonly verdictAuthority?: VerdictAuthority;
     },
   ): Promise<TaskRecord | null> {
     return this.runWriteUnit(async () => {
@@ -416,7 +419,9 @@ export class SqliteTaskStore implements TaskStore {
 
     // Single conditional mutation: `IS` gives NULL-safe equality, so the
     // precondition covers both a NULL column and a byte-equal JSON string.
-    const result = db
+    const write = () => {
+      if (input.verdictAuthority) assertVerdictAuthority(db, input.verdictAuthority, 'revision');
+      return db
       .prepare(`UPDATE tasks SET ${sets.join(', ')}
         WHERE task_id = ? AND diagnostic_json IS ? ${statusCondition}
         ${attemptCondition}
@@ -426,6 +431,8 @@ export class SqliteTaskStore implements TaskStore {
         ${leaseGenerationCondition}
         ${artifactConditions.map((condition) => `AND ${condition}`).join('\n')}${transitionSql}`)
       .run(...values);
+    };
+    const result = input.verdictAuthority ? db.transaction(write).immediate() : write();
 
       if (result.changes === 0) {
         if (patch.status !== undefined) {

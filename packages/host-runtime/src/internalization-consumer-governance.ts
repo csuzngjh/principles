@@ -126,7 +126,7 @@ export async function dispatchRolloutActivation(
       actor: { kind: 'system', source: 'rollout_reviewer' },
       now: new Date().toISOString(),
       confirm: true,
-      confidence: input.confidence,
+      confidence: input.confidence, verdictAuthority: input.verdictAuthority,
     });
 
     const outcome = normalizeDecision(decision);
@@ -181,7 +181,7 @@ export function createRolloutGovernanceDeps(
       const result = await orchestrator.reopenTaskForRevision(input.targetTaskId, {
         revisionFeedback: input.revisionFeedback,
         reason: `rollout_revision_iteration_${input.revisionIteration}`,
-        revisionCauseId: `rollout-${input.sourceRolloutTaskId}-r${input.revisionIteration}`,
+        revisionCauseId: `rollout-${input.sourceRolloutTaskId}-r${input.revisionIteration}`, verdictAuthority: input.verdictAuthority,
       });
       return result.ok
         ? { ok: true, reason: result.reason, reopenedTaskId: input.targetTaskId }

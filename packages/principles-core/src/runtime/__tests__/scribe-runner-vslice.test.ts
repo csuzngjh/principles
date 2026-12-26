@@ -767,7 +767,7 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
     expect(deps.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
 
     // No updateRunOutput
-    expect(deps.stateManager.updateRunOutput).not.toHaveBeenCalled();
+    expect((deps.stateManager as unknown as { updateRunOutput: ReturnType<typeof vi.fn> }).updateRunOutput).not.toHaveBeenCalled();
   });
 
   // ── NEW: malformed output (non-object) does not write artifact ─────────────
@@ -851,7 +851,7 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
     const deps = createMockDeps({ artifactStore: store });
 
     const callOrder: string[] = [];
-    (deps.stateManager.updateRunOutput as ReturnType<typeof vi.fn>).mockImplementation(() => {
+    (deps.stateManager as unknown as { updateRunOutput: ReturnType<typeof vi.fn> }).updateRunOutput.mockImplementation(() => {
       callOrder.push('updateRunOutput');
       return Promise.resolve();
     });

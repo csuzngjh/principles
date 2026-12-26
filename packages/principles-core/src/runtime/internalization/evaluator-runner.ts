@@ -37,6 +37,9 @@ import type {
 import { isEvaluatorOutputV2 } from './evaluator-output.js';
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
+import type { PIArtifactRecord } from './pi-artifact.js';
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
+import { settleVerdict } from './verdict-completion.js';
 import {
   hydratePITaskRecord,
   createPITaskDiagnosticJson,
@@ -51,7 +54,6 @@ import { resolveEvaluatorArtificerDependencyIdentity } from './repair-task-ident
 import {
   HUMAN_REVIEW_REASON,
   planOwnerVerdictOverrideResume,
-  markOwnerResolutionApplied,
   computeArtifactContentHash,
   type OwnerOverrideResumePlan,
 } from './owner-review.js';
@@ -385,44 +387,21 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    * before application. The authority log row remains durable; the lease-
    * fenced conditional metadata write only changes its lifecycle status.
    */
-  private async supersedeStaleOwnerResolution(
-    taskId: string,
-    leasedTask: TaskRecord,
-    resolutionId: string,
-  ): Promise<void> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const raw = await this.stateManager.getTask(taskId);
-      const piTask = raw ? hydratePITaskRecord(raw) : null;
-      if (!raw || !piTask?.ownerResolutions) {
-        throw new PDRuntimeError('execution_failed', `owner resolution ${resolutionId} metadata unavailable`);
+  private async supersedeStaleOwnerResolution(taskId: string, leasedTask: TaskRecord, resolutionId: string): Promise<void> {
+    if (leasedTask.taskId !== taskId) throw new PDRuntimeError('input_invalid', 'Owner recovery task mismatch');
+    await this.stateManager.applyFencedDiagnosticJson(this.requireLeaseFence(), diagnostic => {
+      const pi = hydratePITaskRecord({ ...leasedTask, diagnosticJson: diagnostic ?? undefined });
+      const target = pi?.ownerResolutions?.find(r => r.resolutionId === resolutionId);
+      if (!target || target.status === 'superseded') return diagnostic ?? '';
+      if (!pi || target.status !== 'pending' || planOwnerVerdictOverrideResume(pi)?.resolution.resolutionId !== resolutionId) {
+        throw new PDRuntimeError('execution_failed', `owner resolution ${resolutionId} is no longer pending/current`);
       }
-      const target = piTask.ownerResolutions.find((resolution) => resolution.resolutionId === resolutionId);
-      if (!target || target.status === 'superseded') return;
-      if (target.status !== 'pending') {
-        throw new PDRuntimeError('execution_failed', `owner resolution ${resolutionId} is no longer pending`);
-      }
-      const updatedResolutions = piTask.ownerResolutions.map((resolution) => (
-        resolution.resolutionId === resolutionId
-          ? {
-              ...resolution,
-              status: 'superseded' as const,
-              supersededAt: new Date().toISOString(),
-              supersededReason: 'input_artifact_stale',
-            }
-          : resolution
-      ));
-      const updated = await this.stateManager.updateTaskIfDiagnosticJsonUnchanged(
-        taskId,
-        raw.diagnosticJson ?? null,
-        { diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(piTask, { ownerResolutions: updatedResolutions })) },
-        {
-          expectedLeaseOwner: this.resolvedOptions.owner,
-          ...(leasedTask.leaseGeneration !== undefined ? { expectedLeaseGeneration: leasedTask.leaseGeneration } : {}),
-        },
-      );
-      if (updated) return;
-    }
-    throw new PDRuntimeError('execution_failed', `failed to supersede stale owner resolution ${resolutionId}`);
+      return createPITaskDiagnosticJson(mergePITaskMetadata(pi, {
+        ownerResolutions: pi.ownerResolutions?.map(r => r.resolutionId === resolutionId ? {
+          ...r, status: 'superseded', supersededAt: new Date().toISOString(), supersededReason: 'input_artifact_stale',
+        } : r),
+      }));
+    });
   }
 
   /** Prove that durable nonterminal review evidence already belongs to the current input artifact. */
@@ -565,17 +544,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       output = authoritativeOutput;
     }
 
-    // Store output before marking succeeded
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
     // Resolve lineage artifact IDs
     let lineageArtifactIds: string[] = [];
     let lineageHasRejected = false;
@@ -598,33 +566,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       });
     }
 
-    // Write PIArtifact via artifactStore (idempotent upsert)
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
-    try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        contentJson: JSON.stringify(output),
-        createdAt: now,
-        updatedAt: now,
-      });
-    } catch (artifactErr) {
-      this.emitEvent('artifact_write_failed', taskId, {
-        runId,
-        errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
-      });
-      return this.retryOrFail({
-        taskId,
-        task,
-        errorCategory: 'artifact_commit_failed',
-        failureReason: `PIArtifact write failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
-      });
-    }
-
     // Legacy executable RuleCode admission is retired. RulePolicyV2 artifacts
     // continue through the deterministic policy path; historical or malformed
     // code-bearing artifacts fail closed with a structured permanent error
@@ -648,7 +591,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       if (taskChannel === 'prompt') {
         if (isEvaluatorOutputV2(output)) {
           finalOutput = withoutAdversarialResult(finalOutput);
-          await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
           this.emitEvent('prompt_code_artifact_ignored', taskId, {
             runId,
             sourceArtificerArtifactId: context.sourceArtificerArtifactId,
@@ -667,7 +609,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
 
     // ── Round-2 R2 (Owner 指令 2026-09-08): 出界处置先于 intent 落库派生 ──
-    // deriveGovernanceEffect 只读 durable 事实 (重放已 updateRunOutput 持久化
+    // deriveGovernanceEffect 只读 durable 事实 (重放已原子封存裁决
     // 的 adversarialResult + durable artificer 工件 + durable repair 轮次)，
     // 不依赖任何瞬时变量。派生结果随 intent 持久化 —— fresh 与 resume 由同
     // 一 durable 判据得到同一处置，重启不改变已选定的治理动作 (R2 复现的
@@ -706,6 +648,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       ...(approvedOwnerStampRecovery
         ? { transitionOverrideReason: 'owner_golden_trace_provenance_missing' as const }
         : {}),
+      artifact: {
+        artifactId, artifactKind: 'principle', sourceTaskId: taskId, lineageArtifactIds,
+        validationStatus: 'pending', contentJson: JSON.stringify(finalOutput), createdAt: now, updatedAt: now,
+      }, output: finalOutput,
     });
 
     const ruleAssemblyInput = {
@@ -730,12 +676,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
 
     // ── P0 invariant 5: intent APPLIED 后才允许 terminal ──
-    await this.markCompletionIntentAppliedOrThrow(taskId);
-
     const resultRef = `${this.config.resultRefPrefix}://${runId}`;
 
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(runId, resultRef);
     } catch (stateErr) {
       this.emitEvent('mark_succeeded_failed', taskId, {
         taskId,
@@ -751,7 +695,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       evaluationDecision: finalOutput.evaluation.decision,
       evaluationScore: finalOutput.evaluation.score,
       ruleArtifactId: effectResult.ruleArtifactId,
-    });
+    }, true);
 
     return {
       status: 'succeeded',
@@ -790,6 +734,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
      * verdict (finalOutput.evaluation.decision) 保持不变 (INV-03)。
      */
     decisionOverride?: 'approved' | 'rejected';
+    ownerResolutionId?: string;
     /**
      * PRI-634 R4 (P1 provenance): 本次 succeedTask 执行中由
      * executeDeterministicReplay 真正产生的诊断重放 evidence。来自执行控制流
@@ -818,6 +763,9 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     | { kind: 'completed'; ruleArtifactId: string | null }
   > {
     const { taskId, runId, finalOutput, task, artifactId, contextHash, sourceArtificerArtifactId, diagnosticReplayEvidence } = args;
+    this.assertParentBudget('before verdict effects');
+    const authority: VerdictAuthority = { fence: this.requireLeaseFence(), executionRunId: this.requireExecutionRunId(),
+      sourceRunId: runId, reviewedArtifactId: finalOutput.sourceArtificerArtifactId, ownerResolutionId: args.ownerResolutionId };
     const assemblyArtificerRecord = args.ruleAssemblyInput.artificerArtifact
       ? parseArtificerArtifactRecord(args.ruleAssemblyInput.artificerArtifact)
       : null;
@@ -842,6 +790,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         runId,
         reasonCode: HUMAN_REVIEW_REASON.principlePainMismatch,
         sourceArtifactId: artifactId,
+        intentApplied: true,
+        ownerResolutionId: args.ownerResolutionId,
       });
       this.emitEvent('task_needs_human_review', taskId, {
         attemptCount: task.attemptCount,
@@ -850,7 +800,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         evaluationScore: finalOutput.evaluation.score,
         ruleArtifactId: null,
         reason: HUMAN_REVIEW_REASON.principlePainMismatch,
-      });
+      }, true);
       return {
         kind: 'human_review',
         result: {
@@ -882,7 +832,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         try {
           const updated = await this.artifactStore.updateValidationStatus(
             principleArtifactId,
-            'validated',
+            'validated', authority,
           );
           if (!updated) {
             // updateValidationStatus returned false — deterministic store
@@ -934,7 +884,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           taskId,
           runId,
           assemblyInput: args.ruleAssemblyInput,
-          lineageArtifactIds: lineageIds,
+          lineageArtifactIds: lineageIds, verdictAuthority: authority,
         });
         return { kind: 'completed', ruleArtifactId };
       }
@@ -947,7 +897,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     if (decision === 'needs_revision' && this.isRepairLoopEnabled()) {
       const repairOutcome = await this.maybeSeedArtificerRepair(
         taskId,
-        { runId, output: finalOutput, sourceArtificerArtifactId, diagnosticReplayEvidence },
+        { runId, output: finalOutput, sourceArtificerArtifactId, diagnosticReplayEvidence, verdictAuthority: authority },
       );
       if (repairOutcome.kind === 'max_iterations_reached') {
         // PRI-629: budget 耗尽(decision-capable)与 seed 失败(recovery)拆分原因码。
@@ -965,7 +915,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         // fail-closed: 写失败 throw → retry_wait → 入口门 resume 同一效果,
         // 不问 LLM;禁止吞错后继续 (intent applied ⇔ effect 已 durable)。
         const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-        await this.markNeedsHumanReviewOrThrow(taskId, { runId, reasonCode, sourceArtifactId: artifactId });
+        await this.markNeedsHumanReviewOrThrow(taskId, { runId, reasonCode, sourceArtifactId: artifactId, intentApplied: repairOutcome.detail !== 'seed_failed', ownerResolutionId: args.ownerResolutionId });
         this.emitEvent('task_needs_human_review', taskId, {
           attemptCount: task.attemptCount,
           resultRef,
@@ -973,7 +923,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           evaluationScore: finalOutput.evaluation.score,
           ruleArtifactId: null,
           reason: `repair_loop_${reasonCode}`,
-        });
+        }, true);
         return {
           kind: 'human_review',
           result: {
@@ -1023,7 +973,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    */
   private async markNeedsHumanReviewOrThrow(
     taskId: string,
-    review: { runId: string; reasonCode: string; sourceArtifactId: string },
+    review: { runId: string; reasonCode: string; sourceArtifactId: string; intentApplied?: boolean; ownerResolutionId?: string },
   ): Promise<void> {
     const { runId, reasonCode, sourceArtifactId } = review;
     try {
@@ -1048,19 +998,11 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         revisionEpoch: piTask.revisionCount ?? 0,
         createdAt: new Date().toISOString(),
       };
-      const merged: PITaskMetadata = mergePITaskMetadata(piTask, { humanReviewContext: context });
-      await this.stateManager.updateTask(taskId, {
-        status: 'needs_human_review',
-        diagnosticJson: createPITaskDiagnosticJson(merged),
+      await settleVerdict({
+        stateManager: this.stateManager, fence: this.requireLeaseFence(), executionRunId: this.requireExecutionRunId(),
+        sourceRunId: runId, resultRef: `${this.config.resultRefPrefix}://${runId}`,
+        ownerResolutionId: review.ownerResolutionId, humanReview: context, intentApplied: review.intentApplied ?? false,
       });
-      // read-back invariant (INV-2): 只有 effect durable 才允许 caller 标 applied
-      const current = await this.stateManager.getTask(taskId);
-      if (!current || current.status !== 'needs_human_review') {
-        throw new PDRuntimeError(
-          'storage_unavailable',
-          `needs_human_review effect not durable for task ${taskId} (read-back status: ${current?.status ?? 'task_missing'})`,
-        );
-      }
     } catch (err) {
       this.emitEvent('repair_loop_mark_review_failed', taskId, {
         runId,
@@ -1073,8 +1015,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   }
 
   /**
-   * verdict + completion intent 原子落库 (单次 metadata 写)。intent 的存在
-   * 证明 output 已 durable (updateRunOutput 在 succeedTask 最前)。
+   * 原子保存 output、artifact、verdict 与 completion intent；intent 的存在
+   * 证明对应 output 已 durable。
    * 同 epoch crash/retry 重跑经 maybeResumePendingIntent resume,不重问 LLM。
    */
   private async recordCompletionOrThrow(
@@ -1085,9 +1027,11 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       /** Round-2 R2: deriveGovernanceEffect 的结论；record 只持久化不判断。 */
       readonly governanceEffect?: { selectedEffect?: 'needs_human_review'; effectReasonCode?: string };
       readonly transitionOverrideReason?: 'owner_golden_trace_provenance_missing';
+      readonly artifact: PIArtifactRecord;
+      readonly output: EvaluatorOutputV1;
     },
   ): Promise<void> {
-    const { decision, governanceEffect, transitionOverrideReason } = decisionAndEffect;
+    const { decision, governanceEffect, transitionOverrideReason, artifact, output } = decisionAndEffect;
     try {
       const raw = await this.stateManager.getTask(taskId);
       if (!raw) throw new Error(`task ${taskId} not found`);
@@ -1111,7 +1055,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
           ...(transitionOverrideReason !== undefined ? { transitionOverrideReason } : {}),
         },
       });
-      await this.stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(merged));
+      await this.stateManager.commitVerdictIntent({
+        fence: this.requireLeaseFence(), runId, artifact, outputPayload: JSON.stringify(output), reviewedArtifactId: output.sourceArtificerArtifactId,
+        expectedDiagnosticJson: raw.diagnosticJson ?? null, diagnosticJson: createPITaskDiagnosticJson(merged),
+      });
     } catch (err) {
       // P0-3 (外部复核): 吞掉写失败 = succeeded 任务无 durable verdict,
       // commit 门退化为不可判定 — fail loud,由重试机制重写 (verdict 仍在 runs)。
@@ -1124,24 +1071,9 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
   }
 
-  /** intent APPLIED 后才允许 terminal (P0 invariant 5)。写失败 fail loud。 */
-  private async markCompletionIntentAppliedOrThrow(taskId: string): Promise<void> {
-    try {
-      const raw = await this.stateManager.getTask(taskId);
-      if (!raw) throw new Error(`task ${taskId} not found`);
-      const piTask = hydratePITaskRecord(raw);
-      if (!piTask?.completionIntent) return;
-      const merged: PITaskMetadata = mergePITaskMetadata(piTask, {
-        completionIntent: { ...piTask.completionIntent, status: 'applied' },
-      });
-      await this.stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(merged));
-    } catch (err) {
-      this.emitEvent('completion_mark_applied_failed', taskId, {
-        errorMessage: err instanceof Error ? err.message : String(err),
-        nextAction: 'task_will_retry; effects are idempotent on resume',
-      });
-      throw err;
-    }
+  private async settleSuccess(sourceRunId: string, resultRef: string, ownerResolutionId?: string): Promise<void> {
+    await settleVerdict({ stateManager: this.stateManager, fence: this.requireLeaseFence(),
+      executionRunId: this.requireExecutionRunId(), sourceRunId, resultRef, ownerResolutionId, intentApplied: true });
   }
 
   /**
@@ -1235,9 +1167,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       await this.markNeedsHumanReviewOrThrow(taskId, {
         runId: intent.sourceRunId,
         reasonCode,
-        sourceArtifactId: artifactId2,
+        sourceArtifactId: artifactId2, intentApplied: true,
       });
-      await this.markCompletionIntentAppliedOrThrow(taskId);
       this.emitEvent('task_needs_human_review', taskId, {
         attemptCount: leasedTask.attemptCount,
         resultRef: `${this.config.resultRefPrefix}://${intent.sourceRunId}`,
@@ -1245,7 +1176,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         evaluationScore: output2.evaluation?.score,
         ruleArtifactId: null,
         reason: `repair_loop_${reasonCode}`,
-      });
+      }, true);
       return {
         status: 'succeeded',
         taskId,
@@ -1281,10 +1212,9 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     if (effectResult.kind === 'human_review') {
       return effectResult.result;
     }
-    await this.markCompletionIntentAppliedOrThrow(taskId);
     const resultRef = `${this.config.resultRefPrefix}://${intent.sourceRunId}`;
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(intent.sourceRunId, resultRef);
     } catch (stateErr) {
       this.emitEvent('mark_succeeded_failed', taskId, {
         taskId,
@@ -1300,7 +1230,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       evaluationScore: output.evaluation.score,
       ruleArtifactId: effectResult.ruleArtifactId,
       resumedFromCompletionIntent: true,
-    });
+    }, true);
     return {
       status: 'succeeded',
       taskId,
@@ -1331,7 +1261,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const output = await this.recoverIntentOutput(taskId, sourceRunId, decision);
     const resultRef = `${this.config.resultRefPrefix}://${sourceRunId}`;
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(sourceRunId, resultRef);
     } catch (stateErr) {
       this.emitEvent('mark_succeeded_failed', taskId, {
         taskId,
@@ -1347,7 +1277,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       evaluationScore: output.evaluation.score,
       ruleArtifactId: null,
       finalizedFromAppliedIntent: true,
-    });
+    }, true);
     return {
       status: 'succeeded',
       taskId,
@@ -1427,32 +1357,12 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       sourceArtificerArtifactId: assemblySourceId,
       ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId },
       decisionOverride: overrideDecision === 'approved' ? 'approved' : 'rejected',
+      ownerResolutionId: resolution.resolutionId,
     });
-    if (effectResult.kind === 'human_review') {
-      // P0 评审修复: 与 rollout 对称——override 驱动的 effects 落入 recovery
-      // NHR 时,Owner 裁决已被执行,resolution 标 applied (否则 pending 残留
-      // + Recover guard 拒绝 = 死胡同)。applied 后 Recover 放行,resume 门
-      // 确定性重放。
-      await markOwnerResolutionApplied({
-        updateDiagnosticJson: (tid: string, json: string) => this.stateManager.updateTaskDiagnosticJson(tid, json),
-        getTask: (tid: string) => this.stateManager.getTask(tid),
-        taskId,
-        resolutionId: resolution.resolutionId,
-        appliedAt: new Date().toISOString(),
-      });
-      return effectResult.result;
-    }
-    await this.markCompletionIntentAppliedOrThrow(taskId);
-    await markOwnerResolutionApplied({
-      updateDiagnosticJson: (tid: string, json: string) => this.stateManager.updateTaskDiagnosticJson(tid, json),
-      getTask: (tid: string) => this.stateManager.getTask(tid),
-      taskId,
-      resolutionId: resolution.resolutionId,
-      appliedAt: new Date().toISOString(),
-    });
+    if (effectResult.kind === 'human_review') return effectResult.result;
     const resultRef = `${this.config.resultRefPrefix}://${resolution.sourceRunId}`;
     try {
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.settleSuccess(resolution.sourceRunId, resultRef, resolution.resolutionId);
     } catch (stateErr) {
       this.emitEvent('mark_succeeded_failed', taskId, {
         taskId,
@@ -1469,7 +1379,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       ruleArtifactId: effectResult.ruleArtifactId,
       ownerResolutionApplied: resolution.resolutionId,
       effectiveDecision: overrideDecision,
-    });
+    }, true);
     return {
       status: 'succeeded',
       taskId,
@@ -1485,7 +1395,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   /**
    * 从 runs 表恢复 intent 落库前已持久化的 validated output,并交叉核对
    * decision 与 intent 一致 (authority 记录一致性)。intent 的存在保证
-   * updateRunOutput 曾成功;缺失/损坏/漂移 = 存储腐坏 → fail loud。
+   * 裁决原子捕获曾成功;缺失/损坏/漂移 = 存储腐坏 → fail loud。
    */
   private async recoverIntentOutput(
     taskId: string,
@@ -1604,6 +1514,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       output: EvaluatorOutputV1;
       sourceArtificerArtifactId: string | null;
       diagnosticReplayEvidence?: { ran: true; passed: boolean; failedCaseCount: number } | undefined;
+      verdictAuthority: VerdictAuthority;
     },
   ): Promise<
     | { kind: 'repair_seeded'; taskId: string }
@@ -1679,12 +1590,13 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     readonly runId: string;
     readonly assemblyInput: RuleAssemblyInput;
     readonly lineageArtifactIds: readonly string[];
+    readonly verdictAuthority: VerdictAuthority;
   }): Promise<string | null> {
     return assembleEvaluatorRuleArtifact(
       {
         artifactStore: this.artifactStore,
         stateManager: this.stateManager,
-        ledgerIdentity: this.ledgerIdentity,
+        ledgerIdentity: this.ledgerIdentity, verdictAuthority: args.verdictAuthority,
         resolveLineageArtifactIds: (id) => this.resolveLineageArtifactIds(id),
         emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
       },

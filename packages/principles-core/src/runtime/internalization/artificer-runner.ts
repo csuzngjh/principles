@@ -26,8 +26,7 @@
  *   5. pollUntilTerminal (inherited)
  *   6. fetchOutput → validate as unknown → cast to ArtificerRuleOutput
  *   7. checkLineageIntegrity (sourceScribeArtifactId consistency, ERR-008)
- *   8. updateRunOutput → persist serialized output
- *   9. write PIArtifact → markTaskSucceeded with artificer:// resultRef
+ *   8. atomically publish output + PIArtifact (or unsupported fact request) + terminal state
  *
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  * @see BasePeerRunner in runner/base-peer-runner.ts
@@ -94,7 +93,6 @@ import { resolveEffectivePromptCap } from '../adapter/context-budget.js';
 import { buildEvaluatorWorstCaseSystemPrompt } from './evaluator-prompt-builder.js';
 import { FACT_CATALOG } from './rule-policy/fact-catalog.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
-import type { FactRequestRecorder } from '../store/rule-policy/sqlite-fact-request-store.js';
 
 // ── Artificer-specific context ──────────────────────────────────────────────
 
@@ -251,8 +249,6 @@ export function resolveArtificerRunnerOptions(options: ArtificerRunnerOptions): 
 
 export interface ArtificerRunnerDeps extends PeerRunnerDeps {
   readonly ledgerIdentity?: CandidateIdentityPort;
-  /** Durable Fact_Request write port. Production composition injects the state.db store. */
-  readonly factRequests?: FactRequestRecorder;
   /**
    * PRI-780: v2-only generation. The pack stays optional at the type level
    * only because task-driven constructors (consumer cycle, run-once) have no
@@ -638,7 +634,6 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
   private readonly hostSemanticContext: ArtificerHostSemanticContext | undefined;
   private readonly ledgerIdentity: CandidateIdentityPort | undefined;
   private readonly policyEvidence: PolicyGenerationEvidenceProvider | undefined;
-  private readonly factRequests: FactRequestRecorder | undefined;
   private readonly policyGenerationStates = new Map<string, PolicyGenerationState>();
 
   constructor(deps: ArtificerRunnerDeps, options: ArtificerRunnerOptions) {
@@ -654,7 +649,6 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
     this.hostSemanticContext = options.hostSemanticContext;
     this.ledgerIdentity = deps.ledgerIdentity;
     this.policyEvidence = deps.policyEvidence;
-    this.factRequests = deps.factRequests;
   }
 
   /**
@@ -1479,20 +1473,6 @@ ${input.context.revisionFeedback}`}`;
 
 
     const fence = this.requireLeaseFence();
-    // Capture diagnostic output only while this attempt still owns the task.
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output), fence);
-    } catch (updateErr) {
-      if (updateErr instanceof PDRuntimeError && updateErr.category === 'lease_conflict') {
-        return this.stalePublicationResult(task, runId, 'output capture');
-      }
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
     if (isUnsupportedPolicyOutput(output)) {
       const state = this.policyGenerationStates.get(taskId);
       if (state === undefined) {
@@ -1512,28 +1492,20 @@ ${input.context.revisionFeedback}`}`;
       };
       const piDiagnosticJson = createPITaskDiagnosticJson(mergePITaskMetadata(piTask, { humanReviewContext: reviewContext }));
       const diagnosticJson = mergePolicyFactRequestIntoDiagnostic(piDiagnosticJson, output, state.principleId);
-      if (output.reasonCode === 'fact_unavailable' && output.factRequest !== undefined && this.factRequests !== undefined) {
-        // Requirement 21: durable merge-counted fact request. A write failure
-        // propagates instead of letting the task look correctly recorded.
-        await this.factRequests.recordFactRequest({
-          observe: output.factRequest.observe,
-          why: output.factRequest.why,
-          possibleSource: output.factRequest.possibleSource,
-          principleId: state.principleId,
-        });
-      }
       const failureReason = `unsupported:${output.reasonCode}`;
-      await this.stateManager.markTaskNeedsHumanReview({
-        taskId,
-        fence: this.requireLeaseFence(),
-        runId,
-        failureReason,
-        diagnosticJson,
+      await this.stateManager.settleStageWithoutArtifact({
+        fence, runId, outputPayload: JSON.stringify(output),
+        settlement: {
+          status: 'needs_human_review', reason: failureReason,
+          diagnosticJson, expectedDiagnosticJson: rawTask?.diagnosticJson ?? null,
+        },
+        ...(output.reasonCode === 'fact_unavailable' && output.factRequest !== undefined
+          ? { factRequest: { ...output.factRequest, principleId: state.principleId } } : {}),
       });
       this.emitEvent('policy_generation_unsupported', taskId, {
         reasonCode: output.reasonCode,
         hasFactRequest: output.factRequest !== undefined,
-      });
+      }, true);
       return {
         status: 'failed',
         taskId,
@@ -1574,6 +1546,7 @@ ${input.context.revisionFeedback}`}`;
         fence,
         runId,
         resultRef,
+        outputPayload: JSON.stringify(output),
         artifact: {
           artifactId,
           artifactKind: 'principle',
@@ -1611,7 +1584,7 @@ ${input.context.revisionFeedback}`}`;
       attemptCount: task.attemptCount,
       resultRef,
       implementationSummary: `RulePolicy ${isPolicyArtifactRunnerOutput(output) ? output.ruleId : 'unrecognized'}`,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

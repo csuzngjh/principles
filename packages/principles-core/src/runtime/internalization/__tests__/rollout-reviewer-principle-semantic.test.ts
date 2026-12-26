@@ -22,7 +22,7 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { MemoryTaskStore } from '../../store/task/memory-task-store.js';
 import { createPITaskDiagnosticJson, type PITaskMetadata } from '../pitask-metadata.js';
 import type { TaskRecord } from '../../task-status.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 
 const SCRIBE_ID = 'scribe-sem-1';
 const ROLLOUT_ID = 'rollout-reviewer-sem-1';
@@ -135,6 +135,7 @@ function makeHarness(options: {
   };
   const eventEmitter = { emitTelemetry: vi.fn() };
   const reopenRevisionTarget = vi.fn().mockResolvedValue({ ok: true, reason: 'reopened' });
+  installVerdictCommitMock(stateManager, options.artifacts);
   const runner = new RolloutReviewerRunner(
     {
       stateManager: stateManager,

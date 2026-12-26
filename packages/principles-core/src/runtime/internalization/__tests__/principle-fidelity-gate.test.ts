@@ -36,7 +36,7 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { MemoryTaskStore } from '../../store/task/memory-task-store.js';
 import { createPITaskDiagnosticJson, type PITaskMetadata } from '../pitask-metadata.js';
 import type { TaskRecord } from '../../task-status.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 
 /** R3 宽松谱系（candidate 408fe3a1）的 Scribe 产物原文 —— 逐字取自 R3 state.db。 */
 const R3_LOOSE_SCRIBE_ARTIFACT = JSON.stringify({
@@ -291,6 +291,7 @@ describe('RolloutReviewerRunner — self-contradicting approve never dispatches'
       async markTaskFailed(id: string, lastError: TaskRecord['lastError']) { await store.updateTask(id, { status: 'failed' as const, lastError }); },
       getRetryPolicy: () => ({ shouldRetry: () => false }),
     });
+    installVerdictCommitMock(stateManager, artifacts);
     const runtimeAdapter = {
       startRun: vi.fn().mockResolvedValue({ runId: RUN_ID }),
       pollRun: vi.fn().mockResolvedValue({ status: 'succeeded' }),

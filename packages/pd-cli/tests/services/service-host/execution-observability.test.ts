@@ -364,6 +364,31 @@ describe('readWorkspaceExecutionObservability — real state.db, readonly', () =
     expect(out.runs.attemptedCount).toBe(0);
   });
 
+  it('counts a persisted output checkpoint as active until its execution actually settles', async () => {
+    const workspace = tempDir();
+    await seedWorkspace(workspace, [{ taskId: 'verdict', taskKind: 'evaluator', status: 'pending' }]);
+    const manager = new RuntimeStateManager({ workspaceDir: workspace });
+    await manager.initialize();
+    try {
+      const acquired = await manager.acquireLeaseDetailed({ taskId: 'verdict', owner: 'fixture', runtimeKind: 'test-double' });
+      await manager.runStore.updateRun(acquired.runId, {
+        executionStatus: 'running', reason: 'output_captured', outputPayload: '{"validated":true}',
+      });
+      const pending = await readWorkspaceExecutionObservability(workspace);
+      expect(pending.state).toBe('ok');
+      if (pending.state !== 'ok') throw Error('checkpoint read failed');
+      expect(pending.runs).toMatchObject({ attemptedCount: 1, activeRunCount: 1, succeededCount: 0 });
+      expect(pending.runs.runners.find(row => row.taskKind === 'evaluator')?.succeededCount).toBe(0);
+      await manager.markTaskSucceeded('verdict', 'fixture://verdict',
+        { taskId: 'verdict', owner: 'fixture', leaseGeneration: acquired.leaseGeneration }, acquired.runId);
+      const complete = await readWorkspaceExecutionObservability(workspace);
+      expect(complete.state).toBe('ok');
+      if (complete.state !== 'ok') throw Error('terminal read failed');
+      expect(complete.runs).toMatchObject({ attemptedCount: 1, activeRunCount: 0, succeededCount: 1 });
+      expect(complete.runs.runners.find(row => row.taskKind === 'evaluator')?.succeededCount).toBe(1);
+    } finally { await manager.close(); }
+  });
+
   it('mixed task statuses produce exact counts, the retry split, expired leases and the oldest waiting witness', async () => {
     const workspace = tempDir();
     const twoHoursAgo = iso(Date.now() - 7_200_000);

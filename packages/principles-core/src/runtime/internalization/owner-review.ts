@@ -531,7 +531,8 @@ export async function markOwnerResolutionApplied(ctx: MarkOwnerResolutionApplied
   const piTask = hydratePITaskRecord(raw);
   if (!piTask?.ownerResolutions) return;
   const target = piTask.ownerResolutions.find((r) => r.resolutionId === resolutionId);
-  if (!target || target.status === 'applied') return;
+  if (!target || target.status !== 'pending' || target.revisionEpoch !== (piTask.revisionCount ?? 0)) return;
+  if (planOwnerVerdictOverrideResume(piTask)?.resolution.resolutionId !== resolutionId) return;
   const updated = piTask.ownerResolutions.map((r) =>
     r.resolutionId === resolutionId ? { ...r, status: 'applied' as const, appliedAt } : r);
   await updateDiagnosticJson(taskId, createPITaskDiagnosticJson(

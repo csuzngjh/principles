@@ -53,7 +53,7 @@ function dreamer(manager: RuntimeStateManager, adapter: PDRuntimeAdapter) {
   }, OPTS);
 }
 
-it.each(['output capture', 'artifact publication'] as const)(
+it.each(['before publication', 'artifact publication'] as const)(
   'rejects superseded Dreamer %s and keeps only the winner visible to a cold Philosopher', async (boundary) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-dreamer-cold-artifact-'));
   const network = vi.fn(() => { throw new Error('No external provider in this fixture'); });
@@ -82,6 +82,8 @@ it.each(['output capture', 'artifact publication'] as const)(
     await a.createTask(pending(PHILOSOPHER, 'philosopher', [DREAMER]));
     const events = vi.spyOn(storeEmitter, 'emitTelemetry');
     const retryA = vi.spyOn(a, 'markTaskRetryWait');
+    const adapterA = fakeAdapter(WAITING_WRITER);
+    const oldRunner = dreamer(a, adapterA.adapter);
     // Pause after the runner's ownership check but before the real writer.
     if (boundary === 'artifact publication') {
       const commit = a.commitPIArtifactAndFinalize.bind(a);
@@ -101,16 +103,15 @@ it.each(['output capture', 'artifact publication'] as const)(
         return upsert(artifact);
       });
     } else {
-      const update = a.updateRunOutput.bind(a);
-      vi.spyOn(a, 'updateRunOutput').mockImplementation(async (...input) => {
-        aArrived.resolve(input[0]);
+      const succeed = oldRunner.succeedTask.bind(oldRunner);
+      vi.spyOn(oldRunner, 'succeedTask').mockImplementation(async (...input) => {
+        aArrived.resolve(input[1]);
         await releaseA.promise;
-        return update(...input);
+        return succeed(...input);
       });
     }
-    const adapterA = fakeAdapter(WAITING_WRITER);
     const adapterB = fakeAdapter(WINNING_WRITER);
-    workA = dreamer(a, adapterA.adapter).run(DREAMER);
+    workA = oldRunner.run(DREAMER);
     const staleRun = await Promise.race([
       aArrived.promise,
       workA.then(r => { throw new Error('A did not reach the selected real writer: ' + JSON.stringify(r)); }),
@@ -141,14 +142,8 @@ it.each(['output capture', 'artifact publication'] as const)(
       artifactId: winner.artifactId, contentJson: expect.stringContaining(WINNING_WRITER),
     })]);
     const oldRunBeforeResume = await b.runStore.getRun(staleRun);
-    if (boundary === 'output capture') {
-      expect(oldRunBeforeResume).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired' });
-      expect(oldRunBeforeResume?.outputPayload ?? null).toBeNull();
-    } else {
-      // An actual capture made while A owned the lease remains diagnostic,
-      // but it was never terminal success or an authoritative artifact.
-      expect(oldRunBeforeResume).toMatchObject({ reason: 'output_captured', outputPayload: expect.stringContaining(WAITING_WRITER) });
-    }
+    expect(oldRunBeforeResume).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired' });
+    expect(oldRunBeforeResume?.outputPayload ?? null).toBeNull();
     const beforeResumeEvents = events.mock.calls.length;
     vi.setSystemTime(Date.now() + 1);
     releaseA.resolve(undefined);
@@ -217,13 +212,12 @@ it('rejects a wrong task or run even with a live generation and rolls back any p
     };
     const before = await manager.getRunsByTask(DREAMER);
     await expect(manager.commitPIArtifactAndFinalize({
-      artifact, runId: b.runId, resultRef: `dreamer://${b.runId}`,
+      artifact, outputPayload: '{}', runId: b.runId, resultRef: `dreamer://${b.runId}`,
       fence: { taskId: other, owner: OPTS.owner, leaseGeneration: b.leaseGeneration },
     })).rejects.toMatchObject({ category: 'input_invalid' });
     const fence = { taskId: DREAMER, owner: OPTS.owner, leaseGeneration: a.leaseGeneration };
-    await expect(manager.updateRunOutput(b.runId, '{}', fence)).rejects.toMatchObject({ category: 'lease_conflict' });
     await expect(manager.commitPIArtifactAndFinalize({
-      artifact, runId: b.runId, resultRef: `dreamer://${b.runId}`, fence,
+      artifact, outputPayload: '{}', runId: b.runId, resultRef: `dreamer://${b.runId}`, fence,
     })).rejects.toMatchObject({ category: 'storage_unavailable' });
     expect(await manager.piArtifactStore.getArtifactById(artifact.artifactId)).toBeNull();
     expect(await manager.getTask(DREAMER)).toEqual(a.task);

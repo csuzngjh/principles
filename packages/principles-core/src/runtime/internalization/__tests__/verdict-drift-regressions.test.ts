@@ -12,7 +12,7 @@
  *
  * 每个 drift 测试的 adapter 均带调用计数: 断言 resume 路径根本未调用 LLM。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -20,6 +20,7 @@ import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { InternalizationOrchestrator } from '../internalization-orchestrator.js';
 import { RolloutReviewerRunner } from '../rollout-reviewer-runner.js';
 import { EvaluatorRunner } from '../evaluator-runner.js';
+import { createRepairTask } from '../repair-create.js';
 import { DefaultRolloutReviewerValidator } from '../rollout-reviewer-output.js';
 import { DefaultEvaluatorValidator } from '../evaluator-output.js';
 import type { EvaluatorOutputV1 } from '../evaluator-output.js';
@@ -32,11 +33,12 @@ import { ActivationDispatcher } from '../../activation/activation-dispatcher.js'
 import { SqliteActivationStateStore } from '../../activation/sqlite-activation-state-store.js';
 import { SqliteApprovalQueueStore } from '../../activation/sqlite-approval-store.js';
 import { RuleHostWriter } from '../../activation/writers/rule-host-writer.js';
-import { collectOwnerDecisionFacts, deriveOwnerDecisionCapability } from '../owner-review.js';
+import { collectOwnerDecisionFacts, deriveOwnerDecisionCapability, markOwnerResolutionApplied } from '../owner-review.js';
 import { applyOwnerResolution, factStoreFromStateManager, reviewStoreFromStateManager } from '../owner-resolution-service.js';
 import { buildOwnerDecisionReview } from '../owner-decision-review.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata } from '../pitask-metadata.js';
 import type { RolloutRevisionPayload } from '../pitask-metadata.js';
+import { ownerRetryNeedsHumanReviewTask } from '../owner-retry.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 
 let workspaceDir: string;
@@ -173,7 +175,7 @@ async function craftRolloutCrashState(decision: 'needs_revision' | 'approve_roll
   const runs = await stateManager.getRunsByTask(ROLLOUT_ID);
   const runId = runs[runs.length - 1]?.runId;
   if (!runId) throw new Error('craft: no run row after lease');
-  await stateManager.updateRunOutput(runId, JSON.stringify(rolloutOutput(decision)));
+  await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(rolloutOutput(decision)), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
   const raw = await stateManager.getTask(ROLLOUT_ID);
   if (!raw) throw new Error('craft: rollout missing');
   const pi = hydratePITaskRecord(raw);
@@ -198,7 +200,7 @@ async function craftEvaluatorCrashState(decision: 'approved' | 'needs_revision',
   const runs = await stateManager.getRunsByTask(EVAL_ID);
   const runId = runs[runs.length - 1]?.runId;
   if (!runId) throw new Error('craft: no run row after lease');
-  await stateManager.updateRunOutput(runId, JSON.stringify(outputOverride ?? evaluatorOutput(decision)));
+  await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(outputOverride ?? evaluatorOutput(decision)), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
   const raw = await stateManager.getTask(EVAL_ID);
   if (!raw) throw new Error('craft: evaluator missing');
   const pi = hydratePITaskRecord(raw);
@@ -549,6 +551,458 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
   }
 
+  async function setRuleChannel(taskId: string): Promise<void> {
+    const pi = await readMeta(taskId);
+    if (!pi) throw new Error('rule read regression: task metadata missing');
+    await stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(
+      mergePITaskMetadata(pi, { channel: 'code_tool_hook' }),
+    ));
+  }
+
+  it('PR2: prior Reviewer approval never applies to a different current Evaluator artifact', async () => {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    await setRuleChannel(EVAL_ID); await setRuleChannel(ROLLOUT_ID);
+    const seedReopen = await orchestrator.reopenTaskForRevision(EVAL_ID, {revisionCauseId:'evidence-initial', reason:'upstream_revision_cascade'});
+    expect(seedReopen.ok).toBe(true);
+    const a = await makeV2Evaluator({llmCalls:0}, evaluatorV2Output()).run(EVAL_ID);
+    expect(a.status).toBe('succeeded');
+    const oldRule = `pi-rule-${EVAL_ID}-${a.runId}`;
+    expect(await listRules()).toEqual([{artifactId:oldRule,validationStatus:'validated'}]);
+    const oldSource = `pi-art-${EVAL_ID}-${a.runId}`;
+    const spyA={llmCalls:0};
+    const reviewA = {...rolloutOutput('approve_rollout'),sourceEvaluatorArtifactId:oldSource,sourceTrace:{evaluatorArtifactId:oldSource}};
+    const interrupted=await makeRolloutRunner(driftAdapter(reviewA,spyA),{dispatch:async()=>{throw new Error('synthetic interrupted before approval enqueue')}}).run(ROLLOUT_ID);
+    expect(interrupted.status).toBe('retried');
+    const before=await readMeta(ROLLOUT_ID);
+    expect(before?.completionIntent?.decision).toBe('approve_rollout');
+    expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('retry_wait');
+    const re=await orchestrator.reopenTaskForRevision(EVAL_ID,{revisionCauseId:'evidence-upstream-revision',reason:'upstream_revision_cascade'});
+    expect(re.ok).toBe(true);
+    const b=await makeV2Evaluator({llmCalls:0},evaluatorV2Output()).run(EVAL_ID);
+    expect(b.status).toBe('succeeded');
+    const newRule=`pi-rule-${EVAL_ID}-${b.runId}`;
+    expect(newRule).not.toBe(oldRule);
+    expect(await listRules()).toEqual([{artifactId:newRule,validationStatus:'validated'}]);
+    await orchestrator.commitNextTaskProposal(EVAL_ID);
+    expect((await stateManager.getTask(ROLLOUT_ID))?.status).toEqual(expect.stringMatching(/pending|retry_wait/));
+    const conn=new SqliteConnection(workspaceDir);
+    try {
+      const approvals=new SqliteApprovalQueueStore(conn);
+      const dispatcher=new ActivationDispatcher(stateManager.piArtifactStore,new SqliteActivationStateStore(conn),{writers:[new RuleHostWriter()],approvalQueueStore:approvals});
+      const spy={llmCalls:0}; const dispatched:string[]=[];
+      const result=await makeRolloutRunner(driftAdapter(rolloutOutput('reject'),spy),{dispatch:async(input)=>{
+        dispatched.push(input.artifactId);
+        const outcome=await dispatcher.dispatch({artifactId:input.artifactId,channel:'code_tool_hook',rolloutDecision:'auto_activate',actor:{kind:'system',source:'rollout_reviewer'},now:new Date().toISOString(),confirm:true});
+        return {decision:outcome.decision};
+      }}).run(ROLLOUT_ID);
+      const pending=await approvals.listPending();
+      expect({ llmCalls: spy.llmCalls, dispatched, pending }).toEqual({ llmCalls: 1, dispatched: [], pending: [] });
+      expect(result.status).toBe('succeeded');
+      expect((await readMeta(ROLLOUT_ID))?.completionIntent).toMatchObject({ decision: 'reject', status: 'applied' });
+      expect((await readMeta(ROLLOUT_ID))?.completionIntent?.sourceRunId).not.toBe(before?.completionIntent?.sourceRunId);
+    } finally {conn.close();}
+  });
+
+  function signal<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(r => { resolve = r; });
+    return { resolve, promise };
+  }
+
+  it.each(['code_chain', 'principle_semantic'] as const)('PR2: Reviewer reads only current principle artifact in %s mode even if rule sorts first', async mode => {
+    await seedLineage();
+    const sourceTask = mode === 'code_chain' ? EVAL_ID : SCRIBE_ID;
+    const sourceArtifact = mode === 'code_chain' ? 'pi-art-eval-d1' : SCRIBE_ART;
+    const olderRule = 'fixture-earlier-rule';
+    const existing = await readMeta(ROLLOUT_ID);
+    if (!existing) throw Error('Reviewer metadata missing');
+    await stateManager.updateTaskDiagnosticJson(ROLLOUT_ID, createPITaskDiagnosticJson(mergePITaskMetadata(existing, {
+      dependencyTaskIds: [sourceTask], channel: mode === 'code_chain' ? 'code_tool_hook' : 'prompt', pipelineMode: 'standard',
+    })));
+    await stateManager.piArtifactStore.upsertArtifact({
+      artifactId: olderRule, artifactKind: 'rule', sourceTaskId: sourceTask, lineageArtifactIds: [],
+      validationStatus: 'validated', contentJson: JSON.stringify({ fixture: 'not a review output' }),
+      createdAt: '2000-01-01T00:00:00.000Z', updatedAt: '2000-01-01T00:00:00.000Z',
+    });
+    // Real store ordering, not a mocked list result.
+    expect((await stateManager.piArtifactStore.listBySourceTaskId(sourceTask)).map(a => a.artifactId)).toEqual([olderRule, sourceArtifact]);
+    const raw = rolloutOutput('reject');
+    const output = mode === 'code_chain' ? raw : {
+      taskId: raw.taskId, review: raw.review, risks: raw.risks, generatedAt: raw.generatedAt,
+      sourceScribeArtifactId: SCRIBE_ART, sourceTrace: { scribeArtifactId: SCRIBE_ART },
+    };
+    const calls = { llmCalls: 0 };
+    const result = await makeRolloutRunner(driftAdapter(output, calls), { dispatch: async () => { throw Error('reject must not dispatch'); } }).run(ROLLOUT_ID);
+    expect(result.status).toBe('succeeded');
+    expect(calls.llmCalls).toBe(1);
+    const stored = await stateManager.runStore.getRun(result.runId ?? '');
+    const saved = JSON.parse(stored?.outputPayload ?? '{}');
+    expect(saved).toMatchObject(mode === 'code_chain'
+      ? { sourceEvaluatorArtifactId: sourceArtifact, sourceTrace: { evaluatorArtifactId: sourceArtifact } }
+      : { sourceScribeArtifactId: sourceArtifact, sourceTrace: { scribeArtifactId: sourceArtifact } });
+    expect(stored?.outputPayload).not.toContain(olderRule);
+    expect((await readMeta(ROLLOUT_ID))?.completionIntent).toMatchObject({ decision: 'reject', status: 'applied' });
+  });
+
+  it.each(['within budget', 'over budget'] as const)('PR2: Reviewer renews real lease across prior expiry and settles only %s', async outcome => {
+    await seedLineage();
+    const entered = signal<void>();
+    const release = signal<void>();
+    const calls = { llmCalls: 0 };
+    const conn = new SqliteConnection(workspaceDir);
+    const adapter = driftAdapter(rolloutOutput('reject'), calls);
+    adapter.pollRun = async () => {
+      entered.resolve(undefined);
+      await release.promise;
+      return { status: 'succeeded', runId: 'run-drift-2' };
+    };
+    const runner = new RolloutReviewerRunner({
+      stateManager, runtimeAdapter: adapter, eventEmitter: storeEmitter, artifactStore: new SqlitePIArtifactStore(conn),
+      validator: new DefaultRolloutReviewerValidator(),
+    }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 360_000 });
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const work = runner.run(ROLLOUT_ID);
+    try {
+      await Promise.race([entered.promise, work.then(r => { throw Error('Reviewer never reached poll: ' + JSON.stringify(r)); })]);
+      const first = await stateManager.getTask(ROLLOUT_ID);
+      expect(first?.status).toBe('leased');
+      const generation = first?.leaseGeneration;
+      const originalExpiry = Date.parse(first?.leaseExpiresAt ?? '');
+      for (const elapsed of [70_000, 70_000, 170_000]) {
+        await vi.advanceTimersByTimeAsync(elapsed);
+      }
+      // 310s exceeds the original 300s lease but is within the 360s stage budget.
+      // The actual sweep must see the same live acquisition, not reclaim it.
+      expect(await stateManager.runRecoverySweep()).toEqual({ recovered: 0, errors: [] });
+      const live = await stateManager.getTask(ROLLOUT_ID);
+      expect(live).toMatchObject({ status: 'leased', leaseGeneration: generation, leaseOwner: 'drift' });
+      expect(Date.parse(live?.leaseExpiresAt ?? '')).toBeGreaterThan(originalExpiry);
+      expect(Date.parse(live?.leaseExpiresAt ?? '')).toBeGreaterThan(Date.now());
+      if (outcome === 'over budget') await vi.advanceTimersByTimeAsync(60_000);
+      release.resolve(undefined);
+      const final = await work;
+      expect(calls.llmCalls).toBe(1);
+      if (outcome === 'within budget') {
+        expect(final.status).toBe('succeeded');
+        expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('succeeded');
+        expect((await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1)).toMatchObject({ executionStatus: 'succeeded', reason: 'task_completed' });
+      } else {
+        expect(final.status).not.toBe('succeeded');
+        expect((await stateManager.getTask(ROLLOUT_ID))?.status).not.toBe('succeeded');
+        expect((await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1)?.outputPayload ?? null).toBeNull();
+        expect(await stateManager.piArtifactStore.listBySourceTaskId(ROLLOUT_ID)).toEqual([]);
+        expect((await readMeta(ROLLOUT_ID))?.completionIntent).toBeUndefined();
+      }
+    } finally {
+      release.resolve(undefined); await work.catch(() => undefined);
+      vi.useRealTimers(); conn.close();
+    }
+  }, 20_000);
+
+
+  it('PR2: superseded current-input repair intent retries automatically instead of parking a technical NHR', async () => {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    await setRuleChannel(EVAL_ID); await setRuleChannel(ARTIFICER_ID);
+    expect((await orchestrator.reopenTaskForRevision(EVAL_ID, { revisionCauseId: 'evidence-repair-start', reason: 'upstream_revision_cascade' })).ok).toBe(true);
+    const entered = signal<void>(); const release = signal<void>();
+    const conn = new SqliteConnection(workspaceDir);
+    const calls = { llmCalls: 0 };
+    const receiver = { called: false, refused: undefined as unknown };
+    const runner = new EvaluatorRunner({
+      stateManager, runtimeAdapter: driftAdapter(evaluatorOutput('needs_revision'), calls),
+      eventEmitter: storeEmitter, artifactStore: new SqlitePIArtifactStore(conn), validator: new DefaultEvaluatorValidator(),
+      isRepairLoopEnabled: () => true,
+      seedArtificerRepairTask: async params => {
+        entered.resolve(undefined); await release.promise; receiver.called = true;
+        try {
+          const result = await createRepairTask(stateManager, params);
+          if (result.outcome === 'created' || result.outcome === 'adopted_existing') return result.task.taskId;
+          throw Error(JSON.stringify(result));
+        } catch (error) { receiver.refused = error; throw error; }
+      },
+    }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 10_000 });
+    const work = runner.run(EVAL_ID);
+    try {
+      await Promise.race([entered.promise, work.then(r => { throw Error('Evaluator never reached real repair seeding: '+JSON.stringify(r)); })]);
+      const before = await stateManager.getTask(EVAL_ID);
+      const oldIntent = await readMeta(EVAL_ID);
+      expect(before?.status).toBe('leased');
+      expect(oldIntent?.completionIntent).toMatchObject({ decision: 'needs_revision', status: 'pending' });
+      expect((await orchestrator.reopenTaskForRevision(ARTIFICER_ID, { revisionCauseId: 'evidence-new-artificer', reason: 'upstream_revision_cascade' })).ok).toBe(true);
+      const b = await stateManager.acquireLeaseDetailed({ taskId: ARTIFICER_ID, owner: 'upstream-B', runtimeKind: 'test-double' });
+      const idB = `pi-art-${ARTIFICER_ID}-${b.runId}`;
+      const body = JSON.stringify(validPolicyArtifact());
+      const now = new Date().toISOString();
+      await stateManager.commitPIArtifactAndFinalize({
+        fence: { taskId: ARTIFICER_ID, owner: 'upstream-B', leaseGeneration: b.leaseGeneration },
+        runId: b.runId, resultRef: 'artificer://'+b.runId, outputPayload: body,
+        artifact: { artifactId: idB, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID, lineageArtifactIds: [SCRIBE_ART],
+          validationStatus: 'pending', contentJson: body, createdAt: now, updatedAt: now },
+      });
+      expect((await stateManager.piArtifactStore.listBySourceTaskId(ARTIFICER_ID)).map(a => a.artifactId)).toEqual([idB]);
+      const transition = await orchestrator.commitNextTaskProposal(ARTIFICER_ID);
+      expect(transition.decision).toBe('successor_exists');
+      expect((await stateManager.getTask(EVAL_ID))?.leaseGeneration).toBe(before?.leaseGeneration);
+      release.resolve(undefined);
+      const result = await work;
+      expect(receiver.called).toBe(true);
+      expect(receiver.refused).toMatchObject({ category: 'execution_failed', details: { reasonCode: 'verdict_source_stale' }, message: expect.stringContaining('Prepared verdict no longer authorizes this effect') });
+      const after = await readMeta(EVAL_ID);
+      expect(await stateManager.getTask('artificer-repair-'+EVAL_ID+'-r1')).toBeNull();
+      expect({ task: after?.status, result: result.status, humanReview: after?.humanReviewContext?.reasonCode ?? null, intent: after?.completionIntent?.status })
+        .toEqual({ task: 'retry_wait', result: 'retried', humanReview: null, intent: 'pending' });
+      expect(calls.llmCalls).toBe(1);
+      // Scheduler can retry by itself. A genuinely revised B may receive a
+      // fresh judgment; the stale A decision is never applied to it.
+      const waiting = await stateManager.getTask(EVAL_ID);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse(waiting?.leaseExpiresAt ?? '') + 1);
+      const freshCalls = { llmCalls: 0 };
+      const fresh = await makeV2Evaluator(freshCalls, evaluatorV2Output()).run(EVAL_ID);
+      expect(fresh.status).toBe('succeeded');
+      expect(freshCalls.llmCalls).toBe(1);
+      expect(fresh.output?.sourceArtificerArtifactId).toBe(idB);
+      expect((await readMeta(EVAL_ID))?.completionIntent).toMatchObject({ decision: 'approved', status: 'applied', sourceRunId: fresh.runId });
+    } finally { release.resolve(undefined); await work.catch(() => undefined); vi.useRealTimers(); conn.close(); }
+  }, 20_000);
+
+
+  it.each(['evaluator', 'reviewer'] as const)('PR2: stale %s cannot overwrite winning artifact, verdict, intent or governance effect', async kind => {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    const id = kind === 'evaluator' ? EVAL_ID : ROLLOUT_ID;
+    if (kind === 'evaluator') {
+      await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
+      await setRuleChannel(EVAL_ID);
+    }
+    const aCalls = { llmCalls: 0 }; const bCalls = { llmCalls: 0 };
+    const effects: string[] = [];
+    const a = kind === 'evaluator'
+      ? makeV2Evaluator(aCalls, evaluatorOutput('needs_revision'), async () => { effects.push('stale repair'); return 'stale-repair'; })
+      : makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), aCalls), { dispatch: async input => { effects.push(input.artifactId); return { decision: 'queued_for_approval' }; } });
+    const b = kind === 'evaluator'
+      ? makeV2Evaluator(bCalls, evaluatorV2Output())
+      : makeRolloutRunner(driftAdapter(rolloutOutput('reject'), bCalls), { dispatch: async input => { effects.push(input.artifactId); return { decision: 'queued_for_approval' }; } });
+    // Pause the actual writer's entry *after* validation and pre-write
+    // ownership check. All real storage operations still run unmocked.
+    const writer = a as unknown as { succeedTask(...args: unknown[]): Promise<unknown> };
+    const publishVerdict = writer.succeedTask.bind(writer);
+    const arrived = signal<void>(); const release = signal<void>();
+    vi.spyOn(writer, 'succeedTask').mockImplementation(async (...args) => {
+      arrived.resolve(undefined); await release.promise; return publishVerdict(...args);
+    });
+    const work = a.run(id);
+    let cold: RuntimeStateManager | undefined;
+    try {
+      await Promise.race([arrived.promise, work.then(r => { throw Error('A never reached real publication: ' + JSON.stringify(r)); })]);
+      const first = await stateManager.getTask(id);
+      expect(first?.status).toBe('leased');
+      const oldRunId = (await stateManager.getRunsByTask(id)).at(-1)?.runId;
+      if (!oldRunId) throw Error('no old run');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse(first?.leaseExpiresAt ?? '') + 1);
+      expect(await stateManager.runRecoverySweep()).toEqual({ recovered: 1, errors: [] });
+      const waiting = await stateManager.getTask(id);
+      vi.setSystemTime(Date.parse(waiting?.leaseExpiresAt ?? '') + 1);
+      const winning = await b.run(id);
+      expect(winning.status).toBe('succeeded');
+      expect(winning.runId).toBeDefined();
+      const winnerTask = await stateManager.getTask(id);
+      const winnerMeta = await readMeta(id);
+      expect(winnerMeta?.completionIntent).toMatchObject({ sourceRunId: winning.runId,
+        status: 'applied', decision: kind === 'evaluator' ? 'approved' : 'reject' });
+      const winnerArtifacts = await stateManager.piArtifactStore.listBySourceTaskId(id);
+      const abandoned = await stateManager.runStore.getRun(oldRunId);
+      expect(abandoned).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired' });
+      release.resolve(undefined);
+      const late = await work;
+      cold = new RuntimeStateManager({ workspaceDir }); await cold.initialize();
+      expect({ task: await cold.getTask(id), artifacts: await cold.piArtifactStore.listBySourceTaskId(id), effects,
+        run: await cold.runStore.getRun(oldRunId) }).toEqual({ task: winnerTask, artifacts: winnerArtifacts, effects: [], run: abandoned });
+      expect(late).toMatchObject({ status: 'failed', errorCategory: 'lease_conflict' });
+      expect(aCalls.llmCalls).toBe(1); expect(bCalls.llmCalls).toBe(1);
+    } finally {
+      release.resolve(undefined); await work.catch(() => undefined); vi.useRealTimers(); vi.restoreAllMocks(); await cold?.close();
+    }
+  }, 20_000);
+
+  it('PR2: durable Reviewer checkpoint is not terminal success; cold same-source retry reuses the verdict and queues one approval', async () => {
+    await seedLineage(); await seedArtificerV2Artifact();
+    await setRuleChannel(EVAL_ID); await setRuleChannel(ROLLOUT_ID);
+    expect((await orchestrator.reopenTaskForRevision(EVAL_ID, { revisionCauseId: 'checkpoint-fixture', reason: 'upstream_revision_cascade' })).ok).toBe(true);
+    const evaluation = await makeV2Evaluator({ llmCalls: 0 }, evaluatorV2Output()).run(EVAL_ID);
+    expect(evaluation.status).toBe('succeeded');
+    const rule = `pi-rule-${EVAL_ID}-${evaluation.runId}`;
+    const calls = { llmCalls: 0 };
+    let observed: unknown;
+    const first = await makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), calls), { dispatch: async () => {
+      const pi = await readMeta(ROLLOUT_ID);
+      const run = (await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1);
+      observed = { task: (await stateManager.getTask(ROLLOUT_ID))?.status, intent: pi?.completionIntent?.status,
+        execution: run?.executionStatus, reason: run?.reason, ended: run?.endedAt ?? null,
+        hasResponse: !!run?.outputPayload, artifact: !!await stateManager.piArtifactStore.getArtifactById(`pi-art-${ROLLOUT_ID}-${run?.runId}`) };
+      throw Error('synthetic queue write fault after checkpoint');
+    } }).run(ROLLOUT_ID);
+    expect(first.status).toBe('retried');
+    const pending = await readMeta(ROLLOUT_ID);
+    const source = pending?.completionIntent?.sourceRunId;
+    if (!source) throw Error('durable verdict missing');
+    expect(pending?.completionIntent).toMatchObject({ decision: 'approve_rollout', status: 'pending' });
+    // Checkpoint is a recoverable response, NOT a successfully completed run.
+    expect(observed).toEqual({ task: 'leased', intent: 'pending', execution: 'running', reason: 'output_captured', ended: null, hasResponse: true, artifact: true });
+    const waiting = await stateManager.getTask(ROLLOUT_ID);
+    expect(waiting?.status).toBe('retry_wait');
+    await stateManager.close();
+    stateManager = new RuntimeStateManager({ workspaceDir }); await stateManager.initialize();
+    const conn = new SqliteConnection(workspaceDir);
+    try {
+      const approvals = new SqliteApprovalQueueStore(conn);
+      const dispatcher = new ActivationDispatcher(stateManager.piArtifactStore, new SqliteActivationStateStore(conn), { writers: [new RuleHostWriter()], approvalQueueStore: approvals });
+      const newCalls = { llmCalls: 0 };
+      vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(Date.parse(waiting?.leaseExpiresAt ?? '') + 1);
+      const recovered = await makeRolloutRunner(driftAdapter(rolloutOutput('reject'), newCalls), { dispatch: async input => {
+        const outcome = await dispatcher.dispatch({ artifactId: input.artifactId, channel: 'code_tool_hook', rolloutDecision: 'auto_activate', actor: { kind: 'system', source: 'rollout_reviewer' }, now: new Date().toISOString(), confirm: true });
+        return { decision: outcome.decision };
+      } }).run(ROLLOUT_ID);
+      expect(recovered.status).toBe('succeeded'); expect(calls.llmCalls).toBe(1); expect(newCalls.llmCalls).toBe(0);
+      const final = await readMeta(ROLLOUT_ID);
+      expect(final?.completionIntent).toMatchObject({ decision: 'approve_rollout', sourceRunId: source, status: 'applied' });
+      expect(await stateManager.runStore.getRun(source)).toMatchObject({ executionStatus: 'failed', outputPayload: expect.stringContaining('approve_rollout') });
+      const execution = (await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1);
+      expect(execution?.runId).not.toBe(source);
+      expect(execution).toMatchObject({ executionStatus: 'succeeded', reason: 'task_completed' });
+      expect(await approvals.listPending()).toEqual([expect.objectContaining({ artifactId: rule, status: 'pending' })]);
+    } finally { vi.useRealTimers(); conn.close(); }
+  });
+
+  it.each(['evaluator', 'rollout_reviewer'] as const)('PR3: %s NHR notification failure cannot reverse the settled technical wait', async role => {
+    await seedLineage();
+    const calls = { llmCalls: 0 };
+    const taskId = role === 'evaluator' ? EVAL_ID : ROLLOUT_ID;
+    const effects = vi.fn();
+    let runner: EvaluatorRunner | RolloutReviewerRunner;
+    if (role === 'evaluator') {
+      await seedArtificerV2Artifact();
+      await setRuleChannel(EVAL_ID);
+      await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
+      runner = makeV2Evaluator(calls, evaluatorOutput('needs_revision'), async () => {
+        effects(); throw Error('synthetic ordinary seed failure');
+      });
+    } else {
+      runner = makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), calls), {
+        dispatch: async () => { effects(); return { decision: 'refused', reason: 'synthetic ordinary dispatch refusal' }; },
+      });
+    }
+    const eventType = role === 'evaluator' ? 'evaluator_task_needs_human_review' : 'rollout_reviewer_task_needs_human_review';
+    const listener = vi.fn(() => { throw Error('synthetic NHR notification failure'); });
+    storeEmitter.on(eventType, listener);
+    try {
+      const result = await runner.run(taskId);
+      expect(listener).toHaveBeenCalledOnce(); expect(calls.llmCalls).toBe(1); expect(effects).toHaveBeenCalledOnce();
+      // Result signifies that this review/decision was handled; the durable
+      // task and execution are intentionally NHR/failed, never business success.
+      const task = await stateManager.getTask(taskId);
+      expect(task?.status).toBe('needs_human_review');
+      const pi = await readMeta(taskId);
+      expect(pi?.completionIntent).toMatchObject({ status: 'pending', decision: role === 'evaluator' ? 'needs_revision' : 'approve_rollout' });
+      expect(pi?.humanReviewContext?.reasonCode).toBe(role === 'evaluator' ? 'evaluator_repair_seed_failed' : 'rollout_dispatch_refused');
+      const run = (await stateManager.getRunsByTask(taskId)).at(-1);
+      expect(run).toMatchObject({ executionStatus: 'failed' }); expect(run?.endedAt).toBeTruthy();
+      expect(result.status).toBe('succeeded');
+    } finally { storeEmitter.off(eventType, listener); }
+  });
+
+  it('PR2: technical Reviewer NHR keeps the decision pending but closes the current execution truthfully', async () => {
+    await seedLineage();
+    const spy = { llmCalls: 0 };
+    const result = await makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), spy), {
+      dispatch: async () => ({ decision: 'refused', reason: 'fixture temporary dispatch refusal' }),
+    }).run(ROLLOUT_ID);
+    expect(spy.llmCalls).toBe(1);
+    const task = await stateManager.getTask(ROLLOUT_ID);
+    const pi = await readMeta(ROLLOUT_ID);
+    const run = (await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1);
+    expect({ status: task?.status, intent: pi?.completionIntent?.status, run: run?.executionStatus })
+      .toEqual({ status: 'needs_human_review', intent: 'pending', run: 'failed' });
+    expect(pi?.humanReviewContext?.sourceRunId).toBe(result.runId);
+    expect(run?.endedAt).toBeTruthy();
+  });
+
+  it('PR2: budget NHR is applied, an accepted Owner override may enter technical NHR then Recover without another model verdict', async () => {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    await setRuleChannel(EVAL_ID); await setRuleChannel(ROLLOUT_ID);
+    expect((await orchestrator.reopenTaskForRevision(EVAL_ID, { revisionCauseId: 'nhr-fixture', reason: 'upstream_revision_cascade' })).ok).toBe(true);
+    const evaluation = await makeV2Evaluator({ llmCalls: 0 }, evaluatorV2Output()).run(EVAL_ID);
+    expect(evaluation.status).toBe('succeeded');
+    const ruleId = `pi-rule-${EVAL_ID}-${evaluation.runId}`;
+    const metaBefore = await readMeta(ROLLOUT_ID);
+    if (!metaBefore) throw Error('missing reviewer metadata');
+    await stateManager.updateTaskDiagnosticJson(ROLLOUT_ID, createPITaskDiagnosticJson(mergePITaskMetadata(metaBefore, {
+      rolloutRevisionPayload: { requiredChanges: ['fixture revisions'], revisionIteration: 2,
+        sourceRolloutTaskId: ROLLOUT_ID, sourceArtifactId: ARTIFICER_ART, targetTaskKind: 'artificer', status: 'applied' },
+    })));
+    const calls = { llmCalls: 0 };
+    const review = await makeRolloutRunner(driftAdapter(rolloutOutput('needs_revision'), calls), {
+      dispatch: async () => { throw Error('must not dispatch while waiting Owner'); },
+    }).run(ROLLOUT_ID);
+    const budget = await readMeta(ROLLOUT_ID);
+    expect(budget?.status).toBe('needs_human_review');
+    expect(budget?.completionIntent).toMatchObject({ status: 'applied', effect: 'needs_human_review', sourceRunId: review.runId });
+    const facts = await collectOwnerDecisionFacts(factStoreFromStateManager(stateManager), ROLLOUT_ID);
+    if (!facts) throw Error('missing actual Owner facts');
+    const capability = deriveOwnerDecisionCapability(facts);
+    expect(capability.allowedActions).toContain('accept_current');
+    if (!capability.reviewKey) throw Error('missing Owner review key');
+    const binding = await buildOwnerDecisionReview(reviewStoreFromStateManager(stateManager), ROLLOUT_ID);
+    if (!binding) throw Error('missing actual Owner review binding');
+    const accepted = await applyOwnerResolution({ stateManager }, { taskId: ROLLOUT_ID, identity: { ownerId: 'fixture-owner' },
+      request: { action: 'accept_current', reviewKey: capability.reviewKey, ...binding.staleBinding } });
+    expect(accepted).toMatchObject({ status: 'resolved', effectiveDecision: 'approve_rollout', runnerWillApply: true });
+    const reviewCalls = { llmCalls: 0 };
+    await makeRolloutRunner(driftAdapter(rolloutOutput('reject'), reviewCalls), {
+      dispatch: async () => ({ decision: 'refused', reason: 'fixture temporary approval queue fault' }),
+    }).run(ROLLOUT_ID);
+    const technical = await readMeta(ROLLOUT_ID);
+    expect(technical?.status).toBe('needs_human_review');
+    expect(technical?.ownerResolutions?.at(-1)).toMatchObject({ status: 'applied', sourceRunId: review.runId });
+    expect(reviewCalls.llmCalls).toBe(0);
+    expect((await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1)?.executionStatus).toBe('failed');
+    expect(await ownerRetryNeedsHumanReviewTask(stateManager, ROLLOUT_ID)).toMatchObject({ status: 'requeued' });
+    const conn = new SqliteConnection(workspaceDir);
+    try {
+      const approvals = new SqliteApprovalQueueStore(conn);
+      const dispatcher = new ActivationDispatcher(stateManager.piArtifactStore, new SqliteActivationStateStore(conn), { writers: [new RuleHostWriter()], approvalQueueStore: approvals });
+      const final = await makeRolloutRunner(driftAdapter(rolloutOutput('reject'), reviewCalls), { dispatch: async input => {
+        const outcome = await dispatcher.dispatch({ artifactId: input.artifactId, channel: 'code_tool_hook', rolloutDecision: 'auto_activate', actor: { kind: 'system', source: 'rollout_reviewer' }, now: new Date().toISOString(), confirm: true });
+        return { decision: outcome.decision };
+      } }).run(ROLLOUT_ID);
+      expect(final.status).toBe('succeeded');
+      expect(reviewCalls.llmCalls).toBe(0); expect(calls.llmCalls).toBe(1);
+      expect(await approvals.listPending()).toEqual([expect.objectContaining({ artifactId: ruleId, status: 'pending' })]);
+    } finally { conn.close(); }
+  });
+
+  it('PR2: a superseded Owner decision can never be resurrected by a late applied receipt', async () => {
+    await seedLineage();
+    const raw = await readMeta(ROLLOUT_ID);
+    if (!raw) throw Error('missing reviewer');
+    const prior = { resolutionId: 'fixture-old', reviewKey: 'fixture-review', action: 'accept_current' as const,
+      status: 'superseded' as const, ownerId: 'fixture-owner', decidedAt: new Date().toISOString(),
+      supersededAt: new Date().toISOString(), supersededReason: 'upstream changed', sourceRunId: 'old-run',
+      sourceArtifactId: 'old-artifact', sourceArtifactHash: 'a'.repeat(64), revisionEpoch: 0,
+      machineDecision: 'needs_revision' as const, effectiveDecision: 'approve_rollout' as const };
+    const { supersededAt: _time, supersededReason: _reason, ...withoutSuperseded } = prior;
+    const current = { ...withoutSuperseded, resolutionId: 'fixture-current', reviewKey: 'fixture-review-current',
+      status: 'pending' as const, sourceRunId: 'new-run', sourceArtifactId: 'new-artifact' };
+    await stateManager.updateTaskDiagnosticJson(ROLLOUT_ID, createPITaskDiagnosticJson(mergePITaskMetadata(raw, { ownerResolutions: [prior, current] })));
+    const before = await stateManager.getTask(ROLLOUT_ID);
+    await markOwnerResolutionApplied({ getTask: id => stateManager.getTask(id), updateDiagnosticJson: (id, json) => stateManager.updateTaskDiagnosticJson(id, json), taskId: ROLLOUT_ID, resolutionId: prior.resolutionId, appliedAt: new Date().toISOString() });
+    expect(await stateManager.getTask(ROLLOUT_ID)).toEqual(before);
+  });
+
   it('T7 assembly 完成后 crash before terminal: LLM 返回 needs_revision 也不得漂移,rule 恰一个', async () => {
     await seedLineage();
     await seedArtificerV2Artifact();
@@ -690,11 +1144,11 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
         mergePITaskMetadata(rolloutMeta, { channel: 'code_tool_hook' }),
       ));
       const rolloutRunId = await craftRolloutCrashState('approve_rollout');
-      await stateManager.updateRunOutput(rolloutRunId, JSON.stringify({
+      await stateManager.runStore.updateRun(rolloutRunId, { outputPayload: JSON.stringify({
         ...rolloutOutput('approve_rollout'),
         sourceEvaluatorArtifactId: evaluatorArtifactId,
         sourceTrace: { evaluatorArtifactId },
-      }));
+      }), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
       const dispatcher = new ActivationDispatcher(
         stateManager.piArtifactStore, new SqliteActivationStateStore(conn),
         { writers: [new RuleHostWriter()], approvalQueueStore: approvals },
@@ -728,14 +1182,6 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       conn.close();
     }
   });
-
-  async function setRuleChannel(taskId: string): Promise<void> {
-    const pi = await readMeta(taskId);
-    if (!pi) throw new Error('rule read regression: task metadata missing');
-    await stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(
-      mergePITaskMetadata(pi, { channel: 'code_tool_hook' }),
-    ));
-  }
 
   async function seedRuleReadIntent(output: unknown): Promise<string> {
     await seedLineage();
@@ -804,11 +1250,11 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     await setRuleChannel(ROLLOUT_ID);
     const rolloutRunId = await craftRolloutCrashState('approve_rollout');
     const evaluatorArtifactId = `pi-art-${EVAL_ID}-${runId}`;
-    await stateManager.updateRunOutput(rolloutRunId, JSON.stringify({
+    await stateManager.runStore.updateRun(rolloutRunId, { outputPayload: JSON.stringify({
       ...rolloutOutput('approve_rollout'),
       sourceEvaluatorArtifactId: evaluatorArtifactId,
       sourceTrace: { evaluatorArtifactId },
-    }));
+    }), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
     const conn = new SqliteConnection(workspaceDir);
     try {
       const approvals = new SqliteApprovalQueueStore(conn);
@@ -922,7 +1368,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
     await setRuleChannel(EVAL_ID);
     const lease = await stateManager.acquireLeaseDetailed({ taskId: EVAL_ID, owner: 'drift', runtimeKind: 'test-double' });
-    const runId = lease.runId;
+    const { runId } = lease;
     const artifactId = `pi-art-${EVAL_ID}-${runId}`;
     const original = evaluatorOutput('needs_revision');
     // Modern validated RulePolicy output has no replay field; durable historical
@@ -932,7 +1378,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       evaluation: { ...original.evaluation, mismatchFindings: ['[principle_pain_mismatch] synthetic formation evidence'] },
       ...(variant === 'modern-v1' ? {} : { adversarialResult: { passed: variant === 'historical-v2', failedCases: [] } }),
     };
-    await stateManager.updateRunOutput(runId, JSON.stringify(output));
+    await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
     const now = new Date().toISOString();
     await stateManager.piArtifactStore.upsertArtifact({
       artifactId, artifactKind: 'principle', sourceTaskId: EVAL_ID,
@@ -1026,17 +1472,14 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     await store0.updateValidationStatus(SCRIBE_ART, 'pending');
     conn0.close();
 
-    // 注入: completion intent 的 metadata 写失败 (crash-before-intent 等价)。
-    // fixture 是真实的 approved V2 + adversarial passed (PART B 修复: 此前
-    // 误用 needs_revision V1,从未证明 approved V2 ordering)。
-    const inner = stateManager as unknown as Record<string, unknown>;
-    const orig = inner.updateTaskDiagnosticJson as (taskId: string, json: string) => Promise<void>;
-    inner.updateTaskDiagnosticJson = async (taskId: string, json: string): Promise<void> => {
-      if (taskId === EVAL_ID && json.includes('"completionIntent"')) {
-        throw new Error('injected completion intent write failure');
-      }
-      return orig.call(stateManager, taskId, json);
-    };
+    // Inject the actual SQLite metadata write, not a legacy manager method.
+    // The checkpoint transaction must roll back its earlier output/artifact too.
+    const beforeArtifacts = await stateManager.piArtifactStore.listBySourceTaskId(EVAL_ID);
+    stateManager.connection.getDb().exec(`
+      CREATE TRIGGER fixture_completion_intent_failure BEFORE UPDATE OF diagnostic_json ON tasks
+      WHEN NEW.task_id = '${EVAL_ID}' AND json_extract(NEW.diagnostic_json, '$.pi_metadata.completionIntent') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'injected completion intent write failure'); END;
+    `);
 
     const spy = { llmCalls: 0 };
     const seedCalls: number[] = [];
@@ -1051,6 +1494,9 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     // 原子写失败 ⇒ decision + intent 均未落库,无 durable completion
     expect(pi?.completionIntent).toBeUndefined();
     expect(pi?.runnerDecision).toBeUndefined();
+    expect(await stateManager.piArtifactStore.listBySourceTaskId(EVAL_ID)).toEqual(beforeArtifacts);
+    const abandoned = (await stateManager.getRunsByTask(EVAL_ID)).at(-1);
+    expect(abandoned?.outputPayload ?? null).toBeNull();
     // validated rule 数量 = 0 (rule assembly 在 intent 后,intent 未落则绝不执行)
     expect((await listRules()).filter((r) => r.validationStatus === 'validated')).toEqual([]);
     // scribe bearer 不得因本次 abandoned completion 获得治理状态变化
@@ -1073,17 +1519,13 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       },
     });
 
-    // 注入: updateTask(status=needs_human_review) 一次性失败
-    const inner = stateManager as unknown as Record<string, unknown>;
-    const origUpdate = inner.updateTask as (taskId: string, patch: Record<string, unknown>) => Promise<unknown>;
-    let failuresLeft = 1;
-    inner.updateTask = async (taskId: string, patch: Record<string, unknown>): Promise<unknown> => {
-      if (taskId === ROLLOUT_ID && (patch as { status?: string }).status === 'needs_human_review' && failuresLeft > 0) {
-        failuresLeft -= 1;
-        throw new Error('injected needs_human_review write failure');
-      }
-      return origUpdate.call(stateManager, taskId, patch);
-    };
+    // Trigger the real terminal status write; metadata and the run must roll
+    // back with it. Remove the trigger before the next lawful acquisition.
+    stateManager.connection.getDb().exec(`
+      CREATE TRIGGER fixture_human_review_failure BEFORE UPDATE OF status ON tasks
+      WHEN NEW.task_id = '${ROLLOUT_ID}' AND NEW.status = 'needs_human_review'
+      BEGIN SELECT RAISE(ABORT, 'injected needs_human_review write failure'); END;
+    `);
 
     const spy = { llmCalls: 0 };
     const runner1 = makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), spy), {
@@ -1100,12 +1542,17 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     expect((await stateManager.getTask(ROLLOUT_ID))?.status).not.toBe('needs_human_review');
     expect(spy.llmCalls).toBe(0);
 
+    expect(pi1?.humanReviewContext).toBeUndefined();
+    stateManager.connection.getDb().exec('DROP TRIGGER fixture_human_review_failure');
     // 第二次 run: DB 恢复 → resume 同一 effect,LLM 总数仍 0
     const runner2 = makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), spy), {
       dispatch: async () => { throw new Error('T6b: dispatch must not be called'); },
       reopen: async () => { throw new Error('T6b: reopen must not be called'); },
     });
-    const r2 = await runner2.run(ROLLOUT_ID);
+    const waiting = await stateManager.getTask(ROLLOUT_ID);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    if (waiting?.leaseExpiresAt) vi.setSystemTime(Date.parse(waiting.leaseExpiresAt) + 1);
+    const r2 = await runner2.run(ROLLOUT_ID).finally(() => vi.useRealTimers());
     expect(r2.status).toBe('succeeded');
     expect(spy.llmCalls).toBe(0);
     expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('needs_human_review');
@@ -1114,5 +1561,49 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     expect(pi2?.completionIntent?.status).toBe('applied');
     // revision budget 保持不变
     expect(pi2?.rolloutRevisionPayload?.revisionIteration).toBe(2);
+  });
+});
+
+
+describe('PR3: a failed post-commit observer does not reverse a verdict', () => {
+  it.each(['evaluator', 'rollout_reviewer'] as const)('%s returns the committed result even when its success listener throws', async (role) => {
+    await seedLineage();
+    const calls = { llmCalls: 0 };
+    const taskId = role === 'evaluator' ? EVAL_ID : ROLLOUT_ID;
+    const dispatch = vi.fn(async () => ({ decision: 'already_activated', reason: 'idempotent_redispatch' }));
+    let runner: EvaluatorRunner | RolloutReviewerRunner;
+    if (role === 'evaluator') {
+      await stateManager.piArtifactStore.upsertArtifact({
+        artifactId: ARTIFICER_ART, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID,
+        lineageArtifactIds: [], validationStatus: 'validated', contentJson: JSON.stringify({ plan: 'p' }),
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      });
+      await craftEvaluatorCrashState('approved');
+      runner = new EvaluatorRunner({
+        stateManager, runtimeAdapter: driftAdapter(evaluatorOutput('needs_revision'), calls), eventEmitter: storeEmitter,
+        artifactStore: stateManager.piArtifactStore, validator: new DefaultEvaluatorValidator(),
+      }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+    } else {
+      await craftRolloutCrashState('approve_rollout');
+      runner = makeRolloutRunner(driftAdapter(rolloutOutput('reject'), calls), {
+        dispatch,
+      });
+    }
+    const listener = vi.fn(() => { throw new Error('synthetic post-commit observer failure'); });
+    const eventType = role === 'evaluator' ? 'evaluator_task_succeeded' : 'rollout_reviewer_task_succeeded';
+    storeEmitter.on(eventType, listener);
+    try {
+      const result = await runner.run(taskId);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect((await stateManager.getTask(taskId))?.status).toBe('succeeded');
+      expect((await readMeta(taskId))?.completionIntent?.status).toBe('applied');
+      expect((await stateManager.getRunsByTask(taskId)).at(-1)?.executionStatus).toBe('succeeded');
+      expect(calls.llmCalls).toBe(0);
+      expect(dispatch).toHaveBeenCalledTimes(role === 'evaluator' ? 0 : 1);
+      if (role === 'evaluator') expect((await stateManager.piArtifactStore.getArtifactById(SCRIBE_ART))?.validationStatus).toBe('validated');
+      expect(result.status).toBe('succeeded');
+    } finally {
+      storeEmitter.off(eventType, listener);
+    }
   });
 });

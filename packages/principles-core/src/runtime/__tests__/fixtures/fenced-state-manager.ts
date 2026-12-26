@@ -34,6 +34,7 @@ export interface FencedLeaseMockOptions {
 interface LeasedEntry {
   task: TaskRecord;
   fence: LeaseFence;
+  verdictDiagnostic?: string;
 }
 
 interface FencedLeaseState {
@@ -107,7 +108,7 @@ export function installDiagnosticianCommitMock(
       updatedAt: string;
     };
   }) => {
-    const updateOutput = stateManager.updateRunOutput as RuntimeStateManager['updateRunOutput'] | undefined;
+    const updateOutput = stateManager.updateRunOutput as ((runId: string, payload: string, fence?: LeaseFence) => Promise<unknown>) | undefined;
     if (updateOutput) await updateOutput(input.runId, JSON.stringify((input.commit as { output?: unknown }).output ?? null), input.fence);
     const commit = await options.commit(input.commit);
     const resultRef = input.resultRef ?? `commit://${commit.commitId}`;
@@ -133,11 +134,32 @@ export function installPIArtifactCommitMock(
 ): void {
   manager.commitPIArtifactAndFinalize = vi.fn(async (input) => {
     if (input.outputPayload !== undefined) {
-      await manager.updateRunOutput(input.runId, input.outputPayload);
+      // runtime-contract-exempt: ERR-001 — fixture-only mock output spy; no production runtime data crosses this cast.
+      const sink = (manager as unknown as Record<string, unknown>).updateRunOutput as ((runId: string, payload: string, fence?: LeaseFence) => Promise<unknown>) | undefined;
+      await sink?.(input.runId, input.outputPayload, input.fence);
     }
     const artifact = await artifactStore.upsertArtifact(input.artifact);
     const task = await manager.markTaskSucceeded(input.fence.taskId, input.resultRef, input.fence, input.runId);
     return { artifact, task, resultRef: input.resultRef };
+  });
+}
+
+/** Unit doubles delegate the new atomic verdict entry to the existing mock
+ * sinks. Native SQLite suites verify actual transactional rollback. */
+export function installVerdictCommitMock(manager: RuntimeStateManager, artifactStore: Pick<PIArtifactStore, 'upsertArtifact'>): void {
+  manager.commitVerdictIntent = vi.fn(async input => {
+    const entry = STATES.get(manager)?.entries.get(input.fence.taskId);
+    if (!entry || entry.fence.owner !== input.fence.owner || entry.fence.leaseGeneration !== input.fence.leaseGeneration) {
+      throw new Error('verdict lease mismatch');
+    }
+    // runtime-contract-exempt: ERR-001 — fixture-only mock output spy; no production runtime data crosses this cast.
+    const sink = (manager as unknown as Record<string, unknown>).updateRunOutput as ((runId: string, payload: string) => Promise<unknown>) | undefined;
+    await sink?.(input.runId, input.outputPayload);
+    await artifactStore.upsertArtifact(input.artifact);
+    if (manager.updateTaskDiagnosticJson) await manager.updateTaskDiagnosticJson(input.fence.taskId, input.diagnosticJson);
+    else await manager.updateTask?.(input.fence.taskId, { diagnosticJson: input.diagnosticJson });
+    entry.task = { ...entry.task, diagnosticJson: input.diagnosticJson };
+    entry.verdictDiagnostic = input.diagnosticJson;
   });
 }
 
@@ -221,6 +243,7 @@ export function installFencedLeaseMock(
       return {
         ...entry.task,
         ...(resolved ?? {}),
+        ...(entry.verdictDiagnostic === undefined ? {} : { diagnosticJson: entry.verdictDiagnostic }),
         status: entry.task.status,
         leaseOwner: entry.task.leaseOwner,
         leaseGeneration: entry.task.leaseGeneration,
@@ -321,12 +344,32 @@ export function installFencedLeaseMock(
     const nextJson = mutate(currentJson);
     if (entry) {
       entry.task = { ...entry.task, diagnosticJson: nextJson };
+      if (entry.verdictDiagnostic !== undefined) entry.verdictDiagnostic = nextJson;
     }
     const updateTask = stateManager.updateTask as ((taskId: string, patch: Record<string, unknown>) => Promise<unknown>) | undefined;
     if (updateTask) {
       await updateTask(writeFence.taskId, { diagnosticJson: nextJson });
     }
     return entry?.task ?? ({ taskId: writeFence.taskId, status: 'leased' } as TaskRecord);
+  });
+
+  stateManager.finalizeVerdictIntent = vi.fn(async (input: Parameters<RuntimeStateManager['finalizeVerdictIntent']>[0]) => {
+    const entry = state.entries.get(input.fence.taskId);
+    if (!entry || entry.fence.owner !== input.fence.owner || entry.fence.leaseGeneration !== input.fence.leaseGeneration) throw new Error('verdict lease mismatch');
+    const updateDiagnostic = stateManager.updateTaskDiagnosticJson as RuntimeStateManager['updateTaskDiagnosticJson'] | undefined;
+    const updateTask = stateManager.updateTask as RuntimeStateManager['updateTask'] | undefined;
+    if (input.settlement.status === 'needs_human_review') {
+      if (updateTask) await updateTask(input.fence.taskId, { status: 'needs_human_review', diagnosticJson: input.diagnosticJson });
+      entry.task = { ...entry.task, status: 'needs_human_review', diagnosticJson: input.diagnosticJson };
+    } else {
+      if (updateDiagnostic) await updateDiagnostic(input.fence.taskId, input.diagnosticJson);
+      else if (updateTask) await updateTask(input.fence.taskId, { diagnosticJson: input.diagnosticJson });
+      const markSucceeded = stateManager.markTaskSucceeded as RuntimeStateManager['markTaskSucceeded'];
+      await markSucceeded(input.fence.taskId, input.settlement.resultRef, input.fence, input.runId);
+      entry.task = { ...entry.task, status: 'succeeded', diagnosticJson: input.diagnosticJson, resultRef: input.settlement.resultRef };
+    }
+    entry.verdictDiagnostic = input.diagnosticJson;
+    return entry.task;
   });
 
   return stateManager;

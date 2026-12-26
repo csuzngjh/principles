@@ -146,7 +146,7 @@ async function seedCandidate(
   const output = outputFor(painId, kind);
   const committed = await committer.commit({ runId: lease.runId, taskId, output, idempotencyKey: `idem-${taskId}` });
   await sm.markTaskSucceeded(taskId, `artifact://${committed.artifactId}`, fence, lease.runId);
-  await sm.updateRunOutput(lease.runId, JSON.stringify(output));
+  await sm.runStore.updateRun(lease.runId, { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
   // the Owner reuse execution requires the persisted diagnosis of this pain
   await persistPainDiagnosis({ stateManager: sm }, { painId, taskId, diagnosticianOutput: output, artifactId: committed.artifactId });
   const candidates = await sm.getCandidatesByTaskId(taskId);

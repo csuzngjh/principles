@@ -1,3 +1,4 @@
+import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
 import type { ApprovalReviewGuard } from './approval-review-guard.js';
 import type { ActivationDecisionRecord } from './activation-control-types.js';
 import type { InternalizationChannel, PIArtifactKind, PIArtifactValidationStatus } from '../internalization/peer-runner-contracts.js';
@@ -78,6 +79,7 @@ export interface ShadowActivationOwnerDecisionCommit extends ShadowOwnerBinding 
 export type RolloutActivationDecision = 'auto_activate' | 'require_approval' | 'reject' | 'approved';
 
 export interface DispatchInput {
+  verdictAuthority?: VerdictAuthority;
   artifactId: string;
   channel: InternalizationChannel;
   rolloutDecision: RolloutActivationDecision;
@@ -328,6 +330,7 @@ export interface ApprovalListResult {
 }
 
 export interface ApprovalEnqueueInput {
+  verdictAuthority?: VerdictAuthority;
   artifactId: string;
   /** For a verified machine source: compare inside the SQLite enqueue transaction. */
   expectedArtifactDigest?: string;

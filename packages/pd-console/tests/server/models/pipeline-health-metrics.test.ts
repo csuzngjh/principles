@@ -6,6 +6,10 @@
  * samples in the requested window.
  */
 import { describe, it, expect } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { RuntimeStateManager, SqliteRunStore, createPITaskDiagnosticJson } from '@principles/core/runtime';
 import {
   buildPipelineHealthMetrics,
   summarizeLatencies,
@@ -63,6 +67,64 @@ describe('parentTaskIdFromStageTaskId', () => {
 });
 
 describe('buildPipelineHealthMetrics', () => {
+  it('projects a native durable verdict checkpoint as running, not completed', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-console-checkpoint-reader-'));
+    const state = new RuntimeStateManager({ workspaceDir });
+    try {
+      await state.initialize();
+      const baseMetadata = { dependencyTaskIds: [], channel: 'code_tool_hook' as const, timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [] };
+      const inputId = 'artificer-console-reader';
+      const inputArtifactId = 'console-reader-input';
+      const pendingId = 'evaluator-console-pending';
+      const terminalId = 'evaluator-console-done';
+      await state.createTask({ taskId: inputId, taskKind: 'artificer', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+        diagnosticJson: createPITaskDiagnosticJson(baseMetadata) });
+      const now = new Date().toISOString();
+      await state.piArtifactStore.upsertArtifact({ artifactId: inputArtifactId, artifactKind: 'principle', sourceTaskId: inputId,
+        lineageArtifactIds: [], validationStatus: 'validated', contentJson: '{}', createdAt: now, updatedAt: now });
+      const depMetadata = { ...baseMetadata, dependencyTaskIds: [inputId] };
+      for (const taskId of [pendingId, terminalId]) {
+        await state.createTask({ taskId, taskKind: 'evaluator', status: 'pending', attemptCount: 0, maxAttempts: 3,
+          diagnosticJson: createPITaskDiagnosticJson(depMetadata) });
+      }
+      const pendingLease = await state.acquireLeaseDetailed({ taskId: pendingId, owner: 'reader', runtimeKind: 'test-double' });
+      const pendingPayload = JSON.stringify({ taskId: pendingId, sourceArtificerArtifactId: inputArtifactId,
+        evaluation: { decision: 'rejected', summary: 'synthetic checkpoint' } });
+      await state.commitVerdictIntent({
+        fence: { taskId: pendingId, owner: 'reader', leaseGeneration: pendingLease.leaseGeneration }, runId: pendingLease.runId,
+        artifact: { artifactId: 'console-pending-verdict', artifactKind: 'principle', sourceTaskId: pendingId,
+          lineageArtifactIds: [inputArtifactId], validationStatus: 'pending', contentJson: pendingPayload, createdAt: now, updatedAt: now },
+        outputPayload: pendingPayload, reviewedArtifactId: inputArtifactId,
+        expectedDiagnosticJson: pendingLease.task.diagnosticJson ?? null,
+        diagnosticJson: createPITaskDiagnosticJson({ ...depMetadata, runnerDecision: 'rejected',
+          completionIntent: { decision: 'rejected', sourceRunId: pendingLease.runId, revisionEpoch: 0, status: 'pending' } }),
+      });
+      const done = await state.acquireLeaseDetailed({ taskId: terminalId, owner: 'reader', runtimeKind: 'test-double' });
+      const donePayload = JSON.stringify({ taskId: terminalId, sourceArtificerArtifactId: inputArtifactId, evaluation: { decision: 'approved' } });
+      await state.commitPIArtifactAndFinalize({
+        fence: { taskId: terminalId, owner: 'reader', leaseGeneration: done.leaseGeneration }, runId: done.runId,
+        resultRef: `evaluator://${done.runId}`, outputPayload: donePayload,
+        artifact: { artifactId: 'console-done-verdict', artifactKind: 'principle', sourceTaskId: terminalId,
+          lineageArtifactIds: [inputArtifactId], validationStatus: 'pending', contentJson: donePayload, createdAt: now, updatedAt: now },
+      });
+
+      const durable = await state.runStore.getRun(pendingLease.runId);
+      expect(durable).toMatchObject({ executionStatus: 'running', reason: 'output_captured', outputPayload: pendingPayload });
+      expect(durable?.endedAt ?? null).toBeNull();
+      const tasks = await state.taskStore.listTasks({});
+      const stageRuns = await new SqliteRunStore(state.connection).listStageRunSamples({ sinceIso: new Date(Date.now() - 60_000).toISOString() });
+      const metrics = buildPipelineHealthMetrics({ nowMs: Date.now(), windowMs: 60_000, tasks, stageRuns });
+      expect(metrics.lineage.recentExecutions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ taskId: pendingId, status: 'running', endedAt: null, durationMs: null }),
+        expect.objectContaining({ taskId: terminalId, status: 'succeeded', endedAt: expect.any(String) }),
+      ]));
+      expect(metrics.queue.leasedCount).toBe(1);
+      expect(metrics.reliability.diagnosisSuccessRate).toMatchObject({ available: false });
+    } finally {
+      await state.close(); fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
   it('counts queue depths and the oldest waiting parent task', () => {
     const metrics = buildPipelineHealthMetrics({
       nowMs: NOW,
