@@ -219,7 +219,8 @@ export async function assembleEvaluatorRuleArtifact(
       }, ports.verdictAuthority);
       return ruleArtifactId;
     } catch (error: unknown) {
-      if (error instanceof PDRuntimeError && error.category === 'lease_conflict') throw error;
+      if (error instanceof PDRuntimeError && (error.category === 'lease_conflict'
+        || (error.category === 'execution_failed' && error.details?.reasonCode === 'verdict_source_stale'))) throw error;
       const message = error instanceof Error ? error.message : String(error);
       ports.emitEvent('rule_assembly_failed', taskId, {
         runId,

@@ -657,6 +657,7 @@ export class RuntimeStateManager {
                   WHERE run_id = ? AND task_id = ?`).run(input.outputPayload, new Date().toISOString(), input.runId, input.fence.taskId);
       this.writeVerdictMetadataSync(input);
     });
+    this.emitCommittedRunOutput(input.fence.taskId, input.runId, input.outputPayload);
   }
 
   /** Only for an existing write transaction (repair creation authority). */
