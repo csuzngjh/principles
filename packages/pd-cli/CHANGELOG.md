@@ -1,5 +1,32 @@
 # @principles/pd-cli
 
+## 5.2.2
+
+### Patch Changes
+
+- 5ba886e: Add read-only `pd principles list` and `pd principles show <principleId[@version]>` commands as the agent query prerequisite for retiring `.state/principle_training_state.json` (PRI-1361 P4-3c).
+- 07326b7: Finish transactional stage publication for Dreamer, Philosopher's downstream Scribe, Artificer, OwnerBrief and PolicyRefiner. Keep human-review refusal and fact requests in the same fenced settlement, retaining valid checkpoint recovery and eliminating the separate run-output success shortcut. Observer errors after committed verdicts no longer reverse their returned status.
+- 31ff643: Use the existing state.db as the sole runtime principle ledger authority. Preserve admission, reuse evidence, Owner decision history, activation and recall contracts with native row transactions. Provide a one-time offline lossless migration through the standalone installer for existing workspaces instead of a permanent JSON fallback.
+  
+  Remove obsolete JSON file APIs LedgerFileAvailability, getLedgerFilePathPublic, readLedgerFileState and saveLedger. External readers use readLedgerState. Existing principle add/update/evidence/metrics operations retain their contract.
+  
+  For the first SQLite-only release, existing users close their relevant host applications and run the official signed standalone installer once. The installer verifies and migrates their existing data; users do not run maintenance scripts or delete files. Subsequent compatible updates use the normal update path.
+- Updated dependencies [01b3be2]
+- Updated dependencies [9a94204]
+- Updated dependencies [4a70fe6]
+- Updated dependencies [07326b7]
+- Updated dependencies [bbd2596]
+- Updated dependencies [c010e0e]
+- Updated dependencies [53c5ace]
+- Updated dependencies [76e55b2]
+- Updated dependencies [07326b7]
+- Updated dependencies [195eb63]
+- Updated dependencies [31ff643]
+  - @principles/core@14.6.2
+  - @principles/host-runtime@6.7.2
+  - principles-disciple@8.3.2
+  - @principles/workbuddy-adapter@0.12.1
+
 ## 5.2.1
 
 ### Patch Changes
