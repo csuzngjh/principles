@@ -1829,8 +1829,9 @@ export class PainSignalBridge {
     const candidateIds = candidates.map((candidate) => candidate.candidateId);
     const firstCandidate = candidates.at(0);
     const ledgerEntryIds: string[] = [];
-    // Pending also represents admission refusal and intake failure. Re-check
-    // admission and the read-only reuse gate instead of inferring a park.
+    // Completed diagnoses project durable governance; a view is not a new proposal.
+    const pendingWork = new Map<string, Pick<PainCandidateOutcome, 'reason' | 'nextAction'>>();
+    const resolvedReuse = new Set<string>();
     const pendingReviewCandidateIds: string[] = [];
     const reviewFailures: string[] = [];
 
@@ -1838,11 +1839,24 @@ export class PainSignalBridge {
       for (const candidate of candidates) {
         const ledgerEntry = this.ledgerAdapter.existsForCandidate(candidate.candidateId);
         if (ledgerEntry) ledgerEntryIds.push(ledgerEntry.id);
-        if (candidate.status !== 'consumed' && ledgerEntry) {
-          await this.consumeCandidateIfUnblocked(candidate.candidateId);
-        }
-        if (candidate.status === 'pending' && !ledgerEntry && isPrincipleLedgerEligibleKind(candidate.rawRecommendationKind) && this.intakeService?.reuseReviewEnabled) {
+        // Recovery (including consumption) belongs to the worker's explicit
+        // resumeSucceededDiagnosisPostProcessing path, never a result read.
+        if (candidate.status !== 'expired' && isPrincipleLedgerEligibleKind(candidate.rawRecommendationKind) && this.intakeService) {
           try {
+            const admissionDoc = await this.stateManager.getAdmissionDocument(candidate.candidateId);
+            if (!admissionDoc.ok) throw new Error(admissionDoc.reason);
+            const { document } = admissionDoc;
+            const decision = pendingOwnerDecision(document);
+            const processing = document?.processing;
+            const tail = processing?.ownerCreateTailDecisionId !== undefined;
+            const parked = processing?.state === 'awaiting_owner' && processing.blockedReason === 'reuse_pending_owner';
+            // For completed (or B1 exact-match) reuse only the selected principle's
+            // candidate-specific ledger evidence is proof, not "consumed" alone.
+            const identity = !ledgerEntry && !decision && !tail && !parked && candidate.status === 'consumed'
+              ? this.ledgerAdapter.resolveCandidatePrincipleIdentity?.(candidate.candidateId, candidate.rawRecommendationKind)
+              : undefined;
+            const reused = identity?.status === 'resolved' && identity.basis === 'principle_reuse';
+            if (!decision && !tail && !parked && !reused) continue;
             const task = await this.stateManager.getTask(input.taskId);
             const ingress = validatePersistedIngressFacts(task?.diagnosticJson);
             if (ingress.errorCode !== null) continue;
@@ -1879,9 +1893,21 @@ export class PainSignalBridge {
               inputEvidenceCount: ingress.evidenceCount,
             });
             if (admission?.admission.decision !== 'admitted') continue;
-            const review = await this.intakeService.reviewReuse(candidate.candidateId);
-            if (review?.outcome === 'refused' && review.reason === 'reuse_pending_owner') {
+            await this.intakeService.readValidatedRecommendation(candidate);
+            if (decision || tail || parked) {
               pendingReviewCandidateIds.push(candidate.candidateId);
+              if (tail) pendingWork.set(candidate.candidateId, {
+                reason: 'owner_create_tail_pending',
+                nextAction: processing?.state === 'exhausted'
+                  ? processing.lastFailure?.nextAction ?? 'Retry the same authorized Owner creation to resume the unfinished steps; no new verdict is needed.'
+                  : 'Owner creation was applied; the background worker resumes the remaining steps. No new decision is needed.',
+              });
+              else if (decision) pendingWork.set(candidate.candidateId, {
+                reason: 'owner_decision_pending',
+                nextAction: `Resume the SAME recorded Owner decision for candidate ${candidate.candidateId}; do not make a new decision.`,
+              });
+            } else if (reused) {
+              resolvedReuse.add(candidate.candidateId);
             }
           } catch (err: unknown) {
             reviewFailures.push(`${candidate.candidateId}: ${err instanceof Error ? err.message : String(err)}`);
@@ -1899,13 +1925,16 @@ export class PainSignalBridge {
       // Phase 1 / PR1: only ledger-eligible candidates can be "missing" an
       // entry here — see the fresh path for the rationale.
       ledgerEligibleCandidateCount: candidates.filter((candidate) =>
-        isPrincipleLedgerEligibleKind(candidate.rawRecommendationKind),
+        isPrincipleLedgerEligibleKind(candidate.rawRecommendationKind) && !resolvedReuse.has(candidate.candidateId),
       ).length,
       reuseReviewRequiredCandidateIds: pendingReviewCandidateIds,
       runId: latestRun?.runId,
       artifactId: firstCandidate?.artifactId,
       autoIntakeEnabled: this.autoIntakeEnabled,
     });
+    if (shaped.status === 'degraded' && pendingWork.size > 0) {
+      shaped.message = pendingReviewCandidateIds.map(id => `${pendingWork.get(id)?.reason ?? 'reuse_review_required'}:${id}`).join('; ');
+    }
     if (reviewFailures.length > 0) {
       shaped.status = 'failed';
       shaped.message = `Replay intake review failed: ${reviewFailures.join('; ')}. nextAction: inspect the candidate artifacts and retry intake.`;
@@ -1919,8 +1948,10 @@ export class PainSignalBridge {
       shaped.candidateOutcomes = pendingReviewCandidateIds.map((candidateId) => ({
         candidateId,
         decision: 'needs_evidence' as const,
-        reason: 'reuse_review_required',
-        nextAction: `pd candidate review --candidate-id ${candidateId} --decide reuse|create`,
+        ...(pendingWork.get(candidateId) ?? {
+          reason: 'reuse_review_required',
+          nextAction: `pd candidate review --candidate-id ${candidateId} --decide reuse|create`,
+        }),
       }));
     }
     return shaped;
