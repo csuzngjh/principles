@@ -1,3 +1,4 @@
+import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,7 +29,7 @@ function writeLedger(stateDir: string, tree: { principles: Record<string, unknow
     },
     trainingStore: {},
   };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify(ledger, null, 2));
+  seedSqliteLedger(stateDir, JSON.stringify(ledger, null, 2));
 }
 
 function makePrinciple(overrides: { id: string; text: string; status: string }): Record<string, unknown> {
@@ -76,14 +77,14 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
   });
 
   it('returns active principles with id + statement', async () => {
-    writeLedger(tmpDir, {
+    writeLedger(path.join(tmpDir, '.state'), {
       principles: {
         'p-001': makePrinciple({ id: 'p-001', text: 'Always validate input', status: 'active' }),
         'p-002': makePrinciple({ id: 'p-002', text: 'Log errors with context', status: 'active' }),
       },
     });
 
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     expect(result).toHaveLength(2);
@@ -96,7 +97,7 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
   });
 
   it('filters out non-active principles', async () => {
-    writeLedger(tmpDir, {
+    writeLedger(path.join(tmpDir, '.state'), {
       principles: {
         'p-active': makePrinciple({ id: 'p-active', text: 'Active one', status: 'active' }),
         'p-regressed': makePrinciple({ id: 'p-regressed', text: 'Regressed one', status: 'regressed' }),
@@ -104,7 +105,7 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
       },
     });
 
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     expect(result).toHaveLength(1);
@@ -113,16 +114,16 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
 
   it('returns empty array on missing ledger (degraded mode)', async () => {
     // No ledger file written — loadLedger returns empty tree
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     expect(result).toEqual([]);
   });
 
   it('returns empty array on empty ledger', async () => {
-    writeLedger(tmpDir, { principles: {} });
+    writeLedger(path.join(tmpDir, '.state'), { principles: {} });
 
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     expect(result).toEqual([]);
@@ -131,9 +132,9 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
   it('returns empty array on malformed ledger JSON', async () => {
     // loadLedger internally catches JSON parse errors and returns empty tree.
     // buildL2PrincipleReader should return [] without throwing.
-    fs.writeFileSync(path.join(tmpDir, 'principle_training_state.json'), '{ not valid json');
+    corruptSqliteLedger(path.join(tmpDir, '.state'));
 
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     expect(result).toEqual([]);
@@ -150,7 +151,7 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
       // suppress console.warn during test
     });
 
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     expect(result).toEqual([]);
@@ -168,7 +169,7 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
     });
 
     const customWarn = vi.fn();
-    const reader = buildL2PrincipleReader(tmpDir, { logger: { warn: customWarn } });
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'), { logger: { warn: customWarn } });
     await reader.listActivePrinciples();
 
     expect(customWarn).toHaveBeenCalledTimes(1);
@@ -178,7 +179,7 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
   });
 
   it('returns a PdL2PrincipleReader object', () => {
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     expect(reader).toBeDefined();
     expect(typeof reader.listActivePrinciples).toBe('function');
   });
@@ -186,14 +187,14 @@ describe('buildL2PrincipleReader (PRI-431)', () => {
   it('filters out active principles with empty text', async () => {
     // Edge case: empty string text should be rejected as an invalid principle statement.
     // The filter checks `typeof p.text === 'string'` and `p.text.length > 0`.
-    writeLedger(tmpDir, {
+    writeLedger(path.join(tmpDir, '.state'), {
       principles: {
         'p-good': makePrinciple({ id: 'p-good', text: 'Good principle', status: 'active' }),
         'p-empty-text': makePrinciple({ id: 'p-empty-text', text: '', status: 'active' }),
       },
     });
 
-    const reader = buildL2PrincipleReader(tmpDir);
+    const reader = buildL2PrincipleReader(path.join(tmpDir, '.state'));
     const result = await reader.listActivePrinciples();
 
     // p-empty-text is skipped because empty text is not a valid principle statement.

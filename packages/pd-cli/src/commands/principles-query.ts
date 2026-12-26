@@ -4,12 +4,12 @@
  *
  * Gives agents and operators a canonical, version-pinned read path for
  * `<principleId>@<version>` so skill docs and `nextAction` hints no longer
- * instruct direct reads of `.state/principle_training_state.json`.
+ * instruct direct reads of the storage format.
  */
 import * as path from 'node:path';
 import type { Command } from 'commander';
 import {
-  readLedgerFileState,
+  readLedgerState,
   type LedgerPrinciple,
 } from '@principles/core/principle-tree-ledger';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
@@ -98,7 +98,7 @@ export function handlePrinciplesList(opts: {
   }
 
   const stateDir = path.join(workspaceDir, '.state');
-  const state = readLedgerFileState(stateDir);
+  const state = readLedgerState(stateDir);
   if (state.availability.status === 'unreadable') {
     const errPayload = {
       ok: false,
@@ -119,7 +119,7 @@ export function handlePrinciplesList(opts: {
   const payload = {
     ok: true,
     workspaceDir,
-    source: '.state/principle_training_state.json',
+    source: '.pd/state.db',
     principles: allPrinciples.map(summarizePrinciple),
     ...(allPrinciples.length === 0 ? { nextAction: 'No matching principles found in this workspace.' } : {}),
   };
@@ -163,7 +163,7 @@ export function handlePrinciplesShow(
   }
 
   const stateDir = path.join(workspaceDir, '.state');
-  const state = readLedgerFileState(stateDir);
+  const state = readLedgerState(stateDir);
   if (state.availability.status === 'unreadable') {
     const errPayload = {
       ok: false,
@@ -211,7 +211,7 @@ export function handlePrinciplesShow(
   const payload = {
     ok: true,
     workspaceDir,
-    source: '.state/principle_training_state.json',
+    source: '.pd/state.db',
     usableAsDeviationAnchor: principle.status === 'active' || principle.status === 'probation',
     principle: {
       ...summarizePrinciple(principle),

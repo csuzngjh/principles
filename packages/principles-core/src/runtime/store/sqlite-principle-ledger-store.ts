@@ -11,6 +11,11 @@
  * - Read paths check `sqlite_master` first and return `availability: { status: 'empty' }`
  *   on older `004` databases without executing DDL (safe for `readonly: true`).
  */
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { normalizePrincipleText } from '../../principle-text-normalization.js';
+import { isCanonicalBindingPrincipleId, parseRuleCandidateBindings, RuleCandidateBindingCorruptionError } from '../principle-tree/rule-candidate-binding.js';
+import { isRecord, parseRules, parseImplementations, parseLegacyTrainingStore } from '../principle-tree/ledger-codec.js';
 import type { SqliteConnection } from './sqlite-connection.js';
 import type {
   HybridLedgerStore,
@@ -33,7 +38,7 @@ import type { ReuseEvidenceEntry } from '../types/principle-schema.js';
 export type SqliteLedgerAvailability =
   | { status: 'ok' }
   | { status: 'empty' }
-  | { status: 'unreadable'; problem: string };
+  | { status: 'unreadable'; problem: string; corrupt?: boolean };
 
 export interface ImportHybridLedgerResult {
   readonly status: 'imported' | 'already_migrated';
@@ -44,6 +49,91 @@ export interface ImportHybridLedgerResult {
 }
 
 const RESERVED_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** sha256 of a normalized text — the first-pass comparison key. */
+function exactDedupDigest(normalizedText: string): string {
+  return createHash('sha256').update(normalizedText, 'utf8').digest('hex');
+}
+
+/**
+ * Lifecycle states that participate in exact-duplicate comparison. Kept in
+ * lockstep with REUSABLE_PRINCIPLE_STATUSES (reuse-retrieval.ts): archived /
+ * deprecated principles are historical material and must never block a
+ * re-stated principle. (Defined locally — importing the reuse layer here would
+ * create a cycle, since reuse-retrieval imports this module.)
+ */
+const EXACT_DEDUP_ELIGIBLE_STATUSES: ReadonlySet<string> = new Set(['candidate', 'probation', 'active']);
+
+/**
+ * In-lock scan for an existing principle whose normalized text is exactly
+ * equivalent to `normalizedIncoming`. SHA-256 digests are compared first; on
+ * a digest hit the normalized texts themselves are compared again before a
+ * duplicate is declared, so a digest collision can never merge two distinct
+ * principles.
+ */
+function findExactDuplicatePrinciple(
+  principles: Record<string, LedgerPrinciple>,
+  normalizedIncoming: string,
+): LedgerPrinciple | null {
+  const incomingDigest = exactDedupDigest(normalizedIncoming);
+  for (const principle of Object.values(principles)) {
+    if (typeof principle?.text !== 'string') continue;
+    // Only canonical UUID rows may survive dedup: identity resolution rejects
+    // non-UUID targets (e.g. legacy T-01..T-10 bootstrap rows) as target_ineligible.
+    if (!isCanonicalBindingPrincipleId(principle.id)) continue;
+    if (!EXACT_DEDUP_ELIGIBLE_STATUSES.has(principle.status)) continue;
+    const normalizedExisting = normalizePrincipleText(principle.text);
+    if (exactDedupDigest(normalizedExisting) !== incomingDigest) continue;
+    if (normalizedExisting !== normalizedIncoming) continue;
+    return principle;
+  }
+  return null;
+}
+
+const REUSE_EVIDENCE_KEYS: readonly string[] = [
+  'painId',
+  'candidateId',
+  'decision',
+  'actor',
+  'reason',
+  'decidedAt',
+  'decisionId',
+];
+
+/**
+ * Runtime shape check for an untrusted reuse evidence entry (rc-1/rc-2/rc-3).
+ * The caller-side decision surface parses owner/model output, so the ledger
+ * writer re-validates at this boundary: any malformed or unexpected field
+ * refuses the write — a half-valid evidence row must never land in the ledger.
+ */
+export function validateReuseEvidenceEntry(entry: unknown): asserts entry is ReuseEvidenceEntry {
+  const refuse = (detail: string): never => {
+    throw new Error(
+      `appendReuseEvidence: malformed reuse evidence entry (${detail}) — refusing to write (fail closed).`,
+    );
+  };
+  if (!isRecord(entry)) return refuse(`expected an object, got ${typeof entry}`);
+  for (const key of Object.keys(entry)) {
+    if (!REUSE_EVIDENCE_KEYS.includes(key)) refuse(`unknown field "${key}"`);
+  }
+  if (typeof entry.painId !== 'string' || entry.painId.trim() === '') refuse('painId must be a non-empty string');
+  if (typeof entry.candidateId !== 'string' || entry.candidateId.trim() === '') {
+    refuse('candidateId must be a non-empty string');
+  }
+  if (entry.decision !== 'reuse') refuse('decision must be exactly "reuse"');
+  if (!isRecord(entry.actor)) return refuse('actor must be an object');
+  if (entry.actor.kind !== 'owner' && entry.actor.kind !== 'ai_owner') {
+    refuse('actor.kind must be "owner" or "ai_owner"');
+  }
+  if (typeof entry.actor.id !== 'string' || entry.actor.id.trim() === '') refuse('actor.id must be a non-empty string');
+  if (typeof entry.reason !== 'string' || entry.reason.trim() === '') refuse('reason must be a non-empty string');
+  if (typeof entry.decidedAt !== 'string' || entry.decidedAt.trim() === '' || Number.isNaN(Date.parse(entry.decidedAt))) {
+    refuse('decidedAt must be a parseable date string');
+  }
+  if (entry.decisionId !== undefined && (typeof entry.decisionId !== 'string' || entry.decisionId.trim() === '')) {
+    refuse('decisionId, when present, must be a non-empty string');
+  }
+}
 
 const NAMED_PRINCIPLE_FIELDS: ReadonlySet<string> = new Set([
   'id',
@@ -71,7 +161,6 @@ const NAMED_PRINCIPLE_FIELDS: ReadonlySet<string> = new Set([
   'deprecatedReason',
   'compilationRetryCount',
   'reuseEvidence',
-  'metrics',
   'suggestedRules',
   'lastTriggeredAt',
   'detectorMetadata',
@@ -157,7 +246,7 @@ CREATE TABLE IF NOT EXISTS principle_ledger_meta (
 `;
 
 const UPSERT_PRINCIPLE_SQL = `
-INSERT OR REPLACE INTO principles (
+INSERT INTO principles (
   id, version, text, core_axiom_id, trigger_pattern, action,
   status, priority, scope, domain, evaluability,
   value_score, adherence_rate, pain_prevented_count, last_pain_prevented_at,
@@ -175,11 +264,40 @@ INSERT OR REPLACE INTO principles (
   @deprecated_at, @deprecated_reason, @compilation_retry_count,
   @reuse_evidence_json, @metrics_json, @suggested_rules_json,
   @last_triggered_at, @detector_metadata_json, @extra_json
-)
+) ON CONFLICT(id) DO UPDATE SET
+  version = excluded.version,
+  text = excluded.text,
+  core_axiom_id = excluded.core_axiom_id,
+  trigger_pattern = excluded.trigger_pattern,
+  action = excluded.action,
+  status = excluded.status,
+  priority = excluded.priority,
+  scope = excluded.scope,
+  domain = excluded.domain,
+  evaluability = excluded.evaluability,
+  value_score = excluded.value_score,
+  adherence_rate = excluded.adherence_rate,
+  pain_prevented_count = excluded.pain_prevented_count,
+  last_pain_prevented_at = excluded.last_pain_prevented_at,
+  derived_from_pain_ids_json = excluded.derived_from_pain_ids_json,
+  rule_ids_json = excluded.rule_ids_json,
+  conflicts_with_principle_ids_json = excluded.conflicts_with_principle_ids_json,
+  supersedes_principle_id = excluded.supersedes_principle_id,
+  created_at = excluded.created_at,
+  updated_at = excluded.updated_at,
+  deprecated_at = excluded.deprecated_at,
+  deprecated_reason = excluded.deprecated_reason,
+  compilation_retry_count = excluded.compilation_retry_count,
+  reuse_evidence_json = excluded.reuse_evidence_json,
+  metrics_json = excluded.metrics_json,
+  suggested_rules_json = excluded.suggested_rules_json,
+  last_triggered_at = excluded.last_triggered_at,
+  detector_metadata_json = excluded.detector_metadata_json,
+  extra_json = excluded.extra_json
 `;
 
 const INSERT_BINDING_SQL = `
-INSERT OR IGNORE INTO rule_candidate_bindings (
+INSERT INTO rule_candidate_bindings (
   candidate_id, revision, decision_id, request_id, action,
   principle_id, reason, decided_at, owner_actor_id, owner_source,
   reviewed_candidate_digest, reviewed_principle_digest, extra_json
@@ -206,42 +324,33 @@ function uniqueStrings(values: readonly string[]): string[] {
 function parseJsonRecord(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'string' || raw.trim() === '') return {};
   const parsed = JSON.parse(raw) as unknown;
-  return isPlainRecord(parsed) ? parsed : {};
+  if (!isPlainRecord(parsed)) throw new Error('Malformed ledger JSON object column');
+  return parsed;
 }
 
 function parseStringArray(raw: unknown): string[] {
   if (typeof raw !== 'string' || raw.trim() === '') return [];
   const parsed = JSON.parse(raw) as unknown;
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter((item): item is string => typeof item === 'string');
-}
-
-function isReuseEvidenceEntry(value: unknown): value is ReuseEvidenceEntry {
-  return isPlainRecord(value) && typeof value.candidateId === 'string';
+  if (!Array.isArray(parsed) || !parsed.every((item): item is string => typeof item === 'string')) throw new Error('Malformed ledger array column');
+  return parsed;
 }
 
 function parseReuseEvidenceArray(raw: unknown): ReuseEvidenceEntry[] | undefined {
-  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
-  const parsed = JSON.parse(raw) as unknown;
-  if (!Array.isArray(parsed)) return undefined;
-  return parsed.filter(isReuseEvidenceEntry);
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw !== 'string') throw new Error('Malformed reuse evidence column');
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('Malformed reuseEvidence: expected array');
+  // Preserve historical evidence entries exactly. Readers check record shape before
+  // consuming evidence; new entries pass validateReuseEvidenceEntry at append.
+  // runtime-contract-exempt: ERR-005 historical partial evidence must survive lossless import; consumers validate before authority, append validates new entries
+  return parsed as ReuseEvidenceEntry[];
 }
 
 function parsePrincipleValueMetrics(raw: unknown): PrincipleValueMetrics | undefined {
   if (typeof raw !== 'string' || raw.trim() === '') return undefined;
   const parsed = JSON.parse(raw) as unknown;
   if (!isPlainRecord(parsed) || typeof parsed.principleId !== 'string') return undefined;
-  const metrics: PrincipleValueMetrics = { principleId: parsed.principleId };
-  if (typeof parsed.painPreventedCount === 'number') metrics.painPreventedCount = parsed.painPreventedCount;
-  if (typeof parsed.lastPainPreventedAt === 'string') metrics.lastPainPreventedAt = parsed.lastPainPreventedAt;
-  if (typeof parsed.avgPainSeverityPrevented === 'number') metrics.avgPainSeverityPrevented = parsed.avgPainSeverityPrevented;
-  if (typeof parsed.totalOpportunities === 'number') metrics.totalOpportunities = parsed.totalOpportunities;
-  if (typeof parsed.adheredCount === 'number') metrics.adheredCount = parsed.adheredCount;
-  if (typeof parsed.violatedCount === 'number') metrics.violatedCount = parsed.violatedCount;
-  if (typeof parsed.implementationCost === 'number') metrics.implementationCost = parsed.implementationCost;
-  if (typeof parsed.benefitScore === 'number') metrics.benefitScore = parsed.benefitScore;
-  if (typeof parsed.calculatedAt === 'string') metrics.calculatedAt = parsed.calculatedAt;
-  return metrics;
+  return { ...parsed, principleId: parsed.principleId };
 }
 
 function createEmptyTree(lastUpdated = new Date(0).toISOString()): LedgerTreeStore {
@@ -263,7 +372,12 @@ function hasTable(connection: SqliteConnection, tableName: string): boolean {
 }
 
 export function ensurePrincipleLedgerSchema(connection: SqliteConnection): void {
-  connection.getDb().exec(PRINCIPLE_LEDGER_DDL);
+  const db = connection.getDb();
+  db.transaction(() => {
+    const count = ['principles', 'rule_candidate_bindings', 'principle_ledger_meta'].filter(table => hasTable(connection, table)).length;
+    if (count !== 0 && count !== 3) throw new Error('Incomplete principle ledger schema; refusing to recreate missing history');
+    if (count === 0) db.exec(PRINCIPLE_LEDGER_DDL);
+  }).immediate();
 }
 
 function serializePrincipleRow(
@@ -307,7 +421,7 @@ function serializePrincipleRow(
     compilation_retry_count: typeof principle.compilationRetryCount === 'number' ? Math.trunc(principle.compilationRetryCount) : null,
     // Keep SQL NULL when reuseEvidence is absent so deserialization omits the key
     // and preserves byte-identical review digests.
-    reuse_evidence_json: Array.isArray(principle.reuseEvidence) ? JSON.stringify(principle.reuseEvidence) : null,
+    reuse_evidence_json: principle.reuseEvidence === undefined ? null : JSON.stringify(principle.reuseEvidence),
     metrics_json: metrics !== undefined ? JSON.stringify(metrics) : null,
     suggested_rules_json: Array.isArray(principle.suggestedRules) ? JSON.stringify(principle.suggestedRules) : null,
     last_triggered_at: typeof principle.lastTriggeredAt === 'string' ? principle.lastTriggeredAt : null,
@@ -389,7 +503,7 @@ function serializeRevisionRow(
     owner_source: rev.owner.source,
     reviewed_candidate_digest: rev.reviewedCandidateDigest,
     reviewed_principle_digest: rev.reviewedPrincipleDigest,
-    extra_json: JSON.stringify(extra),
+    extra_json: JSON.stringify({ ...extra, owner: rev.owner }),
   };
 }
 
@@ -405,6 +519,7 @@ function deserializeRevisionRow(row: Record<string, unknown>): RuleCandidateBind
     reason: String(row.reason),
     decidedAt: String(row.decided_at),
     owner: {
+      ...(isPlainRecord(extra.owner) ? extra.owner : {}),
       actorId: String(row.owner_actor_id),
       source: String(row.owner_source) as 'authenticated_console',
     },
@@ -421,11 +536,14 @@ export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
   availability: SqliteLedgerAvailability;
 } {
   try {
-    if (!hasTable(connection, 'principles')) {
-      return { ledger: { trainingStore: {}, tree: createEmptyTree() }, availability: { status: 'empty' } };
+    return connection.getDb().transaction(() => {
+    const count = ['principles', 'rule_candidate_bindings', 'principle_ledger_meta'].filter(table => hasTable(connection, table)).length;
+    if (count !== 0 && count !== 3) throw new Error('Incomplete principle ledger schema');
+    if (count === 0) {
+      return { ledger: { trainingStore: {}, tree: createEmptyTree() }, availability: { status: 'empty' } } as const;
     }
     const db = connection.getDb();
-    const principleRows: unknown[] = db.prepare('SELECT * FROM principles ORDER BY id ASC').all();
+    const principleRows: unknown[] = db.prepare('SELECT * FROM principles ORDER BY rowid ASC').all();
 
     const principles: Record<string, LedgerPrinciple> = {};
     const metrics: Record<string, PrincipleValueMetrics> = {};
@@ -456,12 +574,33 @@ export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
     }
 
     let lastUpdated = new Date(0).toISOString();
+    let importedHistorical: { trainingStore: HybridLedgerStore['trainingStore']; tree: Partial<LedgerTreeStore>; bindingExtras?: Record<string, Record<string, unknown>> } = { trainingStore: {}, tree: {} };
     if (hasTable(connection, 'principle_ledger_meta')) {
       const metaRow: unknown = db
         .prepare("SELECT value FROM principle_ledger_meta WHERE key = 'last_updated' LIMIT 1")
         .get();
       if (isPlainRecord(metaRow) && typeof metaRow.value === 'string') {
         lastUpdated = metaRow.value;
+      }
+      const legacy: unknown = db.prepare("SELECT value FROM principle_ledger_meta WHERE key = 'historical_projection'").get();
+      if (legacy !== undefined) {
+        if (!isPlainRecord(legacy) || typeof legacy.value !== 'string') throw new Error('Malformed historical projection');
+        const projection: unknown = JSON.parse(legacy.value);
+        if (!isPlainRecord(projection) || !isPlainRecord(projection.trainingStore) || !isPlainRecord(projection.tree)) throw new Error('Malformed historical projection');
+        const { principles: _p, metrics: _m, ruleCandidateBindings: _b, lastUpdated: _u, ...history } = projection.tree;
+        const bindingExtras: Record<string, Record<string, unknown>> = {};
+        if (projection.bindingExtras !== undefined) {
+          if (!isPlainRecord(projection.bindingExtras)) throw new Error('Malformed binding history metadata');
+          for (const [id, extra] of Object.entries(projection.bindingExtras)) {
+            if (RESERVED_KEYS.has(id) || !isPlainRecord(extra)) throw new Error('Malformed binding history metadata');
+            bindingExtras[id] = extra;
+          }
+        }
+        importedHistorical = {
+          trainingStore: parseLegacyTrainingStore(projection.trainingStore),
+          tree: { ...history, rules: parseRules(history.rules), implementations: parseImplementations(history.implementations) },
+          bindingExtras,
+        };
       }
       const orphanRows: unknown[] = db
         .prepare("SELECT key, value FROM principle_ledger_meta WHERE key LIKE 'orphan_metrics:%'")
@@ -475,25 +614,32 @@ export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
       }
     }
 
+    for (const [candidateId, binding] of Object.entries(ruleCandidateBindings)) {
+      const ext = importedHistorical.bindingExtras?.[candidateId];
+      if (ext) ruleCandidateBindings[candidateId] = { ...ext, ...binding };
+    }
     const tree: LedgerTreeStore = {
-      principles,
       rules: {},
       implementations: {},
+      ...importedHistorical.tree,
+      principles,
       metrics,
       lastUpdated,
-      ...(Object.keys(ruleCandidateBindings).length > 0 ? { ruleCandidateBindings } : {}),
+      ...(Object.keys(ruleCandidateBindings).length > 0 ? { ruleCandidateBindings: parseRuleCandidateBindings(ruleCandidateBindings) } : {}),
     };
-    return { ledger: { trainingStore: {}, tree }, availability: { status: 'ok' } };
+    return { ledger: { trainingStore: importedHistorical.trainingStore, tree }, availability: { status: 'ok' } } as const;
+    }).deferred();
   } catch (err: unknown) {
     return {
       ledger: { trainingStore: {}, tree: createEmptyTree() },
-      availability: { status: 'unreadable', problem: err instanceof Error ? err.message : String(err) },
+      availability: { status: 'unreadable', problem: err instanceof Error ? err.message : String(err), ...(err instanceof RuleCandidateBindingCorruptionError ? { corrupt: true } : {}) },
     };
   }
 }
 
 /**
- * Rewrite `principles` + `last_updated` inside a `BEGIN IMMEDIATE` transaction.
+ * Test/synthetic fixture seeding only. Never used by production ledger mutations.
+ * Rewrite fixture rows inside a `BEGIN IMMEDIATE` transaction.
  * Preserves the `treeWithoutBindingAuthority` invariant: NEVER modifies
  * `rule_candidate_bindings`.
  */
@@ -530,6 +676,9 @@ export function writeSqlitePrincipleLedger(
       });
     }
 
+    const { principles: _p, metrics: _m, ruleCandidateBindings: _b, lastUpdated: _u, ...historicalTree } = store.tree;
+    upsertMeta.run({ key: 'historical_projection', value: JSON.stringify({ trainingStore: store.trainingStore, tree: historicalTree,
+      bindingExtras: Object.fromEntries(Object.entries(store.tree.ruleCandidateBindings ?? {}).map(([id, { candidateId: _c, revisions: _r, ...rest }]) => [id, rest])) }), updated_at: nowIso });
     upsertMeta.run({
       key: 'last_updated',
       value: store.tree.lastUpdated || nowIso,
@@ -552,12 +701,19 @@ export function addSqlitePrinciple(
   const upsertPrinciple = db.prepare(UPSERT_PRINCIPLE_SQL);
   const upsertMeta = db.prepare(UPSERT_META_SQL);
 
-  const tx = db.transaction(() => {
-    upsertPrinciple.run(serializePrincipleRow(principle, undefined));
-    upsertMeta.run({ key: 'last_updated', value: new Date().toISOString(), updated_at: new Date().toISOString() });
-  });
-  tx.immediate();
-  return principle;
+  return db.transaction(() => {
+    const current = readSqlitePrincipleLedgerState(connection);
+    if (current.availability.status === 'unreadable') throw new Error(current.availability.problem);
+    const duplicate = findExactDuplicatePrinciple(current.ledger.tree.principles, normalizePrincipleText(principle.text));
+    const now = new Date().toISOString();
+    if (!duplicate) {
+      const metric = current.ledger.tree.metrics[principle.id];
+      upsertPrinciple.run(serializePrincipleRow(principle, metric));
+      db.prepare("DELETE FROM principle_ledger_meta WHERE key = ?").run(`orphan_metrics:${principle.id}`);
+    }
+    upsertMeta.run({ key: 'last_updated', value: now, updated_at: now });
+    return duplicate ?? principle;
+  }).immediate();
 }
 
 export function updateSqlitePrinciple(
@@ -620,6 +776,10 @@ export function appendSqliteReuseEvidence(
   entry: ReuseEvidenceEntry,
 ): { principleId: string; reuseEvidence: ReuseEvidenceEntry[]; appended: boolean } {
   ensurePrincipleLedgerSchema(connection);
+  validateReuseEvidenceEntry(entry);
+  if (!isCanonicalBindingPrincipleId(principleId)) {
+    throw new Error(`Cannot append reuse evidence: target principleId "${principleId}" is not a canonical UUID ledger principle id.`);
+  }
   if (RESERVED_KEYS.has(principleId)) {
     throw new Error(`Cannot append reuse evidence to reserved principle id "${principleId}".`);
   }
@@ -633,7 +793,9 @@ export function appendSqliteReuseEvidence(
       throw new Error(`Cannot append reuse evidence to missing principle "${principleId}".`);
     }
     const current: ReuseEvidenceEntry[] = parseReuseEvidenceArray(row.reuse_evidence_json) ?? [];
-    if (current.some((existing) => existing.candidateId === entry.candidateId)) {
+    const now = new Date().toISOString();
+    db.prepare(UPSERT_META_SQL).run({ key: 'last_updated', value: now, updated_at: now });
+    if (current.some((existing) => isRecord(existing) && existing.candidateId === entry.candidateId)) {
       return { principleId, reuseEvidence: current, appended: false };
     }
     const next = [...current, entry];
@@ -653,8 +815,11 @@ export function updateSqlitePrincipleMetrics(
   if (RESERVED_KEYS.has(principleId)) {
     throw new Error(`Cannot update metrics for reserved principle id "${principleId}".`);
   }
+  metrics = { ...metrics, principleId };
   const db = connection.getDb();
   const tx = db.transaction(() => {
+    const now = new Date().toISOString();
+    db.prepare(UPSERT_META_SQL).run({ key: 'last_updated', value: now, updated_at: now });
     const exists = db.prepare('SELECT 1 FROM principles WHERE id = ? LIMIT 1').get(principleId);
     if (exists) {
       db.prepare('UPDATE principles SET metrics_json = ? WHERE id = ?').run(JSON.stringify(metrics), principleId);
@@ -703,15 +868,22 @@ export function importHybridLedgerIntoSqlite(
     const marker = db
       .prepare("SELECT value FROM principle_ledger_meta WHERE key = 'json_migrated_at' LIMIT 1")
       .get() as { value?: unknown } | undefined;
-    if (typeof marker?.value === 'string') {
-      return {
-        status: 'already_migrated',
-        principlesCount: 0,
-        metricsCount: 0,
-        bindingsCount: 0,
-        bindingRevisionsCount: 0,
-      };
+    const current = readSqlitePrincipleLedgerState(connection);
+    if (current.availability.status === 'unreadable') throw new Error(current.availability.problem);
+    const existing = current.ledger;
+    const empty = Object.keys(existing.tree.principles).length === 0
+      && Object.keys(existing.tree.metrics).length === 0
+      && Object.keys(existing.tree.ruleCandidateBindings ?? {}).length === 0
+      && Object.keys(existing.trainingStore).length === 0
+      && Object.keys(existing.tree.rules).length === 0
+      && Object.keys(existing.tree.implementations).length === 0
+      && existing.tree.lastUpdated === new Date(0).toISOString();
+    if (ledgerEquivalent(existing, store)) {
+      return { status: 'already_migrated', principlesCount: Object.keys(store.tree.principles).length,
+        metricsCount: Object.keys(store.tree.metrics).length, bindingsCount: Object.keys(store.tree.ruleCandidateBindings ?? {}).length,
+        bindingRevisionsCount: Object.values(store.tree.ruleCandidateBindings ?? {}).reduce((sum, b) => sum + b.revisions.length, 0) };
     }
+    if (!empty || typeof marker?.value === 'string') throw new Error('Ledger migration destination is nonempty and differs from source');
 
     let principlesCount = 0;
     let metricsCount = 0;
@@ -747,6 +919,9 @@ export function importHybridLedgerIntoSqlite(
       }
     }
 
+    const { principles: _p, metrics: _m, ruleCandidateBindings: _b, lastUpdated: _u, ...historicalTree } = store.tree;
+    upsertMeta.run({ key: 'historical_projection', value: JSON.stringify({ trainingStore: store.trainingStore, tree: historicalTree,
+      bindingExtras: Object.fromEntries(Object.entries(store.tree.ruleCandidateBindings ?? {}).map(([id, { candidateId: _c, revisions: _r, ...rest }]) => [id, rest])) }), updated_at: nowIso });
     upsertMeta.run({
       key: 'last_updated',
       value: store.tree.lastUpdated || nowIso,
@@ -758,6 +933,10 @@ export function importHybridLedgerIntoSqlite(
       updated_at: nowIso,
     });
 
+    const reread = readSqlitePrincipleLedgerState(connection);
+    if (reread.availability.status === 'unreadable' || !ledgerEquivalent(reread.ledger, store)) {
+      throw new Error('Ledger migration parity check failed; source must remain untouched');
+    }
     return {
       status: 'imported',
       principlesCount,
@@ -768,4 +947,16 @@ export function importHybridLedgerIntoSqlite(
   });
 
   return tx.immediate();
+}
+
+/** Compare parsed historical values, not property order or undefined optional keys. */
+export function ledgerEquivalent(left: HybridLedgerStore, right: HybridLedgerStore): boolean {
+  const canonical = (store: HybridLedgerStore): unknown => {
+    const { ruleCandidateBindings, ...tree } = store.tree;
+    return JSON.parse(JSON.stringify({ trainingStore: store.trainingStore, tree: {
+      ...tree,
+      ...(Object.keys(ruleCandidateBindings ?? {}).length ? { ruleCandidateBindings } : {}),
+    } }));
+  };
+  return isDeepStrictEqual(canonical(left), canonical(right));
 }

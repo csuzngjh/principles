@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * LifecycleConsoleModel Tests — PRI-CR7
  *
@@ -40,8 +41,7 @@ afterEach(() => {
 // ── Helper to create ledger ───────────────────────────────────────────────────
 
 function createLedger(content: object): void {
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
+  writeLedgerFixture(stateDir,
     JSON.stringify(content)
   );
 }

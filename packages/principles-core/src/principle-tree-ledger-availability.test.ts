@@ -1,16 +1,18 @@
 /**
  * PRI-915: ledger file availability tri-state.
  *
- * `readLedgerFileState` is the single read primitive: it returns the same
+ * `readLedgerState` is the single read primitive: it returns the same
  * silent-empty store the ledger always produced, PLUS why. The `unreadable`
  * state is the one callers must treat as "not decidable" — a missing file is
  * a true empty ledger (fresh workspace), not an outage.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { join } from 'path';
+import { join, dirname } from 'path';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { addPrincipleToLedger, loadLedger, readLedgerFileState } from './principle-tree-ledger.js';
+import { addPrincipleToLedger, loadLedger, readLedgerState } from './principle-tree-ledger.js';
+import { corruptSqliteLedger } from './runtime/__tests__/sqlite-ledger-fixture.js';
+import { SqliteConnection } from './runtime/store/sqlite-connection.js';
 import type { LedgerPrinciple } from './principle-tree-ledger.js';
 
 const LEDGER_FILE = 'principle_training_state.json';
@@ -27,7 +29,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(stateDir, { recursive: true, force: true });
+  rmSync(dirname(stateDir), { recursive: true, force: true });
 });
 
 function makePrinciple(overrides: Partial<LedgerPrinciple> = {}): LedgerPrinciple {
@@ -53,29 +55,30 @@ function makePrinciple(overrides: Partial<LedgerPrinciple> = {}): LedgerPrincipl
   };
 }
 
-describe('readLedgerFileState — PRI-915 availability tri-state', () => {
+describe('readLedgerState — PRI-915 availability tri-state', () => {
   it('reports empty (not an outage) when the ledger file does not exist yet', () => {
-    const state = readLedgerFileState(stateDir);
+    const state = readLedgerState(stateDir);
     expect(state.availability).toEqual({ status: 'empty' });
     expect(state.ledger.tree.principles).toEqual({});
   });
 
   it('reports empty for a zero-byte ledger file', () => {
-    mkdirAndWrite('');
-    const state = readLedgerFileState(stateDir);
-    expect(state.availability).toEqual({ status: 'empty' });
+    const connection = new SqliteConnection(dirname(stateDir));
+    connection.getDb(); connection.close();
+    const state = readLedgerState(stateDir);
+    expect(state.availability).toEqual({ status: 'ok' });
   });
 
   it('reports ok with the parsed store when the ledger reads back', () => {
     addPrincipleToLedger(stateDir, makePrinciple());
-    const state = readLedgerFileState(stateDir);
+    const state = readLedgerState(stateDir);
     expect(state.availability).toEqual({ status: 'ok' });
     expect(Object.hasOwn(state.ledger.tree.principles, 'p-1')).toBe(true);
   });
 
   it('reports unreadable with the underlying problem when the file is corrupt', () => {
-    mkdirAndWrite('{ this is not json');
-    const state = readLedgerFileState(stateDir);
+    corruptSqliteLedger(stateDir);
+    const state = readLedgerState(stateDir);
     expect(state.availability.status).toBe('unreadable');
     if (state.availability.status === 'unreadable') {
       expect(state.availability.problem.length).toBeGreaterThan(0);
@@ -85,9 +88,9 @@ describe('readLedgerFileState — PRI-915 availability tri-state', () => {
     expect(state.ledger.tree.principles).toEqual({});
   });
 
-  it('keeps loadLedger behavior identical: silent empty store on every state', () => {
+  it('refuses an unreadable SQLite ledger instead of pretending it is empty', () => {
     expect(loadLedger(stateDir).tree.principles).toEqual({});
-    mkdirAndWrite('{ broken');
-    expect(loadLedger(stateDir).tree.principles).toEqual({});
+    corruptSqliteLedger(stateDir);
+    expect(() => loadLedger(stateDir)).toThrow();
   });
 });

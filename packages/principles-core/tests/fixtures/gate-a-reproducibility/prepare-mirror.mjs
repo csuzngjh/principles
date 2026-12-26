@@ -12,7 +12,7 @@
  * Usage (from anywhere):
  *   node packages/principles-core/tests/fixtures/gate-a-reproducibility/prepare-mirror.mjs [ref]
  *
- * Default ref: origin/main. The resolved full SHA, ref name, file count and
+ * Default ref: the recorded pre-cutover Gate A baseline, never the live ledger. The resolved full SHA, ref name, file count and
  * creation time are written to core-mirror/.provenance.json.
  *
  * No network access, no production data, no database: this only reads git
@@ -29,7 +29,7 @@ const FIXTURES_DIR = path.dirname(HERE); // .../tests/fixtures
 const MIRROR = path.join(FIXTURES_DIR, 'core-mirror');
 const PATHS = ['packages/principles-core/src', 'packages/host-runtime/src'];
 
-const ref = process.argv[2] ?? 'origin/main';
+const ref = process.argv[2] ?? 'f2539e07ee0f4d2353c5e3897da81b6ef3b787ca';
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { encoding: 'utf8', ...opts });

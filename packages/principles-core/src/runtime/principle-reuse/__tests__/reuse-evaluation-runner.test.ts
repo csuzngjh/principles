@@ -174,11 +174,11 @@ function seedLedger(): void {
     updatedAt: '2026-01-01T00:00:00.000Z',
   };
   addPrincipleToLedger(stateDir, principle);
-  ledgerPath = path.join(stateDir, 'principle_training_state.json');
+  ledgerPath = path.join(path.dirname(stateDir), '.pd', 'state.db');
 }
 
 function ledgerBytes(): string {
-  return fs.readFileSync(ledgerPath, 'utf8');
+  return fs.readFileSync(ledgerPath).toString('hex');
 }
 
 function runner(adapter: ScriptedAdapter, options: Record<string, number> = {}): ReuseEvaluationRunner {
@@ -190,11 +190,12 @@ function runner(adapter: ScriptedAdapter, options: Record<string, number> = {}):
 
 beforeEach(() => {
   stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-reuse-eval-runner-'));
+  stateDir = path.join(stateDir, '.state');
   seedLedger();
 });
 
 afterEach(() => {
-  fs.rmSync(stateDir, { recursive: true, force: true });
+  fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
 });
 
 describe('ReuseEvaluationRunner — happy path returns a validated recommendation', () => {

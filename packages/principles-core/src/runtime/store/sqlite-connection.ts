@@ -986,11 +986,12 @@ export class SqliteConnection {
   close(): void {
     if (!this.db) return;
     try {
-      if (!this.readonlyMode) this.db.pragma('wal_checkpoint(TRUNCATE)');
-      this.db.close();
-    } catch {
-      // ignore errors during close (e.g., if db file was removed externally)
-    } finally {
+      // A pending transaction must be released (rolled back by close), not
+      // checkpointed. A failed checkpoint must never skip closing the handle.
+      if (!this.readonlyMode && !this.db.inTransaction) this.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch { /* best effort checkpoint */ }
+    finally {
+      try { this.db.close(); } catch { /* best effort close */ }
       this.db = null;
     }
   }

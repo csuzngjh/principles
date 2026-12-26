@@ -13,7 +13,6 @@ import {
   defaultOwnerIdentityHomeDir,
   auditCandidateLedgerConsistency,
 } from '@principles/core/runtime';
-import { getLedgerFilePathPublic } from '@principles/core/principle-tree-ledger';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import {
@@ -142,8 +141,7 @@ export async function handleCandidateAudit(opts: CandidateAuditOptions): Promise
 
   try {
     const dbPath = resolveStateDbPath(workspaceDir);
-    const ledgerStateDir = path.join(workspaceDir, '.state');
-    const ledgerPath = getLedgerFilePathPublic(ledgerStateDir);
+    const ledgerPath = dbPath;
 
     const audit = await auditCandidateLedgerConsistency(workspaceDir);
 

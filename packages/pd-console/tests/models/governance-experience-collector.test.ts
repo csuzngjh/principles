@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -27,7 +28,7 @@ function writeLedger(principles: Record<string, { status: string; broken?: boole
       : { id, status: spec.status, createdAt: '2026-08-20T08:00:00.000Z', updatedAt: '2026-08-20T09:00:00.000Z' };
   }
   tree.principles = entries;
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({ _tree: tree }));
+  writeLedgerFixture(stateDir, JSON.stringify({ _tree: tree }));
 }
 
 function openStateDb(): SqliteConnection {
@@ -217,7 +218,7 @@ describe('PRI-585 query budget (SPEC §16.1) — no Principles × Source Scan', 
 
   it('ledger unreadable + active tasks with established task↔artifact linkage → blocked (SPEC §8.1)', () => {
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not-json');
+    writeLedgerFixture(path.join(workspaceDir, '.state'), '{not-json');
     const connection = openStateDb();
     const db = connection.getDb();
     insertTask(db, 'task-1', { status: 'pending' });
@@ -233,7 +234,7 @@ describe('PRI-585 query budget (SPEC §16.1) — no Principles × Source Scan', 
 
   it('ledger unreadable + tasks WITHOUT artifact linkage → degraded, never blocked (no relationship evidence)', () => {
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not-json');
+    writeLedgerFixture(path.join(workspaceDir, '.state'), '{not-json');
     const connection = openStateDb();
     const db = connection.getDb();
     insertTask(db, 'task-orphan', { status: 'pending' });

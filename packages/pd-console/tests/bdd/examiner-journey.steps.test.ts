@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * SPEC-PD-EXAMINER-001 v0.10.1 BDD: the Owner evaluation journey — binds to
  * the REAL handleExaminerRoute against a real temp workspace (repo lab) and
@@ -102,8 +103,7 @@ function writeLedger(): void {
     painPreventedCount: 0, derivedFromPainIds: id === 'pri-target' ? ['pain-e2e-1'] : [], ruleIds: [],
     createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', version: 1, ...extra,
   });
-  fs.writeFileSync(
-    path.join(workspaceDir, '.state', 'principle_training_state.json'),
+  writeLedgerFixture(path.join(workspaceDir, '.state'),
     JSON.stringify({
       _tree: {
         principles: {

@@ -29,8 +29,8 @@ describe('PRI-443 Phase 4: principle-tree-ledger atomic roundtrip', () => {
         updatedAt: '2026-06-22T00:00:00.000Z',
       };
 
-      addPrincipleToLedger(tmpDir, principle);
-      const loaded = loadLedger(tmpDir);
+      addPrincipleToLedger(join(tmpDir, '.state'), principle);
+      const loaded = loadLedger(join(tmpDir, '.state'));
 
       expect(loaded.tree.principles['pri-test-001']).toBeDefined();
       expect(loaded.tree.principles['pri-test-001']?.text).toBe('Always validate user input before processing');

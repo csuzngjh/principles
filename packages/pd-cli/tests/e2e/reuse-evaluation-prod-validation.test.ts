@@ -228,12 +228,8 @@ function candidateStatus(candidateId: string): string | null {
   }
 }
 
-function ledgerPath(): string {
-  return join(workspaceDir, '.state', 'principle_training_state.json');
-}
-
 function ledgerBytes(): string {
-  return fs.readFileSync(ledgerPath(), 'utf8');
+  return JSON.stringify({ _tree: loadLedger(join(workspaceDir, '.state')).tree });
 }
 
 function printedStdout(): string {

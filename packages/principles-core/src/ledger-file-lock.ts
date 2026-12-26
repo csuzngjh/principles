@@ -24,15 +24,8 @@ import * as path from 'path';
 // ---------------------------------------------------------------------------
 /* global NodeJS */
 //
-// The principle_training_state.json file has a SINGLE writer contract. Before
-// PRI-459, core wrote it UNLOCKED and the plugin wrote it WITH a lock — but
-// neither knew about the other's lock, so concurrent writers (e.g.
-// evolution-worker async + a pd-cli command) could lose updates. The atomic
-// rename only prevents torn files; it does NOT prevent lost updates.
-//
-// The lock is now owned by core (the single mutator source of truth). Both
-// the sync and async mutate paths acquire it. Acquisition failure fails LOUD
-// (EP-03 / ERR-009) — never silently swallowed.
+// Candidate coordination serializes the existing multi-step intake decision. The
+// principle ledger itself uses SQLite transactions, not file locks.
 
 export class LockAcquisitionError extends Error {
   public readonly filePath: string;

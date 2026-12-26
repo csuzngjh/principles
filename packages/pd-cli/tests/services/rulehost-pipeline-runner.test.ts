@@ -1,3 +1,4 @@
+import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { seedCandidateMaterial } from '../helpers/candidate-identity-fixture.js';
 /**
  * runRuleHostPipeline unit tests (PRI-429).
@@ -1222,10 +1223,7 @@ describe('runRuleHostPipeline — Phase A governance publication boundary (ident
   }
 
   async function ledgerPrincipleCount(dir: string): Promise<number> {
-    const ledgerPath = path.join(dir, '.state', 'principle_training_state.json');
-    if (!fs.existsSync(ledgerPath)) return 0; // no ledger file yet = zero principles
-    const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as { _tree?: { principles?: Record<string, unknown> } };
-    return Object.keys(parsed._tree?.principles ?? {}).length;
+    return Object.keys(loadLedger(path.join(dir, '.state')).tree.principles).length;
   }
 
   it('persisted rule with no Owner binding stops before Scribe without borrowing an unrelated Principle', async () => {

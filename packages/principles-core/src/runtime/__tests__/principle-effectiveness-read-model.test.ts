@@ -1,3 +1,4 @@
+import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
 /**
  * Principle Effectiveness read model tests — SPEC-PD-PIPELINE-SPINE-001 §6
  * Phase 5 (PRI-1295).
@@ -103,7 +104,7 @@ function writeLedger(dir: string, ids: readonly string[]): void {
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     };
   }
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  seedSqliteLedger(stateDir, JSON.stringify({
     _tree: { principles, rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00.000Z' },
   }));
 }
@@ -123,11 +124,12 @@ function makeWorkspace(options: {
   tempDirs.push(dir);
   const stateDbPath = path.join(dir, '.pd', 'state.db');
   const trajectoryDbPath = path.join(dir, '.state', 'trajectory.db');
-  if (options.ledger !== false) writeLedger(dir, options.principles ?? [P1, P2]);
+  if (options.ledger !== false && options.stateDb !== 'missing' && options.stateDb !== 'corrupt') writeLedger(dir, options.principles ?? [P1, P2]);
 
   const stateMode = options.stateDb ?? 'delete';
   if (stateMode !== 'missing') {
     const connection = new SqliteConnection({ workspaceDir: dir });
+    if (options.ledger === false) connection.getDb().exec('DROP TABLE IF EXISTS principles; DROP TABLE IF EXISTS rule_candidate_bindings; DROP TABLE IF EXISTS principle_ledger_meta');
     setJournalMode(connection.getDb(), stateMode === 'corrupt' ? 'delete' : stateMode);
     connection.close();
     if (stateMode === 'corrupt') fs.writeFileSync(stateDbPath, Buffer.alloc(4096, 0x5a));
@@ -599,7 +601,7 @@ describe('readPrincipleEffectiveness', () => {
       const ws = makeWorkspace({ stateDb: 'missing' });
       const report = await readPrincipleEffectiveness(ws.dir, P1);
       expect(report.status).toBe('source_missing');
-      expect(report.sources).toEqual({ ledger: 'ok', stateDb: 'missing', trajectoryDb: 'not_checked' });
+      expect(report.sources).toEqual({ ledger: 'missing', stateDb: 'missing', trajectoryDb: 'not_checked' });
       expect(report.reason).toBe('state_db_missing');
       expect(report.nextAction).toContain('-w');
     });
@@ -608,7 +610,7 @@ describe('readPrincipleEffectiveness', () => {
       const ws = makeWorkspace({ stateDb: 'corrupt' });
       const report = await readPrincipleEffectiveness(ws.dir, P1);
       expect(report.status).toBe('source_unreadable');
-      expect(report.sources).toEqual({ ledger: 'ok', stateDb: 'unreadable', trajectoryDb: 'not_checked' });
+      expect(report.sources).toEqual({ ledger: 'unreadable', stateDb: 'unreadable', trajectoryDb: 'not_checked' });
       expect(report.verdict).toBe('insufficient_evidence');
     });
 
@@ -616,7 +618,7 @@ describe('readPrincipleEffectiveness', () => {
       const ws = makeWorkspace();
       const report = await readPrincipleEffectiveness(ws.dir, P_UNKNOWN);
       expect(report.status).toBe('principle_not_found');
-      expect(report.sources.stateDb).toBe('not_checked');
+      expect(report.sources.stateDb).toBe('ok');
       expect(report.missingEvidence).toEqual(['principle_not_found']);
     });
 
@@ -625,7 +627,7 @@ describe('readPrincipleEffectiveness', () => {
       for (const key of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
         const report = await readPrincipleEffectiveness(ws.dir, key);
         expect(report.status).toBe('principle_not_found');
-        expect(report.sources.stateDb).toBe('not_checked');
+        expect(report.sources.stateDb).toBe('ok');
       }
     });
 
@@ -634,7 +636,7 @@ describe('readPrincipleEffectiveness', () => {
       expect((await readPrincipleEffectiveness(noLedger.dir, P1)).status).toBe('source_missing');
 
       const badLedger = makeWorkspace();
-      fs.writeFileSync(path.join(badLedger.dir, '.state', 'principle_training_state.json'), '{ not json');
+      corruptSqliteLedger(path.join(badLedger.dir, '.state'));
       expect((await readPrincipleEffectiveness(badLedger.dir, P1)).status).toBe('source_unreadable');
     });
 

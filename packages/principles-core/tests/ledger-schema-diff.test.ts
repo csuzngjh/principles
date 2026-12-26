@@ -80,11 +80,11 @@ describe('PRI-459: plugin ledger is a re-export adapter (no duplicate impl)', ()
       expect(pluginSource).toContain('@principles/core/principle-tree-ledger');
     });
 
-    it('plugin re-exports the core loadLedger / saveLedger mutators', () => {
+    it('plugin re-exports the core loadLedger / updatePrinciple entry points', () => {
       // Spot-check a representative value + type export rather than the full
       // list (the build itself is the exhaustive export-coverage test).
       expect(pluginSource).toMatch(/\bloadLedger\b/);
-      expect(pluginSource).toMatch(/\bsaveLedger\b/);
+      expect(pluginSource).toMatch(/\bupdatePrinciple\b/);
       expect(pluginSource).toMatch(/LedgerPrinciple/);
     });
   });
@@ -184,9 +184,9 @@ describe('PRI-459: core remains the single SSOT for ledger types + codec', () =>
       expect(normalized).toEqual(['runtime/principle-tree/ledger-codec.ts']);
     });
 
-    it('ledger-codec.ts exports parseHybridLedger and serializeLedger', () => {
+    it('the offline importer has one decoder; the runtime facade exposes neither decoder nor serializer', () => {
       expect(coreCodecSource).toMatch(/export\s+function\s+parseHybridLedger/);
-      expect(coreCodecSource).toMatch(/export\s+function\s+serializeLedger/);
+      expect(coreIoSource).not.toMatch(/export[^;]*\b(?:parseHybridLedger|serializeLedger)\b[^;]*;/);
     });
   });
 
@@ -195,8 +195,10 @@ describe('PRI-459: core remains the single SSOT for ledger types + codec', () =>
       expect(coreTypesSource).toMatch(/export\s+const\s+TREE_NAMESPACE\s*=\s*'_tree'/);
     });
 
-    it('core defines PRINCIPLE_TRAINING_FILE with the canonical filename', () => {
-      expect(coreIoSource).toMatch(/const\s+PRINCIPLE_TRAINING_FILE\s*=\s*'principle_training_state.json'/);
+    it('the canonical ledger has no JSON snapshot API and does not invoke filesystem locks', () => {
+      expect(coreIoSource).not.toMatch(/export (?:async )?function (?:saveLedger|readLedgerFileState|getLedgerFilePathPublic)\b/);
+      expect(coreIoSource).not.toMatch(/\bwithLock\s*\(/);
+      expect(coreIoSource).toContain('readSqlitePrincipleLedgerState');
     });
   });
 });

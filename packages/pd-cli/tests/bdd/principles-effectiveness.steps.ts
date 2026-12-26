@@ -1,3 +1,4 @@
+import { seedLedgerFixture } from '../sqlite-ledger-fixture.js';
 /**
  * BDD step definitions for `pd principles effectiveness` (PRI-1295,
  * SPEC-PD-PIPELINE-SPINE-001 §6 Phase 5; cli-1/cli-2/cli-5/cli-6 contract).
@@ -92,7 +93,7 @@ function makeFixtureWorkspace(options: { trajectoryDb: boolean }): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-principles-effectiveness-bdd-'));
   const stateDir = path.join(root, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  seedLedgerFixture(stateDir, {
     _tree: {
       principles: {
         [P1]: {
@@ -103,7 +104,7 @@ function makeFixtureWorkspace(options: { trajectoryDb: boolean }): string {
       },
       rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00.000Z',
     },
-  }));
+  });
 
   const connection = new SqliteConnection({ workspaceDir: root });
   try {

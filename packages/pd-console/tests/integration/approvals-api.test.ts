@@ -13,7 +13,7 @@ import {
   isApprovalReviewGuard,
   PrincipleTreeLedgerAdapter,
 } from '@principles/core/runtime';
-import { addPrincipleToLedger, getLedgerFilePathPublic } from '@principles/core/principle-tree-ledger';
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { saveHostToolDeclaration } from '@principles/host-runtime';
 import { handleApprovalsRoute, disposeApprovalsModels } from '../../src/server/routes/approvals.js';
 import { sendJson, sendNotFound } from '../../src/server/utils/response.js';
@@ -1626,10 +1626,9 @@ describe('Approvals API — Proven Channel Restrictions', () => {
       const fixture = await seedReviewedBoundary(20);
       const guard = fixture.review.expectedReview;
       if (!isApprovalReviewGuard(guard) || guard.artifactState !== 'present') throw new Error('Expected exact proof guard');
-      const ledger = getLedgerFilePathPublic(path.join(tmpDir, '.state'));
-      const original = fs.readFileSync(ledger);
+      const original = fixture.db.prepare("SELECT value, updated_at FROM principle_ledger_meta WHERE key='historical_projection'").get() as {value:string;updated_at:string} | undefined;
       try {
-        fs.writeFileSync(ledger, '{ unreadable synthetic fixture');
+        fixture.db.prepare("INSERT OR REPLACE INTO principle_ledger_meta(key,value,updated_at) VALUES('historical_projection','{unreadable','2026-01-01T00:00:00Z')").run();
         const result = await new SqliteApprovalQueueStore(sqliteConn).approve(
           fixture.approvalId, 'boundary-test-owner', undefined, guard, { exactOwnerReviewedPrompt: true },
         );
@@ -1637,7 +1636,8 @@ describe('Approvals API — Proven Channel Restrictions', () => {
         expect(fixture.decision()).toMatchObject({ status: 'pending', artifact_digest: null });
         expect(fixture.boundary()).toBeUndefined();
       } finally {
-        fs.writeFileSync(ledger, original);
+        if (original) fixture.db.prepare("UPDATE principle_ledger_meta SET value=?,updated_at=? WHERE key='historical_projection'").run(original.value,original.updated_at);
+        else fixture.db.prepare("DELETE FROM principle_ledger_meta WHERE key='historical_projection'").run();
       }
     });
 

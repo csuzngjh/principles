@@ -1,3 +1,4 @@
+import { seedTestLedger } from '../../../principles-core/tests/fixtures/sqlite-ledger.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -8,7 +9,6 @@ import {
   type LedgerRule,
   getPrincipleSubtree,
   loadLedger,
-  saveLedger,
 } from '../../src/core/principle-tree-ledger.js';
 import type { PrincipleTreeStore } from '@principles/core/runtime';
 import { safeRmDir } from '../test-utils.js';
@@ -100,7 +100,7 @@ describe('principle-tree-ledger', () => {
   });
 
   it('returns a Principle -> Rule -> Implementation subtree for direct ledger queries', () => {
-    saveLedger(stateDir, {
+    seedTestLedger(stateDir, {
       trainingStore: createLegacyStore(),
       tree: {
         ...createEmptyTree(),
@@ -153,7 +153,7 @@ describe('principle-tree-ledger', () => {
       suggestedRules: ['warn before delete'],
     });
 
-    saveLedger(stateDir, {
+    seedTestLedger(stateDir, {
       trainingStore: {
         ...createLegacyStore(),
         'P-002': { ...createLegacyStore()['P-001']!, principleId: 'P-002', evaluability: 'manual_only', internalizationStatus: 'prompt_only' },

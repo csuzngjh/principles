@@ -76,20 +76,29 @@ export function composeGroupPayload({ group, task, principleText }) {
   return `${principleText}\n\n--- 历史证据（经授权披露，长度受限） ---\n${task.historyMaterial.text}`;
 }
 
-function buildLedgerFixture(stateDir, principlesByStatus) {
+async function buildLedgerFixture(stateDir, principlesByStatus, corrupt = false) {
   fs.mkdirSync(stateDir, { recursive: true });
   const principles = {};
   for (const entry of principlesByStatus) {
     principles[entry.id] = {
       id: entry.id,
       title: entry.title ?? entry.id,
+      text: entry.title ?? entry.id,
+      version: 1,
       status: entry.status,
       derivedFromPainIds: entry.derivedFromPainIds ?? [],
       reuseEvidence: entry.reuseEvidence ?? [],
     };
   }
   const ledger = { tree: { principles, rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00.000Z' }, trainingStore: {} };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify(ledger), 'utf8');
+  const { SqliteConnection } = await import('@principles/core/runtime');
+  const { writeSqlitePrincipleLedger } = await import('../../../../packages/principles-core/dist/runtime/store/sqlite-principle-ledger-store.js');
+  const conn = new SqliteConnection(path.dirname(stateDir));
+  try {
+    conn.getDb().exec('PRAGMA ignore_check_constraints=ON');
+    writeSqlitePrincipleLedger(conn, ledger);
+    if (corrupt) conn.getDb().prepare("UPDATE principle_ledger_meta SET value='{broken' WHERE key='historical_projection'").run();
+  } finally { conn.close(); }
 }
 
 async function rehearseLedgerSemantics({ workDir }) {
@@ -102,9 +111,10 @@ async function rehearseLedgerSemantics({ workDir }) {
     const dir = path.join(workDir, caseName);
     fs.rmSync(dir, { recursive: true, force: true }); // rehearsal-owned output; keep reruns idempotent
     fs.mkdirSync(dir, { recursive: true });
-    prepare(dir);
+    const stateDir = path.join(dir, ".state");
+    await prepare(stateDir);
     const before = snapshotTree(dir);
-    const { coreResult, problem } = await readSyntheticLedger(dir);
+    const { coreResult, problem } = await readSyntheticLedger(stateDir);
     if (problem) {
       p(`${caseName}: ${problem}`);
       return;
@@ -155,21 +165,21 @@ async function rehearseLedgerSemantics({ workDir }) {
 
   await runCase({
     case: 'ledger-ok-structurally-empty',
-    prepare: (dir) => fs.writeFileSync(path.join(dir, 'principle_training_state.json'), '[]', 'utf8'),
+    prepare: (dir) => buildLedgerFixture(dir, []),
     expectedClass: 'ok_but_empty_ledger',
     expect: { 'm1.count': 0, 'm1.trueZero': false },
   });
 
   await runCase({
     case: 'ledger-zero-byte',
-    prepare: (dir) => fs.writeFileSync(path.join(dir, 'principle_training_state.json'), '', 'utf8'),
+    prepare: (dir) => fs.mkdirSync(dir, { recursive: true }),
     expectedClass: 'empty',
     expect: { 'm1.count': 0, 'm1.trueZero': false, 'm1.reasonCode': 'ledger_empty__true_zero_unproven_requires_independent_evidence' },
   });
 
   await runCase({
     case: 'ledger-zero-byte-with-independent-evidence',
-    prepare: (dir) => fs.writeFileSync(path.join(dir, 'principle_training_state.json'), '', 'utf8'),
+    prepare: (dir) => fs.mkdirSync(dir, { recursive: true }),
     trueZeroEvidence: { auditor: 'offline-rehearsal', recordRef: 'synthetic independent audit record (fixture)' },
     expectedClass: 'empty',
     expect: { 'm1.count': 0, 'm1.trueZero': true, 'm1.reasonCode': 'ledger_empty_with_independent_true_zero_evidence' },
@@ -177,7 +187,7 @@ async function rehearseLedgerSemantics({ workDir }) {
 
   await runCase({
     case: 'ledger-malformed-entries',
-    prepare: (dir) => fs.writeFileSync(path.join(dir, 'principle_training_state.json'), JSON.stringify({ tree: { principles: { p1: 'garbage-string-entry', p2: { title: 'no id here' } } } }), 'utf8'),
+    prepare: (dir) => buildLedgerFixture(dir, [{id:'p1',status:'invalid'}]),
     trueZeroEvidence: { auditor: 'offline-rehearsal', recordRef: 'synthetic independent audit record (fixture)' },
     expectedClass: 'malformed_entries__semantic_review_required',
     expect: { 'm1.count': null, 'm1.trueZero': false, 'm1.reasonCode': 'malformed_ledger_entries__semantic_review_required' },
@@ -185,7 +195,7 @@ async function rehearseLedgerSemantics({ workDir }) {
 
   await runCase({
     case: 'ledger-lenient-empty-cannot-be-true-zero',
-    prepare: (dir) => fs.writeFileSync(path.join(dir, 'principle_training_state.json'), '[]', 'utf8'),
+    prepare: (dir) => buildLedgerFixture(dir, []),
     trueZeroEvidence: { auditor: 'offline-rehearsal', recordRef: 'synthetic independent audit record (fixture)' },
     expectedClass: 'ok_but_empty_ledger',
     expect: { 'm1.count': 0, 'm1.trueZero': false, 'm1.reasonCode': 'ok_but_empty_ledger__semantic_review_required' },
@@ -193,7 +203,7 @@ async function rehearseLedgerSemantics({ workDir }) {
 
   await runCase({
     case: 'ledger-invalid-json',
-    prepare: (dir) => fs.writeFileSync(path.join(dir, 'principle_training_state.json'), '{"tree": nope', 'utf8'),
+    prepare: (dir) => buildLedgerFixture(dir, [], true),
     expectedClass: 'unreadable',
     expect: { 'm1.count': null, 'm1.trueZero': false },
   });

@@ -67,7 +67,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { readLedgerFileState } from '../principle-tree-ledger.js';
+import { readLedgerState } from '../principle-tree-ledger.js';
 import { resolvePrincipleFromArtifact } from './activation/prompt-activation-reader-contract.js';
 import { openTrajectoryDbReadonly } from '../trajectory-store.js';
 import { missingBehaviorProof } from './behavior-target-provenance.js';
@@ -960,36 +960,6 @@ export async function readPrincipleEffectiveness(workspaceDir: string, principle
   const warnings: string[] = [];
   const missingEvidence: string[] = [];
 
-  // 1. Ledger — the identity authority, exact ledger-key match only.
-  const ledgerState = readLedgerFileState(path.join(workspaceDir, '.state'));
-  const ledger: SourceAvailability =
-    ledgerState.availability.status === 'ok' ? 'ok'
-      : ledgerState.availability.status === 'empty' ? 'missing'
-        : 'unreadable';
-  if (ledger !== 'ok') {
-    return earlyReport({
-      principleId,
-      status: ledger === 'missing' ? 'source_missing' : 'source_unreadable',
-      sources: { ledger, stateDb: 'not_checked', trajectoryDb: 'not_checked' },
-      reason: `ledger_${ledger}`,
-      nextAction: 'Point -w at the PD workspace that owns this principle; the ledger under <workspace>/.state is missing or unreadable.',
-      missingEvidence: ['ledger_unavailable'],
-    });
-  }
-  // rc-5: only an own ledger key is an entry. `__proto__`, `constructor` and
-  // the other inherited keys must never read as an existing principle.
-  const ledgerPrinciples = ledgerState.ledger.tree.principles;
-  if (!Object.hasOwn(ledgerPrinciples, principleId) || !isRecord(ledgerPrinciples[principleId])) {
-    return earlyReport({
-      principleId,
-      status: 'principle_not_found',
-      sources: { ledger, stateDb: 'not_checked', trajectoryDb: 'not_checked' },
-      reason: 'principle_not_found',
-      nextAction: 'Pass the principle\'s canonical ledger id (a UUID) as --principle-id.',
-      missingEvidence: ['principle_not_found'],
-    });
-  }
-
   // 2. state.db — strict readonly, no bootstrap; WAL databases through a staged snapshot.
   const stateDbPath = resolveStateDbPath(workspaceDir);
   let stateDb: SourceAvailability = 'ok';
@@ -1028,6 +998,36 @@ export async function readPrincipleEffectiveness(workspaceDir: string, principle
   }
 
   try {
+    // 1. Ledger — the identity authority, exact ledger-key match only.
+    const ledgerState = manager ? readLedgerState(path.join(workspaceDir, '.state'), manager.connection) : null;
+    const ledger: SourceAvailability =
+      ledgerState?.availability.status === 'ok' ? 'ok'
+        : ledgerState?.availability.status === 'empty' || stateDb === 'missing' ? 'missing'
+          : 'unreadable';
+    if (ledger !== 'ok' || !ledgerState) {
+      return earlyReport({
+        principleId,
+        status: ledger === 'missing' ? 'source_missing' : 'source_unreadable',
+        sources: { ledger, stateDb, trajectoryDb: 'not_checked' },
+        reason: manager === null ? `state_db_${stateDb}` : `ledger_${ledger}`,
+        nextAction: 'Point -w at the PD workspace that owns this principle; the ledger under <workspace>/.pd/state.db is missing or unreadable.',
+        missingEvidence: [manager === null ? 'state_db_unavailable' : 'ledger_unavailable'],
+      });
+    }
+    // rc-5: only an own ledger key is an entry. `__proto__`, `constructor` and
+    // the other inherited keys must never read as an existing principle.
+    const ledgerPrinciples = ledgerState.ledger.tree.principles;
+    if (!Object.hasOwn(ledgerPrinciples, principleId) || !isRecord(ledgerPrinciples[principleId])) {
+      return earlyReport({
+        principleId,
+        status: 'principle_not_found',
+        sources: { ledger, stateDb, trajectoryDb: 'not_checked' },
+        reason: 'principle_not_found',
+        nextAction: 'Pass the principle\'s canonical ledger id (a UUID) as --principle-id.',
+        missingEvidence: ['principle_not_found'],
+      });
+    }
+
     if (manager === null) {
       return earlyReport({
         principleId,

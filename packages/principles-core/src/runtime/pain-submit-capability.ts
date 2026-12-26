@@ -20,7 +20,7 @@ import { isBehaviorTargetScopeId, issueTargetWitness, targetBodyDigest } from '.
 import { PainToPrincipleService, type PainToPrincipleServiceOptions, type PainToPrincipleInput } from './pain-to-principle-service.js';
 import { PrincipleTreeLedgerAdapter } from './adapter/principle-tree-ledger-adapter.js';
 import { RuntimeStateManager } from './store/runtime-state-manager.js';
-import { readLedgerFileState } from '../principle-tree-ledger.js';
+import { readLedgerState } from '../principle-tree-ledger.js';
 import {
   createDiagnosticianTaskId,
   mcpOriginalProjectionFingerprint,
@@ -254,17 +254,17 @@ export function validateSubmissionAnchor(input: {
       ok: false,
       code: 'anchor_invalid',
       message: 'established_principle anchorRef must look like <principleId>@<version>',
-      nextAction: 'Use <principleId>@<version> from the workspace ledger (`.state/principle_training_state.json`).',
+      nextAction: 'Use <principleId>@<version> from the workspace ledger (`.pd/state.db`).',
     };
   }
 
-  const { ledger, availability } = readLedgerFileState(stateDir);
+  const { ledger, availability } = readLedgerState(stateDir);
   if (availability.status === 'unreadable') {
     return {
       ok: false,
       code: 'anchor_unverifiable',
       message: `The principle ledger could not be read (${availability.problem}); the anchor cannot be verified.`,
-      nextAction: 'Repair the ledger (`.state/principle_training_state.json`) and retry; do not resubmit as a different anchor type.',
+      nextAction: 'Repair the ledger (`.pd/state.db`) and retry; do not resubmit as a different anchor type.',
     };
   }
   if (availability.status === 'empty') {
@@ -282,7 +282,7 @@ export function validateSubmissionAnchor(input: {
       ok: false,
       code: 'anchor_not_found',
       message: `Principle ${principleId} is not present in the workspace ledger.`,
-      nextAction: 'Use an id from the workspace ledger (`.state/principle_training_state.json`), or use owner_expectation / agent_instruction.',
+      nextAction: 'Use an id from the workspace ledger (`.pd/state.db`), or use owner_expectation / agent_instruction.',
     };
   }
   const principle = principles[principleId];
@@ -291,7 +291,7 @@ export function validateSubmissionAnchor(input: {
       ok: false,
       code: 'anchor_not_found',
       message: `Principle ${principleId} is not present in the workspace ledger.`,
-      nextAction: 'Use an id from the workspace ledger (`.state/principle_training_state.json`), or use owner_expectation / agent_instruction.',
+      nextAction: 'Use an id from the workspace ledger (`.pd/state.db`), or use owner_expectation / agent_instruction.',
     };
   }
   if (String(principle.version) !== principleVersion) {
@@ -299,7 +299,7 @@ export function validateSubmissionAnchor(input: {
       ok: false,
       code: 'anchor_not_found',
       message: `Principle ${principleId} exists at version ${String(principle.version)}, not ${principleVersion}.`,
-      nextAction: 'Read the current version from the workspace ledger (`.state/principle_training_state.json` → `_tree.principles`) and update anchorRef.',
+      nextAction: 'Read the current version from the workspace ledger (`.pd/state.db`) and update anchorRef.',
     };
   }
   if (principle.status !== 'active' && principle.status !== 'probation') {

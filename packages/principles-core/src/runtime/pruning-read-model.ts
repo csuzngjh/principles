@@ -15,7 +15,7 @@
  */
 import * as path from 'path';
 import * as fs from 'fs';
-import { loadLedger, saveLedger } from '../principle-tree-ledger.js';
+import { loadLedger, removeLedgerOrphanReferences } from '../principle-tree-ledger.js';
 import { DEFAULT_L1_HARD_CAP, validateL1CapConfig } from './l1-hard-cap.js';
 import { SqliteConnection } from './store/sqlite-connection.js';
 import { resolveStateDbPath } from './store/storage-paths.js';
@@ -165,7 +165,7 @@ export class PruningReadModel {
    * Build per-principle signals for the current workspace ledger.
    *
    * Reads:
-   *   - .state/principle_training_state.json (ledger)
+   *   - .pd/state.db (ledger)
    *   - .pd/state.db principle_candidates (candidate table)
    *
    * Returns one signal per ledger principle entry.
@@ -358,29 +358,5 @@ export function removeOrphanReferencesFromLedger(
   stateDir: string,
   orphanIdsByPrinciple: Map<string, Set<string>>,
 ): RemovedOrphanReference[] {
-  const ledger = loadLedger(stateDir);
-  const nextLedger = JSON.parse(JSON.stringify(ledger)) as typeof ledger;
-  const removedFromPrinciples: RemovedOrphanReference[] = [];
-
-  for (const [principleId, orphanIds] of orphanIdsByPrinciple) {
-    const entry = nextLedger.tree.principles[principleId];
-    if (!entry) continue;
-
-    const originalIds = entry.derivedFromPainIds ?? [];
-    const filteredIds = originalIds.filter((id: string) => !orphanIds.has(id));
-
-    if (filteredIds.length !== originalIds.length) {
-      entry.derivedFromPainIds = filteredIds;
-      removedFromPrinciples.push({
-        principleId,
-        removedIds: originalIds.filter((id: string) => orphanIds.has(id)),
-      });
-    }
-  }
-
-  if (removedFromPrinciples.length > 0) {
-    saveLedger(stateDir, nextLedger);
-  }
-
-  return removedFromPrinciples;
+  return removeLedgerOrphanReferences(stateDir, orphanIdsByPrinciple);
 }

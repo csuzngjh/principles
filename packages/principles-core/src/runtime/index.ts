@@ -599,7 +599,7 @@ export type { PainChainTrace, PainChainTraceLatencyMs, PainChainReadModelOptions
 // remain in git history.
 
 // Ledger file utilities — PRI-443 Phase 5: removed from runtime barrel.
-// I/O functions (loadLedger, saveLedger, getLedgerFilePathPublic, updatePrinciple)
+// I/O functions (loadLedger, readLedgerState, updatePrinciple)
 // are now imported directly from @principles/core/principle-tree-ledger by consumers
 // (pd-cli, openclaw-plugin). The runtime barrel must stay pure-types-only.
 

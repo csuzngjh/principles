@@ -1,8 +1,9 @@
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 /**
  * PrincipleTrajectoryModel — assembles per-principle trajectory data.
  *
  * Reads from:
- * - principle_training_state.json (ledger)
+ * - state.db (principle ledger)
  * - state.db: principle_candidates, tasks, artifacts, pi_artifacts, approvals, activations
  *
  * Returns 6 stages: evidence → diagnosis → proposal → review → deploy → behavior.
@@ -97,38 +98,10 @@ interface LedgerPrinciple {
 }
 
 function readLedgerPrinciple(workspaceDir: string, principleId: string): LedgerPrinciple | null {
-  const ledgerPath = path.join(workspaceDir, '.state', 'principle_training_state.json');
-  if (!fs.existsSync(ledgerPath)) return null;
-
-  let content: string;
-  try {
-    content = fs.readFileSync(ledgerPath, 'utf-8');
-  } catch {
-    return null;
-  }
-
-  if (!content || content.trim() === '') return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch {
-    return null;
-  }
-
-  if (!isRecord(parsed)) return null;
-
-  const treeValue: unknown = Object.hasOwn(parsed, '_tree')
-    ? parsed._tree
-    : Object.hasOwn(parsed, 'tree')
-      ? parsed.tree
-      : parsed;
-
-  if (!isRecord(treeValue)) return null;
-
-  const principlesValue = treeValue.principles;
-  if (!isRecord(principlesValue)) return null;
-
+  const state = readLedgerState(path.join(workspaceDir, '.state'));
+  if (state.availability.status === 'unreadable') return null;
+  const principlesValue = state.ledger.tree.principles;
+  if (!Object.hasOwn(principlesValue, principleId)) return null;
   const entry = principlesValue[principleId];
   if (!isRecord(entry)) return null;
 

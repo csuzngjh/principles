@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * PRI-515: Lifecycle API Route Tests (DEFECT-006)
  *
@@ -101,8 +102,7 @@ afterEach(() => {
 });
 
 function createLedger(content: object): void {
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
+  writeLedgerFixture(stateDir,
     JSON.stringify(content),
   );
 }

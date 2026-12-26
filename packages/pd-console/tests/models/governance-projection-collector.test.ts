@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -15,7 +16,7 @@ let workspaceDir: string;
 function writeLedger(state: 'candidate' | 'active' = 'candidate'): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  writeLedgerFixture(stateDir, JSON.stringify({
     _tree: {
       principles: {
         'principle-1': {

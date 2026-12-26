@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * owner_brief rows next to the governance projection and the Owner decision view.
  *
@@ -26,7 +27,7 @@ let workspaceDir: string;
 function writeLedger(): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  writeLedgerFixture(stateDir, JSON.stringify({
     _tree: {
       principles: {
         'principle-1': { id: 'principle-1', status: 'candidate', text: '修改配置文件前先备份。', createdAt: '2026-12-17T08:00:00.000Z', updatedAt: '2026-12-17T09:00:00.000Z' },

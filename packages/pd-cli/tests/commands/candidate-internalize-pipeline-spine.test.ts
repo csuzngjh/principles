@@ -1,3 +1,4 @@
+import { seedLedgerFixture, corruptLedgerFixture } from "../sqlite-ledger-fixture.js";
 /**
  * D4 authority-gate matrix for `pd candidate internalize` —
  * SPEC-PD-PIPELINE-SPINE-001 v0.9 §3.4 (PRI-1291 Phase 1A red-first).
@@ -161,7 +162,7 @@ async function seedCandidate(
  * (on-disk hybrid shape: `_tree` key + full principle fields). */
 function writeLedgerWithReuse(stateDir: string, candidateId: string, principleId = '11111111-2222-4111-8111-111111111111'): void {
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  seedLedgerFixture(stateDir, {
     trainingStore: {},
     _tree: {
       principles: {
@@ -192,7 +193,7 @@ function writeLedgerWithReuse(stateDir: string, candidateId: string, principleId
       ruleCandidateBindings: {},
       lastUpdated: '2026-11-23T00:00:00.000Z',
     },
-  }, null, 2));
+  });
 }
 
 async function listDreamerTasks(workspace: string): Promise<{ taskId: string }[]> {
@@ -310,7 +311,7 @@ describe('D4 — pd candidate internalize authority gate matrix', () => {
     const candidateId = await seedCandidate(sm, 'pain-d4-f', principleOutput('pain-d4-f'));
     await sm.close();
     fs.mkdirSync(path.join(tmpDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, '.state', 'principle_training_state.json'), '{not-json');
+    corruptLedgerFixture(path.join(tmpDir, '.state'));
 
     await handleCandidateInternalize({ candidateId, workspace: tmpDir, json: true });
 
@@ -329,7 +330,7 @@ describe('D4 — pd candidate internalize authority gate matrix', () => {
     const candidateId = await seedCandidate(sm, 'pain-d4-rule-unreadable', ruleOutput('pain-d4-rule-unreadable'));
     await sm.close();
     fs.mkdirSync(path.join(tmpDir, '.state'), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, '.state', 'principle_training_state.json'), '{not-json');
+    corruptLedgerFixture(path.join(tmpDir, '.state'));
     await handleCandidateInternalize({ candidateId, workspace: tmpDir, json: true });
     const lines = consoleLogSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.trim().startsWith('{'));
     const result = JSON.parse(lines[lines.length - 1] ?? '{}') as Record<string, unknown>;

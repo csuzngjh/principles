@@ -1,3 +1,4 @@
+import { seedLedgerFixture } from "../sqlite-ledger-fixture.js";
 /**
  * PRI-435: Pain-to-dreamer lineage repair.
  *
@@ -178,7 +179,7 @@ async function seedDiagnosisToCandidateWithoutLineage(
  */
 function writeLedgerWithDerivedCandidate(stateDir: string, candidateId: string): void {
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  seedLedgerFixture(stateDir, {
     trainingStore: {},
     _tree: {
       principles: {
@@ -208,7 +209,7 @@ function writeLedgerWithDerivedCandidate(stateDir: string, candidateId: string):
       ruleCandidateBindings: {},
       lastUpdated: '2026-11-23T00:00:00.000Z',
     },
-  }, null, 2));
+  });
 }
 
 describe('PRI-435: candidate internalize resolves sourcePainId from diagnostician chain', () => {

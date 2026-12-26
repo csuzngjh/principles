@@ -281,21 +281,13 @@ describe('pd activation approve — prompt capacity write gate (B1/AC-07, real w
   // principle. Found on a real workspace: two CLI approvals left
   // principle_training_state.json at 'candidate' while `activations` said live.
   function readLedgerEntry(principleId: string): { status: string } {
-    const ledger = JSON.parse(fs.readFileSync(path.join(tmpDir, '.state', 'principle_training_state.json'), 'utf8')) as {
-      _tree: { principles: Record<string, { status: string }> };
-    };
-    const entry = ledger._tree.principles[principleId];
-    if (!entry) throw new Error(`ledger principle ${principleId} missing`);
-    return entry;
+    const row = sqliteConn.getDb().prepare('SELECT status FROM principles WHERE id = ?').get(principleId) as { status: string } | undefined;
+    if (!row) throw new Error(`ledger principle ${principleId} missing`);
+    return row;
   }
 
   function writeLedgerStatus(principleId: string, status: string): void {
-    const file = path.join(tmpDir, '.state', 'principle_training_state.json');
-    const ledger = JSON.parse(fs.readFileSync(file, 'utf8')) as {
-      _tree: { principles: Record<string, { status: string }> };
-    };
-    ledger._tree.principles[principleId].status = status;
-    fs.writeFileSync(file, JSON.stringify(ledger), 'utf8');
+    sqliteConn.getDb().prepare('UPDATE principles SET status = ? WHERE id = ?').run(status, principleId);
   }
 
   it('upgrades the ledger principle to active after a successful approval — the post-step the Console entry already performs', async () => {

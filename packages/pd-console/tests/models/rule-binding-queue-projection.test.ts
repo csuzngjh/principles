@@ -1,3 +1,5 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -267,7 +269,7 @@ describe('rule binding queue projection (PRI-1048)', () => {
 
   it('an unreadable ledger surfaces as attention, never as unlinked', async () => {
     await bindCandidate(fixture);
-    writeFileSync(join(fixture.workspaceDir, '.state', 'principle_training_state.json'), '{truncated', 'utf8');
+    writeLedgerFixture(path.join(fixture.workspaceDir, '.state'), '{truncated', 'utf8');
     const queue = await new RuleCandidateBindingConsoleModel(fixture.workspaceDir).list();
     const item = queue.items.find(entry => entry.candidateId === fixture.ruleCandidateId);
     expect(item?.binding).toEqual({ status: 'attention', reason: 'ledger_unavailable' });

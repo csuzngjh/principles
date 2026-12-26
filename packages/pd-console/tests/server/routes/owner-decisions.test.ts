@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * PRI-629 — /api/governance/owner-decisions 集成测试（真实 state.db）。
  *
@@ -832,7 +833,7 @@ function setupApprovalDb(): SqliteConnection {
       rules: {},
     },
   };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify(ledger), 'utf8');
+  writeLedgerFixture(stateDir, JSON.stringify(ledger), 'utf8');
   return conn;
 }
 

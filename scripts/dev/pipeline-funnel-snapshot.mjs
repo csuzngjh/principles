@@ -535,7 +535,7 @@ function isAwaitingOwnerAction(admission) {
 
 function collectLedgerStats(workspaceDir) {
   const readAt = new Date().toISOString();
-  const state = principleTreeLedger.readLedgerFileState(path.join(workspaceDir, '.state'));
+  const state = principleTreeLedger.readLedgerState(path.join(workspaceDir, '.state'));
   if (state.availability.status !== 'ok') {
     return { readAt, availability: state.availability.status, principles: null, derivedCandidateIds: new Set(), reuseCandidateIds: new Set() };
   }
@@ -1173,7 +1173,7 @@ function renderReport(model) {
   push();
   push('- 两个数据库均通过 `stageWalSnapshot`（WAL 双文件 T0/T1 指纹校验暂存快照）复制到系统临时目录后以 `{ readonly: true, fileMustExist: true }` 打开；源库从未被 SQLite 打开，源目录零 `-shm` 新增。');
   push('- 数据库路径经 canonical `resolveStateDbPath` / `resolveTrajectoryDbPath` 解析（`.pd/state.db`、`.state/trajectory.db`），无硬编码路径。');
-  push('- 账本为纯 JSON 文件，经既有 `readLedgerFileState` 只读读取（无 WAL 语义）。');
+  push('- 账本由 SQLite 提供，经 `readLedgerState` 只读读取。');
   push('- 报告是本脚本唯一的写入：目标路径经白名单校验（仅限仓库 `docs/reports/` 下、真实父目录逐字相等、文件名固定、拒绝符号链接/硬链接/非常规文件），经同目录临时文件原子替换写入；被拒绝时不产生任何写入。');
   push('- 快照所有权在取得时即登记：第二个库失败或超差补拍失败时，本轮已创建的全部暂存副本都会被释放。');
   push();
@@ -1183,7 +1183,7 @@ function renderReport(model) {
   push('|---|---|---|---|---|---|---|');
   push(`| state.db | ${model.meta.stateT1} | \`${model.meta.stateFingerprint.mainSha256}\` | ${model.meta.stateFingerprint.mainSize} | ${model.meta.stateFingerprint.walState} | ${model.meta.stateFingerprint.walSha256 ? '`' + model.meta.stateFingerprint.walSha256 + '`' : '—'} | ${model.meta.stateAttempts} |`);
   push(`| trajectory.db | ${model.meta.trajectoryT1} | \`${model.meta.trajectoryFingerprint.mainSha256}\` | ${model.meta.trajectoryFingerprint.mainSize} | ${model.meta.trajectoryFingerprint.walState} | ${model.meta.trajectoryFingerprint.walSha256 ? '`' + model.meta.trajectoryFingerprint.walSha256 + '`' : '—'} | ${model.meta.trajectoryAttempts} |`);
-  push(`| ledger.json | ${model.meta.ledgerReadAt} | （整文件读取，availability=${model.meta.ledgerAvailability}） | — | — | — | 1 |`);
+  push(`| state.db principle ledger | ${model.meta.ledgerReadAt} | （SQLite 只读，availability=${model.meta.ledgerAvailability}） | — | — | — | 1 |`);
   push();
   push('## 3. 快照偏差窗口（两 T1 之差）');
   push();
@@ -1253,7 +1253,7 @@ function renderReport(model) {
     push('- 准入文档：_表缺失_');
   }
   push();
-  push('### 账本（ledger.json）');
+  push('### 账本（state.db principle ledger）');
   push();
   if (model.meta.ledgerPrinciples === null) {
     push(`- availability = ${model.meta.ledgerAvailability}（未计入漏斗）`);

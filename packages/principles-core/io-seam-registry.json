@@ -5,12 +5,12 @@
   "seams": [
     {
       "name": "ledger-tree",
-      "description": "File-based principle ledger (principle_training_state.json). Single source of truth for parse, serialize, and mutate. Lives in core so pd-cli can read/write the ledger without importing openclaw-plugin private code. PRI-917 reuse retrieval joins this seam: it reads the same ledger document (read-only) so an existing-but-unparseable corpus fails closed instead of being reported as empty. Phase 7.2 P1-02: the runtime adapter (principle-tree-ledger-adapter.ts) joins this seam — it is the bridge between the LedgerAdapter contract and the ledger file, and owns the per-candidate cross-process coordination lock files under <stateDir>/candidate-coordination/ (same O_EXCL discipline as the ledger lock, acquired BEFORE it). The extracted lock primitive (ledger-file-lock.ts) is shared by the ledger mutators and the runtime adapter's candidate coordination lock; internal module, not on the package exports map.",
+      "description": "Canonical SQLite principle ledger API and host adapter. The one-time offline cutover imports and verifies old source, then removes it. Per-candidate cross-process coordination remains independent of principle storage.",
       "files": [
         "ledger-file-lock.ts",
         "principle-tree-ledger.ts",
         "runtime/adapter/principle-tree-ledger-adapter.ts",
-        "runtime/principle-reuse/reuse-retrieval.ts"
+        "runtime/store/offline-principle-ledger-cutover.ts"
       ]
     },
     {
@@ -46,7 +46,7 @@
     },
     {
       "name": "read-model",
-      "description": "Read-only composite models that query state.db and the file ledger to produce operator-facing snapshots (operator health, pain chain, pain recall, principle effectiveness, pruning, schema conformance, internalization chain integrity). No writes — pure read paths exposed for CLI and console reuse. The pain-recall and principle-effectiveness read models' temp-directory I/O is WAL read-only snapshot staging only (system temp root, cleaned on success and failure paths): the business workspace is never written, and a missing database is never created.",
+      "description": "Read-only composite models that query state.db, including the principle ledger to produce operator-facing snapshots (operator health, pain chain, pain recall, principle effectiveness, pruning, schema conformance, internalization chain integrity). No writes — pure read paths exposed for CLI and console reuse. The pain-recall and principle-effectiveness read models' temp-directory I/O is WAL read-only snapshot staging only (system temp root, cleaned on success and failure paths): the business workspace is never written, and a missing database is never created.",
       "files": [
         "runtime/operator-health-read-model.ts",
         "runtime/pain-chain-read-model.ts",

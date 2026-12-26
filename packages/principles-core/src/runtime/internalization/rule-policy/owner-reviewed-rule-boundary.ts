@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { resolvePdPath } from '../../store/storage-paths.js';
-import { getLedgerFilePathPublic, readLedgerFileState, withLock } from '../../../principle-tree-ledger.js';
+import { readSqlitePrincipleLedgerState } from '../../store/sqlite-principle-ledger-store.js';
 import { computeArtifactDigest } from '../../activation/promotion-evidence-snapshot.js';
 import { isPiArtifactRow, mapPiArtifactRow } from '../../store/artifact/sqlite-pi-artifact-store.js';
 import type { SourceRuleAssociationFact } from '../../store/candidate/sqlite-source-rule-association.js';
@@ -57,13 +56,12 @@ type OwnerReviewedRuleBoundaryInput = {
 };
 
 export function withOwnerReviewedRuleBoundaryLock<T>(connection: SqliteConnection, work: () => T): T {
-  return withLock(getLedgerFilePathPublic(resolvePdPath(connection.workspaceDir, 'STATE_DIR')), work);
+  return connection.getDb().transaction(work).immediate();
 }
 
 /** Caller holds the ledger lock before opening its SQLite write transaction. */
 export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReviewedRuleBoundaryInput): boolean {
   const {connection}=input;
-  const stateDir=resolvePdPath(connection.workspaceDir,'STATE_DIR');
   const db=connection.getDb();
   if(!input.authenticatedOwnerId||!/^sha256:[a-f0-9]{64}$/.test(input.reviewedArtifactDigest))return false;
   const row:unknown=db.prepare(`
@@ -78,7 +76,7 @@ export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReview
   const statement=statementFrom(JSON.parse(artifact.contentJson));
   const boundary=statement===null?null:interpretOwnerReviewedRuleBoundary(statement);
   if(!boundary)return false;
-  const snapshot=readLedgerFileState(stateDir);
+  const snapshot=readSqlitePrincipleLedgerState(connection);
   if(snapshot.availability.status==='unreadable')throw new Error('Reviewed principle ledger unavailable');
   const p=snapshot.ledger.tree.principles[principleId];
   if(!p||p.version!==1||p.scope!=='general'||p.text!==statement||!['candidate','probation','active'].includes(p.status))return false;

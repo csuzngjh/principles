@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 /**
  * P1 review: the submit-time precheck and the durable approval write do not
  * share one SQLite snapshot. These tests mutate the material/ledger in the
@@ -132,7 +133,7 @@ describe("approve precheck vs durable write (P1 race window)", () => {
   it("ledger becomes unreadable: precheck_stale with authority_unreadable, not a permanent identity verdict", async () => {
     const { approvalId } = seedLegacyApproval();
     mutateAfterPrecheck = () => {
-      fs.writeFileSync(path.join(tmpDir, ".state", "principle_training_state.json"), "{ not valid json", "utf8");
+      writeLedgerFixture(path.join(tmpDir, ".state"), "{ not valid json", "utf8");
     };
 
     const result = await decide(approvalId);

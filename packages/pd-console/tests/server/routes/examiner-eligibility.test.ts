@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * SPEC-PD-EXAMINER-001 — Phase C: Study eligibility pre-check.
  *
@@ -141,8 +142,7 @@ beforeEach(() => {
   studiesRoot = path.join(tempDir, 'studies');
   fs.mkdirSync(studiesRoot, { recursive: true });
   process.env.PD_EXAMINER_STUDIES_ROOT = studiesRoot;
-  fs.writeFileSync(
-    path.join(workspaceDir, '.state', 'principle_training_state.json'),
+  writeLedgerFixture(path.join(workspaceDir, '.state'),
     JSON.stringify({
       _tree: {
         principles: {

@@ -2,7 +2,7 @@
  * Candidate/ledger consistency audit — extracted from CLI for core reuse.
  *
  * Checks that every consumed candidate in state.db has a corresponding
- * ledger resolution in principle_training_state.json.
+ * ledger resolution in state.db.
  *
  * Reuse-aware judgment (PRI-917 / R7): a consumed principle-kind candidate is
  * "resolved" when it EITHER created a ledger principle (`derivedFromPainIds`,

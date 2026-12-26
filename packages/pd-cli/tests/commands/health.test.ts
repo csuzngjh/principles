@@ -52,12 +52,6 @@ vi.mock('@principles/core/runtime', () => ({
   StoreEventEmitter: class {},
 }));
 
-// PRI-443 Phase 5: getLedgerFilePathPublic now imported from
-// @principles/core/principle-tree-ledger (I/O module) instead of runtime barrel
-vi.mock('@principles/core/principle-tree-ledger', () => ({
-  getLedgerFilePathPublic: vi.fn().mockReturnValue('/fake/workspace/.state/principle_training_state.json'),
-}));
-
 vi.mock('../../src/resolve-workspace.js', () => ({
   resolveWorkspaceDir: vi.fn().mockReturnValue('/fake/workspace'),
 }));

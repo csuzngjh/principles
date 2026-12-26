@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { describe, it, expect, afterEach } from 'vitest';
@@ -344,10 +345,7 @@ describe('PrinciplesConsoleModel', () => {
   it('handles missing ledger file gracefully', async () => {
     ws = await createTestWorkspace();
     const stateDir = path.join(ws.workspaceDir, '.state');
-    const ledgerPath = path.join(stateDir, 'principle_training_state.json');
-    if (fs.existsSync(ledgerPath)) {
-      fs.unlinkSync(ledgerPath);
-    }
+    writeLedgerFixture(stateDir, {_tree:{principles:{}}});
 
     const model = new PrinciplesConsoleModel(ws.workspaceDir);
     const result = await model.listPrinciples();
@@ -355,19 +353,17 @@ describe('PrinciplesConsoleModel', () => {
     expect(result.principles).toHaveLength(0);
   });
 
-  it('handles corrupted ledger JSON gracefully', async () => {
+  it('refuses corrupted SQLite ledger rather than claiming no principles', async () => {
     ws = await createTestWorkspace();
     writeRawLedger(ws.workspaceDir, 'this is not valid json {{{');
 
     const model = new PrinciplesConsoleModel(ws.workspaceDir);
-    const result = await model.listPrinciples();
-
-    expect(result.principles).toHaveLength(0);
+    await expect(model.listPrinciples()).rejects.toThrow();
   });
 
   it('handles empty ledger file gracefully', async () => {
     ws = await createTestWorkspace();
-    writeRawLedger(ws.workspaceDir, '');
+    writeLedger(ws.workspaceDir, {principles:{}});
 
     const model = new PrinciplesConsoleModel(ws.workspaceDir);
     const result = await model.listPrinciples();
@@ -838,8 +834,7 @@ describe('PrinciplesConsoleModel', () => {
 function writeLedger(workspaceDir: string, tree: Record<string, unknown>): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
+  writeLedgerFixture(stateDir,
     JSON.stringify({ _tree: tree }, null, 2),
     'utf8',
   );
@@ -848,8 +843,7 @@ function writeLedger(workspaceDir: string, tree: Record<string, unknown>): void 
 function writeRawLedger(workspaceDir: string, content: string): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(stateDir, 'principle_training_state.json'),
+  writeLedgerFixture(stateDir,
     content,
     'utf8',
   );

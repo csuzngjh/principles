@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as fs from 'node:fs';
@@ -51,7 +52,7 @@ beforeEach(() => {
   fs.mkdirSync(workspaceDir, { recursive: true });
   // Minimal ledger so the flag-on path has one principle to project.
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify({
+  writeLedgerFixture(path.join(workspaceDir, '.state'), JSON.stringify({
     _tree: {
       principles: {
         'principle-1': { id: 'principle-1', status: 'candidate', createdAt: '2026-08-20T08:00:00.000Z', updatedAt: '2026-08-20T09:00:00.000Z' },

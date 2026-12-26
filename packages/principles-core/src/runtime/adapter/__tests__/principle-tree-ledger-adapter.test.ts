@@ -1,3 +1,4 @@
+import { corruptSqliteLedger } from '../../__tests__/sqlite-ledger-fixture.js';
 /**
  * PrincipleTreeLedgerAdapter unit tests.
  *
@@ -257,8 +258,7 @@ describe('PrincipleTreeLedgerAdapter.isAvailable (PRI-915)', () => {
     expect(adapter.isAvailable()).toBe(true);
 
     // Simulate a truncated/corrupted ledger file (e.g. mid-write disk failure).
-    const ledgerPath = path.join(stateDir, 'principle_training_state.json');
-    fs.writeFileSync(ledgerPath, '{ truncated', 'utf-8');
+    corruptSqliteLedger(stateDir);
 
     expect(adapter.isAvailable()).toBe(false);
     // Documented collapse (PRI-915): membership answers are meaningless while
@@ -272,7 +272,7 @@ describe('PrincipleTreeLedgerAdapter.isAvailable (PRI-915)', () => {
 // waiting for that activation; it must never overwrite a lifecycle decision
 // the Owner made since.
 describe('PrincipleTreeLedgerAdapter — completeActivation', () => {
-  const ledgerFile = (): string => path.join(stateDir, 'principle_training_state.json');
+  const ledgerFile = (): string => path.join(tempDir, '.pd', 'state.db');
 
   it('repairs a ledger a committed activation left at candidate or probation', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
@@ -290,10 +290,10 @@ describe('PrincipleTreeLedgerAdapter — completeActivation', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
     adapter.writeProbationEntry(makeProbationEntry({ id: 'P_complete_active' }));
     adapter.activatePrinciple('P_complete_active');
-    const before = fs.readFileSync(ledgerFile(), 'utf-8');
+    const before = fs.readFileSync(ledgerFile()).toString('hex');
 
     expect(adapter.completeActivation('P_complete_active')).toEqual({ ok: true, outcome: 'already_active' });
-    expect(fs.readFileSync(ledgerFile(), 'utf-8')).toBe(before);
+    expect(fs.readFileSync(ledgerFile()).toString('hex')).toBe(before);
   });
 
   it('keeps a later Owner decision — archived and deprecated stay as they are and are reported', () => {
@@ -317,7 +317,7 @@ describe('PrincipleTreeLedgerAdapter — completeActivation', () => {
     expect(missing).toEqual({ ok: false, reason: expect.stringContaining('Cannot update missing principle') });
 
     adapter.writeProbationEntry(makeProbationEntry({ id: 'P_complete_corrupt' }));
-    fs.writeFileSync(ledgerFile(), '{ truncated', 'utf-8');
+    corruptSqliteLedger(stateDir);
     const corrupt = adapter.completeActivation('P_complete_corrupt');
     expect(corrupt).toEqual({ ok: false, reason: expect.stringContaining('ledger_activate_failed: ledger_') });
   });

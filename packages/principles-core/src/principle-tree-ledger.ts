@@ -1,25 +1,13 @@
-/**
- * Principle Tree Ledger — file-based ledger for principle entries.
- *
- * Lives in principles-core so pd-cli can read/write the ledger without
- * importing openclaw-plugin private code.
- *
- * M8: Single-path ledger. The ledger file is at:
- *   {stateDir}/principle_training_state.json
- *
- * PRI-459: This module is the SINGLE source of truth for parsing,
- * serialization, AND mutation of principle_training_state.json. Every
- * read-modify-write acquires a cross-process file lock (see withLock above),
- * eliminating the dual-writer lost-update class. The openclaw-plugin ledger
- * is now a thin re-export adapter over this module.
- */
-
-import * as fs from 'fs';
-import * as path from 'path';
-import { createHash, randomUUID } from 'node:crypto';
-import { RuleCandidateBindingCorruptionError, computeRuleCandidateReviewDigest, isRuleCandidateMaterial, isCanonicalBindingPrincipleId, isBindingDigest, isEligibleRuleBindingTarget } from './runtime/principle-tree/rule-candidate-binding.js';
-import type { RuleCandidateBinding, RuleCandidateBindingSources, RuleCandidateBindingMutation, RuleCandidateBindingMutationResult, RuleCandidateBindingReview, RuleCandidateBindingFailure } from './runtime/types/rule-candidate-binding.js';
-
+/** Canonical principle ledger API. All production reads and row mutations use .pd/state.db. */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { computeRuleCandidateReviewDigest, isRuleCandidateMaterial, isCanonicalBindingPrincipleId, isBindingDigest, isEligibleRuleBindingTarget } from './runtime/principle-tree/rule-candidate-binding.js';
+import type { RuleCandidateBindingSources, RuleCandidateBindingMutation, RuleCandidateBindingMutationResult, RuleCandidateBindingReview, RuleCandidateBindingFailure } from './runtime/types/rule-candidate-binding.js';
+import { SqliteConnection } from './runtime/store/sqlite-connection.js';
+import { resolveStateDbPath } from './runtime/store/storage-paths.js';
+import { readSqlitePrincipleLedgerState, addSqlitePrinciple, updateSqlitePrinciple, appendSqliteReuseEvidence, updateSqlitePrincipleMetrics, appendSqliteRuleCandidateBindingRevision, ensurePrincipleLedgerSchema, validateReuseEvidenceEntry, type SqliteLedgerAvailability } from './runtime/store/sqlite-principle-ledger-store.js';
+export { validateReuseEvidenceEntry } from './runtime/store/sqlite-principle-ledger-store.js';
 // PRI-443: Types and constants now live in the pure module
 import type {
   Principle,
@@ -34,7 +22,6 @@ import type {
   HybridLedgerStore,
 } from './runtime/types/ledger-store.js';
 import { TREE_NAMESPACE } from './runtime/types/ledger-store.js';
-import { normalizePrincipleText } from './principle-text-normalization.js';
 // PRI-459: lifecycle enum is the core SSOT (values match the transition table)
 import type { ImplementationLifecycleState, PrincipleStatus } from './runtime/types/principle-enums.js';
 // PRI-917 PR3B: reuse evidence contract lives with the Principle schema SSOT
@@ -43,10 +30,7 @@ import type { ReuseEvidenceActor, ReuseEvidenceEntry } from './runtime/types/pri
 // PRI-443: Pure parse/serialize functions extracted to codec module
 import {
   isRecord,
-  uniqueStrings,
   createEmptyTree,
-  parseHybridLedger,
-  serializeLedger,
 } from './runtime/principle-tree/ledger-codec.js';
 
 // Re-export for backward compatibility — existing imports from
@@ -67,152 +51,7 @@ export type {
 export type { ReuseEvidenceActor, ReuseEvidenceEntry };
 export { TREE_NAMESPACE };
 
-const PRINCIPLE_TRAINING_FILE = 'principle_training_state.json';
 
-// Keys that resolve through the object prototype chain instead of the ledger.
-// `principles['__proto__']` yields Object.prototype, so an update would treat
-// it as an existing principle and then write through it.
-const RESERVED_PRINCIPLE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
-
-// ---------------------------------------------------------------------------
-// Atomic file write (inlined PRI-443 Phase 4)
-// ---------------------------------------------------------------------------
-//
-// Previously exported from ./io.ts. Inlined here as a private helper because
-// this is the ONLY consumer in principles-core. The openclaw-plugin has its
-// own copy at src/utils/io.ts.
-//
-// Crash-safe: writes to a .tmp file then renames. On Windows, retries with
-// exponential backoff on EPERM/EBUSY/EACCES to handle transient file locks.
-
-const RENAME_MAX_RETRIES = 3;
-const RENAME_BASE_DELAY_MS = 50;
-
-function atomicWriteFileSync(filePath: string, data: string): void {
-  // CodeQL fix (js/insecure-temporary-file): create a unique temp directory
-  // in the SAME directory as the target (preserving atomic rename — same
-  // filesystem) instead of using a predictable '.tmp' suffix. mkdtempSync
-  // generates a randomized directory name with 0o700 permissions, preventing
-  // symlink-attack and predictable-name vulnerabilities when stateDir is in
-  // a world-writable location such as os.tmpdir() (common in tests).
-  const targetDir = path.dirname(filePath);
-  const tmpDir = fs.mkdtempSync(path.join(targetDir, '.pd-write-'));
-  const tmpPath = path.join(tmpDir, 'tmp');
-  try {
-    fs.writeFileSync(tmpPath, data, { encoding: 'utf8', mode: 0o600 });
-
-    let lastError: Error | undefined;
-    for (let attempt = 0; attempt < RENAME_MAX_RETRIES; attempt++) {
-      try {
-        fs.renameSync(tmpPath, filePath);
-        // Success — return; finally handles tmpDir cleanup.
-        return;
-      } catch (err) {
-        lastError = err as Error;
-        const {code} = (err as { code?: string });
-        // Only retry on Windows transient lock errors
-        if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
-          if (attempt < RENAME_MAX_RETRIES - 1) {
-            const delay = RENAME_BASE_DELAY_MS * Math.pow(2, attempt);
-            // Synchronous sleep using a tight spin with accessSync yield
-            const waitUntil = Date.now() + delay;
-            while (Date.now() < waitUntil) {
-              try { fs.accessSync(tmpPath); } catch { /* ignore */ }
-            }
-          }
-          continue;
-        }
-        // Non-retryable error — throw immediately
-        break;
-      }
-    }
-    throw lastError ?? new Error('atomicWriteFileSync: rename failed');
-  } finally {
-    // best-effort cleanup: after rename, tmpPath no longer exists (unlink
-    // fails silently), and tmpDir removal succeeds since it's now empty.
-    // On writeFileSync or rename failure, both are cleaned up here — this
-    // guarantees tmpDir never leaks even if writeFileSync throws (ENOSPC,
-    // EACCES, etc.) before entering the retry loop.
-    try { fs.unlinkSync(tmpPath); } catch { /* best effort */ }
-    try { fs.rmdirSync(tmpDir); } catch { /* best effort */ }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Ledger file I/O (the only non-pure part of this module)
-// ---------------------------------------------------------------------------
-
-function getLedgerFilePath(stateDir: string): string {
-  return path.join(stateDir, PRINCIPLE_TRAINING_FILE);
-}
-
-/**
- * PRI-915: why a ledger read produced the store it produced. `empty` is a
- * design-legal TRUE empty ledger (no file yet — fresh workspace — or a
- * zero-byte file): membership answers against it are real "non-member"
- * verdicts. `unreadable` is a transient outage (the file exists but cannot be
- * read/parsed): membership answers against it are NOT decidable, and callers
- * that would report "data drift" must consult availability first.
- */
-export type LedgerFileAvailability =
-  | { status: 'ok' }
-  | { status: 'empty' }
-  | { status: 'unreadable'; problem: string; corrupt?: boolean };
-
-export function readLedgerFileState(stateDir: string): {
-  ledger: HybridLedgerStore;
-  availability: LedgerFileAvailability;
-} {
-  const filePath = getLedgerFilePath(stateDir);
-  if (!fs.existsSync(filePath)) {
-    return { ledger: { trainingStore: {}, tree: createEmptyTree() }, availability: { status: 'empty' } };
-  }
-  try {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    if (!content || content.trim() === '') {
-      return { ledger: { trainingStore: {}, tree: createEmptyTree() }, availability: { status: 'empty' } };
-    }
-    const parsed = JSON.parse(content) as unknown;
-    return { ledger: parseHybridLedger(parsed), availability: { status: 'ok' } };
-  } catch (err: unknown) {
-    return {
-      ledger: { trainingStore: {}, tree: createEmptyTree() },
-      availability: { status: 'unreadable', problem: err instanceof Error ? err.message : String(err), ...(err instanceof RuleCandidateBindingCorruptionError ? { corrupt: true } : {}) },
-    };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// File lock (PRI-459): the primitive now lives in the INTERNAL
-// ./ledger-file-lock module (same-package relative import; not on the
-// package exports map). The public surface of THIS entry is preserved
-// verbatim through the re-export below - withLock and LockAcquisitionError
-// keep their exact names. The async twin (withLockAsync, Phase 7.2 P1-02)
-// stays internal: it serves the runtime adapter's per-candidate
-// coordination lock, and an in-core consumer never justifies widening the
-// public surface.
-// ---------------------------------------------------------------------------
-export { withLock, LockAcquisitionError } from './ledger-file-lock.js';
-import { withLock, withLockAsync } from './ledger-file-lock.js';
-
-
-// ---------------------------------------------------------------------------
-// Ledger mutations (single writer, cross-process safe via the file lock above)
-// ---------------------------------------------------------------------------
-
-/**
- * Read-modify-write the ledger file atomically AND under a cross-process file
- * lock. Single source of truth since PRI-459: every mutation (sync + async)
- * acquires `<file>.lock`, eliminating the dual-writer lost-update class.
- */
-/**
- * Thrown when the ledger file's content is not trustworthy for a read-modify-
- * write: it parses to an empty principles tree while the file exists on disk
- * (empty, corrupt, or truncated), or an entity's persisted reuseEvidence field
- * has a malformed shape. Unlike a missing principle, writing over this state
- * would DESTROY ledger content, so the write refuses instead of proceeding
- * (rc-3).
- */
 export class LedgerIntegrityError extends Error {
   public readonly filePath: string;
   constructor(message: string, filePath: string) {
@@ -222,325 +61,98 @@ export class LedgerIntegrityError extends Error {
   }
 }
 
-function mutateLedger<T>(stateDir: string, mutate: (store: HybridLedgerStore) => T): T {
-  const filePath = getLedgerFilePath(stateDir);
-  return withLock(filePath, () => {
-    const state = readLedgerFileState(stateDir);
-    if (state.availability.status === 'unreadable') throw new LedgerIntegrityError(`ledger_unavailable (refusing empty principles tree fallback): ${state.availability.problem}`, filePath);
-    const store = state.ledger;
-    const result = mutate(store);
-    const dir = path.dirname(filePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    atomicWriteFileSync(filePath, serializeLedger(store));
-    return result;
-  });
+/** The existing public stateDir argument is the workspace's canonical .state directory. */
+function workspaceFor(stateDir: string): string {
+  if (path.basename(path.resolve(stateDir)) !== '.state') throw new Error('Expected canonical workspace .state directory');
+  return path.dirname(path.resolve(stateDir));
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+function assertMigrated(stateDir: string): void {
+  // Existence only: never parse or read the old ledger in normal runtime.
+  // A stopped, explicit one-time importer must verify parity and remove it.
+  if (fs.existsSync(path.join(stateDir, 'principle_training_state.json'))) {
+    throw new LedgerIntegrityError('ledger_cutover_required: Principle ledger cutover required; stop PD and run the one-time migration before retrying.', resolveStateDbPath(workspaceFor(stateDir)));
+  }
+}
+
+/** Opens the sole authoritative store for short row transactions. */
+function withLedgerConnection<T>(stateDir: string, operation: (connection: SqliteConnection) => T): T {
+  const workspaceDir = workspaceFor(stateDir);
+  assertMigrated(stateDir);
+  const connection = new SqliteConnection(workspaceDir);
+  try {
+    ensurePrincipleLedgerSchema(connection);
+    return connection.getDb().transaction(() => {
+      const state = readSqlitePrincipleLedgerState(connection);
+      if (state.availability.status === 'unreadable') throw new LedgerIntegrityError('ledger_unavailable: ' + state.availability.problem, resolveStateDbPath(workspaceDir));
+      return operation(connection);
+    }).immediate();
+  } finally { connection.close(); }
+}
+
+export function readLedgerState(stateDir: string, existingConnection?: SqliteConnection): { ledger: HybridLedgerStore; availability: SqliteLedgerAvailability } {
+  const empty = { trainingStore: {}, tree: createEmptyTree() };
+  try {
+    const workspaceDir = workspaceFor(stateDir);
+    assertMigrated(stateDir);
+    if (existingConnection) return readSqlitePrincipleLedgerState(existingConnection);
+    if (!fs.existsSync(resolveStateDbPath(workspaceDir))) return { ledger: empty, availability: { status: 'empty' } };
+    const connection = new SqliteConnection({ workspaceDir, readonly: true });
+    try { return readSqlitePrincipleLedgerState(connection); } finally { connection.close(); }
+  } catch (error: unknown) {
+    return { ledger: empty, availability: { status: 'unreadable', problem: error instanceof Error ? error.message : String(error) } };
+  }
+}
 
 export function loadLedger(stateDir: string): HybridLedgerStore {
-  return readLedgerFileState(stateDir).ledger;
+  const result = readLedgerState(stateDir);
+  if (result.availability.status === 'unreadable') throw new LedgerIntegrityError(result.availability.problem, resolveStateDbPath(workspaceFor(stateDir)));
+  return result.ledger;
 }
 
-/**
- * Drop `ruleCandidateBindings` from a caller-provided tree snapshot.
- *
- * Binding history is append-only governance state whose ONLY writer is
- * `mutateRuleCandidateBinding` (locked read-modify-write). Callers of
- * saveLedger follow a load→modify→save pattern; their snapshot is stale by
- * the time the write lock is held, and merging it back would silently delete
- * any Owner bind/revoke appended in between (a lost revoke re-activates a
- * withdrawn binding). The in-lock `current` value therefore always wins.
- */
-function treeWithoutBindingAuthority(store: HybridLedgerStore): LedgerTreeStore {
-  if (!Object.hasOwn(store.tree, 'ruleCandidateBindings')) return store.tree;
-  const { ruleCandidateBindings: _staleSnapshot, ...rest } = store.tree;
-  return rest;
-}
-
-export function saveLedger(stateDir: string, store: HybridLedgerStore): void {
-  mutateLedger(stateDir, (current) => {
-    current.trainingStore = store.trainingStore;
-    current.tree = { ...current.tree, ...treeWithoutBindingAuthority(store) };
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Phase 7.2 B1 — deterministic exact-duplicate guard for principle writes.
-// ---------------------------------------------------------------------------
-
-// Package-internal normalization (see principle-text-normalization.ts).
-/** sha256 of a normalized text — the first-pass comparison key. */
-function exactDedupDigest(normalizedText: string): string {
-  return createHash('sha256').update(normalizedText, 'utf8').digest('hex');
-}
-
-/**
- * Lifecycle states that participate in exact-duplicate comparison. Kept in
- * lockstep with REUSABLE_PRINCIPLE_STATUSES (reuse-retrieval.ts): archived /
- * deprecated principles are historical material and must never block a
- * re-stated principle. (Defined locally — importing the reuse layer here would
- * create a cycle, since reuse-retrieval imports this module.)
- */
-const EXACT_DEDUP_ELIGIBLE_STATUSES: ReadonlySet<string> = new Set(['candidate', 'probation', 'active']);
-
-/**
- * In-lock scan for an existing principle whose normalized text is exactly
- * equivalent to `normalizedIncoming`. SHA-256 digests are compared first; on
- * a digest hit the normalized texts themselves are compared again before a
- * duplicate is declared, so a digest collision can never merge two distinct
- * principles.
- */
-function findExactDuplicatePrinciple(
-  principles: Record<string, LedgerPrinciple>,
-  normalizedIncoming: string,
-): LedgerPrinciple | null {
-  const incomingDigest = exactDedupDigest(normalizedIncoming);
-  for (const principle of Object.values(principles)) {
-    if (typeof principle?.text !== 'string') continue;
-    // Only canonical UUID rows may survive dedup: identity resolution rejects
-    // non-UUID targets (e.g. legacy T-01..T-10 bootstrap rows) as target_ineligible.
-    if (!isCanonicalBindingPrincipleId(principle.id)) continue;
-    if (!EXACT_DEDUP_ELIGIBLE_STATUSES.has(principle.status)) continue;
-    const normalizedExisting = normalizePrincipleText(principle.text);
-    if (exactDedupDigest(normalizedExisting) !== incomingDigest) continue;
-    if (normalizedExisting !== normalizedIncoming) continue;
-    return principle;
-  }
-  return null;
-}
-
-/**
- * Register a principle in the ledger.
- *
- * Phase 7.2 B1 — deterministic exact-duplicate guard: INSIDE the single-writer
- * lock and BEFORE the write, the incoming principle's normalized text
- * (see {@link normalizePrincipleText}) is compared against every principle in
- * an eligible lifecycle state (candidate / probation / active). On a hit:
- *
- *   - NO new ledger entry is created;
- *   - the EXISTING (surviving) principle is returned — a caller detects the
- *     dedup when the returned id differs from the id it attempted to write;
- *   - only `tree.lastUpdated` is refreshed (same convention as the
- *     appendReuseEvidence idempotent no-op).
- *
- * Because the check runs under the cross-process file lock, concurrent
- * writers adding the same text register exactly one entry. Reuse-evidence
- * auditing for a dedup resolution happens OUTSIDE this lock:
- * appendReuseEvidence acquires its own mutateLedger lock, so calling it from
- * inside this callback would self-deadlock the O_EXCL lock (same-process
- * re-entry exhausts its retries and throws LockAcquisitionError).
- */
 export function addPrincipleToLedger(stateDir: string, principle: LedgerPrinciple): LedgerPrinciple {
-  return mutateLedger(stateDir, (store) => {
-    const duplicate = findExactDuplicatePrinciple(store.tree.principles, normalizePrincipleText(principle.text));
-    if (duplicate) {
-      store.tree.lastUpdated = new Date().toISOString();
-      return duplicate;
-    }
-    store.tree.principles[principle.id] = principle;
-    store.tree.lastUpdated = new Date().toISOString();
-    return principle;
-  });
+  return withLedgerConnection(stateDir, connection => addSqlitePrinciple(connection, principle));
 }
 
-// `onlyFromStatus` names the lifecycle states the update may upgrade FROM. It
-// is evaluated on the state read INSIDE the single-writer lock, so a caller
-// that must not override what another writer decided since it last looked
-// (an activation committed earlier, retried after the Owner archived the
-// principle) states those states here and the decision is preserved even when
-// it lands between the caller's own read and this write.
-// eslint-disable-next-line @typescript-eslint/max-params -- the optional precondition extends the existing exported signature; a dedicated export would widen the frozen core surface
-export function updatePrinciple(
-  stateDir: string,
-  principleId: string,
-  updates: Partial<LedgerPrinciple>,
-  options?: { readonly onlyFromStatus?: readonly PrincipleStatus[] },
-): LedgerPrinciple {
-  return mutateLedger(stateDir, (store) => {
-    if (RESERVED_PRINCIPLE_KEYS.has(principleId)) {
-      throw new Error(`Cannot update principle with reserved id "${principleId}".`);
-    }
-    const existing = store.tree.principles[principleId];
-    if (!existing) throw new Error(`Cannot update missing principle "${principleId}".`);
-    if (options?.onlyFromStatus !== undefined && !options.onlyFromStatus.includes(existing.status)) {
-      throw new Error(`Cannot update principle "${principleId}" from status "${existing.status}": only ${options.onlyFromStatus.join(', ')} may be updated.`);
-    }
-    const next: LedgerPrinciple = {
-      ...existing,
-      ...updates,
-      id: principleId,
-      ruleIds: updates.ruleIds ? uniqueStrings(updates.ruleIds) : existing.ruleIds,
-      conflictsWithPrincipleIds: updates.conflictsWithPrincipleIds
-        ? uniqueStrings(updates.conflictsWithPrincipleIds) : existing.conflictsWithPrincipleIds,
-      derivedFromPainIds: updates.derivedFromPainIds
-        ? uniqueStrings(updates.derivedFromPainIds) : existing.derivedFromPainIds,
-    };
-    // PRI-1136: the id is caller-supplied, so it must not reach a property-write
-    // sink. Object.fromEntries rebuilds the map without naming a property per
-    // key; a duplicate id keeps the last entry, exactly like the old assignment.
-    store.tree.principles = Object.fromEntries([
-      ...Object.entries(store.tree.principles),
-      [principleId, next],
-    ]);
-    return next;
-  });
+export function updatePrinciple(stateDir: string, principleId: string, updates: Partial<LedgerPrinciple>,
+  options?: { readonly onlyFromStatus?: readonly PrincipleStatus[] }): LedgerPrinciple {
+  assertMigrated(stateDir);
+  if (!fs.existsSync(resolveStateDbPath(workspaceFor(stateDir)))) throw new Error(`Cannot update missing principle "${principleId}".`);
+  return withLedgerConnection(stateDir, connection => updateSqlitePrinciple(connection, principleId, { updates, ...options }));
 }
 
-// ---------------------------------------------------------------------------
-// PRI-917 PR3B: reuse evidence append (SPEC v0.2.1 §12)
-// ---------------------------------------------------------------------------
-
-
-
-const REUSE_EVIDENCE_KEYS: readonly string[] = [
-  'painId',
-  'candidateId',
-  'decision',
-  'actor',
-  'reason',
-  'decidedAt',
-  'decisionId',
-];
-
-/**
- * Runtime shape check for an untrusted reuse evidence entry (rc-1/rc-2/rc-3).
- * The caller-side decision surface parses owner/model output, so the ledger
- * writer re-validates at this boundary: any malformed or unexpected field
- * refuses the write — a half-valid evidence row must never land in the ledger.
- */
-export function validateReuseEvidenceEntry(entry: unknown): asserts entry is ReuseEvidenceEntry {
-  const refuse = (detail: string): never => {
-    throw new Error(
-      `appendReuseEvidence: malformed reuse evidence entry (${detail}) — refusing to write (fail closed).`,
-    );
-  };
-  if (!isRecord(entry)) return refuse(`expected an object, got ${typeof entry}`);
-  for (const key of Object.keys(entry)) {
-    if (!REUSE_EVIDENCE_KEYS.includes(key)) refuse(`unknown field "${key}"`);
-  }
-  if (typeof entry.painId !== 'string' || entry.painId.trim() === '') refuse('painId must be a non-empty string');
-  if (typeof entry.candidateId !== 'string' || entry.candidateId.trim() === '') {
-    refuse('candidateId must be a non-empty string');
-  }
-  if (entry.decision !== 'reuse') refuse('decision must be exactly "reuse"');
-  if (!isRecord(entry.actor)) return refuse('actor must be an object');
-  if (entry.actor.kind !== 'owner' && entry.actor.kind !== 'ai_owner') {
-    refuse('actor.kind must be "owner" or "ai_owner"');
-  }
-  if (typeof entry.actor.id !== 'string' || entry.actor.id.trim() === '') refuse('actor.id must be a non-empty string');
-  if (typeof entry.reason !== 'string' || entry.reason.trim() === '') refuse('reason must be a non-empty string');
-  if (typeof entry.decidedAt !== 'string' || entry.decidedAt.trim() === '' || Number.isNaN(Date.parse(entry.decidedAt))) {
-    refuse('decidedAt must be a parseable date string');
-  }
-  if (entry.decisionId !== undefined && (typeof entry.decisionId !== 'string' || entry.decisionId.trim() === '')) {
-    refuse('decisionId, when present, must be a non-empty string');
-  }
-}
-
-/**
- * Append one reuse-evidence entry to an existing Principle (PRI-917 PR3B,
- * SPEC v0.2.1 §12). The ONLY writer for `Principle.reuseEvidence`.
- *
- * Runs entirely inside the single-writer file lock via mutateLedger —
- * read → integrity guard → dedupe → append → save — so a concurrent append
- * can never be lost, and there is no load-then-update window between
- * processes. Do NOT implement appends via addPrincipleToLedger (it replaces
- * the whole entry and would silently drop existing evidence) or via an
- * external loadLedger+updatePrinciple sequence (read outside the lock).
- *
- * Fail-closed:
- *   - a ledger file that exists but parses to an empty principles tree (empty
- *     file, corrupt, or truncated) is treated as corruption — the write
- *     refuses rather than risk replacing the corpus with the new entry alone
- *     (LedgerIntegrityError);
- *   - a missing principleId refuses the write (no file mutation);
- *   - a malformed entry refuses the write.
- *
- * Idempotency key: (principleId, entry.candidateId). A candidate resolves
- * into a principle at most once, so replaying the same decision is a no-op
- * that returns the existing evidence with `appended: false` (INV-R07). A
- * no-op still goes through the normal save path, so the tree's lastUpdated
- * is refreshed; the ledger content itself is unchanged.
- *
- * Append-only (INV-R05): no other Principle field — including updatedAt —
- * is touched, and existing entries are never rewritten or removed. Target
- * principleId must be a canonical UUID ledger id (enforced here so non-UUID
- * legacy rows can never receive new evidence); lifecycle status eligibility
- * (e.g. archived/deprecated exclusion, SPEC §15) remains the retrieval/proposal
- * layer's invariant.
- */
-export function appendReuseEvidence(
-  stateDir: string,
-  principleId: string,
-  entry: ReuseEvidenceEntry,
-): { principleId: string; reuseEvidence: ReuseEvidenceEntry[]; appended: boolean } {
+export function appendReuseEvidence(stateDir: string, principleId: string, entry: ReuseEvidenceEntry): { principleId: string; reuseEvidence: ReuseEvidenceEntry[]; appended: boolean } {
   validateReuseEvidenceEntry(entry);
-  const filePath = getLedgerFilePath(stateDir);
-  // Stat captured just before the lock as a hint; the authoritative check is
-  // the in-lock one below against the parsed store. A file created between
-  // this stat and the lock cannot trip the guard (it only fires when the
-  // file already existed at stat time AND the parsed tree is empty).
-  const statBefore = fs.existsSync(filePath) ? fs.statSync(filePath) : null;
-  return mutateLedger(stateDir, (store) => {
-    if (statBefore !== null && Object.keys(store.tree.principles).length === 0) {
-      throw new LedgerIntegrityError(
-        `Ledger file ${filePath} exists (${statBefore.size} bytes) but parsed to an empty principles tree — ` +
-          'the file is likely corrupt or truncated. Refusing to append reuse evidence, because the save ' +
-          'below would replace the ledger with this write alone. Restore the ledger file first (fail closed).',
-        filePath,
-      );
-    }
-    if (!isCanonicalBindingPrincipleId(principleId)) {
-      throw new Error(`Cannot append reuse evidence: target principleId "${principleId}" is not a canonical UUID ledger principle id.`);
-    }
-    const principle = store.tree.principles[principleId];
-    if (!principle) {
-      throw new Error(`Cannot append reuse evidence: principle "${principleId}" does not exist in the ledger.`);
-    }
-    const existing = principle.reuseEvidence;
-    if (existing !== undefined && !Array.isArray(existing)) {
-      throw new LedgerIntegrityError(
-        `Principle "${principleId}" has a malformed reuseEvidence field (expected an array, got ${typeof existing}). ` +
-          'Refusing to append — fix or restore the ledger entry first (fail closed).',
-        filePath,
-      );
-    }
-    const current = existing ?? [];
-    if (current.some((e) => isRecord(e) && e.candidateId === entry.candidateId)) {
-      // Idempotent replay (INV-R07): this candidate already resolved into
-      // this principle. No new entry, no new logical decision.
-      return { principleId, reuseEvidence: current, appended: false };
-    }
-    const next: ReuseEvidenceEntry[] = [...current, entry];
-    principle.reuseEvidence = next;
-    return { principleId, reuseEvidence: next, appended: true };
-  });
+  if (!isCanonicalBindingPrincipleId(principleId)) throw new Error(`Cannot append reuse evidence: target principleId "${principleId}" is not a canonical UUID ledger principle id.`);
+  assertMigrated(stateDir);
+  if (!fs.existsSync(resolveStateDbPath(workspaceFor(stateDir)))) throw new Error(`Cannot append reuse evidence to missing principle "${principleId}".`);
+  return withLedgerConnection(stateDir, connection => appendSqliteReuseEvidence(connection, principleId, entry));
 }
 
 export function updatePrincipleValueMetrics(stateDir: string, principleId: string, metrics: PrincipleValueMetrics): PrincipleValueMetrics {
-  return mutateLedger(stateDir, (store) => {
-    const next: PrincipleValueMetrics = { ...metrics, principleId };
-    store.tree.metrics[principleId] = next;
-    return next;
-  });
+  return withLedgerConnection(stateDir, connection => updateSqlitePrincipleMetrics(connection, principleId, metrics));
 }
 
-export function getLedgerFilePathPublic(stateDir: string): string {
-  return getLedgerFilePath(stateDir);
+/** Recompute deletion in the same row transaction; never save a stale ledger snapshot. */
+export function removeLedgerOrphanReferences(stateDir: string, orphanIdsByPrinciple: Map<string, Set<string>>): { principleId: string; removedIds: string[] }[] {
+  return withLedgerConnection(stateDir, connection => connection.getDb().transaction(() => {
+    const snapshot = readSqlitePrincipleLedgerState(connection);
+    if (snapshot.availability.status === 'unreadable') throw new Error(snapshot.availability.problem);
+    const removed: { principleId: string; removedIds: string[] }[] = [];
+    for (const [principleId, orphanIds] of orphanIdsByPrinciple) {
+      const entry = snapshot.ledger.tree.principles[principleId];
+      if (!entry) continue;
+      const ids = entry.derivedFromPainIds.filter(id => orphanIds.has(id));
+      if (!ids.length) continue;
+      updateSqlitePrinciple(connection, principleId, { updates: { derivedFromPainIds: entry.derivedFromPainIds.filter(id => !orphanIds.has(id)) } });
+      removed.push({ principleId, removedIds: ids });
+    }
+    return removed;
+  }).immediate());
 }
 
-// ---------------------------------------------------------------------------
-// PRI-459: Rule / Implementation CRUD + lifecycle (hoisted from plugin ledger)
-// ---------------------------------------------------------------------------
-//
-// These mutators previously existed ONLY in the openclaw-plugin ledger copy.
-// They are now the core SSOT so the plugin ledger can become a re-export
-// adapter. Behavior is preserved verbatim (parent-existence guards, cross-
-// parent rule migration maintaining both ruleIds arrays, cascade delete,
-// lifecycle state machine).
+// Independent evidence recovery and candidate coordination retain their existing lock primitive.
+export { withLock, LockAcquisitionError } from './ledger-file-lock.js';
 
 export interface PrincipleSubtree {
   principle: LedgerPrinciple;
@@ -579,7 +191,7 @@ export async function createRuleCandidateBindingReview(
   options: { sources: RuleCandidateBindingSources; search?: string; limit?: number },
 ): Promise<RuleCandidateBindingReview> {
   const { sources } = options;
-  const state = readLedgerFileState(stateDir);
+  const state = readLedgerState(stateDir);
   if (state.availability.status === 'unreadable') return bindingFailure(state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable');
   const currentBinding = Object.hasOwn(state.ledger.tree.ruleCandidateBindings ?? {}, candidateId)
     ? state.ledger.tree.ruleCandidateBindings?.[candidateId]?.revisions.at(-1) ?? null : null;
@@ -614,10 +226,8 @@ export async function createRuleCandidateBindingReview(
 export async function mutateRuleCandidateBinding(
   stateDir: string, input: RuleCandidateBindingMutation, sources: RuleCandidateBindingSources,
 ): Promise<RuleCandidateBindingMutationResult> {
-  const filePath = getLedgerFilePath(stateDir);
   try {
-    return await withLockAsync(filePath, async () => {
-      const state = readLedgerFileState(stateDir);
+      const state = readLedgerState(stateDir);
       if (state.availability.status === 'unreadable') return bindingFailure(state.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable');
       if (!isRecord(input) || typeof input.candidateId !== 'string' || !input.candidateId.trim()
         // The candidateId becomes a computed object key in the persisted map;
@@ -680,17 +290,28 @@ export async function mutateRuleCandidateBinding(
       const revision = { revision: (current?.revision ?? 0) + 1, decisionId: randomUUID(), requestId: request.requestId,
         action: request.action, principleId, reason: request.reason, decidedAt: new Date().toISOString(),
         owner: { actorId: input.owner.actorId, source: 'authenticated_console' as const }, reviewedCandidateDigest, reviewedPrincipleDigest };
-      // The request-sourced candidateId must never become a computed property
-      // write (remote property injection); it is equality-checked against the
-      // persisted/server material above and prototype-shaped keys are refused
-      // at the boundary. fromEntries keeps the key as plain data.
-      const appended: RuleCandidateBinding = { ...(history ?? {}), candidateId: input.candidateId, revisions: [...(history?.revisions ?? []), revision] };
-      const nextBindings: Record<string, RuleCandidateBinding> = Object.fromEntries([...Object.entries(bindings), [input.candidateId, appended]]);
-      state.ledger.tree.ruleCandidateBindings = nextBindings;
-      const dir = path.dirname(filePath);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      atomicWriteFileSync(filePath, serializeLedger(state.ledger));
-      return success(revision, revision.action === 'bind' ? 'bound' : 'revoked');
-    });
+      // Sources were validated before entering this synchronous SQLite transaction.
+      // Re-check the exact reviewed principle and binding history before appending;
+      // same request replay still succeeds after a concurrent process commits it.
+      return withLedgerConnection(stateDir, connection => connection.getDb().transaction(() => {
+        const fresh = readSqlitePrincipleLedgerState(connection);
+        if (fresh.availability.status === 'unreadable') return bindingFailure(fresh.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable');
+        const currentBindings = fresh.ledger.tree.ruleCandidateBindings ?? {};
+        for (const binding of Object.values(currentBindings)) for (const prior of binding.revisions) {
+          if (prior.owner.actorId !== input.owner.actorId || prior.requestId !== request.requestId) continue;
+          const same = binding.candidateId === input.candidateId && prior.action === request.action && prior.reason === request.reason
+            && prior.revision - 1 === request.expectedRevision && (request.action !== 'bind' || (prior.principleId === request.principleId
+              && prior.reviewedCandidateDigest === request.expectedCandidateDigest && prior.reviewedPrincipleDigest === request.expectedPrincipleDigest));
+          return same ? success(prior, prior.action === 'bind' ? 'already_bound' : 'already_revoked') : bindingFailure('idempotency_conflict');
+        }
+        const latest = currentBindings[input.candidateId]?.revisions.at(-1);
+        if ((latest?.revision ?? 0) !== (current?.revision ?? 0)) return bindingFailure('stale_revision');
+        if (request.action === 'bind') {
+          const target = fresh.ledger.tree.principles[request.principleId];
+          if (!target || computeRuleCandidateReviewDigest(target) !== reviewedPrincipleDigest) return bindingFailure('stale_digest');
+        }
+        if (!appendSqliteRuleCandidateBindingRevision(connection, input.candidateId, revision).inserted) return bindingFailure('binding_write_unavailable');
+        return success(revision, revision.action === 'bind' ? 'bound' : 'revoked');
+      }).immediate());
   } catch { return bindingFailure('binding_write_unavailable'); }
 }

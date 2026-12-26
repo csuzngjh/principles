@@ -1,7 +1,6 @@
 import * as path from 'path';
-import * as fs from 'fs';
 import { classifyPrinciples, filterOwnerActionable } from './PrincipleClassifier.js';
-import { updatePrinciple } from '@principles/core/principle-tree-ledger';
+import { loadLedger, updatePrinciple, type HybridLedgerStore, type LedgerRule } from '@principles/core/principle-tree-ledger';
 import { isCorePrincipleId } from '@principles/core/runtime';
 
 import type { PrincipleStatus } from '@principles/core/runtime';
@@ -49,57 +48,6 @@ export type PrincipleScope = 'general' | 'domain';
 export type PrincipleEvaluability = 'manual_only' | 'deterministic' | 'weak_heuristic';
 export type RuleStatus = 'proposed' | 'implemented' | 'enforced' | 'retired';
 export type RuleType = 'hook' | 'gate' | 'skill' | 'lora' | 'test' | 'prompt';
-
-interface LedgerPrinciple {
-  id: string;
-  text?: string;
-  triggerPattern?: string;
-  action?: string;
-  status?: string;
-  priority?: string;
-  scope?: string;
-  domain?: string;
-  evaluability?: string;
-  valueScore?: number;
-  adherenceRate?: number;
-  painPreventedCount?: number;
-  ruleIds?: string[];
-  conflictsWithPrincipleIds?: string[];
-  derivedFromPainIds?: string[];
-  coreAxiomId?: string;
-  lastPainPreventedAt?: string;
-  supersedesPrincipleId?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-interface LedgerRule {
-  id: string;
-  name?: string;
-  description?: string;
-  type?: string;
-  triggerCondition?: string;
-  enforcement?: string;
-  action?: string;
-  principleId?: string;
-  status?: string;
-  coverageRate?: number;
-  falsePositiveRate?: number;
-  implementationIds?: string[];
-}
-
-interface LedgerTreeStore {
-  principles: Record<string, LedgerPrinciple>;
-  rules: Record<string, LedgerRule>;
-  implementations: Record<string, unknown>;
-  metrics: Record<string, unknown>;
-  lastUpdated: string;
-}
-
-interface HybridLedgerStore {
-  trainingStore: Record<string, unknown>;
-  tree: LedgerTreeStore;
-}
 
 export interface PrincipleListItem {
   id: string;
@@ -225,75 +173,6 @@ function checkReadabilityWarning(triggerPattern: string, text: string): Readabil
   return undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function createEmptyTree(): LedgerTreeStore {
-  return {
-    principles: {},
-    rules: {},
-    implementations: {},
-    metrics: {},
-    lastUpdated: new Date(0).toISOString(),
-  };
-}
-
-function parseTree(raw: unknown): LedgerTreeStore {
-  if (!isRecord(raw)) {
-    return createEmptyTree();
-  }
-
-  const principles: Record<string, LedgerPrinciple> = {};
-  if (isRecord(raw.principles)) {
-    for (const [id, value] of Object.entries(raw.principles)) {
-      if (isRecord(value)) {
-        principles[id] = { ...value, id };
-      }
-    }
-  }
-
-  const rules: Record<string, LedgerRule> = {};
-  if (isRecord(raw.rules)) {
-    for (const [id, value] of Object.entries(raw.rules)) {
-      if (isRecord(value)) {
-        rules[id] = { ...value, id };
-      }
-    }
-  }
-
-  return {
-    principles,
-    rules,
-    implementations: isRecord(raw.implementations) ? raw.implementations : {},
-    metrics: isRecord(raw.metrics) ? raw.metrics : {},
-    lastUpdated: typeof raw.lastUpdated === 'string' ? raw.lastUpdated : new Date(0).toISOString(),
-  };
-}
-
-function readLedgerFromFile(filePath: string): HybridLedgerStore {
-  if (!fs.existsSync(filePath)) {
-    return { trainingStore: {}, tree: createEmptyTree() };
-  }
-
-  try {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    if (!content || content.trim() === '') {
-      return { trainingStore: {}, tree: createEmptyTree() };
-    }
-    const parsed = JSON.parse(content) as unknown;
-    const raw = isRecord(parsed) ? parsed : {};
-    const treeRaw = raw._tree ?? raw.tree;
-    return {
-      trainingStore: {},
-      tree: parseTree(treeRaw),
-    };
-  } catch (e) {
-    console.warn('PrinciplesConsoleModel: failed to parse principle_training_state.json, returning empty tree:', e);
-    return { trainingStore: {}, tree: createEmptyTree() };
-  }
-}
-
 function safeCastEnum<T extends string>(value: string | undefined, valid: readonly T[], fallback: T): T {
   if (value && (valid as readonly string[]).includes(value)) {
     return value as T;
@@ -316,8 +195,8 @@ export class PrinciplesConsoleModel {
     this.workspaceDir = workspaceDir;
   }
 
-  private getLedgerPath(): string {
-    return path.join(this.workspaceDir, '.state', 'principle_training_state.json');
+  private getLedgerStateDir(): string {
+    return path.join(this.workspaceDir, '.state');
   }
 
   private loadLedger(): HybridLedgerStore {
@@ -325,7 +204,7 @@ export class PrinciplesConsoleModel {
     if (this.cachedLedger && now - this.cacheTimestamp < CACHE_TTL_MS) {
       return this.cachedLedger;
     }
-    const ledger = readLedgerFromFile(this.getLedgerPath());
+    const ledger = loadLedger(this.getLedgerStateDir());
     this.cachedLedger = ledger;
     this.cacheTimestamp = now;
     return ledger;
@@ -495,7 +374,7 @@ export class PrinciplesConsoleModel {
     if (isCorePrincipleId(principleId)) {
       throw new ImmutableCorePrincipleError(principleId);
     }
-    const current = readLedgerFromFile(this.getLedgerPath()).tree.principles[principleId];
+    const current = loadLedger(this.getLedgerStateDir()).tree.principles[principleId];
     if (!current) return false;
     if (current.status !== 'active') throw new PrincipleArchiveStateError('Only an active principle can be archived here. Review any pending approval instead.');
     try {
@@ -524,7 +403,7 @@ export class PrinciplesConsoleModel {
     if (isCorePrincipleId(principleId)) {
       throw new ImmutableCorePrincipleError(principleId);
     }
-    const current = readLedgerFromFile(this.getLedgerPath()).tree.principles[principleId];
+    const current = loadLedger(this.getLedgerStateDir()).tree.principles[principleId];
     if (!current) return false;
     const archivedAt = this.recentArchives.get(principleId);
     if (archivedAt === undefined || Date.now() - Date.parse(archivedAt) > ARCHIVE_UNDO_WINDOW_MS

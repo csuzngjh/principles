@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+import { writeLedgerFixture, readLedgerFixture } from '../../ledger-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -132,9 +134,10 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
   });
   it('reports an unreadable historic ledger rather than pretending its rule has no history', async () => {
     await seedExistingBinding(await bindBody());
-    const ledgerPath = join(workspaceDir, '.state', 'principle_training_state.json');
+    const ledgerPath = path.join(workspaceDir, '.state');
     const unreadableBytes = 'deliberately unreadable synthetic ledger';
-    writeFileSync(ledgerPath, unreadableBytes, 'utf8');
+    writeLedgerFixture(ledgerPath, unreadableBytes, 'utf8');
+    const unreadableRows = readLedgerFixture(ledgerPath);
     const before = await handle.stateManager.getTask('scribe');
     const queue = data(await (await fetch(base.replace(/\/[^/]*$/, ''))).json());
     expect(queue.items).toMatchObject([{ candidateId, binding: { status: 'attention', reason: 'ledger_unavailable' } }]);
@@ -143,7 +146,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     const error = await response.text();
     expect(error).toContain('ledger_unavailable');
     expect(error).not.toContain('eligibleTargets');
-    expect(readFileSync(ledgerPath, 'utf8')).toBe(unreadableBytes);
+    expect(readLedgerFixture(ledgerPath)).toBe(unreadableRows);
     expect(await handle.stateManager.getTask('scribe')).toEqual(before);
   });
 
@@ -154,14 +157,14 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(oldReviewText).toContain('无需手动关联');
     expect(oldReviewText).not.toContain('eligibleTargets');
     const body = await bindBody(); // exact accepted pre-upgrade digests, not a malformed request
-    const before = readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8');
+    const before = readLedgerFixture(path.join(workspaceDir, '.state'));
     const oldTask = await handle.stateManager.getTask('scribe');
     for (const request of [body, { ...body, requestId: 'a-distinct-old-client-request' }]) {
       const response = await post(request);
       expect(response.status).toBe(409);
       expect(await response.text()).toContain('无需手动关联');
     }
-    expect(readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8')).toBe(before);
+    expect(readLedgerFixture(path.join(workspaceDir, '.state'))).toBe(before);
     expect(await handle.stateManager.getTask('scribe')).toEqual(oldTask);
     const db = handle.stateManager.connection.getDb();
     expect(db.prepare('SELECT COUNT(*) FROM approvals').pluck().get()).toBe(0);
@@ -200,8 +203,8 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect((await post(body)).status).toBe(409); // new production first bind still unavailable
     await writeHistoricalLink(candidateId, body); // faithfully stop the old path after its durable ledger commit
     expect((await handle.stateManager.getTask('scribe'))?.status).toBe('needs_human_review');
-    const ledgerFile = join(workspaceDir,'.state','principle_training_state.json');
-    const bytes = readFileSync(ledgerFile,'utf8');
+    const ledgerFile = path.join(workspaceDir,'.state');
+    const bytes = readLedgerFixture(ledgerFile);
     expect((await post({...body,requestId:'new-after-old-receipt'})).status).toBe(409);
     expect((await handle.stateManager.getTask('scribe'))?.status).toBe('needs_human_review');
     const [left,right] = await Promise.all([post(body),post(body)]);
@@ -211,7 +214,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     const settled = await handle.stateManager.getTask('scribe');
     expect(settled?.status).toBe('pending');
     expect(settled && hydratePITaskRecord(settled)?.revisionCount).toBe(1);
-    expect(readFileSync(ledgerFile,'utf8')).toBe(bytes);
+    expect(readLedgerFixture(ledgerFile)).toBe(bytes);
     expect(await handle.stateManager.getRunsByTask('scribe')).toHaveLength(0);
     expect(db.prepare('SELECT COUNT(*) FROM approvals').pluck().get()).toBe(0);
     expect(db.prepare('SELECT COUNT(*) FROM activations').pluck().get()).toBe(0);
@@ -232,8 +235,8 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
         expect(db.prepare('UPDATE principle_candidates SET description=? WHERE candidate_id=?').run(description, candidateId).changes).toBe(1);
         expect(await handle.stateManager.getCandidate(candidateId)).toMatchObject({ candidateId, description });
       }
-      const ledgerFile = join(stateDir, 'principle_training_state.json');
-      const beforeLedger = readFileSync(ledgerFile, 'utf8');
+      const ledgerFile = stateDir;
+      const beforeLedger = readLedgerFixture(ledgerFile);
       const beforeScribe = await handle.stateManager.getTask('scribe');
       expect(beforeScribe?.status).toBe('needs_human_review');
       const response = await post(body);
@@ -242,7 +245,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
         revision: { status: 'refused', reason: 'historical_review_material_changed' } });
       expect(await handle.stateManager.getTask('scribe')).toEqual(beforeScribe);
       expect(await handle.stateManager.getRunsByTask('scribe')).toHaveLength(0);
-      expect(readFileSync(ledgerFile, 'utf8')).toBe(beforeLedger);
+      expect(readLedgerFixture(ledgerFile)).toBe(beforeLedger);
       expect(db.prepare('SELECT COUNT(*) FROM approvals').pluck().get()).toBe(0);
       expect(db.prepare('SELECT COUNT(*) FROM activations').pluck().get()).toBe(0);
     },
@@ -272,12 +275,12 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
   });
   it('authentication and injected authority fields are refused before mutation', async () => {
     const body = await bindBody();
-    const before = readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8');
+    const before = readLedgerFixture(path.join(workspaceDir, '.state'));
     authorized = false;
     expect((await post(body)).status).toBe(403);
     authorized = true;
     expect((await post({ ...body, ownerId: 'forged', approved: true })).status).toBe(400);
-    expect(readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8')).toBe(before);
+    expect(readLedgerFixture(path.join(workspaceDir, '.state'))).toBe(before);
     expect(await handle.stateManager.getTask('scribe')).toMatchObject({ status: 'succeeded', attemptCount: 1 });
   });
   it('revocation is append-only, does not create another revision, and does not deactivate rules', async () => {
@@ -465,7 +468,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     };
 
     const collectionBase = base.replace(/\/[^/]*$/, '');
-    const ledgerPath = join(workspaceDir, '.state', 'principle_training_state.json');
+    const ledgerPath = path.join(workspaceDir, '.state');
 
     const expectNoPicker = async (id: string) => {
       const response = await fetch(collectionBase + '/' + id + '/review');
@@ -502,10 +505,10 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
       evidenceRefs: ['trace:1'],
     });
     const uniqueRule = uniqueCandidates.find(c => c.rawRecommendationKind === 'rule')!;
-    const ledgerBeforeUnique = readFileSync(ledgerPath, 'utf8');
+    const ledgerBeforeUnique = readLedgerFixture(ledgerPath);
     await expectNoPicker(uniqueRule.candidateId);
     // Strict PD-Console-SPEC v0.6 §6.2: GET /review NEVER writes ruleCandidateBindings or touches ledger.
-    expect(readFileSync(ledgerPath, 'utf8')).toBe(ledgerBeforeUnique);
+    expect(readLedgerFixture(ledgerPath)).toBe(ledgerBeforeUnique);
     expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]).toBeUndefined();
 
     // Scenario B: dangling canonical_principle target (removed/missing in current ledger) -> unresolved + ambiguityWarning, no prefill.
@@ -572,9 +575,9 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     const DUP_PID_2 = '66666666-7777-4777-8777-777777777777';
     addPrincipleToLedger(join(workspaceDir, '.state'), { id: DUP_PID_1, version: 1, text: 'Ambiguous principle A.', triggerPattern: 'exec', action: 'check', status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [ambigPrinciple.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
     addPrincipleToLedger(join(workspaceDir, '.state'), { id: DUP_PID_2, version: 1, text: 'Ambiguous principle B.', triggerPattern: 'exec', action: 'check', status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [ambigPrinciple.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
-    const ambigLedgerBefore = readFileSync(ledgerPath, 'utf8');
+    const ambigLedgerBefore = readLedgerFixture(ledgerPath);
     await expectNoPicker(ambigRule.candidateId);
-    expect(readFileSync(ledgerPath, 'utf8')).toBe(ambigLedgerBefore);
+    expect(readLedgerFixture(ledgerPath)).toBe(ambigLedgerBefore);
     expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[ambigRule.candidateId]).toBeUndefined();
 
     // Scenario D: a read-only suggestion never enables a first manual link, even to a different eligible principle.

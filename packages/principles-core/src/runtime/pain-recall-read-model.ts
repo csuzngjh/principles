@@ -15,7 +15,7 @@
  * (unresolvedAssociations) — never guessed from text similarity, never
  * resolved through candidateId/taskId/artifactId masquerading as pain ids.
  *
- * Strictly read-only: the ledger through readLedgerFileState, trajectory.db
+ * Strictly read-only: the ledger through readLedgerState, trajectory.db
  * through openTrajectoryDbReadonly, state.db through RuntimeStateManager with
  * readonly:true + bootstrapIfMissing:false. Missing stays missing; unreadable
  * stays unreadable; neither is ever reported as an empty result.
@@ -60,7 +60,7 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
-import { readLedgerFileState } from '../principle-tree-ledger.js';
+import { readLedgerState } from '../principle-tree-ledger.js';
 import { openTrajectoryDbReadonly } from '../trajectory-store.js';
 import { RuntimeStateManager } from './store/runtime-state-manager.js';
 import { planReadonlyOpen } from './store/sqlite-open.js';
@@ -692,36 +692,6 @@ export function stageWalSnapshot(sourceDbPath: string, relSegments: readonly str
 // ── Main entry ───────────────────────────────────────────────────────────────
 
 export async function recallPains(workspaceDir: string, query: PainRecallQuery, options?: PainRecallOptions): Promise<PainRecallResult> {
-  // 1. Ledger — the identity authority. Missing/unreadable is a source-level
-  //    failure, never a silent empty ledger.
-  const ledgerState = readLedgerFileState(path.join(workspaceDir, '.state'));
-  const ledgerAvailability: SourceAvailability =
-    ledgerState.availability.status === 'ok'
-      ? 'ok'
-      : ledgerState.availability.status === 'empty'
-        ? 'missing'
-        : 'unreadable';
-  if (ledgerAvailability !== 'ok') {
-    return emptyResult({
-      query,
-      status: ledgerAvailability === 'missing' ? 'source_missing' : 'source_unreadable',
-      sources: { ledger: ledgerAvailability, trajectoryDb: 'not_checked', stateDb: 'not_checked' },
-    });
-  }
-
-  // 2. Canonical identity: exact ledger-key match only. Display titles and
-  //    draft ids never resolve (there is no title lookup at all).
-  const principleEntry = ledgerState.ledger.tree.principles[query.requestedPrincipleId];
-  if (!isRecord(principleEntry) || ownString(principleEntry, 'id') === null) {
-    return emptyResult({
-      query,
-      status: 'principle_not_found',
-      sources: { ledger: 'ok', trajectoryDb: 'not_checked', stateDb: 'not_checked' },
-    });
-  }
-  const canonicalId = query.requestedPrincipleId;
-  const principleText = ownString(principleEntry, 'text');
-
   // 3. state.db — strict readonly, no bootstrap. Missing/unreadable keeps the
   //    reuse-evidence edges alive and only degrades lineage + diagnoses.
   //    WAL-mode databases are read through a fingerprint-verified staged
@@ -764,6 +734,36 @@ export async function recallPains(workspaceDir: string, query: PainRecallQuery, 
   }
 
   try {
+    // 1. Ledger — the identity authority. Missing/unreadable is a source-level
+    //    failure, never a silent empty ledger.
+    const ledgerState = manager ? readLedgerState(path.join(workspaceDir, '.state'), manager.connection) : null;
+    const ledgerAvailability: SourceAvailability =
+      ledgerState?.availability.status === 'ok'
+        ? 'ok'
+        : ledgerState?.availability.status === 'empty' || stateDb === 'missing'
+          ? 'missing'
+          : 'unreadable';
+    if (ledgerAvailability !== 'ok' || !ledgerState) {
+      return emptyResult({
+        query,
+        status: ledgerAvailability === 'missing' ? 'source_missing' : 'source_unreadable',
+        sources: { ledger: ledgerAvailability, trajectoryDb: 'not_checked', stateDb },
+      });
+    }
+
+    // 2. Canonical identity: exact ledger-key match only. Display titles and
+    //    draft ids never resolve (there is no title lookup at all).
+    const principleEntry = ledgerState.ledger.tree.principles[query.requestedPrincipleId];
+    if (!isRecord(principleEntry) || ownString(principleEntry, 'id') === null) {
+      return emptyResult({
+        query,
+        status: 'principle_not_found',
+        sources: { ledger: 'ok', trajectoryDb: 'not_checked', stateDb },
+      });
+    }
+    const canonicalId = query.requestedPrincipleId;
+    const principleText = ownString(principleEntry, 'text');
+
     // 4. trajectory.db — the pain-event authority. Missing/unreadable is a
     //    source-level failure (recall's subject is the pain history itself).
     //    Same WAL staging rule as state.db: the workspace original is opened

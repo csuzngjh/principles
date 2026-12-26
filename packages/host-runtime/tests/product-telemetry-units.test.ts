@@ -1,3 +1,5 @@
+import { writeSqlitePrincipleLedger } from '../../principles-core/src/runtime/store/sqlite-principle-ledger-store.js';
+import { SqliteConnection } from '../../principles-core/src/runtime/store/sqlite-connection.js';
 /**
  * Anonymous Product Telemetry v1 — store / eligibility / readers / exporter
  * / workspace-scope unit tests (PRI-597/598/599; review remediation:
@@ -649,22 +651,18 @@ describe('milestone readers', () => {
   function seedWorkspace(): void {
     fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
     fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    const stateDb = new Database(path.join(workspaceDir, '.pd', 'state.db'));
-    stateDb.exec(`
-      CREATE TABLE schema_version (version TEXT PRIMARY KEY);
-      INSERT INTO schema_version (version) VALUES ('002');
-      CREATE TABLE activations (activation_id TEXT, activated_at TEXT NOT NULL);
-      INSERT INTO activations VALUES ('a1', '2026-08-01T00:00:00.000Z');
-      CREATE TABLE principle_candidates (id TEXT, status TEXT NOT NULL DEFAULT 'pending');
-      CREATE TABLE principle_applications (
-        principle_id TEXT, session_id TEXT, level TEXT NOT NULL CHECK (level IN ('effect','presence')),
-        kind TEXT NOT NULL, applied_at TEXT NOT NULL
-      );
-      INSERT INTO principle_applications VALUES ('p1', 's1', 'presence', 'prompt_injected', '2026-08-20T00:00:00.000Z');
-    `);
-    const insertCandidate = stateDb.prepare('INSERT INTO principle_candidates (id, status) VALUES (?, ?)');
-    insertCandidate.run('c1', 'pending');
-    stateDb.close();
+    const connection = new SqliteConnection({ workspaceDir });
+    try {
+      const db = connection.getDb();
+      db.exec(`
+        INSERT INTO tasks(task_id,task_kind,status,created_at,updated_at) VALUES ('t1','diagnostician','succeeded','2026-08-01','2026-08-01');
+        INSERT INTO runs(run_id,task_id,runtime_kind,execution_status,started_at,created_at,updated_at) VALUES ('r1','t1','pi-ai','succeeded','2026-08-01','2026-08-01','2026-08-01');
+        INSERT INTO artifacts(artifact_id,run_id,task_id,artifact_kind,content_json,created_at) VALUES ('art1','r1','t1','diagnosis','{}','2026-08-01');
+        INSERT INTO principle_candidates(candidate_id,artifact_id,task_id,source_run_id,title,description,idempotency_key,status,created_at) VALUES ('c1','art1','t1','r1','title','desc','idem-c1','pending','2026-08-01');
+        INSERT INTO activations(activation_id,idempotency_key,artifact_id,channel,action,target_ref,activated_at) VALUES ('a1','idem-a1','art1','prompt','activate','p1','2026-08-01T00:00:00.000Z');
+        INSERT INTO principle_applications(principle_id,session_id,channel,level,kind,created_at) VALUES ('p1','s1','prompt','presence','prompt_injected','2026-08-20T00:00:00.000Z');
+      `);
+    } finally { connection.close(); }
     const trajectoryDb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     trajectoryDb.exec(`
       CREATE TABLE pain_events (id TEXT, canonical_pain_id TEXT, created_at TEXT);
@@ -688,15 +686,33 @@ describe('milestone readers', () => {
     });
   });
 
-  it('reports principleObserved from the ledger when no candidates exist', () => {
-    fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    fs.writeFileSync(
-      path.join(workspaceDir, '.state', 'principle_training_state.json'),
-      JSON.stringify({ version: 1, tree: { principles: { p1: { id: 'p1' } } } }),
-    );
+  function setLedgerFact(value: 'empty' | 'present' | 'malformed'): void {
+    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+    const connection = new SqliteConnection({ workspaceDir });
+    try {
+      const db = connection.getDb();
+      const id = '11111111-2222-4333-8444-555555555555';
+      const at = '2026-01-01T00:00:00.000Z';
+      const principle = { id, text: 'Retain evidence', version: 1, status: 'candidate' as const, priority: 'P1' as const,
+        scope: 'general' as const, evaluability: 'manual_only' as const, triggerPattern: '', action: '',
+        derivedFromPainIds: [], ruleIds: [], conflictsWithPrincipleIds: [], valueScore: 0, adherenceRate: 0, painPreventedCount: 0,
+        createdAt: at, updatedAt: at };
+      writeSqlitePrincipleLedger(connection, {
+        trainingStore: {}, tree: { principles: value === 'empty' ? {} : { [id]: principle }, rules: {}, implementations: {}, metrics: {}, lastUpdated: at },
+      });
+      if (value === 'malformed') {
+        db.pragma('ignore_check_constraints = ON');
+        try { db.prepare("UPDATE principles SET extra_json = 'bad-json' WHERE id = ?").run(id); }
+        finally { db.pragma('ignore_check_constraints = OFF'); }
+      }
+    } finally { connection.close(); }
+  }
+
+  it('reports principleObserved from the SQLite ledger when no candidates exist', () => {
+    setLedgerFact('present');
     const { facts } = readMilestoneFacts(workspaceDir);
     expect(facts.principleObserved).toBe(true);
-    expect(facts.initialized).toBe(false);
+    expect(facts.initialized).toBe(true);
   });
 
   it('renders an empty workspace conservatively (evaluable false, notes recorded, never throws)', () => {
@@ -759,49 +775,31 @@ describe('milestone readers', () => {
 
   it('a malformed ledger does not poison a readable principle_candidates source (authority-first)', () => {
     seedWorkspace();
-    // Corrupt the ledger AFTER seeding so candidates remain readable.
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not json');
+    setLedgerFact('malformed');
     const { facts, notes } = readMilestoneFacts(workspaceDir);
-    expect(facts.principleObserved).toBe(true); // candidates row exists
+    expect(facts.principleObserved).toBe(true);
     expect(notes).toContain('principle_ledger_malformed');
   });
 
-  it('principleObserved is unknown only when BOTH sources are undeterminable', () => {
+  it('principleObserved is unknown when the shared state.db is unreadable', () => {
     fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    // Unreadable state.db (candidates unknown) + malformed ledger → unknown.
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'state.db'), 'not a sqlite db');
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not json');
     const { facts } = readMilestoneFacts(workspaceDir);
     expect(facts.principleObserved).toBeNull();
   });
 
   it('one source evaluated empty does NOT collapse the other unknown source to false (Kleene OR)', () => {
-    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-    fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-    // Row 1: candidates UNKNOWN (unreadable db) + ledger readable but empty
-    // (definitively no tree principles) — the candidates population is still
-    // unknown, so the existence claim is unknown, not false.
-    fs.writeFileSync(path.join(workspaceDir, '.pd', 'state.db'), 'not a sqlite db');
-    fs.writeFileSync(
-      path.join(workspaceDir, '.state', 'principle_training_state.json'),
-      JSON.stringify({ version: 1, tree: { principles: {} } }),
-    );
+    // The full schema is now shared: candidates are definitively empty,
+    // but the corrupt ledger population is unknown, so false cannot win.
+    setLedgerFact('empty');
     let result = readMilestoneFacts(workspaceDir);
-    expect(result.facts.principleObserved).toBeNull();
+    expect(result.facts.principleObserved).toBe(false);
 
-    // Row 2: candidates definitively empty (readable table) + ledger MALFORMED
-    // (unknown) — must be null as well (review round 4).
-    fs.rmSync(path.join(workspaceDir, '.pd', 'state.db'), { force: true }); // drop row 1's corrupt file
-    const db = new Database(path.join(workspaceDir, '.pd', 'state.db'));
-    db.exec("CREATE TABLE principle_candidates (id TEXT, status TEXT NOT NULL DEFAULT 'pending')");
-    db.close();
-    fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), '{not json');
+    setLedgerFact('malformed');
     result = readMilestoneFacts(workspaceDir);
     expect(result.facts.principleObserved).toBeNull();
 
-    // Both definitively empty → false stands.
-    fs.rmSync(path.join(workspaceDir, '.state', 'principle_training_state.json'));
+    setLedgerFact('empty');
     result = readMilestoneFacts(workspaceDir);
     expect(result.facts.principleObserved).toBe(false);
   });

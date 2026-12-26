@@ -1,3 +1,4 @@
+import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
 /**
  * Pain Recall Capability Facade contract tests — SPEC-PD-AGENT-CAPABILITY-API-001
  * v0.5 §7/§8/§11 B/D.
@@ -203,7 +204,7 @@ function writeLedger(dir: string, principles: unknown[]): void {
     metrics: {},
     lastUpdated: '2026-01-01T00:00:00.000Z',
   };
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({ _tree: tree }, null, 2));
+  seedSqliteLedger(stateDir, JSON.stringify({ _tree: tree }, null, 2));
 }
 
 interface PainRow { canonical: string; reason?: string; text?: string | null; created?: string }

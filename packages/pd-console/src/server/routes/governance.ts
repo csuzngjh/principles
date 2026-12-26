@@ -78,7 +78,7 @@ export async function handleGovernanceExperienceRoute(
     sendSuccess(res, snapshot);
   } catch (err: unknown) {
     const message = errorMessage(err);
-    sendError(res, 500, 'governance_experience_error', message, { nextAction: 'Inspect the workspace state (.pd/state.db, .state/principle_training_state.json, .pd/config.yaml) and retry.' });
+    sendError(res, 500, 'governance_experience_error', message, { nextAction: 'Inspect the workspace state (.pd/state.db, .pd/config.yaml) and retry.' });
   }
 }
 

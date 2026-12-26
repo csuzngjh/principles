@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * SPEC-PD-EXAMINER-001 v0.10.1 — P1 repair verification (Owner review round).
  *
@@ -136,8 +137,7 @@ beforeEach(() => {
     painPreventedCount: 0, derivedFromPainIds: id === 'pri-target' ? ['pain-e2e-1'] : [], ruleIds: [],
     createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', version: 1,
   });
-  fs.writeFileSync(
-    path.join(workspaceDir, '.state', 'principle_training_state.json'),
+  writeLedgerFixture(path.join(workspaceDir, '.state'),
     JSON.stringify({
       _tree: {
         principles: { 'pri-target': principle('pri-target'), 'pri-archived': principle('pri-archived') },

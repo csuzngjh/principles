@@ -1,3 +1,4 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * SPEC-PD-EXAMINER-001 v0.9 §8 — Examiner Console API route tests.
  *
@@ -121,8 +122,7 @@ beforeEach(() => {
   process.env.PD_EXAMINER_STUDIES_ROOT = studiesRoot;
   // fixture ledger with one ACTIVE principle (the study target) and one
   // archived principle (must be excluded by HEPS eligibility)
-  fs.writeFileSync(
-    path.join(workspaceDir, '.state', 'principle_training_state.json'),
+  writeLedgerFixture(path.join(workspaceDir, '.state'),
     JSON.stringify({
       _tree: {
         principles: {

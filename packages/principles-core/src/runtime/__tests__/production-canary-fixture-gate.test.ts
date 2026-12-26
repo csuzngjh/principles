@@ -1,3 +1,4 @@
+import { seedSqliteLedger, corruptSqliteLedger } from './sqlite-ledger-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -191,9 +192,7 @@ describe('PRI-102: Production canary fixture gate', () => {
           lastUpdated: new Date().toISOString(),
         },
       };
-      fs.writeFileSync(
-        path.join(stateDir, 'principle_training_state.json'),
-        JSON.stringify(ledgerContent, null, 2),
+      seedSqliteLedger(stateDir, JSON.stringify(ledgerContent, null, 2),
       );
 
       const pruningModel = new PruningReadModel({ workspaceDir: fixture.workspaceDir });

@@ -1,10 +1,11 @@
+import { writeLedgerFixture } from '../../ledger-fixture.js';
 /**
  * PRI-956 (F15, R1 merge-readiness D1/D2/D3/D5): REAL-DB route tests for the
  * runtime-revocation disclosure on GET /api/principles.
  *
  * Unlike the model-level tests (which only pin annotation given an ID set),
  * these drive `handlePrinciplesRoute` against a REAL workspace: a real
- * principle_training_state.json ledger plus a real state.db seeded with
+ * principle ledger in a real state.db seeded with
  * activations rows in every lifecycle shape the review called out:
  * - deactivated old activation + active newer activation (re-activation /
  *   supersede) → NOT revoked;
@@ -38,7 +39,7 @@ function response(): ServerResponse & { body: string; statusCode: number } {
 
 function seedLedger(): void {
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'principle_training_state.json'), JSON.stringify({ _tree: { principles: {
+  writeLedgerFixture(path.join(workspaceDir, '.state'), JSON.stringify({ _tree: { principles: {
     'principle-revoked': { id: 'principle-revoked', status: 'active', text: 'All activations deactivated', triggerPattern: '', action: '', createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
     'principle-reactivated': { id: 'principle-reactivated', status: 'active', text: 'Deactivated then re-activated', triggerPattern: '', action: '', createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
     'principle-superseded': { id: 'principle-superseded', status: 'active', text: 'Old deactivated, newer active exists', triggerPattern: '', action: '', createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },

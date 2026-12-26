@@ -1,3 +1,4 @@
+import { seedLedgerFixture } from "./sqlite-ledger-fixture.js";
 /**
  * `internalization_full_chain` — REAL consumer-cycle config composition
  * regression tests.
@@ -283,9 +284,9 @@ async function seedBriefSubject(): Promise<string> {
   await seedTask(workspace,'scribe-task','scribe','succeeded',[]);
   const now = new Date().toISOString();
   fs.mkdirSync(path.join(workspace,'.state'),{recursive:true});
-  fs.writeFileSync(path.join(workspace,'.state','principle_training_state.json'), JSON.stringify({_tree:{principles:{
+  seedLedgerFixture(path.join(workspace, '.state'), {_tree:{principles:{
     [BRIEF_PRINCIPLE]:{id:BRIEF_PRINCIPLE,text:BRIEF_STATEMENT,action:BRIEF_STATEMENT,version:1,status:'candidate',derivedFromPainIds:[],ruleIds:[],createdAt:now,updatedAt:now}
-  },rules:{}}}));
+  },rules:{}}});
   await withState(workspace,async sm => {
     const db=sm.connection.getDb();
     db.prepare("INSERT INTO pi_artifacts (artifact_id,artifact_kind,source_task_id,source_principle_id,lineage_artifact_ids,validation_status,content_json,created_at,updated_at) VALUES ('art','principle','scribe-task',?,'[]','validated',?,?,?)").run(BRIEF_PRINCIPLE,briefArtifact(BRIEF_STATEMENT),now,now);

@@ -1,3 +1,4 @@
+import { createTestStateDir, seedTestLedger } from '../../../principles-core/tests/fixtures/sqlite-ledger.js';
 /**
  * Principle-repository guard (Round 3 follow-up, PRI-547).
  *
@@ -14,10 +15,9 @@
 import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
-import os from 'os';
 import { fileURLToPath } from 'url';
 import { CORE_PRINCIPLES, CORE_PRINCIPLE_IDS } from '@principles/core/runtime';
-import { loadLedger, saveLedger, updatePrinciple } from '../../src/core/principle-tree-ledger.js';
+import { loadLedger, updatePrinciple } from '../../src/core/principle-tree-ledger.js';
 import { ensureCorePrinciples } from '../../src/core/init.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,7 +50,7 @@ describe('AC-03: ensureCorePrinciples initializes all 10 from empty state', () =
   const logger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 
   it('bootstraps exactly the registry set into the ledger without top-level training writes', () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-'));
+    const stateDir = createTestStateDir('pd-ac03-');
     try {
       expect(ensureCorePrinciples(stateDir, logger)).toBe(true);
       const ledger = loadLedger(stateDir);
@@ -63,19 +63,18 @@ describe('AC-03: ensureCorePrinciples initializes all 10 from empty state', () =
       }
 
       updatePrinciple(stateDir, 'T-01', { text: 'Workspace-specific core principle wording' });
-      const storePath = path.join(stateDir, 'principle_training_state.json');
-      const persisted = fs.readFileSync(storePath, 'utf8');
+      const persisted = loadLedger(stateDir);
       expect(ensureCorePrinciples(stateDir, logger)).toBe(false);
-      expect(fs.readFileSync(storePath, 'utf8')).toBe(persisted);
+      expect(loadLedger(stateDir)).toEqual(persisted);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 
-  it('leaves existing legacy-only training records byte-for-byte unchanged', () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-legacy-'));
+  it('leaves migrated training-only history unchanged', () => {
+    const stateDir = createTestStateDir('pd-ac03-legacy-');
     try {
-      saveLedger(stateDir, {
+      seedTestLedger(stateDir, {
         trainingStore: {
           'P-001': {
             principleId: 'P-001', evaluability: 'manual_only', internalizationStatus: 'prompt_only',
@@ -86,25 +85,26 @@ describe('AC-03: ensureCorePrinciples initializes all 10 from empty state', () =
         },
         tree: loadLedger(stateDir).tree,
       });
-      const storePath = path.join(stateDir, 'principle_training_state.json');
-      const persisted = fs.readFileSync(storePath, 'utf8');
+      const persisted = loadLedger(stateDir);
       expect(ensureCorePrinciples(stateDir, logger)).toBe(false);
-      expect(fs.readFileSync(storePath, 'utf8')).toBe(persisted);
+      expect(loadLedger(stateDir)).toEqual(persisted);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 
   it('fails closed without overwriting an unreadable ledger', () => {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-corrupt-'));
+    const stateDir = createTestStateDir('pd-ac03-corrupt-');
     try {
-      const storePath = path.join(stateDir, 'principle_training_state.json');
+      const dbDir = path.join(path.dirname(stateDir), '.pd');
+      fs.mkdirSync(dbDir, { recursive: true });
+      const storePath = path.join(dbDir, 'state.db');
       const corrupt = '{"_tree":';
       fs.writeFileSync(storePath, corrupt);
       expect(ensureCorePrinciples(stateDir, logger)).toBe(false);
       expect(fs.readFileSync(storePath, 'utf8')).toBe(corrupt);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(path.dirname(stateDir), { recursive: true, force: true });
     }
   });
 });

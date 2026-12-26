@@ -22,7 +22,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { join } from 'path';
 import * as path from 'path';
-import { mkdirSync, readFileSync, rmSync, existsSync, writeFileSync } from 'fs';
+import { mkdirSync, rmSync, existsSync, writeFileSync } from 'fs';
 import * as yaml from 'js-yaml';
 import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
@@ -631,6 +631,7 @@ describe('review decision on an empty workspace', () => {
     await handleCandidateReview({ candidateId: 'no-such-candidate', workspace: workspaceDir });
     expect(exitSpy).toHaveBeenCalledWith(1);
     expect(consoleErrorSpy.mock.calls.map((a) => String(a)).join('\n')).toContain('Candidate not found');
+    expect(Object.keys(loadLedger(join(workspaceDir, '.state')).tree.principles)).toEqual([]);
     expect(existsSync(join(workspaceDir, '.state', 'principle_training_state.json'))).toBe(false);
   });
 });
@@ -638,7 +639,7 @@ describe('review decision on an empty workspace', () => {
 // ── PRI-917 v0.3.2 Phase 3C-4 — semantic evaluation on the review surface ────
 
 function ledgerBytes(): string {
-  return readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8');
+  return JSON.stringify({ _tree: loadLedger(join(workspaceDir, '.state')).tree });
 }
 
 describe('Phase 3C-4 — semantic evaluation on the review surface', () => {

@@ -1,6 +1,7 @@
+import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync } from 'fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import Database from 'better-sqlite3';
@@ -118,10 +119,7 @@ describe('E2E: pd candidate intake flow', () => {
   }
 
   function readLedgerFile(workspace: string): Array<{ id: string; sourceRef: string; status: string; evaluability: string }> {
-    const ledgerPath = join(workspace, '.state', 'principle_training_state.json');
-    if (!existsSync(ledgerPath)) return [];
-    const content = readFileSync(ledgerPath, 'utf-8');
-    const data: unknown = JSON.parse(content);
+    const data: unknown = { _tree: loadLedger(join(workspace, '.state')).tree };
     if (typeof data !== 'object' || data === null) return [];
     const tree = (data as Record<string, unknown>)._tree ?? (data as Record<string, unknown>).tree ?? {};
     if (typeof tree !== 'object' || tree === null) return [];

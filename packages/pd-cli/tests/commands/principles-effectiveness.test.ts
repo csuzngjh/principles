@@ -1,3 +1,4 @@
+import { seedLedgerFixture } from "../sqlite-ledger-fixture.js";
 /**
  * Handler contract tests for `pd principles effectiveness` (PRI-1295,
  * SPEC-PD-PIPELINE-SPINE-001 §6 Phase 5).
@@ -47,9 +48,9 @@ function writeLedger(dir: string, ids: readonly string[]): void {
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
     };
   }
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), JSON.stringify({
+  seedLedgerFixture(stateDir, {
     _tree: { principles, rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00.000Z' },
-  }));
+  });
 }
 
 /**
@@ -194,6 +195,9 @@ describe('pd principles effectiveness — handler contract (real read model)', (
 
   it('a workspace without the ledger exits 1 with source_missing instead of an empty report (rc-3 / rc-9)', async () => {
     const ws = makeWorkspace({ ledger: false, trajectoryDb: false });
+    // Model a table-less pre-cutover 004 store, not a missing JSON file.
+    const db = new Database(path.join(ws, '.pd', 'state.db'));
+    try { db.exec('DROP TABLE IF EXISTS principles'); } finally { db.close(); }
 
     await handlePrinciplesEffectiveness({ principleId: P1, workspace: ws, json: true });
 

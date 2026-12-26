@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { handleCandidateAudit, handleCandidateRepair } from '../../src/commands/candidate.js';
 
 // Use vi.hoisted to define mocks
-const { mockStateManager, mockAdapter, mockService, mockDb, mockLoadLedger, mockGetLedgerFilePath, mockAuditCandidateLedgerConsistency, MockRuntimeStateManager, MockCandidateIntakeService, MockPrincipleTreeLedgerAdapter } = vi.hoisted(() => {
+const { mockStateManager, mockAdapter, mockService, mockDb, mockLoadLedger, mockAuditCandidateLedgerConsistency, MockRuntimeStateManager, MockCandidateIntakeService, MockPrincipleTreeLedgerAdapter } = vi.hoisted(() => {
   const mockDbRows: Record<string, unknown[]> = {};
   // Track all run() calls: { sql, args }[]
   const runCalls: { sql: string; args: unknown[] }[] = [];
@@ -102,7 +102,7 @@ const { mockStateManager, mockAdapter, mockService, mockDb, mockLoadLedger, mock
   MockPrincipleTreeLedgerAdapter.prototype = {};
 
   const mockLoadLedger = vi.fn();
-  const mockGetLedgerFilePath = vi.fn().mockReturnValue('/tmp/test-workspace/.state/principle_training_state.json');
+
   const mockAuditCandidateLedgerConsistency = vi.fn();
 
   return {
@@ -111,7 +111,7 @@ const { mockStateManager, mockAdapter, mockService, mockDb, mockLoadLedger, mock
     mockService,
     mockDb,
     mockLoadLedger,
-    mockGetLedgerFilePath,
+
     mockAuditCandidateLedgerConsistency,
     MockRuntimeStateManager,
     MockCandidateIntakeService,
@@ -154,11 +154,10 @@ vi.mock('@principles/core/runtime', async (importOriginal) => ({
   }),
 }));
 
-// PRI-443 Phase 5: loadLedger and getLedgerFilePathPublic now imported from
-// @principles/core/principle-tree-ledger (I/O module) instead of runtime barrel
+// Mock the canonical ledger read; the CLI now reports the SQLite path directly.
 vi.mock('@principles/core/principle-tree-ledger', () => ({
   loadLedger: mockLoadLedger,
-  getLedgerFilePathPublic: mockGetLedgerFilePath,
+
 }));
 
 vi.mock('../../src/resolve-workspace.js', () => ({
@@ -175,7 +174,7 @@ describe('pd candidate audit', () => {
     mockStateManager.initialize.mockResolvedValue(undefined);
     mockStateManager.close.mockResolvedValue(undefined);
     mockLoadLedger.mockReset();
-    mockGetLedgerFilePath.mockReturnValue('/tmp/test-workspace/.state/principle_training_state.json');
+
     mockAuditCandidateLedgerConsistency.mockReset();
     mockDb.clearRows();
 

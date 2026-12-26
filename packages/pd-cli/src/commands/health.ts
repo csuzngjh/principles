@@ -3,7 +3,7 @@
  *
  * Usage: pd health [--workspace <path>] [--json]
  *
- * Reads workspace/.pd/state.db and workspace/.state/principle_training_state.json
+ * Reads workspace/.pd/state.db
  * to provide Runtime health diagnostics.
  * Uses read models from @principles/core/runtime (no direct ledger access).
  */
@@ -15,7 +15,6 @@ import type { Command } from 'commander';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { PruningReadModel, PainChainReadModel, auditCandidateLedgerConsistency } from '@principles/core/runtime';
 import type { PainChainTrace } from '@principles/core/runtime';
-import { getLedgerFilePathPublic } from '@principles/core/principle-tree-ledger';
 import { assessConsole, type ConsoleHealthSection } from './health-console.js';
 import {
   createEvaluatorRuntimeContext,
@@ -418,8 +417,7 @@ export async function handleHealth(opts: HealthOptions = {}): Promise<void> {
 
   const generatedAt = new Date().toISOString();
   const pdDbPath = resolveStateDbPath(workspaceDir);
-  const ledgerStateDir = path.join(workspaceDir, '.state');
-  const ledgerPath = getLedgerFilePathPublic(ledgerStateDir);
+  const ledgerPath = pdDbPath;
 
   const pruningModel = new PruningReadModel({ workspaceDir });
   const healthSummary = pruningModel.getHealthSummary();

@@ -164,12 +164,3 @@ export function parseHybridLedger(raw: unknown): HybridLedgerStore {
     tree: parseTree(treeRaw),
   };
 }
-
-// --- Serializer ---
-
-export function serializeLedger(store: HybridLedgerStore): string {
-  return JSON.stringify({
-    ...store.trainingStore,
-    [TREE_NAMESPACE]: { ...store.tree, lastUpdated: new Date().toISOString() },
-  }, null, 2);
-}

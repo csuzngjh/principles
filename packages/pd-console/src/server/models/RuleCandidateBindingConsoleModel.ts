@@ -7,7 +7,7 @@ import {
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { openTrajectoryDbReadonly } from '@principles/core/trajectory-store';
-import { readLedgerFileState } from '@principles/core/principle-tree-ledger';
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import type { RuntimeStateManager, RuleCandidateBindingRequest, RuleCandidateBindingMutationResult, TaskRecord } from '@principles/core/runtime';
 import type {
   RuleBindingReviewView, RuleBindingQueueView, RuleBindingQueueItem, RuleBindingPainSourceView,
@@ -144,7 +144,7 @@ async function deriveResume(
 
 
 /** Uses the caller's ONE ledger snapshot: decidedAt + principle entry, no extra file read. */
-function boundPrincipleView(state: ReturnType<typeof readLedgerFileState>, lookup: { candidateId: string; principleId: string; revision: number }): RuleBindingBoundPrincipleView | null {
+function boundPrincipleView(state: ReturnType<typeof readLedgerState>, lookup: { candidateId: string; principleId: string; revision: number }): RuleBindingBoundPrincipleView | null {
   if (state.availability.status === 'unreadable') return null;
   const principle = Object.hasOwn(state.ledger.tree.principles, lookup.principleId) ? state.ledger.tree.principles[lookup.principleId] : undefined;
   if (!principle) return null;
@@ -226,7 +226,7 @@ export class RuleCandidateBindingConsoleModel {
    * principle entry / decidedAt come from the caller's single file snapshot.
    * bindingRevision rides along so the source-correction preview can anchor
    * its eligibility to the CURRENT binding (PRI-1048 R6 #4). */
-  private queueBinding(stateManager: RuntimeStateManager, ledgerState: ReturnType<typeof readLedgerFileState>, candidateId: string): { view: RuleBindingQueueBindingView; bindingRevision: number | null } {
+  private queueBinding(stateManager: RuntimeStateManager, ledgerState: ReturnType<typeof readLedgerState>, candidateId: string): { view: RuleBindingQueueBindingView; bindingRevision: number | null } {
     if (ledgerState.availability.status === 'unreadable') {
       return { view: { status: 'attention', reason: ledgerState.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' },
         bindingRevision: null };
@@ -308,7 +308,7 @@ export class RuleCandidateBindingConsoleModel {
       const entries = [...collected.values()].slice(0, MAX_QUEUE_ITEMS);
       const painLookup = this.painSources(entries.map(entry => entry.painId));
       const chainContext = buildChainContext(allTasks);
-      const ledgerState = readLedgerFileState(path.join(this.workspaceDir, '.state'));
+      const ledgerState = readLedgerState(path.join(this.workspaceDir, '.state'));
       const items: RuleBindingQueueItem[] = [];
       for (const entry of entries) {
         const diagnosisTask = chainContext.byId.get(entry.diagnosisTaskId) ?? null;
@@ -355,7 +355,7 @@ export class RuleCandidateBindingConsoleModel {
     try {
       const {stateManager} = handle;
       const ledger = this.ledger(stateManager);
-      const ledgerState = readLedgerFileState(path.join(this.workspaceDir, '.state'));
+      const ledgerState = readLedgerState(path.join(this.workspaceDir, '.state'));
       if (ledgerState.availability.status === 'unreadable') {
         return { ok: false, reason: ledgerState.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable',
           nextAction: '原则记录暂不可读，无法判断已有历史。无需手动关联。' };

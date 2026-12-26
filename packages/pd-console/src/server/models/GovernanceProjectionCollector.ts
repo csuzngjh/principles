@@ -1,3 +1,4 @@
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -448,18 +449,17 @@ export class GovernanceProjectionCollector {
 
   private readPrinciple(principleId: string, issues: DataQualityIssue[]): GovernanceFacts['principle'] {
     return GovernanceProjectionCollector.principleFactFromLedger(
-      GovernanceProjectionCollector.parsePrincipleLedgerFile(this.workspaceDir), principleId, issues,
+      GovernanceProjectionCollector.readPrincipleLedger(this.workspaceDir), principleId, issues,
     );
   }
 
-  /** Reads and JSON-parses the principle ledger file (shared by single + batch collectors). */
-  static parsePrincipleLedgerFile(workspaceDir: string): unknown {
-    const ledgerPath = path.join(workspaceDir, '.state', 'principle_training_state.json');
-    try {
-      return JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
-    } catch {
+  /** Reads the canonical principle ledger (shared by single + batch collectors). */
+  static readPrincipleLedger(workspaceDir: string): unknown {
+    const state = readLedgerState(path.join(workspaceDir, '.state'));
+    if (state.availability.status === 'unreadable') {
       throw new GovernanceProjectionCollectionError('principle_not_found', 'check_principle_ledger');
     }
+    return state.ledger;
   }
 
   /** Extracts the principles record from a parsed ledger; null when the tree is absent/malformed. */

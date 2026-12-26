@@ -1,3 +1,4 @@
+import { corruptLedgerFixture, seedLedgerFixture } from "../sqlite-ledger-fixture.js";
 /**
  * PRI-1146 P1-01 — trusted-context telemetry through the REAL production entries.
  *
@@ -279,14 +280,14 @@ function writeConfig(workspaceDir: string): void {
 function corruptLedger(workspaceDir: string): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), '{ this is not json', 'utf8');
+  corruptLedgerFixture(stateDir);
 }
 
 /** Restore a readable (empty) ledger so post-router intake can succeed. */
 function repairLedger(workspaceDir: string): void {
   const stateDir = path.join(workspaceDir, '.state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'principle_training_state.json'), '{}', 'utf8');
+  seedLedgerFixture(stateDir, {});
 }
 
 async function seedDiagnosticianTask(workspaceDir: string, painId: string, status: 'pending' | 'failed'): Promise<string> {

@@ -17,7 +17,7 @@ import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact
 export const MAX_APPROVED_RULE_REVISION_FEEDBACK_LENGTH = 4000;
 export interface ApprovedRuleRevisionLedger extends CandidateIdentityPort {
   /** Canonical ledger lock held until the synchronous SQLite CAS returns. */
-  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T): T;
+  withLockedRuleCandidateIdentity<T>(candidateId: string, operation: (identity: CandidatePrincipleIdentityResolution) => T, connection?: RuntimeStateManager['connection']): T;
 }
 interface RevisionBaseArgs {
   readonly stateManager: RuntimeStateManager;
@@ -211,7 +211,7 @@ export async function reviseApprovedRuleOnce(args: ReviseApprovedRuleOnceArgs): 
       approvalId: target.approval.approvalId, artifactDigest: target.artifactDigest, controlVersion: args.expectedControlVersion,
       tasks: [target.scribe, target.artificer, target.evaluator, target.rollout], artificerTaskId: target.artificer.taskId,
       diagnosticJson: createPITaskDiagnosticJson(metadata) });
-  });
+  }, args.stateManager.connection);
   if (!committed) {
     const current = await args.stateManager.getTask(target.artificer.taskId);
     const same = current && hydratePITaskRecord(current)?.approvedRuleRevisions?.find(row => row.causeId === causeId);
