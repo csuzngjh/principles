@@ -310,13 +310,6 @@ export class OwnerBriefRunner extends BasePeerRunner<OwnerBriefContext, OwnerBri
     task: TaskRecord,
     contextHash: string,
   ): Promise<OwnerBriefRunnerResult> {
-    try {
-      this.subjectReader.assertCurrent?.(taskId);
-      await this.stateManager.updateRunOutput(runId, JSON.stringify({ digest: contextHash, origin: output.brief.origin }));
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, { runId, errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr) });
-      throw updateErr;
-    }
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
     const resultRef = `${this.config.resultRefPrefix}://${runId}`;
@@ -326,6 +319,7 @@ export class OwnerBriefRunner extends BasePeerRunner<OwnerBriefContext, OwnerBri
         fence: this.requireLeaseFence(),
         runId,
         resultRef,
+        outputPayload: JSON.stringify({ digest: contextHash, origin: output.brief.origin }),
         artifact: {
           artifactId,
           artifactKind: 'owner_brief',
@@ -364,7 +358,7 @@ export class OwnerBriefRunner extends BasePeerRunner<OwnerBriefContext, OwnerBri
       });
     }
     this.states.delete(taskId);
-    this.emitEvent('task_succeeded', taskId, { attemptCount: task.attemptCount, resultRef });
+    this.emitEvent('task_succeeded', taskId, { attemptCount: task.attemptCount, resultRef }, true);
     return { status: 'succeeded', taskId, runId, artifactId, resultRef, contextHash, output, attemptCount: task.attemptCount };
   }
 

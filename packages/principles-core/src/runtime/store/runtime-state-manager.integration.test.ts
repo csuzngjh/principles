@@ -100,7 +100,7 @@ describe('RuntimeStateManager task/run truth alignment', () => {
     expect(run0.endedAt).toBeTruthy();
     expect(run0.reason).toBe('task_completed');
     // SPEC §5.3: the fenced terminal writer owns task/run STATUS only. The
-    // runner writes the run's output payload separately (updateRunOutput);
+    // runner publishes the authoritative run output with its artifact;
     // the durable completion reference lives on the task row.
     expect(run0.outputRef).toBeUndefined();
     const task = await mgr.getTask('task-succeeded');
@@ -132,22 +132,25 @@ describe('RuntimeStateManager task/run truth alignment', () => {
       const current = { taskId, owner, leaseGeneration: second.leaseGeneration };
       telemetry.mockClear();
 
-      await expect(mgr.updateRunOutput(first.runId, '{"late":true}', original))
-        .rejects.toMatchObject({ category: 'lease_conflict', details: undefined });
-      await expect(cold.updateRunOutput(first.runId, '{"wrongRun":true}', current))
+      const time = new Date().toISOString();
+      const artifact = { artifactId: 'fixture-capture', artifactKind: 'principle' as const, sourceTaskId: taskId, lineageArtifactIds: [], validationStatus: 'pending' as const, contentJson: '{}', createdAt: time, updatedAt: time };
+      await expect(mgr.commitPIArtifactAndFinalize({ fence: original, runId: first.runId, outputPayload: '{"late":true}', resultRef: 'fixture://stale', artifact }))
         .rejects.toMatchObject({ category: 'lease_conflict' });
+      await expect(cold.commitPIArtifactAndFinalize({ fence: current, runId: first.runId, outputPayload: '{"wrongRun":true}', resultRef: 'fixture://wrong-run', artifact }))
+        .rejects.toMatchObject({ category: 'lease_conflict' });
+      expect(await cold.piArtifactStore.getArtifactById(artifact.artifactId)).toBeNull();
       expect(await cold.runStore.getRun(first.runId)).toEqual(abandoned);
       expect(telemetry).not.toHaveBeenCalled();
 
       const outputPayload = '{"winner":true}';
-      expect(await cold.updateRunOutput(second.runId, outputPayload, current)).toMatchObject({
-        outputPayload, executionStatus: 'succeeded', reason: 'output_captured',
+      await cold.commitPIArtifactAndFinalize({
+        fence: current, runId: second.runId, resultRef: 'fixture://successful-publication', outputPayload,
+        artifact: { artifactId: 'fixture-capture', artifactKind: 'principle', sourceTaskId: taskId, lineageArtifactIds: [], validationStatus: 'pending', contentJson: outputPayload, createdAt: time, updatedAt: time },
       });
-      expect((await cold.getTask(taskId))?.status).toBe('leased');
-      expect(telemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      expect((await cold.getTask(taskId))?.status).toBe('succeeded');
+      expect(telemetry.mock.calls.filter(([event]) => event.eventType === 'run_completed')).toEqual([[expect.objectContaining({
         eventType: 'run_completed', payload: expect.objectContaining({ runId: second.runId }),
-      }));
-      await cold.markTaskSucceeded(taskId, 'commit://successful-capture', current, second.runId);
+      })]]);
       expect(await cold.runStore.getRun(second.runId)).toMatchObject({
         outputPayload, executionStatus: 'succeeded', reason: 'task_completed',
       });

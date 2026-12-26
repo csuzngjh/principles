@@ -108,7 +108,7 @@ export function installDiagnosticianCommitMock(
       updatedAt: string;
     };
   }) => {
-    const updateOutput = stateManager.updateRunOutput as RuntimeStateManager['updateRunOutput'] | undefined;
+    const updateOutput = stateManager.updateRunOutput as ((runId: string, payload: string, fence?: LeaseFence) => Promise<unknown>) | undefined;
     if (updateOutput) await updateOutput(input.runId, JSON.stringify((input.commit as { output?: unknown }).output ?? null), input.fence);
     const commit = await options.commit(input.commit);
     const resultRef = input.resultRef ?? `commit://${commit.commitId}`;
@@ -134,7 +134,9 @@ export function installPIArtifactCommitMock(
 ): void {
   manager.commitPIArtifactAndFinalize = vi.fn(async (input) => {
     if (input.outputPayload !== undefined) {
-      await manager.updateRunOutput(input.runId, input.outputPayload);
+      // runtime-contract-exempt: ERR-001 — fixture-only mock output spy; no production runtime data crosses this cast.
+      const sink = (manager as unknown as Record<string, unknown>).updateRunOutput as ((runId: string, payload: string, fence?: LeaseFence) => Promise<unknown>) | undefined;
+      await sink?.(input.runId, input.outputPayload, input.fence);
     }
     const artifact = await artifactStore.upsertArtifact(input.artifact);
     const task = await manager.markTaskSucceeded(input.fence.taskId, input.resultRef, input.fence, input.runId);
@@ -150,7 +152,9 @@ export function installVerdictCommitMock(manager: RuntimeStateManager, artifactS
     if (!entry || entry.fence.owner !== input.fence.owner || entry.fence.leaseGeneration !== input.fence.leaseGeneration) {
       throw new Error('verdict lease mismatch');
     }
-    await manager.updateRunOutput?.(input.runId, input.outputPayload);
+    // runtime-contract-exempt: ERR-001 — fixture-only mock output spy; no production runtime data crosses this cast.
+    const sink = (manager as unknown as Record<string, unknown>).updateRunOutput as ((runId: string, payload: string) => Promise<unknown>) | undefined;
+    await sink?.(input.runId, input.outputPayload);
     await artifactStore.upsertArtifact(input.artifact);
     if (manager.updateTaskDiagnosticJson) await manager.updateTaskDiagnosticJson(input.fence.taskId, input.diagnosticJson);
     else await manager.updateTask?.(input.fence.taskId, { diagnosticJson: input.diagnosticJson });

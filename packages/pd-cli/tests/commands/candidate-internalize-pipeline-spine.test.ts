@@ -150,7 +150,7 @@ async function seedCandidate(
     idempotencyKey: `idem-${taskId}`,
   });
   await sm.markTaskSucceeded(taskId, `artifact://${commitResult.artifactId}`, fence, runId);
-  await sm.updateRunOutput(runId, JSON.stringify(output));
+  await sm.runStore.updateRun(runId, { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
   const candidates = await sm.getCandidatesByTaskId(taskId);
   const candidate = candidates[0];
   if (!candidate) throw new Error('No candidate produced by diagnostician committer');

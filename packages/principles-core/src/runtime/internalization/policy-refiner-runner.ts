@@ -30,7 +30,6 @@ import type { RulePolicyArtifactContent } from './rule-policy/policy-artifact.js
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import { policyArtifactContent, STRICTNESS_TRIGGER_BUDGETS, type GenerationReport, type WorkspaceStrictness } from './artificer-policy-generation.js';
 import { WAIVER_REASON_MAX } from './rule-policy/mode-declaration.js';
-import type { FactRequestRecorder } from '../store/rule-policy/sqlite-fact-request-store.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -93,8 +92,6 @@ export type PolicyRefinerRunnerResult = PeerRunnerResult<PolicyRefinerRunnerOutp
 
 export interface PolicyRefinerRunnerDeps extends PeerRunnerDeps {
   readonly refinerEvidence: PolicyRefinerInputProvider;
-  /** Durable Fact_Request write port. Production composition injects the state.db store. */
-  readonly factRequests?: FactRequestRecorder;
 }
 
 export interface PolicyRefinerRunnerOptions extends PeerRunnerOptions {
@@ -161,7 +158,6 @@ function sameLabelCaseSet(left: readonly PolicyRefinerLabelCase[], right: readon
 
 export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, PolicyRefinerRunnerOutput> {
   private readonly refinerEvidence: PolicyRefinerInputProvider;
-  private readonly factRequests: FactRequestRecorder | undefined;
   private readonly generationStates = new Map<string, PolicyRefinerGenerationState>();
 
   constructor(deps: PolicyRefinerRunnerDeps, options: PolicyRefinerRunnerOptions) {
@@ -173,7 +169,6 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       effectiveConfig: options.effectiveConfig,
     });
     this.refinerEvidence = deps.refinerEvidence;
-    this.factRequests = deps.factRequests;
   }
 
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
@@ -408,34 +403,19 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
     contextHash: string,
     context: PolicyRefinerContext,
   ): Promise<PeerRunnerResult<PolicyRefinerRunnerOutput>> {
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
     if (isNoChangeOutput(output)) {
-      if (output.factRequest !== null && this.factRequests !== undefined) {
-        // Requirement 21: a Refiner factRequest is the same information-need
-        // record as an Artificer fact_unavailable, keyed by the policy's principle.
-        await this.factRequests.recordFactRequest({
-          observe: output.factRequest.observe,
-          why: output.factRequest.why,
-          possibleSource: output.factRequest.possibleSource,
-          principleId: context.input.currentPolicy.principleId,
-        });
-      }
       const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-      await this.markSucceededFenced(taskId, resultRef);
+      await this.stateManager.settleStageWithoutArtifact({
+        fence: this.requireLeaseFence(), runId, outputPayload: JSON.stringify(output),
+        settlement: { status: 'succeeded', resultRef },
+        ...(output.factRequest !== null
+          ? { factRequest: { ...output.factRequest, principleId: context.input.currentPolicy.principleId } } : {}),
+      });
       this.emitEvent('no_change', taskId, {
         runId,
         hasFactRequest: output.factRequest !== null,
-      });
-      this.emitEvent('task_succeeded', taskId, { attemptCount: task.attemptCount, resultRef });
+      }, true);
+      this.emitEvent('task_succeeded', taskId, { attemptCount: task.attemptCount, resultRef }, true);
       return {
         status: 'succeeded',
         taskId,
@@ -477,6 +457,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
         fence: this.requireLeaseFence(),
         runId,
         resultRef,
+        outputPayload: JSON.stringify(output),
         artifact: {
           artifactId,
           artifactKind: 'principle',
@@ -518,8 +499,8 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       artifactId,
       ruleId: output.ruleId,
       versionSequence: output.meta.versionSequence,
-    });
-    this.emitEvent('task_succeeded', taskId, { attemptCount: task.attemptCount, resultRef });
+    }, true);
+    this.emitEvent('task_succeeded', taskId, { attemptCount: task.attemptCount, resultRef }, true);
     return {
       status: 'succeeded',
       taskId,

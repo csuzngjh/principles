@@ -478,7 +478,7 @@ describe('PRI-708 P0-B durable recovery through the run-once entry', () => {
     const craftOwner = 'craft';
     const crafted = await sm.acquireLeaseDetailed({ taskId: ROLL_ID_SEED, owner: craftOwner, runtimeKind: 'test-double' });
     const runId = crafted.runId;
-    await sm.updateRunOutput(runId, JSON.stringify(rolloutNeedsRevisionPayload(ROLL_ID_SEED, EVAL_ART)));
+    await sm.runStore.updateRun(runId, { outputPayload: JSON.stringify(rolloutNeedsRevisionPayload(ROLL_ID_SEED, EVAL_ART)), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
     await sm.releaseLease({ taskId: ROLL_ID_SEED, owner: craftOwner, leaseGeneration: crafted.leaseGeneration });
     const raw = await sm.getTask(ROLL_ID_SEED);
     const pi = hydratePITaskRecord(raw!)!;

@@ -129,6 +129,7 @@ describe('fenced lifecycle guards (real SQLite)', () => {
       fence,
       runId,
       resultRef: `policy_refiner://${runId}`,
+      outputPayload: '{}',
       artifact: {
         artifactId: 'pi-art-atomic-success',
         artifactKind: 'principle',
@@ -156,6 +157,7 @@ describe('fenced lifecycle guards (real SQLite)', () => {
       fence,
       runId,
       resultRef: `policy_refiner://${runId}`,
+      outputPayload: '{}',
       artifact: {
         artifactId: 'pi-art-atomic-stale',
         artifactKind: 'principle',

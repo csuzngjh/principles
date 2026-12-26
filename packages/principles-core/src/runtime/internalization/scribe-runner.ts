@@ -20,8 +20,7 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  *   4. startRun with outputSchemaRef: 'scribe-output'
  *   5. pollUntilTerminal
  *   6. fetchOutput → validate as unknown → cast to ScribeOutputV1
- *   7. fenced updateRunOutput → persist serialized output
- *   8. atomically commit PIArtifact and task/run success with scribe:// resultRef
+ *   7. atomically commit validated output, PIArtifact and task/run success with scribe:// resultRef
  *
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  * @see BasePeerRunner in runner/base-peer-runner.ts
@@ -1070,11 +1069,12 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       taskId,
       task.diagnosticJson,
       { diagnosticJson: JSON.stringify(parsed) },
+      { expectedStatus: 'succeeded', expectedLeaseGeneration: this.requireLeaseFence().leaseGeneration },
     );
     if (!updated) {
       this.emitEvent('last_validator_errors_cleanup_conflict', taskId, {
         reason: 'cas_lost_to_concurrent_writer',
-      });
+      }, true);
     }
   }
 
@@ -1111,9 +1111,6 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       return privateDraftWait(task);
     }
 
-    // PRI-1047 修复 A: 成功后清理上一轮 validator 拒绝记录。
-    await this.clearLastValidatorErrorsOnSuccess(taskId, task);
-
     // SIA v1.2 (SPEC §8.2 / §8.3): with intent anchoring enabled the server
     // assembles the authoritative V2 contract from Stage A's artifact. An
     // incomplete V2 is a HARD failure here — never a silent downgrade to V1.
@@ -1121,21 +1118,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       ? this.assembleStrategicContract(taskId, output, context)
       : output;
 
-    // Capture diagnostic output only while this acquisition owns the task.
     const fence = this.requireLeaseFence();
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput), fence);
-    } catch (updateErr) {
-      if (updateErr instanceof PDRuntimeError && updateErr.category === 'lease_conflict') {
-        return this.stalePublicationResult(task, runId, 'output capture');
-      }
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
     // Resolve lineage artifact IDs
     let lineageArtifactIds: string[] = [];
     let lineageHasRejected = false;
@@ -1170,8 +1153,8 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
     // would keep the Owner's bounded binding revision (reviseRuleBindingOnce)
     // refused with task_lease_present forever.
     const parkForOwnerIdentityAction = async (reason: string, nextAction: string): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>> => {
-      await this.stateManager.updateTask(taskId, { status: 'needs_human_review', leaseOwner: null, leaseExpiresAt: null });
-      this.emitEvent('identity_preflight_blocked', taskId, { reason, nextAction });
+      await this.stateManager.markTaskNeedsHumanReview({ taskId, fence, runId, failureReason: reason });
+      this.emitEvent('identity_preflight_blocked', taskId, { reason, nextAction }, true);
       return { status: 'failed', taskId, errorCategory: 'input_invalid', failureReason: reason, attemptCount: task.attemptCount };
     };
     if (identity?.status === 'resolved' && hydratePITaskRecord(task)?.channel === 'code_tool_hook'
@@ -1225,6 +1208,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
         fence,
         runId,
         resultRef,
+        outputPayload: JSON.stringify(finalOutput),
         artifact: {
           artifactId,
           artifactKind: 'principle',
@@ -1253,12 +1237,21 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       });
     }
 
+    try {
+      await this.clearLastValidatorErrorsOnSuccess(taskId, task);
+    } catch (error) {
+      this.emitEvent('last_validator_errors_cleanup_conflict', taskId, {
+        reason: 'post_commit_cleanup_failed',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }, true);
+    }
+
     this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       principleTitle: finalOutput.principleDraft.title,
       ...(stampedPrincipleId !== null ? { sourcePrincipleId: stampedPrincipleId } : {}),
-    });
+    }, true);
 
     return {
       status: 'succeeded',

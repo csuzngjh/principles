@@ -202,7 +202,7 @@ function spySplitPipelineSuccess(ws: WorkerWorkspace): { calls: string[] } {
         // Match DiagRouterRunner's persisted contract: updateRunOutput marks
         // this lease-created run succeeded with the schema-valid payload
         // before the committer links its artifact/candidates to sourceRunId.
-        await self.stateManager.updateRunOutput(runId, JSON.stringify(fakeDiagnosis(taskId)));
+        await self.stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(fakeDiagnosis(taskId)), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
         const committer = new SqliteDiagnosticianCommitter(connection);
         await committer.commit({ runId, taskId, output: fakeDiagnosis(taskId), idempotencyKey: `${taskId}:${runId}` });
       } finally {

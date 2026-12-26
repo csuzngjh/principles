@@ -101,7 +101,7 @@ async function open(workspaceDir: string) {
 it.each([
   { revisionCount: 0, boundary: 'artifact publication' },
   { revisionCount: 1, boundary: 'artifact publication' },
-  { revisionCount: 0, boundary: 'output capture' },
+  { revisionCount: 0, boundary: 'before publication' },
 ] as const)('Scribe $boundary with revision $revisionCount cannot overwrite the successful retry', async ({ revisionCount, boundary }) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-scribe-cold-publication-'));
   const network = vi.fn(() => { throw new Error('No external provider in this fixture'); });
@@ -115,6 +115,7 @@ it.each([
   try {
     await seed(a, revisionCount);
     const retryA = vi.spyOn(a, 'markTaskRetryWait');
+    const first = scribe(a, WAITING_WRITER);
     // Both spies pause the same publication seam in old and fixed code, so the
     // test fails against the old separate writer instead of waiting forever.
     if (boundary === 'artifact publication') {
@@ -133,14 +134,13 @@ it.each([
         return upsert(artifact);
       });
     } else {
-      const update = a.updateRunOutput.bind(a);
-      vi.spyOn(a, 'updateRunOutput').mockImplementation(async (...input) => {
-        arrived.resolve(input[0]);
+      const succeed = first.runner.succeedTask.bind(first.runner);
+      vi.spyOn(first.runner, 'succeedTask').mockImplementation(async (...input) => {
+        arrived.resolve(input[1]);
         await release.promise;
-        return update(...input);
+        return succeed(...input);
       });
     }
-    const first = scribe(a, WAITING_WRITER);
     workA = first.runner.run(SCRIBE);
     const staleRun = await Promise.race([
       arrived.promise,
@@ -172,12 +172,8 @@ it.each([
       lineageArtifactIds: [PHILOSOPHER_ART], validationStatus: 'pending',
     })]);
     const oldRun = await b.runStore.getRun(staleRun);
-    if (boundary === 'output capture') {
-      expect(oldRun).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired' });
-      expect(oldRun?.outputPayload ?? null).toBeNull();
-    } else {
-      expect(oldRun).toMatchObject({ reason: 'output_captured', outputPayload: expect.stringContaining(WAITING_WRITER) });
-    }
+    expect(oldRun).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired' });
+    expect(oldRun?.outputPayload ?? null).toBeNull();
 
     vi.setSystemTime(Date.now() + 1);
     release.resolve(undefined);

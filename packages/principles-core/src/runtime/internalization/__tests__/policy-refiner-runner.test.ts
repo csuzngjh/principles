@@ -178,13 +178,20 @@ async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerIn
       updatedAt: '2026-12-08T12:00:00.000Z',
     })),
   };
+  manager.settleStageWithoutArtifact = vi.fn(async (input: Parameters<RuntimeStateManager['settleStageWithoutArtifact']>[0]) => {
+    if (input.factRequest) await factRequests.recordFactRequest(input.factRequest);
+    if (input.settlement.status === 'succeeded') {
+      return manager.markTaskSucceeded(input.fence.taskId, input.settlement.resultRef, input.fence, input.runId);
+    }
+    return manager.markTaskNeedsHumanReview({ taskId: input.fence.taskId, fence: input.fence, runId: input.runId,
+      failureReason: input.settlement.reason, diagnosticJson: input.settlement.diagnosticJson });
+  });
   const runner = new PolicyRefinerRunner({
     stateManager: manager,
     runtimeAdapter,
     eventEmitter: { emitTelemetry: vi.fn() },
     artifactStore,
     refinerEvidence: evidenceProvider ?? provider(evidence),
-    factRequests,
   }, { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 1, timeoutMs: 1000 });
   return { runner, artifactStore, starts, manager, factRequests };
 }

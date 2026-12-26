@@ -912,7 +912,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       const disabled = new PainSignalBridge({ stateManager, runner, intakeService: service({}), ledgerAdapter: adapter, autoIntakeEnabled: true });
       expect((await disabled.executePendingDiagnosis({ taskId: topId })).status).toBe('failed');
       for (const rejected of [{ ...output, confidence: 0.3 }, { ...output, evidence: [] }]) {
-        await stateManager.updateRunOutput(runId, JSON.stringify(rejected));
+        await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(rejected), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
         const result = await bridge.executePendingDiagnosis({ taskId: topId });
         expect(result.status).toBe('failed');
         expect(result.candidateOutcomes).toBeUndefined();

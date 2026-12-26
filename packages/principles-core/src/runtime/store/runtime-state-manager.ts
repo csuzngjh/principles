@@ -31,6 +31,7 @@ import type { LeaseFence } from './lifecycle/lease-fence.js';
 import { assertAcquiredLeaseRun } from './lifecycle/lease-run-binding.js';
 import { assertCurrentVerdictInput, assertVerdictAuthority, type VerdictAuthority } from './lifecycle/verdict-authority.js';
 import { SqliteFencedTaskLifecycle } from './lifecycle/fenced-task-writer.js';
+import { SqliteFactRequestStore, type FactRequestWrite } from './rule-policy/sqlite-fact-request-store.js';
 import type { RetryPolicy, RetryPolicyConfig } from './lifecycle/retry-policy.js';
 import type { RecoverySweep, RecoveryResult } from './lifecycle/recovery-sweep.js';
 import type { PDErrorCategory } from '../error-categories.js';
@@ -573,8 +574,8 @@ export class RuntimeStateManager {
   }
 
   /**
-   * ONE transaction for a policy-refiner candidate publication:
-   *   fence CAS → pi_artifacts upsert → task/run success.
+   * ONE transaction for an ordinary stage publication:
+   *   fence/run binding → pi_artifacts upsert → authoritative output + task/run success.
    *
    * The candidate artifact and terminal task state must never diverge: if the
    * lease fence is stale, SQLite rolls back both writes. No caller-side
@@ -586,10 +587,12 @@ export class RuntimeStateManager {
     runId: string;
     resultRef: string;
     artifact: PIArtifactRecord;
-    /** Optional during migration of runners that previously captured output separately. */
-    outputPayload?: string;
+    outputPayload: string;
   }): Promise<{ artifact: PIArtifactRecord; task: TaskRecord; resultRef: string }> {
     this.assertInitialized();
+    if (typeof input.outputPayload !== 'string') {
+      throw new PDRuntimeError('input_invalid', 'Atomic artifact publication requires its run output');
+    }
     if (input.artifact.sourceTaskId !== input.fence.taskId) {
       throw new PDRuntimeError(
         'input_invalid',
@@ -627,10 +630,45 @@ export class RuntimeStateManager {
       },
     });
 
-    if (input.outputPayload !== undefined) {
-      this.emitCommittedRunOutput(input.fence.taskId, input.runId, input.outputPayload);
-    }
+    this.emitCommittedRunOutput(input.fence.taskId, input.runId, input.outputPayload);
     return { ...outcome, resultRef: input.resultRef };
+  }
+
+  /** Settle a validated no_change or unsupported result and any requested fact in one state.db unit. */
+  async settleStageWithoutArtifact(input: {
+    fence: LeaseFence;
+    runId: string;
+    outputPayload: string;
+    settlement: { status: 'succeeded'; resultRef: string }
+      | { status: 'needs_human_review'; reason: string; diagnosticJson?: string; expectedDiagnosticJson?: string | null };
+    factRequest?: FactRequestWrite;
+  }): Promise<TaskRecord> {
+    this.assertInitialized();
+    if (typeof input.outputPayload !== 'string') {
+      throw new PDRuntimeError('input_invalid', 'Artifact-free stage settlement requires its validated run output');
+    }
+    const db = this._connection.getDb();
+    const task = await this._taskStore.commitWriteUnit(() => {
+      assertAcquiredLeaseRun(db, input.fence, input.runId);
+      if (input.settlement.status === 'needs_human_review' && input.settlement.expectedDiagnosticJson !== undefined) {
+        const row = db.prepare('SELECT 1 FROM tasks WHERE task_id = ? AND diagnostic_json IS ?')
+          .get(input.fence.taskId, input.settlement.expectedDiagnosticJson);
+        if (row === undefined) throw new PDRuntimeError('execution_failed', 'Review metadata changed before settlement');
+      }
+      if (input.factRequest !== undefined) new SqliteFactRequestStore(this._connection).recordFactRequest(input.factRequest);
+      const common = { fence: input.fence, runId: input.runId, errorCategory: null, outputPayload: input.outputPayload };
+      return input.settlement.status === 'succeeded'
+        ? this.fencedLifecycle.markSucceededSync({ ...common, resultRef: input.settlement.resultRef })
+        : this.fencedLifecycle.markNeedsHumanReviewSync({ ...common, failureReason: input.settlement.reason,
+          ...(input.settlement.diagnosticJson === undefined ? {} : { diagnosticJson: input.settlement.diagnosticJson }) });
+    });
+    const event = { traceId: input.fence.taskId, timestamp: new Date().toISOString(), sessionId: input.fence.owner,
+      payload: { taskId: input.fence.taskId, runId: input.runId, leaseGeneration: input.fence.leaseGeneration,
+        ...(input.settlement.status === 'succeeded' ? { resultRef: task.resultRef } : { reason: input.settlement.reason }) } };
+    if (input.settlement.status === 'succeeded') this.emitCommittedTelemetry({ eventType: 'task_succeeded', ...event });
+    else this.emitCommittedTelemetry({ eventType: 'task_needs_human_review', ...event });
+    this.emitCommittedRunOutput(input.fence.taskId, input.runId, input.outputPayload);
+    return task;
   }
 
   /** Prepare a validated machine verdict without claiming stage completion.
@@ -732,35 +770,6 @@ export class RuntimeStateManager {
   ): Promise<TaskRecord> {
     this.assertInitialized();
     return this._taskStore.standaloneWriteUnit(() => this.fencedLifecycle.applyDiagnosticJson(fence, mutate));
-  }
-
-  /**
-   * Write output payload to a run record.
-   * Per D-04: DiagnosticianOutputV2 JSON serialized into RunRecord.outputPayload.
-   */
-  async updateRunOutput(runId: string, outputPayload: string, fence?: LeaseFence): Promise<RunRecord> {
-    this.assertInitialized();
-    const now = new Date().toISOString();
-
-    const output = {
-      outputPayload,
-      executionStatus: 'succeeded' as const,
-      endedAt: now,
-      reason: 'output_captured',
-    };
-    const updated = fence === undefined
-      ? await this._runStore.updateRun(runId, output)
-      : await this._runStore.updateRun(runId, output, fence);
-
-    this.emitter.emitTelemetry({
-      eventType: 'run_completed',
-      traceId: updated.taskId,
-      timestamp: now,
-      sessionId: 'runner',
-      payload: { runId, taskId: updated.taskId, outputPayloadSize: outputPayload.length },
-    });
-
-    return updated;
   }
 
   /**

@@ -108,7 +108,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('dreamer_candidate_generated'),
   Type.Literal('dreamer_cancel_run_failed'),
   Type.Literal('dreamer_output_extraction_failed'),
-  Type.Literal('dreamer_update_output_failed'),
   Type.Literal('dreamer_raw_output_snapshot_failed'),
   Type.Literal('dreamer_context_partial'),
   Type.Literal('dreamer_focused_recommendation_unavailable'),
@@ -162,7 +161,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('artificer_task_failed'),
   Type.Literal('artificer_implementation_plan_generated'),
   Type.Literal('artificer_cancel_run_failed'),
-  Type.Literal('artificer_update_output_failed'),
   Type.Literal('artificer_raw_output_snapshot_failed'),
   Type.Literal('artificer_dependency_not_succeeded'),
   Type.Literal('artificer_lineage_resolve_failed'),
@@ -183,7 +181,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('policy_refiner_task_retried'),
   Type.Literal('policy_refiner_task_failed'),
   Type.Literal('policy_refiner_cancel_run_failed'),
-  Type.Literal('policy_refiner_update_output_failed'),
   Type.Literal('policy_refiner_raw_output_snapshot_failed'),
   Type.Literal('policy_refiner_wrong_task_kind'),
   Type.Literal('policy_refiner_output_extraction_failed'),
@@ -217,7 +214,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('owner_brief_agent_draft_inserted'),
   Type.Literal('owner_brief_diag_llm_rate_limit_degraded'),
   Type.Literal('owner_brief_task_succeeded'),
-  Type.Literal('owner_brief_update_output_failed'),
   Type.Literal('owner_brief_artifact_write_failed'),
   Type.Literal('owner_brief_templated_fallback'),
   Type.Literal('owner_brief_rewrite_requested'),
@@ -279,7 +275,6 @@ export const TelemetryEventType = Type.Union([
   // before validation (glm-5.3-flash structured-output path evidence).
   Type.Literal('scribe_intent_contract_string_normalized'),
   Type.Literal('scribe_cancel_run_failed'),
-  Type.Literal('scribe_update_output_failed'),
   Type.Literal('scribe_raw_output_snapshot_failed'),
   // SPEC-PRI-1047: scribe consumed (or suppressed) the previous attempt's
   // validator rejections; anchoring material unavailable; success cleanup CAS.

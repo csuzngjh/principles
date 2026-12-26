@@ -243,19 +243,26 @@ export class RolloutReviewerRunner {
     return this.phase;
   }
 
+  // eslint-disable-next-line @typescript-eslint/max-params -- a post-commit observer cannot invalidate the already committed verdict
   private emitRolloutReviewerEvent(
     eventType: string,
     taskId: string,
     payload: Record<string, unknown>,
+    committed = false,
   ): void {
-    this.eventEmitter.emitTelemetry({
-      eventType: eventType as TelemetryEvent['eventType'],
-      traceId: taskId,
-      timestamp: new Date().toISOString(),
-      sessionId: this.resolvedOptions.owner,
-      agentId: this.resolvedOptions.agentId,
-      payload,
-    });
+    try {
+      this.eventEmitter.emitTelemetry({
+        eventType: eventType as TelemetryEvent['eventType'],
+        traceId: taskId,
+        timestamp: new Date().toISOString(),
+        sessionId: this.resolvedOptions.owner,
+        agentId: this.resolvedOptions.agentId,
+        payload,
+      });
+    } catch (error) {
+      if (!committed) throw error;
+      console.warn('[PD] Publication committed; telemetry delivery failed', taskId, error instanceof Error ? error.message : String(error));
+    }
   }
 
   async run(taskId: string): Promise<RolloutReviewerRunnerResult> {
@@ -731,7 +738,7 @@ export class RolloutReviewerRunner {
       reviewDecision: ctx.output.review.decision,
       reviewConfidence: ctx.output.review.confidence,
       ...(effect.dispatchArtifactId ? { dispatchedArtifactId: effect.dispatchArtifactId } : {}),
-    });
+    }, true);
 
     this.phase = RunnerPhase.Completed;
     return RolloutReviewerRunner.buildSucceededResult(ctx, artifactId, resultRef);
@@ -1112,10 +1119,6 @@ export class RolloutReviewerRunner {
     reason: string,
     review: { runId: string; detail?: string; intentApplied?: boolean; ownerResolutionId?: string },
   ): Promise<void> {
-    this.emitRolloutReviewerEvent('rollout_reviewer_task_needs_human_review', taskId, {
-      reason,
-      nextAction: 'owner_inspect_retry_or_archive',
-    });
     try {
       // PRI-629: status + humanReviewContext 同一次 task-row mutation 原子落库。
       const raw = await this.stateManager.getTask(taskId);
@@ -1151,6 +1154,10 @@ export class RolloutReviewerRunner {
       });
       throw err;
     }
+    this.emitRolloutReviewerEvent('rollout_reviewer_task_needs_human_review', taskId, {
+      reason,
+      nextAction: 'owner_inspect_retry_or_archive',
+    }, true);
   }
 
   /** B: 读取已持久化的 revision intent (无 → null;旧形状缺 status 视为 applied) */
@@ -1430,7 +1437,7 @@ export class RolloutReviewerRunner {
       reviewConfidence: output.review.confidence,
       resumedFromCompletionIntent: true,
       ...(effect.dispatchArtifactId ? { dispatchedArtifactId: effect.dispatchArtifactId } : {}),
-    });
+    }, true);
     this.phase = RunnerPhase.Completed;
     return RolloutReviewerRunner.buildResumeResult({ taskId, runId: intent.sourceRunId, artifactId, resultRef, output, attemptCount: leasedTask.attemptCount });
   }
@@ -1512,7 +1519,7 @@ export class RolloutReviewerRunner {
       ownerResolutionApplied: resolution.resolutionId,
       effectiveDecision: overrideDecision,
       ...(effect.dispatchArtifactId ? { dispatchedArtifactId: effect.dispatchArtifactId } : {}),
-    });
+    }, true);
     this.phase = RunnerPhase.Completed;
     return RolloutReviewerRunner.buildResumeResult({
       taskId, runId: resolution.sourceRunId, artifactId, resultRef, output,
@@ -1558,7 +1565,7 @@ export class RolloutReviewerRunner {
 
   /**
    * 从 runs 表恢复 intent 落库前已持久化的 validated output。
-   * intent 的存在保证 updateRunOutput 曾成功 (顺序: output → artifact →
+   * intent 的存在保证 裁决原子捕获曾成功 (顺序: output → artifact →
    * decision+intent);缺失/损坏 = authority 记录的存储腐坏 → fail loud
    * (storage_unavailable → retryOrFail → max attempts → failed,人工介入)。
    */

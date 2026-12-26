@@ -441,20 +441,6 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
     _context: DreamerContext,
   ): Promise<PeerRunnerResult<DreamerOutput>> {
     const fence = this.requireLeaseFence();
-    // Keep the validated Run capture for diagnostics, but only for this live acquisition.
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output), fence);
-    } catch (updateErr) {
-      if (updateErr instanceof PDRuntimeError && updateErr.category === 'lease_conflict') {
-        return this.staleDreamerResult(task, runId, 'output capture');
-      }
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
     // Write PIArtifact via artifactStore (idempotent upsert)
     let lineageArtifactIds: string[] = [];
     let lineageHasRejected = false;
@@ -504,6 +490,7 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
         fence,
         runId,
         resultRef,
+        outputPayload: JSON.stringify(output),
         artifact: {
           artifactId,
           artifactKind: 'principle',
@@ -535,7 +522,7 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       attemptCount: task.attemptCount,
       resultRef,
       candidateCount: output.candidates.length,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

@@ -59,6 +59,7 @@ describe('DiagRootCauseRunner V-slice', () => {
     expect(h.deps._stateManager.updateRunOutput).toHaveBeenCalledWith(
       h.runId,
       expect.any(String),
+      expect.objectContaining({ taskId: ROOTCAUSE_TASK_ID, leaseGeneration: 1 }),
     );
   });
 
