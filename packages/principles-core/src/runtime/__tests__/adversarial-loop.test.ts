@@ -36,7 +36,7 @@ import { reopenTaskForRevision } from '../internalization/revision-reopen.js';
 import type { RetryPolicyConfig } from '../store/lifecycle/retry-policy.js';
 
 /* eslint-disable @typescript-eslint/no-non-null-assertion, @typescript-eslint/class-methods-use-this, @typescript-eslint/prefer-destructuring -- test double + guaranteed indexed lookups */
-import { parsePITaskMetadata } from '../internalization/pitask-metadata.js';
+import { parsePITaskMetadata, mergePITaskMetadata } from '../internalization/pitask-metadata.js';
 import { fixturePolicyEvidenceProvider, fixturePolicyModelOutput } from '../internalization/__tests__/fixtures/policy-generation-fixture.js';
 
 const SCRIBE_TASK_ID = 'scribe-loop-001';
@@ -242,6 +242,35 @@ interface Harness {
   evaluatorRunner: EvaluatorRunner;
   adapter: FactoryAdapter;
   tmpDir: string;
+}
+
+/** Interrupt the real terminal SQL write after the verdict/effect checkpoint.
+ * An atomic settlement rollback must leave the intent pending. Old releases
+ * could instead leave an applied receipt while the terminal row was missing;
+ * seed that historical metadata explicitly when testing compatibility. */
+function injectEvaluatorTerminalFailure(stateManager: RuntimeStateManager, taskId: string): () => void {
+  const db = stateManager.connection.getDb();
+  db.exec(`CREATE TRIGGER fixture_evaluator_terminal_failure BEFORE UPDATE OF status ON tasks
+    WHEN NEW.task_id = '${taskId}' AND NEW.status = 'succeeded'
+    BEGIN SELECT RAISE(ABORT, 'injected terminal success write failure'); END`);
+  return () => { db.exec('DROP TRIGGER fixture_evaluator_terminal_failure'); };
+}
+
+async function interruptedEvaluatorIntent(stateManager: RuntimeStateManager, taskId: string, status: 'pending' | 'applied'): Promise<void> {
+  const raw = await stateManager.getTask(taskId);
+  const pi = raw ? hydratePITaskRecord(raw) : null;
+  expect(raw?.status).toBe('retry_wait');
+  expect(pi?.completionIntent?.status).toBe('pending');
+  const intent = pi?.completionIntent;
+  if (!pi || !intent) throw new Error('expected captured evaluator intent');
+  const rule = await stateManager.piArtifactStore.getArtifactById(`pi-rule-${taskId}-${intent.sourceRunId}`);
+  expect(rule?.validationStatus).toBe('validated');
+  if (status === 'applied') {
+    await stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(
+      mergePITaskMetadata(pi, { completionIntent: { ...intent, status: 'applied' } }),
+    ));
+  }
+  expect(hydratePITaskRecord((await stateManager.getTask(taskId))!)?.completionIntent?.status).toBe(status);
 }
 
 async function makeHarness(opts: { retryPolicyConfig?: RetryPolicyConfig } = {}): Promise<Harness> {
@@ -617,7 +646,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
     expect(authoritativeRun?.outputPayload).toBeTruthy();
   }, 60_000);
 
-  it('recovers evaluator output after completion-intent terminal recovery without another model execution', async () => {
+  it.each(['pending', 'applied'] as const)('recovers evaluator output after %s completion-intent terminal recovery without another model execution', async (intentStatus) => {
     const oldH = h;
     h = await makeHarness({
       retryPolicyConfig: { baseDelayMs: 1, maxDelayMs: 1, jitterFactor: 0 },
@@ -662,38 +691,31 @@ describe('runAdversarialLoop (PRI-428)', () => {
     if (evaluatorCreation.outcome !== 'created') throw new Error(`expected evaluator creation, got ${evaluatorCreation.outcome}`);
     h.adapter.queueEvaluator(makeEvaluatorApproved);
 
-    const mutableStateManager = h.stateManager as unknown as {
-      markTaskSucceeded: RuntimeStateManager['markTaskSucceeded'];
-    };
-    const originalMarkSucceeded = mutableStateManager.markTaskSucceeded.bind(h.stateManager);
-    let injectedTerminalWriteFailure = true;
-    mutableStateManager.markTaskSucceeded = async (...args) => {
-      if (injectedTerminalWriteFailure) {
-        injectedTerminalWriteFailure = false;
-        throw new Error('injected terminal success write failure');
-      }
-      return originalMarkSucceeded(...args);
-    };
-    let firstEvaluatorResult;
+    const removeFailure = injectEvaluatorTerminalFailure(h.stateManager, evaluatorCreation.task.taskId);
     try {
-      firstEvaluatorResult = await h.evaluatorRunner.run(evaluatorCreation.task.taskId);
+      expect((await h.evaluatorRunner.run(evaluatorCreation.task.taskId)).status).toBe('retried');
     } finally {
-      mutableStateManager.markTaskSucceeded = originalMarkSucceeded;
+      removeFailure();
     }
-    expect(firstEvaluatorResult.status).toBe('retried');
-
-    const interruptedPi = hydratePITaskRecord((await h.stateManager.getTask(evaluatorCreation.task.taskId))!);
-    expect(interruptedPi?.completionIntent?.status).toBe('applied');
+    await interruptedEvaluatorIntent(h.stateManager, evaluatorCreation.task.taskId, intentStatus);
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    // The second real runner acquisition resumes the applied completion intent.
+    // The second real runner acquisition resumes the durable completion intent.
     // No evaluator factory is queued here: any repeated model call makes the
     // scripted adapter fail the test instead of silently masking re-execution.
+    const beforeResumeExecutions = h.adapter.startRunCalls.length;
+    const beforeRules = (await h.artifactStore.listBySourceTaskId(evaluatorCreation.task.taskId))
+      .filter((artifact) => artifact.artifactKind === 'rule').map((artifact) => artifact.artifactId);
+    expect(beforeRules).toHaveLength(1);
     const resumed = await h.evaluatorRunner.run(evaluatorCreation.task.taskId);
     expect(resumed.status).toBe('succeeded');
+    expect(h.adapter.startRunCalls).toHaveLength(beforeResumeExecutions);
+    expect((await h.artifactStore.listBySourceTaskId(evaluatorCreation.task.taskId))
+      .filter((artifact) => artifact.artifactKind === 'rule').map((artifact) => artifact.artifactId)).toEqual(beforeRules);
 
     const terminalTask = await h.stateManager.getTask(evaluatorCreation.task.taskId);
     expect(terminalTask?.status).toBe('succeeded');
+    expect(hydratePITaskRecord(terminalTask!)?.completionIntent).toMatchObject({ status: 'applied', sourceRunId: resumed.runId });
     const authoritativeRunId = terminalTask?.resultRef?.replace('evaluator://', '');
     expect(authoritativeRunId).toBeTruthy();
     const runs = await h.stateManager.getRunsByTask(evaluatorCreation.task.taskId);
@@ -729,7 +751,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
     expect(h.adapter.startRunCalls).toHaveLength(executionsBeforeLoop);
   }, 60_000);
 
-  it('does not finalize a completion intent captured before an upstream artificer revision', async () => {
+  it.each(['pending', 'applied'] as const)('does not finalize a %s completion intent captured before an upstream artificer revision', async (intentStatus) => {
     const oldH = h;
     h = await makeHarness({
       retryPolicyConfig: { baseDelayMs: 1, maxDelayMs: 1, jitterFactor: 0 },
@@ -774,25 +796,13 @@ describe('runAdversarialLoop (PRI-428)', () => {
     if (evaluatorCreation.outcome !== 'created') throw new Error(`expected evaluator creation, got ${evaluatorCreation.outcome}`);
     h.adapter.queueEvaluator(makeEvaluatorApproved);
 
-    const mutableStateManager = h.stateManager as unknown as {
-      markTaskSucceeded: RuntimeStateManager['markTaskSucceeded'];
-    };
-    const originalMarkSucceeded = mutableStateManager.markTaskSucceeded.bind(h.stateManager);
-    let injectedTerminalWriteFailure = true;
-    mutableStateManager.markTaskSucceeded = async (...args) => {
-      if (injectedTerminalWriteFailure) {
-        injectedTerminalWriteFailure = false;
-        throw new Error('injected terminal success write failure');
-      }
-      return originalMarkSucceeded(...args);
-    };
+    const removeFailure = injectEvaluatorTerminalFailure(h.stateManager, evaluatorCreation.task.taskId);
     try {
       expect((await h.evaluatorRunner.run(evaluatorCreation.task.taskId)).status).toBe('retried');
     } finally {
-      mutableStateManager.markTaskSucceeded = originalMarkSucceeded;
+      removeFailure();
     }
-    const interruptedPi = hydratePITaskRecord((await h.stateManager.getTask(evaluatorCreation.task.taskId))!);
-    expect(interruptedPi?.completionIntent?.status).toBe('applied');
+    await interruptedEvaluatorIntent(h.stateManager, evaluatorCreation.task.taskId, intentStatus);
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const reopened = await reopenTaskForRevision(h.stateManager, artificerCreation.task.taskId, {

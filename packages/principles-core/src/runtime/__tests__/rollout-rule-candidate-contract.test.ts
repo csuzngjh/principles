@@ -26,7 +26,7 @@ import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.j
 import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
 import { validPolicyArtifact } from '../internalization/__tests__/policy-artifact-test-fixture.js';
 import type { TaskRecord } from '../task-status.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installVerdictCommitMock } from './fixtures/fenced-state-manager.js';
 
 const ROLLOUT_ID = 'rollout-pri634';
 const EVAL_ID = 'evaluator-pri634';
@@ -159,6 +159,7 @@ async function makeDeps(opts: {
     artifactStore,
     dispatchActivation: dispatch,
   };
+  installVerdictCommitMock(deps.stateManager, artifactStore);
   return { deps, stateManager, dispatch };
 }
 
