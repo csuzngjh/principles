@@ -362,6 +362,7 @@ describe('Step 3A — Model-boundary source authorization re-verification (Dream
 
     const captured: StartRunInput[] = [];
     const adapter = makeAdapterCapturing(captured, (id) => makePhilosopherOutput(id, 'pi-art-dreamer-rev-2'));
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const runner = new PhilosopherRunner(
       {
         stateManager,
@@ -825,6 +826,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
     });
     const philoCaptured: StartRunInput[] = [];
     const philoAdapter = makeAdapterCapturing(philoCaptured, (id) => makePhilosopherOutput(id, dreamerRes.artifactId ?? ''));
+    installPIArtifactCommitMock(philoState, artifactStore);
     const philoRes = await new PhilosopherRunner(
       { stateManager: philoState, runtimeAdapter: philoAdapter, eventEmitter: makeEventEmitter(), validator: new DefaultPhilosopherValidator(), artifactStore, sourceMaterialAuthorization: auth },
       { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 10, timeoutMs: 5_000 },
@@ -1506,6 +1508,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       confidence: 0.85,
     }));
 
+    installPIArtifactCommitMock(stageAState, artifactStore);
     const stageARes = await new DiagRootCauseRunner(
       {
         stateManager: stageAState,
@@ -1637,6 +1640,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       confidence: 0.85,
     }));
 
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const stageARes = await new DiagRootCauseRunner(
       {
         stateManager,

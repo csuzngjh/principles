@@ -596,18 +596,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
     contextHash: string,
     context: DiagRouterContext,
   ): Promise<PeerRunnerResult<DiagnosticianOutputV2>> {
-    // 1. Store output before commit
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output), this.requireLeaseFence());
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
-    // 2. Commit via DiagnosticianCommitter (reuse existing committer — same as monolith)
+    // Prepare the context receipt for the specialized diagnostician commit.
     const evidence = context.invocationEvidence;
     if (!evidence || evidence.taskId !== taskId) {
       throw new PDRuntimeError('input_invalid', 'Router invocation context evidence is missing or belongs to another task');
@@ -730,7 +719,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
     for (let i = 0; i < output.recommendations.length; i++) {
       const rec = output.recommendations[i];
       if (!rec) continue;
-      this.emitEvent('candidate_registered', taskId, {
+      this.emitCommittedEvent('candidate_registered', taskId, {
         candidateIndex: i,
         commitId: commitResult.commitId,
         kind: rec.kind,
@@ -741,7 +730,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
     }
 
     // Emit: artifact_committed
-    this.emitEvent('artifact_committed', taskId, {
+    this.emitCommittedEvent('artifact_committed', taskId, {
       commitId: commitResult.commitId,
       artifactId: commitResult.artifactId,
       candidateCount: commitResult.candidateCount,
@@ -756,7 +745,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
       kindHistogram[kind] = (kindHistogram[kind] ?? 0) + 1;
     }
 
-    this.emitEvent('task_succeeded', taskId, {
+    this.emitCommittedEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       commitId: commitResult.commitId,

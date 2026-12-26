@@ -852,6 +852,15 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
     });
   }
 
+  /** A committed outcome must stay successful even if a telemetry listener throws. */
+  protected emitCommittedEvent(eventType: string, taskId: string, payload: Record<string, unknown>): void {
+    try {
+      this.emitEvent(eventType, taskId, payload);
+    } catch (error) {
+      console.warn('[PD] Publication committed; telemetry delivery failed', taskId, error instanceof Error ? error.message : String(error));
+    }
+  }
+
   // ── Polling ────────────────────────────────────────────────────────────────
 
   protected async pollUntilTerminal(runHandle: RunHandle): Promise<RunStatus> {

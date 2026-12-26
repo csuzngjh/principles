@@ -22,6 +22,7 @@ import { PDRuntimeError, type PDErrorCategory } from '../../error-categories.js'
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { TaskRecord } from '../../task-status.js';
 import { assertLeaseFenceShape, leaseFenceValues, type LeaseFence } from './lease-fence.js';
+import { assertAcquiredLeaseRun } from './lease-run-binding.js';
 
 export interface FencedTerminalWriteInput {
   readonly fence: LeaseFence;
@@ -31,6 +32,8 @@ export interface FencedTerminalWriteInput {
   readonly errorCategory: PDErrorCategory | null;
   readonly failureReason?: string;
   readonly resultRef?: string;
+  /** Authoritative output published in the same transaction as terminal state. */
+  readonly outputPayload?: string;
   /** Required for retry_wait: the ISO time at which the retry becomes due. */
   readonly retryAfterIso?: string;
   /** Atomic diagnostic payload for needs_human_review (status + review context in one write). */
@@ -155,7 +158,6 @@ export class SqliteFencedTaskLifecycle {
   ): Promise<TaskRecord> {
     assertLeaseFenceShape(fence);
     const db = this.connection.getDb();
-    const nowIso = new Date().toISOString();
 
     db.transaction((): void => {
       const row = db
@@ -167,6 +169,7 @@ export class SqliteFencedTaskLifecycle {
         });
       }
       const nextJson = mutate(row.diagnostic_json ?? null);
+      const nowIso = new Date().toISOString();
       const { changes } = db
         .prepare(
           `UPDATE tasks SET diagnostic_json = ?, updated_at = ?
@@ -185,7 +188,7 @@ export class SqliteFencedTaskLifecycle {
           { taskId: fence.taskId, owner: fence.owner, leaseGeneration: fence.leaseGeneration },
         );
       }
-    })();
+    }).immediate();
 
     const updated = await this.readTask(fence.taskId);
     if (!updated) {
@@ -233,10 +236,15 @@ export class SqliteFencedTaskLifecycle {
       });
     }
     const db = this.connection.getDb();
-    const nowIso = new Date().toISOString();
     const { fence } = input;
 
     db.transaction(() => {
+      assertAcquiredLeaseRun(db, fence, input.runId);
+      if (input.outputPayload !== undefined) {
+        db.prepare('UPDATE runs SET output_payload = ? WHERE run_id = ? AND task_id = ?')
+          .run(input.outputPayload, input.runId, fence.taskId);
+      }
+      const nowIso = new Date().toISOString();
       const patch = buildTaskPatch(input, terminal, nowIso);
       const { changes } = db
         .prepare(
@@ -268,7 +276,7 @@ export class SqliteFencedTaskLifecycle {
       // storage fault that must roll the task write back (rc-3).
       const runChanges = db
         .prepare(
-          `UPDATE runs SET execution_status = ?, ended_at = ?, reason = ?, error_category = ?
+          `UPDATE runs SET execution_status = ?, ended_at = ?, reason = ?, error_category = ?, updated_at = ?
            WHERE run_id = ? AND task_id = ?`,
         )
         .run(
@@ -282,6 +290,7 @@ export class SqliteFencedTaskLifecycle {
                 ? (input.failureReason ?? 'needs_human_review')
                 : (input.failureReason ?? 'task_retry'),
           input.errorCategory,
+          nowIso,
           input.runId,
           fence.taskId,
         ).changes;
@@ -293,7 +302,7 @@ export class SqliteFencedTaskLifecycle {
           { taskId: fence.taskId, runId: input.runId },
         );
       }
-    })();
+    }).immediate();
 
     const updated = this.readTaskSync(fence.taskId);
     if (!updated) {

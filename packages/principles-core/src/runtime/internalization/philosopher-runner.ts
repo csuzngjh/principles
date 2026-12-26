@@ -20,8 +20,7 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  *   4. startRun with outputSchemaRef: 'philosopher-output'
  *   5. pollUntilTerminal
  *   6. fetchOutput → validate as unknown → cast to PhilosopherOutputV1
- *   7. updateRunOutput → persist serialized output
- *   8. write PIArtifact → markTaskSucceeded with philosopher:// resultRef
+ *   7. atomically publish serialized output, PIArtifact and terminal state with philosopher:// resultRef
  *
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  * @see BasePeerRunner in runner/base-peer-runner.ts
@@ -384,17 +383,6 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       );
     }
 
-    // Store output before marking succeeded
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
     // Resolve lineage artifact IDs
     let lineageArtifactIds: string[] = [];
     let lineageHasRejected = false;
@@ -417,21 +405,29 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       });
     }
 
-    // Write PIArtifact via artifactStore (idempotent upsert)
+    // Publish output, PIArtifact and terminal task/run together.
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
+    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
     try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        contentJson: JSON.stringify(output),
-        createdAt: now,
-        updatedAt: now,
+      await this.stateManager.commitPIArtifactAndFinalize({
+        fence: this.requireLeaseFence(),
+        runId,
+        resultRef,
+        outputPayload: JSON.stringify(output),
+        artifact: {
+          artifactId,
+          artifactKind: 'principle',
+          sourceTaskId: taskId,
+          lineageArtifactIds,
+          validationStatus: 'pending',
+          contentJson: JSON.stringify(output),
+          createdAt: now,
+          updatedAt: now,
+        },
       });
     } catch (artifactErr) {
+      if (artifactErr instanceof PDRuntimeError && artifactErr.category === 'lease_conflict') throw artifactErr;
       this.emitEvent('artifact_write_failed', taskId, {
         runId,
         errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
@@ -444,20 +440,7 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       });
     }
 
-    // Mark task succeeded
-    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-    try {
-      await this.markSucceededFenced(taskId, resultRef);
-    } catch (stateErr) {
-      this.emitEvent('mark_succeeded_failed', taskId, {
-        taskId,
-        runId,
-        errorMessage: stateErr instanceof Error ? stateErr.message : String(stateErr),
-      });
-      throw stateErr;
-    }
-
-    this.emitEvent('task_succeeded', taskId, {
+    this.emitCommittedEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       principleTitle: output.principleCandidate.title,

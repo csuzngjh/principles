@@ -15,7 +15,7 @@ import type { PhilosopherOutputV1 } from '../philosopher-output.js';
 import { DefaultPhilosopherValidator } from '../philosopher-output.js';
 import type { PIArtifactRecord } from '../pi-artifact.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 import { checkValidatorCategory } from '../../__tests__/fixtures/validator-category.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { StoreEventEmitter } from '../../store/event-emitter.js';
@@ -161,6 +161,7 @@ describe('PhilosopherRunner trust boundary (PRI-new)', () => {
 
     const validator = new DefaultPhilosopherValidator();
 
+    installPIArtifactCommitMock(overrides.stateManager ?? stateManager, overrides.artifactStore ?? artifactStore);
     return {
       stateManager,
       runtimeAdapter,

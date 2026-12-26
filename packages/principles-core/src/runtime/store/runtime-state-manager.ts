@@ -28,7 +28,7 @@ import type { TaskTransitionAuthority, TransitionWriteOptions } from './task/tas
 import type { RunStore, RunRecord, TolerantRunListResult } from './run/run-store.js';
 import type { LeaseManager, AcquireLeaseOptions, LeaseAcquisition } from './lifecycle/lease-manager.js';
 import type { LeaseFence } from './lifecycle/lease-fence.js';
-import { assertLeaseFenceInTransaction } from './lifecycle/lease-fence.js';
+import { assertAcquiredLeaseRun } from './lifecycle/lease-run-binding.js';
 import { SqliteFencedTaskLifecycle } from './lifecycle/fenced-task-writer.js';
 import type { RetryPolicy, RetryPolicyConfig } from './lifecycle/retry-policy.js';
 import type { RecoverySweep, RecoveryResult } from './lifecycle/recovery-sweep.js';
@@ -311,7 +311,7 @@ export class RuntimeStateManager {
 
   async acquireLease(options: AcquireLeaseOptions): Promise<TaskRecord> {
     this.assertInitialized();
-    return this.leaseManager.acquireLease(options);
+    return this._taskStore.standaloneWriteUnit(() => this.leaseManager.acquireLease(options));
   }
 
   /**
@@ -321,22 +321,22 @@ export class RuntimeStateManager {
    */
   async acquireLeaseDetailed(options: AcquireLeaseOptions): Promise<LeaseAcquisition> {
     this.assertInitialized();
-    return this.leaseManager.acquireLeaseDetailed(options);
+    return this._taskStore.standaloneWriteUnit(() => this.leaseManager.acquireLeaseDetailed(options));
   }
 
   async releaseLease(fence: LeaseFence): Promise<TaskRecord> {
     this.assertInitialized();
-    return this.leaseManager.releaseLease(fence);
+    return this._taskStore.standaloneWriteUnit(() => this.leaseManager.releaseLease(fence));
   }
 
   async renewLease(fence: LeaseFence, durationMs?: number): Promise<TaskRecord> {
     this.assertInitialized();
-    return this.leaseManager.renewLease(fence, durationMs);
+    return this._taskStore.standaloneWriteUnit(() => this.leaseManager.renewLease(fence, durationMs));
   }
 
   async forceExpireLease(taskId: string): Promise<TaskRecord> {
     this.assertInitialized();
-    return this.leaseManager.forceExpire(taskId);
+    return this._taskStore.standaloneWriteUnit(() => this.leaseManager.forceExpire(taskId));
   }
 
   isLeaseExpired(task: TaskRecord): boolean {
@@ -450,13 +450,13 @@ export class RuntimeStateManager {
       ...(outcome.retryAfterIso !== undefined ? { retryAfterIso: outcome.retryAfterIso } : {}),
       ...(outcome.diagnosticJson !== undefined ? { diagnosticJson: outcome.diagnosticJson } : {}),
     };
-    const updated = terminal === 'succeeded'
-      ? await this.fencedLifecycle.markSucceeded(input)
+    const updated = await this._taskStore.standaloneWriteUnit(() => terminal === 'succeeded'
+      ? this.fencedLifecycle.markSucceeded(input)
       : terminal === 'failed'
-        ? await this.fencedLifecycle.markFailed(input)
+        ? this.fencedLifecycle.markFailed(input)
         : terminal === 'needs_human_review'
-          ? await this.fencedLifecycle.markNeedsHumanReview(input)
-          : await this.fencedLifecycle.markRetryWait(input);
+          ? this.fencedLifecycle.markNeedsHumanReview(input)
+          : this.fencedLifecycle.markRetryWait(input));
 
     // The telemetry union guard (check-telemetry-events.cjs) resolves emit
     // sites from single-line `eventType: '<literal>'` patterns, so each
@@ -477,13 +477,13 @@ export class RuntimeStateManager {
       },
     };
     if (terminal === 'succeeded') {
-      this.emitter.emitTelemetry({ eventType: 'task_succeeded', ...telemetryBase });
+      this.emitCommittedTelemetry({ eventType: 'task_succeeded', ...telemetryBase });
     } else if (terminal === 'failed') {
-      this.emitter.emitTelemetry({ eventType: 'task_failed', ...telemetryBase });
+      this.emitCommittedTelemetry({ eventType: 'task_failed', ...telemetryBase });
     } else if (terminal === 'needs_human_review') {
-      this.emitter.emitTelemetry({ eventType: 'task_needs_human_review', ...telemetryBase });
+      this.emitCommittedTelemetry({ eventType: 'task_needs_human_review', ...telemetryBase });
     } else {
-      this.emitter.emitTelemetry({ eventType: 'task_retried', ...telemetryBase });
+      this.emitCommittedTelemetry({ eventType: 'task_retried', ...telemetryBase });
     }
 
     return updated;
@@ -518,11 +518,13 @@ export class RuntimeStateManager {
         { taskId: input.fence.taskId },
       );
     }
+    if (input.commit.runId !== input.runId || (input.piArtifact && input.piArtifact.sourceTaskId !== input.fence.taskId)) {
+      throw new PDRuntimeError('input_invalid', 'Diagnostician publication lineage does not match the execution');
+    }
     const db = this._connection.getDb();
-    const nowIso = new Date().toISOString();
 
-    const outcome = db.transaction((): { commit: CommitResult; task: TaskRecord } => {
-      assertLeaseFenceInTransaction(db, input.fence, nowIso);
+    const outcome = await this._taskStore.commitWriteUnit((): { commit: CommitResult; task: TaskRecord } => {
+      assertAcquiredLeaseRun(db, input.fence, input.runId);
       const commit = this.diagnosticianCommitter.commitSync(input.commit);
       const resultRef = input.resultRef ?? `commit://${commit.commitId}`;
       if (input.piArtifact) {
@@ -543,14 +545,15 @@ export class RuntimeStateManager {
         runId: input.runId,
         errorCategory: null,
         resultRef,
+        outputPayload: JSON.stringify(input.commit.output),
       });
       return { commit, task };
-    }).immediate();
+    });
 
-    this.emitter.emitTelemetry({
+    this.emitCommittedTelemetry({
       eventType: 'task_succeeded',
       traceId: input.fence.taskId,
-      timestamp: nowIso,
+      timestamp: new Date().toISOString(),
       sessionId: input.fence.owner,
       payload: {
         taskId: input.fence.taskId,
@@ -564,6 +567,7 @@ export class RuntimeStateManager {
       },
     });
 
+    this.emitCommittedRunOutput(input.fence.taskId, input.runId, JSON.stringify(input.commit.output));
     return { ...outcome, resultRef: outcome.task.resultRef ?? `commit://${outcome.commit.commitId}` };
   }
 
@@ -581,6 +585,8 @@ export class RuntimeStateManager {
     runId: string;
     resultRef: string;
     artifact: PIArtifactRecord;
+    /** Optional during migration of runners that previously captured output separately. */
+    outputPayload?: string;
   }): Promise<{ artifact: PIArtifactRecord; task: TaskRecord; resultRef: string }> {
     this.assertInitialized();
     if (input.artifact.sourceTaskId !== input.fence.taskId) {
@@ -591,24 +597,24 @@ export class RuntimeStateManager {
       );
     }
     const db = this._connection.getDb();
-    const nowIso = new Date().toISOString();
 
-    const outcome = db.transaction((): { artifact: PIArtifactRecord; task: TaskRecord } => {
-      assertLeaseFenceInTransaction(db, input.fence, nowIso);
+    const outcome = await this._taskStore.commitWriteUnit((): { artifact: PIArtifactRecord; task: TaskRecord } => {
+      assertAcquiredLeaseRun(db, input.fence, input.runId);
       const artifact = this._piArtifactStore.upsertArtifactSync(input.artifact);
       const task = this.fencedLifecycle.markSucceededSync({
         fence: input.fence,
         runId: input.runId,
         errorCategory: null,
         resultRef: input.resultRef,
+        outputPayload: input.outputPayload,
       });
       return { artifact, task };
-    }).immediate();
+    });
 
-    this.emitter.emitTelemetry({
+    this.emitCommittedTelemetry({
       eventType: 'task_succeeded',
       traceId: input.fence.taskId,
-      timestamp: nowIso,
+      timestamp: new Date().toISOString(),
       sessionId: input.fence.owner,
       payload: {
         taskId: input.fence.taskId,
@@ -620,7 +626,29 @@ export class RuntimeStateManager {
       },
     });
 
+    if (input.outputPayload !== undefined) {
+      this.emitCommittedRunOutput(input.fence.taskId, input.runId, input.outputPayload);
+    }
     return { ...outcome, resultRef: input.resultRef };
+  }
+
+  private emitCommittedRunOutput(taskId: string, runId: string, outputPayload: string): void {
+    this.emitCommittedTelemetry({
+      eventType: 'run_completed',
+      traceId: taskId,
+      timestamp: new Date().toISOString(),
+      sessionId: 'runner',
+      payload: { runId, taskId, outputPayloadSize: outputPayload.length },
+    });
+  }
+
+  /** Notification failure after COMMIT cannot turn a durable result into a retry. */
+  private emitCommittedTelemetry(event: Parameters<StoreEventEmitter['emitTelemetry']>[0]): void {
+    try {
+      this.emitter.emitTelemetry(event);
+    } catch (error) {
+      console.warn('[PD] Publication committed; telemetry delivery failed', event.traceId, error instanceof Error ? error.message : String(error));
+    }
   }
 
   /**
@@ -633,7 +661,7 @@ export class RuntimeStateManager {
     mutate: (currentDiagnosticJson: string | null) => string,
   ): Promise<TaskRecord> {
     this.assertInitialized();
-    return this.fencedLifecycle.applyDiagnosticJson(fence, mutate);
+    return this._taskStore.standaloneWriteUnit(() => this.fencedLifecycle.applyDiagnosticJson(fence, mutate));
   }
 
   /**
@@ -703,7 +731,7 @@ export class RuntimeStateManager {
 
   async runRecoverySweep(): Promise<{ recovered: number; errors: string[] }> {
     this.assertInitialized();
-    return this.recoverySweep.recoverAll();
+    return this._taskStore.standaloneWriteUnit(() => this.recoverySweep.recoverAll());
   }
 
   async detectExpiredLeases(): Promise<string[]> {
@@ -713,7 +741,7 @@ export class RuntimeStateManager {
 
   async recoverTask(taskId: string): Promise<RecoveryResult | null> {
     this.assertInitialized();
-    return this.recoverySweep.recoverTask(taskId);
+    return this._taskStore.standaloneWriteUnit(() => this.recoverySweep.recoverTask(taskId));
   }
 
   async updateTaskDiagnosticJson(taskId: string, diagnosticJson: string): Promise<void> {

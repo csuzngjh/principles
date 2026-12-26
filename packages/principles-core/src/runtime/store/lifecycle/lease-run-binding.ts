@@ -1,4 +1,6 @@
 import type { Database } from 'better-sqlite3';
+import { PDRuntimeError } from '../../error-categories.js';
+import { assertLeaseFenceInTransaction, type LeaseFence } from './lease-fence.js';
 
 interface LeaseRunBinding {
   taskId: string;
@@ -50,4 +52,23 @@ export function closeExpiredLeaseRun(db: Database, lease: ExpiredLeaseRun): void
         WHERE task_id = ? AND lease_generation = ? AND lease_owner = ?
       )
   `).run(lease.endedAt, lease.endedAt, lease.errorCategory, lease.taskId, lease.taskId, lease.leaseGeneration, lease.owner);
+}
+
+/** Verify the exact acquired execution, not merely another run of the same task. */
+export function assertAcquiredLeaseRun(db: Database, fence: LeaseFence, runId: string): void {
+  assertLeaseFenceInTransaction(db, fence, new Date().toISOString());
+  const run = db.prepare('SELECT 1 FROM runs WHERE run_id = ? AND task_id = ?').get(runId, fence.taskId);
+  if (run === undefined) {
+    throw new PDRuntimeError('storage_unavailable', `Run ${runId} does not belong to task ${fence.taskId}`);
+  }
+  // Old in-flight leases without a durable binding must recover and acquire again,
+  // never infer that the most recent run belongs to this attempt.
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_lease_run_bindings'").get();
+  const bound = table === undefined ? undefined : db.prepare(`
+    SELECT 1 FROM task_lease_run_bindings
+    WHERE task_id = ? AND lease_generation = ? AND lease_owner = ? AND run_id = ?
+  `).get(fence.taskId, fence.leaseGeneration, fence.owner, runId);
+  if (bound === undefined) {
+    throw new PDRuntimeError('lease_conflict', `Run ${runId} does not belong to the current lease of task ${fence.taskId}`);
+  }
 }

@@ -11,7 +11,7 @@ import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.j
 import type { TaskRecord } from '../task-status.js';
 
 import { PDRuntimeError } from '../error-categories.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 const DREAMER_TASK_ID = 'dreamer-001';
 const PHILOSOPHER_TASK_ID = 'philosopher-001';
@@ -153,6 +153,7 @@ describe('PhilosopherRunner (PRI-90)', () => {
 
     const validator = new DefaultPhilosopherValidator();
 
+    installPIArtifactCommitMock(overrides.stateManager ?? stateManager, overrides.artifactStore ?? artifactStore);
     return {
       stateManager,
       runtimeAdapter,

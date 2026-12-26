@@ -21,7 +21,7 @@ import type { DiagRootCauseRunnerDeps } from '../diag-rootcause-runner.js';
 import type { DiagRootCauseOutputV1 } from '../../diagnostician/diag-rootcause-output.js';
 import type { IntentDocReader } from '../../intent/intent-doc-reader-port.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
-import { fencedStateManager } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 import type { RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { TaskRecord } from '../../task-status.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
@@ -232,6 +232,7 @@ function createHarness(options: HarnessOptions = {}): Harness {
   const eventEmitter = { emitTelemetry: vi.fn() };
   const artifactStore = new MemoryPIArtifactStore();
 
+  installPIArtifactCommitMock(fencedState, artifactStore);
   const deps: DiagRootCauseRunnerDeps = {
      
     stateManager: fencedState,

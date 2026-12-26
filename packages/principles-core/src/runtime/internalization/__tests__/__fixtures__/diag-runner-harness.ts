@@ -56,7 +56,7 @@ import {
   MOCK_ROUTER_OUTPUTS,
 } from '../../../adapter/split-pipeline-fixtures.js';
 // SPEC §5.3: runner doubles must model the fenced lease API the runners use.
-import { fencedStateManager as fenced } from '../../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from '../../../__tests__/fixtures/fenced-state-manager.js';
 
 export type DiagRunnerRole = 'router' | 'rootcause' | 'distiller';
 
@@ -363,6 +363,7 @@ function makeStateManagerMock({
         updatedAt: string;
       };
     }) => {
+      await stateManagerMock.updateRunOutput(input.runId, JSON.stringify((input.commit as { output: unknown }).output), input.fence);
       const commit = await commitDeps.commit(input.commit);
       const resultRef = input.resultRef ?? `commit://${commit.commitId}`;
       if (commitDeps.artifactStore && input.piArtifact) {
@@ -600,6 +601,7 @@ function createRootCauseHarness(overrides: Record<string, unknown> = {}): DiagRo
     ...overrides,
   } as DiagRootCauseHarness['deps'];
 
+  installPIArtifactCommitMock(deps.stateManager, deps.artifactStore);
   const options = makeOptions('test-rootcause-owner');
   return {
     role: 'rootcause',
@@ -653,6 +655,7 @@ function createDistillerHarness(overrides: Record<string, unknown> = {}): DiagDi
     ...overrides,
   } as DiagDistillerHarness['deps'];
 
+  installPIArtifactCommitMock(deps.stateManager, deps.artifactStore);
   const options = makeOptions('test-distiller-owner');
   return {
     role: 'distiller',

@@ -572,18 +572,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     context: DiagRootCauseContext,
   ): Promise<PeerRunnerResult<DiagRootCauseOutputV1>> {
     const painPayload = this.renderedPayload(context);
-    // 1. Store output before marking succeeded
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
-    // 2. Write PIArtifact via artifactStore (idempotent upsert) — NO candidate commit
+    // Prepare lineage before the atomic publication (no candidate commit).
     let lineageArtifactIds: string[] = [];
     let lineageHasRejected = false;
     try {
@@ -607,26 +596,34 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
 
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
+    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
     try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        // SPEC v1.2 §6.3: `intentSnapshot` is a SERVER-authored sibling key of
-        // the model output — the model schema has no such field, so it can
-        // neither produce nor overwrite it.
-        contentJson: JSON.stringify(this.composeArtifactContent({
-          taskId,
-          output,
-          snapshot: context.intentSnapshot,
-          painPayload,
-        })),
-        createdAt: now,
-        updatedAt: now,
+      await this.stateManager.commitPIArtifactAndFinalize({
+        fence: this.requireLeaseFence(),
+        runId,
+        resultRef,
+        outputPayload: JSON.stringify(output),
+        artifact: {
+          artifactId,
+          artifactKind: 'principle',
+          sourceTaskId: taskId,
+          lineageArtifactIds,
+          validationStatus: 'pending',
+          // SPEC v1.2 §6.3: `intentSnapshot` is a SERVER-authored sibling key of
+          // the model output — the model schema has no such field, so it can
+          // neither produce nor overwrite it.
+          contentJson: JSON.stringify(this.composeArtifactContent({
+            taskId,
+            output,
+            snapshot: context.intentSnapshot,
+            painPayload,
+          })),
+          createdAt: now,
+          updatedAt: now,
+        },
       });
     } catch (artifactErr) {
+      if (artifactErr instanceof PDRuntimeError && artifactErr.category === 'lease_conflict') throw artifactErr;
       this.emitEvent('artifact_write_failed', taskId, {
         runId,
         errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
@@ -639,21 +636,8 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       });
     }
 
-    // 3. Mark task succeeded
-    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-    try {
-      await this.markSucceededFenced(taskId, resultRef);
-    } catch (stateErr) {
-      this.emitEvent('mark_succeeded_failed', taskId, {
-        taskId,
-        runId,
-        errorMessage: stateErr instanceof Error ? stateErr.message : String(stateErr),
-      });
-      throw stateErr;
-    }
-
     // 4. Emit diag_rootcause_task_succeeded telemetry
-    this.emitEvent('task_succeeded', taskId, {
+    this.emitCommittedEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       rootCauseCategory: output.rootCauseCategory,

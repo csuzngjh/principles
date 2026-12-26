@@ -16,7 +16,7 @@ import type { PhilosopherRunnerDeps } from '../philosopher-runner.js';
 import { DefaultPhilosopherValidator } from '../philosopher-output.js';
 import type { PIArtifactRecord } from '../pi-artifact.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { StoreEventEmitter } from '../../store/event-emitter.js';
 import type { TaskRecord } from '../../task-status.js';
@@ -168,6 +168,7 @@ async function runPhilosopher(options: { withDiagnosis: boolean; intentEngineeri
   } as unknown as PDRuntimeAdapter;
   const eventEmitter = { emitTelemetry: vi.fn() } as unknown as StoreEventEmitter;
 
+  installPIArtifactCommitMock(stateManager, artifactStore);
   const deps: PhilosopherRunnerDeps = { stateManager, runtimeAdapter, eventEmitter, validator: new DefaultPhilosopherValidator(), artifactStore };
   const runner = new PhilosopherRunner(deps, {
     owner: 'test',

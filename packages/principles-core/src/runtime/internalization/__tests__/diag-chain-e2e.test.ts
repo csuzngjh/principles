@@ -30,7 +30,7 @@ import type { DiagRouterRunnerDeps } from '../diag-router-runner.js';
 import { SplitDiagnosticianRunner } from '../split-diagnostician-runner.js';
 import type { CommitResult } from '../../store/commit/diagnostician-committer.js';
 import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
-import { installDiagnosticianCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { installDiagnosticianCommitMock, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 import type { RunHandle, RunStatus } from '../../runtime-protocol.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import type { TaskRecord } from '../../task-status.js';
@@ -260,6 +260,7 @@ describe('Diag chain e2e', () => {
     };
 
     const stateManager = makeMockStateManager(taskMap);
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const runtimeAdapter = makeMockRuntimeAdapter();
     const eventEmitter = makeMockEventEmitter();
     const contextAssembler = { assemble: vi.fn().mockResolvedValue(makeContextPayload()) };
@@ -448,6 +449,7 @@ describe('Diag chain e2e', () => {
 
     const taskMap: Record<string, TaskRecord> = {};
     const stateManager = makeMockStateManager(taskMap);
+    installPIArtifactCommitMock(stateManager, artifactStore);
 
     const runtimeAdapter = makeMockRuntimeAdapter();
     const eventEmitter = makeMockEventEmitter();
@@ -587,6 +589,7 @@ describe('Diag chain e2e', () => {
 
     const taskMap: Record<string, TaskRecord> = {};
     const stateManager = makeMockStateManager(taskMap);
+    installPIArtifactCommitMock(stateManager, artifactStore);
 
     const runtimeAdapter = makeMockRuntimeAdapter();
     const eventEmitter = makeMockEventEmitter();
