@@ -10,6 +10,9 @@
  *   - Update-available notifies at most once per version.
  */
 
+import { createHash } from 'node:crypto';
+import { isDigest, NOTIFIED_IDS_CAP, type RuleAttentionMark } from './state-store.js';
+
 export interface ApprovalsSnapshot {
   pendingCount: number;
   approvalIds: string[];
@@ -91,4 +94,54 @@ export function shouldNotifyUpdate(notifiedVersions: readonly string[], info: Up
   if (!info.hasUpdate) return false;
   if (info.latestVersion === undefined) return false;
   return !notifiedVersions.includes(info.latestVersion);
+}
+
+export function attentionKey(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export interface RuleNotice {
+  eventKey: string;
+  activationId: string;
+}
+
+function validIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,256}$/.test(value);
+}
+
+/** Only a complete, scoped projection can retire a previous restriction.
+ * Never infer host protection from verdicts, counts or a missing entry. */
+export function parseRuleAttention(body: unknown, workspaceKey: string) {
+  if (!isRecord(body) || body.success !== true || !isRecord(body.data)) return undefined;
+  const projection = body.data.attention;
+  if (!isRecord(projection) || !isDigest(workspaceKey) || projection.workspaceKey !== workspaceKey) return undefined;
+  const { items, cursor } = projection;
+  if (!Array.isArray(items) || items.length > NOTIFIED_IDS_CAP || !isDigest(cursor)) return undefined;
+  const byEvent = new Map<string, RuleNotice>();
+  for (const item of items) {
+    if (!isRecord(item) || item.kind !== 'restricted'
+      || !validIdentifier(item.eventId) || !validIdentifier(item.activationId)) return undefined;
+    const eventKey = attentionKey(item.eventId);
+    const previous = byEvent.get(eventKey);
+    if (previous && previous.activationId !== item.activationId) return undefined;
+    byEvent.set(eventKey, { eventKey, activationId: item.activationId });
+  }
+  if (attentionKey(JSON.stringify(items)) !== cursor) return undefined;
+  return { cursor, current: [...byEvent.values()] };
+}
+
+export function diffRuleAttention(body: unknown, workspaceKey: string, marks: RuleAttentionMark[]) {
+  const snapshot = parseRuleAttention(body, workspaceKey);
+  if (!snapshot) return undefined;
+  const { cursor, current } = snapshot;
+  const previous = marks.find(mark => mark.workspaceKey === workspaceKey);
+  const known = new Set(previous?.eventKeys);
+  const fresh = previous ? current.filter(item => !known.has(item.eventKey)) : [];
+  const next = marks.filter(mark => mark.workspaceKey !== workspaceKey);
+  next.push({ workspaceKey, cursor, eventKeys: current.map(item => item.eventKey) });
+  return {
+    current, fresh,
+    changed: previous?.cursor !== cursor,
+    marks: next.slice(-NOTIFIED_IDS_CAP),
+  };
 }

@@ -38,6 +38,7 @@ export interface PrinciplesEffectivenessOptions {
   principleId?: string;
   workspace?: string;
   json?: boolean;
+  followUp?: boolean;
 }
 
 function fail(input: { reason: string; message: string; nextAction: string; json: boolean }): void {
@@ -77,6 +78,20 @@ export function formatEffectivenessText(r: PrincipleEffectivenessReport): string
   if (r.nextAction) {
     lines.push('');
     lines.push(`Next action: ${r.nextAction}`);
+  }
+  return lines.join('\n');
+}
+
+function formatFollowUp(r: PrincipleEffectivenessReport): string {
+  const lines: string[] = [];
+  const follow = r.followUp;
+  lines.push(`Follow-up:   ${follow.coverage} (${follow.reason ?? follow.sourceKind})`);
+  if (follow.nextAction) lines.push(`             Next action: ${follow.nextAction}`);
+  else {
+    for (const name of ['firstProactive', 'firstRecurrence', 'missed', 'terminalCompliant', 'ownerReintervention', 'ruleCorrections'] as const) {
+      const m = follow[name];
+      lines.push(`             ${name}=${m.yes}/${m.n ?? '-'} unknown=${m.unknown}`);
+    }
   }
   return lines.join('\n');
 }
@@ -126,7 +141,12 @@ export async function handlePrinciplesEffectiveness(opts: PrinciplesEffectivenes
     return; // cli-2-exit-stops
   }
 
-  emitResult(report, { json, formatText: formatEffectivenessText });
+  const { followUp, ...summary } = report;
+  if (opts.followUp && (report.status === 'ok' || report.status === 'degraded')) {
+    emitResult({ principleId, ...followUp }, { json, formatText: () => formatFollowUp(report) });
+  } else {
+    emitResult(summary, { json, formatText: () => formatEffectivenessText(report) });
+  }
 
   // ok / degraded answered the query (0); not-found and source failures exit 1.
   if (report.status !== 'ok' && report.status !== 'degraded') {
@@ -146,12 +166,14 @@ export function registerPrinciplesEffectivenessCommand(principlesCmd: Command): 
     .description('Per-principle effectiveness evidence: delivery, behavior evidence and same-anchor Pain recurrence (read-only)')
     .option('--principle-id <id>', 'Canonical ledger principle id (a UUID)')
     .option('-w, --workspace <path>', 'Workspace directory')
+    .option('--follow-up', 'Read the independent task follow-up instead of the principle summary')
     .option('--json', 'Output raw JSON (cli-1-strict-json: stdout is exactly one JSON object)')
     .action(async (opts) => {
       await handlePrinciplesEffectiveness({
         principleId: opts.principleId,
         workspace: opts.workspace,
         json: opts.json === true,
+        followUp: opts.followUp === true,
       });
     });
 }

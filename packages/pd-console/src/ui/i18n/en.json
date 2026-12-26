@@ -1,4 +1,37 @@
 {
+  "ruleEvents": {
+    "verify": "How do I know if the agent changed its behavior?",
+    "shadow": "This rule is observing only. Its verdicts do not instruct the agent to change course.",
+    "delivered": "Check whether the host displayed a reminder, denied the operation or accepted a follow-up request. A verdict alone cannot establish delivery.",
+    "repair": "Look at the agent’s next action in the same task. Is there an independent check of the final version? Separate a late correction from meeting the requirement up front.",
+    "nextTask": "Check the next two comparable tasks. Did the agent meet the requirement without an immediate reminder? Keep the first miss in the record.",
+    "notEnough": "See follow-up in principle details. Missing outcomes, no new opportunities or continued Owner reminders leave a lasting change unproven.",
+    "hostUnknown": "A single host could not be verified. Check host declarations or switch workspaces before changing enforcement.",
+    "shared": "In 7 days, {{rules}} rules issued {{checked}} verdicts on {{operations}} operations. {{followed}} reported compliance, {{reminded}} reminders and {{blocked}} block verdicts. Host blocking is unconfirmed.",
+    "heading": "Behavior safeguards · Rule Policy",
+    "all": "Verdicts in the last 7 days",
+    "why": "Why was it unknown?",
+    "limit": "A verdict shows how the rule evaluated the action. Behavior change requires follow-up actions and independent results.",
+    "empty": "No matches in retained records.",
+    "error": "Could not read this activation. Retry the filter or refresh.",
+    "previous": "Previous",
+    "next": "Next",
+    "close": "Close",
+    "command_dynamic_unresolved": "The dynamic command could not be resolved.",
+    "command_unparsed": "Command syntax was not recognized.",
+    "host_did_not_provide": "The host did not provide the required facts.",
+    "parse_failed": "Write activity could not be parsed for this turn.",
+    "missing": "No verified reason. Check the host integration and recorded facts.",
+    "allUnknown": "Compliance cannot be assessed yet."
+  },
+  "followUp": {
+    "title": "Do I still need to remind the agent?",
+    "unavailable": "Cannot estimate yet. Check independent task coverage and permission to read evidence.",
+    "synthetic": "Synthetic example only. No native behavior verified.",
+    "summary": "First choice compliant {{first}} · First choice deviated {{again}} · Owner reminded {{owner}} · Missed interventions {{missed}} · Compliant at completion {{end}}",
+    "metric": "{{yes}}/{{n}} ({{unknown}} unknown)",
+    "none": "No opportunities"
+  },
   "common": {
     "loading": "Loading",
     "retry": "Retry",
@@ -268,6 +301,8 @@
       "rules": {
         "partial": "Some rule states or activity are unavailable. The counts only cover rules that could be read.",
         "glance": "In the past 7 days, {{rules}} rule(s) checked {{checked}} agent action(s): the agent said it had already done the required step {{followed}} time(s), was reminded {{reminded}} time(s), and got a block verdict {{blocked}} time(s) (whether the host stopped it is not confirmed).",
+        "noRules": "No rules yet. Open Rules to see how observation starts.",
+        "undecidable": "Insufficient evidence to assess compliance in {{count}} checks.",
         "allZero": "{{rules}} rule(s) running; none has met an action to check in the past 7 days.",
         "notRunning": "{{count}} rule(s) are not running.",
         "unavailable": "Rule status can’t be read right now.",
@@ -2179,6 +2214,9 @@
           "unknown": "not offered for this rule"
         },
         "configuredLabel": "Enforcement in effect",
+        "repairConfirm": "Stop Live on {{host}} and restart observation with {{level}}? No protection until a new approval.",
+        "repaired": "Configuration updated. Observation started. Live enforcement and results are still pending.",
+        "repairGap": "Restarting stops Live. Protection requires a new approval.",
         "restartTitle": "Restart the observation with another level",
         "restartHint": "This rule’s current level cannot act; right now it only checks and records. Choose a level and restart the observation: during the new observation the rule still only records and does nothing to the agent. Earlier records are kept and the new observation starts from zero.",
         "restartButton": "Restart observation with this level"

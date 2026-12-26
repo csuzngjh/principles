@@ -9,6 +9,7 @@
  * POST /api/rule-policy/strictness
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readPrincipleEffectiveness } from '@principles/core/runtime';
 import type { OwnerPromotionActor } from '@principles/core/runtime';
 import { RulePolicyConsoleModel } from '../models/RulePolicyConsoleModel.js';
 import { sendBadRequest, sendError, sendMethodNotAllowed, sendNotFound, sendSuccess } from '../utils/response.js';
@@ -66,6 +67,49 @@ export async function handleRulePolicyRoute(
   const method = req.method ?? 'GET';
   const model = new RulePolicyConsoleModel(ctx.workspaceDir, ctx.ownerActor);
   const {subPath} = ctx;
+
+  if (subPath === '/events') {
+    if (method !== 'GET') { sendMethodNotAllowed(res); return; }
+    const query = new URLSearchParams((req.url ?? '').split('?').slice(1).join('?'));
+    const id = query.get('activationId');
+    const page = query.get('page') ?? '1';
+    if (!id || !/^[a-zA-Z0-9:._-]{1,256}$/.test(id) || !/^[1-9][0-9]{0,4}$/.test(page) || Number(page) > 10000
+      || !['0','1'].includes(query.get('unknown') ?? '0')
+      || [...query.keys()].some(k => !['activationId','unknown','page'].includes(k) || query.getAll(k).length !== 1)) {
+      sendBadRequest(res, 'Choose a single activation, page and verdict filter.'); return;
+    }
+    try {
+      const result = model.getActivationEvents(id, query.get('unknown') === '1', Number(page));
+      if (!result) { sendNotFound(res); return; }
+      sendSuccess(res, result);
+    } catch {
+      sendError(res, 500, 'events_unreadable', 'Cannot read this activation.', { nextAction: 'Refresh and check workspace coverage.' });
+    }
+    return;
+  }
+
+  if (subPath === '/follow-up') {
+    if (method !== 'GET') { sendMethodNotAllowed(res); return; }
+    const query = new URLSearchParams((req.url ?? '').split('?').slice(1).join('?'));
+    const id = query.get('principleId');
+    const page = query.get('page') ?? '1';
+    if (!id || !/^[a-zA-Z0-9:._-]{1,160}$/.test(id) || !/^[1-9][0-9]{0,4}$/.test(page)
+      || [...query.keys()].some(k => !['principleId','page'].includes(k) || query.getAll(k).length !== 1)) {
+      sendBadRequest(res, 'Provide one principleId and an optional positive page number.');
+      return;
+    }
+    try {
+      const report = await readPrincipleEffectiveness(ctx.workspaceDir, id);
+      if (report.status === 'principle_not_found') { sendNotFound(res); return; }
+      const { items, ...summary } = report.followUp;
+      const offset = (Number(page) - 1) * 20;
+      sendSuccess(res, { principleId: id, ...summary, items: items.slice(offset, offset + 20), total: items.length });
+    } catch {
+      const nextAction = 'Check the selected workspace and its read permissions.';
+      sendError(res, 500, 'follow_up_unreadable', nextAction, { nextAction });
+    }
+    return;
+  }
 
   if (subPath === '/overview' || subPath === '' || subPath === '/') {
     if (method !== 'GET') { sendMethodNotAllowed(res); return; }
@@ -157,9 +201,9 @@ export async function handleRulePolicyRoute(
     return;
   }
 
-  if (subPath === '/activity') {
+  if (subPath === '/activity' || subPath === '/attention') {
     if (method !== 'GET') { sendMethodNotAllowed(res); return; }
-    try { sendSuccess(res, model.getActivitySummary()); }
+    try { sendSuccess(res, subPath === '/attention' ? model.getAttention() : model.getActivitySummary()); }
     catch {
       const nextAction = 'Refresh the page; if this persists, inspect state.db integrity.';
       logStructured('error', 'rule_activity_summary_failed', nextAction);

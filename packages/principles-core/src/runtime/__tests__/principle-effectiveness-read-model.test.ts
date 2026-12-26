@@ -929,3 +929,39 @@ describe('readPrincipleEffectiveness', () => {
     });
   });
 });
+
+import { vi } from 'vitest';
+import { seedCohort, expected } from '../../../tests/fixtures/follow-up-fixture.js';
+
+describe('independent task inventory (synthetic, never native acceptance)', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  function cohort(tasks: string[][]) {
+    const ws = makeWorkspace();
+    const file = seedCohort(ws.dir, P1, tasks);
+    return { ws, file, read: async () => (await readPrincipleEffectiveness(ws.dir, P1)).followUp };
+  }
+
+  it('T19 counts independent choices without verdicts and stops deriving after withdrawal', async () => {
+    const { file, read } = cohort([['write','check','deliver'], ['write','deliver','reminder','check']]);
+    const result = await read();
+    expect(result).toMatchObject(expected);
+    expect(JSON.stringify(result)).not.toContain('private-session');
+    expect(result.items.map(i => i.decisionId)).toEqual([null,null]);
+    fs.unlinkSync(file);
+    expect(await read()).toMatchObject({ coverage: 'unavailable', missed: { n: null }, items: [] });
+  });
+  it('T20 invalidates prior verification after another write; retention loss is unknown', async () => {
+    const { ws, read } = cohort([['write','check','deliver','write','deliver']]);
+    expect(await read()).toMatchObject({ units: { opportunities: 2 }, firstProactive: { yes: 1 }, missed: { yes: 1, n: 1 }, terminalCompliant: { yes: 0 } });
+    ws.seedTrajectory(db => db.exec('DELETE FROM tool_calls'), 'delete');
+    expect(await read()).toMatchObject({ coverage: 'unavailable', missed: { n: null } });
+  });
+  it('T26 distinguishes empty inventory from a task with no observable choice and a different grant', async () => {
+    expect(await cohort([]).read()).toMatchObject({ coverage: 'complete', firstProactive: { n: 0, rate: null } });
+    const { read, file } = cohort([[]]);
+    expect(await read()).toMatchObject({ units: { tasks: 1, opportunities: 0 }, firstProactive: { n: 1, unknown: 1 } });
+    fs.appendFileSync(file, ' ');
+    expect(await read()).toMatchObject({ coverage: 'unavailable', firstProactive: { n: null } });
+  });
+});

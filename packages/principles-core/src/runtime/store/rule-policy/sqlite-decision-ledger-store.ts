@@ -1119,6 +1119,24 @@ export class SqliteDecisionLedgerStore {
       : 'SELECT d.* FROM policy_decisions d';
   }
 
+  /** Bounded Owner drill-down. Filter the activation before parsing any unrelated rows. */
+  listActivationEvents(scope: {
+    activationId: string; artifactId: string; ruleId: string; ruleLineageId: string; mode: PolicyDecisionMode;
+    since: Date; until: Date; unknownOnly: boolean; page: number;
+  }): PolicyDecisionRecord[] {
+    if (!Number.isSafeInteger(scope.page) || scope.page < 1 || scope.page > 10000) {
+      throw invalid('Invalid event page', 'Choose a page from 1 to 10000.');
+    }
+    const rows: unknown[] = this.connection.getDb().prepare(`
+      ${this.decisionReadSource()}
+      WHERE d.activation_id = ? AND d.artifact_id = ? AND d.rule_id = ? AND d.rule_lineage_id = ?
+        AND d.mode = ? AND d.decided_at BETWEEN ? AND ? AND (? = 0 OR d.conclusion = 'unknown')
+      ORDER BY d.decided_at DESC, d.rowid DESC LIMIT 21 OFFSET ?
+    `).all(scope.activationId, scope.artifactId, scope.ruleId, scope.ruleLineageId, scope.mode,
+      checkClock(scope.since), checkClock(scope.until), Number(scope.unknownOnly), (scope.page - 1) * 20);
+    return rows.map(parseDecisionRow);
+  }
+
   getDecision(decisionId: string): PolicyDecisionRecord | null {
     const id = checkId(decisionId, 'decisionId');
     const row: unknown = this.connection.getDb().prepare(`${this.decisionReadSource()} WHERE d.decision_id = ?`).get(id);

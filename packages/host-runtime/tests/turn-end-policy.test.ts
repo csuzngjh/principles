@@ -626,6 +626,38 @@ describe('evaluateTurnEndPolicies', () => {
       } finally { removeWorkspace(workspace); }
     });
 
+    it('T24 never infers a follow-up from an unrelated run or a late, unbound settlement', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        vi.useFakeTimers();
+        let late!: (value: unknown) => void;
+        const first = controlledRuntime({ settled: new Promise(resolve => { late = resolve; }) });
+        const second = controlledRuntime({ settled: Promise.resolve({
+          status: 'completed', executionStarted: true, terminalOutcome: { status: 'ok' },
+          agentId: 'other-agent', runId: 'other-run', result: 'tests passed',
+        }) });
+        const results = await Promise.all([
+          evaluateTurnEndPolicies(inputFor(workspace, turn('run-late'), first.runtime)),
+          evaluateTurnEndPolicies(inputFor(workspace, turn('run-second'), second.runtime)),
+        ]);
+        await vi.advanceTimersByTimeAsync(30001);
+        await Promise.all(results.map(r => r.background));
+        late({ status: 'completed', executionStarted: true, terminalOutcome: { status: 'ok' }, runId: 'other-run' });
+        await vi.advanceTimersByTimeAsync(1);
+        await evaluateAndSettle(inputFor(workspace, turn('run-late'), second.runtime));
+        expect(first.calls).toEqual(['enqueue']);
+        expect(second.calls).toEqual(['enqueue']);
+        const rows = sends(workspace);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([
+          expect.objectContaining({ status: 'accepted', detail: 'pushback_settled:timeout' }),
+          expect.objectContaining({ status: 'settled', detail: 'pushback_settled:completed:ok' }),
+        ]));
+        expect(JSON.stringify(rows)).not.toMatch(/other-agent|other-run|tests passed/);
+      } finally { vi.useRealTimers(); removeWorkspace(workspace); }
+    });
+
     it('keeps a timed-out settlement as accepted and names the timeout', async () => {
       const workspace = createWorkspace();
       try {

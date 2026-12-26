@@ -9,7 +9,38 @@
 
 export const NOTIFIED_IDS_CAP = 500;
 
+export interface RuleAttentionMark {
+  workspaceKey: string;
+  cursor: string;
+  eventKeys: string[];
+}
+
+export function isDigest(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseAttentionMarks(raw: unknown): RuleAttentionMark[] {
+  const marks: RuleAttentionMark[] = [];
+  if (!Array.isArray(raw)) return marks;
+  const entries: unknown[] = raw;
+  for (const value of entries) {
+    if (!isRecord(value)) continue;
+    const { workspaceKey, cursor, eventKeys } = value;
+    if (isDigest(workspaceKey) && isDigest(cursor) && Array.isArray(eventKeys)
+      && eventKeys.length <= NOTIFIED_IDS_CAP && eventKeys.every(isDigest)) {
+      marks.push({ workspaceKey, cursor, eventKeys });
+    }
+  }
+  return marks.slice(-NOTIFIED_IDS_CAP);
+}
+
 export interface CompanionState {
+  ruleNotifications?: boolean;
+  ruleAttention?: RuleAttentionMark[];
   notifiedApprovalIds: string[];
   notifiedUpdateVersions: string[];
   firstRunNoticeShown: boolean;
@@ -29,8 +60,11 @@ function toStringArray(value: unknown): string[] {
 /** Parse untrusted JSON file content (rc-1/rc-4): drop invalid fields, keep valid ones. */
 export function parseCompanionState(raw: unknown): CompanionState {
   const state = defaultCompanionState();
-  if (typeof raw !== 'object' || raw === null) return state;
-  const record = raw as Record<string, unknown>;
+  if (!isRecord(raw)) return state;
+  const record = raw;
+  if (record.ruleNotifications === true) state.ruleNotifications = true;
+  const marks = parseAttentionMarks(record.ruleAttention);
+  if (marks.length) state.ruleAttention = marks;
   state.notifiedApprovalIds = toStringArray(record.notifiedApprovalIds).slice(-NOTIFIED_IDS_CAP);
   state.notifiedUpdateVersions = toStringArray(record.notifiedUpdateVersions);
   if (record.firstRunNoticeShown === true) {

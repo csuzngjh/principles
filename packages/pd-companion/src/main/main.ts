@@ -9,6 +9,8 @@
  * with the SYSTEM Node (better-sqlite3 ABI constraint) and supervises it.
  */
 
+import { bindRuleAttention, rulePopup } from './rule-attention.js';
+import type { RuleNotice } from '../lib/poller.js';
 import { createFeedbackDraftWindow, sendFeedbackPrivate } from './feedback-draft-window.js';
 import type { LocalDraftScopeReader } from '../lib/local-feedback-draft.js';
 import { app, BrowserWindow, Menu, Notification, Tray, nativeImage } from 'electron';
@@ -69,6 +71,8 @@ let extDir: string | undefined;
 let installedPluginDir: string | undefined;
 /** `~/.pd/active.json` — the installation authority the version watch decides on (PRI-1016). */
 let activeRecordPath: string | undefined;
+let ruleBinding: ReturnType<typeof bindRuleAttention>;
+let ruleNotices: RuleNotice[] | undefined;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let updateTimer: ReturnType<typeof setInterval> | undefined;
 /** The single pending restart retry (see scheduleRestartRetry). */
@@ -181,6 +185,10 @@ function createWindow(): void {
   mainWindow.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
+    if (!tray) {
+      setImmediate(() => app.quit());
+      return;
+    }
     mainWindow?.hide();
     maybeFirstHideNotice();
   });
@@ -241,6 +249,8 @@ function killSpawnedTree(child: ChildProcess | undefined): void {
 }
 
 function stopServer(): void {
+  ruleBinding = undefined;
+  ruleNotices = undefined;
   feedbackScope = null;
   feedbackDraftWindow.hideIfBindingChanged();
   // Cancelling a pending retry is part of stopping: an Owner-initiated restart
@@ -625,7 +635,7 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
       ownsProcess: supervisor.ownsProcess(),
     });
     void mainWindow?.loadURL(parsed.url).catch((err: unknown) => log('window_load_failed', { message: err instanceof Error ? err.message : String(err) }));
-    startPolling();
+    startPolling(parsed);
   } else if (parsed.status === 'reused') {
     // PRI-1012 P1: an external/old Console reused on the same port is NOT the
     // new version. During a version_change hand-over keep waiting for the new
@@ -649,7 +659,7 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
       generation: serverStartedRelease?.generation,
     });
     void mainWindow?.loadURL(parsed.url).catch((err: unknown) => log('window_load_failed', { message: err instanceof Error ? err.message : String(err) }));
-    startPolling();
+    startPolling(parsed);
   } else {
     pendingTargetRelease = undefined;
     supervisor.onLaunchFailure({ reason: parsed.reason ?? parsed.status, nextAction: parsed.nextAction });
@@ -661,6 +671,10 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
 function reflectSupervisorState(): void {
   feedbackDraftWindow.hideIfBindingChanged();
   const s = supervisor.getState();
+  if (s.kind !== 'running') {
+    ruleBinding = undefined;
+    ruleNotices = undefined;
+  }
   if (s.kind === 'degraded') {
     showDegradedPage(s.reason, s.detail, s.nextAction);
   }
@@ -687,7 +701,7 @@ async function fetchJson(url: string): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, redirect: 'error' });
     if (!res.ok) return undefined;
     return (await res.json());
   } catch {
@@ -697,7 +711,13 @@ async function fetchJson(url: string): Promise<unknown> {
   }
 }
 
-function startPolling(): void {
+function startPolling(launch: ConsoleOpenResult): void {
+  const running = supervisor.getState();
+  ruleNotices = undefined;
+  const binding = bindRuleAttention(launch, fetchJson, () =>
+    !quitting && running.kind === 'running' && running.url === launch.url && running.port === launch.port
+      && supervisor.getState() === running && ruleBinding === binding);
+  ruleBinding = binding;
   if (pollTimer !== undefined) clearInterval(pollTimer);
   pollTimer = setInterval(() => void pollTick(), POLL_INTERVAL_MS);
   void pollTick();
@@ -707,7 +727,48 @@ function startPolling(): void {
   }
 }
 
+function openRule(binding: NonNullable<typeof ruleBinding>, notice: RuleNotice): void {
+  void binding.open(notice, showWindow).then(opened => {
+    if (opened) return;
+    log('rule_attention_target_unavailable');
+    if (binding === ruleBinding) {
+      ruleNotices = undefined;
+      rebuildTrayMenu();
+    }
+  });
+}
+
+function pollRules(): void {
+  const binding = ruleBinding;
+  if (!binding) return;
+  void binding.poll(state.ruleAttention ?? [], result => {
+    const wasUnavailable = !ruleNotices;
+    ruleNotices = result?.current;
+    if (!result) {
+      if (!wasUnavailable) rebuildTrayMenu();
+      log('rule_attention_unavailable');
+      return;
+    }
+    if (wasUnavailable || result.changed) rebuildTrayMenu();
+    if (!result.changed) return;
+    const previous = state;
+    state = { ...state, ruleAttention: result.marks };
+    if (!saveState()) {
+      state = previous;
+      return;
+    }
+    const popup = rulePopup(result.fresh, state.ruleNotifications, Notification.isSupported());
+    if (!popup) return;
+    // The OS may suppress delivery. Never report attention, reading or task completion.
+    const notification = new Notification(popup.options);
+    notification.on('click', () => openRule(binding, popup.target));
+    notification.on('failed', () => log('rule_notification_failed'));
+    notification.show();
+  }).catch(() => log('rule_attention_poll_failed'));
+}
+
 async function pollTick(): Promise<void> {
+  pollRules();
   const s = supervisor.getState();
   if (s.kind !== 'running' || currentPort === undefined) return;
   const base = `http://127.0.0.1:${currentPort}`;
@@ -898,10 +959,34 @@ function rebuildTrayMenu(): void {
         : s.kind === 'starting' || s.kind === 'restarting'
           ? '控制台启动中…'
           : '控制台未运行';
-  tray.setToolTip(`PD Companion — ${supervisorLabel}`);
+  const binding = ruleBinding;
+  const notices = ruleNotices;
+  const attentionLabel = !notices ? '规则提醒暂不可用，请查看控制台'
+    : notices.length ? `规则受限待查看（${notices.length}）` : '暂无规则受限提醒';
+  tray.setToolTip(`PD Companion — ${supervisorLabel} · ${attentionLabel}`);
   const autoStart = app.getLoginItemSettings().openAtLogin;
   const template: MenuItemConstructorOptions[] = [
     { label: '打开控制台', click: () => showWindow() },
+    {
+      label: attentionLabel,
+      enabled: Boolean(binding && notices?.length),
+      submenu: binding && notices?.length ? notices.map((notice, index) => ({
+        label: `查看受限规则 ${index + 1}`,
+        click: () => openRule(binding, notice),
+      })) : undefined,
+    },
+    {
+      label: Notification.isSupported() ? '规则受限时显示系统提示' : '系统提示不可用，请查看托盘',
+      type: 'checkbox',
+      enabled: Notification.isSupported(),
+      checked: state.ruleNotifications === true,
+      click: menuItem => {
+        const previous = state;
+        state = { ...state, ruleNotifications: menuItem.checked };
+        if (!saveState()) state = previous;
+        rebuildTrayMenu();
+      },
+    },
     { label: '记一条反馈', click: () => { void feedbackDraftWindow.open(); } },
     { label: '重启控制台服务', enabled: supervisor.canRestart(), click: () => restartFromTray() },
     { type: 'separator' },
@@ -922,9 +1007,14 @@ function rebuildTrayMenu(): void {
 
 function createTray(): void {
   const image = nativeImage.createFromPath(iconPath());
-  tray = new Tray(image);
-  tray.on('double-click', () => showWindow());
-  rebuildTrayMenu();
+  try {
+    tray = new Tray(image);
+    tray.on('double-click', () => showWindow());
+    rebuildTrayMenu();
+  } catch {
+    tray = undefined;
+    log('tray_unavailable');
+  }
 }
 
 // ─── App lifecycle ───────────────────────────────────────────────────────────

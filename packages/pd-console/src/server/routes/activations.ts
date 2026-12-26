@@ -57,17 +57,21 @@ export interface ActivationsRouteAuthority {
   breakGlassActor: OwnerPromotionActor;
 }
 
-function mutationBody(body: unknown): { idempotencyKey: string; reasonCode: string; note?: string; confirmed?: boolean; artifactId?: string; artifactDigest?: string; controlVersion?: number; expectedVersion?: number; enforcement?: unknown } {
+function mutationBody(body: unknown): { idempotencyKey: string; reasonCode: string; note?: string; confirmed?: boolean; hostKind?: string; artifactId?: string; artifactDigest?: string; controlVersion?: number; expectedVersion?: number; enforcement?: unknown } {
   if (!isRecord(body)) throw new Error('Request body must be a JSON object');
   for (const field of ['idempotencyKey', 'reasonCode'] as const) {
     if (!Object.hasOwn(body, field) || typeof body[field] !== 'string' || body[field].trim().length === 0) throw new Error(`Missing or invalid required field: ${field}`);
   }
   const { idempotencyKey, reasonCode } = body;
   if (typeof idempotencyKey !== 'string' || typeof reasonCode !== 'string') throw new Error('Required mutation fields are invalid');
+  if (reasonCode === 'repair_incompatible_live' && Object.keys(body).some(key =>
+    !['idempotencyKey', 'reasonCode', 'note', 'confirmed', 'hostKind', 'artifactId', 'artifactDigest', 'controlVersion', 'enforcement'].includes(key))) {
+    throw new Error('Unexpected live repair field');
+  }
   const result: ReturnType<typeof mutationBody> = { idempotencyKey, reasonCode };
   if (Object.hasOwn(body, 'note')) { if (typeof body.note !== 'string') throw new Error('Field "note" must be a string'); result.note = body.note; }
   if (Object.hasOwn(body, 'confirmed')) { if (typeof body.confirmed !== 'boolean') throw new Error('Field "confirmed" must be boolean'); result.confirmed = body.confirmed; }
-  for (const field of ['artifactId', 'artifactDigest'] as const) { if (Object.hasOwn(body, field)) { if (typeof body[field] !== 'string') throw new Error(`Field "${field}" must be a string`); result[field] = body[field]; } }
+  for (const field of ['artifactId', 'artifactDigest', 'hostKind'] as const) { if (Object.hasOwn(body, field)) { if (typeof body[field] !== 'string') throw new Error(`Field "${field}" must be a string`); result[field] = body[field]; } }
   for (const field of ['controlVersion', 'expectedVersion'] as const) { if (Object.hasOwn(body, field)) { if (typeof body[field] !== 'number' || !Number.isInteger(body[field])) throw new Error(`Field "${field}" must be an integer`); result[field] = body[field]; } }
   if (Object.hasOwn(body, 'enforcement')) result.enforcement = body.enforcement;
   return result;
@@ -164,7 +168,7 @@ export async function handleActivationsRoute(
       const [, rawId] = mutationMatch ?? []; if (!rawId) throw new Error('Activation ID is required'); const activationId = decodeURIComponent(rawId);
       if (operation === 'continue-observing') sendSuccess(res, await model.continueObserving(activationId, input));
       else if (operation === 'reject-after-shadow' || operation === 'emergency-deactivate') sendSuccess(res, await model.deactivateRuleCode(activationId, operation === 'reject-after-shadow' ? 'reject_after_shadow' : 'emergency_deactivate', input));
-      else if (operation === 'recover-to-shadow') { if (body.controlVersion === undefined) throw new Error('Recovery requires controlVersion'); sendSuccess(res, await model.recoverRuleCodeToShadow(activationId, body.controlVersion, input)); }
+      else if (operation === 'recover-to-shadow') { if (body.controlVersion === undefined) throw new Error('Recovery requires controlVersion'); sendSuccess(res, await model.recoverRuleCodeToShadow(activationId, body.controlVersion, { ...body, actor })); }
       else {
         if (!body.artifactId || !body.artifactDigest || body.controlVersion === undefined || body.confirmed !== true) throw new Error('Promotion requires artifactId, artifactDigest, controlVersion, and confirmed=true');
         // SPEC R4/P1: the authenticated promote POST is likewise a real
