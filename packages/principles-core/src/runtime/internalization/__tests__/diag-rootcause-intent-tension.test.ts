@@ -20,7 +20,7 @@ import type { DiagRootCauseRunnerDeps } from '../diag-rootcause-runner.js';
 import type { DiagRootCauseOutputV1 } from '../../diagnostician/diag-rootcause-output.js';
 import type { IntentDocReader, IntentDocReadResult } from '../../intent/intent-doc-reader-port.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 import type { RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { TaskRecord } from '../../task-status.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
@@ -195,11 +195,14 @@ function createMockDeps(overrides: Partial<DiagRootCauseRunnerDeps> = {}): DiagR
     emit: vi.fn(),
   };
 
+  const stateManager = fenced(_stateManager);
+  const artifactStore = new MemoryPIArtifactStore();
+  installPIArtifactCommitMock(overrides.stateManager ?? stateManager, overrides.artifactStore ?? artifactStore);
   return {
-    stateManager: fenced(_stateManager),
+    stateManager,
     runtimeAdapter: _runtimeAdapter,
     eventEmitter: _eventEmitter,
-    artifactStore: new MemoryPIArtifactStore(),
+    artifactStore,
     validator: _validator,
     contextAssembler: _contextAssembler,
     _stateManager,

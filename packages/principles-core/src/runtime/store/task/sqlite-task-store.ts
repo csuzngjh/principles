@@ -126,6 +126,27 @@ export class SqliteTaskStore implements TaskStore {
     });
   }
 
+  /** Top-level publication may report success only after an actual COMMIT.
+   * Join the same FIFO as async task writes; do not mistake an unrelated
+   * connection-scoped savepoint (or inherited outer transaction) for durability.
+   */
+  async standaloneWriteUnit<T>(write: () => T | Promise<T>): Promise<T> {
+    if (this.transactionContext.getStore()?.active) {
+      throw new PDRuntimeError('input_invalid', 'Publication requires its own committed write unit');
+    }
+    return enqueueSqliteWriteUnit(async () => {
+      const db = this.connection.getDb();
+      if (db.inTransaction) {
+        throw new PDRuntimeError('storage_unavailable', 'Publication cannot join an unowned transaction');
+      }
+      return write();
+    });
+  }
+
+  async commitWriteUnit<T>(write: () => T): Promise<T> {
+    return this.standaloneWriteUnit(() => this.connection.getDb().transaction(write).immediate());
+  }
+
   private async runWriteUnit<T>(write: () => Promise<T>): Promise<T> {
     if (this.transactionContext.getStore()?.active) return write();
     return enqueueSqliteWriteUnit(write);

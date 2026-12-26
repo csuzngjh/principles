@@ -16,7 +16,7 @@ import type { DiagRootCauseOutputV1 } from '../../diagnostician/diag-rootcause-o
 import { DefaultDiagDistillerValidator } from '../../diagnostician/diag-distiller-output.js';
 import type { DiagDistillerOutputV1 } from '../../diagnostician/diag-distiller-output.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 import { MOCK_ROOT_CAUSE_OUTPUTS, MOCK_DISTILLER_OUTPUTS } from '../../adapter/split-pipeline-fixtures.js';
 import type { RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { TaskRecord } from '../../task-status.js';
@@ -122,6 +122,7 @@ async function runRootCause(coreGrounding: boolean | undefined): Promise<string>
     validator: new DefaultDiagRootCauseValidator(),
     contextAssembler: { assemble: vi.fn().mockResolvedValue(makeContextPayload()) },
   };
+  installPIArtifactCommitMock(stateManager, deps.artifactStore);
   const runner = new DiagRootCauseRunner(deps, {
     owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 1000,
     ...(coreGrounding === undefined ? {} : { coreGrounding }),
@@ -165,6 +166,7 @@ describe('CORE-10 §4.2 — E-stage runners honor the coreGrounding option at th
         stateManager, runtimeAdapter, eventEmitter: makeEventEmitter(), artifactStore,
         validator: new DefaultDiagDistillerValidator(),
       };
+      installPIArtifactCommitMock(stateManager, deps.artifactStore);
       const runner = new DiagDistillerRunner(deps, {
         owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 1000,
         ...(coreGrounding === undefined ? {} : { coreGrounding }),

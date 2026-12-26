@@ -274,9 +274,9 @@ export class DefaultLeaseManager implements LeaseManager {
   async releaseLease(fence: LeaseFence): Promise<TaskRecord> {
     assertLeaseFenceShape(fence);
     const db = this.connection.getDb();
-    const nowIso = new Date().toISOString();
 
     db.transaction(() => {
+      const nowIso = new Date().toISOString();
       const { changes } = db.prepare(`
         UPDATE tasks
         SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
@@ -314,14 +314,15 @@ export class DefaultLeaseManager implements LeaseManager {
   async renewLease(fence: LeaseFence, durationMs = 300_000): Promise<TaskRecord> {
     assertLeaseFenceShape(fence);
     const db = this.connection.getDb();
-    const nowIso = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + durationMs).toISOString();
 
     // CAS. `lease_expires_at >= now` is part of the predicate: renewal extends
     // a LIVE lease, it never resurrects an expired one. A stale worker holding
     // generation N cannot renew after a takeover because the generation (and,
     // after expiry, the predicate itself) no longer matches.
     db.transaction(() => {
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      const expiresAt = new Date(now + durationMs).toISOString();
       const { changes } = db.prepare(`
         UPDATE tasks SET lease_expires_at = ?, updated_at = ?
         WHERE task_id = ?

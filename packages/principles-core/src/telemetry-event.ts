@@ -126,8 +126,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('philosopher_task_failed'),
   Type.Literal('philosopher_principle_candidate_generated'),
   Type.Literal('philosopher_cancel_run_failed'),
-  Type.Literal('philosopher_mark_succeeded_failed'),
-  Type.Literal('philosopher_update_output_failed'),
   Type.Literal('philosopher_raw_output_snapshot_failed'),
   Type.Literal('philosopher_dependency_not_succeeded'),
   Type.Literal('philosopher_lineage_resolve_failed'),
@@ -529,7 +527,6 @@ export const TelemetryEventType = Type.Union([
   // PRI-1146: the router's trusted canonical principle exposure could not be
   // proven this run — the receipt records typed unavailable (never a guess).
   Type.Literal('diag_router_trusted_context_unavailable'),
-  Type.Literal('diag_router_update_output_failed'),
   Type.Literal('diag_router_raw_output_snapshot_failed'),
   Type.Literal('diag_router_wrong_task_kind'),
   // Diag distiller runner (PRI-625 split pipeline)
@@ -545,7 +542,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('diag_distiller_lineage_resolve_failed'),
   Type.Literal('diag_distiller_mark_failed_error'),
   Type.Literal('diag_distiller_mark_retry_error'),
-  Type.Literal('diag_distiller_mark_succeeded_failed'),
   Type.Literal('diag_distiller_output_extraction_failed'),
   Type.Literal('diag_distiller_output_invalid'),
   Type.Literal('diag_distiller_output_validated'),
@@ -555,7 +551,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('diag_distiller_task_leased'),
   Type.Literal('diag_distiller_task_retried'),
   Type.Literal('diag_distiller_task_succeeded'),
-  Type.Literal('diag_distiller_update_output_failed'),
   Type.Literal('diag_distiller_raw_output_snapshot_failed'),
   Type.Literal('diag_distiller_wrong_task_kind'),
   // Diag rootcause runner (PRI-625 split pipeline)
@@ -570,7 +565,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('diag_rootcause_lineage_resolve_failed'),
   Type.Literal('diag_rootcause_mark_failed_error'),
   Type.Literal('diag_rootcause_mark_retry_error'),
-  Type.Literal('diag_rootcause_mark_succeeded_failed'),
   Type.Literal('diag_rootcause_output_extraction_failed'),
   Type.Literal('diag_rootcause_output_invalid'),
   Type.Literal('diag_rootcause_output_validated'),
@@ -581,7 +575,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('diag_rootcause_task_leased'),
   Type.Literal('diag_rootcause_task_retried'),
   Type.Literal('diag_rootcause_task_succeeded'),
-  Type.Literal('diag_rootcause_update_output_failed'),
   Type.Literal('diag_rootcause_raw_output_snapshot_failed'),
   Type.Literal('diag_rootcause_wrong_task_kind'),
   // Rollout reviewer (PRI-653 family)

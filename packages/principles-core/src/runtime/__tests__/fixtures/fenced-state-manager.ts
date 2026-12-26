@@ -107,6 +107,8 @@ export function installDiagnosticianCommitMock(
       updatedAt: string;
     };
   }) => {
+    const updateOutput = stateManager.updateRunOutput as RuntimeStateManager['updateRunOutput'] | undefined;
+    if (updateOutput) await updateOutput(input.runId, JSON.stringify((input.commit as { output?: unknown }).output ?? null), input.fence);
     const commit = await options.commit(input.commit);
     const resultRef = input.resultRef ?? `commit://${commit.commitId}`;
     if (options.artifactStore && input.piArtifact) {
@@ -130,6 +132,9 @@ export function installPIArtifactCommitMock(
   artifactStore: Pick<PIArtifactStore, 'upsertArtifact'>,
 ): void {
   manager.commitPIArtifactAndFinalize = vi.fn(async (input) => {
+    if (input.outputPayload !== undefined) {
+      await manager.updateRunOutput(input.runId, input.outputPayload);
+    }
     const artifact = await artifactStore.upsertArtifact(input.artifact);
     const task = await manager.markTaskSucceeded(input.fence.taskId, input.resultRef, input.fence, input.runId);
     return { artifact, task, resultRef: input.resultRef };

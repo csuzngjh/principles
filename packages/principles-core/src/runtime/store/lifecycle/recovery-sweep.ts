@@ -166,13 +166,12 @@ export class DefaultRecoverySweep implements RecoverySweep {
    */
   async recoverTask(taskId: string): Promise<RecoveryResult | null> {
     const db = this.connection.getDb();
-    const now = new Date().toISOString();
 
     // Atomic read-check-write inside a single IMMEDIATE transaction: the write
     // lock is taken before the expiry re-check, so a heartbeat renewing the
     // lease concurrently either lands before (recovery becomes a no-op) or
     // after (renewal fails the fence) — never both.
-    const result = db.transaction(() => this.atomicRecover(db, taskId, now)).immediate();
+    const result = db.transaction(() => this.atomicRecover(db, taskId, new Date().toISOString())).immediate();
 
     if (!result) return null;
 

@@ -596,18 +596,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
     contextHash: string,
     context: DiagRouterContext,
   ): Promise<PeerRunnerResult<DiagnosticianOutputV2>> {
-    // 1. Store output before commit
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output), this.requireLeaseFence());
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
-    // 2. Commit via DiagnosticianCommitter (reuse existing committer — same as monolith)
+    // Prepare the context receipt for the specialized diagnostician commit.
     const evidence = context.invocationEvidence;
     if (!evidence || evidence.taskId !== taskId) {
       throw new PDRuntimeError('input_invalid', 'Router invocation context evidence is missing or belongs to another task');
@@ -737,7 +726,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
         description: rec.description,
         sourceRunId: runId,
         recommendationRef: rec.recommendationRef,
-      });
+      }, true);
     }
 
     // Emit: artifact_committed
@@ -747,7 +736,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
       candidateCount: commitResult.candidateCount,
       taskId,
       runId,
-    });
+    }, true);
 
     // 4. Emit diag_router_task_succeeded telemetry
     const recommendationKinds = output.recommendations.map((r) => r.kind);
@@ -762,7 +751,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
       commitId: commitResult.commitId,
       candidateCount: commitResult.candidateCount,
       recommendationKindHistogram: kindHistogram,
-    });
+    }, true);
 
     return {
       status: 'succeeded',

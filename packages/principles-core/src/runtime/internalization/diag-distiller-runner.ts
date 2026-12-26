@@ -361,18 +361,7 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
     contextHash: string,
     _context: DiagDistillerContext,
   ): Promise<PeerRunnerResult<DiagDistillerOutputV1>> {
-    // 1. Store output before marking succeeded
-    try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
-    } catch (updateErr) {
-      this.emitEvent('update_output_failed', taskId, {
-        runId,
-        errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
-      });
-      throw updateErr;
-    }
-
-    // 2. Write PIArtifact via artifactStore (idempotent upsert) — NO candidate commit
+    // Prepare lineage before the atomic publication (no candidate commit).
     let lineageArtifactIds: string[] = [];
     let lineageHasRejected = false;
     try {
@@ -396,28 +385,36 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
 
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
+    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
     try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        // P0 anti-spoofing (PR #2865 remediation, adversarial review ADV-2):
-        // compose from the schema-known fields ONLY. `DiagDistillerOutputV1`
-        // has no evidence / temporal fields, so anything else a compromised
-        // Stage B model injects — `evidenceVisibility`, `decisionBoundaryAt`,
-        // `evidence`, `trustedContextReceipt`, … — must not survive into the
-        // persisted artifact, where the formation projection would read it
-        // back as the SERVER-authored visibility record. Note (PR #2872
-        // review F1): `DiagDistillerOutputV1Schema` does NOT reject extra
-        // keys (`Value.Check` accepts them); what removes them is exactly
-        // this `composeDistillerArtifactContent(output)` write boundary.
-        contentJson: JSON.stringify(composeDistillerArtifactContent(output)),
-        createdAt: now,
-        updatedAt: now,
+      await this.stateManager.commitPIArtifactAndFinalize({
+        fence: this.requireLeaseFence(),
+        runId,
+        resultRef,
+        outputPayload: JSON.stringify(output),
+        artifact: {
+          artifactId,
+          artifactKind: 'principle',
+          sourceTaskId: taskId,
+          lineageArtifactIds,
+          validationStatus: 'pending',
+          // P0 anti-spoofing (PR #2865 remediation, adversarial review ADV-2):
+          // compose from the schema-known fields ONLY. `DiagDistillerOutputV1`
+          // has no evidence / temporal fields, so anything else a compromised
+          // Stage B model injects — `evidenceVisibility`, `decisionBoundaryAt`,
+          // `evidence`, `trustedContextReceipt`, … — must not survive into the
+          // persisted artifact, where the formation projection would read it
+          // back as the SERVER-authored visibility record. Note (PR #2872
+          // review F1): `DiagDistillerOutputV1Schema` does NOT reject extra
+          // keys (`Value.Check` accepts them); what removes them is exactly
+          // this `composeDistillerArtifactContent(output)` write boundary.
+          contentJson: JSON.stringify(composeDistillerArtifactContent(output)),
+          createdAt: now,
+          updatedAt: now,
+        },
       });
     } catch (artifactErr) {
+      if (artifactErr instanceof PDRuntimeError && artifactErr.category === 'lease_conflict') throw artifactErr;
       this.emitEvent('artifact_write_failed', taskId, {
         runId,
         errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
@@ -430,26 +427,13 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
       });
     }
 
-    // 3. Mark task succeeded
-    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-    try {
-      await this.markSucceededFenced(taskId, resultRef);
-    } catch (stateErr) {
-      this.emitEvent('mark_succeeded_failed', taskId, {
-        taskId,
-        runId,
-        errorMessage: stateErr instanceof Error ? stateErr.message : String(stateErr),
-      });
-      throw stateErr;
-    }
-
     // 4. Emit diag_distiller_task_succeeded telemetry
     this.emitEvent('task_succeeded', taskId, {
       attemptCount: task.attemptCount,
       resultRef,
       groundedOnCorePrincipleIds: output.groundedOnCorePrincipleIds,
       scope: output.scope,
-    });
+    }, true);
 
     return {
       status: 'succeeded',
