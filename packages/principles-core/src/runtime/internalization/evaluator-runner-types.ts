@@ -38,6 +38,7 @@ export interface EvaluatorContext {
   readonly contextHash: string;
   readonly artificerArtifact: string | null;
   readonly sourceArtificerArtifactId: string | null;
+  readonly artificerLineageArtifactIds?: readonly string[];
   readonly scribeArtifact: string | null;
   readonly sourceScribeArtifactId: string | null;
   readonly dependencyRepairPayload?: RepairPayload;
@@ -49,6 +50,7 @@ export interface EvaluatorContext {
 export interface RuleAssemblyInput {
   readonly artificerArtifact: string | null;
   readonly sourceArtificerArtifactId: string | null;
+  readonly lineageArtifactIds: readonly string[];
 }
 
 export function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -101,6 +103,15 @@ export function extractScribeArtifactId(artificerContentJson: string): string | 
     return null;
   }
   if (!isRecordValue(parsed)) return null;
+
+  // RulePolicyV2 generation writes this reference from its actual Scribe
+  // context, not the model's proposal. Older Artificer artifacts recorded
+  // the same input in the top-level/sourceTrace fields.
+  const inputContract = Object.hasOwn(parsed, 'inputContract') ? parsed.inputContract : undefined;
+  if (isRecordValue(inputContract)) {
+    const bound = inputContract.sourceScribeArtifactId;
+    if (typeof bound === 'string' && bound.trim() !== '') return bound;
+  }
 
   const trace = Object.hasOwn(parsed, 'sourceTrace') ? parsed.sourceTrace : undefined;
   if (isRecordValue(trace)) {

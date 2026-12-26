@@ -26,10 +26,8 @@ import type { ArtificerHostSemanticContext } from './artificer-context.js';
 import type { PeerRunnerDeps } from '../runner/peer-runner-types.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { extractIntentContract } from './intent-contract.js';
-import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
+import { resolvePrincipleBearerArtifact } from './evaluator-rule-artifact-assembly.js';
 import {
-  extractScribeArtifactId,
-  parseArtificerArtifactRecord,
   readDreamerArtifactIdFromScribeArtifact,
   type EvaluatorContext,
 } from './evaluator-runner-types.js';
@@ -39,6 +37,7 @@ export interface EvaluatorContextBuilderPorts {
   readonly artifactStore: PeerRunnerDeps['artifactStore'];
   readonly currentLeasedAttempt: number | undefined;
   readonly hashContextRefs: (refs: string[]) => string;
+  readonly resolveLineageArtifactIds: (taskId: string) => Promise<{ readonly ids: string[] }>;
   readonly emitEvent: (event: string, taskId: string, payload: Record<string, unknown>) => void;
 }
 
@@ -220,32 +219,9 @@ export async function buildEvaluatorContext(
         artifactId: firstArtifact.artifactId,
       });
 
-      let scribeRef = extractScribeArtifactId(firstArtifact.contentJson);
-      if (scribeRef === null) {
-        const parsedArtificer = parseArtificerArtifactRecord(firstArtifact.contentJson);
-        if (parsedArtificer !== null && validateRulePolicyArtifactContent(parsedArtificer).ok) {
-          for (const lineageId of firstArtifact.lineageArtifactIds) {
-            const lineageArtifact = await ports.artifactStore.getArtifactById(lineageId);
-            if (lineageArtifact?.artifactKind === 'principle') {
-              scribeRef = lineageId;
-              break;
-            }
-          }
-        }
-      }
-      let scribeContent: string | null = null;
-      if (scribeRef) {
-        const scribeArtifact = await ports.artifactStore.getArtifactById(scribeRef);
-        if (scribeArtifact && scribeArtifact.artifactKind === 'principle') {
-          scribeContent = scribeArtifact.contentJson;
-        } else {
-          ports.emitEvent('scribe_artifact_unresolvable', taskId, {
-            scribeArtifactId: scribeRef,
-            reason: scribeArtifact ? `wrong kind: ${scribeArtifact.artifactKind}` : 'not found',
-            nextAction: 'code_review_degraded_without_principle_text',
-          });
-        }
-      }
+      const bearer = await resolvePrincipleBearerArtifact(ports, firstArtifact, taskId);
+      const scribeRef = bearer?.artifactId ?? null;
+      const scribeContent = bearer?.contentJson ?? null;
 
       const sourceDreamerArtifactId = readDreamerArtifactIdFromScribeArtifact(scribeContent);
       const formationContext = await resolveFormationContext({
@@ -279,6 +255,7 @@ export async function buildEvaluatorContext(
         contextHash: ports.hashContextRefs(contextRefs),
         artificerArtifact: firstArtifact.contentJson,
         sourceArtificerArtifactId: firstArtifact.artifactId,
+        artificerLineageArtifactIds: firstArtifact.lineageArtifactIds,
         scribeArtifact: scribeContent,
         sourceScribeArtifactId: scribeRef,
         ...(dependencyRepairPayload !== undefined ? { dependencyRepairPayload } : {}),
