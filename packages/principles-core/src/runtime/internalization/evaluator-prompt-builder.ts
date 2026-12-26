@@ -10,8 +10,6 @@ import { buildLanguageDirective } from '../language-directive.js';
 import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, type RulePolicyCard } from './rule-policy/rule-policy-card.js';
 import { validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport } from './rule-policy/policy-artifact.js';
 import type { RulePolicyV2 } from './rule-policy/rule-policy.js';
-import type { PolicyTestReport } from './rule-policy/policy-testing.js';
-import type { ReplayReport } from './rule-policy/policy-replay.js';
 
 export interface EvaluatorPromptBuilderInput {
   taskId: string;
@@ -181,8 +179,6 @@ export type EvaluatorGenerationReportProjection = Omit<PolicyArtifactGenerationR
 export interface EvaluatorPolicyReviewProjection {
   readonly rulePolicy: RulePolicyV2;
   readonly ruleCard: RulePolicyCard;
-  readonly testReport: PolicyTestReport;
-  readonly replayReport: ReplayReport;
   readonly generationReport: EvaluatorGenerationReportProjection;
 }
 
@@ -484,7 +480,7 @@ export const EVALUATOR_POLICY_PROTOCOL_INSTRUCTION = `You review a PD rule gener
 You receive: the principle, its intent contract, the source pain summary, the rule JSON, the rule card in plain words, the test report, and the replay report (trigger share, budget, sample triggers with explanations).
 
 PAYLOAD PROJECTION: when input.artificerArtifact carries evaluatorPolicyPayloadNote, its rulePolicy and generationReport fields are omitted from that envelope in this prompt only. Treat input.policyReview.rulePolicy and input.policyReview.generationReport as the exact authoritative artifact payload; no rule content or generation evidence was removed. This projection does not change the stored artifact or deterministic replay.
-ATTEMPTS PROJECTION: input.policyReview.generationReport.attempts is a digest in this prompt only. Each failure shows kind, the first 160 characters of summary, and detailCount; the failure details are omitted. The omitted history concerns superseded drafts and is NOT part of the artifact under review. The stored artifact and deterministic replay retain the complete original attempts. Judge the rule from rulePolicy, ruleCard, testReport, replayReport and generationReport.final.
+ATTEMPTS PROJECTION: input.policyReview.generationReport.attempts is a digest in this prompt only. Each failure shows kind, the first 160 characters of summary, and detailCount; the failure details are omitted. The omitted history concerns superseded drafts and is NOT part of the artifact under review. The stored artifact and deterministic replay retain the complete original attempts. Judge the rule from rulePolicy, ruleCard and generationReport.final. The complete test report is input.policyReview.generationReport.final.test and the complete replay report is input.policyReview.generationReport.final.replay.
 
 Check each item and report pass or fail with a one-sentence reason:
 1. Trigger fit: the trigger describes the observable situation the principle is about, not a loosely related proxy and not one incident's details.
@@ -660,7 +656,11 @@ PRIOR OUTPUT-CONTRACT REJECTIONS (when \`priorValidatorErrors\` is present):
 // drafts, not the artifact under review. Prompt-only: stored artifacts and
 // deterministic replay keep the complete attempts; rounds, strictness,
 // triggerBudget, final and warnings are carried unchanged.
-export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v15';
+// v16 keeps the complete final test and replay reports only at
+// policyReview.generationReport.final.test and .replay. The former top-level
+// aliases were copies of the exact same deterministic evidence, not a second
+// independent review. The rule, report contents and evaluator output are unchanged.
+export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v16';
 
 export const EVALUATOR_DESIGN_GATE_ADDENDUM = `
 
@@ -701,8 +701,6 @@ export class EvaluatorPromptBuilder {
     const policyReview = policyArtifact.ok ? {
       rulePolicy: policyArtifact.content.rulePolicy,
       ruleCard: renderRulePolicyCard(policyArtifact.content.rulePolicy, policyArtifact.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policyArtifact.content), input.outputLanguage ?? 'zh-CN'),
-      testReport: policyArtifact.content.generationReport.final.test,
-      replayReport: policyArtifact.content.generationReport.final.replay,
       generationReport: {
         ...policyArtifact.content.generationReport,
         attempts: projectAttemptsDigest(policyArtifact.content.generationReport.attempts),
