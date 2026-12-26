@@ -11,14 +11,14 @@
  * producing a DIFFERENT output shape:
  *   - Stage A (diag_rootcause) → DiagRootCauseOutputV1 (causalChain, rootCauseCategory)
  *   - Stage B (diag_distiller) → DiagDistillerOutputV1 (abstractedPrinciple, rationale)
- *   - Stage C (diag_router)    → DiagnosticianOutputV2 (violatedPrinciples,
+ *   - Stage C (diag_router)    → DiagRouterOutput (violatedPrinciples,
  *     recommendations with recommendationRef + principleAssociation — PRI-1146 V2 Only)
  * Stage runners pass `outputSchemaRef` on StartRunInput to name which shape they
  * expect; adapters MUST resolve the schema from this registry rather than assume
  * a single stage's shape.
  */
 import type { TSchema } from '@sinclair/typebox';
-import { DiagnosticianOutputV2Schema } from '../diagnostician-output.js';
+import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema } from '../diagnostician-output.js';
 import { DiagRootCauseOutputV1Schema } from '../diagnostician/diag-rootcause-output.js';
 import { DiagDistillerOutputV1Schema } from '../diagnostician/diag-distiller-output.js';
 import { DreamerOutputV1Schema } from '../internalization/dreamer-output.js';
@@ -49,6 +49,7 @@ export const OUTPUT_SCHEMA_REGISTRY: ReadonlyMap<string, TSchema> = new Map<stri
   // Any historical versioned spelling (-v1/-v2) intentionally fails loud
   // (`resolveOutputSchema` returns undefined → `Unknown outputSchemaRef`).
   ['diagnostician-output', DiagnosticianOutputV2Schema],
+  ['diag-router-output', DiagRouterOutputSchema],
   ['diag-rootcause-output', DiagRootCauseOutputV1Schema],
   ['diag-distiller-output', DiagDistillerOutputV1Schema],
   ['dreamer-output', DreamerOutputV1Schema],

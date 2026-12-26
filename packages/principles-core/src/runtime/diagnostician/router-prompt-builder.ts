@@ -28,7 +28,7 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 import type { TSchema } from '@sinclair/typebox';
 import type { SchemaPromptAdapter } from '../adapter/schema-prompt-adapter.js';
 import { DefaultSchemaPromptAdapter } from '../adapter/schema-prompt-adapter.js';
-import { DiagnosticianOutputV2Schema } from '../diagnostician-output.js';
+import { DiagRouterOutputSchema } from '../diagnostician-output.js';
 import type { DiagRootCauseOutputV1 } from './diag-rootcause-output.js';
 import type { DiagDistillerOutputV1 } from './diag-distiller-output.js';
 import type { BuildPromptOptions } from '../diagnostician-prompt-builder.js';
@@ -49,7 +49,7 @@ import type { RouterTrustedContext } from '../internalization/router-context-evi
 interface RouterPromptBuilderOptions {
   /** Schema prompt adapter (default: DefaultSchemaPromptAdapter) */
   adapter?: SchemaPromptAdapter;
-  /** TypeBox schema for output validation (default: DiagnosticianOutputV2Schema) */
+  /** TypeBox schema for output validation (default: DiagRouterOutputSchema) */
   schema?: TSchema;
   /** Output language directive (default: none) */
   outputLanguage?: OutputLanguage;
@@ -180,7 +180,7 @@ export class RouterPromptBuilder {
 
   constructor(opts: RouterPromptBuilderOptions = {}) {
     this.adapter = opts.adapter ?? new DefaultSchemaPromptAdapter();
-    this.schema = opts.schema ?? DiagnosticianOutputV2Schema;
+    this.schema = opts.schema ?? DiagRouterOutputSchema;
   }
 
   /**
@@ -242,8 +242,8 @@ Based on the distiller's abstracted principle and the root cause from Stage A, d
 
 Default: "principle" is the preferred kind. Only use "defer" for noise signals or genuinely insufficient evidence.
 
-OUTPUT REQUIREMENTS (DiagnosticianOutputV2 — schemaVersion MUST be the literal "diagnostician-output-v2"):
-Your output MUST match DiagnosticianOutputV2Schema. You only need to generate these fields:
+OUTPUT REQUIREMENTS (Stage C routing decision — schemaVersion MUST be the literal "diagnostician-output-v2"):
+Your output MUST match the Stage C decision schema. The system assembles the full DiagnosticianOutputV2. Generate these fields:
 
 - schemaVersion: the literal string "diagnostician-output-v2"
 - diagnosisId: copy EXACTLY from rootCauseOutput.diagnosisId (Stage A) in the input payload (REQUIRED in your raw output — see RAW OUTPUT CONTRACT below)
@@ -261,7 +261,7 @@ Your output MUST match DiagnosticianOutputV2Schema. You only need to generate th
 For EVERY kind:"rule" recommendation you MUST also include a principleAssociation object, choosing exactly one of:
   - { "status": "linked", "relation": "implements",
       "target": { "type": "recommendation_ref", "recommendationRef": "<ref of the principle entry in THIS output>" },
-      "rationale": "<why this rule implements that principle>", "evidenceRefs": ["<sourceRef of an evidence entry in this output>"] }
+      "rationale": "<why this rule implements that principle>", "evidenceRefs": ["<sourceRef from rootCauseOutput.evidence in the input>"] }
     — use this when the rule implements a principle recommendation emitted in the same output.
   - { "status": "linked", "relation": "implements",
       "target": { "type": "canonical_principle", "principleId": "<principleId copied EXACTLY from trustedContext.principles in the input payload>" },
@@ -269,20 +269,13 @@ For EVERY kind:"rule" recommendation you MUST also include a principleAssociatio
     — use this ONLY when trustedContext.status is "available" and the id appears verbatim in its principles array. Never invent, guess, or partially match an id.
   - { "status": "unresolved", "reason": "no_supported_target" | "ambiguous_target" | "insufficient_evidence" | "principle_not_in_context" }
     — use this when you cannot prove a single target. "unresolved" is a VALID diagnosis result, not a failure; do NOT force a link.
-- evidenceRefs MUST reference sourceRef values that appear in this output's evidence array. Free-text rationale alone is NEVER a substitute for the structured association.
+- evidenceRefs MUST reference sourceRef values that appear in Stage A rootCauseOutput.evidence in the input. Free-text rationale alone is NEVER a substitute for the structured association.
 
-RAW OUTPUT CONTRACT (your response is schema-validated BEFORE any system post-processing):
-Your ENTIRE raw JSON response must satisfy DiagnosticianOutputV2Schema on its own — a raw
-response that omits a required field is rejected and retried before the system ever touches
-it. Therefore the following REQUIRED root fields MUST be present in your raw output, copied
-EXACTLY (character for character, array verbatim) from the input payload:
-- rootCause: copy rootCauseOutput.rootCause (Stage A)
-- evidence: copy the rootCauseOutput.evidence array (Stage A)
-- confidence: copy distillerOutput.confidence (Stage B)
-The system remains authoritative for these values: it verifies your copies and overrides any
-deviation with the upstream values — but MISSING fields fail schema validation for the whole
-round, so never omit them.
-Two fields stay the opposite way (system-owned, never model-generated):
+RAW OUTPUT CONTRACT (schema-validated BEFORE system assembly):
+Do NOT emit rootCause, evidence, or confidence. The system copies them directly,
+without reinterpretation, from Stage A rootCauseOutput and Stage B distillerOutput.
+The final V2 still requires those fields; they are not your decisions.
+Two other system-owned values remain unchanged:
 - abstractedPrinciple: DO NOT generate — the orchestrator injects the Stage B value after validation.
 - intentTension: DO NOT generate — the system copies it from Stage A when present (additive
   passthrough only) and strips any model-generated value.

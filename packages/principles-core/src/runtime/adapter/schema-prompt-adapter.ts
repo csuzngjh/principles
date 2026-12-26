@@ -217,33 +217,18 @@ function generatePrincipleRecommendationExample(): Record<string, unknown> {
 
 function generateDiagnosticianExample(schema: Record<string, unknown>): unknown {
   const rawBase = generateValueForSchema(schema);
-  if (!isRecord(rawBase)) {
-    return {
-      valid: true,
-      diagnosisId: 'diag-001',
-      summary: 'Example diagnosis summary',
-      rootCause: 'Design: Example root cause',
-      confidence: 0.85,
-      violatedPrinciples: [{ rationale: 'Example principle violation rationale' }],
-      evidence: [{ sourceRef: 'source-ref-1', note: 'Example evidence note' }],
-      recommendations: [generatePrincipleRecommendationExample()],
-    };
-  }
-
-  const base: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(rawBase)) {
-    base[k] = v;
-  }
+  const base: Record<string, unknown> = isRecord(rawBase) ? { ...rawBase } : {};
+  const properties = getProperties(schema) ?? {};
   base.recommendations = [generatePrincipleRecommendationExample()];
   base.valid = true;
   base.diagnosisId = 'diag-001';
   base.summary = 'Example diagnosis summary';
-  base.rootCause = 'Design: Example root cause';
-  base.confidence = 0.85;
+  if (Object.hasOwn(properties, 'rootCause')) base.rootCause = 'Design: Example root cause';
+  if (Object.hasOwn(properties, 'confidence')) base.confidence = 0.85;
   base.violatedPrinciples = [
     { rationale: 'Example principle violation rationale' },
   ];
-  base.evidence = [
+  if (Object.hasOwn(properties, 'evidence')) base.evidence = [
     { sourceRef: 'source-ref-1', note: 'Example evidence note' },
   ];
   return base;

@@ -3,7 +3,7 @@ import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
 import { Type } from '@sinclair/typebox';
 import { DefaultSchemaPromptAdapter } from '../schema-prompt-adapter.js';
-import { DiagnosticianOutputV2Schema, type DiagnosticianOutputV2 } from '../../diagnostician-output.js';
+import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema, type DiagnosticianOutputV2 } from '../../diagnostician-output.js';
 import { buildRecordDiagnosisV1Tool, buildSchemaToolDefinition } from '../tools/diagnostician-tool.js';
 import { DefaultDiagnosticianValidator } from '../../runner/default-validator.js';
 
@@ -37,6 +37,18 @@ describe('DefaultSchemaPromptAdapter', () => {
       const json = adapter.generateExample(DiagnosticianOutputV2Schema);
       const parsed = JSON.parse(json);
       expect(Value.Check(DiagnosticianOutputV2Schema, parsed)).toBe(true);
+    });
+
+    it('Stage C example and provider-tool schema never advertise the three upstream facts', () => {
+      const example: unknown = JSON.parse(adapter.generateExample(DiagRouterOutputSchema));
+      expect(Value.Check(DiagRouterOutputSchema, example)).toBe(true);
+      expect(Value.Check(DiagnosticianOutputV2Schema, example)).toBe(false);
+      const tool = buildSchemaToolDefinition('diag-router-output', DiagRouterOutputSchema, adapter);
+      for (const field of ['rootCause', 'evidence', 'confidence']) {
+        expect(example).not.toHaveProperty(field);
+        expect(DiagRouterOutputSchema.properties).not.toHaveProperty(field);
+        expect(tool.parameters).not.toHaveProperty(`properties.${field}`);
+      }
     });
 
     it('produces JSON containing all required top-level fields', () => {

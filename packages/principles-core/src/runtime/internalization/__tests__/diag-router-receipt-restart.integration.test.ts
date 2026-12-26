@@ -158,8 +158,9 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
           sourceRootCauseArtifactId: stageAArtifactId,
         }));
       }
+      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = MOCK_ROUTER_OUTPUTS.R6;
       return makeAssistantMessage(JSON.stringify({
-        ...MOCK_ROUTER_OUTPUTS.R6,
+        ...routerDecision,
         diagnosisId: 'diag-restart-001',
       }));
     });
@@ -217,6 +218,7 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
     const run = await stateManager.runStore.getRun(receipt.runId);
     if (!run?.inputPayload) throw new Error('router run input payload was not persisted');
     routerInputPayload = run.inputPayload;
+
 
     // Simulate the process ending: the original runtime is closed and no
     // in-memory object below is reused by the assertions.

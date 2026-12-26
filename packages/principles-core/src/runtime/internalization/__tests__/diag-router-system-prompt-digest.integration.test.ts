@@ -88,11 +88,53 @@ describe('PRI-1146 P1-02 — router receipt binds the actual provider system pro
     vi.clearAllMocks();
     process.env.TEST_API_KEY = 'test-key-123';
     mockGetModel.mockReturnValue({ id: 'anthropic/claude-sonnet-4' });
-    mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(makeRouterOutput())));
+    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = makeRouterOutput();
+    mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(routerDecision)));
   });
 
   afterEach(() => {
     delete process.env.TEST_API_KEY;
+  });
+
+  it.each(['evidence', 'target'] as const)('slim provider decision still rejects an invented %s reference before commit', async (field) => {
+    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
+    const rule = decision.recommendations.find((rec) => rec.kind === 'rule');
+    if (rule?.kind !== 'rule' || rule.principleAssociation.status !== 'linked') throw new Error('missing fixture rule');
+    const association = rule.principleAssociation;
+    const changed = field === 'evidence'
+      ? { ...association, evidenceRefs: ['invented-source-ref'] }
+      : { ...association, target: { type: 'recommendation_ref' as const, recommendationRef: 'invented-target' } };
+    const raw = { ...decision, recommendations: decision.recommendations.map((rec) => rec === rule ? { ...rule, principleAssociation: changed } : rec) };
+    mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(raw)));
+    const h = createDiagRunnerHarness('router', { runtimeAdapter: makeAdapter() });
+    const result = await h.runner.run(ROUTER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('output_invalid');
+    expect(h.deps._committer.commit).not.toHaveBeenCalled();
+    expect(mockComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('slim provider decision cannot resolve a canonical link absent from the actual exposure', async () => {
+    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
+    const rule = decision.recommendations.find((rec) => rec.kind === 'rule');
+    if (rule?.kind !== 'rule' || rule.principleAssociation.status !== 'linked') throw new Error('missing fixture rule');
+    const inventedId = '11111111-1111-4111-8111-111111111111';
+    const raw = { ...decision, violatedPrinciples: [{ principleId: inventedId, rationale: 'unsupported' }], recommendations: decision.recommendations.map((rec) => rec === rule ? { ...rule, principleAssociation: { ...rule.principleAssociation, target: { type: 'canonical_principle' as const, principleId: inventedId } } } : rec) };
+    mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(raw)));
+    const { harness } = await runRouterWith(makeAdapter());
+    const [artifact] = await harness.deps.artifactStore.listBySourceTaskId(ROUTER_TASK_ID);
+    expect(JSON.parse(artifact?.contentJson ?? '{}')).toMatchObject({
+      associationValidation: { ok: true, checks: [{ recommendationRef: rule.recommendationRef, status: 'unresolved', reason: 'principle_not_in_context' }], semanticCorrectness: 'not_evaluated' },
+    });
+  });
+
+  it('preserves explicit defer and uncertainty, rather than synthesizing a recommendation from A/B', async () => {
+    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
+    const raw = { ...decision, valid: false, recommendations: [{ kind: 'defer', description: 'Insufficient evidence to choose a carrier', recommendationRef: 'defer-1' }], ambiguityNotes: ['Competing interpretations remain'] };
+    mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(raw)));
+    const { harness } = await runRouterWith(makeAdapter());
+    const [artifact] = await harness.deps.artifactStore.listBySourceTaskId(ROUTER_TASK_ID);
+    expect(JSON.parse(artifact?.contentJson ?? '{}')).toMatchObject({ valid: false, recommendations: raw.recommendations, ambiguityNotes: raw.ambiguityNotes });
   });
 
   it('A. empty profile layer → digest equals the provider prompt (base only)', async () => {
