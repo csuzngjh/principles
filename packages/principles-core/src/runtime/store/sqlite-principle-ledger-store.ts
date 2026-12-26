@@ -74,12 +74,12 @@ const EXACT_DEDUP_ELIGIBLE_STATUSES: ReadonlySet<string> = new Set(['candidate',
  * duplicate is declared, so a digest collision can never merge two distinct
  * principles.
  */
-function findExactDuplicatePrinciple(
-  principles: Record<string, LedgerPrinciple>,
+export function findExactDuplicatePrinciple<T extends Pick<LedgerPrinciple, 'id' | 'text'> & { status: string }>(
+  principles: Iterable<T>,
   normalizedIncoming: string,
-): LedgerPrinciple | null {
+): T | null {
   const incomingDigest = exactDedupDigest(normalizedIncoming);
-  for (const principle of Object.values(principles)) {
+  for (const principle of principles) {
     if (typeof principle?.text !== 'string') continue;
     // Only canonical UUID rows may survive dedup: identity resolution rejects
     // non-UUID targets (e.g. legacy T-01..T-10 bootstrap rows) as target_ineligible.
@@ -707,7 +707,7 @@ export function addSqlitePrinciple(
   return db.transaction(() => {
     const current = readSqlitePrincipleLedgerState(connection);
     if (current.availability.status === 'unreadable') throw new Error(current.availability.problem);
-    const duplicate = findExactDuplicatePrinciple(current.ledger.tree.principles, normalizePrincipleText(principle.text));
+    const duplicate = findExactDuplicatePrinciple(Object.values(current.ledger.tree.principles), normalizePrincipleText(principle.text));
     const now = new Date().toISOString();
     if (!duplicate) {
       const metric = current.ledger.tree.metrics[principle.id];
@@ -807,6 +807,22 @@ export function appendSqliteReuseEvidence(
   });
 
   return tx.immediate();
+}
+
+/**
+ * B1 fast-path resolution: no new principle on a miss. Lookup and evidence
+ * append share the existing SQLite write transaction so a lifecycle change
+ * cannot invalidate the match between them.
+ */
+export function tryAppendExactReuseEvidence(connection: SqliteConnection, text: string, evidence: ReuseEvidenceEntry): { principleId: string; evidence: ReuseEvidenceEntry } | null {
+  const state = readSqlitePrincipleLedgerState(connection);
+  if (state.availability.status === 'unreadable') throw new Error(state.availability.problem);
+  const duplicate = findExactDuplicatePrinciple(Object.values(state.ledger.tree.principles), normalizePrincipleText(text));
+  if (!duplicate || duplicate.derivedFromPainIds.includes(evidence.candidateId)) return null;
+  const appended = appendSqliteReuseEvidence(connection, duplicate.id, evidence);
+  const recorded = appended.reuseEvidence.find(item => item.candidateId === evidence.candidateId);
+  if (!recorded) throw new Error('Exact duplicate reuse evidence was not recorded');
+  return { principleId: duplicate.id, evidence: recorded };
 }
 
 export function updateSqlitePrincipleMetrics(
