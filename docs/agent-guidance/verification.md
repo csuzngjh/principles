@@ -171,6 +171,15 @@ Fix valid findings before handoff.
 - Do not add fake behavior regressions that read TypeScript source with `readFileSync` and match it with regex. Exercise the production entry point or validate a structured contract (such as a manifest, workflow, schema, or public export map).
 - New experimental or research script suites belong in `test:scripts:lab`, not the core product PR gate. Put tests under an existing Lab prefix or update the shared discovery/impact classification and its contract together. Keep product-side packaging and delivery contracts in `test:scripts:core`.
 
+**Product semantics acceptance (risk-based).** For user-visible workflows, pipeline authority, persisted evidence, temporal/bounded reads, or host integration changes, apply the relevant checks below. Record the evidence and any inapplicable/blocked reason in existing Verification Evidence / Production-path evidence; this is not a mandate to add tests to unrelated or cosmetic changes.
+
+- Establish the Owner-approved observable outcome and authoritative source before changing tests. Existing green assertions do not prove that the expected behavior is right; mark deliberate product-contract changes.
+- For a claimed bug, run the same representative ordinary scenario through the pre-fix and final production paths: wrong before, correct after. Distinguish a user incident, reproduced defect, design improvement and unverified hypothesis.
+- For a pipeline, require agreement between Owner intent, declared commitment, actual host action, durable outcome/readback and the consumer. Preserve model semantic judgment and independent anti-hallucination evidence; derive program-owned deterministic IDs, time and data from their authority.
+- For changed limits, temporal reads or replay, verify meaningful N−1/N/N+1 boundaries and replay after relevant facts change. Report partial evidence honestly; historical receipts must retain the persisted facts.
+- For host-facing changes, exercise an actual normal invocation through the changed production seam and downstream readback where applicable. Tool listing, adapter, mock and offline tests prove only their respective boundaries; disclose any real-host gap rather than calling it live acceptance.
+- For substantial or high-risk work, obtain independent review of the consumer path and before/after evidence on the exact final HEAD. Re-review changed portions; do not reuse a stale GO or treat green CI as product acceptance.
+
 Use targeted tests during implementation.
 
 Before PR handoff, run task-specific tests and the fast local pre-push checks.
