@@ -171,20 +171,6 @@ export function syncMcpBindingFromExplicitWorkspace(options: {
   };
 }
 
-/**
- * Bounded one-line summary for a caught native-gap exception: error name plus
- * the first 160 characters of its message. The error paths behind this wrapper
- * carry config/load/journal reasons, never prompt text, by construction; the
- * slice bounds any unexpected content.
- */
-function describeNativeGapError(err: unknown): string {
-  const name = err instanceof Error ? err.name : typeof err;
-  const message = err instanceof Error ? err.message : String(err);
-  // Code-point-safe bound: slicing UTF-16 units can split a surrogate pair and
-  // render U+FFFD in the log; truncate by code points instead.
-  return `${name}: ${Array.from(message).slice(0, 160).join('')}`;
-}
-
 /** Advisory Native-gap scoring: bound instruction, unbound instruction, or local-only prepared context. */
 export async function resolveOpenClawNativeGap(
   event: PluginHookBeforePromptBuildEvent,
@@ -216,7 +202,7 @@ export async function resolveOpenClawNativeGap(
       // an intentional state — the factory's 'disabled' readiness below is
       // also deliberately silent — so it stays silent to avoid per-turn noise
       // on workspaces that chose not to opt in.
-      if (!config.ok) api.logger.warn(`[PD:AA] Native gap skipped: config_invalid ${config.errors[0]?.reason ?? 'config_load_failed'}; nextAction=${config.errors[0]?.nextAction ?? 'inspect .pd/config.yaml'}`);
+      if (!config.ok) api.logger.warn('[PD:AA] Native gap skipped: config_invalid; nextAction=inspect .pd/config.yaml; degraded to Native for this turn');
       return undefined;
     }
     if (input.kind !== 'identified_instruction') clearAdaptiveTurn(key);
@@ -258,12 +244,10 @@ export async function resolveOpenClawNativeGap(
       ...hostEvent,
       context: { ...hostEvent.context, sessionId, turnId: id, promptContent: input.text },
     }, candidates, gapOptions);
-  } catch (err) {
-    // The shared assembly swallows provider exceptions silently; surface one
-    // bounded summary here so a throwing exit is distinguishable from every
-    // other silent skip. Net behavior is unchanged: the assembly returns
-    // undefined for this turn either way.
-    api.logger.warn(`[PD:AA] Native gap wrapper threw: ${describeNativeGapError(err)}; degraded to Native for this turn`);
+  } catch {
+    // The failure category is diagnostic; exception text (including its name)
+    // is not a safe logging surface. Continue the existing Native fallback.
+    api.logger.warn('[PD:AA] Native gap wrapper threw: wrapper_error; nextAction=inspect Adaptive configuration and plugin health; degraded to Native for this turn');
     return undefined;
   }
 }

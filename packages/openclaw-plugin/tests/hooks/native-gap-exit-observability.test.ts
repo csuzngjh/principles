@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { loadPdConfigForPlugin } from '@principles/host-runtime';
 import { resolveOpenClawNativeGap } from '../../src/index.js';
 
 // These tests drive the REAL exported production wrapper — the same function
@@ -121,18 +122,40 @@ describe('OpenClaw native-gap silent-exit observability', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     // Defensive indexing: the package tsconfig runs noUncheckedIndexedAccess;
     // calls[0] is asserted non-empty by the preceding toHaveBeenCalledTimes.
-    expect(String(warn.mock.calls[0]?.[0])).toContain('[PD:AA] Native gap skipped: config_invalid');
+    expect(warn).toHaveBeenCalledWith('[PD:AA] Native gap skipped: config_invalid; nextAction=inspect .pd/config.yaml; degraded to Native for this turn');
     expect(info).not.toHaveBeenCalled();
   });
 
-  it('logs one bounded WARN line and degrades to Native when the wrapper throws', async () => {
+  it('does not forward normal YAML parser source excerpts or multiline diagnostics', async () => {
+    writeConfig('version: 1\nordinary-marker: [unterminated\nnext-marker: harmless\n');
+    const config = loadPdConfigForPlugin(tempWorkspaceDir);
+    expect(config.ok).toBe(false);
+    expect(config.errors[0]?.reason).toContain('ordinary-marker');
+    expect(config.errors[0]?.reason).toContain('\n');
     const info = vi.fn();
     const warn = vi.fn();
-    // A throwing pluginConfig getter drives the wrapper's catch at the earliest
-    // touchpoint (readAdaptiveActivationConfig property access), standing in
-    // for any unexpected internal error on this path.
+    const api = { logger: { info, warn }, pluginConfig: {} } as never;
+    const result = await resolveOpenClawNativeGap(
+      { prompt: 'hello', currentUserMessage: 'hello', currentUserMessageId: 'm-1', messages: [] } as never,
+      contextOf() as never, HOST_EVENT, CANDIDATES, GAP_OPTIONS, api,
+    );
+    expect(result).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('[PD:AA] Native gap skipped: config_invalid; nextAction=inspect .pd/config.yaml; degraded to Native for this turn');
+    const line = String(warn.mock.calls[0]?.[0]);
+    expect(line).not.toMatch(/ordinary-marker|next-marker|[\r\n]/);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    Object.assign(new Error('ordinary message marker\nsecond harmless line'), { name: 'ordinary-name-marker' }),
+    'ordinary thrown value marker\nsecond harmless line',
+  ])('logs a safe WARN category and degrades to Native when the wrapper throws (%#)', async failure => {
+    const info = vi.fn();
+    const warn = vi.fn();
+    // The same wrapper catch handles both Error and arbitrary thrown values.
     const api = {
-      get pluginConfig() { throw new Error('plugin config probe boom'); },
+      get pluginConfig() { throw failure; },
       logger: { info, warn },
     } as never;
     const result = await resolveOpenClawNativeGap(
@@ -142,10 +165,9 @@ describe('OpenClaw native-gap silent-exit observability', () => {
     );
     expect(result).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
-    // The degraded-state line surfaces the decision itself (EP-03 #10): what
-    // threw, bounded, and that this turn continues on Native.
-    expect(String(warn.mock.calls[0]?.[0])).toContain('[PD:AA] Native gap wrapper threw: Error: plugin config probe boom');
-    expect(String(warn.mock.calls[0]?.[0])).toContain('degraded to Native for this turn');
+    expect(warn).toHaveBeenCalledWith('[PD:AA] Native gap wrapper threw: wrapper_error; nextAction=inspect Adaptive configuration and plugin health; degraded to Native for this turn');
+    const line = String(warn.mock.calls[0]?.[0]);
+    expect(line).not.toMatch(/ordinary|second harmless line|[\r\n]/);
     expect(info).not.toHaveBeenCalled();
   });
 });
