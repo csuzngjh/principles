@@ -430,6 +430,10 @@ function fencedTaskDouble(taskId: string, artifactId: string): { double: Record<
   return { double, store };
 }
 
+function proposal(policy: Record<string, unknown>, additionalTests?: readonly unknown[]) {
+  return { trigger: policy.trigger, obligation: policy.obligation, ...(additionalTests === undefined ? {} : { additionalTests }) };
+}
+
 async function runProductionRefiner(workspace: Workspace, artifactId: string, modelOutput: unknown): Promise<{ status: string; failureReason?: string; artifacts: readonly { artifactId: string }[] }> {
   const provider = createPolicyRefinerEvidenceProvider(workspace.gov);
   const taskId = 'policy-refiner-production-boundary';
@@ -454,7 +458,7 @@ describe('refiner gate on production evidence', () => {
   it('baseline: the unchanged policy passes the real evidence provider and writes the candidate', async () => {
     const { workspace, artifactId } = await seedProductionEvidenceWorkspace();
     const content = evidencePolicyWithCounts();
-    const output = { kind: 'revision', policy: content.rulePolicy, changeSummary: 'No semantic change.', evidenceUsed: ['label-production'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(content.rulePolicy as Record<string, unknown>), changeSummary: 'No semantic change.', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status, result.failureReason).toBe('succeeded');
     expect(result.artifacts).toHaveLength(1);
@@ -468,7 +472,7 @@ describe('refiner gate on production evidence', () => {
       ...rulePolicy,
       trigger: { and: [rulePolicy.trigger, { not: { known: 'designGate.resolution' } }] },
     };
-    const output = { kind: 'revision', policy: killSwitch, changeSummary: 'narrower', evidenceUsed: ['label-production'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(killSwitch), changeSummary: 'narrower', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status).toBe('failed');
     expect(result.failureReason).toContain('policy_refinement_failed_after_3_rounds');
@@ -480,11 +484,11 @@ describe('refiner gate on production evidence', () => {
     const { workspace, artifactId } = await seedProductionEvidenceWorkspace();
     const content = evidencePolicyWithCounts();
     const rulePolicy = content.rulePolicy as Record<string, unknown>;
-    const widened = { ...rulePolicy, extraExemptPrefixes: ['src/'] };
+    const widened = { ...proposal(rulePolicy), extraExemptPrefixes: ['src/'] };
     const output = { kind: 'revision', policy: widened, changeSummary: 'exempt docs', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status).toBe('failed');
-    expect(result.failureReason).toContain('exempt_prefixes_changed');
+    expect(result.failureReason).toContain('unknown policy proposal fields: extraExemptPrefixes');
     expect(result.artifacts).toHaveLength(0);
   });
 
@@ -494,7 +498,7 @@ describe('refiner gate on production evidence', () => {
     const rulePolicy = content.rulePolicy as Record<string, unknown>;
     const obligation = rulePolicy.obligation as Record<string, unknown>;
     const hollowed = { ...rulePolicy, obligation: { ...obligation, acts: ['clarify'], customChecks: [], scope: { enforce: false }, requireEvidenceCrossCheck: false } };
-    const output = { kind: 'revision', policy: hollowed, changeSummary: 'lighter', evidenceUsed: ['label-production'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(hollowed), changeSummary: 'lighter', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status).toBe('failed');
     expect(result.failureReason).toContain('obligation_weakened');
@@ -513,10 +517,10 @@ describe('refiner gate on production evidence', () => {
         { id: 'src-fake', origin: 'source', description: 'fabricated source', facts: { 'action.kind': 'write', 'session.writeTargets': 100, 'action.tool': 'apply_patch' }, expect: 'trigger' },
       ],
     };
-    const output = { kind: 'revision', policy: swapped, changeSummary: 'rewrote source case', evidenceUsed: ['label-production'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(swapped, swapped.tests.filter(test => test.id === 'source-1' || test.id === 'src-fake')), changeSummary: 'rewrote source case', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status).toBe('failed');
-    expect(result.failureReason).toContain('test_removed_or_weakened');
+    expect(result.failureReason).toContain('duplicate case id');
     expect(result.artifacts).toHaveLength(0);
   });
 
@@ -543,7 +547,7 @@ describe('refiner gate on production evidence', () => {
       ...rulePolicy,
       trigger: { and: [rulePolicy.trigger, { known: 'action.tool' }] },
     };
-    const output = { kind: 'revision', policy: bypass, changeSummary: 'requires tool known', evidenceUsed: ['label-production'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(bypass), changeSummary: 'requires tool known', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status).toBe('failed');
     expect(result.failureReason).toContain('known_fact_uncovered');
@@ -565,7 +569,7 @@ describe('refiner gate on production evidence', () => {
         { id: 'pos-narrow', origin: 'positive', description: 'edited file still triggers', facts: { 'action.kind': 'write', 'session.writeTargets': 20, 'action.tool': 'edit' }, expect: 'trigger' },
       ],
     };
-    const output = { kind: 'revision', policy: narrowed, changeSummary: 'Narrow to the governed write tools.', evidenceUsed: ['label-production'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(narrowed, narrowed.tests.slice((rulePolicy.tests as unknown[]).length)), changeSummary: 'Narrow to the governed write tools.', evidenceUsed: ['label-production'], suggestedEnforcement: null };
     const result = await runProductionRefiner(workspace, artifactId, output);
     expect(result.status, result.failureReason).toBe('succeeded');
     expect(result.artifacts).toHaveLength(1);
