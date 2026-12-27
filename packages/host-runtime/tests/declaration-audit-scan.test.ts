@@ -466,4 +466,27 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
       { targetId: `${HOST}:${projectDir}:${SESSION}:3`, reason: 'declaration_content_corrupt' },
     ]));
   });
+
+  it('separates two revisions with identical recorded_at millisecond using sequence tie-breaker (#10)', async () => {
+    seedDecision();
+    // Seed revision 2 at the EXACT same recorded_at as revision 1 ('2026-12-08T12:10:00.000Z').
+    seedDeclaration(
+      { mode: 'revision-two' },
+      { revision: 2, recordedAt: '2026-12-08T12:10:00.000Z' },
+    );
+
+    const { adapter, prompts } = stubAdapter();
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
+    expect(result).toMatchObject({ scanned: 2, eligible: 2, sampled: 2, labeled: 2, failures: [] });
+    expect(prompts).toHaveLength(2);
+
+    const payloads = prompts.map((p) => JSON.parse(p.slice(P12.length).trim()) as {
+      declaration: { mode: string };
+      nextActions: { tool: string; target: string | null }[];
+    });
+    const rev1 = payloads.find((p) => p.declaration.mode === 'careful-write');
+    const rev2 = payloads.find((p) => p.declaration.mode === 'revision-two');
+    expect(rev1?.nextActions).toEqual([]);
+    expect(rev2?.nextActions).toHaveLength(4);
+  });
 });

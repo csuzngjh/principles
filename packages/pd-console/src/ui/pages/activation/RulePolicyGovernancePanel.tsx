@@ -77,7 +77,6 @@ type Declaration = {
   associatedDecisionId: string | null;
   associatedActivationId: string | null;
   associatedArtifactId: string | null;
-  associatedDecisionBlockEligible: boolean;
 };
 type FactRequest = { requestId: string; observe: string; why: string; possibleSource: string; principleIds: string[]; requestCount: number; status: string; createdAt: string; updatedAt: string };
 type Session = { hostKind: string; hostSessionId: string; projectWorkspacePath: string; lastAt: string; decisionCount: number; blockedCount: number; declarations: Declaration[] };
@@ -416,7 +415,6 @@ function parseDeclaration(value: Record<string, unknown>): Declaration | null {
     associatedDecisionId: text(value.associatedDecisionId),
     associatedActivationId: text(value.associatedActivationId),
     associatedArtifactId: text(value.associatedArtifactId),
-    associatedDecisionBlockEligible: value.associatedDecisionBlockEligible === true,
   };
 }
 function parseFactRequest(value: Record<string, unknown>): FactRequest | null {
@@ -493,10 +491,8 @@ function DeclarationCausalCard({
     mismatchToolCallId,
     hasAssociatedRule,
     associatedRuleLineageId,
-    associatedDecisionId,
     associatedActivationId,
     associatedArtifactId,
-    associatedDecisionBlockEligible,
   } = declaration;
   const fallbackResolved: ResolvedPrincipleView[] = declaration.resolvedPrinciples.length > 0
     ? declaration.resolvedPrinciples
@@ -541,19 +537,6 @@ function DeclarationCausalCard({
 
   const labelAction: CausalAction | null = (() => {
     if (!hasAssociatedRule || !isMismatch) return null;
-    if (associatedDecisionId !== null && associatedDecisionBlockEligible) {
-      return {
-        kind: "button",
-        key: "deviation-label",
-        label: t("pages.rulePolicy.decisionChain.labelDeviation"),
-        testId: `causal-action-deviation-${sessionHostSessionId}-${declaration.revision}`,
-        onClick: () => void onLabelDeviation("/labels/decision", {
-          decisionId: associatedDecisionId,
-          label: "correct_block",
-          ...(mismatchNote === undefined ? {} : { note: mismatchNote }),
-        }),
-      };
-    }
     if (associatedArtifactId !== null && mismatchToolCallId !== null) {
       return {
         kind: "button",

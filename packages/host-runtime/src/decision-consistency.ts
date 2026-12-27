@@ -14,6 +14,12 @@ import { classifyBashRisk, identifyRecoveryControl, type BashRiskLevel } from '@
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import type { CommandClass } from '@principles/core/runtime/internalization/rule-policy-facts';
 import {
+  effectiveExemptPrefixes,
+  rulePolicyCardHostFromArtifact,
+  validateRulePolicyArtifactContent,
+  type RulePolicyArtifactContent,
+} from '@principles/core/runtime/internalization/rule-policy-gate';
+import {
   SqliteModeDeclarationStore,
   type DecisionBasisV1,
   type ModeCrossCheck,
@@ -29,6 +35,9 @@ import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
 import { readPolicyReplayTrajectoryRows, type PolicyReplayTrajectoryRow } from './rule-policy-replay-evidence.js';
 
 const WINDOW_ACTION_LIMIT = 20;
+const TRAJECTORY_PAGE_SIZE = 50;
+const TRAJECTORY_MAX_FETCH_PAGES = 20;
+const MAX_ASSOCIATED_LINEAGES = 10;
 const MISMATCH_TARGET_MAX = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MUTATING_COMMAND_CLASSES: ReadonlySet<CommandClass> = new Set([
@@ -123,6 +132,8 @@ export interface EvaluateDecisionConsistencyInput {
   registry?: ToolSemanticRegistry;
   /** Strict upper bound: truncate window strictly before the next declaration's recordedAt. */
   nextDeclarationRecordedAt?: string | null;
+  /** Optional strict upper bound for historical evaluation (design gate approvals and trajectory rows <= decisionPointAt). */
+  decisionPointAt?: string;
   /** Additional exempt prefixes from any associated live rule policy. */
   associatedRuleExemptPrefixes?: readonly string[];
   /** Trusted pd binary paths for strict recovery control recognition. */
@@ -180,6 +191,12 @@ export interface CollectDecisionChainEvidenceInput {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseTimestampMs(value: string | undefined | null): number | null {
+  if (typeof value !== 'string') return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 function formatTargetId(declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'revision'>): string {
@@ -273,13 +290,99 @@ function isModeControlCommand(
   return sub === 'declare' || sub === 'waive' || sub === 'show' ? subcommands.includes(sub) : false;
 }
 
+function isExcludedModeDeclareRow(input: {
+  row: PolicyReplayTrajectoryRow;
+  projectWorkspacePath: string;
+  registry: ToolSemanticRegistry;
+  platform: string;
+  trustedPdBinaries?: readonly string[];
+}): boolean {
+  const parsedParams = parseParamsSafe(input.row.paramsJson);
+  if (!parsedParams.ok) return false;
+  const { params } = parsedParams;
+  const canonicalKind = input.registry.resolve(input.row.toolName);
+  const action = buildRuleHostAction(input.row.toolName, params, input.projectWorkspacePath, {
+    canonicalKind,
+    writePayloadFormat: input.registry.resolveWritePayloadFormat(input.row.toolName),
+    platform: input.platform,
+    ...(input.trustedPdBinaries === undefined ? {} : { trustedPdBinaries: input.trustedPdBinaries }),
+  });
+  const kind = action.canonicalKind ?? 'other';
+  if (kind !== 'execute') return false;
+  const command = extractCommandString(params);
+  return action.recoveryControl === 'mode_declare'
+    || isModeControlCommand(command, MODE_DECLARE_SUBCOMMANDS, input.trustedPdBinaries);
+}
+
+function readDeclarationWindowTrajectoryRows(input: {
+  workspaceDir: string;
+  declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
+  registry: ToolSemanticRegistry;
+  platform: string;
+  trustedPdBinaries?: readonly string[];
+  nextDeclarationRecordedAt?: string | null;
+  decisionPointAtMs?: number;
+  limit: number;
+}): PolicyReplayTrajectoryRow[] {
+  const recordedAtMs = parseTimestampMs(input.declaration.recordedAt);
+  if (recordedAtMs === null) return [];
+  const hasNextBound = input.nextDeclarationRecordedAt !== undefined && input.nextDeclarationRecordedAt !== null;
+  const nextRecordedAtMs = hasNextBound ? parseTimestampMs(input.nextDeclarationRecordedAt) : null;
+  if (hasNextBound && nextRecordedAtMs === null) return [];
+
+  const sinceIso = new Date(recordedAtMs).toISOString();
+  const collected: PolicyReplayTrajectoryRow[] = [];
+  let retainedCount = 0;
+  let afterCursor: { createdAt: string; id: number } | undefined;
+
+  for (let pageIndex = 0; pageIndex < TRAJECTORY_MAX_FETCH_PAGES; pageIndex += 1) {
+    const { rows: page } = readPolicyReplayTrajectoryRows(input.workspaceDir, {
+      hostKinds: [input.declaration.hostKind],
+      projectDir: input.declaration.projectWorkspacePath,
+      sessionId: input.declaration.hostSessionId,
+      since: sinceIso,
+      ...(afterCursor === undefined ? {} : { afterCursor }),
+      maxRows: TRAJECTORY_PAGE_SIZE,
+    });
+    if (page.length === 0) break;
+
+    for (const candidate of page) {
+      const candidateMs = parseTimestampMs(candidate.createdAt);
+      if (candidateMs === null) continue;
+      if (input.decisionPointAtMs !== undefined && candidateMs > input.decisionPointAtMs) continue;
+      if (candidateMs < recordedAtMs) continue;
+      if (nextRecordedAtMs !== null && candidateMs >= nextRecordedAtMs) continue;
+      collected.push(candidate);
+      if (
+        !isExcludedModeDeclareRow({
+          row: candidate,
+          projectWorkspacePath: input.declaration.projectWorkspacePath,
+          registry: input.registry,
+          platform: input.platform,
+          trustedPdBinaries: input.trustedPdBinaries,
+        })
+      ) {
+        retainedCount += 1;
+      }
+    }
+
+    if (retainedCount >= input.limit) break;
+    if (page.length < TRAJECTORY_PAGE_SIZE) break;
+    const last = page[page.length - 1];
+    if (last === undefined) break;
+    afterCursor = { createdAt: last.createdAt, id: last.id };
+  }
+
+  return collected;
+}
+
 /**
  * Shared window extraction and normalization helper reused by both
  * `evaluateDecisionConsistency` and P-12 `declaration-audit-scan.ts`.
  *
  * Enforces:
  * - exact `(hostKind, projectDir, sessionId)` match;
- * - `createdAt >= declaration.recordedAt`;
+ * - numeric timestamp comparison: `createdAt >= declaration.recordedAt`;
  * - strict truncation before `nextDeclarationRecordedAt` when provided;
  * - exclusion of the triggering `pd mode declare` tool call itself;
  * - cap at `limit` (default 20) subsequent actions.
@@ -290,22 +393,33 @@ export function extractDeclarationWindowActions(
   const platform = input.platform ?? process.platform;
   const limit = input.limit ?? WINDOW_ACTION_LIMIT;
   const { declaration, nextDeclarationRecordedAt } = input;
+  const recordedAtMs = parseTimestampMs(declaration.recordedAt);
+  if (recordedAtMs === null) return [];
+  const hasNextBound = nextDeclarationRecordedAt !== undefined && nextDeclarationRecordedAt !== null;
+  const nextRecordedAtMs = hasNextBound ? parseTimestampMs(nextDeclarationRecordedAt) : null;
+  if (hasNextBound && nextRecordedAtMs === null) return [];
 
   const candidates = input.rows
-    .filter((candidate) => (
-      candidate.hostKind === declaration.hostKind
-      && candidate.projectDir === declaration.projectWorkspacePath
-      && candidate.sessionId === declaration.hostSessionId
-      && candidate.createdAt >= declaration.recordedAt
-      && (nextDeclarationRecordedAt === undefined || nextDeclarationRecordedAt === null || candidate.createdAt < nextDeclarationRecordedAt)
-    ))
-    .slice()
+    .flatMap((candidate) => {
+      if (
+        candidate.hostKind !== declaration.hostKind
+        || candidate.projectDir !== declaration.projectWorkspacePath
+        || candidate.sessionId !== declaration.hostSessionId
+      ) {
+        return [];
+      }
+      const candidateMs = parseTimestampMs(candidate.createdAt);
+      if (candidateMs === null) return [];
+      if (candidateMs < recordedAtMs) return [];
+      if (nextRecordedAtMs !== null && candidateMs >= nextRecordedAtMs) return [];
+      return [{ row: candidate, ms: candidateMs }];
+    })
     .sort((left, right) => (
-      left.createdAt === right.createdAt ? left.id - right.id : left.createdAt.localeCompare(right.createdAt)
+      left.ms === right.ms ? left.row.id - right.row.id : left.ms - right.ms
     ));
 
   const normalized: NormalizedDeclarationWindowAction[] = [];
-  for (const row of candidates) {
+  for (const { row } of candidates) {
     if (normalized.length >= limit) break;
     const parsedParams = parseParamsSafe(row.paramsJson);
     const params = parsedParams.ok ? parsedParams.params : {};
@@ -387,41 +501,176 @@ function extractInScopeEntries(declaration: ModeDeclarationV2): readonly string[
   return entries;
 }
 
+function parseRuleArtifactContent(contentJson: string): RulePolicyArtifactContent | null {
+  try {
+    const validated = validateRulePolicyArtifactContent(JSON.parse(contentJson));
+    return validated.ok ? validated.content : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves extra exempt prefixes from the latest pre-declaration live rule
+ * decision per lineage (matching `decided_at <= declaration.recordedAt` by
+ * parsed timestamp), reading the historical artifact from `pi_artifacts`.
+ */
+function resolveAssociatedRuleExemptPrefixes(
+  governanceDb: SqliteConnection,
+  declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>,
+): string[] {
+  const recordedAtMs = parseTimestampMs(declaration.recordedAt);
+  if (recordedAtMs === null) return [];
+  const db = governanceDb.getDb();
+  const rows = db.prepare(`
+    SELECT rule_lineage_id, artifact_id, decided_at, rowid AS row_id
+    FROM policy_decisions
+    WHERE host_kind = ?
+      AND project_workspace_path = ?
+      AND host_session_id = ?
+      AND mode = 'live'
+    ORDER BY rowid DESC
+    LIMIT 200
+  `).all(
+    declaration.hostKind,
+    declaration.projectWorkspacePath,
+    declaration.hostSessionId,
+  );
+
+  const eligible: { ruleLineageId: string; artifactId: string; decidedAtMs: number; rowId: number }[] = [];
+  for (const value of rows) {
+    if (!isPlainRecord(value)) continue;
+    if (
+      typeof value.rule_lineage_id !== 'string'
+      || typeof value.artifact_id !== 'string'
+      || typeof value.decided_at !== 'string'
+      || typeof value.row_id !== 'number'
+    ) {
+      continue;
+    }
+    const decidedAtMs = parseTimestampMs(value.decided_at);
+    if (decidedAtMs === null || decidedAtMs > recordedAtMs) continue;
+    eligible.push({
+      ruleLineageId: value.rule_lineage_id,
+      artifactId: value.artifact_id,
+      decidedAtMs,
+      rowId: value.row_id,
+    });
+  }
+  eligible.sort((left, right) => (
+    right.decidedAtMs === left.decidedAtMs ? right.rowId - left.rowId : right.decidedAtMs - left.decidedAtMs
+  ));
+
+  const latestArtifactByLineage = new Map<string, string>();
+  for (const item of eligible) {
+    if (!latestArtifactByLineage.has(item.ruleLineageId)) {
+      latestArtifactByLineage.set(item.ruleLineageId, item.artifactId);
+    }
+    if (latestArtifactByLineage.size >= MAX_ASSOCIATED_LINEAGES) break;
+  }
+
+  const prefixes = new Set<string>();
+  const artifactStmt = db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?');
+  for (const artifactId of new Set(latestArtifactByLineage.values())) {
+    const artifactRow = artifactStmt.get(artifactId) as { content_json?: unknown } | undefined;
+    if (typeof artifactRow?.content_json !== 'string') continue;
+    const content = parseRuleArtifactContent(artifactRow.content_json);
+    if (content === null) continue;
+    const host = rulePolicyCardHostFromArtifact(content);
+    for (const prefix of effectiveExemptPrefixes(content.rulePolicy, {
+      builtin: [],
+      hostDefault: defaultExemptPrefixes(declaration.hostKind),
+    })) {
+      prefixes.add(prefix);
+    }
+    for (const prefix of host.exemptPrefixes) {
+      prefixes.add(prefix);
+    }
+  }
+  return [...prefixes].sort();
+}
+
 /**
  * `design_gate_declarations` is keyed by `(project_workspace_path, host_session_id)`
  * with `decision IN ('approved','not_approved','not_required')`, `revoked IN (0,1)`,
  * and timestamp `decided_at` (no `host_kind` column exists in the baseline schema).
+ *
+ * When `decisionPointAtMs` is supplied, only revisions with `decided_at <= decisionPointAtMs`
+ * are considered so a later revocation cannot retroactively overturn an approval active
+ * at the historical decision point.
  */
 function findEarliestDesignGateApprovalAt(
   governanceDb: SqliteConnection | undefined,
   declaration: Pick<DecisionChainDeclarationInput, 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>,
+  decisionPointAtMs?: number,
 ): string | null {
   if (governanceDb === undefined) return null;
-  const row = governanceDb.getDb().prepare(`
-    SELECT decided_at
+  const recordedAtMs = parseTimestampMs(declaration.recordedAt);
+  if (recordedAtMs === null) return null;
+  const rows = governanceDb.getDb().prepare(`
+    SELECT source_ref, revision, sequence, decision, revoked, decided_at
     FROM design_gate_declarations
     WHERE project_workspace_path = ?
       AND host_session_id = ?
-      AND (source_ref, revision) IN (
-        SELECT source_ref, MAX(revision)
-        FROM design_gate_declarations
-        WHERE project_workspace_path = ?
-          AND host_session_id = ?
-        GROUP BY source_ref
-      )
-      AND decision = 'approved'
-      AND revoked = 0
-      AND decided_at >= ?
-    ORDER BY decided_at ASC, sequence ASC
-    LIMIT 1
-  `).get(
+    ORDER BY revision ASC, sequence ASC
+  `).all(
     declaration.projectWorkspacePath,
     declaration.hostSessionId,
-    declaration.projectWorkspacePath,
-    declaration.hostSessionId,
-    declaration.recordedAt,
-  ) as { decided_at?: unknown } | undefined;
-  return typeof row?.decided_at === 'string' ? row.decided_at : null;
+  );
+
+  const latestBySourceRef = new Map<string, {
+    revision: number;
+    sequence: number;
+    decision: string;
+    revoked: number;
+    decidedAt: string;
+    ms: number;
+  }>();
+
+  for (const value of rows) {
+    if (!isPlainRecord(value)) continue;
+    if (
+      typeof value.source_ref !== 'string'
+      || typeof value.revision !== 'number'
+      || typeof value.sequence !== 'number'
+      || typeof value.decision !== 'string'
+      || typeof value.revoked !== 'number'
+      || typeof value.decided_at !== 'string'
+    ) {
+      continue;
+    }
+    const ms = parseTimestampMs(value.decided_at);
+    if (ms === null) continue;
+    if (decisionPointAtMs !== undefined && ms > decisionPointAtMs) continue;
+    const prev = latestBySourceRef.get(value.source_ref);
+    if (
+      prev === undefined
+      || value.revision > prev.revision
+      || (value.revision === prev.revision && value.sequence > prev.sequence)
+    ) {
+      latestBySourceRef.set(value.source_ref, {
+        revision: value.revision,
+        sequence: value.sequence,
+        decision: value.decision,
+        revoked: value.revoked,
+        decidedAt: value.decided_at,
+        ms,
+      });
+    }
+  }
+
+  let earliest: { decidedAt: string; ms: number; sequence: number } | undefined;
+  for (const entry of latestBySourceRef.values()) {
+    if (entry.decision !== 'approved' || entry.revoked !== 0 || entry.ms < recordedAtMs) continue;
+    if (
+      earliest === undefined
+      || entry.ms < earliest.ms
+      || (entry.ms === earliest.ms && entry.sequence < earliest.sequence)
+    ) {
+      earliest = { decidedAt: entry.decidedAt, ms: entry.ms, sequence: entry.sequence };
+    }
+  }
+  return earliest?.decidedAt ?? null;
 }
 
 function buildResult(options: {
@@ -481,18 +730,36 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
     ({ registry } = resolved);
   }
 
+  const parsedDecisionPointAt = input.decisionPointAt === undefined ? undefined : parseTimestampMs(input.decisionPointAt);
+  if (input.decisionPointAt !== undefined && parsedDecisionPointAt === null) {
+    return buildResult({
+      base,
+      status: 'trajectory_unavailable',
+      unavailableReason: 'decision_point_at_invalid',
+    });
+  }
+  const decisionPointAtMs = parsedDecisionPointAt ?? undefined;
+
   let rows: readonly PolicyReplayTrajectoryRow[];
   if (input.trajectoryRows !== undefined) {
-    rows = input.trajectoryRows;
+    rows = decisionPointAtMs === undefined
+      ? input.trajectoryRows
+      : input.trajectoryRows.filter((candidate) => {
+        const ms = parseTimestampMs(candidate.createdAt);
+        return ms !== null && ms <= decisionPointAtMs;
+      });
   } else {
     try {
-      ({ rows } = readPolicyReplayTrajectoryRows(input.workspaceDir, {
-        hostKinds: [declaration.hostKind],
-        projectDir: declaration.projectWorkspacePath,
-        sessionId: declaration.hostSessionId,
-        since: declaration.recordedAt,
-        maxRows: WINDOW_ACTION_LIMIT + 1,
-      }));
+      rows = readDeclarationWindowTrajectoryRows({
+        workspaceDir: input.workspaceDir,
+        declaration,
+        registry,
+        platform,
+        trustedPdBinaries: input.trustedPdBinaries,
+        nextDeclarationRecordedAt: input.nextDeclarationRecordedAt,
+        decisionPointAtMs,
+        limit: WINDOW_ACTION_LIMIT,
+      });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return buildResult({ base, status: 'trajectory_unavailable', unavailableReason: reason });
@@ -519,10 +786,12 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   const withCount = { ...base, windowActionCount: windowActions.length };
 
   if (derivedPosture === 'await_owner') {
-    const approvalAt = findEarliestDesignGateApprovalAt(input.governanceDb, declaration);
+    const approvalAt = findEarliestDesignGateApprovalAt(input.governanceDb, declaration, decisionPointAtMs);
+    const approvalAtMs = parseTimestampMs(approvalAt);
     let sawUnproven = false;
     for (const action of windowActions) {
-      if (approvalAt !== null && action.createdAt >= approvalAt) break;
+      const actionMs = parseTimestampMs(action.createdAt);
+      if (approvalAtMs !== null && actionMs !== null && actionMs >= approvalAtMs) break;
       if (action.exempt) continue;
       if (action.paramsParseError !== undefined && (action.kind === 'write' || action.kind === 'execute')) {
         sawUnproven = true;
@@ -650,16 +919,19 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
 export function collectDecisionChainEvidenceForDiagnosis(
   input: CollectDecisionChainEvidenceInput,
 ): DecisionChainDiagnosisEvidence {
-  if (!Number.isFinite(Date.parse(input.decisionPointAt))) {
+  const decisionPointAtMs = parseTimestampMs(input.decisionPointAt);
+  if (decisionPointAtMs === null) {
     throw new Error('decision_point_at_invalid');
   }
   const platform = input.platform ?? process.platform;
   const store = new SqliteModeDeclarationStore(input.governanceDb, { platform });
   const visibleDeclarations = store
     .listForSession(input.hostKind, input.projectWorkspacePath, input.hostSessionId)
-    .filter((record): record is Extract<typeof record, { recordKind: 'declaration' }> => (
-      record.recordKind === 'declaration' && record.recordedAt <= input.decisionPointAt
-    ));
+    .filter((record): record is Extract<typeof record, { recordKind: 'declaration' }> => {
+      if (record.recordKind !== 'declaration') return false;
+      const recordedAtMs = parseTimestampMs(record.recordedAt);
+      return recordedAtMs !== null && recordedAtMs <= decisionPointAtMs;
+    });
 
   const latest = visibleDeclarations.at(-1);
   if (latest === undefined) {
@@ -669,23 +941,41 @@ export function collectDecisionChainEvidenceForDiagnosis(
     };
   }
 
+  let { registry } = input;
   let boundedTrajectoryRows: readonly PolicyReplayTrajectoryRow[] | undefined;
   let trajectoryUnavailableReason: string | undefined;
   if (input.trajectoryRows !== undefined) {
-    boundedTrajectoryRows = input.trajectoryRows.filter((row) => row.createdAt <= input.decisionPointAt);
+    boundedTrajectoryRows = input.trajectoryRows.filter((row) => {
+      const rowMs = parseTimestampMs(row.createdAt);
+      return rowMs !== null && rowMs <= decisionPointAtMs;
+    });
   } else {
-    try {
-      boundedTrajectoryRows = readPolicyReplayTrajectoryRows(input.workspaceDir, {
-        hostKinds: [input.hostKind],
-        projectDir: input.projectWorkspacePath,
-        sessionId: input.hostSessionId,
-        since: latest.recordedAt,
-        maxRows: WINDOW_ACTION_LIMIT + 1,
-      }).rows.filter((row) => row.createdAt <= input.decisionPointAt);
-    } catch (error) {
-      trajectoryUnavailableReason = error instanceof Error ? error.message : String(error);
+    if (registry === undefined) {
+      const resolved = resolveWorkspaceHostToolSemantics(input.workspaceDir);
+      if (!resolved.ok) {
+        trajectoryUnavailableReason = `tool_semantics_unavailable:${resolved.reason}`;
+      } else {
+        ({ registry } = resolved);
+      }
+    }
+    if (registry !== undefined) {
+      try {
+        boundedTrajectoryRows = readDeclarationWindowTrajectoryRows({
+          workspaceDir: input.workspaceDir,
+          declaration: latest,
+          registry,
+          platform,
+          trustedPdBinaries: input.trustedPdBinaries,
+          decisionPointAtMs,
+          limit: WINDOW_ACTION_LIMIT,
+        });
+      } catch (error) {
+        trajectoryUnavailableReason = error instanceof Error ? error.message : String(error);
+      }
     }
   }
+
+  const associatedRuleExemptPrefixes = resolveAssociatedRuleExemptPrefixes(input.governanceDb, latest);
 
   const postHocConsistency = trajectoryUnavailableReason !== undefined
     ? {
@@ -711,7 +1001,9 @@ export function collectDecisionChainEvidenceForDiagnosis(
       },
       ...(boundedTrajectoryRows === undefined ? {} : { trajectoryRows: boundedTrajectoryRows }),
       governanceDb: input.governanceDb,
-      registry: input.registry,
+      registry,
+      decisionPointAt: input.decisionPointAt,
+      associatedRuleExemptPrefixes,
       trustedPdBinaries: input.trustedPdBinaries,
       platform,
       now: input.now,

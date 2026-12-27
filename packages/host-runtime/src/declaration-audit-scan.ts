@@ -162,10 +162,10 @@ function nextDeclarationRecordedAt(connection: SqliteConnection, row: Declaratio
       AND host_kind = ?
       AND project_workspace_path = ?
       AND host_session_id = ?
-      AND recorded_at > ?
+      AND (recorded_at > ? OR (recorded_at = ? AND sequence > ?))
     ORDER BY recorded_at ASC, sequence ASC
     LIMIT 1
-  `).get(row.hostKind, row.projectPath, row.sessionId, row.recordedAt) as { recorded_at?: unknown } | undefined;
+  `).get(row.hostKind, row.projectPath, row.sessionId, row.recordedAt, row.recordedAt, row.sequence) as { recorded_at?: unknown } | undefined;
   return typeof result?.recorded_at === 'string' ? result.recorded_at : null;
 }
 

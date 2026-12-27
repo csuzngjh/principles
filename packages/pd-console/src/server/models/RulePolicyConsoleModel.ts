@@ -37,7 +37,6 @@ import {
   resolveWorkspaceHostToolSemantics,
   declaredPolicyEnforcementHost,
   type DecisionConsistencyResult,
-  type PolicyReplayTrajectoryRow,
 } from '@principles/host-runtime';
 import {
   SqliteDecisionLedgerStore,
@@ -188,7 +187,6 @@ export interface RulePolicyDeclarationView {
   readonly associatedDecisionId?: string;
   readonly associatedActivationId?: string;
   readonly associatedArtifactId?: string;
-  readonly associatedDecisionBlockEligible?: boolean;
 }
 
 export interface RulePolicyFactRequestView {
@@ -231,8 +229,8 @@ export interface RulePolicyOverview {
 /** Owner-facing activity window. The decision-ledger retention floor is 7 days (docs/runtime/rule-policy-retention.md). */
 const ACTIVITY_WINDOW_DAYS = 7;
 const MAX_REASON_CHARS = 300;
-const MAX_SESSION_TRAJECTORY_ROWS = 500;
-const TRAJECTORY_ROWS_PER_DECLARATION = 21;
+const MISMATCH_LOOKUP_PAGE_SIZE = 50;
+const MISMATCH_LOOKUP_MAX_PAGES = 20;
 const ACTIVATION_PAGE_NEXT_ACTION = 'Open the activation page, inspect this rule artifact, and repair or re-propose the rule.';
 const LEDGER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -250,19 +248,11 @@ interface PrincipleLookup {
   readonly unavailableReason?: string;
 }
 
-type SessionTrajectoryLoad =
-  | { readonly loaded: true; readonly rows: readonly PolicyReplayTrajectoryRow[] }
-  | { readonly loaded: false; readonly reason: string };
-
 interface MatchedLiveDecisionRow {
   readonly decision_id: string;
   readonly rule_lineage_id: string;
   readonly artifact_id: string;
   readonly activation_id: string;
-  readonly mode: string;
-  readonly conclusion: string;
-  readonly tool_call_id: string;
-  readonly trace_json: string;
   readonly decided_at: string;
 }
 
@@ -713,69 +703,83 @@ export class RulePolicyConsoleModel {
     return null;
   }
 
-  private static loadSessionTrajectoryRows(
-    workspaceDir: string,
-    session: { hostKind: string; projectWorkspacePath: string; hostSessionId: string; since: string; declarationCount: number },
-  ): SessionTrajectoryLoad {
-    try {
-      const {hostKind} = session;
-      if (hostKind !== 'openclaw' && hostKind !== 'codex' && hostKind !== 'workbuddy') {
-        return { loaded: false, reason: `unsupported_host_kind:${hostKind}` };
-      }
-      const maxRows = Math.min(
-        MAX_SESSION_TRAJECTORY_ROWS,
-        Math.max(TRAJECTORY_ROWS_PER_DECLARATION, session.declarationCount * TRAJECTORY_ROWS_PER_DECLARATION),
-      );
-      const {rows} = readPolicyReplayTrajectoryRows(workspaceDir, {
-        hostKinds: [hostKind],
-        projectDir: session.projectWorkspacePath,
-        sessionId: session.hostSessionId,
-        since: session.since,
-        maxRows,
-      });
-      return { loaded: true, rows };
-    } catch (error: unknown) {
-      return { loaded: false, reason: errorText(error) };
+  private static resolveMismatchToolCallIdForDeclaration(options: {
+    workspaceDir: string;
+    consistency: DecisionConsistencyResult;
+    record: Pick<ModeStoreDeclarationRecord, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
+    nextDeclarationRecordedAt: string | null;
+  }): { toolCallId?: number; unavailableReason?: string } {
+    const { workspaceDir, consistency, record, nextDeclarationRecordedAt } = options;
+    if (consistency.status !== 'mismatch' || consistency.mismatchDetail === null) {
+      return {};
     }
-  }
-
-  private static resolveMismatchToolCallId(
-    consistency: DecisionConsistencyResult,
-    trajectoryCache: SessionTrajectoryLoad,
-    record: Pick<ModeStoreDeclarationRecord, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId'>,
-  ): number | undefined {
-    if (consistency.status !== 'mismatch' || consistency.mismatchDetail === null || !trajectoryCache.loaded) {
-      return undefined;
+    const { hostKind, projectWorkspacePath, hostSessionId } = record;
+    if (hostKind !== 'openclaw' && hostKind !== 'codex' && hostKind !== 'workbuddy') {
+      return { unavailableReason: `unsupported_host_kind:${hostKind}` };
     }
     const { tool, createdAt } = consistency.mismatchDetail;
-    const matches = trajectoryCache.rows.filter((row) => (
-      row.hostKind === record.hostKind
-      && row.projectDir === record.projectWorkspacePath
-      && row.sessionId === record.hostSessionId
-      && row.toolName === tool
-      && row.createdAt === createdAt
-    ));
-    return matches.length === 1 ? matches[0]?.id : undefined;
+    const mismatchMs = Date.parse(createdAt);
+    const recordedMs = Date.parse(record.recordedAt);
+    const nextMs = nextDeclarationRecordedAt === null ? null : Date.parse(nextDeclarationRecordedAt);
+    if (!Number.isFinite(mismatchMs) || !Number.isFinite(recordedMs)) return {};
+    if (mismatchMs < recordedMs) return {};
+    if (nextMs !== null && (!Number.isFinite(nextMs) || mismatchMs >= nextMs)) return {};
+    try {
+      const matches: number[] = [];
+      let afterCursor: { createdAt: string; id: number } | undefined;
+      for (let page = 0; page < MISMATCH_LOOKUP_MAX_PAGES; page += 1) {
+        const { rows } = readPolicyReplayTrajectoryRows(workspaceDir, {
+          hostKinds: [hostKind],
+          projectDir: projectWorkspacePath,
+          sessionId: hostSessionId,
+          since: createdAt,
+          ...(afterCursor === undefined ? {} : { afterCursor }),
+          maxRows: MISMATCH_LOOKUP_PAGE_SIZE,
+        });
+        if (rows.length === 0) break;
+        let passedMismatchTime = false;
+        for (const row of rows) {
+          const rowMs = Date.parse(row.createdAt);
+          if (!Number.isFinite(rowMs)) continue;
+          if (rowMs > mismatchMs) {
+            passedMismatchTime = true;
+            break;
+          }
+          if (rowMs === mismatchMs && row.toolName === tool && row.createdAt === createdAt) {
+            matches.push(row.id);
+          }
+        }
+        if (matches.length > 1 || passedMismatchTime || rows.length < MISMATCH_LOOKUP_PAGE_SIZE) break;
+        const last = rows[rows.length - 1];
+        if (last === undefined) break;
+        afterCursor = { createdAt: last.createdAt, id: last.id };
+      }
+      return matches.length === 1 ? { toolCallId: matches[0] } : {};
+    } catch (error: unknown) {
+      return { unavailableReason: errorText(error) };
+    }
   }
 
-  private static buildLivePolicyExemptPrefixesByLineage(
+  private static createArtifactExemptPrefixesResolver(
     connection: SqliteConnection,
-    livePolicies: readonly ReturnType<typeof loadActivePolicies>['active'][number][],
     unavailable: RulePolicyOverview['unavailable'][number][],
-  ): ReadonlyMap<string, readonly string[]> {
-    const byLineage = new Map<string, Set<string>>();
+  ): (artifactId: string) => readonly string[] {
+    const cache = new Map<string, readonly string[]>();
     const artifactStmt = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?');
-    for (const policy of livePolicies) {
-      const prefixes = byLineage.get(policy.ruleLineageId) ?? new Set<string>();
-      for (const prefix of policy.policy.extraExemptPrefixes) {
-        prefixes.add(prefix);
-      }
+    return (artifactId: string): readonly string[] => {
+      const cached = cache.get(artifactId);
+      if (cached !== undefined) return cached;
+      const prefixes = new Set<string>();
       try {
-        const row: unknown = artifactStmt.get(policy.artifactId);
+        const row: unknown = artifactStmt.get(artifactId);
         if (isRecord(row) && typeof row.content_json === 'string') {
           const parsed: unknown = JSON.parse(row.content_json);
-          if (isRecord(parsed)) {
-            const host = rulePolicyCardHostFromArtifact(parsed as { inputContract: unknown });
+          const validated = validateRulePolicyArtifactContent(parsed);
+          if (validated.ok) {
+            for (const prefix of validated.content.rulePolicy.extraExemptPrefixes) {
+              prefixes.add(prefix);
+            }
+            const host = rulePolicyCardHostFromArtifact(validated.content);
             for (const prefix of host.exemptPrefixes) {
               prefixes.add(prefix);
             }
@@ -783,64 +787,50 @@ export class RulePolicyConsoleModel {
         }
       } catch (error: unknown) {
         pushUnavailableOnce(unavailable, {
-          area: `policy exemptions (${policy.ruleLineageId})`,
+          area: `policy exemptions (${artifactId})`,
           reason: errorText(error),
-          nextAction: 'Inspect the live rule artifact content_json; policy extraExemptPrefixes remain applied.',
+          nextAction: 'Inspect the rule artifact content_json; built-in and host default exemptions remain applied.',
         });
       }
-      byLineage.set(policy.ruleLineageId, prefixes);
-    }
-    return new Map([...byLineage.entries()].map(([lineageId, prefixes]) => [lineageId, [...prefixes].sort()]));
+      const resolved = [...prefixes].sort();
+      cache.set(artifactId, resolved);
+      return resolved;
+    };
   }
 
-  private static readLiveDecisionsForSession(options: {
-    liveDecisionsStmt: { readonly all: (...params: unknown[]) => unknown };
+  private static readLatestLiveDecisionBeforeDeclaration(options: {
+    latestLiveDecisionStmt: { readonly get: (...params: unknown[]) => unknown };
     hostKind: string;
     projectWorkspacePath: string;
     hostSessionId: string;
-  }): readonly MatchedLiveDecisionRow[] {
-    const { liveDecisionsStmt, hostKind, projectWorkspacePath, hostSessionId } = options;
-    const rawLiveDecisions: unknown = liveDecisionsStmt.all(hostKind, projectWorkspacePath, hostSessionId);
-    if (!Array.isArray(rawLiveDecisions)) return [];
-    const matched: MatchedLiveDecisionRow[] = [];
-    for (const item of rawLiveDecisions) {
-      if (!isRecord(item)) continue;
-      const {
+    recordedAt: string;
+  }): MatchedLiveDecisionRow | undefined {
+    const { latestLiveDecisionStmt, hostKind, projectWorkspacePath, hostSessionId, recordedAt } = options;
+    const item: unknown = latestLiveDecisionStmt.get(hostKind, projectWorkspacePath, hostSessionId, recordedAt);
+    if (!isRecord(item)) return undefined;
+    const {
+      decision_id,
+      rule_lineage_id,
+      artifact_id,
+      activation_id,
+      decided_at,
+    } = item;
+    if (
+      typeof decision_id === 'string'
+      && typeof rule_lineage_id === 'string'
+      && typeof artifact_id === 'string'
+      && typeof activation_id === 'string'
+      && typeof decided_at === 'string'
+    ) {
+      return {
         decision_id,
         rule_lineage_id,
         artifact_id,
         activation_id,
-        mode,
-        conclusion,
-        tool_call_id,
-        trace_json,
         decided_at,
-      } = item;
-      if (
-        typeof decision_id === 'string'
-        && typeof rule_lineage_id === 'string'
-        && typeof artifact_id === 'string'
-        && typeof activation_id === 'string'
-        && typeof mode === 'string'
-        && typeof conclusion === 'string'
-        && typeof tool_call_id === 'string'
-        && typeof trace_json === 'string'
-        && typeof decided_at === 'string'
-      ) {
-        matched.push({
-          decision_id,
-          rule_lineage_id,
-          artifact_id,
-          activation_id,
-          mode,
-          conclusion,
-          tool_call_id,
-          trace_json,
-          decided_at,
-        });
-      }
+      };
     }
-    return matched;
+    return undefined;
   }
 
   private static evaluateDeclarationConsistencyForRecord(options: {
@@ -848,7 +838,6 @@ export class RulePolicyConsoleModel {
     connection: SqliteConnection;
     record: ModeStoreDeclarationRecord;
     nextDeclarationRecordedAt: string | null;
-    trajectoryCache: SessionTrajectoryLoad;
     associatedRuleExemptPrefixes: readonly string[] | undefined;
     now: Date;
   }): DecisionConsistencyResult {
@@ -857,7 +846,6 @@ export class RulePolicyConsoleModel {
       connection,
       record,
       nextDeclarationRecordedAt,
-      trajectoryCache,
       associatedRuleExemptPrefixes,
       now,
     } = options;
@@ -872,7 +860,6 @@ export class RulePolicyConsoleModel {
         declaration: record.declaration,
         crossCheck: record.crossCheck,
       },
-      ...(trajectoryCache.loaded ? { trajectoryRows: trajectoryCache.rows } : {}),
       ...(associatedRuleExemptPrefixes === undefined || associatedRuleExemptPrefixes.length === 0 ? {} : { associatedRuleExemptPrefixes }),
       governanceDb: connection,
       nextDeclarationRecordedAt,
@@ -885,8 +872,8 @@ export class RulePolicyConsoleModel {
     connection: SqliteConnection;
     declarationStore: SqliteModeDeclarationStore;
     lookup: PrincipleLookup;
-    liveDecisionsStmt: { readonly all: (...params: unknown[]) => unknown };
-    exemptPrefixesByLineage: ReadonlyMap<string, readonly string[]>;
+    latestLiveDecisionStmt: { readonly get: (...params: unknown[]) => unknown };
+    resolveExemptPrefixesForArtifact: (artifactId: string) => readonly string[];
     now: Date;
     unavailable: RulePolicyOverview['unavailable'][number][];
   }): DecisionBasisSummary | null {
@@ -895,8 +882,8 @@ export class RulePolicyConsoleModel {
       connection,
       declarationStore,
       lookup,
-      liveDecisionsStmt,
-      exemptPrefixesByLineage,
+      latestLiveDecisionStmt,
+      resolveExemptPrefixesForArtifact,
       now,
       unavailable,
     } = options;
@@ -930,47 +917,36 @@ export class RulePolicyConsoleModel {
         const hostSessionId = typeof keyRow.host_session_id === 'string' ? keyRow.host_session_id : '';
         if (hostKind === '' || projectWorkspacePath === '' || hostSessionId === '') continue;
         const records = declarationStore.listForSession(hostKind, projectWorkspacePath, hostSessionId);
-        const declarationsInWindow = records.filter((record) => record.recordKind === 'declaration' && record.recordedAt >= windowSince);
-        const [firstInWindow] = declarationsInWindow;
-        if (firstInWindow === undefined) continue;
-        const trajectoryCache = RulePolicyConsoleModel.loadSessionTrajectoryRows(workspaceDir, {
-          hostKind,
-          projectWorkspacePath,
-          hostSessionId,
-          since: firstInWindow.recordedAt,
-          declarationCount: declarationsInWindow.length,
-        });
-        if (!trajectoryCache.loaded) {
-          pushUnavailableOnce(unavailable, {
-            area: `trajectory (${hostKind}:${hostSessionId})`,
-            reason: trajectoryCache.reason,
-            nextAction: 'Inspect trajectory.db for this workspace; consistency is reported as trajectory_unavailable.',
-          });
-        }
-        const liveDecisions = RulePolicyConsoleModel.readLiveDecisionsForSession({
-          liveDecisionsStmt,
-          hostKind,
-          projectWorkspacePath,
-          hostSessionId,
-        });
         for (let index = 0; index < records.length; index += 1) {
           const record = records[index];
           if (record === undefined || record.recordKind !== 'declaration' || record.recordedAt < windowSince) continue;
           totalDeclarations += 1;
           const nextDeclarationRecordedAt = RulePolicyConsoleModel.findNextDeclarationRecordedAt(records, index);
-          const matchedDecision = liveDecisions.find((decision) => decision.decided_at <= record.recordedAt);
+          const matchedDecision = RulePolicyConsoleModel.readLatestLiveDecisionBeforeDeclaration({
+            latestLiveDecisionStmt,
+            hostKind,
+            projectWorkspacePath,
+            hostSessionId,
+            recordedAt: record.recordedAt,
+          });
           const associatedRuleExemptPrefixes = matchedDecision === undefined
             ? undefined
-            : exemptPrefixesByLineage.get(matchedDecision.rule_lineage_id);
+            : resolveExemptPrefixesForArtifact(matchedDecision.artifact_id);
           const consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
             workspaceDir,
             connection,
             record,
             nextDeclarationRecordedAt,
-            trajectoryCache,
             associatedRuleExemptPrefixes,
             now,
           });
+          if (consistency.status === 'trajectory_unavailable') {
+            pushUnavailableOnce(unavailable, {
+              area: `trajectory (${hostKind}:${hostSessionId})`,
+              reason: consistency.unavailableReason ?? 'trajectory_unavailable',
+              nextAction: 'Inspect trajectory.db for this workspace; consistency is reported as trajectory_unavailable.',
+            });
+          }
           if (consistency.status === 'consistent') {
             checkableCount += 1;
             consistentCount += 1;
@@ -1065,9 +1041,8 @@ export class RulePolicyConsoleModel {
       }
       const livePolicies = active.filter((policy) => policy.mode === 'live');
       const activationIdByLineage = new Map(livePolicies.map((policy) => [policy.ruleLineageId, policy.activationId]));
-      const exemptPrefixesByLineage = RulePolicyConsoleModel.buildLivePolicyExemptPrefixesByLineage(
+      const resolveExemptPrefixesForArtifact = RulePolicyConsoleModel.createArtifactExemptPrefixesResolver(
         connection,
-        livePolicies,
         unavailable,
       );
       const lineages = livePolicies.map((policy) => ({
@@ -1175,41 +1150,17 @@ export class RulePolicyConsoleModel {
         });
         qualityLabelsByTarget.set(target, list);
       }
-      const liveDecisionsStmt = connection.getDb().prepare(`
-        SELECT decision_id, rule_lineage_id, artifact_id, activation_id, mode, conclusion, tool_call_id, trace_json, decided_at
+      const latestLiveDecisionStmt = connection.getDb().prepare(`
+        SELECT decision_id, rule_lineage_id, artifact_id, activation_id, decided_at
         FROM policy_decisions
-        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND mode = 'live'
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND mode = 'live' AND decided_at <= ?
         ORDER BY decided_at DESC, rowid DESC
-        LIMIT 200
+        LIMIT 1
       `);
       const sessions = mergedSessions.map((seed) => {
         let declarations: RulePolicyDeclarationView[] = [];
         try {
           const records = declarationStore.listForSession(seed.hostKind, seed.projectWorkspacePath, seed.hostSessionId);
-          const declarationRecords = records.filter((record) => record.recordKind === 'declaration');
-          const [firstDeclaration] = declarationRecords;
-          const trajectoryCache: SessionTrajectoryLoad = firstDeclaration === undefined
-            ? { loaded: true, rows: [] }
-            : RulePolicyConsoleModel.loadSessionTrajectoryRows(this.workspaceDir, {
-              hostKind: seed.hostKind,
-              projectWorkspacePath: seed.projectWorkspacePath,
-              hostSessionId: seed.hostSessionId,
-              since: firstDeclaration.recordedAt,
-              declarationCount: declarationRecords.length,
-            });
-          if (firstDeclaration !== undefined && !trajectoryCache.loaded) {
-            pushUnavailableOnce(unavailable, {
-              area: `trajectory (${seed.hostKind}:${seed.hostSessionId})`,
-              reason: trajectoryCache.reason,
-              nextAction: 'Inspect trajectory.db for this workspace; consistency is reported as trajectory_unavailable.',
-            });
-          }
-          const liveDecisions = RulePolicyConsoleModel.readLiveDecisionsForSession({
-            liveDecisionsStmt,
-            hostKind: seed.hostKind,
-            projectWorkspacePath: seed.projectWorkspacePath,
-            hostSessionId: seed.hostSessionId,
-          });
           declarations = records.map((record, index): RulePolicyDeclarationView => {
             const targetId = `${record.hostKind}:${record.projectWorkspacePath}:${record.hostSessionId}:${record.revision}`;
             const qualityLabels = qualityLabelsByTarget.get(targetId) ?? [];
@@ -1225,36 +1176,49 @@ export class RulePolicyConsoleModel {
               };
             }
             const nextDeclarationRecordedAt = RulePolicyConsoleModel.findNextDeclarationRecordedAt(records, index);
-            const matchedDecision = liveDecisions.find((decision) => decision.decided_at <= record.recordedAt);
+            const matchedDecision = RulePolicyConsoleModel.readLatestLiveDecisionBeforeDeclaration({
+              latestLiveDecisionStmt,
+              hostKind: seed.hostKind,
+              projectWorkspacePath: seed.projectWorkspacePath,
+              hostSessionId: seed.hostSessionId,
+              recordedAt: record.recordedAt,
+            });
             const associatedRuleLineageId = matchedDecision?.rule_lineage_id;
-            const associatedRuleExemptPrefixes = associatedRuleLineageId === undefined
+            const associatedRuleExemptPrefixes = matchedDecision === undefined
               ? undefined
-              : exemptPrefixesByLineage.get(associatedRuleLineageId);
+              : resolveExemptPrefixesForArtifact(matchedDecision.artifact_id);
             const consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
               workspaceDir: this.workspaceDir,
               connection,
               record,
               nextDeclarationRecordedAt,
-              trajectoryCache,
               associatedRuleExemptPrefixes,
               now,
             });
-            const mismatchToolCallId = RulePolicyConsoleModel.resolveMismatchToolCallId(
+            if (consistency.status === 'trajectory_unavailable') {
+              pushUnavailableOnce(unavailable, {
+                area: `trajectory (${seed.hostKind}:${seed.hostSessionId})`,
+                reason: consistency.unavailableReason ?? 'trajectory_unavailable',
+                nextAction: 'Inspect trajectory.db for this workspace; consistency is reported as trajectory_unavailable.',
+              });
+            }
+            const mismatchLookup = RulePolicyConsoleModel.resolveMismatchToolCallIdForDeclaration({
+              workspaceDir: this.workspaceDir,
               consistency,
-              trajectoryCache,
               record,
-            );
+              nextDeclarationRecordedAt,
+            });
+            if (mismatchLookup.unavailableReason !== undefined) {
+              pushUnavailableOnce(unavailable, {
+                area: `trajectory (${seed.hostKind}:${seed.hostSessionId})`,
+                reason: mismatchLookup.unavailableReason,
+                nextAction: 'Inspect trajectory.db for this workspace; missed-block tool call ID could not be resolved.',
+              });
+            }
+            const mismatchToolCallId = mismatchLookup.toolCallId;
             const associatedActivationId = associatedRuleLineageId === undefined
               ? undefined
               : (activationIdByLineage.get(associatedRuleLineageId) ?? matchedDecision?.activation_id);
-            const associatedDecisionBlockEligible = matchedDecision === undefined
-              ? undefined
-              : SqliteDecisionLedgerStore.isBlockLabelEligible({
-                mode: matchedDecision.mode,
-                conclusion: matchedDecision.conclusion,
-                toolCallId: matchedDecision.tool_call_id,
-                trace: matchedDecision.trace_json,
-              });
             const principleCrossCheck = record.crossCheck?.principles ?? null;
             const resolvedPrinciples = RulePolicyConsoleModel.resolvePrincipleRefs(
               record.declaration.decisionBasis,
@@ -1278,7 +1242,6 @@ export class RulePolicyConsoleModel {
               ...(matchedDecision === undefined ? {} : {
                 associatedDecisionId: matchedDecision.decision_id,
                 associatedArtifactId: matchedDecision.artifact_id,
-                associatedDecisionBlockEligible,
               }),
               ...(associatedActivationId === undefined ? {} : { associatedActivationId }),
             };
@@ -1302,8 +1265,8 @@ export class RulePolicyConsoleModel {
         connection,
         declarationStore,
         lookup: principleLookup,
-        liveDecisionsStmt,
-        exemptPrefixesByLineage,
+        latestLiveDecisionStmt,
+        resolveExemptPrefixesForArtifact,
         now,
         unavailable,
       });

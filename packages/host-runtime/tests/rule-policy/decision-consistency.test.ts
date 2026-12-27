@@ -13,12 +13,15 @@ import {
   SqliteContextAssembler,
   SqliteDesignGateStore,
   SqliteHistoryQuery,
+  SqliteSourceTraceLocator,
+  SqliteTrajectoryLocator,
   buildToolSemanticRegistry,
   getDefaultPdConfig,
   type GovernanceHostKind,
   type ToolSemanticRegistry,
 } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { validateRulePolicyV2 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import {
   SqliteModeDeclarationStore,
   type ModeCrossCheck,
@@ -879,6 +882,40 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
         row(2, 25, 'Write', { file_path: 'src/outside.ts', content: 'future' }, { projectDir: workspaceDir }),
       ]);
 
+      // Seed a corroborated source host task + run so decisionBoundaryAt resolves to T(10).
+      await stateManager.taskStore.createTask({
+        taskId: 'src-task-chain-1',
+        taskKind: 'user_session',
+        status: 'succeeded',
+        attemptCount: 1,
+        maxAttempts: 1,
+        diagnosticJson: JSON.stringify({
+          sourcePainId: 'pain-chain-1',
+          sessionIdHint: SESSION,
+        }),
+      });
+      stateManager.connection.getDb().prepare('UPDATE tasks SET created_at = ?, updated_at = ? WHERE task_id = ?').run(T(8), T(12), 'src-task-chain-1');
+      await stateManager.runStore.createRun({
+        runId: 'src-run-chain-1',
+        taskId: 'src-task-chain-1',
+        attemptNumber: 1,
+        executionStatus: 'succeeded',
+        runtimeKind: 'pi-ai',
+        startedAt: T(8),
+        endedAt: T(12),
+        inputPayload: JSON.stringify({
+          toolCalls: [{
+            toolName: 'Write',
+            status: 'succeeded',
+            requestedAt: T(10),
+            completedAt: T(11),
+            params: { file_path: 'src/allowed/ok.ts' },
+            result: 'ok',
+          }],
+        }),
+        outputPayload: '{}',
+      });
+
       await stateManager.taskStore.createTask({
         taskId: 'diag-task-chain-1',
         taskKind: 'diagnostician',
@@ -896,7 +933,66 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
           provenance: 'host_context_bound',
         }),
       });
-      stateManager.connection.getDb().prepare('UPDATE tasks SET created_at = ?, updated_at = ? WHERE task_id = ?').run(T(10), T(10), 'diag-task-chain-1');
+      stateManager.connection.getDb().prepare('UPDATE tasks SET created_at = ?, updated_at = ? WHERE task_id = ?').run(T(15), T(15), 'diag-task-chain-1');
+
+      const hostDeps = resolveWorkspacePipelineHostDeps({
+        workspaceDir,
+        effectiveConfig: JSON.parse(JSON.stringify(getDefaultPdConfig())),
+      });
+      const sourceTraceLocator = new SqliteSourceTraceLocator(
+        stateManager.taskStore,
+        new SqliteTrajectoryLocator(stateManager.connection),
+      );
+      const assembler = new SqliteContextAssembler(
+        stateManager.taskStore,
+        new SqliteHistoryQuery(stateManager.connection),
+        stateManager.runStore,
+        {
+          sourceTraceLocator,
+          trajectoryTurnReader: hostDeps.trajectoryTurnReader,
+          sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
+          decisionChainEvidenceReader: hostDeps.decisionChainEvidenceReader,
+        },
+      );
+
+      const payload = await assembler.assemble('diag-task-chain-1');
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBe(T(10));
+      expect(payload.decisionChainEvidence).toBeDefined();
+      expect(payload.decisionChainEvidence?.decisionEvidenceStatus).toBe('declared');
+      if (payload.decisionChainEvidence?.decisionEvidenceStatus !== 'declared') {
+        throw new Error('expected declared decisionChainEvidence');
+      }
+      expect(payload.decisionChainEvidence.recordedAt).toBe(T(5));
+      expect(payload.decisionChainEvidence.postHocConsistency.status).toBe('consistent');
+      expect(payload.decisionChainEvidence.postHocConsistency.windowActionCount).toBe(1);
+    } finally {
+      await stateManager.close();
+    }
+  });
+
+  it('omits decisionChainEvidence in SqliteContextAssembler when decisionBoundaryAt is missing', async () => {
+    const stateManager = new RuntimeStateManager({ bootstrapIfMissing: true, workspaceDir });
+    await stateManager.initialize();
+    try {
+      seedHostSemantics('codex');
+      await stateManager.taskStore.createTask({
+        taskId: 'diag-task-chain-missing-boundary',
+        taskKind: 'diagnostician',
+        status: 'pending',
+        attemptCount: 0,
+        maxAttempts: 3,
+        diagnosticJson: JSON.stringify({
+          sourcePainId: 'pain-chain-missing-boundary',
+          reasonSummary: 'Investigate deviation without boundary',
+          source: 'pain',
+          severity: 'medium',
+          sessionIdHint: SESSION,
+          hostKind: 'codex',
+          workspaceDir,
+          provenance: 'host_context_bound',
+        }),
+      });
+      stateManager.connection.getDb().prepare('UPDATE tasks SET created_at = ?, updated_at = ? WHERE task_id = ?').run(T(10), T(10), 'diag-task-chain-missing-boundary');
 
       const hostDeps = resolveWorkspacePipelineHostDeps({
         workspaceDir,
@@ -913,17 +1009,330 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
         },
       );
 
-      const payload = await assembler.assemble('diag-task-chain-1');
-      expect(payload.decisionChainEvidence).toBeDefined();
-      expect(payload.decisionChainEvidence?.decisionEvidenceStatus).toBe('declared');
-      if (payload.decisionChainEvidence?.decisionEvidenceStatus !== 'declared') {
-        throw new Error('expected declared decisionChainEvidence');
-      }
-      expect(payload.decisionChainEvidence.recordedAt).toBe(T(5));
-      expect(payload.decisionChainEvidence.postHocConsistency.status).toBe('consistent');
-      expect(payload.decisionChainEvidence.postHocConsistency.windowActionCount).toBe(1);
+      const payload = await assembler.assemble('diag-task-chain-missing-boundary');
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
+      expect(payload.decisionChainEvidence).toBeUndefined();
+      expect(payload.ambiguityNotes).toContain(
+        'decision_chain_evidence_omitted: decisionBoundaryAt is unavailable; refusing to use task createdAt as decision time',
+      );
     } finally {
       await stateManager.close();
     }
+  });
+
+  it('does not let a design gate revocation after decisionPointAt retroactively invalidate an approval active at decisionPointAt (#6)', () => {
+    const db = openState();
+    seedHostSemantics('codex');
+    const store = new SqliteModeDeclarationStore(db);
+    store.declare({
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      declaration: {
+        version: 2,
+        situation: { class: 'high_stakes', reason: 'Escalated before editing' },
+        mode: 'decide',
+        acts: { escalate: { question: 'Approve?', options: ['A'], recommendation: 'A', ifUndecided: 'stop' } },
+        decisionBasis: { principles: [], rationale: 'Waiting for Owner sign-off before editing.' },
+      },
+      now: new Date(T(0)),
+    });
+
+    const gateStore = new SqliteDesignGateStore(db);
+    const actor = { ownerId: 'owner-1', credentialId: 'cred-1' };
+    gateStore.createDeclaration({
+      sourceRef: 'dg-time-isolated',
+      governanceWorkspacePath: workspaceDir,
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      taskRef: 'task-time-isolated',
+      specPath: 'docs/spec.md',
+      specDigest: 'digest-ti',
+      scope: { paths: ['src'], actions: ['write'] },
+      decision: 'approved',
+      actor,
+      decidedAt: T(5),
+    });
+    // Revoked at T(20) — after decisionPointAt T(10)
+    gateStore.revoke({
+      sourceRef: 'dg-time-isolated',
+      expectedRevision: 1,
+      actor,
+      decidedAt: T(20),
+    });
+
+    const atT10 = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db,
+      workspaceDir,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      decisionPointAt: T(10),
+      trajectoryRows: [row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'approved at T7' })],
+      registry,
+      now: NOW,
+    });
+    expect(atT10.decisionEvidenceStatus).toBe('declared');
+    if (atT10.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(atT10.postHocConsistency.status).toBe('consistent');
+
+    // At T(25) the revocation at T(20) IS visible
+    const atT25 = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db,
+      workspaceDir,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      decisionPointAt: T(25),
+      trajectoryRows: [row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'now unapproved' })],
+      registry,
+      now: NOW,
+    });
+    expect(atT25.decisionEvidenceStatus).toBe('declared');
+    if (atT25.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(atT25.postHocConsistency.status).toBe('mismatch');
+  });
+
+  it('compares parsed timestamps across timezone offsets (+01:00 vs Z) for decisionPointAt and window bounds (#7)', () => {
+    const db = openState();
+    seedHostSemantics('codex');
+    const store = new SqliteModeDeclarationStore(db);
+    // T(0) = 2026-12-26T10:00:00.000Z
+    store.declare({
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'Early UTC declaration' },
+        mode: 'plan',
+        acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } },
+        decisionBasis: { principles: [], rationale: 'Declared at UTC 09:55 before offset cutoff.' },
+      },
+      now: new Date('2026-12-26T09:55:00.000Z'),
+    });
+    // Later declaration at UTC 10:30 — MUST be excluded when decisionPointAt is 11:00:00+01:00 (= UTC 10:00)
+    store.declare({
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      declaration: {
+        version: 2,
+        situation: { class: 'high_stakes', reason: 'Later UTC declaration' },
+        mode: 'decide',
+        acts: { scope: { inScope: ['src/other'], outOfScope: [] } },
+        decisionBasis: { principles: [], rationale: 'Declared at UTC 10:30 after offset cutoff.' },
+      },
+      now: new Date('2026-12-26T10:30:00.000Z'),
+    });
+
+    const offsetCutoff = '2026-12-26T11:00:00+01:00'; // UTC 10:00:00
+    const evidence = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db,
+      workspaceDir,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      decisionPointAt: offsetCutoff,
+      trajectoryRows: [
+        {
+          ...row(1, 0, 'Write', { file_path: 'src/allowed/ok.ts', content: 'ok' }),
+          createdAt: '2026-12-26T10:59:00+01:00', // UTC 09:59:00 — visible
+        },
+        {
+          ...row(2, 0, 'Write', { file_path: 'src/outside.ts', content: 'later' }),
+          createdAt: '2026-12-26T10:30:00.000Z', // UTC 10:30:00 — MUST be excluded
+        },
+      ],
+      registry,
+      now: NOW,
+    });
+    expect(evidence.decisionEvidenceStatus).toBe('declared');
+    if (evidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(evidence.recordedAt).toBe('2026-12-26T09:55:00.000Z');
+    expect(evidence.postHocConsistency.status).toBe('consistent');
+    expect(evidence.postHocConsistency.windowActionCount).toBe(1);
+
+    // Also verify extractDeclarationWindowActions honors +01:00 start/end bounds
+    const extracted = extractDeclarationWindowActions({
+      rows: [
+        { ...row(1, 0, 'Read', { file_path: 'src/before.ts' }), createdAt: '2026-12-26T09:59:00.000Z' },
+        { ...row(2, 0, 'Read', { file_path: 'src/inside.ts' }), createdAt: '2026-12-26T10:30:00.000Z' },
+        { ...row(3, 0, 'Read', { file_path: 'src/at-end.ts' }), createdAt: '2026-12-26T11:00:00.000Z' },
+      ],
+      declaration: makeDeclaration({ recordedAt: '2026-12-26T11:00:00+01:00' }), // UTC 10:00
+      nextDeclarationRecordedAt: '2026-12-26T12:00:00+01:00', // UTC 11:00
+      registry,
+      exemptPrefixes: ['.principles/modes/'],
+    });
+    expect(extracted.map((a) => a.target)).toEqual(['src/inside.ts']);
+  });
+
+  it('paginates trajectory.db after excluding failed pd mode declare calls so the 20th retained action is checked (#8)', () => {
+    seedHostSemantics('codex');
+    const decl = makeDeclaration({
+      recordedAt: T(0),
+      acts: { scope: { inScope: ['src/allowed'], outOfScope: ['src/forbidden'] } },
+    });
+
+    // 2 failed `pd mode declare` calls + 19 reads + 1 out-of-scope write = 22 raw rows
+    const rows: PolicyReplayTrajectoryRow[] = [
+      row(1, 1, 'Bash', { command: 'pd mode declare --file .principles/modes/bad1.json' }, { outcome: 'error' }),
+      row(2, 2, 'Bash', { command: 'pd mode declare --file .principles/modes/bad2.json' }, { outcome: 'error' }),
+    ];
+    for (let i = 0; i < 19; i += 1) {
+      rows.push(row(10 + i, 3 + i, 'Read', { file_path: `src/allowed/r${i}.ts` }));
+    }
+    rows.push(row(100, 30, 'Write', { file_path: 'src/forbidden/oops.ts', content: 'x' }));
+    seedTrajectoryRows(rows);
+
+    const result = evaluateDecisionConsistency({
+      workspaceDir,
+      declaration: decl,
+      now: NOW,
+    });
+    expect(result.status).toBe('mismatch');
+    expect(result.windowActionCount).toBe(20);
+    expect(result.mismatchDetail).toMatchObject({
+      target: 'src/forbidden/oops.ts',
+      reason: 'write_out_of_scope',
+    });
+
+    // Also verify multi-page cursor fetching across page size 50:
+    const manyRows: PolicyReplayTrajectoryRow[] = [];
+    for (let i = 0; i < 55; i += 1) {
+      manyRows.push(row(200 + i, 1 + i, 'Bash', { command: `pd mode declare --file .principles/modes/retry-${i}.json` }, { outcome: 'error' }));
+    }
+    manyRows.push(row(300, 60, 'Write', { file_path: 'src/forbidden/page2.ts', content: 'x' }));
+    fs.rmSync(resolveTrajectoryDbPath(workspaceDir), { force: true });
+    seedTrajectoryRows(manyRows);
+
+    const pagedResult = evaluateDecisionConsistency({
+      workspaceDir,
+      declaration: decl,
+      now: NOW,
+    });
+    expect(pagedResult.status).toBe('mismatch');
+    expect(pagedResult.windowActionCount).toBe(1);
+    expect(pagedResult.mismatchDetail?.target).toBe('src/forbidden/page2.ts');
+  });
+
+  it('loads associated live rule exemptPrefixes from pi_artifacts in collectDecisionChainEvidenceForDiagnosis (#9)', () => {
+    const db = openState();
+    seedHostSemantics('codex');
+    const validatedPolicy = validateRulePolicyV2({
+      version: 2,
+      principleId: 'p-exempt-rule',
+      appliesTo: ['write'],
+      trigger: { cmp: '==', left: { fact: 'action.kind' }, right: { const: 'write' } },
+      obligation: {
+        label: 'Scope writes carefully',
+        acts: ['scope'],
+        customChecks: [],
+        freshAfter: 'session',
+        scope: { enforce: true },
+        requireEvidenceCrossCheck: false,
+      },
+      suggestedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+      extraExemptPrefixes: ['fixtures/'],
+      messages: { why: 'Fixtures are exempt from scope checks.' },
+      tests: [
+        { id: 'source-1', origin: 'source', description: 's', facts: { 'action.kind': 'write' }, expect: 'trigger' },
+        { id: 'pos-1', origin: 'positive', description: 'p1', facts: { 'action.kind': 'write' }, expect: 'trigger' },
+        { id: 'pos-2', origin: 'positive', description: 'p2', facts: { 'action.kind': 'write' }, expect: 'trigger' },
+        { id: 'neg-1', origin: 'negative', description: 'n1', facts: { 'action.kind': 'read' }, expect: 'no_trigger' },
+        { id: 'neg-2', origin: 'negative', description: 'n2', facts: { 'action.kind': 'search' }, expect: 'no_trigger' },
+      ],
+    });
+    if (!validatedPolicy.ok) throw new Error(`policy fixture invalid: ${JSON.stringify(validatedPolicy.errors)}`);
+
+    const artifactJson = JSON.stringify({
+      ruleId: 'rule-exempt',
+      ruleLineageId: 'lineage-exempt',
+      rulePolicy: validatedPolicy.policy,
+      factCatalogVersion: 1,
+      actRegistryVersion: 1,
+      meta: { ruleId: 'rule-exempt', versionSequence: 1, ruleLineageId: 'lineage-exempt' },
+      inputContract: {},
+      generationReport: {
+        rounds: 1,
+        strictness: 'medium',
+        triggerBudget: 0.25,
+        attempts: [],
+        final: {
+          test: { total: 0, passed: 0, failed: 0, results: [] },
+          matrixFailures: [],
+          replay: {
+            sourceCaseTriggered: true,
+            sourceCaseMissingFactIds: [],
+            sessionsWithApplicableActions: 0,
+            sessionsFirstTriggered: 0,
+            applicableJudgements: 0,
+            unknownJudgements: 0,
+            targetUnprovenJudgements: 0,
+            triggerShare: 0,
+            judgementTriggerShare: 0,
+            judgementTriggerApplicableJudgements: 0,
+            judgementTriggerTriggeredJudgements: 0,
+            judgementTriggerExcludedSessions: 0,
+            unknownShare: 0,
+            targetUnprovenShare: 0,
+            simulatedEnforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+            simulatedEnforcementSource: 'suggested',
+            firstTriggers: [],
+            samples: [],
+          },
+        },
+      },
+    });
+
+    db.getDb().prepare(`INSERT INTO pi_artifacts (
+      artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
+      lineage_artifact_ids, validation_status, content_json, created_at, updated_at
+    ) VALUES ('art-exempt-1', 'rule', 'task-exempt', 'p-exempt-rule', 'rule-exempt', '[]', 'validated', ?, ?, ?)`).run(
+      artifactJson,
+      T(0),
+      T(0),
+    );
+    db.getDb().prepare(`INSERT INTO policy_decisions (
+      decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode,
+      host_kind, project_workspace_path, host_session_id, tool_call_id,
+      decided_at, expr_result, conclusion, missing_json, trace_json, facts_json, advisory_delivered
+    ) VALUES ('dec-exempt-1', 'rule-exempt', 'lineage-exempt', 'art-exempt-1', 'act-exempt-1', 'live',
+      'codex', ?, ?, 'tc-1', ?, 'true', 'remind', '[]', '{}', '{}', 0)`).run(
+      projectDir,
+      SESSION,
+      T(3),
+    );
+
+    const store = new SqliteModeDeclarationStore(db);
+    store.declare({
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'Editing allowed source and exempt fixture' },
+        mode: 'plan',
+        acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } },
+        decisionBasis: { principles: [], rationale: 'Fixtures prefix is exempt by associated live rule.' },
+      },
+      now: new Date(T(5)),
+    });
+
+    const evidence = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db,
+      workspaceDir,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      decisionPointAt: T(10),
+      trajectoryRows: [row(1, 7, 'Write', { file_path: 'fixtures/sample.json', content: '{}' })],
+      registry,
+      now: NOW,
+    });
+    expect(evidence.decisionEvidenceStatus).toBe('declared');
+    if (evidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(evidence.postHocConsistency.status).toBe('consistent');
   });
 });

@@ -96,6 +96,19 @@ describe('validateModeDeclarationV2', () => {
         rationale: 'Duplicate UUID in different casing must fail.',
       },
     }))).toEqual(['decisionBasis.principles[1].principleId']);
+
+    const secretLikeId = 'sk-proj-secretDuplicateToken1234567890';
+    const dupSecret = validateModeDeclarationV2(base({
+      decisionBasis: {
+        principles: [{ principleId: secretLikeId }, { principleId: `  ${secretLikeId}  ` }],
+        rationale: 'Duplicate secret-like principleId must not echo raw input.',
+      },
+    }), ctx);
+    expect(dupSecret.ok).toBe(false);
+    if (!dupSecret.ok) {
+      expect(dupSecret.errors).toEqual([{ path: 'decisionBasis.principles[1].principleId', message: 'duplicate principleId' }]);
+      expect(JSON.stringify(dupSecret.errors)).not.toContain(secretLikeId);
+    }
   });
 
   it('rejects missing decisionBasis, missing/short/long rationale, >8 principles, and invalid optional fields', () => {

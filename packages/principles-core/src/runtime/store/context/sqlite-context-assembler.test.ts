@@ -2779,3 +2779,42 @@ describe('PRI-1364 — OpenClaw correction window', () => {
     } finally { cleanupFixture(f); }
   });
 });
+
+describe('decisionChainEvidence time-isolation boundary', () => {
+  it('omits decisionChainEvidence and logs ambiguityNote when decisionBoundaryAt is unavailable instead of falling back to createdAt', async () => {
+    const taskId = 'task_chain_no_boundary';
+    const sessionId = 'sess-chain-no-boundary';
+    const task = makeDiagnosticianTask({
+      taskId,
+      sessionIdHint: sessionId,
+      createdAt: '2026-12-26T10:00:00.000Z',
+      diagnosticJson: JSON.stringify({
+        sourcePainId: `pain-${taskId}`,
+        source: 'pain',
+        sessionIdHint: sessionId,
+        hostKind: 'codex',
+        workspaceDir: '/tmp/test-workspace',
+      }),
+    });
+    const f = createFixture(new Map([[taskId, task]]));
+    const readForDecisionPoint = vi.fn(() => ({
+      decisionEvidenceStatus: 'no_declaration' as const,
+      hints: [] as const,
+    }));
+    const assembler = new SqliteContextAssembler(f.taskStore, f.historyQuery, f.runStore, {
+      sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+      decisionChainEvidenceReader: { readForDecisionPoint },
+    });
+    try {
+      const payload = await assembler.assemble(taskId);
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
+      expect(payload.decisionChainEvidence).toBeUndefined();
+      expect(readForDecisionPoint).not.toHaveBeenCalled();
+      expect(payload.ambiguityNotes).toContain(
+        'decision_chain_evidence_omitted: decisionBoundaryAt is unavailable; refusing to use task createdAt as decision time',
+      );
+    } finally {
+      cleanupFixture(f);
+    }
+  });
+});

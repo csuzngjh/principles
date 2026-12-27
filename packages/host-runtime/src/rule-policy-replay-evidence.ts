@@ -82,10 +82,25 @@ function validHost(value: string): value is GovernanceHostKind {
  */
 export function readPolicyReplayTrajectoryRows(
   workspaceDir: string,
-  options: { readonly since?: string; readonly hostKinds?: readonly GovernanceHostKind[]; readonly projectDir?:string; readonly toolCallId?:number; readonly maxRows?:number; readonly sessionId?:string; readonly newestFirst?:boolean } = {},
+  options: {
+    readonly since?: string;
+    readonly afterCursor?: { readonly createdAt: string; readonly id: number };
+    readonly hostKinds?: readonly GovernanceHostKind[];
+    readonly projectDir?: string;
+    readonly toolCallId?: number;
+    readonly maxRows?: number;
+    readonly sessionId?: string;
+    readonly newestFirst?: boolean;
+  } = {},
 ): PolicyReplayRowsResult {
-  const { since } = options;
+  const { since, afterCursor } = options;
   if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new Error('replay_since_invalid');
+  if (
+    afterCursor !== undefined
+    && (!Number.isFinite(Date.parse(afterCursor.createdAt)) || !Number.isSafeInteger(afterCursor.id) || afterCursor.id < 0)
+  ) {
+    throw new Error('replay_cursor_invalid');
+  }
   if(options.maxRows!==undefined&&(!Number.isSafeInteger(options.maxRows)||options.maxRows<1||options.maxRows>10_000)){
     throw new Error('replay_max_rows_invalid');
   }
@@ -94,6 +109,14 @@ export function readPolicyReplayTrajectoryRows(
     const where:string[]=[];
     const bindings:(string|number)[]=[];
     if(since!==undefined){where.push('created_at>=?');bindings.push(since);}
+    if (afterCursor !== undefined) {
+      where.push(
+        options.newestFirst === true
+          ? '(created_at < ? OR (created_at = ? AND id < ?))'
+          : '(created_at > ? OR (created_at = ? AND id > ?))',
+      );
+      bindings.push(afterCursor.createdAt, afterCursor.createdAt, afterCursor.id);
+    }
     if(options.hostKinds!==undefined){
       if(options.hostKinds.length===0)return {rows:[],skippedUnscopedRows:0};
       where.push(`host_kind IN (${options.hostKinds.map(()=>'?').join(',')})`);
