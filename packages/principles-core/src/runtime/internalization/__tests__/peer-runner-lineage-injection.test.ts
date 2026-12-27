@@ -196,11 +196,10 @@ describe('static regression: no truthiness pattern in runners', () => {
     'philosopher-runner.ts',
     'scribe-runner.ts',
     'evaluator-runner.ts',
-    'rollout-reviewer-runner.ts',
   ])('%s runs the shared lineage echo gate', (filename) => {
     const filePath = resolve(__dirname, '..', filename);
     const source = readFileSync(filePath, 'utf8');
-    // PRI-541: every peer runner runs the shared lineage echo gate
+    // PRI-541: peer runners that accept echoed lineage run the shared echo gate
     expect(source).toContain('reconcileLineageEcho');
   });
 
@@ -220,6 +219,23 @@ describe('static regression: no truthiness pattern in runners', () => {
     expect(source).toContain('state.artifactContent');
     // truthiness guard still applies to the artificer runner as well
     expect(source).not.toMatch(/!\(output as unknown as Record<string, unknown>\)\.taskId/);
+  });
+
+  it('rollout-reviewer-runner.ts assembles an echo-free durable output from the selected artifact', () => {
+    // As with the Artificer policy path, a model response contains judgment
+    // only. Keep the original no-truthiness regression above and pin the
+    // structural replacement: project only model review/risks, populate the
+    // identity and timestamp in the runner, then validate before persistence.
+    const runner = readFileSync(resolve(__dirname, '..', 'rollout-reviewer-runner.ts'), 'utf8');
+    const modelContract = readFileSync(resolve(__dirname, '..', 'rollout-reviewer-output.ts'), 'utf8');
+    expect(modelContract).toContain("Type.Pick(RolloutReviewerOutputV1Schema, ['review', 'risks'])");
+    expect(runner).not.toContain('reconcileLineageEcho');
+    expect(runner).toContain('return { review: modelOutput.review, risks: modelOutput.risks };');
+    expect(runner).toContain('sourceTrace: RolloutReviewerRunner.buildSourceTrace(reviewMode, sourceArtifactId, parsedSourceArtifact, sourceLineageIds)');
+    expect(runner).toContain('sourceScribeArtifactId: sourceArtifactId');
+    expect(runner).toContain('sourceEvaluatorArtifactId: sourceArtifactId');
+    expect(runner).toContain('generatedAt: new Date().toISOString()');
+    expect(runner).toContain('this.validator.validate(output, taskId');
   });
 
   it('peer-runner-contracts.ts keeps the absent-injection semantics (ERR-049)', () => {
