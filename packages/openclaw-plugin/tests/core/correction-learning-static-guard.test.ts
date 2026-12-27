@@ -22,15 +22,18 @@ function stripComments(source: string): string {
 }
 
 describe('PRI-812 static guard: correction learning dead capabilities stay dead', () => {
-  it('CorrectionCueLearner no longer defines match() or recordHits()', () => {
+  it('CorrectionCueLearner has no legacy detection or feedback writers', () => {
     const learnerSrc = stripComments(
       readFileSync(join(pluginSrc, '../../host-runtime/src/correction-cue-learner.ts'), 'utf-8'),
     );
     expect(learnerSrc).not.toMatch(/\bmatch\s*\(/);
     expect(learnerSrc).not.toMatch(/\brecordHits\s*\(/);
-    // TP/FP 反馈面（earned precision 证据源）必须保留
-    expect(learnerSrc).toMatch(/\brecordTruePositive\s*\(/);
-    expect(learnerSrc).toMatch(/\brecordFalsePositive\s*\(/);
+    // No legacy per-term feedback writer is allowed.
+    expect(learnerSrc).not.toMatch(/\brecordTruePositive\s*\(/);
+    expect(learnerSrc).not.toMatch(/\brecordFalsePositive\s*\(/);
+    const promptSrc = stripComments(readFileSync(join(pluginSrc,'hooks/prompt.ts'),'utf8'));
+    expect(promptSrc).not.toContain('cueFeedbackRecorder');
+    expect(promptSrc).toContain('recordCueFeedback(');
   });
 
   it('canonical detection remains the shared keyword store → collectSync path', () => {

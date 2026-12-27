@@ -194,6 +194,8 @@ interface ProcessedSignalRun {
     reason: string;
     options?: { allowKeywordless?: boolean; verdict?: { confidence: number; reason: string } };
   };
+  /** A genuine verdict from this same run before its original rowid arrived. */
+  deferredCueVerdict?: { verdict: 'positive' | 'negative'; detection: NonNullable<CueVerdictDelivery['detection']> };
   /** Positive LLM confirmation that finished before userTurnRowid was persisted on retry. */
   deferredConfirmedWriteBack?: {
     confirmed: SignalCollectorOutput;
@@ -260,17 +262,9 @@ export interface SignalCollectorHostOptions {
   /** Stage2 LLM 分类器。null/undefined → 降级纯关键词。 */
   llmClassifier?: SignalLlmClassifier | null;
   /**
-   * PRI-788 G3: 关键词确认反馈（earned precision 的证据源）。LLM 确认 verdict
-   * 出现时以命中的词回调——wasCorrection=true 记 TP（LLM 确认是纠正），
-   * false 记 FP（命中但不是纠正）。由 prompt.ts 接线到 CorrectionCueLearner；
-   * 未注入时为 no-op（earned 永不升级，行为=G3 之前）。
-   */
-  cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
-  /**
    * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.2 / §4.1: the same Stage-2 verdict as ONE
    * contribution bound to the original turn (shared write path, idempotent).
-   * Independent of the legacy per-term recorder above, which stays until the
-   * lexicon readers switch (phase 2C).
+   * This is the only correction feedback authority.
    */
   cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
   /**
@@ -302,7 +296,6 @@ export class SignalCollectorHost {
   private readonly storeProvider: () => UnifiedKeywordStore;
   private readonly config: SignalCollectorConfig;
   private readonly llmClassifier: SignalLlmClassifier | null;
-  private readonly cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
   private readonly cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
   private readonly cueDetectionRecorder?: SignalCollectorHostOptions['cueDetectionRecorder'];
   private readonly isAutoPainAuthorized: () => boolean;
@@ -322,7 +315,6 @@ export class SignalCollectorHost {
       ?? (options.keywordStore ? () => options.keywordStore as UnifiedKeywordStore : () => buildSharedSeedKeywordStore());
     this.config = options.config ?? DEFAULT_SIGNAL_CONFIG;
     this.llmClassifier = options.llmClassifier ?? null;
-    this.cueFeedbackRecorder = options.cueFeedbackRecorder;
     this.cueVerdictRecorder = options.cueVerdictRecorder;
     this.cueDetectionRecorder = options.cueDetectionRecorder;
     this.isAutoPainAuthorized = options.isAutoPainAuthorized ?? (() => false);
@@ -492,6 +484,15 @@ export class SignalCollectorHost {
               const queued = this.queueUnconfirmedForBatch(runState.pendingSignal, deferred.reason, deferred.options);
               if (deferred.reason === 'inbox_candidate' && queued.confirmationId) {
                 this.wctx.trajectory?.markSignalConfirmationInboxCandidate?.(queued.confirmationId, deferred.options?.verdict);
+              }
+            }
+            if (runState.deferredCueVerdict) {
+              const deferred = runState.deferredCueVerdict;
+              runState.deferredCueVerdict = undefined;
+              // The same-run persistence retry may arrive after the verdict.
+              // Recheck live authority; never look up a row by similar text.
+              if (this.checkLiveAuthorization(options?.pluginEntry).authorized) {
+                this.emitCueVerdict(runState.pendingSignal, deferred.verdict, deferred.detection);
               }
             }
             if (runState.deferredConfirmedWriteBack) {
@@ -669,8 +670,8 @@ export class SignalCollectorHost {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_LLM_PARSE_FAIL', `LLM classifier threw: ${String(e)}`);
         // PRI-788 G2: 异常不再静默丢候选——持久化待确认（通道恢复后批量确认）。
         // 无 verdict ⇒ 立即结束：绝不能落到下方"当 none 处理"分支，否则通道故障
-        // 会被当成"LLM 判为普通消息"并 emitCueFeedback(false)，把通道故障记成
-        // 关键词 FP、拉低权重并撤销 earned precision（CodeRabbit G3 review）。
+        // 会被当成"LLM 判为普通消息"并记录负面裁决，把通道故障错误记成
+        // 事件级 FP（CodeRabbit G3 review）。
         this.queueUnconfirmedForBatch(pending, 'llm_classifier_threw', { allowKeywordless: true });
         return;
       }
@@ -744,8 +745,6 @@ export class SignalCollectorHost {
     const cueDetection = this.detectionFactsOf(pending.output);
     if (confirmed.isSignal && confirmed.strength === 'STRONG') {
       this.emitCueVerdict(pending, 'positive', cueDetection);
-      // PRI-788 G3: LLM 确认是纠正 → 命中词记 TP（earned precision 证据）
-      this.emitCueFeedback(correctionTerms, true);
       // PRI-788 G1: LLM 确认的纠正回写标志位。Stage1 写入时歧义候选置 0，若不
       // 回写，证据构建器与 correction_samples 闭环永远看不到这条纠正。标志位
       // 陈述"这条消息是纠正"的事实，独立于 pain 事件的 rate limit，故先于
@@ -767,7 +766,6 @@ export class SignalCollectorHost {
     } else {
       // LLM 判为普通消息 → 命中词记 FP
       this.emitCueVerdict(pending, 'negative', cueDetection);
-      this.emitCueFeedback(correctionTerms, false);
     }
   }
 
@@ -795,7 +793,11 @@ export class SignalCollectorHost {
 
   /** Hand one verdict + its detection to the shared feedback path. Never routes anything. */
   private emitCueVerdict(pending: PendingSignal, verdict: 'positive' | 'negative', detection: CueVerdictDelivery['detection']): void {
-    if (!this.cueVerdictRecorder) return;
+    if (!this.cueVerdictRecorder || detection === null || pending.occurrenceId.startsWith('legacy:')) return;
+    if (pending.userTurnRowid === undefined) {
+      if (pending.runState) pending.runState.deferredCueVerdict = { verdict, detection };
+      return;
+    }
     try {
       this.cueVerdictRecorder({
         sessionId: pending.sessionId,
@@ -819,15 +821,6 @@ export class SignalCollectorHost {
       this.cueVerdictRecorder({ sessionId: item.sessionId, userTurnRowid: item.userTurnRowid, occurrenceId: item.occurrenceId, verdict, detection: null });
     } catch (e) {
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_VERDICT_FAIL', String(e));
-    }
-  }
-
-  private emitCueFeedback(terms: readonly string[] | undefined, wasCorrection: boolean): void {
-    if (!terms || terms.length === 0 || !this.cueFeedbackRecorder) return;
-    try {
-      this.cueFeedbackRecorder(terms, wasCorrection);
-    } catch (e) {
-      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_FEEDBACK_FAIL', String(e));
     }
   }
 
@@ -1176,7 +1169,6 @@ export class SignalCollectorHost {
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_WRITEBACK_MISS',
           `user_turn rowid ${item.userTurnRowid} no longer exists; correction flag write-back skipped`);
       }
-      this.emitCueFeedback(correctionTerms, true);
       // PRI-844: recover the Owner's VERBATIM turn — the persisted queue only
       // stores a 400-char excerpt. turnIndex comes from the numeric
       // occurrenceId; the full text comes from the user_turns row via rowid.
@@ -1214,18 +1206,13 @@ export class SignalCollectorHost {
         return { disposition: 'rejected', detail: 'signal_no_longer_pending_after_revocation', terminalCommitted: true };
       }
       // See round 4 note above: the terminal state is already committed.
-      // Review round 5: the FALSE-POSITIVE feedback must still fire — the
-      // early return here used to skip it, so a batch-rejected signal with
-      // verified keywords never reached recordFalsePositive and the keyword
-      // kept its stale FP count/weight forever (the row never re-enters the
-      // queue). The commit FAILURE (lost-race) branch above stays
-      // feedback-free: purged material must not feed keyword statistics.
+      // The negative verdict must still reach the original detection after
+      // the durable queue settles. A lost-race branch remains feedback-free:
+      // revoked or purged material must not become learning evidence.
       this.emitQueuedCueVerdict(item, 'negative');
-      this.emitCueFeedback(correctionTerms, false);
       return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none', terminalCommitted: true };
     }
     this.emitQueuedCueVerdict(item, 'negative');
-    this.emitCueFeedback(correctionTerms, false);
     return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none' };
   }
 

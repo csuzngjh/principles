@@ -50,7 +50,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
 
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
 import { SystemLogger } from '../../src/core/system-logger.js';
-import { SignalCollectorHost, type SignalLlmClassifier } from '../../src/core/signal-collector-host.js';
+import { SignalCollectorHost, type SignalLlmClassifier, type CueVerdictDelivery } from '../../src/core/signal-collector-host.js';
 import { buildSharedSeedKeywordStore } from '@principles/host-runtime';
 
 const config: SignalCollectorConfig = {
@@ -91,7 +91,7 @@ afterEach(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-type CueFeedback = (terms: readonly string[], wasCorrection: boolean) => void;
+type CueFeedback = (delivery: CueVerdictDelivery) => void;
 
 function makeHost(
   storeOverride: UnifiedKeywordStore,
@@ -115,7 +115,7 @@ function makeHost(
     config,
     isAutoPainAuthorized: () => true,
     llmClassifier: classifier,
-    ...(options.feedback ? { cueFeedbackRecorder: options.feedback } : {}),
+    ...(options.feedback ? { cueVerdictRecorder: options.feedback } : {}),
   });
   return { host, recordUserTurn, enqueueSignalConfirmation, markSignalConfirmationInboxCandidate };
 }
@@ -164,7 +164,7 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     // §6.2.2 切换（Owner 批准 2026-12-19）：Stage-1 不再直达 STRONG——精度只是
     // 元数据。冻结词库的两个投影现在行为完全一致：命中即候选，裁判裁决。
     // 切换前的 A/B 对照历史在 PR #3158。
-    // Single-hit terms only: the strict per-word assertion below assumes the
+    // Single-hit terms only: the original-span assertion below assumes the
     // bare term is its own only hit. Terms that textually contain other frozen
     // terms (e.g. '你理解错了' contains '错了' and '理解错了') are covered by
     // the dedicated superset observation below — note the canonical overlay
@@ -180,7 +180,10 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
       await settle();
       expect(aJudge.calls, term).toEqual([term]);
       expect(painCalls(), term).toBe(1);
-      expect(feedbackA, term).toHaveBeenCalledWith([term], true);
+      expect(feedbackA.mock.calls.map(([event]) => event), term).toMatchObject([{
+        sessionId: 'sess-ab-a', userTurnRowid: 101, occurrenceId: '1', verdict: 'positive',
+        detection: { recalled: true, attribution: [{ cueId: term, start: 0, end: term.length }] },
+      }]);
       expect(a.recordUserTurn, term).toHaveBeenLastCalledWith(expect.objectContaining({
         correctionDetected: false,
         correctionCue: term,
@@ -194,7 +197,10 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
       await settle();
       expect(bJudge.calls, term).toEqual([term]);
       expect(painCalls(), term).toBe(1);
-      expect(feedbackB, term).toHaveBeenCalledWith([term], true);
+      expect(feedbackB.mock.calls.map(([event]) => event), term).toMatchObject([{
+        sessionId: 'sess-ab-b', userTurnRowid: 101, occurrenceId: '1', verdict: 'positive',
+        detection: { recalled: true, attribution: [{ cueId: term, start: 0, end: term.length }] },
+      }]);
       expect(b.recordUserTurn, term).toHaveBeenLastCalledWith(expect.objectContaining({
         correctionDetected: false,
         correctionCue: term,
@@ -202,7 +208,7 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     }
   });
 
-  it('observation for the §9.1 comparison: under B the legacy per-word recorder sees EVERY ambiguous hit — a bare term that contains other frozen terms reports them all, while under A only the single high term was reported', async () => {
+  it('nested cues produce one verdict bound to the longest original span', async () => {
     const feedback = vi.fn<CueFeedback>();
     const judge = scripted('correction');
     const host = makeHost(FROZEN_B, judge.classifier, { feedback });
@@ -211,17 +217,16 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(judge.calls).toEqual(['你理解错了']);
     expect(painCalls()).toBe(1);
-    // Insertion order of the frozen lexicon: 错了 < 理解错了 < 你理解错了.
-    expect(feedback).toHaveBeenCalledWith(['错了', '理解错了', '你理解错了'], true);
-    // The attributed candidate set is unchanged: one non-overlapping hit.
-    // (The host does not expose the scan directly; the shared matcher is
-    // covered by the host-runtime A/B suite, which asserts this exact fact.)
+    expect(feedback.mock.calls.map(([event]) => event)).toMatchObject([{
+      sessionId: 'sess-ab-multi', userTurnRowid: 101, occurrenceId: '1', verdict: 'positive',
+      detection: { recalled: true, attribution: [{ cueId: '你理解错了', start: 0, end: 5 }] },
+    }]);
   });
 
-  it('legacy high-precision words with a negative verdict: both projections emit nothing and record the legacy FP', async () => {
+  it('legacy high-precision words with a negative verdict: both projections emit nothing and deliver an attributable negative verdict', async () => {
     const term = '这是错的';
     // §6.2.2: both projections depend on the judge — a negative verdict emits
-    // nothing in either, and the legacy per-word FP recording stays.
+    // nothing in either, and each delivery identifies the original scan.
     const aJudge = scripted('none');
     const feedbackA = vi.fn<CueFeedback>();
     const a = makeHost(FROZEN_A, aJudge.classifier, { feedback: feedbackA });
@@ -230,7 +235,10 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(aJudge.calls).toEqual([term]);
     expect(painCalls()).toBe(0);
-    expect(feedbackA).toHaveBeenCalledWith([term], false);
+    expect(feedbackA.mock.calls.map(([event]) => event)).toMatchObject([{
+      sessionId: 'sess-ab-a2', userTurnRowid: 101, occurrenceId: '1', verdict: 'negative',
+      detection: { recalled: true, attribution: [{ cueId: term, start: 0, end: term.length }] },
+    }]);
 
     const bJudge = scripted('none');
     const feedbackB = vi.fn<CueFeedback>();
@@ -240,7 +248,10 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(bJudge.calls).toEqual([term]);
     expect(painCalls()).toBe(0);
-    expect(feedbackB).toHaveBeenCalledWith([term], false);
+    expect(feedbackB.mock.calls.map(([event]) => event)).toMatchObject([{
+      sessionId: 'sess-ab-b2', userTurnRowid: 101, occurrenceId: '1', verdict: 'negative',
+      detection: { recalled: true, attribution: [{ cueId: term, start: 0, end: term.length }] },
+    }]);
   });
 
   it('the three context sentences behave identically in both columns — under A they were already candidates, under B the judge decides them', async () => {
@@ -368,41 +379,49 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     // With a model: the realtime confirmation path still needs no row — identical
     // in both projections.
     const aJudge = scripted('correction');
-    const aModel = makeHost(FROZEN_A, aJudge.classifier, { noUserTurnRow: true });
+    const unboundA = vi.fn<CueFeedback>();
+    const aModel = makeHost(FROZEN_A, aJudge.classifier, { noUserTurnRow: true, feedback: unboundA });
     vi.mocked(emitPainDetectedEvent).mockClear();
     aModel.host.detectSync(term, 'sess-ab-norow-c', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
     expect(aJudge.calls).toEqual([term]);
     expect(painCalls()).toBe(1);
+    expect(unboundA).not.toHaveBeenCalled();
     expect(aModel.enqueueSignalConfirmation).not.toHaveBeenCalled();
 
     const bJudge = scripted('correction');
-    const bModel = makeHost(FROZEN_B, bJudge.classifier, { noUserTurnRow: true });
+    const unboundB = vi.fn<CueFeedback>();
+    const bModel = makeHost(FROZEN_B, bJudge.classifier, { noUserTurnRow: true, feedback: unboundB });
     vi.mocked(emitPainDetectedEvent).mockClear();
     bModel.host.detectSync(term, 'sess-ab-norow-d', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
     expect(bJudge.calls).toEqual([term]);
     expect(painCalls()).toBe(1);
+    expect(unboundB).not.toHaveBeenCalled();
     expect(bModel.enqueueSignalConfirmation).not.toHaveBeenCalled();
   });
 
   it('low-confidence correction routes to the Inbox queue identically in both columns', async () => {
     // A column: an ambiguous overlay word.
-    const a = makeHost(FROZEN_A, lowConfidenceCorrection());
+    const verdictA = vi.fn<CueFeedback>();
+    const a = makeHost(FROZEN_A, lowConfidenceCorrection(), { feedback: verdictA });
     vi.mocked(emitPainDetectedEvent).mockClear();
     a.host.detectSync('我说的是另一个文件', 'sess-ab-low-a', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
     expect(painCalls()).toBe(0);
     expect(a.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(verdictA).not.toHaveBeenCalled();
     expect(a.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith(555, expect.objectContaining({ confidence: 0.5, reason: 'scripted: unsure' }));
 
     // B column: the SAME low-confidence outcome for a legacy high-precision word.
-    const b = makeHost(FROZEN_B, lowConfidenceCorrection());
+    const verdictB = vi.fn<CueFeedback>();
+    const b = makeHost(FROZEN_B, lowConfidenceCorrection(), { feedback: verdictB });
     vi.mocked(emitPainDetectedEvent).mockClear();
     b.host.detectSync('这是错的', 'sess-ab-low-b', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
     expect(painCalls()).toBe(0);
     expect(b.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(verdictB).not.toHaveBeenCalled();
     expect(b.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith(555, expect.objectContaining({ confidence: 0.5, reason: 'scripted: unsure' }));
     expect(b.enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
       terms: ['这是错的'],
