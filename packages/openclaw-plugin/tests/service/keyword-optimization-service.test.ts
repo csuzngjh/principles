@@ -49,24 +49,24 @@ describe('KeywordOptimizationService', () => {
       expect(mockLearner.add).toHaveBeenCalledWith({ term: 'test-term', weight: 0.6, source: 'llm' });
     });
 
-    it('UPDATE: calls learner.updateWeight() with clamped weight', () => {
+    it('UPDATE: does not rewrite static weight', () => {
       mockLearner.find.mockReturnValue({ term: 'existing-term', weight: 0.5, source: 'llm', addedAt: 'x' });
       const result: CorrectionObserverResult = {
         updated: true,
         updates: { 'existing-term': { action: 'update', weight: 0.85, reasoning: 'test' } },
       } as any;
       service.applyResult(result);
-      expect(mockLearner.updateWeight).toHaveBeenCalledWith('existing-term', 0.85);
+      expect(mockLearner.updateWeight).not.toHaveBeenCalled();
     });
 
-    it('REMOVE: calls learner.remove() with term', () => {
+    it('REMOVE: does not retire existing term', () => {
       mockLearner.find.mockReturnValue({ term: 'old-term', weight: 0.5, source: 'llm', addedAt: 'x' });
       const result: CorrectionObserverResult = {
         updated: true,
         updates: { 'old-term': { action: 'remove', reasoning: 'test' } },
       } as any;
       service.applyResult(result);
-      expect(mockLearner.remove).toHaveBeenCalledWith('old-term');
+      expect(mockLearner.remove).not.toHaveBeenCalled();
     });
 
     it('skips when result.updated is false', () => {
@@ -81,108 +81,82 @@ describe('KeywordOptimizationService', () => {
       expect(mockLearner.add).not.toHaveBeenCalled();
     });
 
-    // ── PRI-812 C: FP 记录独立于 store mutations（earned-high 降级闭环的入口）──
-    // observer 的输出契约允许 "updated=false 但 fpTerms 非空"（只报误报、不建议
-    // 增删改）。这正是 earned high 词项唯一的自动反证来源——若被 updated 门吞掉，
-    // learned cue 升 high 后永远无法降级。
-    it('PRI-812: records FP from an FP-only verdict (updated=false, no updates)', () => {
+    // Aggregate terms are not event-attributed feedback (§4.1).
+    it('does not record FP from an FP-only aggregate verdict', () => {
       const result: CorrectionObserverResult = {
         updated: false,
         updates: {},
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'completed',
         summary: 'no store mutations, but learned-term keeps firing on non-corrections',
-      } as any;
+      };
       service.applyResult(result);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('learned-term');
+      expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812: records FP alongside store mutations (updated=true)', () => {
-      mockLearner.find.mockReturnValue({ term: 'another-term', weight: 0.5, source: 'llm', addedAt: 'x' });
+    it('still applies an independent ADD alongside aggregate FP hints', () => {
       const result: CorrectionObserverResult = {
         updated: true,
-        updates: { 'another-term': { action: 'update', weight: 0.3, reasoning: 'lower weight' } },
+        updates: { 'another-term': { action: 'add', weight: 0.3, reasoning: 'new pattern' } },
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'completed',
         summary: 'mixed verdict',
-      } as any;
+      };
       service.applyResult(result);
-      expect(mockLearner.updateWeight).toHaveBeenCalledWith('another-term', 0.3);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('learned-term');
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: 'another-term', weight: 0.3, source: 'llm' });
+      expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812: fpAnalysisStatus=skipped never records FPs (no verdict, no fabricated evidence)', () => {
+    it('fpAnalysisStatus=skipped never records FPs', () => {
       const result: CorrectionObserverResult = {
         updated: false,
         updates: {},
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'skipped',
         summary: 'trajectory empty, no analysis performed',
-      } as any;
+      };
       service.applyResult(result);
       expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812: normalizes fpTerms (trim/lowercase/dedupe) before recording', () => {
+    it('does not count repeated or differently spelled hints, even across calls', () => {
       const result: CorrectionObserverResult = {
         updated: false,
         updates: {},
         fpTerms: ['  Learned-Term ', 'learned-term', ''],
         fpAnalysisStatus: 'completed',
         summary: 'duplicated fp entries',
-      } as any;
+      };
       service.applyResult(result);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledTimes(1);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('learned-term');
+      service.applyResult(result);
+      expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812 safety: recordFalsePositive throwing does not block remaining terms (rc-9)', () => {
-      mockLearner.recordFalsePositive.mockImplementation((term: string) => {
-        if (term === 'bad-term') throw new Error('store flush failed');
-      });
-      const result: CorrectionObserverResult = {
-        updated: false,
-        updates: {},
-        fpTerms: ['bad-term', 'good-term'],
-        fpAnalysisStatus: 'completed',
-        summary: 'one term fails, the batch must continue',
-      } as any;
-      expect(() => service.applyResult(result)).not.toThrow();
-      // 两条都被尝试：失败条目只告警，不中断循环
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledTimes(2);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('good-term');
-    });
-
-    it('safety: a throwing store mutation is logged and skipped, batch continues', () => {
-      mockLearner.find.mockImplementation((term: string) =>
-        term === 'ghost-term' ? { term: 'ghost-term', weight: 0.5, source: 'llm', addedAt: 'x' } : undefined
-      );
-      mockLearner.remove.mockImplementation(() => {
-        throw new Error('keyword not found');
-      });
+    it('safety: a failed ADD is logged and skipped, independent ADD continues', () => {
+      mockLearner.add.mockImplementationOnce(() => { throw new Error('store failure'); });
       const result: CorrectionObserverResult = {
         updated: true,
         updates: {
-          'ghost-term': { action: 'remove', reasoning: 'stale entry' },
+          'first-term': { action: 'add', weight: 0.5, reasoning: 'new pattern' },
           'other-term': { action: 'add', weight: 0.5, reasoning: 'new pattern' },
         },
         summary: 'first op fails, second still applied',
-      } as any;
+      };
       expect(() => service.applyResult(result)).not.toThrow();
-      expect(mockLearner.remove).toHaveBeenCalledWith('ghost-term');
+      expect(mockLearner.add).toHaveBeenCalledTimes(2);
       expect(mockLearner.add).toHaveBeenCalledWith({ term: 'other-term', weight: 0.5, source: 'llm' });
+      expect(mockSystemLog).toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', 'ADD term="other-term" weight=0.5');
     });
   });
 
-  describe('updateWeight() clamp behavior', () => {
-    it('clamps weight to 0.1-0.9 range via CorrectionCueLearner', () => {
-      mockLearner.find.mockReturnValue({ term: 'existing-term', weight: 0.5, source: 'llm', addedAt: 'x' });
+  describe('ADD weight clamp behavior', () => {
+    it('clamps new ADD weight without editing existing terms', () => {
       const result: CorrectionObserverResult = {
         updated: true,
-        updates: { 'existing-term': { action: 'update', weight: 1.5, reasoning: 'test' } },
+        updates: { 'new-term': { action: 'add', weight: 1.5, reasoning: 'test' } },
       } as any;
       service.applyResult(result);
-      expect(mockLearner.updateWeight).toHaveBeenCalledWith('existing-term', 1.5);
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: 'new-term', weight: 0.9, source: 'llm' });
     });
   });
 
@@ -211,7 +185,7 @@ describe('KeywordOptimizationService', () => {
       expect(mockLearner.remove).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining(
-          'REMOVE skipped for term="有据之词": term has 5 confirmed correction(s); recent-window silence is not counter-evidence',
+          'REMOVE skipped for term="有据之词": automatic weight changes and retirement are not enabled',
         ),
       );
       // 被拒绝的删除绝不能留下"已成功删除"的审计
@@ -220,20 +194,20 @@ describe('KeywordOptimizationService', () => {
       );
     });
 
-    it('still REMOVEs a never-confirmed learned term (TP=0, FP=0)', () => {
+    it('refuses to REMOVE a never-confirmed learned term (TP=0, FP=0)', () => {
       mockLearner.find.mockReturnValue({ term: '没据之词', weight: 0.5, source: 'llm', addedAt: 'x' });
       service.applyResult({
         updated: true,
         updates: { '没据之词': { action: 'remove', reasoning: 'never confirmed, never fired' } },
       } as any);
 
-      expect(mockLearner.remove).toHaveBeenCalledWith('没据之词');
-      expect(mockSystemLog).toHaveBeenCalledWith(
+      expect(mockLearner.remove).not.toHaveBeenCalled();
+      expect(mockSystemLog).not.toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING', 'REMOVE term="没据之词"',
       );
     });
 
-    it('still REMOVEs a learned term with real counter-evidence (FP>0, TP=0)', () => {
+    it('refuses to REMOVE a learned term with historical counter-evidence (FP>0, TP=0)', () => {
       mockLearner.find.mockReturnValue({
         term: '误报之词', weight: 0.3, source: 'llm', addedAt: 'x',
         truePositiveCount: 0, falsePositiveCount: 3,
@@ -243,7 +217,7 @@ describe('KeywordOptimizationService', () => {
         updates: { '误报之词': { action: 'remove', reasoning: 'FP ratio 1.0, no TP' } },
       } as any);
 
-      expect(mockLearner.remove).toHaveBeenCalledWith('误报之词');
+      expect(mockLearner.remove).not.toHaveBeenCalled();
     });
 
     it('a refused REMOVE does not block the other legitimate operations in the batch', () => {
@@ -261,15 +235,15 @@ describe('KeywordOptimizationService', () => {
         updated: true,
         updates: {
           '受保护': { action: 'remove', reasoning: 'silent lately' },
-          '可删': { action: 'remove', reasoning: 'never confirmed' },
+          '新词': { action: 'add', weight: 0.4, reasoning: 'new pattern' },
         },
       } as any);
 
-      expect(mockLearner.remove).toHaveBeenCalledTimes(1);
-      expect(mockLearner.remove).toHaveBeenCalledWith('可删');
+      expect(mockLearner.remove).not.toHaveBeenCalled();
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: '新词', weight: 0.4, source: 'llm' });
     });
 
-    it('learner.remove() returning false is a skip, never a fake REMOVE success audit', () => {
+    it('model REMOVE is a skip, never a fake REMOVE success audit', () => {
       mockLearner.find.mockReturnValue({ term: '消失之词', weight: 0.5, source: 'llm', addedAt: 'x' });
       mockLearner.remove.mockReturnValue(false);
       const { svc, logger } = svcWithLogger();
@@ -280,14 +254,14 @@ describe('KeywordOptimizationService', () => {
       } as any);
 
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('REMOVE skipped for term="消失之词": not in store'),
+        expect.stringContaining('REMOVE skipped for term="消失之词": automatic weight changes and retirement are not enabled'),
       );
       expect(mockSystemLog).not.toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('REMOVE'),
       );
     });
 
-    it('learner.updateWeight() returning false is a skip, never a fake UPDATE success audit', () => {
+    it('model UPDATE is a skip, never a fake UPDATE success audit', () => {
       mockLearner.find.mockReturnValue({ term: '消失之词', weight: 0.5, source: 'llm', addedAt: 'x' });
       mockLearner.updateWeight.mockReturnValue(false);
       const { svc, logger } = svcWithLogger();
@@ -298,7 +272,7 @@ describe('KeywordOptimizationService', () => {
       } as any);
 
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE skipped for term="消失之词": not in store'),
+        expect.stringContaining('UPDATE skipped for term="消失之词": automatic weight changes and retirement are not enabled'),
       );
       expect(mockSystemLog).not.toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('UPDATE'),
@@ -321,8 +295,8 @@ describe('KeywordOptimizationService', () => {
       } as any;
       service.applyResult(result);
       expect(mockLearner.find).toHaveBeenCalledWith('搞错了');
-      expect(mockLearner.updateWeight).toHaveBeenCalledWith('搞错了', 0.7);
-      expect(mockLearner.remove).toHaveBeenCalledWith('搞错了');
+      expect(mockLearner.updateWeight).not.toHaveBeenCalled();
+      expect(mockLearner.remove).not.toHaveBeenCalled();
     });
 
     it('skips UPDATE/REMOVE for a term that is not in the store, without calling the learner', () => {
@@ -385,17 +359,17 @@ describe('KeywordOptimizationService', () => {
       );
     });
 
-    it('surfaces cap eviction in the mutation audit instead of freezing learning', () => {
-      mockLearner.add.mockReturnValue(['老的垃圾词']);
-      service.applyResult({
+    it('surfaces capacity refusal without auditing a successful ADD or evicting another cue', () => {
+      mockLearner.add.mockImplementationOnce(() => { throw new Error('Correction keyword store limit reached (200 terms): no automatic eviction'); });
+      const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      new KeywordOptimizationService(...dirs, { ...ports, logger }).applyResult({
         updated: true,
         updates: { '新词': { action: 'add', weight: 0.6, reasoning: 'r' } },
-      } as any);
-      expect(mockSystemLog).toHaveBeenCalledWith(
-        '/tmp/test-state',
-        'KEYWORD_LEARNING',
-        expect.stringContaining('evicted=["老的垃圾词"] (store at cap)'),
-      );
+        summary: 'at capacity',
+      });
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('no automatic eviction'));
+      expect(mockLearner.remove).not.toHaveBeenCalled();
+      expect(mockSystemLog).not.toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('ADD term="新词"'));
     });
 
     it('does not re-ADD a term the store already holds, and audits the no-op', () => {

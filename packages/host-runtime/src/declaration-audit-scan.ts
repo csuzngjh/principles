@@ -88,7 +88,10 @@ function declarationRows(connection: SqliteConnection): DeclarationRow[] {
   const rows: unknown[] = connection.getDb().prepare(`
     SELECT sequence, host_kind, project_workspace_path, host_session_id, revision, content_json, cross_check_json, recorded_at
     FROM mode_declarations md
-    WHERE record_kind = 'declaration'
+    WHERE record_kind = 'declaration' AND NOT (CASE WHEN json_valid(content_json)
+        THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+          AND json_extract(content_json, '$.version') = 1, 0)
+        ELSE 0 END)
     ORDER BY CASE WHEN EXISTS (
       SELECT 1
       FROM policy_decisions pending_decision
@@ -158,7 +161,10 @@ function nextDeclarationRecordedAt(connection: SqliteConnection, row: Declaratio
   const result = connection.getDb().prepare(`
     SELECT recorded_at
     FROM mode_declarations
-    WHERE record_kind = 'declaration'
+    WHERE record_kind = 'declaration' AND NOT (CASE WHEN json_valid(content_json)
+        THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+          AND json_extract(content_json, '$.version') = 1, 0)
+        ELSE 0 END)
       AND host_kind = ?
       AND project_workspace_path = ?
       AND host_session_id = ?

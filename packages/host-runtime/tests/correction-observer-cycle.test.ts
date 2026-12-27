@@ -7,6 +7,7 @@ import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS,
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   CorrectionCueLearner,
+  recordCueFeedback, recordConversationIngestionConsent, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
   KeywordOptimizationService,
   readSignalHealth,
   loadCorrectionKeywordStore,
@@ -17,6 +18,8 @@ import {
   _resetCorrectionCueCache,
   _resetCorrectionCueLearnerInstance,
 } from '../src/index.js';
+
+import { assignCueIdentities } from '../src/cue-state.js';
 
 const roots: string[] = [];
 const activityAt = '2026-02-03T10:00:00.000Z';
@@ -121,6 +124,38 @@ describe('shared correction observation cycle', () => {
       observerConsecutiveFailures: 0,
     });
     expect(fs.readFileSync(ctx.dbPath)).toEqual(sourceBefore);
+  });
+
+  it('uses only authorized current cue statistics, omits unavailable counts and does not re-dispatch a consumed input', async () => {
+    const ctx=workspace();
+    const learner=CorrectionCueLearner.get(ctx.stateDir);
+    learner.add({term:'tracked cue',weight:0.6,source:'llm',truePositiveCount:99,falsePositiveCount:88});
+    learner.add({term:'not assigned',weight:0.5,source:'llm',truePositiveCount:99,falsePositiveCount:88});
+    const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+    const ids=assignCueIdentities({...scope,terms:['tracked cue']});
+    if(!ids.ok) throw new Error(ids.reason);
+    for(const host of ['openclaw','codex','workbuddy'] as const) {
+      recordConversationIngestionConsent(ctx.workspaceDir,host,{decision:'granted',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:host});
+      const detectionKey=host+':event';
+      const result=recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'classifier',evidenceRef:detectionKey},verdict:host==='openclaw'?'positive':'negative',detection:{detectionKey,hostKind:host,recalled:true,storeRevision:1,attribution:[{cueId:ids.ids['tracked cue']!,start:0,end:3}]}});
+      expect(result).toMatchObject({ok:true});
+    }
+    const bytes=fs.readFileSync(path.join(ctx.stateDir,'correction_keywords.json'),'utf8');
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue(noChanges);
+    await runCorrectionObserverOptimizationCycle({...ctx,hostKind:'openclaw'});
+    const entries=run.mock.calls[0]![0].keywordStoreSummary.terms;
+    expect(entries.find(k=>k.term==='tracked cue')).toMatchObject({truePositiveCount:1,falsePositiveCount:0});
+    expect(entries.find(k=>k.term==='not assigned')).not.toHaveProperty('truePositiveCount');
+    await runCorrectionObserverOptimizationCycle({...ctx,hostKind:'openclaw'});
+    expect(run).toHaveBeenCalledTimes(1);
+    await runCorrectionObserverOptimizationCycle({...ctx,hostKind:'codex'});
+    const codex=run.mock.calls[1]![0].keywordStoreSummary.terms;
+    expect(codex.find(k=>k.term==='tracked cue')).toMatchObject({truePositiveCount:0,falsePositiveCount:1});
+    recordConversationIngestionConsent(ctx.workspaceDir,'workbuddy',{decision:'revoked',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'revoked'});
+    await runCorrectionObserverOptimizationCycle({...ctx,hostKind:'workbuddy'});
+    const wb=run.mock.calls[2]![0].keywordStoreSummary.terms.find(k=>k.term==='tracked cue');
+    expect(wb).not.toHaveProperty('falsePositiveCount');
+    expect(fs.readFileSync(path.join(ctx.stateDir,'correction_keywords.json'),'utf8')).toBe(bytes);
   });
 
   it('skips unchanged input without extending cooldown, but accepts newly confirmed evidence', async () => {
@@ -234,7 +269,7 @@ describe('shared correction observation cycle', () => {
     expect(fs.existsSync(ctx.dbPath)).toBe(false);
   });
 
-  it('converges a legacy over-cap store on disk without evicting Owner terms or leaking into another workspace', () => {
+  it('refuses new terms in a legacy over-cap store without changing it or leaking into another workspace', () => {
     const a = workspace({ withTrajectory: false });
     const b = workspace({ withTrajectory: false });
     const owner = [
@@ -251,11 +286,10 @@ describe('shared correction observation cycle', () => {
     const bBefore = loadCorrectionKeywordStore(b.stateDir);
     const learner = CorrectionCueLearner.get(a.stateDir);
 
-    expect(learner.add({ term: 'new cue', source: 'llm', weight: 0.6 })).toEqual(learned.slice(0, 5).map((entry) => entry.term));
+    expect(() => learner.add({ term: 'new cue', source: 'llm', weight: 0.6 })).toThrow('no automatic eviction');
     const saved = loadCorrectionKeywordStore(a.stateDir);
-    expect(saved.keywords).toHaveLength(MAX_CORRECTION_KEYWORDS + 5);
-    expect(saved.keywords).toEqual(expect.arrayContaining([...owner]));
-    expect(saved.keywords).toContainEqual(expect.objectContaining({ term: 'new cue' }));
+    expect(saved.keywords).toEqual([...owner, ...learned]);
+    expect(learner.find('new cue')).toBeUndefined();
     expect(loadCorrectionKeywordStore(b.stateDir)).toEqual(bBefore);
     expect(CorrectionCueLearner.get(b.stateDir).find('new cue')).toBeUndefined();
     expect(fs.readdirSync(a.stateDir)).toEqual(['correction_keywords.json']);

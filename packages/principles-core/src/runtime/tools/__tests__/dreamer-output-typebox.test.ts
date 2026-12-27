@@ -151,8 +151,8 @@ it('raw model output omits only runner-owned envelope fields at both protocol en
   const raw = { candidates: [validCandidate()], contextRefs: ['ref-1'] };
   expect(schema.required).toEqual(['candidates', 'contextRefs']);
   expect(Reflect.get(submit.parameters,'required')).toEqual(schema.required);
-  // The Owner-frozen V2.1 instruction (dreamer-v21-verbatim.test.ts) still asks the model for
-  // valid / taskId / generatedAt, so both entrances must keep accepting that shape as well; the
+  // Historical V2.1 model output includes valid / taskId / generatedAt. Both entrances
+  // still accept that shape even though the V2.2 prompt no longer requests it; the
   // runner owns those fields either way.
   const withFrozenEnvelope = { ...raw, valid: true, taskId: TASK_ID, generatedAt: '2026-06-16T00:00:00.000Z' };
   expect(Value.Check(schema,withFrozenEnvelope)).toBe(true);

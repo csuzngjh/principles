@@ -211,6 +211,9 @@ interface NewRow {
 
 const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['unknown', 'openclaw:session-unavailable']);
 const HOST_KINDS: readonly ModeHostKind[] = ['openclaw', 'codex', 'workbuddy'];
+
+// The V2-only read cut below ignores only valid JSON integer version 1.
+// Its queries remain static SQL; unknown/malformed records remain visible as errors.
 const LIST_RECENT_MAX = 500;
 const MAX_ISSUES_IN_MESSAGE = 5;
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
@@ -647,43 +650,40 @@ export function inspectModeDeclarationSchemaReadiness(
   let legacyV1RowCount = 0;
   let reason: string | undefined;
   try {
-    const row = db.prepare(`
-      SELECT COUNT(*) AS n FROM mode_declarations
-      WHERE record_kind = 'declaration'
-        AND json_extract(content_json, '$.version') IS NOT 2
+    const row: unknown = db.prepare(`
+      WITH versions AS (
+        SELECT CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END AS retired,
+          CASE WHEN json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 2, 0)
+            ELSE 0 END AS supported
+        FROM mode_declarations
+        WHERE record_kind = 'declaration'
+      )
+      SELECT COUNT(*) FILTER (WHERE retired = 1) AS legacy,
+        COUNT(*) FILTER (WHERE retired = 0 AND supported = 0) AS unsupported
+      FROM versions
     `).get();
-    if (isRecord(row) && typeof row.n === 'number' && Number.isSafeInteger(row.n) && row.n >= 0) {
-      legacyV1RowCount = row.n;
+    if (!isRecord(row) || typeof row.legacy !== 'number' || !Number.isSafeInteger(row.legacy)
+      || typeof row.unsupported !== 'number' || !Number.isSafeInteger(row.unsupported)) {
+      reason = 'mode declaration version count unavailable';
+    } else {
+      legacyV1RowCount = row.legacy;
+      if (row.unsupported > 0) reason = `found ${row.unsupported} malformed or unsupported declaration row(s)`;
     }
   } catch (error) {
-    const rows: unknown[] = db.prepare(`
-      SELECT content_json FROM mode_declarations WHERE record_kind = 'declaration'
-    `).all();
-    for (const item of rows) {
-      if (!isRecord(item) || typeof item.content_json !== 'string') {
-        legacyV1RowCount += 1;
-        continue;
-      }
-      try {
-        const parsed: unknown = JSON.parse(item.content_json);
-        if (!isRecord(parsed) || parsed.version !== 2) legacyV1RowCount += 1;
-      } catch {
-        legacyV1RowCount += 1;
-      }
-    }
-    if (legacyV1RowCount === 0) {
-      reason = error instanceof Error ? error.message : String(error);
-    }
+    reason = error instanceof Error ? error.message : String(error);
   }
   const reasons: string[] = [];
   if (missingColumns.length > 0) {
     reasons.push(`missing columns: ${missingColumns.join(', ')}`);
   }
-  if (legacyV1RowCount > 0) {
-    reasons.push(`found ${legacyV1RowCount} legacy non-v2 declaration row(s)`);
-  }
   if (reason !== undefined) reasons.push(reason);
-  const ready = missingColumns.length === 0 && legacyV1RowCount === 0 && reason === undefined;
+  const ready = missingColumns.length === 0 && reason === undefined;
   return {
     ready,
     tableExists: true,
@@ -883,21 +883,35 @@ export class SqliteModeDeclarationStore {
     return { record, requestDigest: found.source_request_digest };
   }
 
-  /** All records of one host-scoped session, oldest revision first. Throws on any damaged row. */
+  /** V2 declarations and waivers from one host-scoped session, oldest revision first. */
   listForSession(hostKind: unknown, projectWorkspacePath: string, hostSessionId: string): ModeRecord[] {
     const key = checkScopedSessionKey(hostKind, projectWorkspacePath, hostSessionId);
+    // Compute physical revision continuity before omitting the old rows. A V1
+    // row with a gap must still surface that error, including at the tail.
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM mode_declarations
-      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      WITH scoped AS (
+        SELECT *, ROW_NUMBER() OVER (ORDER BY revision) AS expected_revision,
+          CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END AS legacy_declaration
+        FROM mode_declarations
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      )
+      SELECT * FROM scoped
+      WHERE legacy_declaration = 0 OR revision <> expected_revision
       ORDER BY revision ASC
     `).all(key.hostKind, key.projectWorkspacePath, key.hostSessionId);
-    const records = rows.map((row) => parseRow(row, this.platform));
-    records.forEach((record, index) => {
-      if (record.revision !== index + 1) {
-        throw corrupt(record, `revision ${record.revision} found where ${index + 1} was expected; the sequence has a gap`);
+    return rows.map((row) => {
+      if (!isRecord(row) || !isPositiveInteger(row.expected_revision)) {
+        throw corrupt(isRecord(row) ? row : {}, 'physical revision sequence has a gap');
       }
+      if (row.revision !== row.expected_revision) {
+        throw corrupt(row, `revision ${String(row.revision)} found where ${row.expected_revision} was expected; the sequence has a gap`);
+      }
+      return parseRow(row, this.platform);
     });
-    return records;
   }
 
   /**
@@ -917,7 +931,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ?
+      WHERE host_session_id = ? AND NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -942,7 +960,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT host_kind, project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ?
+      WHERE host_session_id = ? AND NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY host_kind, project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -969,6 +991,11 @@ export class SqliteModeDeclarationStore {
              COUNT(*) AS record_count, MAX(revision) AS latest_revision,
              recorded_at AS last_recorded_at, MAX(sequence) AS latest_sequence
       FROM mode_declarations
+      WHERE NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY host_kind, project_workspace_path, host_session_id
       ORDER BY latest_sequence DESC
       LIMIT ?

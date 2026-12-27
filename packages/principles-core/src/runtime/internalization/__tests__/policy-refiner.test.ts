@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
+import { Value } from '@sinclair/typebox/value';
 import {
   assessPolicyRevision,
+  PolicyRefinerOutputSchema,
   labelCasesAsPolicyTests,
   renderPolicyRefinerPrompt,
   validatePolicyRefinerOutput,
@@ -117,7 +119,7 @@ describe('labelCasesAsPolicyTests', () => {
 });
 
 describe('P-11 prompt and output contract', () => {
-  it('renders the verbatim P-11 contract with the fact and act registries', () => {
+  it('renders the P-11 semantic contract with the fact and act registries', () => {
     const prompt = renderPolicyRefinerPrompt();
     expect(prompt).toContain('You improve an existing PD rule using evidence from how it behaved.');
     expect(prompt).toContain('never edit or drop a labeled case');
@@ -125,8 +127,24 @@ describe('P-11 prompt and output contract', () => {
     expect(prompt).toContain('- verify:');
   });
 
+  it('accepts only the compact policy proposal schema, with optional additional tests', () => {
+    const { trigger, obligation, tests } = basePolicy();
+    const envelope = (policy: unknown) => ({
+      kind: 'revision', policy, changeSummary: 'changed', evidenceUsed: ['label-1'], suggestedEnforcement: null,
+    });
+    for (const policy of [{ trigger, obligation }, { trigger, obligation, additionalTests: [] }, { trigger, obligation, additionalTests: [tests[0]] }]) {
+      expect(Value.Check(PolicyRefinerOutputSchema, envelope(policy))).toBe(true);
+      expect(validatePolicyRefinerOutput(envelope(policy)).ok).toBe(true);
+    }
+    for (const policy of [basePolicy(), { trigger, obligation, tests: [] }, { trigger, obligation, additionalTests: null }, { trigger }]) {
+      expect(Value.Check(PolicyRefinerOutputSchema, envelope(policy))).toBe(false);
+      expect(validatePolicyRefinerOutput(envelope(policy)).ok).toBe(false);
+    }
+  });
+
   it('accepts revision and no_change outer shapes and rejects unknown fields', () => {
-    const revision = validatePolicyRefinerOutput({ kind: 'revision', policy: {}, changeSummary: 'changed', evidenceUsed: ['label-1'], suggestedEnforcement: null });
+    const { trigger, obligation } = basePolicy();
+    const revision = validatePolicyRefinerOutput({ kind: 'revision', policy: { trigger, obligation }, changeSummary: 'changed', evidenceUsed: ['label-1'], suggestedEnforcement: null });
     expect(revision.ok).toBe(true);
     const noChange = validatePolicyRefinerOutput({ kind: 'no_change', reason: 'insufficient evidence', factRequest: null });
     expect(noChange.ok).toBe(true);

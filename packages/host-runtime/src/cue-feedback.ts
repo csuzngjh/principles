@@ -30,6 +30,7 @@ import type Database from 'better-sqlite3';
 import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
+import { createConsentLedgerSourceMaterialAuthorization, type SourceMaterialAuthorizationPort, type SourceMaterialHostKind } from './source-material-authorization.js';
 
 export type CueVerdict = 'positive' | 'negative' | 'unknown';
 export type CueVerdictSourceKind = 'owner_semantic' | 'classifier';
@@ -195,14 +196,19 @@ function contributionKey(domain: string, targetId: string, detectionKey: string 
  * its own reason: silently keeping a prefix would hide the exposure of the
  * later cues and make two different detections look identical.
  */
+function isValidCueAttributedMatch(value: unknown): value is CueAttributedMatch {
+  return isRecord(value) && typeof value.cueId === 'string' && value.cueId.length > 0 && value.cueId.length <= MAX_CUE_ID_LENGTH
+    && typeof value.start === 'number' && typeof value.end === 'number'
+    && Number.isSafeInteger(value.start) && Number.isSafeInteger(value.end) && value.start >= 0 && value.end > value.start;
+}
+
 function detectionFactsProblem(detection: CueDetectionFacts): string | null {
   if (!isBoundedIdentity(detection.detectionKey) || !isBoundedIdentity(detection.hostKind)) return 'cue_feedback_detection_facts_invalid';
   if (!Number.isSafeInteger(detection.storeRevision) || detection.storeRevision < 0) return 'cue_feedback_detection_facts_invalid';
   if (!Array.isArray(detection.attribution) || detection.recalled !== (detection.attribution.length > 0)) return 'cue_feedback_detection_facts_invalid';
   if (detection.attribution.length > MAX_ATTRIBUTION_MATCHES) return 'cue_feedback_attribution_overflow';
   for (const match of detection.attribution) {
-    if (typeof match.cueId !== 'string' || match.cueId.length === 0 || match.cueId.length > MAX_CUE_ID_LENGTH) return 'cue_feedback_detection_facts_invalid';
-    if (!Number.isSafeInteger(match.start) || !Number.isSafeInteger(match.end) || match.start < 0 || match.end <= match.start) return 'cue_feedback_detection_facts_invalid';
+    if (!isValidCueAttributedMatch(match)) return 'cue_feedback_detection_facts_invalid';
   }
   return null;
 }
@@ -487,6 +493,58 @@ function emptyCounts(): MutableCounts {
   return { tp: 0, fp: 0, miss: 0, tn: 0, unknown: 0, excluded: 0 };
 }
 
+/** Shared read-only reduction; eligibility is selected by the caller's query. */
+function deriveCueFeedbackStats(rows: readonly unknown[], strict = false): CueFeedbackStats {
+  const counts = emptyCounts();
+  const cues: Record<string, { tp: number; fp: number; exposure: number }> = Object.create(null);
+  const missRefs: string[] = [];
+  for (const raw of rows) {
+    if (!isRecord(raw)) { if (strict) throw new Error('invalid feedback row'); continue; }
+    const row = raw;
+    // Every stored field is validated before it decides anything (rc-1).
+    if (!isCueFeedbackOutcome(row.outcome)) { if (strict) throw new Error('invalid feedback outcome'); continue; }
+    const { outcome } = row;
+    if (Object.hasOwn(counts, outcome)) counts[outcome] += 1;
+    if (outcome === 'miss' && missRefs.length < MAX_MISS_REFS) {
+      // The reference must belong to the verdict that actually supports the MISS:
+      // the Owner answer when it is valid, otherwise the effective classifier record.
+      const supporting = isCueVerdict(row.owner_verdict) && row.owner_verdict !== 'unknown'
+        ? row.owner_evidence_ref
+        : row.classifier_evidence_ref;
+      if (typeof supporting === 'string' && supporting.length > 0) missRefs.push(supporting);
+    }
+    if (outcome !== 'tp' && outcome !== 'fp') continue;
+    let matches: unknown = [];
+    if (typeof row.attribution_json === 'string') {
+      try { matches = JSON.parse(row.attribution_json); } catch { if (strict) throw new Error('invalid feedback attribution'); matches = []; }
+    }
+    if (!Array.isArray(matches)) { if (strict) throw new Error('invalid feedback attribution'); continue; }
+    if (strict && (matches.length === 0 || matches.length > MAX_ATTRIBUTION_MATCHES || !matches.every(isValidCueAttributedMatch))) {
+      throw new Error('invalid recalled feedback attribution');
+    }
+    const cueIds: string[] = [];
+    for (const match of matches) {
+      const cueId = isRecord(match) ? match.cueId : undefined;
+      if (typeof cueId === 'string') cueIds.push(cueId);
+    }
+    if (matches.length === 1 && cueIds.length === 1) {
+      const cueId = cueIds[0] as string;
+      const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
+      slot[outcome] += 1;
+      slot.exposure += 1;
+      cues[cueId] = slot;
+      continue;
+    }
+    // Several attributed hits: a sentence-level verdict is no per-word evidence (§4.1).
+    for (const cueId of strict ? new Set(cueIds) : cueIds) {
+      const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
+      slot.exposure += 1;
+      cues[cueId] = slot;
+    }
+  }
+  return { counts, cues, missRefs };
+}
+
 /** Derived statistics for one target. A read model: never a write authority. */
 export function readCueFeedbackStats(input: {
   readonly workspaceDir: string;
@@ -498,59 +556,132 @@ export function readCueFeedbackStats(input: {
   if (!opened.ok) return opened;
   const { db, close } = opened;
   try {
-    const counts = emptyCounts();
-    const cues: Record<string, { tp: number; fp: number; exposure: number }> = {};
-    const missRefs: string[] = [];
     const rows = db.prepare('SELECT outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict FROM governance_cue_feedback WHERE domain = ? AND target_id = ? ORDER BY created_at DESC, contribution_key ASC')
       .all(input.domain, input.targetId);
-    for (const raw of rows) {
-      if (!isRecord(raw)) continue;
-      const row = raw;
-      // Every stored field is validated before it decides anything (rc-1).
-      if (!isCueFeedbackOutcome(row.outcome)) continue;
-      const { outcome } = row;
-      if (Object.hasOwn(counts, outcome)) counts[outcome] += 1;
-      if (outcome === 'miss' && missRefs.length < MAX_MISS_REFS) {
-        // The reference must belong to the verdict that actually supports the MISS:
-        // the Owner answer when it is valid, otherwise the effective classifier record.
-        const supporting = isCueVerdict(row.owner_verdict) && row.owner_verdict !== 'unknown'
-          ? row.owner_evidence_ref
-          : row.classifier_evidence_ref;
-        if (typeof supporting === 'string' && supporting.length > 0) missRefs.push(supporting);
-      }
-      if (outcome !== 'tp' && outcome !== 'fp') continue;
-      let matches: unknown = [];
-      if (typeof row.attribution_json === 'string') {
-        try { matches = JSON.parse(row.attribution_json); } catch { matches = []; }
-      }
-      if (!Array.isArray(matches)) continue;
-      const cueIds: string[] = [];
-      for (const match of matches) {
-        const cueId = isRecord(match) ? match.cueId : undefined;
-        if (typeof cueId === 'string') cueIds.push(cueId);
-      }
-      if (matches.length === 1 && cueIds.length === 1) {
-        const cueId = cueIds[0] as string;
-        const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
-        slot[outcome] += 1;
-        slot.exposure += 1;
-        cues[cueId] = slot;
-        continue;
-      }
-      // Several attributed hits: a sentence-level verdict is no per-word evidence (§4.1).
-      for (const cueId of cueIds) {
-        const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
-        slot.exposure += 1;
-        cues[cueId] = slot;
-      }
-    }
-    return { ok: true, stats: { counts, cues, missRefs } };
+    return { ok: true, stats: deriveCueFeedbackStats(rows) };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
     return { ok: false, reason: `cue_feedback_stats_unavailable:${detail}`, nextAction: 'inspect the selected PD trajectory database; learning must not proceed on unreadable feedback' };
   } finally {
     close();
   }
+}
+
+/** A human Inbox disposition is governance, not a semantic correction verdict.
+ * The resolution itself is NOT proof: classifier reasons are arbitrary text.
+ * The Inbox transition captures its actual mid-confidence verdict in the
+ * original queue snapshot. Approval also leaves a dedicated GSA bridge.
+ * Never infer a human disposition from a matching string alone.
+ */
+function openClawInboxProofSql(db: Database.Database): string {
+  const snapshot = "CASE WHEN json_valid(c.recent_assistant_turns_json) THEN c.recent_assistant_turns_json ELSE '{}' END";
+  const bridge = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_signal_admissions'").get()
+    ? ` OR (c.resolution = 'inbox_approved' AND EXISTS (
+        SELECT 1 FROM governance_signal_admissions a
+        WHERE a.logical_observation_key = 'openclaw:confirmation:' || c.id
+          AND a.host_kind = 'openclaw' AND a.signal_kind = 'user_correction'
+          AND a.decision = 'inbox_approved' AND a.rule_version = 'pain_inbox_v1'
+          AND a.root_session_id = c.session_id AND a.rollout_identity = c.session_id
+      ))`
+    : '';
+  return `COALESCE((
+    ((c.status = 'confirmed' AND c.resolution = 'inbox_approved')
+      OR (c.status = 'rejected' AND c.resolution IN ('acknowledged_observation', 'inbox_dismissed')))
+    AND ((json_type(${snapshot}, '$.verdict') = 'object'
+      AND json_type(${snapshot}, '$.verdict.confidence') IN ('real', 'integer')
+      AND json_extract(${snapshot}, '$.verdict.confidence') BETWEEN 0 AND 1
+      AND json_type(${snapshot}, '$.verdict.reason') = 'text')${bridge})
+  ), 0)`;
+}
+
+// Keep the read guard and replay selector on exactly the same proof and scope.
+const OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL = `FROM governance_cue_feedback f
+  JOIN signal_confirmations c
+    ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
+  WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
+    AND c.status IN ('confirmed', 'rejected') AND c.occurrence_id NOT LIKE 'legacy:%'`;
+
+function hasSignalConfirmationTable(db: Database.Database): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_confirmations'").get() !== undefined;
+}
+
+function openClawInboxDirtySourcesSql(inboxProof: string): string {
+  return `(${inboxProof} AND EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
+      THEN f.classifier_sources_json ELSE '{}' END)
+    WHERE value IN ('positive', 'negative')
+      AND key IN ('openclaw-batch:' || f.detection_key, 'openclaw-batch:' || c.occurrence_id)
+  ))`;
+}
+
+export type ReadActiveCueFeedbackStatsResult =
+  | { readonly ok: true; readonly counts: CueFeedbackStats['counts']; readonly activeCueIds: Readonly<Record<string, string>>; readonly cues: CueFeedbackStats['cues'] }
+  | CueDegradation;
+
+/**
+ * §5.1 read model for a single authorized host. No schema initialization,
+ * identity assignment, legacy JSON, or cross-host evidence leaves this read.
+ * Counts describe the host's event verdicts; per-cue statistics refer only to
+ * active UUIDs, never a retired instance of the same text.
+ */
+export function readActiveCueFeedbackStats(input: {
+  readonly workspaceDir: string;
+  readonly domain: string;
+  readonly targetId: string;
+  readonly hostKind: SourceMaterialHostKind;
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
+}): ReadActiveCueFeedbackStatsResult {
+  const unavailable = (reason: string): CueDegradation => ({ ok: false, reason, nextAction: 'inspect the selected workspace and source authorization; do not learn from unavailable feedback' });
+  if (!isBoundedIdentity(input.domain) || !isBoundedIdentity(input.targetId)
+    || !['openclaw', 'codex', 'workbuddy'].includes(input.hostKind)) {
+    return unavailable('cue_feedback_scope_invalid');
+  }
+  const auth = input.sourceMaterialAuthorization ?? createConsentLedgerSourceMaterialAuthorization(input.workspaceDir);
+  const authorized = () => auth.isHostSourceMaterialAuthorized(input.hostKind).authorized;
+  let db: Database.Database | undefined;
+  try {
+    if (!authorized()) return unavailable('cue_feedback_source_unauthorized');
+    const opened = openSqliteDatabase(resolveTrajectoryDbPath(input.workspaceDir), { readonly: true });
+    db = opened;
+    if (!authorized()) return unavailable('cue_feedback_source_unauthorized');
+    const result = opened.transaction((): ReadActiveCueFeedbackStatsResult => {
+      // A bounded repair can leave attested Inbox labels in the ledger.
+      // Until the current scope drains, do not present contaminated counts.
+      if (input.hostKind === 'openclaw' && hasSignalConfirmationTable(opened)) {
+        const dirty = opened.prepare(`SELECT 1 ${OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL}
+          AND ${openClawInboxDirtySourcesSql(openClawInboxProofSql(opened))} LIMIT 1`)
+          .get(input.domain, input.targetId);
+        if (dirty !== undefined) return unavailable('cue_feedback_recovery_pending');
+      }
+      const activeCueIds: Record<string, string> = Object.create(null);
+      const activeRows = opened.prepare('SELECT term, cue_id FROM governance_cue_state WHERE domain = ? AND target_id = ? AND retired_at IS NULL')
+        .all(input.domain, input.targetId);
+      for (const row of activeRows) {
+        if (!isRecord(row) || !isBoundedIdentity(row.term) || !isBoundedIdentity(row.cue_id)) {
+          return unavailable('cue_feedback_active_identity_invalid');
+        }
+        activeCueIds[row.term] = row.cue_id;
+      }
+      const rows = opened.prepare('SELECT outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict FROM governance_cue_feedback WHERE domain = ? AND target_id = ? AND host_kind = ? ORDER BY created_at DESC, contribution_key ASC')
+        .all(input.domain, input.targetId, input.hostKind);
+      const stats = deriveCueFeedbackStats(rows, true);
+      const cues: Record<string, { tp: number; fp: number; exposure: number }> = Object.create(null);
+      for (const cueId of Object.values(activeCueIds)) {
+        cues[cueId] = stats.cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
+      }
+      return { ok: true, counts: stats.counts, activeCueIds, cues };
+    })();
+    return authorized() ? result : unavailable('cue_feedback_source_unauthorized');
+  } catch {
+    return unavailable('cue_feedback_stats_unavailable');
+  } finally {
+    safeCloseSqliteDatabase(db);
+  }
+}
+
+/** Both the immediate batch callback and recovery name the same stored verdict. */
+export function openClawBatchCueEvidenceRef(detectionKey: string): string {
+  return 'openclaw-batch:' + detectionKey;
 }
 
 export type ApplyCueVerdictResult =
@@ -576,12 +707,39 @@ function applyVerdictOnConnection(db: Database.Database, input: VerdictApplicati
   const key = contributionKey(input.domain, input.targetId, input.detectionKey);
   const existing = readContribution(db, key);
   if (existing === null) return { ok: true, changed: false, outcome: 'unknown', reason: 'source_unlinked' };
-  const applied = applyDelivery(existing, { source: input.source, verdict: input.verdict });
+  let before: ContributionState = existing;
+  let inboxOperation = false;
+  // Legacy immediate callbacks used occurrenceId instead of the original
+  // detectionKey. Only the exact durable batch row can prove these are aliases.
+  if (existing.hostKind === 'openclaw' && input.source.kind === 'classifier'
+    && input.source.evidenceRef === openClawBatchCueEvidenceRef(input.detectionKey)
+    && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_confirmations'").get()) {
+    const batch = db.prepare(`SELECT c.occurrence_id, ${openClawInboxProofSql(db)} AS inbox_operation
+      FROM signal_confirmations c
+      WHERE 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid = ?
+      AND c.status IN ('confirmed', 'rejected')`).get(input.detectionKey);
+    if (isRecord(batch) && isBoundedIdentity(batch.occurrence_id) && !batch.occurrence_id.startsWith('legacy:')) {
+      inboxOperation = batch.inbox_operation === 1;
+      const alias = 'openclaw-batch:' + batch.occurrence_id;
+      if (alias !== input.source.evidenceRef && Object.hasOwn(existing.classifierSources, alias)) {
+        const classifierSources = { ...existing.classifierSources };
+        delete classifierSources[alias];
+        before = { ...existing, classifierSources };
+      }
+    }
+  }
+  // A proven Inbox action never supplies a classifier verdict. Retract only
+  // the exact canonical source (and the attested old alias handled above);
+  // independent classifier and explicit Owner semantic sources stay intact.
+  const applied = inboxOperation && !Object.hasOwn(before.classifierSources, input.source.evidenceRef)
+    ? { state: before, changed: false }
+    : applyDelivery(before, { source: input.source, verdict: inboxOperation ? 'unknown' : input.verdict });
   const resolved = resolveOutcome(existing.recalled === null ? null : existing.recalled === 1, applied.state);
-  if (applied.changed) {
+  const changed = before !== existing || applied.changed;
+  if (changed) {
     writeResolved(db, { key, row: existing, state: applied.state, nowIso: input.nowIso });
   }
-  return { ok: true, changed: applied.changed, outcome: resolved.outcome, reason: resolved.reason };
+  return { ok: true, changed, outcome: resolved.outcome, reason: resolved.reason };
 }
 
 function validateVerdictDelivery(input: {
@@ -648,6 +806,8 @@ export function projectSettledVerdictsToCueFeedback(input: {
   readonly domain: string;
   readonly targetId: string;
   readonly limit?: number;
+  /** An authorized OpenClaw host cycle must not recover other host records. */
+  readonly openClawOnly?: true;
   readonly now?: Date;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }): ProjectSettledVerdictsResult {
@@ -658,8 +818,8 @@ export function projectSettledVerdictsToCueFeedback(input: {
   const nowIso = (input.now ?? new Date()).toISOString();
   try {
     const hasTable = (name: string): boolean => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
-    const pending: { detectionKey: string; verdict: 'positive' | 'negative'; ref: string }[] = [];
-    if (hasTable('governance_signal_admissions')) {
+    const pending: { detectionKey: string; verdict: CueVerdict; ref: string }[] = [];
+    if (!input.openClawOnly && hasTable('governance_signal_admissions')) {
       const markers = db.prepare(`SELECT f.detection_key AS detection_key, a.decision AS decision
         FROM governance_cue_feedback f
         JOIN governance_signal_admissions a ON a.logical_observation_key = f.detection_key
@@ -674,20 +834,24 @@ export function projectSettledVerdictsToCueFeedback(input: {
         pending.push({ detectionKey: row.detection_key, verdict: row.decision === 'admitted' ? 'positive' : 'negative', ref: 'stage2:' + row.detection_key });
       }
     }
-    if (hasTable('signal_confirmations')) {
-      const settled = db.prepare(`SELECT f.detection_key AS detection_key, c.status AS decision
-        FROM governance_cue_feedback f
-        JOIN signal_confirmations c
-          ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
-        WHERE f.domain = ? AND f.target_id = ? AND f.outcome = 'unknown'
-          AND c.status IN ('confirmed', 'rejected')
+    if (hasSignalConfirmationTable(db)) {
+      const inboxProof = openClawInboxProofSql(db);
+      const settled = db.prepare(`SELECT f.detection_key AS detection_key, c.status AS decision, ${inboxProof} AS inbox_operation
+        ${OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL}
+        AND (${openClawInboxDirtySourcesSql(inboxProof)} OR (NOT ${inboxProof} AND (f.outcome = 'unknown' OR (
+            c.occurrence_id <> f.detection_key AND EXISTS (
+              SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
+                THEN f.classifier_sources_json ELSE '{}' END)
+              WHERE key = 'openclaw-batch:' || c.occurrence_id
+            )
+          ))))
         ORDER BY c.resolved_at ASC LIMIT ?`).all(input.domain, input.targetId, limit);
       for (const raw of settled) {
         if (!isRecord(raw)) continue;
         const row = raw;
         if (!isBoundedIdentity(row.detection_key)) continue;
         if (row.decision !== 'confirmed' && row.decision !== 'rejected') continue;
-        pending.push({ detectionKey: row.detection_key, verdict: row.decision === 'confirmed' ? 'positive' : 'negative', ref: 'openclaw-batch:' + row.detection_key });
+        pending.push({ detectionKey: row.detection_key, verdict: row.inbox_operation === 1 ? 'unknown' : row.decision === 'confirmed' ? 'positive' : 'negative', ref: openClawBatchCueEvidenceRef(row.detection_key) });
       }
     }
     let projected = 0;

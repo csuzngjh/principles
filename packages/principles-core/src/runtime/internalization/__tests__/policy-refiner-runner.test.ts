@@ -50,6 +50,10 @@ function basePolicy(overrides: Partial<RulePolicyV2> = {}): RulePolicyV2 {
   };
 }
 
+function proposal(policy: RulePolicyV2, additionalTests?: readonly PolicyTestCase[]) {
+  return { trigger: policy.trigger, obligation: policy.obligation, ...(additionalTests === undefined ? {} : { additionalTests }) };
+}
+
 const METRICS: PolicyMetrics = {
   windowDays: 14,
   applicableCount: 10,
@@ -198,7 +202,7 @@ async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerIn
 
 describe('PolicyRefinerRunner', () => {
   it('accepts a passing revision and writes a candidate artifact without activation', async () => {
-    const { runner, artifactStore, starts } = await makeRunner([{ kind: 'revision', policy: basePolicy(), changeSummary: 'No semantic change; evidence insufficient for a narrower trigger.', evidenceUsed: ['label-1'], suggestedEnforcement: null }]);
+    const { runner, artifactStore, starts } = await makeRunner([{ kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'No semantic change; evidence insufficient for a narrower trigger.', evidenceUsed: ['label-1'], suggestedEnforcement: null }]);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('succeeded');
     expect(starts).toHaveLength(1);
@@ -211,6 +215,36 @@ describe('PolicyRefinerRunner', () => {
     expect(content.inputContract?.sourceScribeArtifactId).toBe('scribe-artifact-1');
     expect(content.inputContract?.hostCapabilities?.exemptPrefixes).toEqual(['.principles/modes/']);
     expect(artifacts[0]?.validationStatus).toBe('pending');
+  });
+
+  it.each([5, 20])('assembles a compact proposal with %i permanent tests and does not carry a failed proposal forward', async (count) => {
+    const base = basePolicy({ extraExemptPrefixes: ['docs/'], messages: { why: 'Preserve verified changes' } });
+    const currentPolicy = { ...base, tests: [...base.tests, ...Array.from({ length: count - base.tests.length }, (_, i) =>
+      testCase(`historic-${i}`, 'negative', 'read'))] };
+    const evidence = { ...inputEvidence(), currentPolicy };
+    const rejected = testCase('rejected-draft', 'positive', 'write');
+    const added = testCase('new-observation', 'positive', 'write');
+    const revised = { trigger: currentPolicy.trigger, obligation: currentPolicy.obligation, additionalTests: [added] };
+    const envelope = (policy: unknown) => ({ kind: 'revision', policy, changeSummary: 'Capture newly observed write', evidenceUsed: ['label-1'], suggestedEnforcement: null });
+    const { runner, starts, artifactStore } = await makeRunner([
+      envelope({ ...revised, trigger: { const: false }, additionalTests: [rejected] }),
+      envelope(revised),
+    ], evidence);
+    const result = await runner.run(TASK_ID);
+    expect(result.status, result.status === 'failed' ? result.failureReason : undefined).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    const [artifact] = await artifactStore.listBySourceTaskId(TASK_ID);
+    expect(artifact?.validationStatus).toBe('pending');
+    const content = JSON.parse(artifact?.contentJson ?? '{}');
+    expect(content.rulePolicy).toEqual({ ...currentPolicy, tests: [...currentPolicy.tests, added] });
+    expect(content.meta.versionSequence).toBe(3);
+    expect(content.meta.ruleLineageId).toBe('lineage-1');
+    expect(content.inputContract.refinementOfArtifactId).toBe(CURRENT_ARTIFACT_ID);
+    expect(content.inputContract.changeSummary).toBe('Capture newly observed write');
+    expect(content.inputContract.evidenceUsed).toEqual(['label-1']);
+    const second = (starts[1] as { inputPayload: string }).inputPayload;
+    expect(second).toContain('previousPolicyJson');
+    expect(second).toContain('rejected-draft');
   });
 
   it('succeeds with no_change and writes no artifact', async () => {
@@ -280,8 +314,8 @@ describe('PolicyRefinerRunner', () => {
     };
     const evidence = { ...inputEvidence(), currentPolicy };
     const { runner, starts, artifactStore } = await makeRunner([
-      { kind: 'revision', policy: { ...currentPolicy, trigger: { const: false } }, changeSummary: 'bad trigger', evidenceUsed: ['label-1'], suggestedEnforcement: null },
-      { kind: 'revision', policy: currentPolicy, changeSummary: 'fixed trigger', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal({ ...currentPolicy, trigger: { const: false } }), changeSummary: 'bad trigger', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(currentPolicy), changeSummary: 'fixed trigger', evidenceUsed: ['label-1'], suggestedEnforcement: null },
     ], evidence);
     expect((await runner.run(TASK_ID)).status).toBe('succeeded');
     expect(starts).toHaveLength(2);
@@ -303,8 +337,8 @@ describe('PolicyRefinerRunner', () => {
     const base = basePolicy();
     const bad = basePolicy({ trigger: { const: false }, obligation: { ...base.obligation, customChecks: [{ id: 'previous_round_marker', act: 'verify', question: 'previous round marker?' }] } });
     const { runner, starts } = await makeRunner([
-      { kind: 'revision', policy: bad, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
-      { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(bad), changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
     ]);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('succeeded');
@@ -321,8 +355,8 @@ describe('PolicyRefinerRunner', () => {
     const bad = basePolicy({ trigger: { const: false } });
     const { runner, starts } = await makeRunner([
       { kind: 'not-a-refiner-output' },
-      { kind: 'revision', policy: bad, changeSummary: 'bad deterministic revision', evidenceUsed: ['label-1'], suggestedEnforcement: null },
-      { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(bad), changeSummary: 'bad deterministic revision', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
     ]);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('succeeded');
@@ -336,7 +370,7 @@ describe('PolicyRefinerRunner', () => {
 
   it('exhausts three rounds when every revision fails the labeled case and writes no artifact', async () => {
     const bad = basePolicy({ trigger: { const: false } });
-    const output = { kind: 'revision', policy: bad, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(bad), changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null };
     const { runner, artifactStore, starts } = await makeRunner([output, output, output]);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('failed');
@@ -361,7 +395,7 @@ describe('PolicyRefinerRunner', () => {
       }),
     };
     const { runner, artifactStore } = await makeRunner([
-      { kind: 'revision', policy: basePolicy(), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
     ], evidence, staleAfterFirstRead);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('failed');
@@ -397,7 +431,7 @@ describe('PolicyRefinerRunner', () => {
       }),
     };
     const { runner, artifactStore } = await makeRunner([
-      { kind: 'revision', policy: basePolicy(), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'candidate', evidenceUsed: ['label-1'], suggestedEnforcement: null },
     ], evidence, changedCasesAfterFirstRead);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('failed');
@@ -407,7 +441,7 @@ describe('PolicyRefinerRunner', () => {
   });
 
   it('increments the version beyond an already written candidate in the same lineage', async () => {
-    const output = { kind: 'revision', policy: basePolicy(), changeSummary: 'first', evidenceUsed: ['label-1'], suggestedEnforcement: null };
+    const output = { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'first', evidenceUsed: ['label-1'], suggestedEnforcement: null };
     const secondOutput = structuredClone(output);
     const first = await makeRunner([output]);
     await first.runner.run(TASK_ID);
@@ -461,8 +495,8 @@ describe('PolicyRefinerRunner', () => {
       { cmp: '>=', left: { fact: 'session.writeTargets' }, right: { const: 1 } },
     ] } });
     const { runner, starts } = await makeRunner([
-      { kind: 'revision', policy: candidate, changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
-      { kind: 'revision', policy: basePolicy(), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(candidate), changeSummary: 'bad', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'fixed', evidenceUsed: ['label-1'], suggestedEnforcement: null },
     ]);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('succeeded');
@@ -487,11 +521,28 @@ describe('PolicyRefinerRunner refuses audited weakening candidates', () => {
 
   it('C1: a not(known(...)) kill-switch conjoined into the trigger never reaches a challenger artifact', async () => {
     const candidate = basePolicy({ trigger: { and: [basePolicy().trigger, { not: { known: 'action.tool' } }] } });
-    await expectRefused(candidate, 'known_fact_uncovered');
+    await expectRefused(proposal(candidate), 'known_fact_uncovered');
   });
 
   it('C2: widened extraExemptPrefixes are refused', async () => {
-    await expectRefused(basePolicy({ extraExemptPrefixes: ['src/'] }), 'exempt_prefixes_changed');
+    await expectRefused({ ...proposal(basePolicy()), extraExemptPrefixes: ['src/'] }, 'unknown policy proposal fields: extraExemptPrefixes');
+  });
+
+  it.each([
+    ['version', 2],
+    ['principleId', 'other-principle'],
+    ['appliesTo', ['execute']],
+    ['messages', { why: 'replacement' }],
+    ['tests', []],
+    ['suggestedEnforcement', { start: 'block' }],
+  ] as const)('cannot submit static policy field %s through the model contract', async (key, value) => {
+    await expectRefused({ ...proposal(basePolicy()), [key]: value }, `unknown policy proposal fields: ${key}`);
+  });
+
+  it('rejects duplicate IDs in added tests and reserved Owner label IDs via existing gates', async () => {
+    const added = testCase('new-positive', 'positive', 'write');
+    await expectRefused(proposal(basePolicy(), [added, added]), 'duplicate case id');
+    await expectRefused(proposal(basePolicy(), [testCase('label_fake', 'positive', 'write')]), 'test_id_reserved');
   });
 
   it('C3: a hollowed obligation (acts shrink, checks dropped, cross-check off) is refused', async () => {
@@ -504,7 +555,7 @@ describe('PolicyRefinerRunner refuses audited weakening candidates', () => {
         requireEvidenceCrossCheck: false,
       },
     });
-    await expectRefused(hollowed, 'obligation_weakened');
+    await expectRefused(proposal(hollowed), 'obligation_weakened');
   });
 
   it('C4: swapping the source case origin for a fabricated source case is refused', async () => {
@@ -514,7 +565,7 @@ describe('PolicyRefinerRunner refuses audited weakening candidates', () => {
         { id: 'src-fake', origin: 'source', description: 'fabricated source', facts: facts('write'), expect: 'trigger' },
       ],
     });
-    await expectRefused(candidate, 'test_removed_or_weakened');
+    await expectRefused(proposal(candidate, candidate.tests.filter(test => test.id === 'source-1' || test.id === 'src-fake')), 'duplicate case id');
   });
 
   it('C5: a known(...) conjunct that bypasses a no_trigger label case via a fact only the rule tests carry is refused', async () => {
@@ -531,7 +582,7 @@ describe('PolicyRefinerRunner refuses audited weakening candidates', () => {
       currentPolicy: withExtraFact,
       labelCases: [{ caseId: 'case-fp', labelId: 'lbl-fp', facts: facts('read'), expect: 'no_trigger', description: 'Owner false positive' }],
     };
-    await expectRefused(candidate, 'known_fact_uncovered', evidenceWithoutLabelFact);
+    await expectRefused(proposal(candidate), 'known_fact_uncovered', evidenceWithoutLabelFact);
   });
 
   it('a legitimate narrowing candidate still succeeds and writes the challenger artifact', async () => {
@@ -563,7 +614,7 @@ describe('PolicyRefinerRunner refuses audited weakening candidates', () => {
       ...inputEvidence({ 'action.kind': 'write', 'session.writeTargets': 8, 'action.tool': 'write_file' }),
       currentPolicy: withTools,
     };
-    const { runner, artifactStore } = await makeRunner([{ kind: 'revision', policy: narrowed, changeSummary: 'narrow to tools the rule governs', evidenceUsed: ['label-1'], suggestedEnforcement: null }], evidence);
+    const { runner, artifactStore } = await makeRunner([{ kind: 'revision', policy: proposal(narrowed, narrowed.tests.slice(withTools.tests.length)), changeSummary: 'narrow to tools the rule governs', evidenceUsed: ['label-1'], suggestedEnforcement: null }], evidence);
     const result = await runner.run(TASK_ID);
     expect(result.status).toBe('succeeded');
     const artifacts = await artifactStore.listBySourceTaskId(TASK_ID);

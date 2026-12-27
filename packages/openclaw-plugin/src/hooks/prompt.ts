@@ -21,7 +21,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized, resolveHostIntentLang, applyCueVerdictToRecordedDetection, openClawBatchCueEvidenceRef, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
 import { hasBackReference, resolveCorrectionAnchor, type CorrectionAnchorResult } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
@@ -310,24 +310,6 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
     host = new SignalCollectorHost(wctx, {
       llmClassifier,
       keywordStoreProvider: () => liveStore.resolve(),
-      // PRI-788 G3: LLM 确认 verdict → 关键词 TP/FP 反馈(earned precision 证据源)。
-      // correction_keywords.json 全部为 correction 类词,命中词直接记入 learner。
-      cueFeedbackRecorder: (terms, wasCorrection) => {
-        const learner = CorrectionCueLearner.get(wctx.stateDir);
-        for (const term of terms) {
-          const recorded = wasCorrection
-            ? learner.recordTruePositive(term)
-            : learner.recordFalsePositive(term);
-          if (!recorded) {
-            // The term left the store between Stage1 detection and Stage2
-            // confirmation (cap eviction opened this window), so this piece of
-            // earned-precision evidence is lost — report it, don't drop it.
-            logger?.warn?.(
-              `[PD:SignalCollector] ${wasCorrection ? 'TP' : 'FP'} dropped: term="${term}" is no longer in the keyword store`,
-            );
-          }
-        }
-      },
       // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1 / §6.1: the same verdict as ONE
       // contribution bound to the original turn (shared write path, idempotent).
       // A delivery without a persisted turn row, with a legacy content-hash
@@ -338,12 +320,13 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
         if (delivery.detection === null) {
           // Batch confirmation: the facts were recorded when the candidate was
           // queued; without that record there is nothing to bind the verdict to.
+          const detectionKey = `openclaw|${delivery.sessionId}|user_turn:${delivery.userTurnRowid}`;
           const appliedBatch = applyCueVerdictToRecordedDetection({
             workspaceDir: wctx.workspaceDir,
             domain: CORRECTION_CUE_DOMAIN_ID,
             targetId: CORRECTION_CUE_TARGET_ID,
-            detectionKey: `openclaw|${delivery.sessionId}|user_turn:${delivery.userTurnRowid}`,
-            source: { kind: 'classifier', evidenceRef: `openclaw-batch:${delivery.occurrenceId}` },
+            detectionKey,
+            source: { kind: 'classifier', evidenceRef: openClawBatchCueEvidenceRef(detectionKey) },
             verdict: delivery.verdict,
           });
           if (!appliedBatch.ok) logger?.warn?.(`[PD:SignalCollector] batch cue feedback not applied: ${appliedBatch.reason}`);

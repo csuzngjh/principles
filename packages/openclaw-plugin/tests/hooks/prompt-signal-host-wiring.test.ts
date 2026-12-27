@@ -27,10 +27,16 @@ import { getSignalCollectorHost, resetPromptStateForTest } from '../../src/hooks
 import { getDefaultPdConfig } from '@principles/core/runtime';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
+import { TrajectoryRegistry } from '../../src/core/trajectory.js';
 import {
   CorrectionCueLearner,
   _resetCorrectionCueLearnerInstance,
+  applyCueVerdictToRecordedDetection, openClawBatchCueEvidenceRef, recordCueFeedback, projectSettledVerdictsToCueFeedback,
+  CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, readActiveCueFeedbackStats, readCueFeedbackStats,
 } from '@principles/host-runtime';
+
+import { assignCueIdentities } from '../../../host-runtime/src/cue-state.js';
+import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
 
 function makeLogger() {
   return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -90,97 +96,141 @@ afterEach(() => {
   dirs = [];
 });
 
-describe('P2-2: 真实 wiring — recorder 真的接到 learner', () => {
-  it('STRONG 确认把 TP 记入该 workspace 的真实 learner', async () => {
-    const { wctx, logger } = makeWorkspace('pd-wiring-tp-');
-    const host = getSignalCollectorHost(wctx, logger as never);
-    const learner = CorrectionCueLearner.get(wctx.stateDir);
-    learner.add({ term: '搞砸了', weight: 0.6, source: 'llm' });
+const feedbackScope = (wctx: WorkspaceContext) => ({ workspaceDir: wctx.workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID });
+function expectLegacyUnchanged(wctx: WorkspaceContext, bytes: string) {
+  expect(fs.readFileSync(path.join(wctx.stateDir, 'correction_keywords.json'), 'utf8')).toBe(bytes);
+}
+const settle = async () => { for (let i=0;i<4;i++) await new Promise<void>(resolve=>setImmediate(resolve)); };
+function seedCue(wctx: WorkspaceContext, term = '搞砸了') {
+  const learner = CorrectionCueLearner.get(wctx.stateDir);
+  learner.add({ term, weight: 0.6, source: 'llm', truePositiveCount: 3, falsePositiveCount: 2 });
+  return fs.readFileSync(path.join(wctx.stateDir,'correction_keywords.json'),'utf8');
+}
+function useRealtimeClassifier(host: ReturnType<typeof getSignalCollectorHost>, classifier: typeof correctionVerdict | typeof noneVerdict) {
+  // Only the provider seam is substituted. Actual factory wiring, detector,
+  // host, trajectory SQLite, authorization and feedback projection all run.
+  Object.defineProperty(host, 'llmClassifier', { value: classifier });
+}
+const options = (run: string, turnIndex: number) => ({ captureAuthorized:true, pluginEntry:AUTHORIZED_PLUGIN_ENTRY, idempotencyKey:run, turnIndex });
 
-    const result = await host.confirmPendingSignal(
-      {
-        sessionId: 's1', userTurnRowid: 1, occurrenceId: 'occ-1',
-        excerpt: '这次搞砸了', terms: ['搞砸了'], termsVerified: true,
-        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
-      },
-      correctionVerdict,
-    );
-
-    expect(result.disposition).toBe('confirmed');
-    // recorder 未注入时这里会静默停在 0 —— 正是本测试要排除的"假成功"
-    expect(learner.find('搞砸了')?.truePositiveCount).toBe(1);
-    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('TP dropped'));
+describe('one ledger: production factory and real realtime/batch SQLite paths', () => {
+  it('true correction counts once, replay is unchanged, same text on another event counts again; legacy bytes frozen', async () => {
+    const {wctx,logger}=makeWorkspace('pd-wiring-real-');
+    TrajectoryRegistry.get(wctx.workspaceDir);
+    const old=seedCue(wctx);
+    const host=getSignalCollectorHost(wctx,logger as never);
+    useRealtimeClassifier(host,correctionVerdict);
+    host.detectSync('搞砸了','s1','user',options('r1',1)); await settle();
+    host.detectSync('搞砸了','s1','user',options('r1',1)); await settle();
+    const scope=feedbackScope(wctx);
+    expect(readCueFeedbackStats(scope)).toMatchObject({ok:true,stats:{counts:{tp:1,fp:0}}});
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    host.detectSync('搞砸了','s1','user',options('r2',2)); await settle();
+    expect(readCueFeedbackStats(scope)).toMatchObject({ok:true,stats:{counts:{tp:2,fp:0}}});
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(2);
+    expectLegacyUnchanged(wctx,old);
   });
-
-  it('非纠正 verdict 把 FP（并降权）记入真实 learner', async () => {
-    const { wctx, logger } = makeWorkspace('pd-wiring-fp-');
-    const host = getSignalCollectorHost(wctx, logger as never);
-    const learner = CorrectionCueLearner.get(wctx.stateDir);
-    learner.add({ term: '风吹草动', weight: 0.6, source: 'llm' });
-
-    const result = await host.confirmPendingSignal(
-      {
-        sessionId: 's1', userTurnRowid: 2, occurrenceId: 'occ-2',
-        excerpt: '今天有点风吹草动', terms: ['风吹草动'], termsVerified: true,
-        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
-      },
-      noneVerdict,
-    );
-
-    expect(result.disposition).toBe('rejected');
-    expect(learner.find('风吹草动')?.falsePositiveCount).toBe(1);
-    expect(learner.find('风吹草动')?.weight).toBeLessThan(0.6);
+  for (const [verdict,expected] of [[correctionVerdict,'tp'],[noneVerdict,'fp']] as const) {
+    it(`same-run late original rowid persists ${expected} once, never changes JSON`,async()=>{
+      const {wctx,logger}=makeWorkspace('pd-wiring-late-');
+      const trajectory=TrajectoryRegistry.get(wctx.workspaceDir);
+      const old=seedCue(wctx);
+      const host=getSignalCollectorHost(wctx,logger as never);
+      useRealtimeClassifier(host,verdict);
+      const fail=vi.spyOn(trajectory,'recordUserTurn').mockImplementationOnce(()=>{throw new Error('synthetic transient write failure')});
+      expect(host.detectSync('搞砸了','late','user',options('late-run',1))).toMatchObject({status:'user_turn_persist_failed'});
+      await settle();
+      expect(host.detectSync('搞砸了','late','user',options('late-run',1))).toMatchObject({status:'user_turn_persisted'});
+      await settle();
+      host.detectSync('搞砸了','late','user',options('late-run',1)); await settle();
+      expect(readCueFeedbackStats(feedbackScope(wctx))).toMatchObject({ok:true,stats:{counts:{[expected]:1}}});
+      expectLegacyUnchanged(wctx,old);
+      fail.mockRestore();
+    });
+  }
+  for (const revoked of ['consent','plugin'] as const) {
+    it(`authorization revoked (${revoked}) before the original rowid retry cannot learn`,async()=>{
+      const {wctx,logger}=makeWorkspace('pd-wiring-revoke-');
+      const trajectory=TrajectoryRegistry.get(wctx.workspaceDir);
+      const old=seedCue(wctx);
+      const host=getSignalCollectorHost(wctx,logger as never);
+      useRealtimeClassifier(host,noneVerdict);
+      const fail=vi.spyOn(trajectory,'recordUserTurn').mockImplementationOnce(()=>{throw new Error('synthetic transient write failure')});
+      host.detectSync('搞砸了','late','user',options('late-revoked',1)); await settle();
+      if(revoked==='consent') {
+        recordConversationIngestionConsent(wctx.workspaceDir,'openclaw',{decision:'revoked',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'revoke-fixture'});
+      }
+      host.detectSync('搞砸了','late','user',{
+        ...options('late-revoked',1),
+        ...(revoked==='plugin'?{pluginEntry:{hooks:{allowConversationAccess:false}}}:{})
+      }); await settle();
+      expect(readCueFeedbackStats(feedbackScope(wctx))).toMatchObject({ok:true,stats:{counts:{tp:0,fp:0}}});
+      expectLegacyUnchanged(wctx,old);
+      fail.mockRestore();
+    });
+  }
+  it('late feedback binds only the original retired cue identity and stays workspace-local',async()=>{
+    const a=makeWorkspace('pd-wiring-old-');const b=makeWorkspace('pd-wiring-other-');
+    const trajectory=TrajectoryRegistry.get(a.wctx.workspaceDir); TrajectoryRegistry.get(b.wctx.workspaceDir);
+    seedCue(a.wctx);seedCue(b.wctx);
+    const host=getSignalCollectorHost(a.wctx,a.logger as never);
+    const scope=feedbackScope(a.wctx);
+    const before=assignCueIdentities({...scope,terms:['搞砸了']});
+    if(!before.ok)throw new Error(before.reason);
+    const oldId=before.ids['搞砸了']!;
+    const row=trajectory.recordUserTurn({sessionId:'s',turnIndex:1,rawText:'搞砸了',correctionDetected:false,correctionCue:'搞砸了',referencesAssistantTurnId:null});
+    const detectionKey=`openclaw|s|user_turn:${row}`;
+    expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'classifier',evidenceRef:'pending:'+detectionKey},verdict:'unknown',detection:{detectionKey,hostKind:'openclaw',recalled:true,storeRevision:1,attribution:[{cueId:oldId,start:0,end:3}]}})).toMatchObject({ok:true});
+    const q=trajectory.enqueueSignalConfirmation({sessionId:'s',userTurnRowid:row,occurrenceId:'occ',excerpt:'搞砸了',terms:['搞砸了'],suggestedType:'correction',createdAt:new Date().toISOString()});
+    assignCueIdentities({...scope,terms:[]});const current=assignCueIdentities({...scope,terms:['搞砸了']});
+    if(!current.ok)throw new Error(current.reason);
+    expect(current.ids['搞砸了']).not.toBe(oldId);
+    const old=fs.readFileSync(path.join(a.wctx.stateDir,'correction_keywords.json'),'utf8');
+    await host.confirmPendingSignal({id:q,sessionId:'s',userTurnRowid:row,occurrenceId:'occ',excerpt:'搞砸了',terms:['搞砸了'],termsVerified:true,pluginEntry:AUTHORIZED_PLUGIN_ENTRY},correctionVerdict);
+    expect(readCueFeedbackStats(scope)).toMatchObject({ok:true,stats:{cues:{[oldId]:{tp:1}}}});
+    expect(readActiveCueFeedbackStats({...scope,hostKind:'openclaw'})).toMatchObject({ok:true,cues:{[current.ids['搞砸了']!]:{tp:0,fp:0}}});
+    expect(readCueFeedbackStats(feedbackScope(b.wctx))).toMatchObject({ok:true,stats:{counts:{tp:0,fp:0}}});
+    expectLegacyUnchanged(a.wctx,old);
   });
+});
 
-  it('词在 Stage1→Stage2 之间被淘汰时，报 "TP dropped" 而不是伪造成功', async () => {
-    const { wctx, logger } = makeWorkspace('pd-wiring-evicted-');
+describe('batch wake and immediate callback share one classifier reference', () => {
+  it('a recovered batch, late callback and independent verdict update the same real detection', async () => {
+    const { wctx, logger } = makeWorkspace('pd-wiring-batch-ref-');
     const host = getSignalCollectorHost(wctx, logger as never);
-    const learner = CorrectionCueLearner.get(wctx.stateDir);
-    learner.add({ term: '昙花一现', weight: 0.6, source: 'llm' });
-    // 模拟检测与确认之间该词被容量淘汰挤走
-    expect(learner.remove('昙花一现')).toBe(true);
-
-    const result = await host.confirmPendingSignal(
-      {
-        sessionId: 's1', userTurnRowid: 3, occurrenceId: 'occ-3',
-        excerpt: '又昙花一现了', terms: ['昙花一现'], termsVerified: true,
-        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
-      },
-      correctionVerdict,
-    );
-
-    // 消息级纠正事实仍然确认（词没了不等于纠正没发生）
-    expect(result.disposition).toBe('confirmed');
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('TP dropped: term="昙花一现" is no longer in the keyword store'),
-    );
-  });
-
-  it('一个 workspace 的确认不会写进另一个 workspace 的词库', async () => {
-    const a = makeWorkspace('pd-wiring-iso-a-');
-    const b = makeWorkspace('pd-wiring-iso-b-');
-    const hostA = getSignalCollectorHost(a.wctx, a.logger as never);
-    const hostB = getSignalCollectorHost(b.wctx, b.logger as never);
-    expect(hostB).not.toBe(hostA);
-
-    const learnerA = CorrectionCueLearner.get(a.wctx.stateDir);
-    const learnerB = CorrectionCueLearner.get(b.wctx.stateDir);
-    learnerA.add({ term: '甲之词', weight: 0.6, source: 'llm' });
-    learnerB.add({ term: '乙之词', weight: 0.6, source: 'llm' });
-
-    await hostA.confirmPendingSignal(
-      {
-        sessionId: 's1', userTurnRowid: 4, occurrenceId: 'occ-4',
-        excerpt: '甲之词', terms: ['甲之词'], termsVerified: true,
-        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
-      },
-      correctionVerdict,
-    );
-
-    expect(learnerA.find('甲之词')?.truePositiveCount).toBe(1);
-    expect(learnerB.find('甲之词')).toBeUndefined();
-    expect(learnerB.find('乙之词')?.truePositiveCount ?? 0).toBe(0);
-    // B 的 logger 只允许出现既有的"无 pi-ai profile"配置告警，绝不允许出现 TP/FP 反馈
-    expect(b.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('dropped'));
+    const trajectory = TrajectoryRegistry.get(wctx.workspaceDir);
+    const rowid = trajectory.recordUserTurn({
+      sessionId: 'batch-session', turnIndex: 1, rawText: 'fixture cue',
+      correctionDetected: false, correctionCue: 'fixture cue', referencesAssistantTurnId: null,
+    });
+    const id = trajectory.enqueueSignalConfirmation({
+      sessionId: 'batch-session', userTurnRowid: rowid, occurrenceId: 'real-occurrence',
+      excerpt: 'fixture cue', terms: ['fixture cue'], suggestedType: 'correction',
+      createdAt: new Date().toISOString(),
+    });
+    const detectionKey = `openclaw|batch-session|user_turn:${rowid}`;
+    const scope = { workspaceDir: wctx.workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID };
+    const source = { kind: 'classifier' as const, evidenceRef: openClawBatchCueEvidenceRef(detectionKey) };
+    expect(recordCueFeedback({ workspaceDir: scope.workspaceDir, domain: scope.domain,
+      target: { id: scope.targetId, active: true }, source: { kind: 'classifier', evidenceRef: 'pending:' + detectionKey },
+      verdict: 'unknown', detection: { detectionKey, hostKind: 'openclaw', recalled: true, storeRevision: 1,
+        attribution: [{ cueId:'cue-fixture',start:0,end:11 }] },
+    })).toMatchObject({ ok:true, outcome:'unknown' });
+    const result = await host.confirmPendingSignal({
+      id, sessionId:'batch-session', userTurnRowid:rowid, occurrenceId:'real-occurrence',
+      excerpt:'fixture cue', terms:['fixture cue'], termsVerified:true, pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
+    }, noneVerdict);
+    expect(result).toMatchObject({ disposition:'rejected', terminalCommitted:true });
+    expect(projectSettledVerdictsToCueFeedback(scope)).toEqual({ ok:true, projected:0 });
+    // A new verdict on the same original batch reference replaces rather than
+    // conflicts with the immediate callback. This assertion failed with the
+    // old occurrence-id based immediate callback.
+    expect(applyCueVerdictToRecordedDetection({ ...scope, detectionKey, source, verdict:'positive' }))
+      .toMatchObject({ ok:true, changed:true, outcome:'tp' });
+    expect(applyCueVerdictToRecordedDetection({ ...scope, detectionKey, source, verdict:'positive' }))
+      .toMatchObject({ ok:true, changed:false, outcome:'tp' });
+    expect(applyCueVerdictToRecordedDetection({ ...scope, detectionKey,
+      source:{ kind:'classifier', evidenceRef:'independent:'+detectionKey }, verdict:'negative' }))
+      .toMatchObject({ ok:true, outcome:'excluded' });
   });
 });

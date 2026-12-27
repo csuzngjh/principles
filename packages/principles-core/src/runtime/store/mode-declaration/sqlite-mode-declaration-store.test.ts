@@ -580,23 +580,58 @@ describe('SqliteModeDeclarationStore', () => {
       expectCorrupt(/declaration content failed validation/);
     });
 
-    it('a row written before the V2 cut (ModeDeclarationV1) is record_corrupt for the whole session, never a declaration (Clean-Slate cut, SPEC v0.4 §3.1)', () => {
-      // This pins the consequence of removing the V1 read path: a session that still holds such a
-      // row has no usable mode state until the session ends, and a V2 declaration appended to the
-      // same session does not repair it. Changing this is an Owner decision (AGENTS.md §2A.2).
-      store.declare(declareInput());
-      allowTamper();
+    it('ignores known V1 bytes but appends V2 at the true physical revision in the same and another session', () => {
       const legacy = JSON.stringify({
         acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] } },
         mode: 'plan',
         situation: { class: 'substantial', reason: 'written before the V2 cut' },
         version: 1,
       });
-      connection.getDb().prepare('UPDATE mode_declarations SET content_json = ?, content_digest = ?').run(legacy, sha256(legacy));
-      const error = storeError(() => store.listForSession('codex', projectDir, 'session-1'));
-      expect(error.code).toBe('record_corrupt');
-      expect(error.message).toMatch(/declaration content failed validation: .*decisionBasis: required field is missing/);
-      expect(error.message).toMatch(/version: must be 2/);
+      // Exact old writer's persisted shape and original canonical digest.
+      connection.getDb().prepare(`
+        INSERT INTO mode_declarations (record_kind, host_kind, project_workspace_path, host_session_id,
+          revision, content_json, content_digest, act_ids_json, scope_json, situation_class,
+          cross_check_json, act_registry_version, actor_kind, recorded_at)
+        VALUES ('declaration','openclaw',?,'session-legacy',1,?,?,'["scope"]',
+          '["src/a.ts"]','substantial','{}',1,'host_agent',?)
+      `).run(projectDir, legacy, sha256(legacy), NOW.toISOString());
+      const oldRow = selectOne("SELECT * FROM mode_declarations WHERE host_session_id = 'session-legacy'");
+      expect(store.listForSession('openclaw', projectDir, 'session-legacy')).toEqual([]);
+      expect(store.listProjectsForSession('session-legacy')).toEqual([]);
+      expect(store.listScopesForSession('session-legacy')).toEqual([]);
+      expect(store.listRecentSessions(10)).toEqual([]);
+      expect(storeError(() => store.declare(declareInput({ declaration: JSON.parse(legacy) }))).code).toBe('declaration_invalid');
+      expect(store.declare(declareInput({
+        hostKind: 'openclaw', hostSessionId: 'session-legacy', now: new Date(NOW.getTime() + 1000),
+      })).revision).toBe(2);
+      expect(store.declare(declareInput({
+        hostKind: 'openclaw', hostSessionId: 'session-new', now: new Date(NOW.getTime() + 2000),
+      })).revision).toBe(1);
+      const history = store.listForSession('openclaw', projectDir, 'session-legacy');
+      expect(history.map((r) => [r.revision, r.recordKind === 'declaration' && r.declaration.version])).toEqual([[2, 2]]);
+      expect(store.listRecentSessions(10).map((r) => [r.hostSessionId, r.recordCount, r.latestRevision]))
+        .toEqual([['session-new', 1, 1], ['session-legacy', 1, 2]]);
+      expect(selectOne("SELECT * FROM mode_declarations WHERE host_session_id = 'session-legacy' AND revision = 1")).toEqual(oldRow);
+      expect(rowCount()).toBe(3);
+    });
+
+    it.each([true, '1', 3, null])('does not retire a declaration marked with unknown version %s', (version) => {
+      store.declare(declareInput());
+      allowTamper();
+      const invalid = JSON.stringify({ version });
+      connection.getDb().prepare('UPDATE mode_declarations SET content_json = ?, content_digest = ?').run(invalid, sha256(invalid));
+      expectCorrupt(/declaration content failed validation/);
+    });
+
+    it('keeps checking physical revision continuity even for a retired V1 at the tail', () => {
+      store.declare(declareInput());
+      const legacy = '{"version":1}';
+      connection.getDb().prepare(`
+        INSERT INTO mode_declarations (record_kind, host_kind, project_workspace_path, host_session_id,
+          revision, content_json, content_digest, act_ids_json, act_registry_version, actor_kind, recorded_at)
+        VALUES ('declaration','codex',?,'session-1',3,?,?,'[]',1,'host_agent',?)
+      `).run(projectDir, legacy, sha256(legacy), NOW.toISOString());
+      expectCorrupt(/sequence has a gap/);
     });
 
     it('throws when the stored text is not the canonical key-sorted form', () => {
@@ -814,8 +849,8 @@ describe('SqliteModeDeclarationStore', () => {
       }
     });
 
-    it('detects legacy V1 declaration rows and leaves them untouched', () => {
-      const v1Json = JSON.stringify({ version: 1, mode: 'plan' });
+    it('allows V2 registration beside a retired V1 row and leaves it untouched', () => {
+      const v1Json = '{"acts":{"scope":{"inScope":["src/a.ts"],"outOfScope":[]}},"mode":"plan","situation":{"class":"substantial","reason":"before V2"},"version":1}';
       connection.getDb().prepare(`
         INSERT INTO mode_declarations (
           record_kind, host_kind, project_workspace_path, host_session_id, revision,
@@ -824,13 +859,28 @@ describe('SqliteModeDeclarationStore', () => {
       `).run(projectDir, v1Json, sha256(v1Json), NOW.toISOString());
 
       const readiness = inspectModeDeclarationSchemaReadiness(connection);
-      expect(readiness.ready).toBe(false);
+      expect(readiness.ready).toBe(true);
       expect(readiness.tableExists).toBe(true);
       expect(readiness.missingColumns).toEqual([]);
       expect(readiness.legacyV1RowCount).toBe(1);
       expect(rowCount()).toBe(1);
       expect(selectOne('SELECT content_json FROM mode_declarations').content_json).toBe(v1Json);
     });
+
+    it.each(['{bad json', '{"version":true}', '{"version":"1"}', '{"version":3}', '{"version":null}'])(
+      'does not treat malformed or unknown content %s as retired V1', (content) => {
+        connection.getDb().prepare(`
+          INSERT INTO mode_declarations (
+            record_kind, host_kind, project_workspace_path, host_session_id, revision,
+            content_json, content_digest, act_registry_version, actor_kind, recorded_at
+          ) VALUES ('declaration', 'codex', ?, 'unknown-session', 1, ?, ?, 1, 'host_agent', ?)
+        `).run(projectDir, content, sha256(content), NOW.toISOString());
+        const readiness = inspectModeDeclarationSchemaReadiness(connection);
+        expect(readiness.ready).toBe(false);
+        expect(readiness.legacyV1RowCount).toBe(0);
+        expect(readiness.reason).toMatch(/malformed or unsupported/);
+      },
+    );
   });
 
   describe('schema baseline', () => {

@@ -293,10 +293,10 @@ describe('Learn→Detect live refresh (无需重启)', () => {
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
-  it('FP 权重衰减 (×0.8) 后,词从高精度降回 ambiguous(自然降级机制)', () => {
-    // weight 0.8 → FP 后 0.64 (< HIGH_PRECISION_LEARNED_WEIGHT 0.7)
+  it('历史静态低权重的学习词仍是 ambiguous，不自动改变权重', () => {
+    // A previously stored weight remains static; no feedback writer changes it.
     saveCorrectionKeywordStore(stateDir, makeStore([
-      { term: '又搞砸了', weight: 0.8 * 0.8, source: 'llm', addedAt: new Date().toISOString() },
+      { term: '又搞砸了', weight: 0.64, source: 'llm', addedAt: new Date().toISOString() },
     ]));
     const live = createLiveSignalKeywordStore(makeMockWctx(stateDir) as never);
     expect(live.resolve().terms['又搞砸了']?.precision).toBe('ambiguous');

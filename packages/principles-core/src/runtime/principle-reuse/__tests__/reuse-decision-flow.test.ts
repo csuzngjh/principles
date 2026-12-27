@@ -991,11 +991,11 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       const bridge=new PainSignalBridge({stateManager,runner:{run:async()=>{throw Error('must not rediagnose')}},intakeService:intake,ledgerAdapter:adapter,autoIntakeEnabled:true});
       const initial=await intake.intake(candidateId);
       if(mode==='pending-evidence'){
-        // #3306: an exact normalized-text duplicate never reaches the semantic
-        // hook — exact reuse appends the same durable evidence against the
-        // existing principle and refuses with reuse_selected, so the replay
-        // still reads the resolution without rerunning the model.
+        // B1 now bypasses semantic scoring on an exact match (#3306), but
+        // the same durable evidence still exists before worker consumption.
         expect(initial).toMatchObject({outcome:'refused',reason:'reuse_selected',selectedPrincipleId:p.id});
+        expect(calls).toBe(0);
+        expect((await stateManager.getCandidate(candidateId))?.status).toBe('pending');
         expect(loadLedger(stateDir).tree.principles[p.id]?.reuseEvidence).toHaveLength(1);
       } else {
         expect(initial).toMatchObject({outcome:'refused',reason:'reuse_pending_owner'});

@@ -256,7 +256,7 @@ describe('CORR-05: 200-term limit', () => {
 // PRI-9xx: cap is a budget, not a freeze — least valuable learned term is evicted
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('CORR-05b: eviction at the cap keeps learning alive', () => {
+describe('CORR-05b: cap refuses additions without automatic retirement', () => {
   const kw = (over: Partial<{ term: string; weight: number; source: 'seed' | 'llm' | 'user'; addedAt: string; truePositiveCount: number; falsePositiveCount: number }>) => ({
     term: 't',
     weight: 0.5,
@@ -274,222 +274,60 @@ describe('CORR-05b: eviction at the cap keeps learning alive', () => {
     return Array.from({ length: MAX_CORRECTION_KEYWORDS - extra }, (_, i) => kw({ term: `fill-${i}` }));
   }
 
-  it('evicts the least valuable llm term instead of throwing, and reports it', () => {
-    fillStore([
-      ...atCap(3),
-      kw({ term: 'proven-noise', weight: 0.4, falsePositiveCount: 2 }),
-      kw({ term: 'never-confirmed', weight: 0.3 }),
-      kw({ term: 'proven-useful', weight: 0.2, truePositiveCount: 4 }),
-    ]);
+  it.each([
+    [200, 'llm'], [201, 'llm'], [205, 'seed'], [372, 'llm'], [372, 'user'],
+  ] as const)('rejects ADD at %i terms (%s) without writes or eviction', (count, source) => {
+    fillStore(Array.from({ length: count }, (_, i) => kw({ term: `fill-${i}`, source })));
     const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-
-    const evicted = learner.add({ term: 'new-term', weight: 0.6, source: 'llm' });
-
-    // 顺序：先出「有 FP 无 TP」的实证噪声，再出「从未被确认」的，最后才是有效词
-    expect(evicted).toEqual(['proven-noise']);
-    const terms = learner.getStore().keywords.map(k => k.term);
-    expect(terms).not.toContain('proven-noise');
-    expect(terms).toContain('proven-useful');
-    expect(terms).toContain('new-term');
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-  });
-
-  it('evicts the never-confirmed term with the lowest weight and oldest addition', () => {
-    fillStore([
-      ...atCap(2),
-      kw({ term: 'cheap-old', weight: 0.2, addedAt: '2026-01-01T00:00:00Z' }),
-      kw({ term: 'cheap-new', weight: 0.2, addedAt: '2026-09-01T00:00:00Z' }),
-    ]);
-    const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.add({ term: 'x', weight: 0.5, source: 'llm' })).toEqual(['cheap-old']);
-  });
-
-  it('never evicts seed or user terms — only learned ones compete', () => {
-    fillStore([
-      kw({ term: 'seed-term', source: 'seed', weight: 0.1 }),
-      kw({ term: 'user-term', source: 'user', weight: 0.1 }),
-      ...atCap(2),
-    ]);
-    const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-
-    const evicted = learner.add({ term: 'x', weight: 0.5, source: 'llm' });
-
-    const terms = learner.getStore().keywords.map(k => k.term);
-    expect(terms).toContain('seed-term');
-    expect(terms).toContain('user-term');
-    expect(evicted.length).toBeGreaterThan(0);
-    expect(evicted).not.toContain('seed-term');
-    expect(evicted).not.toContain('user-term');
-  });
-
-  it('still refuses to grow when the store holds nothing the learning may evict', () => {
-    fillStore(Array.from({ length: MAX_CORRECTION_KEYWORDS }, (_, i) => kw({ term: `s-${i}`, source: 'seed' })));
-    const learner = new CorrectionCueLearner(tempDir());
-    expect(() => learner.add({ term: 'new', weight: 0.5, source: 'llm' })).toThrow(
-      'Correction keyword store limit reached (200 terms)',
-    );
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-  });
-
-  // ── PRI-2053: 超额库存的有界渐进收敛 ──────────────────────────────────────
-  // 历史遗留的超额库（如 372/200）在旧实现下每次 ADD 只是等量替换（先删一个
-  // 再加一个），数量永不下降；一次清空又会无逐词证据地批量删除历史学习成果。
-  // 收敛必须是有界的、按同一 tier 排序的、且只动 llm 词。
-
-  it('PRI-2053: an oversized store shrinks on every ADD instead of being replaced one-for-one', () => {
-    fillStore(Array.from({ length: 372 }, (_, i) => kw({ term: `over-${i}` })));
-    const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.getStore().keywords).toHaveLength(372);
-
-    let previous = learner.getStore().keywords.length;
-    for (let round = 0; round < 5; round++) {
-      const evicted = learner.add({ term: `new-${round}`, weight: 0.5, source: 'llm' });
-      const now = learner.getStore().keywords.length;
-      expect(evicted.length).toBeGreaterThanOrEqual(2); // 腾位 + 至少一步收敛
-      expect(now).toBeLessThan(previous);               // 净减少（旧实现恒为 0）
-      previous = now;
+    const before = structuredClone(learner.getStore());
+    for (let i = 0; i < 5; i++) {
+      expect(() => learner.add({ term: `new-${i}`, weight: 0.5, source: 'llm' })).toThrow('Correction keyword store limit reached (200 terms)');
+      expect(learner.getStore()).toEqual(before);
     }
-    expect(previous).toBe(372 - 4 * 5); // 每轮净 -4（淘汰 5、加入 1）
-  });
-
-  it('PRI-2053: convergence reaches the cap and stops there', () => {
-    fillStore(Array.from({ length: 205 }, (_, i) => kw({ term: `over-${i}` })));
-    const learner = new CorrectionCueLearner(tempDir());
-
-    let guard = 0;
-    while (learner.getStore().keywords.length > MAX_CORRECTION_KEYWORDS && guard < 100) {
-      learner.add({ term: `new-${guard}`, weight: 0.5, source: 'llm' });
-      guard += 1;
-    }
-
-    expect(learner.getStore().keywords.length).toBe(MAX_CORRECTION_KEYWORDS);
-    expect(guard).toBeLessThan(100);
-  });
-
-  it('PRI-2053 boundary 199 → ADD evicts nothing', () => {
-    fillStore(Array.from({ length: 199 }, (_, i) => kw({ term: `fill-${i}` })));
-    const learner = new CorrectionCueLearner(tempDir());
-
-    const evicted = learner.add({ term: 'new', weight: 0.5, source: 'llm' });
-
-    expect(evicted).toEqual([]);
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-  });
-
-  it('PRI-2053 boundary 200 → ADD evicts exactly one (historical behaviour preserved)', () => {
-    fillStore(Array.from({ length: MAX_CORRECTION_KEYWORDS }, (_, i) => kw({ term: `fill-${i}` })));
-    const learner = new CorrectionCueLearner(tempDir());
-
-    const evicted = learner.add({ term: 'new', weight: 0.5, source: 'llm' });
-
-    expect(evicted).toHaveLength(1);
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-  });
-
-  it('PRI-2053 boundary 201 → ADD converges back to the cap', () => {
-    fillStore(Array.from({ length: 201 }, (_, i) => kw({ term: `fill-${i}` })));
-    const learner = new CorrectionCueLearner(tempDir());
-
-    const evicted = learner.add({ term: 'new', weight: 0.5, source: 'llm' });
-
-    expect(evicted).toHaveLength(2);
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-  });
-
-  it('PRI-2053: an oversized all-seed store refuses to grow and mutates nothing (atomic failure)', () => {
-    fillStore(Array.from({ length: 205 }, (_, i) => kw({ term: `s-${i}`, source: 'seed' })));
-    const learner = new CorrectionCueLearner(tempDir());
-
-    expect(() => learner.add({ term: 'new', weight: 0.5, source: 'llm' })).toThrow(
-      'Correction keyword store limit reached (200 terms)',
-    );
-    // 失败不得先删除旧词再留下半成品状态
-    expect(learner.getStore().keywords).toHaveLength(205);
-  });
-
-  it('PRI-2053: at the exact cap a single learned term can still be replaced', () => {
-    fillStore([
-      ...Array.from({ length: 199 }, (_, i) => kw({ term: `owner-${i}`, source: 'seed' })),
-      kw({ term: 'one-llm' }),
-    ]);
-    const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.add({ term: 'replacement', weight: 0.5, source: 'llm' })).toEqual(['one-llm']);
-    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
-    expect(learner.getStore().keywords.some(k => k.term === 'owner-0')).toBe(true);
-    expect(learner.getStore().keywords.some(k => k.term === 'replacement')).toBe(true);
-  });
-
-  it('PRI-2053: oversized with one llm term rejects ADD rather than stalling convergence', () => {
-    fillStore([
-      ...Array.from({ length: 200 }, (_, i) => kw({ term: `owner-${i}`, source: i % 2 ? 'user' : 'seed' })),
-      kw({ term: 'last-llm', truePositiveCount: 5 }),
-    ]);
-    const learner = new CorrectionCueLearner(tempDir());
-    const before = structuredClone(learner.getStore().keywords);
-    expect(() => learner.add({ term: 'replacement', weight: 0.5, source: 'llm' })).toThrow(
-      'Correction keyword store limit reached (200 terms)',
-    );
-    expect(learner.getStore().keywords).toEqual(before);
     expect(vi.mocked(fs.writeFileSync)).not.toHaveBeenCalled();
   });
 
-  it('PRI-2053: oversized with two llm terms converges and retains Owner terms', () => {
+  it('preserves all historical tiers, weights, timestamps and Owner terms in a mixed full store', () => {
     fillStore([
-      ...Array.from({ length: 199 }, (_, i) => kw({ term: `owner-${i}`, source: 'seed' })),
-      kw({ term: 'noise', falsePositiveCount: 3 }),
-      kw({ term: 'unconfirmed' }),
+      ...atCap(5),
+      kw({ term: 'noise', weight: 0.4, falsePositiveCount: 3 }),
+      kw({ term: 'silent', weight: 0.2, addedAt: '2026-09-01T00:00:00Z' }),
+      kw({ term: 'useful', truePositiveCount: 5 }),
+      kw({ term: 'seed-term', source: 'seed', weight: 0.1 }),
+      kw({ term: 'owner-term', source: 'user', weight: 0.1 }),
     ]);
     const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.add({ term: 'replacement', weight: 0.5, source: 'llm' }))
-      .toEqual(['noise', 'unconfirmed']);
-    const terms = learner.getStore().keywords.map(k => k.term);
-    expect(terms).toHaveLength(MAX_CORRECTION_KEYWORDS);
-    expect(terms).toContain('owner-0');
-    expect(terms).toContain('owner-198');
-    expect(terms).toContain('replacement');
-  });
-
-  it('PRI-2053: extreme oversize with one llm term remains unchanged on refusal', () => {
-    fillStore([
-      ...Array.from({ length: 371 }, (_, i) => kw({ term: `owner-${i}`, source: 'user' })),
-      kw({ term: 'last-llm' }),
-    ]);
-    const learner = new CorrectionCueLearner(tempDir());
+    const before = structuredClone(learner.getStore());
     expect(() => learner.add({ term: 'replacement', weight: 0.5, source: 'llm' })).toThrow();
-    expect(learner.getStore().keywords).toHaveLength(372);
-    expect(learner.getStore().keywords.some(k => k.term === 'last-llm')).toBe(true);
-    expect(learner.getStore().keywords.some(k => k.term === 'replacement')).toBe(false);
+    expect(learner.getStore()).toEqual(before);
+    expect(vi.mocked(fs.writeFileSync)).not.toHaveBeenCalled();
   });
 
-  it('PRI-2053: convergence evicts worst-first and never touches seed/user', () => {
+  it.each([200, 201, 205, 372])('only explicit removal creates room in a %i term store', count => {
     fillStore([
-      ...Array.from({ length: 202 }, (_, i) => kw({ term: `fill-${i}` })),
-      kw({ term: 'seed-term', source: 'seed' }),
-      kw({ term: 'user-term', source: 'user' }),
-      kw({ term: 'proven-noise', weight: 0.4, falsePositiveCount: 2 }),
-      kw({ term: 'never-confirmed', weight: 0.05 }),
-      kw({ term: 'proven-useful', weight: 0.9, truePositiveCount: 3 }),
+      ...Array.from({ length: count - 1 }, (_, i) => kw({ term: `owner-${i}`, source: 'user' })),
+      kw({ term: 'one-llm', truePositiveCount: 5 }),
     ]);
     const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.getStore().keywords).toHaveLength(207);
+    const before = structuredClone(learner.getStore());
+    expect(() => learner.add({ term: 'replacement', weight: 0.5, source: 'llm' })).toThrow();
+    expect(learner.getStore()).toEqual(before);
+    expect(learner.remove('one-llm')).toBe(true);
+    for (let i = 0; learner.getStore().keywords.length >= MAX_CORRECTION_KEYWORDS; i++) {
+      expect(learner.remove(`owner-${i}`)).toBe(true);
+    }
+    expect(learner.add({ term: 'replacement', weight: 0.5, source: 'llm' })).toEqual([]);
+    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
+    expect(learner.find('replacement')?.source).toBe('llm');
+  });
 
-    const evicted = learner.add({ term: 'new', weight: 0.5, source: 'llm' });
-
-    // over = 7 → budget = min(8, 5) = 5：完整列表（不是只记最后一个）
-    expect(evicted).toHaveLength(5);
-    expect(evicted[0]).toBe('proven-noise');    // tier 0：有 FP 无 TP
-    expect(evicted[1]).toBe('never-confirmed'); // tier 1：最低权
-    expect(evicted).not.toContain('seed-term');
-    expect(evicted).not.toContain('user-term');
-
-    const terms = learner.getStore().keywords.map(k => k.term);
-    expect(terms).not.toContain('proven-noise');
-    expect(terms).toContain('proven-useful');
-    expect(terms).toContain('seed-term');
-    expect(terms).toContain('user-term');
-    expect(learner.getStore().keywords).toHaveLength(203);
+  it('allows ADD at 199 without replacing any existing cue', () => {
+    fillStore(Array.from({ length: 199 }, (_, i) => kw({ term: `fill-${i}` })));
+    const learner = new CorrectionCueLearner(tempDir());
+    const before = structuredClone(learner.getStore().keywords);
+    expect(learner.add({ term: 'new', weight: 0.5, source: 'llm' })).toEqual([]);
+    expect(learner.getStore().keywords.slice(0, 199)).toEqual(before);
+    expect(learner.getStore().keywords).toHaveLength(MAX_CORRECTION_KEYWORDS);
   });
 });
 
@@ -518,19 +356,20 @@ describe('CORR-06: one term-identity rule for read and write', () => {
     const learner = new CorrectionCueLearner(tempDir());
     expect(learner.updateWeight('优化来优化去', 0.8)).toBe(false);
     expect(learner.remove('优化来优化去')).toBe(false);
-    expect(learner.recordTruePositive('不存在')).toBe(false);
-    expect(learner.recordFalsePositive('不存在')).toBe(false);
     expect(learner.find('不存在')).toBeUndefined();
     expect(learner.find('  搞错了 ')).toMatchObject({ term: '搞错了' });
   });
 
-  it('records TP/FP evidence with the same rule', () => {
+  it('preserves historical counts across explicit edits and exposes no legacy feedback writer', () => {
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({
+      keywords: [{ term: '搞错了', weight: 0.5, source: 'llm', addedAt: '2026-01-01T00:00:00Z', truePositiveCount: 2, falsePositiveCount: 3 }],
+      version: 1,
+    }));
     const learner = new CorrectionCueLearner(tempDir());
-    expect(learner.recordTruePositive('搞错了')).toBe(true);
-    expect(learner.getStore().keywords[0].truePositiveCount).toBe(1);
-    expect(learner.recordFalsePositive(' 搞错了')).toBe(true);
-    expect(learner.getStore().keywords[0].falsePositiveCount).toBe(1);
-    expect(learner.getStore().keywords[0].weight).toBeCloseTo(0.4);
+    expect(learner.updateWeight(' 搞错了 ', 0.7)).toBe(true);
+    expect(learner.find('搞错了')).toMatchObject({ weight: 0.7, truePositiveCount: 2, falsePositiveCount: 3 });
+    expect(learner).not.toHaveProperty('recordTruePositive');
+    expect(learner).not.toHaveProperty('recordFalsePositive');
   });
 });
 
@@ -623,8 +462,7 @@ describe('CORR-08: store is validated on read, never blind-cast', () => {
     }
   });
 
-  it('rejects a tampered non-integer TP count instead of trusting it', () => {
-    // host-runtime 用 TP>=3 把 llm 词升进 high 确定性路径，3.1 这类值必须出局。
+  it('keeps a valid static cue while discarding a tampered historical count', () => {
     const store = readStore(
       JSON.stringify({
         keywords: [
@@ -637,7 +475,9 @@ describe('CORR-08: store is validated on read, never blind-cast', () => {
         lastOptimizedAt: '2026-01-01T00:00:00Z',
       }),
     );
-    expect(store.keywords).toHaveLength(0);
+    expect(store.keywords).toHaveLength(1);
+    expect(store.keywords[0]).toMatchObject({ term: '又错了', weight: 0.5 });
+    expect(store.keywords[0].truePositiveCount).toBeUndefined();
   });
 
   it('falls back to the seed store when keywords is not an array', () => {

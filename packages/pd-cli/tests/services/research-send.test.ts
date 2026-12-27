@@ -218,12 +218,16 @@ it('charges both L2 turns and binds read_principles results to the next SDK requ
     .mockImplementation(()=>{throw new Error('unexpected extra send')});
   const adapter = w.resolve(true);
   expect(adapter.constructor.name).toBe('L2AgentLoopAdapter');
+  const {systemPrompt} = new DreamerPromptBuilder().buildPrompt({
+    taskId:'task-dreamer-1',contextHash:'fixture',contextRefs:['ref-1'],predecessorOutput:{},
+  });
   const handle = await adapter.startRun({agentSpec:{agentId:'dreamer',schemaVersion:'v1'},taskRef:{taskId:'task-dreamer-1'},
-    inputPayload:'fixture',contextItems:[],outputSchemaRef:'dreamer-output',timeoutMs:10000});
+    systemPrompt,inputPayload:'fixture',contextItems:[],outputSchemaRef:'dreamer-output',timeoutMs:10000});
   expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(candidate);
   expect(transport).toHaveBeenCalledTimes(2);
   const second=JSON.parse(transport.mock.calls[1][1].body);
   expect(second.messages).toContainEqual(expect.objectContaining({role:'tool',tool_call_id:'call_read_principles'}));
+  expect(second.messages[0]?.content).toContain('MODEL OUTPUT CONTRACT (V2.2) — omit valid, taskId, generatedAt and sourcePainId (runner-owned):');
   expect(second.messages[0]?.content).toContain('submit your final candidates and contextRefs. The runner supplies the envelope.');
   expect(second.messages[0]?.content).not.toContain('submit your final DreamerOutputV1');
   const result = second.messages.find((m:{role:string}) => m.role === 'tool');

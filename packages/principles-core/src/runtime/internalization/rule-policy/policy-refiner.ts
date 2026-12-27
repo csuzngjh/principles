@@ -24,7 +24,11 @@ import { STRICTNESS_TRIGGER_BUDGETS, type FactRequest, type WorkspaceStrictness 
 export const PolicyRefinerOutputSchema = Type.Union([
   Type.Object({
     kind: Type.Literal('revision'),
-    policy: RulePolicyModelOutputSchema,
+    policy: Type.Object({
+      trigger: RulePolicyModelOutputSchema.properties.trigger,
+      obligation: RulePolicyModelOutputSchema.properties.obligation,
+      additionalTests: Type.Optional(Type.Array(RulePolicyModelOutputSchema.properties.tests.items)),
+    }, { additionalProperties: false }),
     changeSummary: Type.String({ minLength: 1 }),
     evidenceUsed: Type.Array(Type.String({ minLength: 1 })),
     suggestedEnforcement: Type.Union([Type.Object({
@@ -43,8 +47,14 @@ export const PolicyRefinerOutputSchema = Type.Union([
   }),
 ]);
 
+interface PolicyRefinerProposal {
+  readonly trigger: Record<string, unknown>;
+  readonly obligation: Record<string, unknown>;
+  readonly additionalTests?: readonly unknown[];
+}
+
 export type PolicyRefinerOutput =
-  | { readonly kind: 'revision'; readonly policy: Record<string, unknown>; readonly changeSummary: string; readonly evidenceUsed: readonly string[]; readonly suggestedEnforcement: Record<string, unknown> | null }
+  | { readonly kind: 'revision'; readonly policy: PolicyRefinerProposal; readonly changeSummary: string; readonly evidenceUsed: readonly string[]; readonly suggestedEnforcement: Record<string, unknown> | null }
   | { readonly kind: 'no_change'; readonly reason: string; readonly factRequest: FactRequest | null };
 
 export interface PolicyRefinerLabelCase {
@@ -156,25 +166,36 @@ What to do:
 7. Do not remove or weaken any test. You may add tests that capture the cause you fixed.
 
 Output exactly one JSON object:
-{"kind":"revision","policy":{...full RulePolicyV2...},"changeSummary":"one or two sentences in the Owner's language describing what changed and why","evidenceUsed":["decision or label ids"],"suggestedEnforcement":{...}|null}
+{"kind":"revision","policy":{"trigger":{...},"obligation":{...},"additionalTests":[...]},"changeSummary":"one or two sentences in the Owner's language describing what changed and why","evidenceUsed":["decision or label ids"],"suggestedEnforcement":{...}|null}
 or
 {"kind":"no_change","reason":"...","factRequest":{"observe":"...","why":"...","possibleSource":"..."}|null}
 
-Revision round (only when PD returns a report): PD ran your version. Fix the cause of any failed test; never edit or drop a labeled case. Return the full policy again.
+For a revision, return complete trigger and obligation objects, even when unchanged. additionalTests contains ONLY genuinely new tests with new IDs; omit it or return [] if there are none. PD preserves all existing rule tests and the current rule's version, principleId, appliesTo, exemptions, messages and enforcement. Do not return or edit those fields.
+
+Revision round (only when PD returns a report): PD ran your version. Fix the cause of any failed test; never edit or drop a labeled case. Return the complete proposed trigger, obligation and all proposed additionalTests relative to the original currentRule, not an incremental patch to a failed proposal.
 `;
 }
 
-/** Validate only the outer Refiner union. `policy` remains unknown until validateRulePolicyV2. */
+/** Validate the Refiner proposal boundary; the assembled V2 still passes validateRulePolicyV2. */
 export function validatePolicyRefinerOutput(output: unknown): { readonly ok: true; readonly output: PolicyRefinerOutput } | { readonly ok: false; readonly errors: readonly string[] } {
   if (!rec(output)) return { ok: false, errors: ['output must be an object'] };
   if (output.kind === 'revision') {
     const unknown = Object.keys(output).filter((key) => !['kind', 'policy', 'changeSummary', 'evidenceUsed', 'suggestedEnforcement'].includes(key));
     if (unknown.length > 0) return { ok: false, errors: [`unknown fields: ${unknown.join(',')}`] };
     if (!rec(output.policy)) return { ok: false, errors: ['policy must be an object'] };
+    const unknownPolicy = Object.keys(output.policy).filter((key) => !['trigger', 'obligation', 'additionalTests'].includes(key));
+    if (unknownPolicy.length > 0) return { ok: false, errors: [`unknown policy proposal fields: ${unknownPolicy.join(',')}`] };
+    if (!rec(output.policy.trigger) || !rec(output.policy.obligation)) return { ok: false, errors: ['policy.trigger and policy.obligation must be complete objects'] };
+    if (Object.hasOwn(output.policy, 'additionalTests') && !Array.isArray(output.policy.additionalTests)) return { ok: false, errors: ['policy.additionalTests must be an array'] };
+    const policy: PolicyRefinerProposal = {
+      trigger: output.policy.trigger,
+      obligation: output.policy.obligation,
+      ...(Array.isArray(output.policy.additionalTests) ? { additionalTests: output.policy.additionalTests } : {}),
+    };
     if (!text(output.changeSummary)) return { ok: false, errors: ['changeSummary must be a non-empty string'] };
     if (!Array.isArray(output.evidenceUsed) || !output.evidenceUsed.every((item) => typeof item === 'string' && item.length > 0)) return { ok: false, errors: ['evidenceUsed must be an array of non-empty strings'] };
     if (output.suggestedEnforcement !== null && !rec(output.suggestedEnforcement)) return { ok: false, errors: ['suggestedEnforcement must be an object or null'] };
-    return { ok: true, output: { kind: 'revision', policy: output.policy, changeSummary: output.changeSummary, evidenceUsed: output.evidenceUsed, suggestedEnforcement: output.suggestedEnforcement } };
+    return { ok: true, output: { kind: 'revision', policy, changeSummary: output.changeSummary, evidenceUsed: output.evidenceUsed, suggestedEnforcement: output.suggestedEnforcement } };
   }
   if (output.kind === 'no_change') {
     const unknown = Object.keys(output).filter((key) => !['kind', 'reason', 'factRequest'].includes(key));

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { computeEffectivePdConfig } from '@principles/core/runtime';
 import { SqliteModeDeclarationStore } from '@principles/core/runtime/internalization/rule-policy-modes';
@@ -55,6 +56,41 @@ describe('isDecisionRegistrationEnabledForHost', () => {
 });
 
 describe('registerModeDeclaration', () => {
+  it('registers native V2 in the same and a new OpenClaw session despite a retired V1 row', async () => {
+    const db = workspace.connection.getDb();
+    const projectRoot = fs.realpathSync.native(workspace.project);
+    const legacy = '{"acts":{"scope":{"inScope":["src/a.ts"],"outOfScope":[]}},"mode":"plan","situation":{"class":"substantial","reason":"before V2"},"version":1}';
+    db.prepare(`
+      INSERT INTO mode_declarations (record_kind, host_kind, project_workspace_path, host_session_id,
+        revision, content_json, content_digest, act_ids_json, scope_json, situation_class,
+        cross_check_json, act_registry_version, actor_kind, recorded_at)
+      VALUES ('declaration','openclaw',?,'sess-old',1,?,?,'["scope"]','["src/a.ts"]','substantial','{}',1,'host_agent',?)
+    `).run(projectRoot, legacy, createHash('sha256').update(legacy).digest('hex'), new Date('2026-12-25T10:00:00.000Z').toISOString());
+    const readOld = () => db.prepare("SELECT * FROM mode_declarations WHERE host_session_id='sess-old' AND revision=1").get();
+    const old = readOld();
+    const store = new SqliteModeDeclarationStore(workspace.connection);
+    expect(store.listForSession('openclaw', projectRoot, 'sess-old')).toEqual([]);
+    for (const [sessionId, revision] of [['sess-old', 2], ['sess-new', 1]] as const) {
+      const source = {
+        invocationKey: digestDecisionRegistrationInput(['openclaw', 'installation', sessionId, 'turn', 'call']),
+        requestDigest: digestDecisionRegistrationInput(VALID_INPUT),
+      };
+      const args = {
+        connection: workspace.connection, host: 'openclaw' as const, projectRoot, sessionId, input: VALID_INPUT,
+        source, crossCheckOverride: async () => ({ acts: {} }),
+      };
+      const first = await registerModeDeclaration(args);
+      expect(first).toMatchObject({ status: 'registered', revision });
+      const replay = await registerModeDeclaration(args);
+      expect(replay).toMatchObject({ status: 'registered', revision });
+      expect(store.listForSession('openclaw', projectRoot, sessionId)).toEqual([
+        expect.objectContaining({ revision, declaration: expect.objectContaining({ version: 2 }) }),
+      ]);
+    }
+    expect(readOld()).toEqual(old);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM mode_declarations').get()).toEqual({ n: 3 });
+  });
+
   it('fails closed with schema_not_ready when provenance columns are missing', async () => {
     const db = workspace.connection.getDb();
     db.exec('DROP TABLE IF EXISTS mode_declarations');

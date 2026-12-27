@@ -67,9 +67,33 @@ test.describe('RuleCode Owner live-decision safety journey', () => {
     await expect(shadowReview).toContainText(/Failed|未通过/);
     await expect(shadowReview).toContainText(/Promotion controls are disabled|拥有者决策功能尚未开放/);
 
+    // Pause reloads the whole activation list. Observe the successor generation's
+    // browser requests before the mutation so a fast lazy load cannot be missed.
+    const oldShadowReview = await shadowReview.elementHandle();
+    let activationReloadSeen = false;
+    let liveReviewRequestSeen = false;
+    const reloadResponse = page.waitForResponse(response => {
+      if (response.request().method() !== 'GET' || new URL(response.url()).pathname !== '/api/activations') return false;
+      activationReloadSeen = true;
+      return true;
+    });
+    const liveReviewRequest = page.waitForRequest(req => {
+      if (!activationReloadSeen || req.method() !== 'GET'
+        || new URL(req.url()).pathname !== '/api/activations/act-rule-live-e2e/owner-review') return false;
+      liveReviewRequestSeen = true;
+      return true;
+    });
     const pauseResponse = page.waitForResponse(response => response.url().endsWith('/api/activations/emergency-pause'));
     await page.getByTestId('activation-pause-all').click();
     expect((await pauseResponse).status()).toBe(200);
+    expect((await reloadResponse).status()).toBe(200);
+    await expect.poll(() => oldShadowReview.evaluate(node => node.isConnected)).toBe(false);
+    await oldShadowReview.dispose();
+    await expect(page.getByTestId('activation-global-paused')).toBeVisible();
+    // The deep-linked shadow panel scrolls when its new review arrives. Wait
+    // for that successor panel before moving to the separate live card.
+    await expect(shadowReview).toBeVisible({ timeout: 12_000 });
+    await expect(shadowReview).toBeInViewport();
 
     const pausedReview = await request.get('/api/activations/act-rule-shadow-e2e/owner-review');
     expect(pausedReview.status()).toBe(200);
@@ -79,11 +103,18 @@ test.describe('RuleCode Owner live-decision safety journey', () => {
       data: { activation: { activationId: 'act-rule-shadow-e2e' }, globalPause: { status: 'paused' } },
     });
 
-    // The card can be visible without its lazy owner-review panel intersecting
-    // the viewport. Scroll to the observed panel, not just the card header.
+    // Visibility alone is not viewport intersection. Scroll the current lazy
+    // surface until its browser GET actually starts; only harmless scrolling
+    // is polled, never the irreversible pause or emergency action.
     const liveReview = liveCard.getByTestId('owner-review-act-rule-live-e2e');
     const liveReviewLoading = liveCard.getByText(/Loading safety evidence|正在加载安全证据/);
-    await liveReview.or(liveReviewLoading).scrollIntoViewIfNeeded();
+    const liveSurface = liveReview.or(liveReviewLoading);
+    await expect.poll(async () => {
+      if (!liveReviewRequestSeen) await liveSurface.scrollIntoViewIfNeeded();
+      return liveReviewRequestSeen;
+    }).toBe(true);
+    const liveResponse = await (await liveReviewRequest).response();
+    expect(liveResponse?.status()).toBe(200);
     await expect(liveReview).toBeVisible({ timeout: 12_000 });
     const emergencyButton = liveReview.getByRole('button', { name: /Emergency deactivate|紧急停用/ });
     await expect(emergencyButton).toBeEnabled();
