@@ -135,6 +135,13 @@ export class KeywordOptimizationService {
             }
             case 'update': {
               if (update.weight === undefined) break;
+              // §5.4: a manually authored Owner cue is not model-editable.
+              // The direct learner API and confirmed real-time feedback are
+              // intentionally unchanged; this guard belongs at the observer.
+              if (existing?.source === 'user') {
+                this.logger?.debug?.('[KeywordOptimizationService] UPDATE skipped: manually authored Owner cue is not model-editable.');
+                break;
+              }
               // A false return means the term vanished between find() and the
               // write (cap eviction race): audit nothing, report the skip.
               if (!learner.updateWeight(term, update.weight)) {
