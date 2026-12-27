@@ -5,7 +5,7 @@ import { execFileSync } from 'child_process';
 import { logger } from '../utils/logger.js';
 import { getPdDir, getPdRuntimeDir, getPluginExtDir, getInstalledPluginDir, getInstalledPdCliDir, getInstalledBinDir, getInstalledConsoleDir, isWindows } from '../mvp-config.js';
 import { applySkillLanguageSelection, type SkillLanguage } from '../skill-language.js';
-import { activeHostTarget, installsOpenClaw, pluginInstallDirs } from './host-target.js';
+import { deploysOpenClawPayload, pluginInstallDirs } from './host-target.js';
 import { execNpm, legacyNpmInstallEnabled, activePayloadMode, prepareComponentDependencies } from './payload-dependencies.js';
 import { isRecord } from './primitives.js';
 
@@ -209,7 +209,7 @@ function describeRestoredEntryGap(entry: string, gaps: string[]): void {
 export function describeRestoredStateGaps(): string[] {
   const gaps: string[] = [];
   for (const requirement of restoredTreeRequirements()) {
-    if (requirement.openClawOnly && !installsOpenClaw(activeHostTarget)) continue;
+    if (requirement.openClawOnly && !deploysOpenClawPayload()) continue;
     if (!describeRestoredDirGap(requirement.dir, gaps)) continue;
     for (const entry of requirement.entries) {
       describeRestoredEntryGap(path.join(requirement.dir, entry), gaps);
@@ -247,6 +247,15 @@ export async function installPluginToStaging(pluginDir: string, language: SkillL
     const selection = applySkillLanguageSelection(targetDir, language);
     if (!selection.applied) {
       logger.warn(`Skill language "${language}" not applied at ${targetDir} (${selection.note ?? 'unknown'}) — published skills stay at the manifest default`);
+    }
+  }
+  // A successful host-config refresh is not proof its physical plugin was
+  // updated. Compare the two entry-point files before the runtime can commit.
+  if (deploysOpenClawPayload()) {
+    for (const entry of ['package.json', path.join('dist', 'bundle.js')]) {
+      const shared = await fse.readFile(path.join(getInstalledPluginDir(), entry));
+      const extension = await fse.readFile(path.join(getPluginExtDir(), entry));
+      if (!shared.equals(extension)) throw new Error(`OpenClaw extension payload does not match the deployed runtime plugin: ${entry}`);
     }
   }
 }

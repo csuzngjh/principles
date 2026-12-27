@@ -681,7 +681,7 @@ jobs:
 
       - name: Run real Windows worker scan tests
         working-directory: packages/create-principles-disciple
-        run: npx vitest run --config vitest.config.ts tests/service-host-provisioning.test.ts
+        run: npx vitest run --config vitest.config.ts tests/service-host-provisioning.test.ts tests/openclaw-sibling-payload-refresh.test.ts
 
   skill-render-contract:
     name: Test skill render contract
