@@ -104,10 +104,11 @@ function namespacedMeta(sessionId: string, toolCallId: string, submissionTurnId?
 }
 
 describe('assembleDecisionCapability — config gating & degradation (M1)', () => {
-  it('enables all three supported hosts when the legacy decisionRegistration field is absent', async () => {
+  it('enables both MCP hosts when the legacy decisionRegistration field is absent', async () => {
     const ws = await createTempWorkspace();
     try {
-      for (const host of ['codex', 'workbuddy', 'openclaw'] as const) {
+      expect(assembleDecisionCapability(ws, 'openclaw').capability).toBeUndefined();
+      for (const host of ['codex', 'workbuddy'] as const) {
         const res = assembleDecisionCapability(ws, host);
         expect(res.ok).toBe(true);
         expect(res.capability?.host).toBe(host);
@@ -140,10 +141,11 @@ describe('assembleDecisionCapability — config gating & degradation (M1)', () =
     }
   });
 
-  it('enables all 3/3 hosts when all three are listed', async () => {
+  it('enables only MCP hosts when all three are listed', async () => {
     const ws = await createTempWorkspace({ enabledHosts: ['codex', 'workbuddy', 'openclaw'] });
     try {
-      for (const host of ['codex', 'workbuddy', 'openclaw'] as const) {
+      expect(assembleDecisionCapability(ws, 'openclaw').capability).toBeUndefined();
+      for (const host of ['codex', 'workbuddy'] as const) {
         const res = assembleDecisionCapability(ws, host);
         expect(res.ok).toBe(true);
         expect(res.capability?.host).toBe(host);
@@ -338,48 +340,20 @@ describe('assembleDecisionCapability — host identity verification (M2, M3)', (
     }
   });
 
-  it('OpenClaw: direct commit with host-context+attestation; refuses absent _meta (NO pending_host_confirmation)', async () => {
+  it('never lists a second decision tool for the native OpenClaw adapter', async () => {
     const ws = await createTempWorkspace();
     const assembled = assembleDecisionCapability(ws, 'openclaw');
     const handle = createPdMcpServer({
       workspaceDir: ws,
       host: 'openclaw',
-      enableDecisionTool: true,
+      enableDecisionTool: assembled.capability !== undefined,
       decisionCapability: assembled.capability,
     });
     const client = new Client({ name: 'oc-dec-test', version: '1' });
     const [a, b] = InMemoryTransport.createLinkedPair();
     try {
       await Promise.all([client.connect(a), handle.mcpServer.connect(b)]);
-
-      // Absent _meta → refused (never pending_host_confirmation)
-      const absent = await client.callTool({ name: DECISION_TOOL_NAME, arguments: REVIEW_INPUT });
-      expect(absent.isError).toBe(true);
-      expect(absent.structuredContent).toMatchObject({ status: 'refused', reason: 'identity_unverified' });
-      expect((absent.structuredContent as { status: string }).status).not.toBe('pending_host_confirmation');
-      expect(readModeDeclarations(ws)).toEqual([]);
-
-      // Direct commit with pd.host-context.v1 + matching attestation → registered
-      attestHostDecisionInvocation({
-        governanceWorkspace: ws,
-        host: 'openclaw',
-        sessionId: 'oc-session-1',
-        callId: 'oc-call-1',
-        projectRoot: ws,
-        request: REVIEW_INPUT,
-      });
-      const direct = await client.callTool({
-        name: DECISION_TOOL_NAME,
-        arguments: REVIEW_INPUT,
-        _meta: namespacedMeta('oc-session-1', 'oc-call-1', 'oc-turn-1'),
-      });
-      expect(direct.isError).toBe(false);
-      expect(direct.structuredContent).toMatchObject({
-        status: 'registered',
-        revision: 1,
-        replayed: false,
-      });
-      expect(readModeDeclarations(ws)).toHaveLength(1);
+      expect((await client.listTools()).tools.map(tool => tool.name)).not.toContain(DECISION_TOOL_NAME);
     } finally {
       await client.close();
       await handle.mcpServer.close();

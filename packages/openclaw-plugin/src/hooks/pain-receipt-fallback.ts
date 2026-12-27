@@ -76,7 +76,7 @@ export function isPainSubmitOpenclawToolName(toolName: string): boolean {
   return toolName === OPENCLAW_PAIN_SUBMIT_TOOL_NAME;
 }
 
-/** Exact gate: only the PD MCP server's materialized `pd_register_decision`. */
+/** Exact gate: only the native decision tool registered by the plugin. */
 export function isDecisionRegisterOpenclawToolName(toolName: string): boolean {
   return isDecisionRegistrationControlTool('openclaw', toolName);
 }
