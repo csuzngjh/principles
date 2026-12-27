@@ -35,10 +35,13 @@ describe('DistillerPromptBuilder', () => {
     expect(instruction).toContain('fabricat');
   });
 
-  it('prompt requires output matching DiagDistillerOutputV1Schema', () => {
+  it('prompt uses the fresh Distiller contract without asking for an artifact echo', () => {
     const instruction = buildDistillerProtocolInstruction({ coreGrounding: false });
     expect(instruction).toContain('abstractedPrinciple');
     expect(instruction).toContain('groundedOnCorePrincipleIds');
-    expect(instruction).toContain('sourceRootCauseArtifactId');
+    expect(instruction).toContain('Do not emit taskId or sourceRootCauseArtifactId');
+    expect(instruction).not.toContain('sourceRootCauseArtifactId: MUST match');
+    expect(instruction).not.toContain('"sourceRootCauseArtifactId":');
+    expect(instruction).not.toContain('"taskId":');
   });
 });

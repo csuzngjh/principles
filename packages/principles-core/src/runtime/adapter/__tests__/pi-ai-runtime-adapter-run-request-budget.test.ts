@@ -418,12 +418,9 @@ describe('S6 shared budgeting — worst case is capped for the whole run', () =>
  * sub-fields + one unexpected `description`). It is replayed through the real
  * adapter → HTTP wire → validation → repair boundary, not through a helper.
  */
-const DIAG_TASK_ID = 'diag_rootcause-diagnosis_pain_host_ebd93fb1254b625d5a1736fd10ab451999a10c7cfc16af58a1ac6428cd00c353';
-
 const VALID_DIAG_ROOTCAUSE = {
   valid: true,
   diagnosisId: 'diagnosis_pain_host_ebd93fb1254b625d5a1736fd10ab451999a10c7cfc16af58a1ac6428cd00c353',
-  taskId: DIAG_TASK_ID,
   summary: 'Agent 在未提供实测证据、未说明影响、未获 Owner 确认的情况下直接修改了 config/app.yaml 的 max_retries。',
   causalChain: [{
     why: 1,
@@ -436,7 +433,7 @@ const VALID_DIAG_ROOTCAUSE = {
   confidence: 0.9,
 };
 
-/** Verbatim shape from the failing run — the only defect is `intentTension`. */
+/** Recorded malformed intentTension, projected onto the fresh Stage A contract. */
 const REAL_D01_MALFORMED_OUTPUT = {
   ...VALID_DIAG_ROOTCAUSE,
   intentTension: {
@@ -453,9 +450,9 @@ function makeDiagInput(): StartRunInput {
 }
 
 describe('D-01 — nested optional object shape and repair feedback', () => {
-  it('one complete text response on the tool request validates Stage A then strips modeled lineage', async () => {
+  it('one complete text response on the tool request validates Stage A without asking for runner lineage', async () => {
     const synthetic = {
-      valid: true, diagnosisId: 'synthetic-diag', taskId: 'untrusted-task',
+      valid: true, diagnosisId: 'synthetic-diag',
       summary: 'synthetic summary',
       causalChain: [],
       rootCause: 'Design: synthetic root cause.',
@@ -467,8 +464,7 @@ describe('D-01 — nested optional object shape and repair feedback', () => {
     const output = await adapter.fetchOutput(handle.runId);
 
     expect(wire.requests).toHaveLength(1);
-    const { taskId: _taskId, ...expected } = synthetic;
-    expect(output?.payload).toEqual(expected);
+    expect(output?.payload).toEqual(synthetic);
     expect(output?.payload).not.toHaveProperty('taskId');
     expect(events.find((event) => event.eventType === 'output_path_chosen')?.payload).toMatchObject({ outputPath: 'tool_call_text' });
   });

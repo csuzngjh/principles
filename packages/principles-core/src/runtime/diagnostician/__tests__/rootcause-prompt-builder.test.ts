@@ -11,12 +11,14 @@ describe('RootCausePromptBuilder', () => {
     expect(instruction).toContain('PHASE 3');
   });
 
-  it('prompt requires output matching DiagRootCauseOutputV1Schema', () => {
+  it('prompt uses the fresh RootCause contract without asking for taskId', () => {
     const instruction = buildRootCauseProtocolInstruction({ coreGrounding: false });
     expect(instruction).toContain('diagnosisId');
     expect(instruction).toContain('causalChain');
     expect(instruction).toContain('rootCause');
     expect(instruction).toContain('rootCauseCategory');
+    expect(instruction).toContain('Do not emit taskId');
+    expect(instruction).not.toContain('"taskId":');
   });
 
   it('coreGrounding=true injects PHASE 3.5', () => {

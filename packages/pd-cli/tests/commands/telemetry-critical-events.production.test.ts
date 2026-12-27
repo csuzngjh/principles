@@ -35,11 +35,10 @@ import type { DiagRootCauseOutputV1, DiagDistillerOutputV1, DiagnosticianOutputV
 // Real LM Studio outputs (see principles-core split-pipeline-fixtures.ts). Inlined
 // because that module is not part of the runtime public barrel and tests must
 // not widen it just to import fixtures.
-const MOCK_ROOT_CAUSE_OUTPUTS: { R6: DiagRootCauseOutputV1 } = {
+const MOCK_ROOT_CAUSE_OUTPUTS: { R6: Omit<DiagRootCauseOutputV1, 'taskId'> } = {
   R6: {
     valid: true,
     diagnosisId: 'diag-manual_1781081305247',
-    taskId: 'diag-manual_1781081305247',
     summary: 'PRI-363 重构过程中 stage 枚举值变更未进行影响面评估与契约验证，导致下游测试断言失败及核心诊断触发逻辑（emitSync）断裂。',
     causalChain: [
       { why: 1, statement: 'pain.test.ts 测试断言失败，且 auto-entry-gate 集成测试 TC2 中 repeated failures 不再触发诊断，emitSync 未被调用。', evidenceRefs: ['owner_reported:cli'] },
@@ -56,11 +55,9 @@ const MOCK_ROOT_CAUSE_OUTPUTS: { R6: DiagRootCauseOutputV1 } = {
   },
 };
 
-const MOCK_DISTILLER_OUTPUTS: { R6: DiagDistillerOutputV1 } = {
+const MOCK_DISTILLER_OUTPUTS: { R6: Omit<DiagDistillerOutputV1, 'taskId' | 'sourceRootCauseArtifactId'> } = {
   R6: {
     valid: true,
-    taskId: 'diag-manual_1781081305247',
-    sourceRootCauseArtifactId: 'artifact-rc-manual_1781081305247',
     abstractedPrinciple: '重构或修改核心契约前，必须全面评估影响范围并建立向后兼容机制，避免破坏性变更直接波及下游依赖。',
     rationale: '该原则要求在进行代码重构或契约变更时，优先进行影响面分析与兼容性设计。通过前置评估与适配层隔离，可有效防止底层枚举或接口修改直接破坏下游控制流，确保系统行为等价承诺不被无意打破。',
     groundedOnCorePrincipleIds: ['T-01', 'T-07'],
@@ -117,23 +114,11 @@ function makeAssistantMessage(text: string) {
   };
 }
 
-/** Parent (`diagnosis_<painId>`) id recovered from the Stage A prompt. */
-function parentTaskIdFromPrompt(content: string): string {
-  let parsed: unknown;
-  try { parsed = JSON.parse(content); } catch { return ''; }
-  if (parsed === null || typeof parsed !== 'object') return '';
-  const taskId = Reflect.get(parsed, 'taskId');
-  if (typeof taskId !== 'string') return '';
-  return taskId.startsWith('diag_rootcause-') ? taskId.slice('diag_rootcause-'.length) : taskId;
-}
-
-let parentTaskId = '';
 let currentSourceRef = 'owner_reported:cli';
 const SCHEMA_REFS = ['diag-rootcause-output', 'diag-distiller-output', 'diag-router-output'] as const;
 type LogicalStage = 'rootcause' | 'distiller' | 'router';
 
 function resetProviderStages(): void {
-  parentTaskId = '';
   currentSourceRef = 'owner_reported:cli';
 }
 
@@ -186,12 +171,10 @@ function wireScriptedProvider(): void {
     lastStage = stage;
 
     if (stage === 'rootcause') {
-      if (!parentTaskId) parentTaskId = parentTaskIdFromPrompt(content);
       currentSourceRef = sourceRefFromPrompt(content);
       const output = {
         ...MOCK_ROOT_CAUSE_OUTPUTS.R6,
         diagnosisId: 'diag-p101',
-        taskId: `diag_rootcause-${parentTaskId}`,
         causalChain: MOCK_ROOT_CAUSE_OUTPUTS.R6.causalChain.map((step) => ({ ...step, evidenceRefs: [currentSourceRef] })),
         evidence: [{ ...MOCK_ROOT_CAUSE_OUTPUTS.R6.evidence[0], sourceRef: currentSourceRef }],
       };
@@ -203,8 +186,6 @@ function wireScriptedProvider(): void {
       if (!rootCauseArtifactId) throw new Error('distiller prompt missing rootCauseArtifactId');
       return makeAssistantMessage(JSON.stringify({
         ...MOCK_DISTILLER_OUTPUTS.R6,
-        taskId: `diag_distiller-${parentTaskId}`,
-        sourceRootCauseArtifactId: rootCauseArtifactId,
       }));
     }
     // The Router already assembled its context (and emitted the unavailable

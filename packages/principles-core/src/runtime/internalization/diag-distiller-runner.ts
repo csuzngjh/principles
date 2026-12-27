@@ -450,17 +450,15 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
   // ── Optional hooks ─────────────────────────────────────────────────────────
 
   /**
-   * Re-inject taskId and sourceRootCauseArtifactId if stripped by
-   * stripLineageFields (PRI-272 / ERR-008).
+   * Re-inject fresh-output lineage from the current task and the validated
+   * predecessor artifact read in buildContext (PRI-272 / ERR-008).
    * Only fill when absent via Object.hasOwn — present-but-falsy values
    * must reach validation and fail loud (Runtime Contract Rule 3).
    */
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
-  protected override postFetchTransform(taskId: string, untrustedOutput: unknown): void {
+  protected override postFetchTransform(taskId: string, untrustedOutput: unknown, context: DiagDistillerContext): void {
     injectRunnerLineageIfAbsent(untrustedOutput, 'taskId', taskId);
-    // sourceRootCauseArtifactId is NOT re-injected here because it comes
-    // from the predecessor artifact, not from the runner's own context.
-    // The validator checks its value against the expected artifact ID.
+    injectRunnerLineageIfAbsent(untrustedOutput, 'sourceRootCauseArtifactId', context.rootCauseArtifactId);
   }
 
   /**

@@ -19,8 +19,8 @@
  */
 import type { TSchema } from '@sinclair/typebox';
 import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema } from '../diagnostician-output.js';
-import { DiagRootCauseOutputV1Schema } from '../diagnostician/diag-rootcause-output.js';
-import { DiagDistillerOutputV1Schema } from '../diagnostician/diag-distiller-output.js';
+import { DiagRootCauseModelOutputSchema } from '../diagnostician/diag-rootcause-output.js';
+import { DiagDistillerModelOutputSchema } from '../diagnostician/diag-distiller-output.js';
 import { DreamerModelOutputSchema } from '../internalization/dreamer-output.js';
 import { PhilosopherModelOutputSchema } from '../internalization/philosopher-output.js';
 import { ScribeModelOutputSchema } from '../internalization/scribe-output.js';
@@ -50,8 +50,8 @@ export const OUTPUT_SCHEMA_REGISTRY: ReadonlyMap<string, TSchema> = new Map<stri
   // (`resolveOutputSchema` returns undefined → `Unknown outputSchemaRef`).
   ['diagnostician-output', DiagnosticianOutputV2Schema],
   ['diag-router-output', DiagRouterOutputSchema],
-  ['diag-rootcause-output', DiagRootCauseOutputV1Schema],
-  ['diag-distiller-output', DiagDistillerOutputV1Schema],
+  ['diag-rootcause-output', DiagRootCauseModelOutputSchema],
+  ['diag-distiller-output', DiagDistillerModelOutputSchema],
   ['dreamer-output', DreamerModelOutputSchema],
   ['philosopher-output', PhilosopherModelOutputSchema],
   ['scribe-output', ScribeModelOutputSchema],

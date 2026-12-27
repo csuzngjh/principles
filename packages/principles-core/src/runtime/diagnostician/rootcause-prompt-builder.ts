@@ -14,7 +14,7 @@
  *
  * ## Output
  *
- * The prompt requires output matching DiagRootCauseOutputV1Schema.
+ * The prompt requires output matching DiagRootCauseModelOutputSchema.
  *
  * @see PRI-372
  */
@@ -22,7 +22,7 @@
 import type { TSchema } from '@sinclair/typebox';
 import type { SchemaPromptAdapter } from '../adapter/schema-prompt-adapter.js';
 import { DefaultSchemaPromptAdapter } from '../adapter/schema-prompt-adapter.js';
-import { DiagRootCauseOutputV1Schema } from './diag-rootcause-output.js';
+import { DiagRootCauseModelOutputSchema } from './diag-rootcause-output.js';
 import type { DiagnosticianContextPayload, PainAnchor, PainCorrectionEvidence } from '../context-payload.js';
 import { isOwnerManualCorrectionEvidence } from '../source-material-authorization.js';
 import type { OutputLanguage } from '../language-directive.js';
@@ -134,7 +134,7 @@ secondary factor in ambiguityNotes.
 interface RootCausePromptBuilderOptions {
   /** Schema prompt adapter (default: DefaultSchemaPromptAdapter) */
   adapter?: SchemaPromptAdapter;
-  /** TypeBox schema for output validation (default: DiagRootCauseOutputV1Schema) */
+  /** TypeBox schema for output validation (default: DiagRootCauseModelOutputSchema) */
   schema?: TSchema;
   /** Output language directive (default: none) */
   outputLanguage?: OutputLanguage;
@@ -303,7 +303,7 @@ export function buildRootCauseProtocolInstruction(
   opts: RootCausePromptBuilderOptions = {},
 ): string {
   const adapter = opts.adapter ?? new DefaultSchemaPromptAdapter();
-  const schema = opts.schema ?? DiagRootCauseOutputV1Schema;
+  const schema = opts.schema ?? DiagRootCauseModelOutputSchema;
   const { outputLanguage, coreGrounding, intentGrounding, evidenceFirstAttribution, correctionEvidence, anchor, decisionChainEvidence } = opts;
 
   // PRI-844: Owner correction block — '' (byte-identical) when absent.
@@ -391,6 +391,7 @@ IMPORTANT: The example above is ILLUSTRATIVE ONLY. Your root cause analysis MUST
 CONSTRAINTS:
 - Output ONLY valid JSON — no markdown, no explanatory text, no code fences, no prose before or after
 - Do NOT read files, call tools, or write to any database
+- Do not emit taskId; the runner supplies it.
 - rootCause MUST include category prefix: "People: ..." or "Design: ..." or "Assumption: ..." or "Tooling: ..."
 - rootCauseCategory MUST match the category prefix in rootCause
 - If diagnosisTarget.evidence is an empty array (length === 0) AND the conversationWindow carries
@@ -414,7 +415,7 @@ ${constraints}${languageDirective}`;
  *
  * Transforms DiagnosticianContextPayload into a PromptBuildResult for the
  * Root Cause stage (Stage A). The output prompt requires the LLM to produce
- * JSON matching DiagRootCauseOutputV1Schema.
+ * JSON matching DiagRootCauseModelOutputSchema.
  *
  * Uses an opts-object pattern for all methods to satisfy @typescript-eslint/max-params.
  *
@@ -426,7 +427,7 @@ export class RootCausePromptBuilder {
 
   constructor(opts: RootCausePromptBuilderOptions = {}) {
     this.adapter = opts.adapter ?? new DefaultSchemaPromptAdapter();
-    this.schema = opts.schema ?? DiagRootCauseOutputV1Schema;
+    this.schema = opts.schema ?? DiagRootCauseModelOutputSchema;
   }
 
   /**

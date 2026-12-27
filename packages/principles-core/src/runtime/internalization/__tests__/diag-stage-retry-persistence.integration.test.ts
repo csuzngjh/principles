@@ -155,9 +155,8 @@ describe.each(['healthy', 'root throttled', 'root exhausted', 'hard quota', 'una
         const intakeService = new CandidateIntakeService({ stateManager, ledgerAdapter });
         return new PainSignalBridge({ stateManager, runner: splitRunner, intakeService, ledgerAdapter, autoIntakeEnabled: true, workspaceDir: tmpDir, isAutoPainSubmissionAuthorized: () => true });
     };
-    // Deterministic provider: Stage A → B → C in call order. The distiller's
-    // source artifact id is read back from the real store at call time, exactly
-    // like production.
+    // Deterministic provider: Stage A → B → C in call order. A/B return only fresh
+    // model fields; the production runners restore the authoritative lineage.
     mockComplete.mockImplementation(async () => {
       providerCalls++;
       if (mode === 'hard quota' || mode === 'unauthorized') {
@@ -170,21 +169,15 @@ describe.each(['healthy', 'root throttled', 'root exhausted', 'hard quota', 'una
       const stageCall = providerCalls - (throttled ? 1 : 0);
       if (stageCall === 1) {
         if (throttled) retryObservedAt = Date.now();
-        return makeAssistantMessage(JSON.stringify({
-          ...MOCK_ROOT_CAUSE_OUTPUTS.R6,
-          diagnosisId: 'diag-restart-001',
-          taskId: ROOTCAUSE_TASK_ID,
-        }));
+        const { taskId: _taskId, ...analysis } = MOCK_ROOT_CAUSE_OUTPUTS.R6;
+        return makeAssistantMessage(JSON.stringify({ ...analysis, diagnosisId: 'diag-restart-001' }));
       }
       if (stageCall === 2) {
         const stageAArtifacts = await manager.piArtifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID);
         const stageAArtifactId = stageAArtifacts[0]?.artifactId;
         if (!stageAArtifactId) throw new Error('stage A artifact missing before stage B');
-        return makeAssistantMessage(JSON.stringify({
-          ...MOCK_DISTILLER_OUTPUTS.R6,
-          taskId: DISTILLER_TASK_ID,
-          sourceRootCauseArtifactId: stageAArtifactId,
-        }));
+        const { taskId: _taskId, sourceRootCauseArtifactId: _sourceRootCauseArtifactId, ...abstraction } = MOCK_DISTILLER_OUTPUTS.R6;
+        return makeAssistantMessage(JSON.stringify(abstraction));
       }
       if ((stageCall === 3 && mode !== 'healthy' && !throttled) || (cold && providerCalls === 4)) {
         return makeAssistantMessage(JSON.stringify({ invalidFixture: true }));
