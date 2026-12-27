@@ -311,7 +311,12 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
 
       const assessment = await assessPolicyRevision({
         currentPolicy: context.input.currentPolicy,
-        rawPolicy: outer.output.policy,
+        rawPolicy: {
+          ...context.input.currentPolicy,
+          trigger: outer.output.policy.trigger,
+          obligation: outer.output.policy.obligation,
+          tests: [...context.input.currentPolicy.tests, ...(outer.output.policy.additionalTests ?? [])],
+        },
         labelCases: context.input.labelCases,
         enforcement: context.input.enforcement,
         evidenceProvider: this.refinerEvidence,

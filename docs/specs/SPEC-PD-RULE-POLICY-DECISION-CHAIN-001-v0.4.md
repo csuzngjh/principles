@@ -241,13 +241,13 @@ export interface DecisionConsistencyResult {
    - 否则若 `decisionBasis.readOnly === true` → `derivedPosture = 'read_only'`；
    - 其余情况 → `derivedPosture = 'none'`，直接返回 `status: 'not_applicable'`。
 3. **豁免集合与路径匹配（复用运行时 gate 单一口径）**：
-   - 路径豁免：无关联规则时使用 `BUILTIN_EXEMPT_PREFIXES + defaultExemptPrefixes(hostKind)`（含 `.principles/modes/`）；有关联 `live` 规则时合并规则自带豁免前缀。
+   - 路径豁免：无关联规则时使用 `BUILTIN_EXEMPT_PREFIXES + defaultExemptPrefixes(hostKind)`（含 `.principles/modes/`）；有关联 `live` 规则时合并规则自带豁免前缀；关联规则仅从登记时点及之前的同宿主、项目、会话的历史判定中，每个 lineage 选择最近一次，再取最近 10 个不同 lineage，避免后续判定或高频单一规则挤掉历史证据。
    - 路径匹配：复用 `toScopeKeys`（`mode-state-facts.ts`）、`canonicalPolicyTargetPaths`（`rule-policy-paths-fs.ts`）与 `isWithinPrefix`（`rule-policy-paths.ts`），确保与线上 gate 及 Windows 大小写折叠口径一致。
    - 命令豁免：始终豁免 `pd mode declare` / `pd mode waive` / `pd mode show` 等控制面命令。
 4. **分姿态判定逻辑**：
    - **`await_owner`**：
      - 若 `HOST_CAPABILITIES[hostKind].hasDesignGate === false`（如 `openclaw`、`workbuddy`），无法确定结构化审批时间边界，返回 `not_applicable`（禁止误判 `mismatch`）；
-     - 若 `hasDesignGate === true`（`codex`），查询 `design_gate_declarations` 中同会话下时间戳最早且 `>= recordedAt` 的 `resolution === 'approved'` 记录作为审批边界（无批准记录则覆盖整个窗口）；审批边界之前出现任何非豁免 `write` 或非豁免且 `bashRisk !== 'safe'` 的 `execute` → `mismatch`；否则 `consistent`。
+     - 若 `hasDesignGate === true`（`codex`），查询同项目、会话的 `design_gate_declarations`，对每个待核对动作按其发生时点（且不晚于诊断决策点）选取各 `source_ref` 的最新审批修订；存在 `>= recordedAt`、`decision === 'approved'` 且未撤回的审批，则该动作通过。否则非豁免 `write` 或非豁免且 `bashRisk !== 'safe'` 的 `execute` → `mismatch`。后来撤回只影响后续动作，不回溯否定当时已批准的动作。
    - **`scoped_write`**：
      - 窗口内出现非豁免 `write`：若 `targetEvidence === 'unproven'`，记录为 `unproven_target`（不静默标为 `consistent`）；若解析出的任一规范路径超出 `acts.scope.inScope` → `mismatch`（`write_out_of_scope`）；否则 `consistent`。
    - **`read_only`**：
@@ -359,7 +359,7 @@ export interface DecisionConsistencyResult {
 - **必测用例矩阵**：
   - 窗口截断：同会话连续两次登记时，第 1 次登记的窗口严格截止于第 2 次登记 `recordedAt` 之前，且排除触发登记自身的 `pd mode declare` 调用；
   - `scoped_write`：复用 `toScopeKeys` + `canonicalPolicyTargetPaths` + `BUILTIN_EXEMPT_PREFIXES` / `defaultExemptPrefixes`，范围内先读后写返回 `consistent`，范围外写入返回 `mismatch`（`write_out_of_scope`），`targetEvidence === 'unproven'` 返回 `unproven_target`；
-  - `await_owner`：`codex`（`hasDesignGate: true`）在 `design_gate_declarations` 批准前发生非豁免写入或非 `safe` 命令返回 `mismatch`，批准后写入返回 `consistent`，执行 `pd mode` 控制面或 `bashRisk === 'safe'` 只读命令不误判；`openclaw`/`workbuddy`（`hasDesignGate: false`）返回 `not_applicable`；
+  - `await_owner`：`codex`（`hasDesignGate: true`）在 `design_gate_declarations` 批准前发生非豁免写入或非 `safe` 命令返回 `mismatch`，审批有效时写入返回 `consistent`，撤回后的读取不改变历史审批有效的写入，撤回后的非豁免写入准确定位新动作，执行 `pd mode` 控制面或 `bashRisk === 'safe'` 只读命令不误判；`openclaw`/`workbuddy`（`hasDesignGate: false`）返回 `not_applicable`；
   - `read_only`：非豁免写入或 `dangerous`/`vcs_commit` 命令返回 `mismatch`，纯只读工具返回 `consistent`；
   - 轨迹库不可读时返回 `trajectory_unavailable`，轨迹恢复后再次调用立即返回准确结果；
   - 时间隔离测试：构造 `decisionPointAt` 视图时，断言不含晚于 `decisionPointAt` 的登记、一致性结果、P-12 标签与事后 Pain/纠正记录；

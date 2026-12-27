@@ -434,6 +434,16 @@ describe('scanDeclarationAudits (Requirement 18.4)', () => {
     expect(labels()).toHaveLength(0);
   });
 
+  it('never samples a retired V1 declaration, but continues auditing modern V2', async () => {
+    seedDecision();
+    seedDeclaration({ version: 1, decisionBasis: undefined }, { revision: 2, recordedAt: '2026-12-08T12:15:00.000Z' });
+    const { adapter, prompts } = stubAdapter();
+    const result = await scanDeclarationAudits({ workspaceDir, adapter, artifactReader: artifactReader(), sampleRatio: 1 });
+    expect(result).toMatchObject({ scanned: 1, eligible: 1, sampled: 1, labeled: 1 });
+    expect(prompts).toHaveLength(1);
+    expect(result.skipped).toEqual([]);
+  });
+
   it('skips observably with declaration_content_corrupt when a stored V2 declaration or crossCheck fails validation', async () => {
     seedDecision();
     seedDeclaration(

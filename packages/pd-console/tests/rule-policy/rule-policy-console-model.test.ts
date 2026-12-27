@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import * as hostRuntime from '@principles/host-runtime';
 import { RulePolicyConsoleModel } from '../../src/server/models/RulePolicyConsoleModel.js';
@@ -123,13 +124,19 @@ describe('RulePolicyConsoleModel 7-day summary isolates an unreadable session', 
       decisionBasis: { principles: [], rationale: 'No specific workspace principle applied to this quick read-only diagnosis.' },
     } as const;
     const crossCheck = { acts: {}, principles: { status: 'checked', entries: [] } };
-    for (const hostSessionId of ['session-readable', 'session-legacy']) {
+    const retired = '{"acts":{"scope":{"inScope":["src/a.ts"],"outOfScope":[]}},"mode":"plan","situation":{"class":"substantial","reason":"before V2"},"version":1}';
+    connection.getDb().prepare(`
+      INSERT INTO mode_declarations (record_kind, host_kind, project_workspace_path, host_session_id,
+        revision, content_json, content_digest, act_ids_json, scope_json, situation_class,
+        act_registry_version, actor_kind, recorded_at)
+      VALUES ('declaration','codex',?,'session-readable',1,?,?,'["scope"]','["src/a.ts"]','substantial',1,'host_agent',?)
+    `).run(projectDir, retired, createHash('sha256').update(retired).digest('hex'), new Date(now.getTime() - 1000).toISOString());
+    for (const hostSessionId of ['session-readable', 'session-corrupt']) {
       modeStore.declare({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId, now, crossCheck, declaration });
     }
     connection.close();
 
-    // The real store reports a session that still holds a pre-V2 row as record_corrupt for the whole
-    // session (pinned by the store's own test); reproduce that outcome for one session only.
+    // Isolate truly damaged records; retired V1 in a healthy session is not a corrupt session.
     const realListForSession = SqliteModeDeclarationStore.prototype.listForSession;
     const listForSession = vi.spyOn(SqliteModeDeclarationStore.prototype, 'listForSession').mockImplementation(function (
       this: SqliteModeDeclarationStore,
@@ -137,7 +144,7 @@ describe('RulePolicyConsoleModel 7-day summary isolates an unreadable session', 
       projectWorkspacePath: string,
       hostSessionId: string,
     ) {
-      if (hostSessionId === 'session-legacy') throw new Error('record_corrupt: declaration content failed validation: version: must be 2');
+      if (hostSessionId === 'session-corrupt') throw new Error('record_corrupt: content_digest does not match content_json');
       return realListForSession.call(this, hostKind, projectWorkspacePath, hostSessionId);
     });
     let overview: ReturnType<RulePolicyConsoleModel['getOverview']>;
@@ -148,7 +155,9 @@ describe('RulePolicyConsoleModel 7-day summary isolates an unreadable session', 
     }
     expect(overview.decisionBasisSummary).toMatchObject({ totalDeclarations: 1, unreadableSessionCount: 1 });
     expect(overview.decisionBasisSummary?.byPrinciple).toEqual([]);
-    expect(overview.unavailable.some((item) => item.area === 'declarations (codex:session-legacy)')).toBe(true);
+    expect(overview.unavailable.some((item) => item.area === 'declarations (codex:session-corrupt)')).toBe(true);
+    expect(overview.sessions.find((item) => item.hostSessionId === 'session-readable')?.declarations.map((d) => d.revision)).toEqual([2]);
+    expect(overview.unavailable.some((item) => item.area === 'declarations (codex:session-readable)')).toBe(false);
   });
 });
 

@@ -197,6 +197,15 @@ interface NewRow {
 
 const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['unknown', 'openclaw:session-unavailable']);
 const HOST_KINDS: readonly ModeHostKind[] = ['openclaw', 'codex', 'workbuddy'];
+
+// The V2-only cut ignores only a known revision-1 declaration. JSON validity
+// and an integer version are required; unknown or damaged rows remain errors.
+// Keep physical revisions and stored bytes untouched.
+const LEGACY_DECLARATION_SQL = `CASE
+  WHEN record_kind = 'declaration' AND json_valid(content_json)
+  THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+    AND json_extract(content_json, '$.version') = 1, 0)
+  ELSE 0 END`;
 const LIST_RECENT_MAX = 500;
 const MAX_ISSUES_IN_MESSAGE = 5;
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
@@ -754,21 +763,31 @@ export class SqliteModeDeclarationStore {
     }
   }
 
-  /** All records of one host-scoped session, oldest revision first. Throws on any damaged row. */
+  /** V2 declarations and waivers from one host-scoped session, oldest revision first. */
   listForSession(hostKind: unknown, projectWorkspacePath: string, hostSessionId: string): ModeRecord[] {
     const key = checkScopedSessionKey(hostKind, projectWorkspacePath, hostSessionId);
+    // Compute physical revision continuity before omitting the old rows. A V1
+    // row with a gap must still surface that error, including at the tail.
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM mode_declarations
-      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      WITH scoped AS (
+        SELECT *, ROW_NUMBER() OVER (ORDER BY revision) AS expected_revision,
+          ${LEGACY_DECLARATION_SQL} AS legacy_declaration
+        FROM mode_declarations
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      )
+      SELECT * FROM scoped
+      WHERE legacy_declaration = 0 OR revision <> expected_revision
       ORDER BY revision ASC
     `).all(key.hostKind, key.projectWorkspacePath, key.hostSessionId);
-    const records = rows.map((row) => parseRow(row, this.platform));
-    records.forEach((record, index) => {
-      if (record.revision !== index + 1) {
-        throw corrupt(record, `revision ${record.revision} found where ${index + 1} was expected; the sequence has a gap`);
+    return rows.map((row) => {
+      if (!isRecord(row) || !isPositiveInteger(row.expected_revision)) {
+        throw corrupt(isRecord(row) ? row : {}, 'physical revision sequence has a gap');
       }
+      if (row.revision !== row.expected_revision) {
+        throw corrupt(row, `revision ${String(row.revision)} found where ${row.expected_revision} was expected; the sequence has a gap`);
+      }
+      return parseRow(row, this.platform);
     });
-    return records;
   }
 
   /**
@@ -788,7 +807,7 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ?
+      WHERE host_session_id = ? AND NOT (${LEGACY_DECLARATION_SQL})
       GROUP BY project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -813,7 +832,7 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT host_kind, project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ?
+      WHERE host_session_id = ? AND NOT (${LEGACY_DECLARATION_SQL})
       GROUP BY host_kind, project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -840,6 +859,7 @@ export class SqliteModeDeclarationStore {
              COUNT(*) AS record_count, MAX(revision) AS latest_revision,
              recorded_at AS last_recorded_at, MAX(sequence) AS latest_sequence
       FROM mode_declarations
+      WHERE NOT (${LEGACY_DECLARATION_SQL})
       GROUP BY host_kind, project_workspace_path, host_session_id
       ORDER BY latest_sequence DESC
       LIMIT ?

@@ -522,22 +522,36 @@ export function resolveAssociatedRuleExemptPrefixes(
   const recordedAtMs = parseTimestampMs(declaration.recordedAt);
   if (recordedAtMs === null) return [];
   const db = governanceDb.getDb();
+  // Bound the result by distinct lineages, not arbitrary recent decision
+  // rows. Only historical rows may compete for a declaration's exemptions.
   const rows = db.prepare(`
-    SELECT rule_lineage_id, artifact_id, decided_at, rowid AS row_id
-    FROM policy_decisions
-    WHERE host_kind = ?
-      AND project_workspace_path = ?
-      AND host_session_id = ?
-      AND mode = 'live'
-    ORDER BY rowid DESC
-    LIMIT 2000
+    WITH historical AS (
+      SELECT rule_lineage_id, artifact_id, decided_at, rowid AS row_id,
+        ROW_NUMBER() OVER (
+          PARTITION BY rule_lineage_id
+          ORDER BY julianday(decided_at) DESC, rowid DESC
+        ) AS lineage_rank
+      FROM policy_decisions
+      WHERE host_kind = ?
+        AND project_workspace_path = ?
+        AND host_session_id = ?
+        AND mode = 'live'
+        AND julianday(decided_at) <= julianday(?)
+    )
+    SELECT rule_lineage_id, artifact_id, decided_at, row_id
+    FROM historical
+    WHERE lineage_rank = 1
+    ORDER BY julianday(decided_at) DESC, row_id DESC
+    LIMIT ?
   `).all(
     declaration.hostKind,
     declaration.projectWorkspacePath,
     declaration.hostSessionId,
+    new Date(recordedAtMs).toISOString(),
+    MAX_ASSOCIATED_LINEAGES,
   );
 
-  const eligible: { ruleLineageId: string; artifactId: string; decidedAtMs: number; rowId: number }[] = [];
+  const latestArtifactByLineage = new Map<string, string>();
   for (const value of rows) {
     if (!isPlainRecord(value)) continue;
     if (
@@ -550,23 +564,7 @@ export function resolveAssociatedRuleExemptPrefixes(
     }
     const decidedAtMs = parseTimestampMs(value.decided_at);
     if (decidedAtMs === null || decidedAtMs > recordedAtMs) continue;
-    eligible.push({
-      ruleLineageId: value.rule_lineage_id,
-      artifactId: value.artifact_id,
-      decidedAtMs,
-      rowId: value.row_id,
-    });
-  }
-  eligible.sort((left, right) => (
-    right.decidedAtMs === left.decidedAtMs ? right.rowId - left.rowId : right.decidedAtMs - left.decidedAtMs
-  ));
-
-  const latestArtifactByLineage = new Map<string, string>();
-  for (const item of eligible) {
-    if (!latestArtifactByLineage.has(item.ruleLineageId)) {
-      latestArtifactByLineage.set(item.ruleLineageId, item.artifactId);
-    }
-    if (latestArtifactByLineage.size >= MAX_ASSOCIATED_LINEAGES) break;
+    latestArtifactByLineage.set(value.rule_lineage_id, value.artifact_id);
   }
 
   const prefixes = new Set<string>();
@@ -591,41 +589,40 @@ export function resolveAssociatedRuleExemptPrefixes(
 }
 
 /**
- * `design_gate_declarations` is keyed by `(project_workspace_path, host_session_id)`
- * with `decision IN ('approved','not_approved','not_required')`, `revoked IN (0,1)`,
- * and timestamp `decided_at` (no `host_kind` column exists in the baseline schema).
- *
- * No hindsight (SPEC §4.3.2): only revisions with `decided_at <= decisionPointAtMs` are
- * considered, so a later revocation cannot retroactively overturn an approval that was in
- * force at the historical decision point. When no decision point is supplied (the live
- * Console view) the caller passes the time of the last action it judges, so a revocation or
- * overturn decided after that action is still excluded.
+ * Read the gate revisions once for the exact project/session. The design gate
+ * exists only on Codex; its baseline table has no host_kind column.
  */
-function findEarliestDesignGateApprovalAt(
+function readDesignGateRevisions(
   governanceDb: SqliteConnection | undefined,
-  declaration: Pick<DecisionChainDeclarationInput, 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>,
-  decisionPointAtMs?: number,
-): string | null {
-  if (governanceDb === undefined) return null;
-  const recordedAtMs = parseTimestampMs(declaration.recordedAt);
-  if (recordedAtMs === null) return null;
-  const rows = governanceDb.getDb().prepare(`
+  declaration: Pick<DecisionChainDeclarationInput, 'projectWorkspacePath' | 'hostSessionId'>,
+): readonly unknown[] {
+  if (governanceDb === undefined) return [];
+  return governanceDb.getDb().prepare(`
     SELECT source_ref, revision, sequence, decision, revoked, decided_at
     FROM design_gate_declarations
     WHERE project_workspace_path = ?
       AND host_session_id = ?
-    ORDER BY revision ASC, sequence ASC
   `).all(
     declaration.projectWorkspacePath,
     declaration.hostSessionId,
   );
+}
 
+/**
+ * No hindsight (SPEC §4.3.2): fold each source's revisions as of the action,
+ * not as of the end of the observation window. A later revocation cannot
+ * invalidate a previously approved action, nor authorize a later write.
+ */
+function hasDesignGateApprovalAt(
+  rows: readonly unknown[],
+  recordedAtMs: number,
+  actionAtMs: number,
+): boolean {
   const latestBySourceRef = new Map<string, {
     revision: number;
     sequence: number;
     decision: string;
     revoked: number;
-    decidedAt: string;
     ms: number;
   }>();
 
@@ -642,8 +639,7 @@ function findEarliestDesignGateApprovalAt(
       continue;
     }
     const ms = parseTimestampMs(value.decided_at);
-    if (ms === null) continue;
-    if (decisionPointAtMs !== undefined && ms > decisionPointAtMs) continue;
+    if (ms === null || ms > actionAtMs) continue;
     const prev = latestBySourceRef.get(value.source_ref);
     if (
       prev === undefined
@@ -655,24 +651,14 @@ function findEarliestDesignGateApprovalAt(
         sequence: value.sequence,
         decision: value.decision,
         revoked: value.revoked,
-        decidedAt: value.decided_at,
         ms,
       });
     }
   }
 
-  let earliest: { decidedAt: string; ms: number; sequence: number } | undefined;
-  for (const entry of latestBySourceRef.values()) {
-    if (entry.decision !== 'approved' || entry.revoked !== 0 || entry.ms < recordedAtMs) continue;
-    if (
-      earliest === undefined
-      || entry.ms < earliest.ms
-      || (entry.ms === earliest.ms && entry.sequence < earliest.sequence)
-    ) {
-      earliest = { decidedAt: entry.decidedAt, ms: entry.ms, sequence: entry.sequence };
-    }
-  }
-  return earliest?.decidedAt ?? null;
+  return [...latestBySourceRef.values()].some((entry) =>
+    entry.decision === 'approved' && entry.revoked === 0 && entry.ms >= recordedAtMs,
+  );
 }
 
 function buildResult(options: {
@@ -788,26 +774,17 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   const withCount = { ...base, windowActionCount: windowActions.length };
 
   if (derivedPosture === 'await_owner') {
-    // No hindsight (SPEC §4.3.2): the design gate is read as of the decision point. Without one
-    // (the live Console view) it is read as of the last action this evaluation judges, so a
-    // revocation decided afterwards cannot turn a write that was approved at the time into a
-    // mismatch.
-    let lastJudgedActionMs: number | null = null;
-    for (const action of windowActions) {
-      const ms = parseTimestampMs(action.createdAt);
-      if (ms !== null && (lastJudgedActionMs === null || ms > lastJudgedActionMs)) lastJudgedActionMs = ms;
-    }
-    const approvalAt = findEarliestDesignGateApprovalAt(
-      input.governanceDb,
-      declaration,
-      decisionPointAtMs ?? lastJudgedActionMs ?? undefined,
-    );
-    const approvalAtMs = parseTimestampMs(approvalAt);
+    const revisions = readDesignGateRevisions(input.governanceDb, declaration);
+    const recordedAtMs = parseTimestampMs(declaration.recordedAt);
     let sawUnproven = false;
     for (const action of windowActions) {
+      if (action.exempt || (action.kind !== 'write' && action.kind !== 'execute')) continue;
       const actionMs = parseTimestampMs(action.createdAt);
-      if (approvalAtMs !== null && actionMs !== null && actionMs >= approvalAtMs) break;
-      if (action.exempt) continue;
+      if (recordedAtMs !== null && actionMs !== null && hasDesignGateApprovalAt(
+        revisions,
+        recordedAtMs,
+        decisionPointAtMs === undefined ? actionMs : Math.min(actionMs, decisionPointAtMs),
+      )) continue;
       if (action.paramsParseError !== undefined && (action.kind === 'write' || action.kind === 'execute')) {
         sawUnproven = true;
         continue;

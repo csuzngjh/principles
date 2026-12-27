@@ -81,23 +81,20 @@ describe('KeywordOptimizationService', () => {
       expect(mockLearner.add).not.toHaveBeenCalled();
     });
 
-    // ── PRI-812 C: FP 记录独立于 store mutations（earned-high 降级闭环的入口）──
-    // observer 的输出契约允许 "updated=false 但 fpTerms 非空"（只报误报、不建议
-    // 增删改）。这正是 earned high 词项唯一的自动反证来源——若被 updated 门吞掉，
-    // learned cue 升 high 后永远无法降级。
-    it('PRI-812: records FP from an FP-only verdict (updated=false, no updates)', () => {
+    // Aggregate terms are not event-attributed feedback (§4.1).
+    it('does not record FP from an FP-only aggregate verdict', () => {
       const result: CorrectionObserverResult = {
         updated: false,
         updates: {},
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'completed',
         summary: 'no store mutations, but learned-term keeps firing on non-corrections',
-      } as any;
+      };
       service.applyResult(result);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('learned-term');
+      expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812: records FP alongside store mutations (updated=true)', () => {
+    it('still applies an independent store update alongside aggregate FP hints', () => {
       mockLearner.find.mockReturnValue({ term: 'another-term', weight: 0.5, source: 'llm', addedAt: 'x' });
       const result: CorrectionObserverResult = {
         updated: true,
@@ -105,52 +102,35 @@ describe('KeywordOptimizationService', () => {
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'completed',
         summary: 'mixed verdict',
-      } as any;
+      };
       service.applyResult(result);
       expect(mockLearner.updateWeight).toHaveBeenCalledWith('another-term', 0.3);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('learned-term');
+      expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812: fpAnalysisStatus=skipped never records FPs (no verdict, no fabricated evidence)', () => {
+    it('fpAnalysisStatus=skipped never records FPs', () => {
       const result: CorrectionObserverResult = {
         updated: false,
         updates: {},
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'skipped',
         summary: 'trajectory empty, no analysis performed',
-      } as any;
+      };
       service.applyResult(result);
       expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
-    it('PRI-812: normalizes fpTerms (trim/lowercase/dedupe) before recording', () => {
+    it('does not count repeated or differently spelled hints, even across calls', () => {
       const result: CorrectionObserverResult = {
         updated: false,
         updates: {},
         fpTerms: ['  Learned-Term ', 'learned-term', ''],
         fpAnalysisStatus: 'completed',
         summary: 'duplicated fp entries',
-      } as any;
+      };
       service.applyResult(result);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledTimes(1);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('learned-term');
-    });
-
-    it('PRI-812 safety: recordFalsePositive throwing does not block remaining terms (rc-9)', () => {
-      mockLearner.recordFalsePositive.mockImplementation((term: string) => {
-        if (term === 'bad-term') throw new Error('store flush failed');
-      });
-      const result: CorrectionObserverResult = {
-        updated: false,
-        updates: {},
-        fpTerms: ['bad-term', 'good-term'],
-        fpAnalysisStatus: 'completed',
-        summary: 'one term fails, the batch must continue',
-      } as any;
-      expect(() => service.applyResult(result)).not.toThrow();
-      // 两条都被尝试：失败条目只告警，不中断循环
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledTimes(2);
-      expect(mockLearner.recordFalsePositive).toHaveBeenCalledWith('good-term');
+      service.applyResult(result);
+      expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
     it('safety: a throwing store mutation is logged and skipped, batch continues', () => {

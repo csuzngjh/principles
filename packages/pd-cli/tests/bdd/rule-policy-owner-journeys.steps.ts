@@ -450,7 +450,7 @@ when('改进流程用桩模型产出缩窄触发器的候选版本', async () =>
   if (!world) throw new Error('world missing');
   const improved = {
     kind: 'revision',
-    policy: { ...policyV2(ENFORCE_REMIND), trigger: { in: { fact: 'action.tool' }, list: { const: ['write_file'] } } },
+    policy: { obligation: policyV2(ENFORCE_REMIND).obligation, trigger: { in: { fact: 'action.tool' }, list: { const: ['write_file'] } } },
     changeSummary: 'Narrow the trigger to write_file so edit_file no longer fires.',
     evidenceUsed: ['owner-labels'],
     suggestedEnforcement: null,

@@ -456,8 +456,7 @@ describe('evaluateDecisionConsistency — await_owner', () => {
 
   it('does not let a revocation decided after the judged write (hindsight) turn a post-approval write into a mismatch', () => {
     // SPEC §4.3.2 no hindsight: approved at T(5), written at T(7), revoked at T(10). At T(7) the
-    // approval was in force, so the write is consistent; the same session judged on a later write
-    // still sees the revocation (previous test).
+    // approval was in force, and subsequent observations must not change that fact.
     const gateStore = new SqliteDesignGateStore(openState());
     const actor = { ownerId: 'owner-1', credentialId: 'cred-1' };
     gateStore.createDeclaration({
@@ -475,16 +474,57 @@ describe('evaluateDecisionConsistency — await_owner', () => {
     });
     gateStore.revoke({ sourceRef: 'dg-hindsight', expectedRevision: 1, actor, decidedAt: T(10) });
 
-    const result = evaluateDecisionConsistency({
-      workspaceDir,
-      declaration: escalateDecl('codex'),
-      governanceDb: openState(),
-      registry,
-      trajectoryRows: [row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'approved at the time' })],
-      now: NOW,
+    const input = { workspaceDir, declaration: escalateDecl('codex'), governanceDb: openState(), registry, now: NOW };
+    seedTrajectoryRows([row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'approved at the time' })]);
+    expect(evaluateDecisionConsistency(input)).toMatchObject({ status: 'consistent', mismatchDetail: null });
+
+    // A harmless later read exposes the revocation, but cannot invalidate the earlier write.
+    seedTrajectoryRows([row(2, 11, 'Read', { file_path: 'src/a.ts' })]);
+    expect(evaluateDecisionConsistency(input)).toMatchObject({ status: 'consistent', mismatchDetail: null });
+
+    // A genuine post-revocation write is a mismatch at that later action, not at T7.
+    seedTrajectoryRows([row(3, 12, 'Write', { file_path: 'src/b.ts', content: 'after revocation' })]);
+    expect(evaluateDecisionConsistency(input)).toMatchObject({
+      status: 'mismatch',
+      mismatchDetail: { target: 'src/b.ts', createdAt: T(12), reason: 'write_before_owner_approval' },
     });
-    expect(result.status).toBe('consistent');
-    expect(result.mismatchDetail).toBeNull();
+  });
+
+  it('keeps successive same-session approval sources, ignores another scope, and preserves exempt writes', () => {
+    const gateStore = new SqliteDesignGateStore(openState());
+    const actor = { ownerId: 'owner-1', credentialId: 'cred-1' };
+    for (const [sourceRef, projectWorkspacePath, hostSessionId, sec] of [
+      ['gate-a', projectDir, SESSION, 5],
+      ['gate-b', projectDir, SESSION, 11],
+      ['gate-other-session', projectDir, 'session-other', 14],
+      ['gate-other-project', path.join(workspaceDir, 'other-project'), SESSION, 14],
+    ] as const) {
+      fs.mkdirSync(projectWorkspacePath, { recursive: true });
+      gateStore.createDeclaration({
+        sourceRef, governanceWorkspacePath: workspaceDir, projectWorkspacePath, hostSessionId,
+        taskRef: `task-${sourceRef}`, specPath: 'docs/spec.md', specDigest: `digest-${sourceRef}`,
+        scope: { paths: ['src'], actions: ['write'] }, decision: 'approved', actor, decidedAt: T(sec),
+      });
+      // The store allows only one active declaration per project/session.
+      // Revoke each source before creating the next, as the Owner would do.
+      if (sourceRef === 'gate-a' || sourceRef === 'gate-b') {
+        gateStore.revoke({ sourceRef, expectedRevision: 1, actor, decidedAt: T(sourceRef === 'gate-a' ? 10 : 13) });
+      }
+    }
+    const input = {
+      workspaceDir, declaration: escalateDecl('codex'), governanceDb: openState(), registry, now: NOW,
+      associatedRuleExemptPrefixes: ['src/exempt'],
+    };
+    seedTrajectoryRows([
+      row(1, 2, 'Write', { file_path: 'src/exempt/a.ts', content: 'exempt before approval' }),
+      row(2, 12, 'Write', { file_path: 'src/a.ts', content: 'gate-b still active' }),
+    ]);
+    expect(evaluateDecisionConsistency(input)).toMatchObject({ status: 'consistent', mismatchDetail: null });
+    seedTrajectoryRows([row(3, 15, 'Write', { file_path: 'src/b.ts', content: 'both local approvals revoked' })]);
+    expect(evaluateDecisionConsistency(input)).toMatchObject({
+      status: 'mismatch',
+      mismatchDetail: { target: 'src/b.ts', createdAt: T(15), reason: 'write_before_owner_approval' },
+    });
   });
 
   it('does not exempt untrusted pd binary paths when trustedPdBinaries is provided', () => {
@@ -1119,7 +1159,7 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     if (atT10.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
     expect(atT10.postHocConsistency.status).toBe('consistent');
 
-    // At T(25) the revocation at T(20) IS visible
+    // At T(25) the revocation is visible, but cannot turn the approved T7 write into a mismatch.
     const atT25 = collectDecisionChainEvidenceForDiagnosis({
       governanceDb: db,
       workspaceDir,
@@ -1127,13 +1167,43 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       projectWorkspacePath: projectDir,
       hostSessionId: SESSION,
       decisionPointAt: T(25),
-      trajectoryRows: [row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'now unapproved' })],
+      trajectoryRows: [
+        row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'approved at T7' }),
+        row(2, 24, 'Read', { file_path: 'src/a.ts' }),
+      ],
       registry,
       now: NOW,
     });
     expect(atT25.decisionEvidenceStatus).toBe('declared');
     if (atT25.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
-    expect(atT25.postHocConsistency.status).toBe('mismatch');
+    expect(atT25.postHocConsistency.status).toBe('consistent');
+    expect(atT25.hints.some((hint) => hint.kind === 'action_commitment_divergence')).toBe(false);
+
+    const newWrite = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db,
+      workspaceDir,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      decisionPointAt: T(25),
+      trajectoryRows: [
+        row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'approved at T7' }),
+        row(2, 21, 'Write', { file_path: 'src/b.ts', content: 'after revocation' }),
+        row(3, 24, 'Read', { file_path: 'src/a.ts' }),
+      ],
+      registry,
+      now: NOW,
+    });
+    expect(newWrite.decisionEvidenceStatus).toBe('declared');
+    if (newWrite.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(newWrite.postHocConsistency).toMatchObject({
+      status: 'mismatch',
+      mismatchDetail: { target: 'src/b.ts', createdAt: T(21), reason: 'write_before_owner_approval' },
+    });
+    expect(newWrite.hints).toContainEqual(expect.objectContaining({
+      kind: 'action_commitment_divergence',
+      mismatchReason: 'write_before_owner_approval',
+    }));
   });
 
   it('compares parsed timestamps across timezone offsets (+01:00 vs Z) for decisionPointAt and window bounds (#7)', () => {
@@ -1377,5 +1447,101 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     expect(evidence.decisionEvidenceStatus).toBe('declared');
     if (evidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
     expect(evidence.postHocConsistency.status).toBe('consistent');
+
+    // A separate, rarely used lineage must remain represented even when
+    // the busy lineage produces thousands of otherwise eligible judgments.
+    const otherArtifact = JSON.parse(artifactJson) as {
+      ruleId: string; ruleLineageId: string;
+      meta: { ruleId: string; ruleLineageId: string };
+      rulePolicy: { extraExemptPrefixes: string[] };
+    };
+    otherArtifact.ruleId = 'rule-other-exempt';
+    otherArtifact.ruleLineageId = 'lineage-other-exempt';
+    otherArtifact.meta.ruleId = otherArtifact.ruleId;
+    otherArtifact.meta.ruleLineageId = otherArtifact.ruleLineageId;
+    otherArtifact.rulePolicy.extraExemptPrefixes = ['other-fixtures/'];
+    db.getDb().prepare(`INSERT INTO pi_artifacts (
+      artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
+      lineage_artifact_ids, validation_status, content_json, created_at, updated_at
+    ) VALUES ('art-other-exempt', 'rule', 'task-other-exempt', 'p-exempt-rule',
+      'rule-other-exempt', '[]', 'validated', ?, ?, ?)`).run(JSON.stringify(otherArtifact), T(0), T(0));
+    db.getDb().prepare(`INSERT INTO policy_decisions (
+      decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode,
+      host_kind, project_workspace_path, host_session_id, tool_call_id,
+      decided_at, expr_result, conclusion, missing_json, trace_json, facts_json, advisory_delivered
+    ) VALUES ('dec-other-exempt', 'rule-other-exempt', 'lineage-other-exempt',
+      'art-other-exempt', 'act-other-exempt', 'live', 'codex', ?, ?, 'tc-other', ?,
+      'true', 'remind', '[]', '{}', '{}', 0)`).run(projectDir, SESSION, T(2));
+
+    // A later artifact in the same lineage removes the old exemption. A busy
+    // session with 2,000 newer judgments must not change the historical result.
+    const laterArtifact = JSON.parse(artifactJson) as {
+      ruleId: string; meta: { ruleId: string; versionSequence: number };
+      rulePolicy: { extraExemptPrefixes: string[] };
+    };
+    laterArtifact.ruleId = 'rule-exempt-v2';
+    laterArtifact.meta.ruleId = 'rule-exempt-v2';
+    laterArtifact.meta.versionSequence = 2;
+    laterArtifact.rulePolicy.extraExemptPrefixes = [];
+    db.getDb().prepare(`INSERT INTO pi_artifacts (
+      artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
+      lineage_artifact_ids, validation_status, content_json, created_at, updated_at
+    ) VALUES ('art-exempt-2', 'rule', 'task-exempt-v2', 'p-exempt-rule', 'rule-exempt-v2',
+      '["art-exempt-1"]', 'validated', ?, ?, ?)`).run(JSON.stringify(laterArtifact), T(11), T(11));
+    const insertLater = db.getDb().prepare(`INSERT INTO policy_decisions (
+      decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode,
+      host_kind, project_workspace_path, host_session_id, tool_call_id,
+      decided_at, expr_result, conclusion, missing_json, trace_json, facts_json, advisory_delivered
+    ) VALUES (?, 'rule-exempt-v2', 'lineage-exempt', 'art-exempt-2', 'act-exempt-2', 'live',
+      'codex', ?, ?, ?, ?, 'true', 'remind', '[]', '{}', '{}', 0)`);
+    db.getDb().transaction(() => {
+      for (let i = 0; i < 2_000; i += 1) {
+        insertLater.run(`dec-later-${i}`, projectDir, SESSION, `tc-later-${i}`, T(11 + i));
+      }
+    }).immediate();
+
+    const historical = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db, workspaceDir, hostKind: 'codex',
+      projectWorkspacePath: projectDir, hostSessionId: SESSION,
+      decisionPointAt: T(10),
+      trajectoryRows: [row(1, 7, 'Write', { file_path: 'fixtures/sample.json', content: '{}' })],
+      registry, now: NOW,
+    });
+    expect(historical).toMatchObject({
+      decisionEvidenceStatus: 'declared', postHocConsistency: { status: 'consistent' },
+    });
+
+    // The later rule must still take effect at a genuinely later declaration.
+    store.declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: SESSION,
+      declaration: {
+        version: 2, situation: { class: 'substantial', reason: 'Later declaration' },
+        mode: 'plan', acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } },
+        decisionBasis: { principles: [], rationale: 'Use current rule exemptions.' },
+      },
+      now: new Date(T(2_011)),
+    });
+    const later = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db, workspaceDir, hostKind: 'codex',
+      projectWorkspacePath: projectDir, hostSessionId: SESSION,
+      decisionPointAt: T(2_014),
+      trajectoryRows: [row(2, 2_013, 'Write', { file_path: 'fixtures/sample.json', content: '{}' })],
+      registry, now: NOW,
+    });
+    expect(later).toMatchObject({
+      decisionEvidenceStatus: 'declared',
+      postHocConsistency: { status: 'mismatch', mismatchDetail: { reason: 'write_out_of_scope' } },
+    });
+
+    const lessFrequentLineage = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db, workspaceDir, hostKind: 'codex',
+      projectWorkspacePath: projectDir, hostSessionId: SESSION,
+      decisionPointAt: T(2_014),
+      trajectoryRows: [row(3, 2_013, 'Write', { file_path: 'other-fixtures/sample.json', content: '{}' })],
+      registry, now: NOW,
+    });
+    expect(lessFrequentLineage).toMatchObject({
+      decisionEvidenceStatus: 'declared', postHocConsistency: { status: 'consistent' },
+    });
   });
 });
