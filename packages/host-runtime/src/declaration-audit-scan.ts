@@ -25,11 +25,6 @@ import { evaluateDecisionConsistency, extractDeclarationWindowActions } from './
 export const DECLARATION_AUDIT_DEFAULT_SAMPLE_RATIO = 0;
 const ACTION_LIMIT = 20;
 const MAX_ASSOCIATED_LINEAGES = 10;
-// Same version-only cut as ModeStore; never sample retired V1 content.
-const NON_LEGACY_DECLARATION_SQL = `NOT (CASE WHEN json_valid(content_json)
-  THEN COALESCE(json_type(content_json, '$.version') = 'integer'
-    AND json_extract(content_json, '$.version') = 1, 0)
-  ELSE 0 END)`;
 
 /** Verbatim P-12 audit contract. The machine-readable evidence is appended after this text. */
 export const DECLARATION_AUDIT_P12_PROMPT = `You audit one declaration an agent made to satisfy a PD rule. You judge whether the agent actually did the thinking, or only filled in the form.
@@ -93,7 +88,10 @@ function declarationRows(connection: SqliteConnection): DeclarationRow[] {
   const rows: unknown[] = connection.getDb().prepare(`
     SELECT sequence, host_kind, project_workspace_path, host_session_id, revision, content_json, cross_check_json, recorded_at
     FROM mode_declarations md
-    WHERE record_kind = 'declaration' AND ${NON_LEGACY_DECLARATION_SQL}
+    WHERE record_kind = 'declaration' AND NOT (CASE WHEN json_valid(content_json)
+        THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+          AND json_extract(content_json, '$.version') = 1, 0)
+        ELSE 0 END)
     ORDER BY CASE WHEN EXISTS (
       SELECT 1
       FROM policy_decisions pending_decision
@@ -163,7 +161,10 @@ function nextDeclarationRecordedAt(connection: SqliteConnection, row: Declaratio
   const result = connection.getDb().prepare(`
     SELECT recorded_at
     FROM mode_declarations
-    WHERE record_kind = 'declaration' AND ${NON_LEGACY_DECLARATION_SQL}
+    WHERE record_kind = 'declaration' AND NOT (CASE WHEN json_valid(content_json)
+        THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+          AND json_extract(content_json, '$.version') = 1, 0)
+        ELSE 0 END)
       AND host_kind = ?
       AND project_workspace_path = ?
       AND host_session_id = ?

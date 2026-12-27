@@ -198,14 +198,8 @@ interface NewRow {
 const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['unknown', 'openclaw:session-unavailable']);
 const HOST_KINDS: readonly ModeHostKind[] = ['openclaw', 'codex', 'workbuddy'];
 
-// The V2-only cut ignores only a known revision-1 declaration. JSON validity
-// and an integer version are required; unknown or damaged rows remain errors.
-// Keep physical revisions and stored bytes untouched.
-const LEGACY_DECLARATION_SQL = `CASE
-  WHEN record_kind = 'declaration' AND json_valid(content_json)
-  THEN COALESCE(json_type(content_json, '$.version') = 'integer'
-    AND json_extract(content_json, '$.version') = 1, 0)
-  ELSE 0 END`;
+// The V2-only read cut below ignores only valid JSON integer version 1.
+// Its queries remain static SQL; unknown/malformed records remain visible as errors.
 const LIST_RECENT_MAX = 500;
 const MAX_ISSUES_IN_MESSAGE = 5;
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
@@ -771,7 +765,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       WITH scoped AS (
         SELECT *, ROW_NUMBER() OVER (ORDER BY revision) AS expected_revision,
-          ${LEGACY_DECLARATION_SQL} AS legacy_declaration
+          CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END AS legacy_declaration
         FROM mode_declarations
         WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
       )
@@ -807,7 +805,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ? AND NOT (${LEGACY_DECLARATION_SQL})
+      WHERE host_session_id = ? AND NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -832,7 +834,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT host_kind, project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ? AND NOT (${LEGACY_DECLARATION_SQL})
+      WHERE host_session_id = ? AND NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY host_kind, project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -859,7 +865,11 @@ export class SqliteModeDeclarationStore {
              COUNT(*) AS record_count, MAX(revision) AS latest_revision,
              recorded_at AS last_recorded_at, MAX(sequence) AS latest_sequence
       FROM mode_declarations
-      WHERE NOT (${LEGACY_DECLARATION_SQL})
+      WHERE NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY host_kind, project_workspace_path, host_session_id
       ORDER BY latest_sequence DESC
       LIMIT ?
