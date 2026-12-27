@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+import { RuleEvents } from './RuleEvents.js';
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -255,6 +256,9 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const [review, setReview] = useState<RuleCodeOwnerReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const navigateAfterRepair = useNavigate();
+  const [params] = useSearchParams();
+  const targeted = params.get('activationId') === record.activationId;
   const [note, setNote] = useState('');
   const [overrideReason, setOverrideReason] = useState('rare_behavior');
   const [enforcementStart, setEnforcementStart] = useState('');
@@ -264,7 +268,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const [nearViewport, setNearViewport] = useState(() => typeof window === 'undefined' || !('IntersectionObserver' in window));
   const load = useCallback(async () => { const result = await fetchRuleCodeOwnerReview(record.activationId); if (result.success) { setReview(result.data); setError(null); } else setError(result.error); }, [record.activationId]);
   useEffect(() => {
-    if (nearViewport) return;
+    if (nearViewport || targeted) return;
     const element = panelRef.current;
     if (element === null) return;
     if (!('IntersectionObserver' in window)) {
@@ -279,8 +283,12 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
     }, { threshold: 0.25 });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [nearViewport]);
-  useEffect(() => { if (nearViewport) void load(); }, [load, nearViewport]);
+  }, [nearViewport, targeted]);
+  const shouldLoad = nearViewport || targeted;
+  useEffect(() => { if (shouldLoad) void load(); }, [load, shouldLoad]);
+  useEffect(() => {
+    if (targeted && review) panelRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [targeted, review]);
   const artifactContent = review?.artifact.content ?? null;
   const isPolicyArtifact = isRulePolicyArtifactContent(artifactContent);
   const suggestedPolicyEnforcement = readSuggestedPolicyEnforcement(artifactContent);
@@ -305,16 +313,29 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
       ?? (action === 'promote' && review.readiness.status === 'evidence_insufficient'
         ? overrideReason
         : action);
+    const repair = reasonCode === 'repair_incompatible_live';
+    if (repair && (!policyEnforcement || !review.repairHost || !window.confirm(t('pages.activation.policyEnforcement.repairConfirm', {
+      host: review.repairHost, level: t(`pages.activation.policyEnforcement.start.${policyEnforcement.start}`),
+    })))) { setBusy(false); return; }
     const body: Record<string, unknown> = { idempotencyKey: `${action}-${crypto.randomUUID()}`, reasonCode, note };
-    if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
+    if (repair) body.hostKind = review.repairHost;
+    if (action === 'promote' || repair) Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
     // A restart with no level chosen keeps the level in effect (the server inherits it);
     // with one chosen, the new observation runs that level from its first verdict.
-    if (action === 'recover-to-shadow') Object.assign(body, { controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
+    if (action === 'recover-to-shadow' && !repair) Object.assign(body, { controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
     const result = await ruleCodeDecision(record.activationId, action, body); setBusy(false);
+    if (result.success && action === 'recover-to-shadow' && result.data.shadowActivationId && result.data.sourceActivationId === record.activationId) {
+      toast.success(t('pages.activation.policyEnforcement.repaired'));
+      navigateAfterRepair(`/activation?activationId=${encodeURIComponent(result.data.shadowActivationId)}`);
+      onChanged();
+      return;
+    }
     if (result.success) { toast.success(t('pages.activation.ownerDecisionRecorded')); onChanged(); await load(); } else { setError(result.error); if (result.nextAction) toast.info(result.nextAction); }
   };
   const releasePause = async () => { if (!review?.globalPause) return; setBusy(true); const result = await releaseRuleCodePause(review.globalPause.pauseId, { idempotencyKey: `release-${crypto.randomUUID()}`, reasonCode: 'owner_releases_global_latch', expectedVersion: review.globalPause.version, note }); setBusy(false); if (result.success) { toast.success(t('pages.activation.globalPauseReleased')); onChanged(); await load(); } else setError(result.error); };
-  if (error) return <><div ref={panelRef} className="mt-3 border-l-2 border-danger px-3 text-[12px] text-danger">{error}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
+  if (error) return <><div ref={panelRef} className="mt-3 border-l-2 border-danger px-3 text-[12px] text-danger" role="alert">
+    <p>{error}</p><Button variant="outline" onClick={() => void load()}>{t('common.refresh')}</Button>
+  </div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
   if (!review) return <><div ref={panelRef} className="mt-3 text-[12px] text-ink-4">{t('pages.activation.ownerDecisionLoading')}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
   const summary = review.readiness.evidenceSnapshot.shadowSummary;
   const value = (number: number | null) => number === null ? t('pages.activation.notCollected') : String(number);
@@ -358,6 +379,9 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   };
   const renderWindow = (title: string, window: RuleCodeOwnerReviewData['liveMetrics']['last24Hours']) => <div className="rounded border border-line p-2"><div className="font-medium text-ink">{title}</div><div className="mt-1 grid grid-cols-2 gap-1 md:grid-cols-4"><span>{t('pages.activation.eligibleEvaluations')}: {value(window.eligible)}</span><span>{t('pages.activation.matched')}: {value(window.matched)}</span><span>{t('pages.activation.blocked')}: {value(window.blocked)}</span><span>{t('pages.activation.circuitTrips')}: {window.circuitTrips}</span></div><div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2"><span className="text-ink-2">{t('pages.activation.unhealthySignatures')}: {signatureValue(window)}</span><span className="text-ink-4">{t('pages.activation.unhealthy')}: {value(window.unhealthy)}</span></div><div className="mt-1 text-ink-4">{t('pages.activation.toolDistribution')}: {window.toolDistribution === null ? t('pages.activation.notCollected') : Object.entries(window.toolDistribution).map(([tool, count]) => `${tool} ${count}`).join(', ') || '—'}</div></div>;
   const nonPassedChecks = checkRows.filter(check => check.status !== 'passed');
+  // A live rule has nothing to promote, so only hard failures (not "not evaluated" promotion items)
+  // are shown for it.
+  const liveFailedChecks = checkRows.filter(check => check.status === 'failed');
   const isShadow = record.action === 'code_tool_hook_shadow_activate';
   const canPromote = review.readiness.status === 'ready' || review.readiness.status === 'evidence_insufficient';
   // `policy_shadow_aggregate_only`: the evidence gap check found session history without its detail
@@ -392,9 +416,9 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
           {scopePill}
         </span>
       )}
-      <span className={`rounded-full px-2.5 py-0.5 text-caption ${canPromote ? 'bg-gov/10 text-gov' : 'bg-amber/10 text-amber'}`}>
+      {isShadow && <span className={`rounded-full px-2.5 py-0.5 text-caption ${canPromote ? 'bg-gov/10 text-gov' : 'bg-amber/10 text-amber'}`}>
         {enumLabel('approvalReadiness', review.readiness.status, t)}
-      </span>
+      </span>}
       {review.controlState?.enforcement === 'safety_isolated' && (
         <span className="rounded-full bg-danger/10 px-2.5 py-0.5 text-caption text-danger">{t('pages.activation.safetyIsolation')}</span>
       )}
@@ -406,6 +430,10 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         : impact.values.length === 1 && impact.values[0] === 'turn_end'
           ? t('pages.activation.turnEndImpact')
           : t('pages.activation.policyImpact', { actions: impact.values.map(action => t(`pages.activation.policyImpactActions.${action}`)).join(t('pages.activation.policyImpactSeparator')) })}</p>
+    {isPolicyArtifact && exactReview && (isShadow || record.action === 'code_tool_hook_live_activate') &&
+      <RuleEvents key={record.activationId} activationId={record.activationId} mode={isShadow ? 'shadow' : 'live'} />}
+    {isPolicyArtifact && !isShadow && record.action === 'code_tool_hook_live_activate' && !review.repairHost &&
+      <p role="status" className="mt-2 text-caption text-amber">{t('ruleEvents.hostUnknown')}</p>}
     {sampleShortfall !== undefined && (
       <p className="mt-2.5 max-w-prose border-l-2 border-amber pl-3 py-1 text-body text-ink" data-testid="activation-owner-evidence-status">
         {t('pages.activation.pendingObservationProgress', { current: sampleShortfall.current, threshold: sampleShortfall.threshold, shortfall: sampleShortfall.shortfall })}
@@ -417,7 +445,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         {t(review.ownerDecisionEnabled ? 'pages.activation.shadowHistoryRestartNotice' : 'pages.activation.shadowHistoryIncompleteNotice')}
       </div>
     )}
-    {nonPassedChecks.length > 0 && (
+    {isShadow && nonPassedChecks.length > 0 && (
       <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-surface/60 px-3.5 py-2.5 text-caption" role="status">
         <div className="font-medium text-ink" data-testid="activation-check-summary">
           {t('pages.activation.checkSummary', { passed: passedChecks, failed: nonPassedChecks.length })}
@@ -435,8 +463,29 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         </ul>
       </div>
     )}
+    {/* A running rule still shows its failed safety checks: inapplicable Shadow promotion items are
+        hidden (SPEC R10 §3.2), but a failing check on a live rule is what the Owner most needs to see. */}
+    {!isShadow && record.action === 'code_tool_hook_live_activate' && liveFailedChecks.length > 0 && (
+      <div className="mt-3 rounded-[6px] border-l-2 border-danger bg-surface/60 px-3.5 py-2.5 text-caption" role="status" data-testid="activation-live-safety">
+        <div className="font-medium text-ink" data-testid="activation-check-summary">
+          {t('pages.activation.liveSafetyChecks', { failed: liveFailedChecks.length })}
+        </div>
+        <ul className="mt-1.5 space-y-1 text-ink-2" data-testid="activation-failed-checks">
+          {liveFailedChecks.map(check => (
+            <li key={check.id}>
+              <span className="text-danger font-medium">
+                {t(`pages.activation.checks.${check.id}`, { defaultValue: check.id })}
+              </span>
+              <span className="text-ink-4"> ({t(`pages.activation.checkStatus.${check.status}`, { defaultValue: check.status })})</span>
+              {check.reasonCode ? <span className="text-ink-3"> · {t(`pages.activation.reasonCodes.${check.reasonCode}`, { defaultValue: check.reasonCode })}</span> : null}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
     <RuntimeDetails>
       {runtimeBasis}
+      {isShadow && <>
         <div className="mt-2 grid grid-cols-2 gap-2 text-[12px] text-ink-3 md:grid-cols-4">
           <span>{t('pages.activation.eligibleEvaluations')}: {value(summary.observed)}</span>
           <span>{t('pages.activation.matched')}: {value(summary.matched)}</span>
@@ -449,10 +498,11 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         </div>
         <div className="mt-2 text-caption text-ink-4">{t('pages.activation.shadowWindow', { first: summary.firstObservedAt ?? t('pages.activation.notCollected'), last: summary.lastObservedAt ?? t('pages.activation.notCollected') })}</div>
         {summary.unavailableReason !== undefined && <div className="mt-1 text-caption text-amber" data-testid="shadow-summary-unavailable-reason">{t('pages.activation.shadowUnavailableReason', { reason: t(`pages.activation.shadowUnavailableReasons.${summary.unavailableReason}`, { defaultValue: summary.unavailableReason }) })}</div>}
+      </>}
         <div className="mt-2 text-[12px] text-ink-3">{t('pages.activation.runtimeCapability', { version: review.runtimeCapability.hostRuntimeVersion, supported: t(review.runtimeCapability.shadowEvidence ? 'pages.activation.supported' : 'pages.activation.unsupported') })}</div>
         <div className="mt-3 grid gap-2 text-caption text-ink-3 md:grid-cols-2">{renderWindow(t('pages.activation.live24Hours'), review.liveMetrics.last24Hours)}{renderWindow(t('pages.activation.live7Days'), review.liveMetrics.last7Days)}</div>
         <div className="mt-2 text-caption text-ink-3">{t('pages.activation.behaviorDrift', { approved: value(review.behaviorDrift.approvedBlockRate), live: value(review.behaviorDrift.liveBlockRate), delta: value(review.behaviorDrift.delta) })}</div>
-      <div className="mt-3 text-[12px] text-ink-3"><div className="mb-1 font-medium text-ink">{t('pages.activation.hardSafetyChecks')}</div>
+      {isShadow && <div className="mt-3 text-[12px] text-ink-3"><div className="mb-1 font-medium text-ink">{t('pages.activation.hardSafetyChecks')}</div>
         {rawCheckRows.length > 0 && passedChecks === rawCheckRows.length && (
           <p className="mb-1 text-ink-4">{t('pages.activation.checkSummary', { passed: passedChecks, failed: 0 })}</p>
         )}
@@ -464,7 +514,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
             {evidenceCriteria.length > 0 && <><div className="mb-1 mt-2 font-medium text-ink">{t('pages.activation.evidenceCriteriaTitle')}</div>{evidenceCriteria.map(item => <div key={item.criterionId} className={criterionStatusClass(item.status)}>{t(`pages.activation.evidenceCriteria.${item.criterionId}`, { defaultValue: item.criterionId })}: {item.current === null || item.current === undefined ? t('pages.activation.notCollected') : item.current} / {item.threshold}{item.shortfall === undefined ? '' : ` · ${t('pages.activation.evidenceCriteriaShortfall', { shortfall: item.shortfall })}`}</div>)}</>}
           </div>
         </details>
-      </div>
+      </div>}
       <details className="mt-2 text-[12px]"><summary className="cursor-pointer text-gov">{t('pages.activation.scopeArtifactCode')}</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap text-ink-3">{JSON.stringify(review.artifact.content, null, 2)}</pre></details>
       {review.liveMetrics.representativeSamples.length > 0 && <details className="mt-2 text-[12px]"><summary className="cursor-pointer text-gov">{t('pages.activation.representativeSamples')}</summary>{review.liveMetrics.representativeSamples.map((sample, index) => <div key={`${sample.toolName}-${index}`} className="font-mono text-ink-3">{sample.toolName} · {sample.decision} · {sample.pathCategory}</div>)}</details>}
       {review.decisions.length > 0 && <details className="mt-2 text-[12px]"><summary className="cursor-pointer text-gov">{t('pages.activation.ownerDecisionHistory')}</summary>{review.decisions.map(decision => <div key={decision.decisionId} className="mt-1 border-l border-line pl-2 text-ink-3"><span className="font-mono">{decision.decidedAt}</span> · {decision.decision} · {decision.principalKind}:{decision.actorId} · {decision.authenticationMethod} · {decision.reasonCode}{decision.note ? ` · ${decision.note}` : ''}</div>)}</details>}
@@ -531,12 +581,13 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
           <div className="mt-2 rounded-[6px] border-l-2 border-amber bg-amber/5 px-3 py-2 text-caption" role="status" data-testid="policy-enforcement-restart">
             <p className="font-medium text-ink">{t('pages.activation.policyEnforcement.restartTitle')}</p>
             <p className="mt-0.5 text-ink-2">{t('pages.activation.policyEnforcement.restartHint')}</p>
-            {review.ownerDecisionEnabled && (
+            {!isShadow && <p>{t('pages.activation.policyEnforcement.repairGap')}</p>}
+            {review.ownerDecisionEnabled && exactReview && (isShadow || (review.repairHost && review.controlState?.enforcement === 'eligible')) && (
               <Button
                 className="mt-2"
                 disabled={busy || !enforcementComplete}
                 data-testid={`restart-with-level-${record.activationId}`}
-                onClick={() => void decide('recover-to-shadow', 'restart_shadow_observation')}
+                onClick={() => void decide('recover-to-shadow', isShadow ? 'restart_shadow_observation' : 'repair_incompatible_live')}
               >
                 {t('pages.activation.policyEnforcement.restartButton')}
               </Button>
@@ -570,12 +621,12 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
               {t('pages.activation.restartShadowObservation')}
             </Button>
           )}
-          <Button disabled={busy || needsLevelChoice} variant="outline" onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button>
+          {!isShadowHistoryIncomplete && <Button disabled={busy || needsLevelChoice} variant="outline" onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button>}
           <Button disabled={busy} variant="ghost" className="text-ink-3 hover:text-danger hover:bg-danger/5" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button>
         </>
       )}
       {(record.action === 'code_tool_hook_live_activate' || review.controlState?.enforcement === 'safety_isolated') && <Button disabled={busy} variant="destructive" onClick={() => void decide('emergency-deactivate')}>{t('pages.activation.emergencyDeactivate')}</Button>}
-      {review.ownerDecisionEnabled && review.controlState?.enforcement === 'safety_isolated' && <Button disabled={busy} variant="outline" onClick={() => void decide('recover-to-shadow')}>{t('pages.activation.recoverToShadow')}</Button>}
+      {review.ownerDecisionEnabled && review.controlState?.enforcement === 'safety_isolated' && <Button disabled={busy || (needsLevelChoice && !enforcementComplete)} variant="outline" onClick={() => void decide('recover-to-shadow')}>{t('pages.activation.recoverToShadow')}</Button>}
     </div>
     {isShadow && (
       <details className="mt-4 border-t border-line pt-3 text-caption text-ink-3">
@@ -968,7 +1019,7 @@ export function ActivationFactCard({
             )}
           </div>
         )}
-        {receiptCount !== undefined && (
+        {record.channel !== 'code_tool_hook' && receiptCount !== undefined && (
           <p className="mt-2 text-body text-ink-2" data-testid={`activation-receipts-${record.activationId}`}>
             {promptVersion && t("pages.activation.principleTotals")}
             {receiptCount?.effectCount

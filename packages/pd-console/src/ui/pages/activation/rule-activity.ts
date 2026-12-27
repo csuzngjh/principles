@@ -149,6 +149,7 @@ export interface UiHostSummary {
 }
 
 export interface UiRuleActivitySummary {
+  readonly operationCount?: number;
   readonly generatedAt: string;
   readonly windowDays: number;
   /** Start of the window; null when the server did not send it. */
@@ -220,7 +221,7 @@ function ownCount(record: Record<string, unknown>, key: string): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function isOutcomeCategory(value: unknown): value is UiOutcomeCategory {
+export function isOutcomeCategory(value: unknown): value is UiOutcomeCategory {
   return OUTCOME_CATEGORIES.some((category) => category === value);
 }
 
@@ -512,7 +513,11 @@ export function parseRuleActivitySummary(raw: unknown): UiRuleActivitySummary | 
       hosts.push(host);
     }
   }
-  return { generatedAt, windowDays, windowSince: typeof windowSince === 'string' ? windowSince : null, entries, hosts, unavailable };
+  const operationCount = ownCount(raw, 'operationCount');
+  const checked = entries.reduce((n, entry) => n + (entry.runningState.state === 'running' && entry.activity.status === 'ok'
+    ? entry.activity.checkedCount : 0), 0);
+  const usable = !unreadable && operationCount !== null && operationCount <= checked && (checked === 0 || operationCount > 0);
+  return { ...(usable ? { operationCount } : {}), generatedAt, windowDays, windowSince: typeof windowSince === 'string' ? windowSince : null, entries, hosts, unavailable };
 }
 
 /** True when the response carried something that could not be read; the Owner is told so. */

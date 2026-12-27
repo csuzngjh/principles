@@ -56,7 +56,7 @@ import {
   validateRecommendationKind,
 } from './store/candidate/recommendation-kind-resolver.js';
 import { buildReuseProposal, proposalNeedsDecision } from './principle-reuse/reuse-proposal.js';
-import { buildReuseShortlist } from './principle-reuse/reuse-retrieval.js';
+import { buildIntakeReuseShortlist, buildReuseShortlist } from './principle-reuse/reuse-retrieval.js';
 import { validateReuseDecision } from './principle-reuse/reuse-proposal.js';
 import type { ReuseDecision, ReuseProposal } from './principle-reuse/reuse-proposal.js';
 import type { ReuseEvaluationOutputV1 } from './principle-reuse/reuse-evaluation-output.js';
@@ -712,6 +712,64 @@ export class CandidateIntakeService {
     return this.#intake(candidateId, false, opts);
   }
 
+  /** Verify a persisted candidate's source without evaluating reuse or writing anything. */
+  async readValidatedRecommendation(candidate: CandidateRecord): Promise<Recommendation> {
+    const { candidateId } = candidate;
+    // 4. Load artifact (E-04)
+    const artifact = await this.#stateManager.getArtifact(candidate.artifactId);
+    if (!artifact) {
+      throw new CandidateIntakeError(
+        INTAKE_ERROR_CODES.ARTIFACT_NOT_FOUND,
+        `Artifact ${candidate.artifactId} not found for candidate ${candidateId}`,
+        { candidateId, artifactId: candidate.artifactId },
+      );
+    }
+
+    // 4a. PRI-1146 (SPEC v0.6 §4, Diagnostician V2 Only / Clean Break) — close
+    // the V1 compatibility entrance for Diagnostician-sourced candidates.
+    //
+    // The historical extraction below is deliberately permissive (it accepts
+    // V1 `{text,...}` payloads and manufactures `text` from a V1
+    // `description`). That is fine for legacy sources, but for a Diagnostician
+    // candidate it would let a V1 recommendation enter the Principle Ledger
+    // with no provenance at all. The source is classified by the OWNING TASK
+    // (rc-6: a persisted record, never a task-id string), and such candidates
+    // must instead prove the full V2 lineage before any ledger write.
+    const owningTask = await this.#stateManager.getTask(candidate.taskId);
+    if (!owningTask) {
+      // Unreachable through the production stores: principle_candidates.task_id
+      // is NOT NULL with a cascading FK (sqlite-connection.ts) and
+      // PRAGMA foreign_keys = ON. Fail loud rather than fall back to the
+      // permissive legacy path on a corrupt/mocked database (rc-3, rc-9).
+      throw new CandidateIntakeError(
+        INTAKE_ERROR_CODES.INPUT_INVALID,
+        `Candidate ${candidateId} references owning task ${candidate.taskId}, which does not exist. ` +
+          "The candidate's provenance cannot be classified, so no Principle Ledger entry was written and the candidate record was preserved. " +
+          'nextAction: repair the workspace state (pd runtime internalization integrity-repair) and retry intake.',
+        { candidateId, reason: 'owning_task_missing' },
+      );
+    }
+
+    let recommendation: Recommendation;
+    if (STRICT_V2_PROVENANCE_TASK_KINDS.has(owningTask.taskKind)) {
+      recommendation = await this.#verifyDiagnosticianV2Provenance(candidate, artifact);
+    } else {
+      // 4b/4c. Extract the recommendation via the SHARED semantics extraction
+      // (PRI-917 PR3A C4) — the exact logic `pd candidate review` uses to show
+      // the Owner what this candidate claims, so proposal and intake can never
+      // disagree about the input. Failures carry the same CandidateIntakeError
+      // this method always threw. Historical non-Diagnostician sources keep
+      // this behavior unchanged (PRI-1146).
+      const extracted = extractIntakeRecommendation(candidate, artifact);
+      if (!extracted.ok) {
+        throw extracted.error;
+      }
+      ({ recommendation } = extracted);
+    }
+
+    return recommendation;
+  }
+
   /** Whether the automatic recommendation channel is configured for read-only review. */
   get reuseReviewEnabled(): boolean {
     return this.#reuseRecommendation !== undefined && !this.#reuseDecision;
@@ -923,57 +981,7 @@ export class CandidateIntakeService {
       });
     }
 
-    // 4. Load artifact (E-04)
-    const artifact = await this.#stateManager.getArtifact(candidate.artifactId);
-    if (!artifact) {
-      throw new CandidateIntakeError(
-        INTAKE_ERROR_CODES.ARTIFACT_NOT_FOUND,
-        `Artifact ${candidate.artifactId} not found for candidate ${candidateId}`,
-        { candidateId, artifactId: candidate.artifactId },
-      );
-    }
-
-    // 4a. PRI-1146 (SPEC v0.6 §4, Diagnostician V2 Only / Clean Break) — close
-    // the V1 compatibility entrance for Diagnostician-sourced candidates.
-    //
-    // The historical extraction below is deliberately permissive (it accepts
-    // V1 `{text,...}` payloads and manufactures `text` from a V1
-    // `description`). That is fine for legacy sources, but for a Diagnostician
-    // candidate it would let a V1 recommendation enter the Principle Ledger
-    // with no provenance at all. The source is classified by the OWNING TASK
-    // (rc-6: a persisted record, never a task-id string), and such candidates
-    // must instead prove the full V2 lineage before any ledger write.
-    const owningTask = await this.#stateManager.getTask(candidate.taskId);
-    if (!owningTask) {
-      // Unreachable through the production stores: principle_candidates.task_id
-      // is NOT NULL with a cascading FK (sqlite-connection.ts) and
-      // PRAGMA foreign_keys = ON. Fail loud rather than fall back to the
-      // permissive legacy path on a corrupt/mocked database (rc-3, rc-9).
-      throw new CandidateIntakeError(
-        INTAKE_ERROR_CODES.INPUT_INVALID,
-        `Candidate ${candidateId} references owning task ${candidate.taskId}, which does not exist. ` +
-          "The candidate's provenance cannot be classified, so no Principle Ledger entry was written and the candidate record was preserved. " +
-          'nextAction: repair the workspace state (pd runtime internalization integrity-repair) and retry intake.',
-        { candidateId, reason: 'owning_task_missing' },
-      );
-    }
-
-    let recommendation: Recommendation;
-    if (STRICT_V2_PROVENANCE_TASK_KINDS.has(owningTask.taskKind)) {
-      recommendation = await this.#verifyDiagnosticianV2Provenance(candidate, artifact);
-    } else {
-      // 4b/4c. Extract the recommendation via the SHARED semantics extraction
-      // (PRI-917 PR3A C4) — the exact logic `pd candidate review` uses to show
-      // the Owner what this candidate claims, so proposal and intake can never
-      // disagree about the input. Failures carry the same CandidateIntakeError
-      // this method always threw. Historical non-Diagnostician sources keep
-      // this behavior unchanged (PRI-1146).
-      const extracted = extractIntakeRecommendation(candidate, artifact);
-      if (!extracted.ok) {
-        throw extracted.error;
-      }
-      ({ recommendation } = extracted);
-    }
+    const recommendation = await this.readValidatedRecommendation(candidate);
 
     // 4d. PRI-917 Slice 2 — reuse gate.
     //
@@ -1050,18 +1058,24 @@ export class CandidateIntakeService {
       };
       let proposal: ReuseProposal;
       try {
-        proposal = buildReuseProposal(
-          candidateId,
-          buildReuseShortlist(
-            reuseClaim,
-            this.#reuseStateDir,
-            // Single truth: the persisted candidate's own kind. Step 3b has
-            // already proved eligibility fail-closed, so this is a restatement,
-            // never a second source a caller can override.
-            { recommendationKind: candidate.rawRecommendationKind },
-          ),
-        );
+        if (!reviewOnly && this.#reuseRecommendation && !this.#reuseDecision && !opts.ownerDecision && this.#ledgerAdapter.tryAppendExactReuseEvidence) {
+          const { shortlist, exactMatch } = buildIntakeReuseShortlist(reuseClaim, this.#reuseStateDir);
+          if (exactMatch) {
+            const exactResult = await this.#tryExactReuse(candidate, reuseClaim.text, opts);
+            if (exactResult) return exactResult;
+            // The precheck was only a hint: the ledger changed before the
+            // transaction. Rebuild the normal proposal from the current ledger.
+            proposal = buildReuseProposal(candidateId, buildReuseShortlist(reuseClaim, this.#reuseStateDir));
+          } else {
+            proposal = buildReuseProposal(candidateId, shortlist);
+          }
+        } else {
+          proposal = buildReuseProposal(candidateId, buildReuseShortlist(reuseClaim, this.#reuseStateDir, {
+            recommendationKind: candidate.rawRecommendationKind,
+          }));
+        }
       } catch (reuseErr: unknown) {
+        if (reuseErr instanceof CandidateIntakeError) throw reuseErr;
         throw new CandidateIntakeError(
           INTAKE_ERROR_CODES.REUSE_CHECK_FAILED,
           `Reuse check could not be completed for candidate ${candidateId}; no Principle was created. Cause: ${reuseErr instanceof Error ? reuseErr.message : String(reuseErr)}`,
@@ -1544,6 +1558,34 @@ export class CandidateIntakeService {
           { candidateId, cause: err },
         );
       }
+    });
+  }
+
+  /** B1 is deterministic; B2 semantic evaluation remains outside the lock. */
+  async #tryExactReuse(candidate: CandidateRecord, text: string, opts: IntakeCallOptions): Promise<CandidateIntakeResult | null> {
+    if (!this.#ledgerAdapter.tryAppendExactReuseEvidence) return null;
+    const { candidateId } = candidate;
+    return this.#runCoordinated(candidateId, async () => {
+      const context = await this.#readAdmissionContext(candidateId, opts.respectPostProcessingBackoff);
+      const refusal = automaticGateRefusal(candidateId, context);
+      if (refusal !== null) return refusal;
+      const existing = this.#ledgerAdapter.existsForCandidate(candidateId);
+      if (existing) return { outcome: 'ledger_entry', written: false, entry: existing };
+      const replay = this.#ledgerAdapter.findReuseResolutionForCandidate(candidateId);
+      const resolved = replay ?? this.#ledgerAdapter.tryAppendExactReuseEvidence?.(text, {
+        painId: await this.#resolveReusePainId(candidateId, candidate, opts.painIdHint),
+        candidateId, decision: 'reuse', actor: { kind: 'ai_owner', id: 'exact-dedupe-guard' },
+        reason: 'Exact duplicate guard: normalized text and SHA-256 are identical to the existing principle.',
+        decidedAt: new Date().toISOString(),
+      });
+      if (!resolved) return null;
+      return {
+        outcome: 'refused', reason: 'reuse_selected', candidateId,
+        rawRecommendationKind: 'principle', selectedPrincipleId: resolved.principleId, reuseEvidence: resolved.evidence,
+        message: replay
+          ? `Candidate ${candidateId} was already resolved into existing Principle ${resolved.principleId} by a recorded reuse decision; the decision was NOT asked again and no new Principle was created (INV-R07 replay).`
+          : `Candidate ${candidateId} resolved onto existing Principle ${resolved.principleId} by exact normalized-text match; no new Principle was created.`,
+      };
     });
   }
 

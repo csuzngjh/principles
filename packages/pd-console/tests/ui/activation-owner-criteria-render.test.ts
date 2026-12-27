@@ -114,12 +114,14 @@ function makeRecord(): Record<string, unknown> {
 
 describe('ActivationFactCard — promotion criteria (5B)', () => {
   it('renders each criterion, its reason, and the evidence shortfall', async () => {
+    // Promotion criteria belong to a Shadow: a running (live) rule has nothing to promote and must
+    // not be labelled with inapplicable Shadow items (SPEC-PD-RULE-POLICY-IMPACT-001 R10 §3.2).
     const { container } = render(
       createElement(
         MemoryRouter,
         null,
         createElement(ActivationFactCard, {
-          record: makeRecord(),
+          record: { ...makeRecord(), action: 'code_tool_hook_shadow_activate' } as Parameters<typeof ActivationFactCard>[0]['record'],
           lifecycleData: null,
           onDisable: () => undefined,
           disabling: false,
@@ -138,6 +140,50 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
     expect(text).toContain('Golden Trace Evaluation: Failed · Hard safety check failed');
     expect(text).toContain('Bounded Tool Scope: Not evaluated');
     expect(text).toContain('Shadow samples observed: 19 / 20 · shortfall 1');
+  });
+
+  it('hides promotion criteria on a running rule but keeps its failed safety checks visible', async () => {
+    // A live rule: the promotion-only items ("not evaluated", the Shadow sample shortfall, the
+    // promotion pass/fail summary) are gone, but a FAILED safety check on a running rule is what
+    // the Owner most needs to see, so it is still rendered with its reason.
+    const { container } = render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: makeRecord(),
+      lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged: () => undefined,
+    })));
+    await screen.findByTestId('activation-live-safety');
+    const block = screen.getByTestId('activation-live-safety');
+    expect(block.textContent).toContain('This running rule has 1 failed safety check(s):');
+    // Same row format as the shadow block: "<check> (<status>) · <reason>".
+    expect(block.textContent).toContain('Golden Trace Evaluation (Failed) · Hard safety check failed');
+    const text = container.textContent ?? '';
+    expect(text).not.toContain('Bounded Tool Scope: Not evaluated');
+    expect(text).not.toContain('Shadow samples observed');
+    expect(screen.queryByText('Promotion Safety Checks')).toBeNull();
+  });
+
+  it('shows no safety block on a running rule whose checks all pass', async () => {
+    fetchRuleCodeOwnerReviewMock.mockResolvedValue({
+      success: true,
+      data: {
+        ...reviewFixture,
+        readiness: {
+          ...reviewFixture.readiness,
+          criteria: [{ criterionId: 'activation_eligibility', kind: 'hard_check', status: 'passed' }],
+          evidenceSnapshot: {
+            ...reviewFixture.readiness.evidenceSnapshot,
+            safetyGateResults: [{ checkId: 'activation_eligibility', status: 'passed' }],
+          },
+        },
+      },
+    });
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: makeRecord(),
+      lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged: () => undefined,
+    })));
+    // "View runtime evidence" only renders once the owner review has arrived.
+    await screen.findByText('View runtime evidence');
+    expect(screen.queryByTestId('activation-check-summary')).toBeNull();
+    expect(screen.queryByTestId('activation-live-safety')).toBeNull();
   });
 
   it.each([
@@ -196,6 +242,7 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
 
   it('removes unavailable decision inputs and keeps emergency stop when decisions are disabled', async () => {
     reviewFixture.ownerDecisionEnabled = false;
+    // A running rule: the emergency stop exists only for live records, so this stays a live fixture.
     render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
       record: makeRecord(),
       lifecycleData: null,
@@ -203,7 +250,9 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
       disabling: false,
       onChanged: () => undefined,
     })));
-    await screen.findByTestId('activation-check-summary');
+    // Wait for the owner review itself (not the loading placeholder, which carries the same test id),
+    // so "no textbox" is a statement about the rendered review.
+    await screen.findByText('View runtime evidence');
     expect(screen.queryByRole('textbox')).toBeNull();
     const stop = screen.getByRole('button', { name: /emergency/i });
     expect(stop.hasAttribute('disabled')).toBe(false);

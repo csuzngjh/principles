@@ -21,7 +21,7 @@ import {
   type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
 import { BehaviorExamplePackAssembler, createConsentLedgerSourceMaterialAuthorization, ensureGovernanceSchema, runStage2CorrectionCycle } from '@principles/host-runtime';
-import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
+import { addPrincipleToLedger, loadLedger } from '@principles/core/principle-tree-ledger';
 import { runCodexWorkspaceWorkerCycle } from '../../src/worker/workspace-worker.js';
 import { readCodexWorkerLiveness } from '../../src/worker/workspace-worker.js';
 import { setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
@@ -514,11 +514,14 @@ describe('worker cycle — diagnostician terminal closure (matrix C, acceptance 
 });
 
 describe('worker cycle — Reuse Review Gate park reporting (PRI-917 v0.3.3 review fix P2-2)', () => {
-  it('a parked candidate reaches the report as reuseReviewRequiredCandidateIds with a degraded status', async () => {
+  it.each([
+    { name: 'a near-match candidate parks and reports degraded', exact: false },
+    { name: 'an exact-match candidate resolves without a semantic park', exact: true },
+  ])('$name', async ({ exact }) => {
     const ws = makeWorkspace();
     // Enable the auto-path gate on a ready pi-ai profile and seed a principle
-    // whose text CJK-bigram-matches the candidate text, so the lexical
-    // shortlist is non-empty and the gate consults the (spied) evaluation.
+    // whose text either matches exactly (B1) or CJK-bigram-matches the
+    // candidate (B2), so the non-exact case still exercises semantic review.
     const config = JSON.parse(fs.readFileSync(path.join(ws.root, '.pd', 'config.yaml'), 'utf8'));
     config.runtimeProfiles = config.runtimeProfiles ?? {};
     config.runtimeProfiles['test.eval'] = { type: 'pi-ai', provider: 'test-provider', model: 'test-model', apiKeyEnv: 'PD_WORKER_REUSE_TEST_KEY' };
@@ -529,7 +532,7 @@ describe('worker cycle — Reuse Review Gate park reporting (PRI-917 v0.3.3 revi
       addPrincipleToLedger(path.join(ws.root, '.state'), {
         id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
         version: 1,
-        text: '修改前先调查已有实现',
+        text: exact ? '修改前先调查已有实现' : '修改前先调查已有实现并核验上下文',
         triggerPattern: '修改前',
         action: '先调查已有实现再动手',
         status: 'active',
@@ -548,7 +551,7 @@ describe('worker cycle — Reuse Review Gate park reporting (PRI-917 v0.3.3 revi
       spySplitPipelineSuccess(ws);
       // The semantic evaluation LLM boundary: recommend reuse of the seeded
       // principle. Everything around it is the production path.
-      vi.spyOn(ReuseEvaluationRunner.prototype, 'recommend').mockResolvedValue({
+      const semanticReview = vi.spyOn(ReuseEvaluationRunner.prototype, 'recommend').mockResolvedValue({
         recommendation: 'reuse',
         selectedPrincipleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
         confidence: 0.9,
@@ -558,17 +561,31 @@ describe('worker cycle — Reuse Review Gate park reporting (PRI-917 v0.3.3 revi
       const { taskId } = await seedAdmittedPendingTask(ws);
       const result = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
 
-      expect(result.report?.diagnostician).toMatchObject({ taskId, status: 'degraded' });
+      expect(result.report?.diagnostician).toMatchObject({ taskId, status: exact ? 'succeeded' : 'degraded' });
       const parked = result.report?.diagnostician?.reuseReviewRequiredCandidateIds;
-      expect(parked).toBeDefined();
-      expect(parked).toHaveLength(1);
-      // The park wrote NOTHING: zero ledger entries, candidate stays pending,
-      // and no dreamer task was seeded for it.
+      expect(semanticReview).toHaveBeenCalledTimes(exact ? 0 : 1);
       expect(candidateCount(ws.root)).toBe(1);
       const db = stateDbOf(ws.root);
       try {
+        const candidate = db.prepare("SELECT candidate_id, status FROM principle_candidates").get() as { candidate_id: string; status: string };
         const dreamerSeeded = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind = 'dreamer'").get() as { n: number };
         expect(dreamerSeeded.n).toBe(0);
+        const principles = loadLedger(path.join(ws.root, '.state')).tree.principles;
+        expect(Object.keys(principles)).toHaveLength(1);
+        const evidence = principles['a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11']?.reuseEvidence ?? [];
+        if (exact) {
+          expect(parked ?? []).toHaveLength(0);
+          expect(candidate.status).toBe('consumed');
+          expect(evidence).toHaveLength(1);
+          expect(evidence[0]).toMatchObject({ candidateId: candidate.candidate_id, actor: { id: 'exact-dedupe-guard' } });
+        } else {
+          // B2 park: same visible Owner-recovery contract and no ledger mutation.
+          expect(parked).toBeDefined();
+          expect(parked).toHaveLength(1);
+          expect(parked).toEqual([candidate.candidate_id]);
+          expect(candidate.status).toBe('pending');
+          expect(evidence).toHaveLength(0);
+        }
       } finally {
         db.close();
       }

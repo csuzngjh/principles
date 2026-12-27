@@ -21,7 +21,7 @@ import type { TSchema } from '@sinclair/typebox';
 import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema } from '../diagnostician-output.js';
 import { DiagRootCauseOutputV1Schema } from '../diagnostician/diag-rootcause-output.js';
 import { DiagDistillerOutputV1Schema } from '../diagnostician/diag-distiller-output.js';
-import { DreamerOutputV1Schema } from '../internalization/dreamer-output.js';
+import { DreamerModelOutputSchema } from '../internalization/dreamer-output.js';
 import { PhilosopherOutputV1Schema } from '../internalization/philosopher-output.js';
 import { ScribeOutputV1Schema } from '../internalization/scribe-output.js';
 import { ArtificerPolicyGenerationOutputSchema } from '../internalization/artificer-policy-generation.js';
@@ -52,7 +52,7 @@ export const OUTPUT_SCHEMA_REGISTRY: ReadonlyMap<string, TSchema> = new Map<stri
   ['diag-router-output', DiagRouterOutputSchema],
   ['diag-rootcause-output', DiagRootCauseOutputV1Schema],
   ['diag-distiller-output', DiagDistillerOutputV1Schema],
-  ['dreamer-output', DreamerOutputV1Schema],
+  ['dreamer-output', DreamerModelOutputSchema],
   ['philosopher-output', PhilosopherOutputV1Schema],
   ['scribe-output', ScribeOutputV1Schema],
   ['artificer-policy-output', ArtificerPolicyGenerationOutputSchema],

@@ -58,11 +58,11 @@ export const GENERATED_POLICY_ENFORCEMENT: PolicyEnforcement = Object.freeze({ s
  * priorValidatorErrors at their bounds, previousEvaluation at its caps (10 concerns, 800-char repairSummary,
  * 20 requirements of 500 chars: repair iteration 2 carries <= 10 echoed + <= 10 fresh), 64 host tool kinds,
  * and a 96-name host tool catalog (3x the real 32-name OpenClaw catalog).
- * Measured 52,346 chars (30,306 base + 16,574 previousEvaluation + 5,466 tools); rounded UP to the next 500.
+ * Measured 47,700 chars with v16 final reports carried once (v15 measured 52,346 with duplicates); rounded UP to the next 500.
  * MUST be recalibrated when the evaluator prompt grows: the calibration test turns red as soon
  * as the measured overhead exceeds this constant, or when this constant is more than 1,500 above it.
  */
-export const EVALUATOR_FIXED_OVERHEAD_CHARS = 52_500;
+export const EVALUATOR_FIXED_OVERHEAD_CHARS = 48_000;
 
 /** Share of the effective prompt cap the evaluator message may use; the rest is headroom for estimator error. */
 const POLICY_SIZE_BUDGET_CAP_TENTHS = 8;

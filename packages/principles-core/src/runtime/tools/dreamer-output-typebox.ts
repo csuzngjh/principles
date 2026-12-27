@@ -1,5 +1,5 @@
 /**
- * PRI-419 — typebox redeclaration of DreamerOutputV1 for the L2 agent loop.
+ * PRI-419 — typebox redeclaration of the Dreamer model output for the L2 agent loop.
  *
  * Why this file exists (PLAN §M6 / review P0-4):
  *   pi-agent-core's `AgentTool<TParameters extends TSchema>` requires a schema built
@@ -8,7 +8,7 @@
  *   forbids `as` to bridge them. The `submit_output` tool's parameter schema must
  *   therefore be declared with `typebox` directly.
  *
- *   This file redeclares the DreamerOutputV1 shape with `typebox`, structured so the
+ *   This file redeclares the model-facing DreamerModelOutputSchema with `typebox`, so the
  *   `submit_output` tool can require the model to return a complete candidate set. The
  *   authoritative runtime validator remains `DefaultDreamerValidator` (which validates
  *   `unknown` field-by-field) — the schema here is the LLM-facing tool contract only.
@@ -16,7 +16,7 @@
  * Consistency guarantee:
  *   `dreamer-output-typebox.test.ts` proves that for a shared sample set (valid +
  *   invalid candidates), this typebox schema's structural requirements match the
- *   @sinclair/typebox `DreamerOutputV1Schema` requirements. No `as`, no cast — the
+ *   @sinclair/typebox `DreamerModelOutputSchema` requirements. No `as`, no cast — the
  *   proof is behavioural (both reject the same invalid shapes).
  *
  * Boundary: pure data, zero I/O. Lives in core. No `node:*` imports.
@@ -38,19 +38,15 @@ export const DreamerCandidateTypebox = Type.Object({
 });
 
 /**
- * typebox redeclaration of DreamerOutputV1Schema.
+ * typebox redeclaration of DreamerModelOutputSchema (wire contract).
  *
  * Used as the parameter schema of the `submit_output` tool in the L2 dreamer loop.
- * Field-for-field equivalent to the @sinclair/typebox DreamerOutputV1Schema — see
+ * Field-for-field equivalent to the @sinclair/typebox DreamerModelOutputSchema — see
  * dreamer-output-typebox.test.ts for the consistency proof.
  */
 export const DreamerOutputV1Typebox = Type.Object({
-  valid: Type.Boolean(),
-  taskId: Type.String({ minLength: 1 }),
   candidates: Type.Array(DreamerCandidateTypebox, { minItems: 1, maxItems: 5 }),
   sourcePrincipleId: Type.Optional(Type.String()),
-  sourcePainId: Type.Optional(Type.String()),
   contextRefs: Type.Array(Type.String()),
-  generatedAt: Type.String({ minLength: 1 }),
   reason: Type.Optional(Type.String()),
 });

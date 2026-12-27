@@ -19,6 +19,7 @@ import { PROMPT_RUNAWAY_CEILING_CHARS } from '../prompt-serializer.js';
 import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
 import { RULE_POLICY_LIMITS } from '../rule-policy/rule-policy.js';
 import { fixturePolicy } from './fixtures/policy-generation-fixture.js';
+import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 import {
   WORST_CASE_FULL_TEST_COUNT_BUDGET_CHARS,
   buildWorstCaseArtifact,
@@ -109,20 +110,20 @@ describe('30 tests x >= 2,100 chars is rejected by the size gate at 40,000 token
     expect(failure?.details).toEqual({ actual, budget });
   });
 
-  it('the same rule passes the gate under the default 200,000 cap (budget 107,500): the window rejects it, not the rule', () => {
+  it('the same rule passes the gate under the default 200,000 cap (budget 112,000): the window rejects it, not the rule', () => {
     const defaultCap = resolveEffectivePromptCap(null, systemPrompt);
     expect(defaultCap.capChars).toBe(PROMPT_RUNAWAY_CEILING_CHARS);
     const defaultBudget = resolvePolicySizeBudget(defaultCap.capChars, EVALUATOR_FIXED_OVERHEAD_CHARS);
-    expect(defaultBudget).toBe(107_500);
+    expect(defaultBudget).toBe(112_000);
     expect(policySizeFailure(rulePolicy, defaultBudget)).toBeNull();
   });
 });
 
 describe('Window floor: below it the model cannot host the evaluator (7.2 documentation)', () => {
-  it('a 32,000-token window yields budget 0 and the gate rejects every draft', () => {
-    // EVALUATOR_FIXED_OVERHEAD_CHARS (52,500, repair-round worst case) exceeds 0.8 x the cap of a 32,000-token
+  it('a 31,000-token window yields budget 0 and the gate rejects every draft', () => {
+    // EVALUATOR_FIXED_OVERHEAD_CHARS (48,000, repair-round worst case) exceeds 0.8 x the cap of a 31,000-token
     // window, so no rulePolicy at all fits. This means "the model cannot host the evaluator", not "the rule is too large".
-    const small = capAndBudget(32_000);
+    const small = capAndBudget(31_000);
     expect(small.cap.capSource).toBe('model_window');
     expect(small.cap.capChars * PROMPT_FRACTION).toBeLessThan(EVALUATOR_FIXED_OVERHEAD_CHARS);
     expect(small.budget).toBe(0);
@@ -131,14 +132,32 @@ describe('Window floor: below it the model cannot host the evaluator (7.2 docume
     expect(failure?.details).toMatchObject({ budget: 0 });
   });
 
-  it('the smallest window (1,000-token steps from 32,000) with a positive budget lies at or below 40,000', () => {
+  it('a 32,000-token window fits a real small valid policy, but still rejects oversize drafts', () => {
+    const small = capAndBudget(32_000);
+    expect(small.budget).toBeGreaterThan(0);
+    expect(small.budget).toBe(Math.floor((PROMPT_FRACTION * small.cap.capChars - EVALUATOR_FIXED_OVERHEAD_CHARS) / 100) * 100);
+    const artifact = validPolicyArtifact();
+    const parsed = validateRulePolicyArtifactContent(artifact);
+    if (!parsed.ok) throw Error(parsed.errors.join('; '));
+    expect(policySizeFailure(parsed.content.rulePolicy, small.budget)).toBeNull();
+    const built = builder.buildPrompt(buildWorstCaseEvaluatorInput(artifact));
+    const { budgetTokens } = resolveContextBudget(32_000, RESERVED_OUTPUT_TOKENS);
+    const estimated = estimateRequestTokens({ systemPrompt: built.systemPrompt, texts: [built.message] });
+    expect(built.message.length).toBeLessThanOrEqual(PROMPT_FRACTION * small.cap.capChars);
+    expect(estimated).toBeLessThanOrEqual(budgetTokens);
+    const oversized = buildWorstCaseArtifact({ policySizeBudgetChars: 13_475 });
+    expect(policySizeFailure(oversized.rulePolicy, small.budget)?.summary.startsWith('rule_policy_too_large')).toBe(true);
+    console.info(`[7.2] 32,000 window: policy ${JSON.stringify(parsed.content.rulePolicy).length} chars vs budget ${small.budget}; prompt ${built.message.length} chars vs 80% line ${PROMPT_FRACTION * small.cap.capChars}; preflight ${estimated} tokens vs budget ${budgetTokens}`);
+  });
+
+  it('the smallest window (1,000-token steps from 31,000) with a positive budget lies at or below 40,000', () => {
     let first: number | null = null;
-    for (let window = 32_000; window <= 100_000 && first === null; window += 1_000) {
+    for (let window = 31_000; window <= 100_000 && first === null; window += 1_000) {
       if (capAndBudget(window).budget > 0) first = window;
     }
     expect(first).not.toBeNull();
     const minimum = first as number;
-    expect(minimum).toBeGreaterThan(32_000);
+    expect(minimum).toBeGreaterThan(31_000);
     expect(minimum).toBeLessThanOrEqual(WINDOW);
     expect(capAndBudget(minimum - 1_000).budget).toBe(0);
     // Report line (visible with --reporter=verbose): the minimum viable window.

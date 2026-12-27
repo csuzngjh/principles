@@ -23,7 +23,7 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  *
  * Output extraction:
  *   1. Primary: the params captured by the submit_output tool (deterministic, the
- *      model called the tool with a full DreamerOutputV1).
+ *      model called the tool with raw Dreamer candidates and contextRefs).
  *   2. Fallback: if the loop ends without a capture, walk the transcript backwards to
  *      the last assistant message containing text content, then extract JSON via the
  *      same extractJsonObject used by the L1 path. This preserves behaviour when a
@@ -433,7 +433,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         ? '  - read_principles: read the core axioms (T-01..T-10) + already-internalized principles. Call BEFORE proposing candidates.\n'
         : '  - read_principles: read already-internalized principles. Call BEFORE proposing candidates.\n') +
       '  - read_artifact: read a predecessor pipeline artifact by artifactId or sourceTaskId to verify the evidence chain.\n' +
-      '  - submit_output: submit your final DreamerOutputV1. You MUST call this exactly once with a complete object; the loop stops after you call it.\n' +
+      '  - submit_output: submit your final candidates and contextRefs. The runner supplies the envelope. You MUST call this exactly once; the loop stops after you call it.\n' +
       'Do not emit your final answer as free text — call submit_output.';
 
     // Layered system prompt (PRI-633): base layer (prompt-builder role +
@@ -542,7 +542,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
             messages: [
               {
                 role: 'user' as const,
-                content: 'You ended the previous turn without calling submit_output. Using the tool results already gathered above, call submit_output now with your complete DreamerOutputV1 object.',
+                content: 'You ended the previous turn without calling submit_output. Using the tool results already gathered above, call submit_output now with your complete candidates and contextRefs. The runner supplies the envelope.',
                 timestamp: Date.now(),
               },
             ],

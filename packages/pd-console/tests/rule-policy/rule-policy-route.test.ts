@@ -1,10 +1,13 @@
+import { writeLedgerFixture } from '../ledger-fixture.js';
+import { seedCohort, expected } from '../../../principles-core/tests/fixtures/follow-up-fixture.js';
+import { SqliteConnection } from '@principles/core/runtime';
+import { parseFollowUp } from '../../src/ui/pages/principles/FollowUp.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { SqliteConnection } from '@principles/core/runtime';
 import { SqliteDecisionLedgerStore, SqliteModeDeclarationStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { handleRulePolicyRoute } from '../../src/server/routes/rule-policy.js';
 
@@ -35,10 +38,9 @@ function workspace(): string {
   return dir;
 }
 
-async function invoke(route: string, method: string, body?: unknown, rawBody = false, existingDir?: string): Promise<{ status: number; json: Record<string, unknown> }> {
-  const dir = existingDir ?? workspace();
+async function invoke(route: string, method: string, body?: unknown, rawBody = false, dir = workspace()): Promise<{ status: number; json: Record<string, unknown> }> {
   const server: Server = createServer((req, res) => {
-    void handleRulePolicyRoute(req, res, { workspaceDir: dir, subPath: route, ownerActor: null });
+    void handleRulePolicyRoute(req, res, { workspaceDir: dir, subPath: route.split("?")[0]!, ownerActor: null });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -54,6 +56,29 @@ async function invoke(route: string, method: string, body?: unknown, rawBody = f
 }
 
 describe('rule-policy production route boundary', () => {
+  it('T19 reads independent synthetic opportunities through HTTP and the principle detail parser', async () => {
+    const dir = workspace();
+    const id = '11111111-1111-4111-8111-111111111111';
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    writeLedgerFixture(path.join(dir, '.state'), {
+      _tree: { principles: { [id]: { id, status: 'active', version: 1, text: 'verify first', triggerPattern: 'delivery',
+        action: 'verify', derivedFromPainIds: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } },
+        rules: {}, implementations: {}, metrics: {}, lastUpdated: new Date().toISOString() },
+    });
+    const connection = new SqliteConnection({ workspaceDir: dir });
+    connection.getDb();
+    connection.close();
+    try {
+      seedCohort(dir, id);
+      const route = '/follow-up?principleId=' + id;
+      const result = await invoke(route, 'GET', undefined, false, dir);
+      expect(result.json.data, JSON.stringify(result.json.data)).toMatchObject(expected);
+      expect(parseFollowUp(result.json.data, id)).toMatchObject({ first: { yes: 1, n: 2 }, missed: { yes: 1, n: 1 } });
+      expect(parseFollowUp(result.json.data, 'different')).toBeNull();
+      expect((await invoke(route + '&workspaceDir=other', 'GET')).status).toBe(400);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('returns an honest unavailable overview when state.db is missing', async () => {
     const result = await invoke('/overview', 'GET');
     expect(result.status).toBe(200);

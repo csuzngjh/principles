@@ -486,7 +486,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('evaluator_repair_task_seeded'),
   Type.Literal('evaluator_rule_principle_id_resolve_failed'),
   Type.Literal('evaluator_scribe_artifact_not_principle'),
-  Type.Literal('evaluator_scribe_artifact_unresolvable'),
   Type.Literal('evaluator_source_validation_update_failed'),
   Type.Literal('evaluator_source_validation_update_not_found'),
   Type.Literal('evaluator_task_needs_human_review'),
