@@ -209,9 +209,9 @@ export async function install(
   // PRI-1062: WorkBuddy hard preflights run BEFORE any side effect — including
   // the gateway stop below. A running WorkBuddy holds settings.json with
   // exclusive sharing (the commit-stage rename fails with EPERM after minutes
-  // of npm work) and hooks never launch without Git Bash. Both are knowable up
-  // front; failing here costs one bash probe + two file opens instead of a
-  // full install + rollback.
+  // of npm work). Check host file locks up front, before deploying anything.
+  // WorkBuddy owns the command-hook shell; a native PD installer does not
+  // need to launch Bash or WSL to install the Node hook.
   //
   // Ordering is load-bearing: this must precede the gateway pre-flight. On
   // `--host all` the gateway block below may STOP the Owner's OpenClaw

@@ -22,8 +22,9 @@
  * - uninstall: disable-first ordering, only PD-owned files removed, governance
  *   database and other plugins preserved, new-session effect communicated
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
+import * as childProcess from 'node:child_process';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as yaml from 'js-yaml';
@@ -48,6 +49,9 @@ import { atomicReplaceTextFile } from '../src/utils/config-file-io.js';
 import { formatHostStateSummary } from '../src/install-summary.js';
 import { computeEffectiveFlags, computeFeatureFlagsFromConfig, DEFAULT_FEATURE_FLAGS, getDefaultPdConfig } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from '@principles/host-runtime';
+import { withInstallManifestWriteLock } from '@principles/install-layout';
+
+vi.mock('node:child_process', { spy: true });
 
 function parseYaml(text: string): Record<string, unknown> {
   return yaml.load(text) as Record<string, unknown>;
@@ -638,18 +642,42 @@ describe('WorkBuddyHostInstaller.install — refusals (fail loud, zero mutation)
     expect(result.nextAction).toContain('Node');
   });
 
-  it.skipIf(process.platform !== 'win32')('refuses on Windows when Git Bash is not resolvable', async () => {
-    const created = lab();
-    const installer = new WorkBuddyHostInstaller({
-      homeDir: () => created.home,
-      enginePath: () => FAKE_ENGINE,
-      runCommand: (file) => (file === 'node'
-        ? { status: 0, stdout: 'v26.0.0', stderr: '' }
-        : { status: 127, stdout: '', stderr: 'not found' }),
-    });
-    const result = await installer.install(installCtx(created));
-    expect(result.success).toBe(false);
-    expect(result.reason).toContain('git_bash_not_available');
+  it.each(['win32', 'linux'] as const)('installs Node hooks without launching a shell (%s)', async (platform) => {
+    // Force the old Windows branch on every CI platform. The fake host engine
+    // is still executed by the real Node binary, and the host registration is
+    // written/read on disk. No shell or Git installation is part of this lab.
+    const created = lab({ installerDeps: {
+      runCommand: (file, args, options) => {
+        expect(['node', process.execPath]).toContain(file);
+        const result = childProcess.spawnSync(process.execPath, [...args], {
+          encoding: 'utf8',
+          timeout: options?.timeoutMs ?? 15_000,
+          env: { ...process.env, ...options?.env },
+          windowsHide: true,
+        });
+        return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+      },
+    } });
+    // Load the actual platform's SQLite binding before spoofing win32 on Linux.
+    // Otherwise the native loader tries to load win32-x64.node and the test
+    // becomes order-dependent. A separate lab manifest warms the real lock
+    // without pre-registering PD or bypassing the install's own lock.
+    const warmed = withInstallManifestWriteLock({
+      manifestPath: path.join(created.home, 'native-warmup.json'),
+      operation: 'test.native-binding-warmup',
+      context: created.home,
+    }, () => true);
+    expect(warmed.ok).toBe(true);
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    try {
+      const result = await created.installer.install(installCtx(created));
+      expect(result.success, result.reason).toBe(true);
+      expect(created.installer.detectDetails().registered).toBe(true);
+      expect(created.installer.detectDetails().runtimeReachable).toBe(true);
+      expect(result.reason).toContain('via engine');
+    } finally {
+      platformSpy.mockRestore();
+    }
   });
 
   it('refuses when the bundled adapter payload is missing (pre-integration builds)', async () => {
@@ -1675,8 +1703,9 @@ describe('WorkBuddy user-facing copy guard', () => {
 
 // PRI-1062: the pre-mutation hard preflights the MAIN installer runs before
 // any npm/deployment work. Every case names what it pins from the feedback:
-// a running host (locked settings.json) or a missing Git Bash must abort in
-// seconds with an actionable nextAction, not after minutes of work.
+// a running host (locked settings.json) must abort in seconds with an
+// actionable nextAction, not after minutes of work. The installer must not
+// start a shell just to install Node hooks.
 describe('runWorkbuddyEarlyPreflight (PRI-1062)', () => {
   // Ambient host overrides outrank the sandbox home in resolveWorkbuddyPaths
   // — strip them and pin WORKBUDDY_CONFIG_DIR per seedHostHome call so no
@@ -1712,20 +1741,18 @@ describe('runWorkbuddyEarlyPreflight (PRI-1062)', () => {
     return { home, settingsPath: paths.settingsPath };
   }
 
-  it('fails with git_bash_not_available when bash is unresolvable (win32 path)', () => {
+  it.each(['win32', 'linux'] as const)('checks unlocked files without launching bash or WSL (%s)', (platform) => {
     const { home } = seedHostHome();
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const shellProbe = vi.mocked(childProcess.execFileSync).mockImplementation(() => {
+      throw new Error('No Git Bash installed; Windows bare bash could be WSL');
+    });
     try {
-      const result = runWorkbuddyEarlyPreflight({
-        homeDir: () => home,
-        platform: 'win32',
-        probeBash: () => ({ ok: false, detail: 'exit 1' }),
-      });
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.reason).toContain('git_bash_not_available');
-        expect(result.nextAction).toContain('bash.exe on PATH');
-      }
+      expect(runWorkbuddyEarlyPreflight({ homeDir: () => home })).toEqual({ ok: true });
+      expect(shellProbe).not.toHaveBeenCalled();
     } finally {
+      shellProbe.mockRestore();
+      platformSpy.mockRestore();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
@@ -1735,7 +1762,6 @@ describe('runWorkbuddyEarlyPreflight (PRI-1062)', () => {
     try {
       const result = runWorkbuddyEarlyPreflight({
         homeDir: () => home,
-        platform: 'linux',
         probeHostFileLock: (filePath) => (filePath === settingsPath ? 'EPERM' : undefined),
       });
       expect(result.ok).toBe(false);
@@ -1755,22 +1781,7 @@ describe('runWorkbuddyEarlyPreflight (PRI-1062)', () => {
   it('passes when host files are absent or unlocked (real default probe, happy path)', () => {
     const { home } = seedHostHome();
     try {
-      const result = runWorkbuddyEarlyPreflight({ homeDir: () => home, platform: 'linux' });
-      expect(result).toEqual({ ok: true });
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  it('skips the bash probe on non-win32 platforms', () => {
-    const { home } = seedHostHome();
-    try {
-      // probeBash would fail if consulted; linux must not consult it.
-      const result = runWorkbuddyEarlyPreflight({
-        homeDir: () => home,
-        platform: 'linux',
-        probeBash: () => ({ ok: false, detail: 'must not be called' }),
-      });
+      const result = runWorkbuddyEarlyPreflight({ homeDir: () => home });
       expect(result).toEqual({ ok: true });
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
@@ -1783,7 +1794,6 @@ describe('runWorkbuddyEarlyPreflight (PRI-1062)', () => {
       // ENOENT-style "not a lock verdict" must not abort the install.
       const result = runWorkbuddyEarlyPreflight({
         homeDir: () => home,
-        platform: 'linux',
         probeHostFileLock: () => undefined,
       });
       expect(result).toEqual({ ok: true });

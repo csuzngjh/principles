@@ -197,7 +197,7 @@ const HOST_RESTART_SEMANTICS: Readonly<Record<string, { required: boolean; hint:
   },
   workbuddy: {
     required: true,
-    hint: 'Start a new WorkBuddy session (or run /reload-plugins); enable Principles Disciple in WorkBuddy plugin management if not enabled',
+    hint: 'Start a new WorkBuddy session (or run /reload-plugins); enable Principles Disciple in WorkBuddy plugin management if not enabled. Live hook delivery is not verified by installation.',
   },
 };
 

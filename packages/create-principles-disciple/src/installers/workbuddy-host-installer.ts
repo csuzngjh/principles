@@ -93,7 +93,6 @@ import {
   type FlagOverrideResult,
 } from './workbuddy/governance-config.js';
 import {
-  gitBashUnavailableReason,
   materializeMarketplace,
   writeWorkbuddyMcpBinding,
   type WorkbuddyDetectDetails,
@@ -215,7 +214,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
 
   // ── Preconditions ──────────────────────────────────────────────────────────
 
-  /** Hooks run via `node` on PATH through Git Bash (frozen hook-runtime-contract shellAndRuntime). */
+  /** Hooks are Node commands; WorkBuddy owns the execution shell. A shell probe here cannot prove host hook delivery. */
   private preflightRuntime(): { ok: true } | { ok: false; reason: string; nextAction: string } {
     const nodeCheck = this.deps.runCommand('node', ['--version'], { timeoutMs: 15_000 });
     if (nodeCheck.status !== 0) {
@@ -224,12 +223,6 @@ export class WorkBuddyHostInstaller implements HostInstaller {
         reason: `node_not_available: WorkBuddy command hooks start with "node" resolved from PATH, but invoking it failed (${nodeCheck.error ?? `exit ${nodeCheck.status}`}). PD cannot install a hook chain that would never start.`,
         nextAction: 'Install Node.js (>= 20) and make "node" resolvable on PATH, then re-run the installer.',
       };
-    }
-    if (process.platform === 'win32') {
-      const bashCheck = this.deps.runCommand('bash', ['-c', 'exit 0'], { timeoutMs: 15_000 });
-      if (bashCheck.status !== 0) {
-        return { ok: false, ...gitBashUnavailableReason(bashCheck.error ?? `exit ${bashCheck.status}`) };
-      }
     }
     return { ok: true };
   }
