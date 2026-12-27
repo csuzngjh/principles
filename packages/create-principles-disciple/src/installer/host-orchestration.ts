@@ -242,7 +242,7 @@ export function resolveCodexHostWorkspace(
   if (foreign.owners.length === 0) return explicit;
   const own = detectWorkspace({ host: 'codex' }).detectedPath;
   notes.push(
-    `workspace "${explicit}" is ${foreign.owners.join('+')}'s ${foreign.via === 'host_declaration' ? 'declared' : 'owned'} PD workspace; Codex uses its own "${own}" instead (PRI-1247)`,
+    `workspace "${explicit}" is ${foreign.owners.join('+')}'s ${foreign.via === 'host_declaration' ? 'declared' : 'owned'} PD workspace; Codex uses its own "${own}" instead.`,
   );
   return own;
 }

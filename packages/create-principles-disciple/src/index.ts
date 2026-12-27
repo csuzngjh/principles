@@ -6,7 +6,7 @@ import { createRequire } from 'module';
 import { realpathSync } from 'node:fs';
 import { existsSync, readFileSync } from 'node:fs';
 import * as yaml from 'js-yaml';
-import { banner, logger, setQuietMode } from './utils/logger.js';
+import { formatInstallerBanner, logger, setQuietMode } from './utils/logger.js';
 import { runPrompts, formatHostSelection, type InstallOptions, type ServiceHostConsent } from './prompts.js';
 import { install, resolveConsoleWorkspaceDir, readHostWorkspaceBinding } from './installer.js';
 import { uninstall, checkInstallStatus } from './uninstaller.js';
@@ -492,7 +492,7 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
   }
 
   if (!jsonMode) {
-    console.log(`${banner} ${pkgVersion}`);
+    console.log(formatInstallerBanner(pkgVersion));
     console.log();
   }
 
@@ -938,7 +938,7 @@ async function runUninstall(options: Record<string, unknown>): Promise<void> {
   }
   const host: HostTarget = rawHost;
 
-  console.log(banner);
+  console.log(formatInstallerBanner());
   console.log();
 
   logger.info(`Preparing to uninstall Principles Disciple (host: ${host})...\n`);
@@ -965,7 +965,7 @@ async function showStatus(options: Record<string, unknown>): Promise<void> {
     return;
   }
   setLanguage(options.lang);
-  console.log(banner);
+  console.log(formatInstallerBanner());
   console.log();
 
   const status = checkInstallStatus();

@@ -23,6 +23,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { reconcilePluginCoreCanonicalJunction } from '../src/installer.js';
+import { logger } from '../src/utils/logger.js';
+import { setLanguage } from '../src/i18n.js';
 
 // Injection seams for the mid-conversion failure tests: the installer imports
 // symlinkSync/rmSync from the 'fs' SPECIFIER, so mocking 'fs' (this file's own
@@ -35,10 +37,17 @@ import { reconcilePluginCoreCanonicalJunction } from '../src/installer.js';
 //     contract on both the stale-residue and post-conversion removal sites.
 const linkFailure = vi.hoisted(() => ({ active: false, dangling: false }));
 const backupRemoveFailure = vi.hoisted(() => ({ active: false }));
+const slotReadFailure = vi.hoisted(() => ({ active: false }));
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return {
     ...actual,
+    lstatSync: (target: fs.PathLike) => {
+      if (slotReadFailure.active && typeof target === 'string' && target.endsWith(path.join('node_modules', '@principles', 'core'))) {
+        throw Object.assign(new Error('injected permission denial'), { code: 'EACCES' });
+      }
+      return actual.lstatSync(target);
+    },
     symlinkSync: (target: string, linkPath: string, type?: 'junction' | 'dir' | 'file') => {
       if (linkFailure.active) throw new Error('injected symlink failure');
       if (linkFailure.dangling) {
@@ -138,6 +147,36 @@ afterEach(() => {
 });
 
 describe('reconcilePluginCoreCanonicalJunction', () => {
+  it('keeps normal missing optional copies in the diagnostic return without alarming the user', () => {
+    writeRuntimeCore('canonical');
+    const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const result = reconcilePluginCoreCanonicalJunction();
+      expect(result.skipped.map(skip => skip.reason)).toEqual(['copy_absent', 'copy_absent']);
+      expect(warnings).not.toHaveBeenCalled();
+    } finally { warnings.mockRestore(); }
+  });
+
+  it('does not classify permission failures as normal missing copies; reports readable guidance and code', () => {
+    writeRuntimeCore('canonical');
+    const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    setLanguage('zh');
+    slotReadFailure.active = true;
+    try {
+      const result = reconcilePluginCoreCanonicalJunction();
+      expect(result.converted).toEqual([]);
+      expect(result.skipped).toHaveLength(2);
+      for (const skip of result.skipped) expect(skip.reason).toContain('copy_unreadable: EACCES');
+      expect(warnings).toHaveBeenCalledTimes(2);
+      expect(warnings.mock.calls[0]?.[0]).toContain('可选的共享运行文件整理未完成');
+      expect(warnings.mock.calls[0]?.[0]).toContain('EACCES');
+      expect(warnings.mock.calls[0]?.[0]).not.toContain('PRI-912');
+    } finally {
+      slotReadFailure.active = false;
+      warnings.mockRestore();
+    }
+  });
+
   it('A: converts a digest-identical materialized copy in every plugin dir and resolution goes through the canonical core', () => {
     writeRuntimeCore('canonical');
     for (const pluginDir of pluginDirs()) writePluginWithMaterializedCopy(pluginDir);

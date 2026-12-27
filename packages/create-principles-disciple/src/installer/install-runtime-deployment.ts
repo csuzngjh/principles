@@ -243,11 +243,13 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   // rollback mechanism). Runs before the journal 'staged' transition: an
   // install that failed here is still fully covered by the backups.
   if (spinner) updateProgress(spinner, stepIndex, 'Reconciling canonical core junction...');
-  reconcilePluginCoreCanonicalJunction();
+  const coreReconciliation = reconcilePluginCoreCanonicalJunction();
   stepIndex++;
   // ADR-0024 D-2: all runtime content is laid down — the new installation
   // is staged (nothing has been discarded yet; backups still hold the old one).
-  journalInstallerTransitionDegrading(journal, journal.lastState, 'staged', 'runtime components installed');
+  const coreWarnings = coreReconciliation.skipped.filter((skip) => skip.reason !== 'copy_absent');
+  journalInstallerTransitionDegrading(journal, journal.lastState, 'staged', 'runtime components installed'
+    + (coreWarnings.length === 0 ? '' : `; shared runtime file check: ${JSON.stringify(coreWarnings)}`));
 
   // The new CLI and Console strictly read 005. Complete all known 004 schema
   // upgrades under the stopped-writer contract before starting either process.
