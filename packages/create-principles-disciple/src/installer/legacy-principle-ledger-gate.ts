@@ -109,10 +109,13 @@ function snapshotPath(workspace: string): string {
   return path.join(workspace, '.pd', `state.db.upgrade-004-${randomUUID()}.snapshot`);
 }
 function validBackup(value: unknown): value is SchemaBackup {
-  return value !== null && typeof value === 'object'
-    && typeof Reflect.get(value,'workspace') === 'string' && typeof Reflect.get(value,'path') === 'string'
-    && path.dirname(Reflect.get(value,'path') as string) === path.join(Reflect.get(value,'workspace') as string,'.pd')
-    && /^state\.db\.upgrade-004-[0-9a-f-]{36}\.snapshot$/.test(path.basename(Reflect.get(value,'path') as string));
+  if (value === null || typeof value !== 'object') return false;
+  const workspace: unknown = Reflect.get(value, 'workspace');
+  const backupPath: unknown = Reflect.get(value, 'path');
+  return typeof workspace === 'string'
+    && typeof backupPath === 'string'
+    && path.dirname(backupPath) === path.join(workspace, '.pd')
+    && /^state\.db\.upgrade-004-[0-9a-f-]{36}\.snapshot$/.test(path.basename(backupPath));
 }
 const markerPath = (pdHome: string): string => path.join(pdHome, 'legacy-ledger-maintenance.json');
 export function hasLedgerMaintenanceMarker(pdHome: string): boolean {
@@ -219,9 +222,15 @@ export class LegacyLedgerMaintenance {
       const installerPid: unknown = Reflect.get(record, 'installerPid');
       if (typeof enabledBefore !== 'boolean' || typeof committed !== 'boolean' || typeof installerPid !== 'number' || !Number.isInteger(installerPid) || installerPid < 1) throw new Error('Unreadable ledger maintenance marker. Source preserved.');
       const rawBackups: unknown = Reflect.get(record, 'schemaBackups');
-      if (rawBackups !== undefined && (!Array.isArray(rawBackups) || !rawBackups.every(backup => validBackup(backup) && this.allWorkspaces.includes(backup.workspace)))) throw new Error('Unreadable schema rollback marker. Source preserved.');
+      let schemaBackups: SchemaBackup[] | undefined;
+      if (rawBackups !== undefined) {
+        if (!Array.isArray(rawBackups)) throw new Error('Unreadable schema rollback marker. Source preserved.');
+        const validated = rawBackups.filter((backup): backup is SchemaBackup => validBackup(backup) && this.allWorkspaces.includes(backup.workspace));
+        if (validated.length !== rawBackups.length) throw new Error('Unreadable schema rollback marker. Source preserved.');
+        schemaBackups = validated;
+      }
       const saved: MaintenanceRecord = { enabledBefore, committed, installerPid,
-        schemaBackups: rawBackups as SchemaBackup[] | undefined,
+        schemaBackups,
         schemaMutationStarted: Reflect.get(record,'schemaMutationStarted') === true,
         forwardOnly: Reflect.get(record,'forwardOnly') === true,
       };

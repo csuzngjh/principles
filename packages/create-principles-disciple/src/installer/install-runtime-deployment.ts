@@ -41,8 +41,11 @@ function runtimeInitFailure(error: unknown): string {
     if (typeof stdout === 'string' || Buffer.isBuffer(stdout)) {
       try {
         const parsed: unknown = JSON.parse(stdout.toString());
-        if (parsed && typeof parsed === 'object' && typeof Reflect.get(parsed,'reason') === 'string') {
-          return (Reflect.get(parsed,'reason') as string).slice(0, 1000);
+        if (parsed && typeof parsed === 'object') {
+          const reason: unknown = Reflect.get(parsed, 'reason');
+          if (typeof reason === 'string') {
+            return reason.slice(0, 1000);
+          }
         }
       } catch { /* Fall back to the child-process diagnostic. */ }
     }

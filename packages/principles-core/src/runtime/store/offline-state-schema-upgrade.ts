@@ -41,8 +41,16 @@ const OLD_TRIGGER = `CREATE TRIGGER IF NOT EXISTS mode_declarations_no_replace
 export type StateSchemaUpgradeKind = 'missing' | 'current' | 'old004' | 'new004';
 
 type SchemaObject = {type: string; name: string; tbl_name: string; sql: string};
+function isSchemaObject(row: unknown): row is SchemaObject {
+  return row !== null && typeof row === 'object'
+    && typeof Reflect.get(row, 'type') === 'string'
+    && typeof Reflect.get(row, 'name') === 'string'
+    && typeof Reflect.get(row, 'tbl_name') === 'string'
+    && typeof Reflect.get(row, 'sql') === 'string';
+}
 function objects(db: Database.Database): SchemaObject[] {
-  return db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'").all() as SchemaObject[];
+  const rows = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'").all();
+  return rows.filter(isSchemaObject);
 }
 function oldBaseline(): Map<string, string> {
   const old = new Map(getExpectedStateBaselineSql());
