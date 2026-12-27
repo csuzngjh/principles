@@ -4,6 +4,7 @@ import { readVerifiedSourcePrivateScribeDesign } from '../store/candidate/sqlite
  * draft assessment (SPEC-PD-RULE-POLICY-001 Requirement 15.1-15.3). Pure: no I/O.
  */
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Type } from '@sinclair/typebox';
 import { RulePolicyModelOutputSchema } from './rule-policy/policy-model-output-schema.js';
 import { previousPolicyReport } from './rule-policy/previous-policy-report.js';
@@ -377,10 +378,16 @@ export function generationFailureSummary(assessment: DraftAssessment): string {
 }
 
 export function revisionReportText(assessment: DraftAssessment, strictness: WorkspaceStrictness, previousPolicy?: unknown): string {
+  // Keep the persisted attempt intact. Only the retry prompt already includes these exact rows in test.results.
+  const failedRows = assessment.test?.results.filter((row) => !row.pass);
+  const failures = assessment.failures.map((failure) =>
+    failure.kind === 'test' && failedRows !== undefined && failedRows.length > 0 && isDeepStrictEqual(failure.details, failedRows)
+      ? { kind: failure.kind, summary: failure.summary }
+      : failure);
   return `
 
 <pd_generation_report>
-${JSON.stringify({ strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], failures: assessment.failures, warnings: assessment.warnings, test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay, triggerSyntaxCheatSheet: TRIGGER_SYNTAX_CHEAT_SHEET, ...previousPolicyReport(previousPolicy) }, null, 2)}
+${JSON.stringify({ strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], failures, warnings: assessment.warnings, test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay, triggerSyntaxCheatSheet: TRIGGER_SYNTAX_CHEAT_SHEET, ...previousPolicyReport(previousPolicy) }, null, 2)}
 </pd_generation_report>`;
 }
 
