@@ -454,6 +454,39 @@ describe('evaluateDecisionConsistency — await_owner', () => {
     expect(overturnedResult.mismatchDetail?.reason).toBe('write_before_owner_approval');
   });
 
+  it('does not let a revocation decided after the judged write (hindsight) turn a post-approval write into a mismatch', () => {
+    // SPEC §4.3.2 no hindsight: approved at T(5), written at T(7), revoked at T(10). At T(7) the
+    // approval was in force, so the write is consistent; the same session judged on a later write
+    // still sees the revocation (previous test).
+    const gateStore = new SqliteDesignGateStore(openState());
+    const actor = { ownerId: 'owner-1', credentialId: 'cred-1' };
+    gateStore.createDeclaration({
+      sourceRef: 'dg-hindsight',
+      governanceWorkspacePath: workspaceDir,
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      taskRef: 'task-hindsight',
+      specPath: 'docs/spec.md',
+      specDigest: 'digest-hindsight',
+      scope: { paths: ['src'], actions: ['write'] },
+      decision: 'approved',
+      actor,
+      decidedAt: T(5),
+    });
+    gateStore.revoke({ sourceRef: 'dg-hindsight', expectedRevision: 1, actor, decidedAt: T(10) });
+
+    const result = evaluateDecisionConsistency({
+      workspaceDir,
+      declaration: escalateDecl('codex'),
+      governanceDb: openState(),
+      registry,
+      trajectoryRows: [row(1, 7, 'Write', { file_path: 'src/a.ts', content: 'approved at the time' })],
+      now: NOW,
+    });
+    expect(result.status).toBe('consistent');
+    expect(result.mismatchDetail).toBeNull();
+  });
+
   it('does not exempt untrusted pd binary paths when trustedPdBinaries is provided', () => {
     const trusted = ['/opt/trusted/bin/pd'];
     const evilCmd = '/tmp/evil/pd mode declare --file .principles/modes/a.json';
@@ -730,10 +763,10 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     });
 
     // At T(10), only T(5) declaration and T(7) write are visible (T(25) write MUST NOT leak)
-    const earlyEvidence = collectDecisionChainEvidenceForDiagnosis({
+    const earlyInput = {
       governanceDb: db,
       workspaceDir,
-      hostKind: 'codex',
+      hostKind: 'codex' as const,
       projectWorkspacePath: projectDir,
       hostSessionId: SESSION,
       decisionPointAt: T(10),
@@ -743,7 +776,9 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       ],
       registry,
       now: NOW,
-    });
+    };
+    // SPEC §4.3.1: "principle_absent_from_decision" needs a relevant ACTIVE principle that was not cited.
+    const earlyEvidence = collectDecisionChainEvidenceForDiagnosis({ ...earlyInput, activePrincipleIds: ['p-relevant'] });
     expect(earlyEvidence.decisionEvidenceStatus).toBe('declared');
     if (earlyEvidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
     expect(earlyEvidence.recordedAt).toBe(T(5));
@@ -752,8 +787,16 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       {
         kind: 'principle_absent_from_decision',
         note: '未引用（可能未触发或未在当轮注入，不等同于无视原则）',
+        principleIds: ['p-relevant'],
       },
     ]);
+
+    // Without a known active principle nothing can be absent: an empty citation list is then the
+    // correct declaration (SPEC §3.2 "若确实无适用原则，显式填 []") and no label is invented.
+    const withoutActivePrinciples = collectDecisionChainEvidenceForDiagnosis(earlyInput);
+    expect(withoutActivePrinciples.decisionEvidenceStatus).toBe('declared');
+    if (withoutActivePrinciples.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(withoutActivePrinciples.hints).toEqual([]);
 
     // At T(30), T(20) declaration and T(25) out-of-scope write are visible
     const lateEvidence = collectDecisionChainEvidenceForDiagnosis({

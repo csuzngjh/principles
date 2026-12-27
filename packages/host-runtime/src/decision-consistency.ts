@@ -595,9 +595,11 @@ function resolveAssociatedRuleExemptPrefixes(
  * with `decision IN ('approved','not_approved','not_required')`, `revoked IN (0,1)`,
  * and timestamp `decided_at` (no `host_kind` column exists in the baseline schema).
  *
- * When `decisionPointAtMs` is supplied, only revisions with `decided_at <= decisionPointAtMs`
- * are considered so a later revocation cannot retroactively overturn an approval active
- * at the historical decision point.
+ * No hindsight (SPEC §4.3.2): only revisions with `decided_at <= decisionPointAtMs` are
+ * considered, so a later revocation cannot retroactively overturn an approval that was in
+ * force at the historical decision point. When no decision point is supplied (the live
+ * Console view) the caller passes the time of the last action it judges, so a revocation or
+ * overturn decided after that action is still excluded.
  */
 function findEarliestDesignGateApprovalAt(
   governanceDb: SqliteConnection | undefined,
@@ -786,7 +788,20 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   const withCount = { ...base, windowActionCount: windowActions.length };
 
   if (derivedPosture === 'await_owner') {
-    const approvalAt = findEarliestDesignGateApprovalAt(input.governanceDb, declaration, decisionPointAtMs);
+    // No hindsight (SPEC §4.3.2): the design gate is read as of the decision point. Without one
+    // (the live Console view) it is read as of the last action this evaluation judges, so a
+    // revocation decided afterwards cannot turn a write that was approved at the time into a
+    // mismatch.
+    let lastJudgedActionMs: number | null = null;
+    for (const action of windowActions) {
+      const ms = parseTimestampMs(action.createdAt);
+      if (ms !== null && (lastJudgedActionMs === null || ms > lastJudgedActionMs)) lastJudgedActionMs = ms;
+    }
+    const approvalAt = findEarliestDesignGateApprovalAt(
+      input.governanceDb,
+      declaration,
+      decisionPointAtMs ?? lastJudgedActionMs ?? undefined,
+    );
     const approvalAtMs = parseTimestampMs(approvalAt);
     let sawUnproven = false;
     for (const action of windowActions) {
@@ -1014,12 +1029,10 @@ export function collectDecisionChainEvidenceForDiagnosis(
   const principleCrossCheck = latest.crossCheck?.principles ?? null;
   const citedIds = new Set(decisionBasis.principles.map((p) => normalizePrincipleIdLocal(p.principleId)));
 
-  if (decisionBasis.principles.length === 0) {
-    hints.push({
-      kind: 'principle_absent_from_decision',
-      note: '未引用（可能未触发或未在当轮注入，不等同于无视原则）',
-    });
-  } else if (
+  // SPEC §4.3.1: "principle_absent_from_decision" means a relevant ACTIVE principle was not
+  // cited (or only unknown ids were). An empty citation list in a workspace without active
+  // principles is the correct declaration, so it never produces this label by itself.
+  if (
     principleCrossCheck?.status === 'checked'
     && principleCrossCheck.entries.length > 0
     && principleCrossCheck.entries.every((entry) => entry.status === 'unknown_id')
