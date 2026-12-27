@@ -11,8 +11,8 @@ import { applyRouterUpstreamFacts } from '../packages/principles-core/src/runtim
 import { isCorePrincipleId } from '../packages/principles-core/src/runtime/core-principles/core-principle-registry.ts';
 
 // Schemas for validation
-import { DiagRootCauseOutputV1Schema } from '../packages/principles-core/src/runtime/diagnostician/diag-rootcause-output.ts';
-import { DiagDistillerOutputV1Schema } from '../packages/principles-core/src/runtime/diagnostician/diag-distiller-output.ts';
+import { DiagRootCauseModelOutputSchema, DiagRootCauseOutputV1Schema } from '../packages/principles-core/src/runtime/diagnostician/diag-rootcause-output.ts';
+import { DiagDistillerModelOutputSchema, DiagDistillerOutputV1Schema } from '../packages/principles-core/src/runtime/diagnostician/diag-distiller-output.ts';
 import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema, type DiagnosticianOutputV2 } from '../packages/principles-core/src/runtime/diagnostician-output.ts';
 
 const SENSENOVA_BASE_URL = 'https://token.sensenova.cn/v1/chat/completions';
@@ -547,8 +547,12 @@ async function runArm3(model: ModelConfig, fixture: Fixture): Promise<ArmResult>
     if (!parsedA.ok) {
       throw new Error(`Stage A (RootCause) JSON parse failed: ${parsedA.error.message}`);
     }
-    const outputA = parsedA.value;
-    if (!outputA || !Value.Check(DiagRootCauseOutputV1Schema, outputA)) {
+    const rawA = parsedA.value;
+    if (!rawA || !Value.Check(DiagRootCauseModelOutputSchema, rawA)) {
+      throw new Error('Stage A (RootCause) model output failed validation: ' + getValidationErrorString(DiagRootCauseModelOutputSchema, rawA));
+    }
+    const outputA = { ...rawA, taskId: `diag_rootcause-${fixture.painId}` };
+    if (!Value.Check(DiagRootCauseOutputV1Schema, outputA)) {
       throw new Error('Stage A (RootCause) failed validation: ' + getValidationErrorString(DiagRootCauseOutputV1Schema, outputA));
     }
 
@@ -571,8 +575,12 @@ async function runArm3(model: ModelConfig, fixture: Fixture): Promise<ArmResult>
     if (!parsedB.ok) {
       throw new Error(`Stage B (Distiller) JSON parse failed: ${parsedB.error.message}`);
     }
-    const outputB = parsedB.value;
-    if (!outputB || !Value.Check(DiagDistillerOutputV1Schema, outputB)) {
+    const rawB = parsedB.value;
+    if (!rawB || !Value.Check(DiagDistillerModelOutputSchema, rawB)) {
+      throw new Error('Stage B (Distiller) model output failed validation: ' + getValidationErrorString(DiagDistillerModelOutputSchema, rawB));
+    }
+    const outputB = { ...rawB, taskId: `diag_distiller-${fixture.painId}`, sourceRootCauseArtifactId: rootCauseArtifactId };
+    if (!Value.Check(DiagDistillerOutputV1Schema, outputB)) {
       throw new Error('Stage B (Distiller) failed validation: ' + getValidationErrorString(DiagDistillerOutputV1Schema, outputB));
     }
 
