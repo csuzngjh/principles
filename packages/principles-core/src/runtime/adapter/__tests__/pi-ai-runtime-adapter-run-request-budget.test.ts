@@ -147,6 +147,15 @@ afterEach(() => {
 });
 
 describe('S6 characterization — one request per successful path', () => {
+  it('Dreamer raw tool response needs no runner-owned metadata on the real SDK wire', async () => {
+    const raw = { candidates: [{candidateIndex:0, badDecision:'ignored evidence', betterDecision:'verify the evidence', rationale:'avoid speculation', confidence:.8, riskLevel:'low', strategicPerspective:'verification'}], contextRefs:['fixture-ref'] };
+    wire.handler = () => sseToolCallResponse('record_dreamer_output', JSON.stringify(raw));
+    const { adapter } = makeAdapter({outputPathStrategy:'tool_call_first'});
+    const handle = await adapter.startRun(makeInput({outputSchemaRef:'dreamer-output',agentSpec:{agentId:'dreamer',schemaVersion:'v1'}}));
+    expect(wire.requests).toHaveLength(1);
+    expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(raw);
+  });
+
   it('tool-call path success costs 1 request', async () => {
     wire.handler = () => sseToolCallResponse('record_learning_lab_actor_action', VALID_ACTION_JSON);
     const { adapter } = makeAdapter({ outputPathStrategy: 'tool_call_first' });
