@@ -458,7 +458,8 @@ describe('SignalCollectorHost.detectSync', () => {
     // 废止：precision 只是元数据，每个命中都是候选，裁判裁决。历史：PR #3151/#3158。
     const wctx = makeMockWctx();
     const llmClassifier = vi.fn(async () => ({ is_feedback: true, type: 'correction' as const, confidence: 0.95, reason: 'confirmed correction' }));
-    const cueFeedbackRecorder = vi.fn();
+    wctx.trajectory.recordUserTurn.mockReturnValue(42);
+    const cueVerdictRecorder = vi.fn();
     // 与 createSharedCorrectionKeywordStore 对 llm+TP≥3+FP=0 的投影一致
     const earnedHighStore: UnifiedKeywordStore = {
       version: 2,
@@ -466,7 +467,7 @@ describe('SignalCollectorHost.detectSync', () => {
         '先确认再改': { term: '先确认再改', weight: 0.5, precision: 'high', source: 'llm_learned' },
       },
     };
-    const host = makeHost(wctx, { keywordStore: earnedHighStore, config: testConfig, llmClassifier, cueFeedbackRecorder });
+    const host = makeHost(wctx, { keywordStore: earnedHighStore, config: testConfig, llmClassifier, cueVerdictRecorder });
 
     host.detectSync('请你先确认再改，刚才的方案不对', 'sess-earned-high', 'user', { captureAuthorized: true, turnIndex: 3 });
     await flushAsync();
@@ -475,7 +476,10 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(llmClassifier).toHaveBeenCalledTimes(1);
     // 确认的纠正发出 pain 事件并记录关键词 TP 反馈。
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
-    expect(cueFeedbackRecorder).toHaveBeenCalledWith(['先确认再改'], true);
+    expect(cueVerdictRecorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-earned-high', userTurnRowid: 42, occurrenceId: '3', verdict: 'positive',
+      detection: { attribution: [{ cueId: '先确认再改' }] },
+    });
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
       correctionCue: '先确认再改',
     }));
@@ -1194,7 +1198,7 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
     trajectory.confirmSignalAndMarkTurn = vi.fn().mockReturnValue({ signalCommitted: true, turnUpdated: true });
     const recorder = vi.fn();
     const host = makeHost(wctx, {
-      keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder,
+      keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder,
     });
     const classifier = vi.fn(async () => ({
       is_feedback: false, type: 'none', confidence: 1, reason: '普通聊天',
@@ -1222,7 +1226,7 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
     trajectory.confirmSignalAndMarkTurn = vi.fn();
     const recorder = vi.fn();
     const host = makeHost(wctx, {
-      keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder,
+      keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder,
     });
     const classifier = vi.fn(async () => ({
       is_feedback: false, type: 'none', confidence: 1, reason: '普通聊天',
@@ -1246,13 +1250,13 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// PRI-788 G3 — cueFeedbackRecorder（earned precision 证据源）
+// PRI-788 G3 — cueVerdictRecorder（earned precision 证据源）
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
+describe('PRI-788 G3: cueVerdictRecorder TP/FP 反馈', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('LLM confirms STRONG → recorder called with matched terms + true', async () => {
+  it('LLM confirms STRONG → original turn and attributed cue receive a positive verdict', async () => {
     const wctx = makeMockWctx();
     (wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>).recordUserTurn =
       vi.fn().mockReturnValue(1);
@@ -1262,16 +1266,19 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'cue' }),
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync('这个不对', 'sess-g3-tp', 'user', { captureAuthorized: true });
+    host.detectSync('这个不对', 'sess-g3-tp', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
-    expect(recorder).toHaveBeenCalledWith(['不对'], true);
+    expect(recorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-g3-tp', userTurnRowid: 1, occurrenceId: '4', verdict: 'positive',
+      detection: { attribution: [{ cueId: '不对' }] },
+    });
   });
 
-  it('LLM says none → recorder called with false; degraded (no verdict) → recorder NOT called', async () => {
+  it('LLM says none → original turn and attributed cue receive a negative verdict; degraded (no verdict) → recorder NOT called', async () => {
     const wctx = makeMockWctx();
     (wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>).recordUserTurn =
       vi.fn().mockReturnValue(1);
@@ -1281,36 +1288,56 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: async () => ({ is_feedback: false, type: 'none', confidence: 1, reason: '普通' }),
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync('这个不对', 'sess-g3-fp', 'user', { captureAuthorized: true });
+    host.detectSync('这个不对', 'sess-g3-fp', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
-    expect(recorder).toHaveBeenCalledWith(['不对'], false);
+    expect(recorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-g3-fp', userTurnRowid: 1, occurrenceId: '4', verdict: 'negative',
+      detection: { attribution: [{ cueId: '不对' }] },
+    });
 
     // 无 verdict 的降级分支不算 FP（通道死≠词错）
-    const host2 = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
-    host2.detectSync('这个不对', 'sess-g3-degraded', 'user', { captureAuthorized: true });
+    const host2 = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder });
+    host2.detectSync('这个不对', 'sess-g3-degraded', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
     expect(recorder).toHaveBeenCalledTimes(1);
   });
 
-  it('confirmPendingSignal forwards terms feedback: confirmed→true, rejected→false', async () => {
+  it('without an original occurrence identifier, classification still routes Pain but cannot train cues', async () => {
+    const wctx = makeMockWctx();
+    wctx.trajectory.recordUserTurn.mockReturnValue(17);
+    const recorder = vi.fn();
+    const classifier = vi.fn(async () => ({
+      is_feedback: true, type: 'correction' as const, confidence: 0.9, reason: 'confirmed',
+    }));
+    const host = makeHost(wctx, {
+      keywordStore: testStore, config: testConfig, llmClassifier: classifier, cueVerdictRecorder: recorder,
+    });
+    host.detectSync('这个不对', 'sess-no-occurrence', 'user', { captureAuthorized: true });
+    await flushAsync();
+    expect(classifier).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(recorder).not.toHaveBeenCalled();
+  });
+
+  it('confirmPendingSignal forwards only original turn identity and signed verdict, never terms', async () => {
     const wctx = makeMockWctx();
     const recorder = vi.fn();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder });
     // PRI-2053: terms 携带归因验证标志；未验证的旧队列行会保守降级为无关键词证据。
     const batchItem = { sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', excerpt: '这个不对', terms: ['不对'], termsVerified: true };
 
     await host.confirmPendingSignal(batchItem, async () => ({
       is_feedback: true, type: 'correction', confidence: 0.9, reason: 'cue',
     }));
-    expect(recorder).toHaveBeenLastCalledWith(['不对'], true);
+    expect(recorder).toHaveBeenLastCalledWith({ sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', verdict: 'positive', detection: null });
 
     await host.confirmPendingSignal(batchItem, async () => ({
       is_feedback: false, type: 'none', confidence: 1, reason: 'none',
     }));
-    expect(recorder).toHaveBeenLastCalledWith(['不对'], false);
+    expect(recorder).toHaveBeenLastCalledWith({ sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', verdict: 'negative', detection: null });
   });
 
   it('review r5: batch rejection with a REAL queue-item id still records keyword false-positive feedback', async () => {
@@ -1318,7 +1345,7 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
     const recorder = vi.fn();
     const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
     trajectory.confirmSignalAndMarkTurn = vi.fn().mockReturnValue({ signalCommitted: true, turnUpdated: false });
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder });
     // The observer ALWAYS passes the queue-row id (review round 3+); a
     // batch-rejected signal with VERIFIED keywords used to return before the
     // false-positive feedback, leaving the keyword's FP count and weight
@@ -1333,8 +1360,8 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
     expect(trajectory.confirmSignalAndMarkTurn).toHaveBeenCalledWith(expect.objectContaining({ id: 'sq_test123', status: 'rejected' }));
     expect(result.terminalCommitted).toBe(true);
     // … and the false-positive feedback STILL fired after the commit.
-    expect(recorder).toHaveBeenCalledWith(['不对'], false);
-    expect(recorder).toHaveBeenLastCalledWith(['不对'], false);
+    expect(recorder).toHaveBeenCalledTimes(1);
+    expect(recorder).toHaveBeenLastCalledWith({ sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', verdict: 'negative', detection: null });
   });
 
   it('review r5: a LOST-RACE rejection feeds NO keyword feedback (purged material stays out of the stats)', async () => {
@@ -1342,7 +1369,7 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
     const recorder = vi.fn();
     const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
     trajectory.confirmSignalAndMarkTurn = vi.fn().mockReturnValue({ signalCommitted: false, turnUpdated: false });
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder });
     const batchItem = { id: 'sq_swept', sessionId: 's', userTurnRowid: 9, occurrenceId: 'occ-9', excerpt: '这个不对', terms: ['不对'], termsVerified: true };
 
     const result = await host.confirmPendingSignal(batchItem, async () => ({
@@ -1354,7 +1381,7 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
     expect(recorder).not.toHaveBeenCalled();
   });
 
-  it('recorder throwing does not block routing (SIGNAL_CUE_FEEDBACK_FAIL)', async () => {
+  it('recorder throwing does not block routing (SIGNAL_CUE_VERDICT_FAIL)', async () => {
     const wctx = makeMockWctx();
     (wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>).recordUserTurn =
       vi.fn().mockReturnValue(1);
@@ -1363,14 +1390,14 @@ describe('PRI-788 G3: cueFeedbackRecorder TP/FP 反馈', () => {
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'cue' }),
-      cueFeedbackRecorder: () => { throw new Error('learner broke'); },
+      cueVerdictRecorder: () => { throw new Error('learner broke'); },
     });
 
-    host.detectSync('这个不对', 'sess-g3-throw', 'user', { captureAuthorized: true });
+    host.detectSync('这个不对', 'sess-g3-throw', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
-    expect(SystemLogger.log).toHaveBeenCalledWith('/tmp/test-ws', 'SIGNAL_CUE_FEEDBACK_FAIL', expect.stringContaining('learner broke'));
+    expect(SystemLogger.log).toHaveBeenCalledWith('/tmp/test-ws', 'SIGNAL_CUE_VERDICT_FAIL', expect.stringContaining('learner broke'));
   });
 });
 
@@ -1406,17 +1433,20 @@ describe('PRI-2053: Stage2 归因不变量', () => {
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: correctionVerdict,
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync('这个不对', 'sess-p13-ambiguous-only', 'user', { captureAuthorized: true });
+    host.detectSync('这个不对', 'sess-p13-ambiguous-only', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
     // 消息级纠正事实必须保留（这是真实发生的事件，不能因关键词过滤被丢）
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
     // stage2 corrected：归因词集只取 Stage1 检测当时的命中词，不补词、不落 llm: 判词
     expect(trajectory.markUserTurnCorrection).toHaveBeenCalledWith(11, '不对');
-    expect(recorder).toHaveBeenCalledWith(['不对'], true);
+    expect(recorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-p13-ambiguous-only', userTurnRowid: 11, occurrenceId: '4', verdict: 'positive',
+      detection: { attribution: [{ cueId: '不对' }] },
+    });
   });
 
   it('两个 ambiguous 词同时命中 → 两个命中词都参与纠正词归因（按命中顺序）', async () => {
@@ -1427,15 +1457,18 @@ describe('PRI-2053: Stage2 归因不变量', () => {
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: correctionVerdict,
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
     // '不对' 与 '搞什么' 同为 ambiguous 命中；刻意不用 high 精度词：
     // high 会短路同步 STRONG 路径，证明不了异步确认路径的归因。
-    host.detectSync('这个不对，你搞什么啊', 'sess-p13-multi', 'user', { captureAuthorized: true });
+    host.detectSync('这个不对，你搞什么啊', 'sess-p13-multi', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
-    expect(recorder).toHaveBeenCalledWith(['不对', '搞什么'], true);
+    expect(recorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-p13-multi', userTurnRowid: 11, occurrenceId: '4', verdict: 'positive',
+      detection: { attribution: [{ cueId: '不对' }, { cueId: '搞什么' }] },
+    });
     expect(trajectory.markUserTurnCorrection).toHaveBeenCalledWith(11, '不对, 搞什么');
   });
 
@@ -1447,13 +1480,16 @@ describe('PRI-2053: Stage2 归因不变量', () => {
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: correctionVerdict,
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync('这个不对', 'sess-p13-correction-only', 'user', { captureAuthorized: true });
+    host.detectSync('这个不对', 'sess-p13-correction-only', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
-    expect(recorder).toHaveBeenCalledWith(['不对'], true);
+    expect(recorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-p13-correction-only', userTurnRowid: 11, occurrenceId: '4', verdict: 'positive',
+      detection: { attribution: [{ cueId: '不对' }] },
+    });
     expect(trajectory.markUserTurnCorrection).toHaveBeenCalledWith(11, '不对');
   });
 
@@ -1467,14 +1503,17 @@ describe('PRI-2053: Stage2 归因不变量', () => {
       llmClassifier: async () => ({
         is_feedback: false, type: 'none' as const, confidence: 1, reason: '普通消息',
       }),
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync('你搞什么啊', 'sess-p13-none', 'user', { captureAuthorized: true });
+    host.detectSync('你搞什么啊', 'sess-p13-none', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
     // 命中词只作为 FP（wasCorrection=false）反馈，不升级为纠正词证据
-    expect(recorder).toHaveBeenCalledWith(['搞什么'], false);
+    expect(recorder.mock.calls[0][0]).toMatchObject({
+      sessionId: 'sess-p13-none', userTurnRowid: 11, occurrenceId: '4', verdict: 'negative',
+      detection: { attribution: [{ cueId: '搞什么' }] },
+    });
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
@@ -1494,7 +1533,7 @@ describe('PRI-2053: Stage2 归因不变量', () => {
   it('批量恢复路径与实时路径归因一致；旧格式行保守降级（不伪造证据）', async () => {
     const { wctx, trajectory } = makeWctxForAttribution();
     const recorder = vi.fn();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, cueVerdictRecorder: recorder });
 
     // 新格式队列行（enqueue 时已按 Stage1 快照筛过）→ 与实时路径一致
     const confirmed = await host.confirmPendingSignal(
@@ -1505,7 +1544,7 @@ describe('PRI-2053: Stage2 归因不变量', () => {
       correctionVerdict,
     );
     expect(confirmed.disposition).toBe('confirmed');
-    expect(recorder).toHaveBeenLastCalledWith(['不对'], true);
+    expect(recorder).toHaveBeenLastCalledWith({ sessionId: 's', userTurnRowid: 20, occurrenceId: '20', verdict: 'positive', detection: null });
 
     // 旧格式队列行（只存了原始命中词，无当时的类别快照）→ 保守降级：
     // 不得把其中任何词当作纠正词证据，但消息级纠正事实仍保留。
@@ -1517,7 +1556,9 @@ describe('PRI-2053: Stage2 归因不变量', () => {
       correctionVerdict,
     );
     expect(legacy.disposition).toBe('confirmed');
-    expect(recorder).toHaveBeenCalledTimes(1); // 未新增
+    expect(recorder).toHaveBeenCalledTimes(2);
+    // Identity-only notification cannot fabricate a detection or attribute a legacy term.
+    expect(recorder).toHaveBeenLastCalledWith({ sessionId: 's', userTurnRowid: 21, occurrenceId: '21', verdict: 'positive', detection: null });
     expect(trajectory.markUserTurnCorrection).toHaveBeenCalledWith(21, 'llm:用户不满');
     expect(SystemLogger.log).toHaveBeenCalledWith(
       '/tmp/test-ws', 'SIGNAL_CONFIRMATION_ATTRIBUTION_UNVERIFIED', expect.any(String),
@@ -1590,18 +1631,19 @@ describe('PRI-687 回归：强烈 Owner 纠正端到端可检出', () => {
         is_feedback: true, type: 'correction', confidence: 0.95,
         reason: '用户否定了 AI 编造的主题并重述了正确内容',
       }),
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync(LIVE_TURN_TEXT, '82177127-db59-4d49-b4bd-8fe9301e050e', 'user', { captureAuthorized: true });
+    host.detectSync(LIVE_TURN_TEXT, '82177127-db59-4d49-b4bd-8fe9301e050e', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
     // Stage1 确实命中了学习词（ticket 当时的漏检点）
     expect(recorder).toHaveBeenCalled();
-    const [terms, wasCorrection] = recorder.mock.calls[0];
+    const [event] = recorder.mock.calls[0];
+    const terms = event.detection.attribution.map((hit: { cueId: string }) => hit.cueId);
     expect(terms.length).toBeGreaterThan(0);
     expect(terms).toContain('什么狗屎');
-    expect(wasCorrection).toBe(true);
+    expect(event).toMatchObject({ sessionId: '82177127-db59-4d49-b4bd-8fe9301e050e', userTurnRowid: 14, occurrenceId: '4', verdict: 'positive' });
     // G1 回写：标志位翻转，owner_message 证据通道恢复。
     // 词位保留 Stage1 命中的学习词，不再被 'llm:<判词>' 覆盖——命中词是
     // earned precision 与词库优化归因的唯一依据。
@@ -1629,17 +1671,17 @@ describe('PRI-687 回归：强烈 Owner 纠正端到端可检出', () => {
         is_feedback: false, type: 'none', confidence: 0.8,
         reason: '纯宣泄情绪，未否定具体产出也未重述期望',
       }),
-      cueFeedbackRecorder: recorder,
+      cueVerdictRecorder: recorder,
     });
 
-    host.detectSync('什么狗屎，烦死了', 'sess-pri687-neg', 'user', { captureAuthorized: true });
+    host.detectSync('什么狗屎，烦死了', 'sess-pri687-neg', 'user', { captureAuthorized: true, turnIndex: 4 });
     await flushAsync();
 
     // 脏话 ≠ 纠正：不回写标志位、不发 pain
     expect(wctx.trajectory.markUserTurnCorrection).not.toHaveBeenCalled();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
     // 命中词记 FP（earned 证据的反向积累）
-    expect(recorder).toHaveBeenCalledWith(expect.arrayContaining(['什么狗屎']), false);
+    expect(recorder.mock.calls[0][0]).toMatchObject({ sessionId: 'sess-pri687-neg', userTurnRowid: 15, occurrenceId: '4', verdict: 'negative', detection: { attribution: expect.arrayContaining([expect.objectContaining({ cueId: '什么狗屎' })]) } });
   });
 });
 

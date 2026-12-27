@@ -19,10 +19,10 @@ import {
 import {
   extractScopeInScope,
   summarizeActIds,
-  validateModeDeclarationV1,
+  validateModeDeclarationV2,
   validateWaiverV1,
   type ModeDeclarationContext,
-  type ModeDeclarationV1,
+  type ModeDeclarationV2,
   type SituationClass,
   type WaiverV1,
 } from '../../internalization/rule-policy/mode-declaration.js';
@@ -74,7 +74,21 @@ export interface ModeCrossCheckEntry {
   /** 0..1, or null when nothing could be checked. */
   score: number | null;
 }
-export type ModeCrossCheck = Partial<Record<CognitiveActId, ModeCrossCheckEntry>>;
+
+export type PrincipleCrossCheckStatus =
+  | 'active_in_workspace'
+  | 'inactive_in_workspace'
+  | 'unknown_id';
+
+export interface PrincipleCrossCheckResult {
+  status: 'checked' | 'unavailable';
+  entries: readonly { principleId: string; status: PrincipleCrossCheckStatus }[];
+}
+
+export interface ModeCrossCheck {
+  acts: Partial<Record<CognitiveActId, ModeCrossCheckEntry>>;
+  principles?: PrincipleCrossCheckResult;
+}
 
 export interface DeclareModeInput {
   hostKind: ModeHostKind;
@@ -117,7 +131,7 @@ export interface ModeDeclarationRecord extends ModeRecordBase {
   actIds: readonly CognitiveActId[];
   /** `acts.scope.inScope` as stored; null when the declaration has no scope act. */
   scopePaths: readonly string[] | null;
-  declaration: ModeDeclarationV1;
+  declaration: ModeDeclarationV2;
   crossCheck: ModeCrossCheck | null;
 }
 
@@ -183,8 +197,34 @@ interface NewRow {
 
 const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['unknown', 'openclaw:session-unavailable']);
 const HOST_KINDS: readonly ModeHostKind[] = ['openclaw', 'codex', 'workbuddy'];
+
+// The V2-only read cut below ignores only valid JSON integer version 1.
+// Its queries remain static SQL; unknown/malformed records remain visible as errors.
 const LIST_RECENT_MAX = 500;
 const MAX_ISSUES_IN_MESSAGE = 5;
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const CROSS_CHECK_TOP_KEYS: ReadonlySet<string> = new Set(['acts', 'principles']);
+const CROSS_CHECK_ENTRY_KEYS: ReadonlySet<string> = new Set(['kind', 'score']);
+const PRINCIPLE_CHECK_KEYS: ReadonlySet<string> = new Set(['status', 'entries']);
+const PRINCIPLE_CHECK_ENTRY_KEYS: ReadonlySet<string> = new Set(['principleId', 'status']);
+const PRINCIPLE_CHECK_STATUSES: ReadonlySet<PrincipleCrossCheckStatus> = new Set([
+  'active_in_workspace',
+  'inactive_in_workspace',
+  'unknown_id',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(record)) {
+    if (FORBIDDEN_KEYS.has(key) || !allowed.has(key)) return false;
+  }
+  return true;
+}
 
 function isActId(key: string): key is CognitiveActId {
   return Object.hasOwn(COGNITIVE_ACTS, key);
@@ -263,17 +303,66 @@ function assertNoUnredactableSecret(value: unknown, fieldPath: string): void {
     );
   }
 }
+
+function assertPrincipleIdsUnchangedAfterRedaction(options: {
+  rawIds: readonly string[];
+  sanitizedIds: readonly string[];
+  pathPrefix: string;
+  nextAction: string;
+}): void {
+  const { rawIds, sanitizedIds, pathPrefix, nextAction } = options;
+  if (JSON.stringify(sanitizedIds) === JSON.stringify(rawIds)) return;
+  const changedIndex = rawIds.findIndex((id, index) => id !== sanitizedIds[index]);
+  const fieldPath = changedIndex >= 0 ? `${pathPrefix}[${changedIndex}].principleId` : pathPrefix;
+  throw new ModeDeclarationStoreError(
+    'sanitization_invalid',
+    `Redaction changed ${fieldPath}; a principle id that differs from what was declared would corrupt the decision evidence chain.`,
+    nextAction,
+  );
+}
+function isPrincipleCrossCheckStatus(value: unknown): value is PrincipleCrossCheckStatus {
+  return typeof value === 'string' && PRINCIPLE_CHECK_STATUSES.has(value as PrincipleCrossCheckStatus);
+}
+
+function readPrincipleCrossCheck(value: unknown): PrincipleCrossCheckResult | null {
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, PRINCIPLE_CHECK_KEYS)) return null;
+  if (!Object.hasOwn(value, 'status') || !Object.hasOwn(value, 'entries')) return null;
+  const { status, entries } = value;
+  if (status !== 'checked' && status !== 'unavailable') return null;
+  if (!Array.isArray(entries)) return null;
+  const parsedEntries: { principleId: string; status: PrincipleCrossCheckStatus }[] = [];
+  const rawEntries: unknown[] = entries;
+  for (const item of rawEntries) {
+    if (!isPlainRecord(item) || !hasOnlyAllowedKeys(item, PRINCIPLE_CHECK_ENTRY_KEYS)) return null;
+    if (!Object.hasOwn(item, 'principleId') || !Object.hasOwn(item, 'status')) return null;
+    if (!isNonEmptyString(item.principleId)) return null;
+    if (!isPrincipleCrossCheckStatus(item.status)) return null;
+    parsedEntries.push({ principleId: item.principleId, status: item.status });
+  }
+  return { status, entries: parsedEntries };
+}
+
 function readCrossCheck(value: unknown): ModeCrossCheck | null {
-  if (!isRecord(value)) return null;
-  const result: ModeCrossCheck = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (!isActId(key) || !isRecord(entry)) return null;
+  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, CROSS_CHECK_TOP_KEYS)) return null;
+  if (!Object.hasOwn(value, 'acts')) return null;
+  const rawActs = value.acts;
+  if (!isPlainRecord(rawActs)) return null;
+  const acts: Partial<Record<CognitiveActId, ModeCrossCheckEntry>> = {};
+  for (const [key, entry] of Object.entries(rawActs)) {
+    if (FORBIDDEN_KEYS.has(key) || !isActId(key)) return null;
+    if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, CROSS_CHECK_ENTRY_KEYS)) return null;
+    if (!Object.hasOwn(entry, 'kind') || !Object.hasOwn(entry, 'score')) return null;
     const { kind, score } = entry;
     if (kind !== 'reference' && kind !== 'command') return null;
     if (score !== null && !(typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1)) return null;
-    result[key] = { kind, score };
+    acts[key] = { kind, score };
   }
-  return result;
+  if (Object.hasOwn(value, 'principles')) {
+    const principles = readPrincipleCrossCheck(value.principles);
+    if (principles === null) return null;
+    return { acts, principles };
+  }
+  return { acts };
 }
 
 export function isIsoTimestamp(value: string): boolean {
@@ -387,7 +476,7 @@ function parseRow(value: unknown, platform: string): ModeRecord {
   }
 
   if (row.record_kind !== 'declaration') throw corrupt(row, `record_kind "${row.record_kind}" is unknown`);
-  const outcome = validateModeDeclarationV1(parsed, {
+  const outcome = validateModeDeclarationV2(parsed, {
     projectRoot: row.project_workspace_path,
     platform,
     requiredCustomCheckIds: answeredCheckIds(parsed),
@@ -520,7 +609,7 @@ export class SqliteModeDeclarationStore {
       platform: this.platform,
       requiredCustomCheckIds: input.requiredCustomCheckIds,
     };
-    const raw = validateModeDeclarationV1(input.declaration, context);
+    const raw = validateModeDeclarationV2(input.declaration, context);
     if (!raw.ok) {
       throw new ModeDeclarationStoreError(
         'declaration_invalid',
@@ -529,7 +618,7 @@ export class SqliteModeDeclarationStore {
       ).withIssues(raw.errors);
     }
     assertNoUnredactableSecret(raw.declaration, '');
-    const sanitized = validateModeDeclarationV1(
+    const sanitized = validateModeDeclarationV2(
       sanitizeJsonValue(raw.declaration, target.projectWorkspacePath),
       context,
     );
@@ -550,16 +639,43 @@ export class SqliteModeDeclarationStore {
         'Use plain project-relative paths without secret-like text in acts.scope.inScope, then declare again.',
       );
     }
+    assertPrincipleIdsUnchangedAfterRedaction({
+      rawIds: raw.declaration.decisionBasis.principles.map((entry) => entry.principleId),
+      sanitizedIds: declaration.decisionBasis.principles.map((entry) => entry.principleId),
+      pathPrefix: 'decisionBasis.principles',
+      nextAction: 'Use the exact principle id from <directive id="..."> without secret-like text or absolute paths, then declare again. Nothing was recorded.',
+    });
     let crossCheck: ModeCrossCheck | null = null;
     if (input.crossCheck !== undefined && input.crossCheck !== null) {
-      crossCheck = readCrossCheck(input.crossCheck);
-      if (crossCheck === null) {
+      const validatedCrossCheck = readCrossCheck(input.crossCheck);
+      if (validatedCrossCheck === null) {
         throw new ModeDeclarationStoreError(
           'invalid_input',
-          'crossCheck must map act ids to { kind: "reference" | "command", score: number 0..1 | null }.',
+          'crossCheck must have shape { acts: Record<actId, { kind: "reference" | "command", score: number 0..1 | null }>, principles?: { status: "checked" | "unavailable", entries: { principleId: string, status: "active_in_workspace" | "inactive_in_workspace" | "unknown_id" }[] } }.',
           'Pass a well-formed crossCheck or omit it.',
         );
       }
+      assertNoUnredactableSecret(validatedCrossCheck, 'crossCheck');
+      const sanitizedCrossCheck = readCrossCheck(
+        sanitizeJsonValue(validatedCrossCheck, target.projectWorkspacePath),
+      );
+      if (sanitizedCrossCheck === null) {
+        throw new ModeDeclarationStoreError(
+          'sanitization_invalid',
+          'crossCheck is no longer valid after sensitive text was redacted.',
+          'Remove secrets and absolute paths from crossCheck fields, then declare again. Nothing was recorded.',
+        );
+      }
+      assertNoUnredactableSecret(sanitizedCrossCheck, 'crossCheck');
+      if (validatedCrossCheck.principles !== undefined) {
+        assertPrincipleIdsUnchangedAfterRedaction({
+          rawIds: validatedCrossCheck.principles.entries.map((entry) => entry.principleId),
+          sanitizedIds: sanitizedCrossCheck.principles?.entries.map((entry) => entry.principleId) ?? [],
+          pathPrefix: 'crossCheck.principles.entries',
+          nextAction: 'Use exact principle ids without secret-like text or absolute paths, then declare again. Nothing was recorded.',
+        });
+      }
+      crossCheck = sanitizedCrossCheck;
     }
     const content = serializeContent(declaration);
     return this.append({
@@ -641,21 +757,35 @@ export class SqliteModeDeclarationStore {
     }
   }
 
-  /** All records of one host-scoped session, oldest revision first. Throws on any damaged row. */
+  /** V2 declarations and waivers from one host-scoped session, oldest revision first. */
   listForSession(hostKind: unknown, projectWorkspacePath: string, hostSessionId: string): ModeRecord[] {
     const key = checkScopedSessionKey(hostKind, projectWorkspacePath, hostSessionId);
+    // Compute physical revision continuity before omitting the old rows. A V1
+    // row with a gap must still surface that error, including at the tail.
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM mode_declarations
-      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      WITH scoped AS (
+        SELECT *, ROW_NUMBER() OVER (ORDER BY revision) AS expected_revision,
+          CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END AS legacy_declaration
+        FROM mode_declarations
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+      )
+      SELECT * FROM scoped
+      WHERE legacy_declaration = 0 OR revision <> expected_revision
       ORDER BY revision ASC
     `).all(key.hostKind, key.projectWorkspacePath, key.hostSessionId);
-    const records = rows.map((row) => parseRow(row, this.platform));
-    records.forEach((record, index) => {
-      if (record.revision !== index + 1) {
-        throw corrupt(record, `revision ${record.revision} found where ${index + 1} was expected; the sequence has a gap`);
+    return rows.map((row) => {
+      if (!isRecord(row) || !isPositiveInteger(row.expected_revision)) {
+        throw corrupt(isRecord(row) ? row : {}, 'physical revision sequence has a gap');
       }
+      if (row.revision !== row.expected_revision) {
+        throw corrupt(row, `revision ${String(row.revision)} found where ${row.expected_revision} was expected; the sequence has a gap`);
+      }
+      return parseRow(row, this.platform);
     });
-    return records;
   }
 
   /**
@@ -675,7 +805,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ?
+      WHERE host_session_id = ? AND NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -700,7 +834,11 @@ export class SqliteModeDeclarationStore {
     const rows: unknown[] = this.connection.getDb().prepare(`
       SELECT host_kind, project_workspace_path, MIN(sequence) AS first_sequence
       FROM mode_declarations
-      WHERE host_session_id = ?
+      WHERE host_session_id = ? AND NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY host_kind, project_workspace_path
       ORDER BY first_sequence ASC
     `).all(session.sessionId);
@@ -727,6 +865,11 @@ export class SqliteModeDeclarationStore {
              COUNT(*) AS record_count, MAX(revision) AS latest_revision,
              recorded_at AS last_recorded_at, MAX(sequence) AS latest_sequence
       FROM mode_declarations
+      WHERE NOT (CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END)
       GROUP BY host_kind, project_workspace_path, host_session_id
       ORDER BY latest_sequence DESC
       LIMIT ?

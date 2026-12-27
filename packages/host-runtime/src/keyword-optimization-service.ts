@@ -1,7 +1,7 @@
 /**
  * Keyword Optimization Service
  *
- * Applies LLM optimization results (ADD/UPDATE/REMOVE mutations) to the
+ * Applies eligible LLM ADD suggestions to the
  * correction keyword store. Invoked by the correction observer service
  * when optimization results are available.
  */
@@ -35,17 +35,10 @@ export interface KeywordOptimizationPorts {
 const RESERVED_UPDATE_KEYS = new Set(['add', 'update', 'remove']);
 
 /**
- * Applies CorrectionObserverResult mutations to the keyword store.
- * - ADD: calls learner.add() with new keyword (evicts least-valuable learned
- *   terms at/over the cap, with bounded convergence when the store is oversized)
- * - UPDATE: updates weight on an existing keyword
- * - REMOVE: removes keyword from store; Owner-authored seed terms and terms
- *   with confirmed TPs are protected
- *
- * Every key is resolved with the store's own identity rule (trim + lowercase),
- * and a key that does not resolve is an observable skip, not a thrown error:
- * the model paraphrases terms constantly, and the old per-op exceptions turned
- * that into ~47 WARN lines a day that hid real failures.
+ * Applies the Observer's ADD suggestions to the static lexicon when capacity
+ * permits. UPDATE/REMOVE and aggregate feedback hints are deliberately inert:
+ * feedback belongs to real event identities in the shared SQLite ledger, and
+ * existing cues stay fixed until independently validated retirement.
  *
  * Persistence is layered and must not be conflated (P2-3):
  *   - the keyword store itself is persisted synchronously and atomically by
@@ -85,76 +78,25 @@ export class KeywordOptimizationService {
           this.skip(rawKey, update.action, 'not in store');
           continue;
         }
-        if (update.action === 'remove' && existing !== undefined) {
-          if (existing.source !== 'llm') {
-            this.skip(rawKey, update.action, `${existing.source} term is Owner-authored, not machine-removable`);
-            continue;
-          }
-          // Evidence floor (P1-2): the observer only sees a bounded recent
-          // window, so "absent from trajectory/recentMessages" proves nothing
-          // about a term the store already credited. Without this guard, a
-          // confirmed correction cue (TP>0) could be deleted for silence it was
-          // never given a fair chance to break. Owner-authored seed/user
-          // authority is preserved above; the automatic cap eviction
-          // (learner.add → evictLeastValuable) is a separate, tier-ranked path
-          // and is deliberately NOT gated by this rule.
-          const truePositives = existing.truePositiveCount ?? 0;
-          if (truePositives > 0) {
-            this.skip(
-              rawKey,
-              update.action,
-              `term has ${truePositives} confirmed correction(s); recent-window silence is not counter-evidence`,
-            );
-            continue;
-          }
+        if (update.action !== 'add') {
+          this.skip(rawKey, update.action, 'automatic weight changes and retirement are not enabled');
+          continue;
         }
 
         try {
-          switch (update.action) {
-            case 'add': {
-              if (existing) {
-                this.audit('ADD_SKIPPED', `"${term}" already exists as "${existing.term}"`);
-                break;
-              }
-              if (term.includes(',')) {
-                this.skip(rawKey, 'add', 'joined cue of several terms, not one learnable term');
-                break;
-              }
-              const weight = update.weight !== undefined
-                ? Math.max(0.1, Math.min(0.9, update.weight))
-                : 0.5;
-              const evicted = learner.add({ term, weight, source: 'llm' });
-              // PRI-2053: an oversized store can evict several terms in one ADD
-              // (bounded convergence). Every one of them is audited — recording
-              // only the last would hide which learned evidence actually left.
-              const evictionNote = evicted.length > 0
-                ? ` evicted=[${evicted.map((t) => `"${t}"`).join(', ')}] (store at cap)`
-                : '';
-              this.audit('ADD', `term="${term}" weight=${weight}${evictionNote}`);
-              break;
-            }
-            case 'update': {
-              if (update.weight === undefined) break;
-              // A false return means the term vanished between find() and the
-              // write (cap eviction race): audit nothing, report the skip.
-              if (!learner.updateWeight(term, update.weight)) {
-                this.skip(rawKey, 'update', 'not in store');
-                break;
-              }
-              this.audit('UPDATE', `term="${term}" weight=${update.weight}`);
-              break;
-            }
-            case 'remove': {
-              // Same rule for REMOVE: a false return must not be reported as a
-              // successful store mutation (rc-9 — no fake success audit).
-              if (!learner.remove(term)) {
-                this.skip(rawKey, 'remove', 'not in store');
-                break;
-              }
-              this.audit('REMOVE', `term="${term}"`);
-              break;
-            }
+          if (existing) {
+            this.audit('ADD_SKIPPED', `"${term}" already exists as "${existing.term}"`);
+            continue;
           }
+          if (term.includes(',')) {
+            this.skip(rawKey, 'add', 'joined cue of several terms, not one learnable term');
+            continue;
+          }
+          const weight = update.weight !== undefined
+            ? Math.max(0.1, Math.min(0.9, update.weight))
+            : 0.5;
+          learner.add({ term, weight, source: 'llm' });
+          this.audit('ADD', `term="${term}" weight=${weight}`);
         } catch (opErr) {
           // Log and skip individual operation failures — don't fail the whole batch
           this.logger?.warn?.(`[KeywordOptimizationService] ${update.action.toUpperCase()} failed for term="${term}": ${String(opErr)}`);
@@ -169,7 +111,7 @@ export class KeywordOptimizationService {
     // in overlapping observer windows, and the model may name a term that
     // never fired. Without the original detection identity, neither replay
     // nor per-cue evidence can be verified. Do not mutate the legacy counts
-    // or weight; the real-time confirmation feedback path is independent.
+    // or weight; genuine event-bound verdicts use the SQLite feedback ledger.
     if (result.fpAnalysisStatus === 'completed' && result.fpTerms?.length) {
       this.logger?.debug?.('[KeywordOptimizationService] Aggregate FP hints are not event-bound; no keyword feedback recorded.');
     }

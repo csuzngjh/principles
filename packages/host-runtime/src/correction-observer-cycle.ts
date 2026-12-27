@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler } from '@principles/core/runtime';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
+import { readActiveCueFeedbackStats } from './cue-feedback.js';
+import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 import { resolveObserverConfig } from './correction-observer-config.js';
 import { openCorrectionTrajectory } from './correction-trajectory-reader.js';
 import {
@@ -201,21 +203,6 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         // A retention sweep can remove the rows between the session list and
         // the per-session read. Do not send a governed store-only prompt.
         if (isSourceAuthorized !== undefined && (!isSourceAuthorized() || recentMessages.length === 0)) return;
-        phase = 'keyword_store_failed';
-        const learner = CorrectionCueLearner.get(stateDir);
-        const {keywords} = learner.getStore();
-        // PRI-812: hitCount 不再投影——recordHits 已删除（死写者），该字段在
-        // payload 里结构性恒 0，只会喂养 prompt 里失真的 REMOVE 判据。
-        const keywordStoreSummary = {
-            totalKeywords: keywords.length,
-            terms: keywords.map(k => ({
-                term: k.term,
-                weight: k.weight,
-                truePositiveCount: k.truePositiveCount ?? 0,
-                falsePositiveCount: k.falsePositiveCount ?? 0,
-            })),
-        };
-
         const ports = { logger, openTrajectory, audit: input.audit };
         // A singleton captures its reader. Sharing a captured Codex reader
         // with WorkBuddy in the same process would defeat exact-host consent.
@@ -232,6 +219,26 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             logger?.debug?.('[PD:CorrectionObserver] No new turns: input snapshot unchanged.');
             return;
         }
+
+        phase = 'keyword_store_failed';
+        const learner = CorrectionCueLearner.get(stateDir);
+        const {keywords} = learner.getStore();
+        // Historical JSON counters are not current feedback. Only an
+        // authorized, active cue UUID supplies a count; missing evidence is
+        // deliberately omitted, never inferred from the lexicon or another host.
+        const scoped = readActiveCueFeedbackStats({
+            workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID,
+            hostKind: input.hostKind ?? 'openclaw',
+        });
+        const keywordStoreSummary = {
+            totalKeywords: keywords.length,
+            terms: keywords.map(k => {
+                const cueId = scoped.ok ? scoped.activeCueIds[k.term.trim().toLowerCase()] : undefined;
+                const counts = scoped.ok && cueId !== undefined ? scoped.cues[cueId] : undefined;
+                return { term: k.term, weight: k.weight,
+                    ...(counts ? { truePositiveCount: counts.tp, falsePositiveCount: counts.fp } : {}) };
+            }),
+        };
 
         const payload = {
             parentSessionId: 'correction-observer-service',

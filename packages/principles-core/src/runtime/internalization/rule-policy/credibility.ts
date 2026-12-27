@@ -20,7 +20,7 @@
 import { splitSegments, tokenize } from '../bash-shell-structure.js';
 import type { CanonicalKind } from '../rule-context-v2.js';
 import type { CognitiveActId } from './cognitive-acts.js';
-import type { ModeDeclarationV1 } from './mode-declaration.js';
+import type { ModeDeclarationV2 } from './mode-declaration.js';
 
 export interface CredibilityToolCall {
   readonly kind: CanonicalKind;
@@ -36,7 +36,7 @@ export interface CredibilityToolCall {
 }
 
 export interface DeclarationCrossCheckInput {
-  readonly declaration: ModeDeclarationV1;
+  readonly declaration: ModeDeclarationV2;
   /** Oldest-first session history before the declaration write. */
   readonly calls: readonly CredibilityToolCall[];
   readonly platform: string;

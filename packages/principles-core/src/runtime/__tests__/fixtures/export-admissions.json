@@ -1412,18 +1412,6 @@
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
-      "symbol": "validateModeDeclarationV1",
-      "kind": "value",
-      "addedIn": "PRI-1337",
-      "expiresAt": "2027-12-05",
-      "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
-      ],
-      "whyNotInternal": "pd mode declare must report schema errors with field paths and required follow-up answers before it looks up the session and before it writes (design.md §3 order), so it validates itself instead of relying on the store's internal re-validation. SPEC-PD-RULE-POLICY-001 v0.4 阶段 2 `pd mode` 命令的最小面。Authorization: Owner 2026-12-05 批准 SPEC-PD-RULE-POLICY-001 实施，技术细节授权给实施方；Owner 在 PR 评审时复核本条新增导出。Exit: 若 RulePolicy 功能被撤销，随功能一并移除。",
-      "alternativeConsidered": "Relying only on the store's validation was rejected: it would make a missing session indistinguishable from a bad declaration and change the specified error priority."
-    },
-    {
-      "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "validateWaiverV1",
       "kind": "value",
       "addedIn": "PRI-1337",
@@ -2298,15 +2286,98 @@
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
-      "addedIn": "PRI-1338",
-      "expiresAt": "2027-12-08",
-      "symbol": "ModeDeclarationV1",
+      "symbol": "validateModeDeclarationV2",
+      "kind": "value",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/declaration-audit-scan.ts"
+      ],
+      "whyNotInternal": "Clean-Slate replacement of validateModeDeclarationV1 (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §3): pd mode declare must report field-level V2 validation errors (including decisionBasis) before session lookup and store writes.",
+      "alternativeConsidered": "Keeping validateModeDeclarationV1 or reimplementing V2 validation in pd-cli would violate AGENTS.md §2A Clean-Slate single-path rules and split validation authority."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "ModeDeclarationV2",
       "kind": "type",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/decision-consistency.ts",
+        "packages/host-runtime/src/declaration-audit-scan.ts"
+      ],
+      "whyNotInternal": "Clean-Slate replacement of ModeDeclarationV1 (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §3): pd mode declare, host-runtime, and pd-console share the canonical V2 declaration contract including decisionBasis.",
+      "alternativeConsidered": "Using unknown or duplicating the interface across consumer packages would lose type safety and drift from the core validator."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "DecisionBasisV1",
+      "kind": "type",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
+      "consumers": [
+        "packages/host-runtime/src/decision-consistency.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "Cross-package contract for the embedded decisionBasis section of ModeDeclarationV2 consumed by CLI declaration handling, consistency evaluation, and console DTOs.",
+      "alternativeConsidered": "Inlining the object shape in consumer packages would risk silent drift from validateModeDeclarationV2."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "PrincipleReference",
+      "kind": "type",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
       "consumers": [
         "packages/pd-cli/src/commands/mode.ts"
       ],
-      "whyNotInternal": "pd mode declare validates and passes the canonical declaration object into the scorer and Mode_Store; the type is the cross-package declaration contract.",
-      "alternativeConsidered": "Using unknown throughout the CLI was rejected because field access would lose the validated contract without adding safety."
+      "whyNotInternal": "Cross-package contract for entries of decisionBasis.principles passed into computePrincipleCrossCheck and rendered by diagnostics and console.",
+      "alternativeConsidered": "Redefining { principleId, overridden } locally in pd-cli and host-runtime would duplicate the core declaration contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "ModeCrossCheck",
+      "kind": "type",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/decision-consistency.ts",
+        "packages/host-runtime/src/declaration-audit-scan.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §4.1 upgrades cross_check_json to { acts, principles? }; pd-cli writes it and host-runtime/pd-console read it from Mode_Store.",
+      "alternativeConsidered": "Inferring the shape locally from SqliteModeDeclarationStore method signatures would obscure the shared persisted schema across packages."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "PrincipleCrossCheckResult",
+      "kind": "type",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/decision-consistency.ts",
+        "packages/host-runtime/src/declaration-audit-scan.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "Return contract of computePrincipleCrossCheck in pd-cli persisted under crossCheck.principles and validated by SqliteModeDeclarationStore readCrossCheck().",
+      "alternativeConsidered": "Keeping the type internal to sqlite-mode-declaration-store.ts would prevent pd-cli from typing its return value against the exact store contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "PrincipleCrossCheckStatus",
+      "kind": "type",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-12-26",
+      "consumers": [
+        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/declaration-audit-scan.ts"
+      ],
+      "whyNotInternal": "Closed status union ('active_in_workspace' | 'inactive_in_workspace' | 'unknown_id') shared by pd-cli principle cross-check writer and store rc-3 validator.",
+      "alternativeConsidered": "Repeating the string union in pd-cli would risk silent mismatch with the core rc-3 read validator."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -4016,6 +4087,18 @@
       "symbol": "saveLedger",
       "removedIn": "PRI-1361",
       "changeset": ".changeset/sqlite-principle-ledger-cutover.md"
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "ModeDeclarationV1",
+      "removedIn": "PRI-1375",
+      "changeset": ".changeset/decision-chain-mode-declaration-v2.md"
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "validateModeDeclarationV1",
+      "removedIn": "PRI-1375",
+      "changeset": ".changeset/decision-chain-mode-declaration-v2.md"
     }
   ]
 }

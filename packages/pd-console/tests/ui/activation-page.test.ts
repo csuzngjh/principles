@@ -569,3 +569,22 @@ describe('global pause wire contract', () => {
     expect(read({ status: 'paused', release: Object.create(release) })).toEqual({ status: 'unknown', canPause: false });
   });
 });
+
+describe('ActivationPage Pass B contracts: single decisionBasisSummary in RuleOverview & ?ruleLineageId=', () => {
+  const src = fs.readFileSync(
+    new URL('../../src/ui/pages/activation/ActivationPage.tsx', import.meta.url),
+    'utf-8',
+  );
+
+  it('passes decisionBasisSummary once via RuleOverview without duplicating DecisionBasisSummaryLine in #section-active', () => {
+    expect(src).toContain('<RuleOverview decisionBasisSummary={policyRead.overview?.decisionBasisSummary} />');
+    expect(src).not.toContain('data-testid="active-decision-basis-summary"');
+    expect(src).not.toContain('<DecisionBasisSummaryLine');
+  });
+
+  it('resolves ?ruleLineageId= via policyRead.overview.lineages to activationId', () => {
+    expect(src).toContain('searchParams.get("ruleLineageId")');
+    expect(src).toContain('lineage.ruleLineageId === deepLinkRuleLineageId');
+    expect(src).toContain('resolvedDeepLinkActivationId');
+  });
+});

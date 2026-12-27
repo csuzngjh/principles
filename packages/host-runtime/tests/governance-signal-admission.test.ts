@@ -395,7 +395,7 @@ describe('learned keyword gate — PRI-788 G3 reversal (SPEC v0.3 §3.2.3)', () 
     expect(resolveTerm('低质量词')?.precision).toBe('ambiguous');
   });
 
-  it('非整数/负数/越界计数不通过校验，词项被拒绝（不能借伪造证据进 high）', () => {
+  it('非整数/负数/越界历史计数不影响有效静态词，不能借旧计数进入 high', () => {
     writeLearnerFile([
       // 3.1 满足 `tp >= 3` 却并非三个真实确认样本 → 必须被拒绝
       { term: '伪造证据', weight: 0.8, source: 'llm', truePositiveCount: 3.1, falsePositiveCount: 0 },
@@ -404,9 +404,9 @@ describe('learned keyword gate — PRI-788 G3 reversal (SPEC v0.3 §3.2.3)', () 
       // 合法整数计数通过校验，但学习词仍只作候选（G3 逆转）
       { term: '先确认再改', weight: 0.8, source: 'llm', truePositiveCount: 3, falsePositiveCount: 0 },
     ]);
-    expect(resolveTerm('伪造证据')).toBeUndefined();
-    expect(resolveTerm('负证据')).toBeUndefined();
-    expect(resolveTerm('越界证据')).toBeUndefined();
+    expect(resolveTerm('伪造证据')).toMatchObject({precision:'ambiguous',weight:0.8});
+    expect(resolveTerm('负证据')).toMatchObject({precision:'ambiguous',weight:0.8});
+    expect(resolveTerm('越界证据')).toMatchObject({precision:'ambiguous',weight:0.8});
     expect(resolveTerm('先确认再改')?.precision).toBe('ambiguous');
   });
 

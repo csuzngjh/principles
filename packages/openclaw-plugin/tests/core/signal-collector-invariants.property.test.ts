@@ -187,7 +187,7 @@ describe('W2-1 SignalCollectorHost property invariants', () => {
           captureAuthState.authorized = true;
           let autoPainAuthorized = true;
 
-          const cueFeedbackRecorder = vi.fn();
+          const cueVerdictRecorder = vi.fn();
           const wctx = makeMockWctx({
             storedTurn: {
               turnIndex,
@@ -208,7 +208,7 @@ describe('W2-1 SignalCollectorHost property invariants', () => {
           const host = new SignalCollectorHost(wctx as never, {
             keywordStore: testStore,
             config: testConfig,
-            cueFeedbackRecorder,
+            cueVerdictRecorder,
             isAutoPainAuthorized: () => autoPainAuthorized,
             llmClassifier: classifier,
           });
@@ -296,7 +296,7 @@ describe('W2-1 SignalCollectorHost property invariants', () => {
           expect(wctx.trajectory.enqueueSignalConfirmation).not.toHaveBeenCalled();
           expect(wctx.trajectory.markSignalConfirmationInboxCandidate).not.toHaveBeenCalled();
           expect(wctx.trajectory.confirmSignalAndMarkTurn).not.toHaveBeenCalled();
-          expect(cueFeedbackRecorder).not.toHaveBeenCalled();
+          expect(cueVerdictRecorder).not.toHaveBeenCalled();
           expect(mockEmitPainDetectedEvent).not.toHaveBeenCalled();
           expect(mockUpdateSignalHealth.mock.calls.length).toBe(healthCallsBeforeResolve);
         },

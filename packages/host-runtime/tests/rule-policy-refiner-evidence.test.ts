@@ -204,10 +204,11 @@ describe('createPolicyRefinerEvidenceProvider', () => {
         projectWorkspacePath: workspace.project,
         hostSessionId: `noise-${index}`,
         declaration: {
-          version: 1,
+          version: 2,
           situation: { class: 'substantial', reason: 'unrelated sessions must not evict appeal evidence' },
           mode: 'plan',
           acts: { verify: { checks: [{ what: 'noise', how: 'test', result: 'pass' }], gaps: [] } },
+          decisionBasis: { principles: [], rationale: 'Unrelated session noise fixture for refiner evidence.' },
         },
         now: new Date(base + 4000 + index),
       });
