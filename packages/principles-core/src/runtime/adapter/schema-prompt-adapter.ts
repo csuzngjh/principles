@@ -221,7 +221,7 @@ function generateDiagnosticianExample(schema: Record<string, unknown>): unknown 
   const properties = getProperties(schema) ?? {};
   base.recommendations = [generatePrincipleRecommendationExample()];
   base.valid = true;
-  base.diagnosisId = 'diag-001';
+  if (Object.hasOwn(properties, 'diagnosisId')) base.diagnosisId = 'diag-001';
   base.summary = 'Example diagnosis summary';
   if (Object.hasOwn(properties, 'rootCause')) base.rootCause = 'Design: Example root cause';
   if (Object.hasOwn(properties, 'confidence')) base.confidence = 0.85;

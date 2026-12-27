@@ -70,12 +70,11 @@ const MOCK_DISTILLER_OUTPUTS: { R6: DiagDistillerOutputV1 } = {
 };
 
 // The provider emits Stage C decisions only; the real runner assembles final
-// V2 using Stage A rootCause/evidence and Stage B confidence.
-const MOCK_ROUTER_OUTPUTS: { R6: Omit<DiagnosticianOutputV2, 'rootCause' | 'evidence' | 'confidence'> } = {
+// V2 using Stage A diagnosisId/rootCause/evidence and Stage B confidence.
+const MOCK_ROUTER_OUTPUTS: { R6: Omit<DiagnosticianOutputV2, 'diagnosisId' | 'rootCause' | 'evidence' | 'confidence'> } = {
   R6: {
     schemaVersion: 'diagnostician-output-v2',
     valid: true,
-    diagnosisId: 'diag-manual_1781081305247',
     summary: 'PRI-363 重构因缺乏影响面评估与向后兼容机制导致枚举变更破坏下游契约；需建立重构前全面评估与兼容性保障规范，避免破坏性变更波及依赖。',
     violatedPrinciples: [
       { principleId: 'T-01', title: '先理解结构再修改', rationale: '重构未充分评估枚举变更对下游控制流的影响，违背了修改前需全面理解系统结构与依赖关系的原则。' },
@@ -214,7 +213,6 @@ function wireScriptedProvider(): void {
     repairLedger(tmpDir);
     return makeAssistantMessage(JSON.stringify({
       ...MOCK_ROUTER_OUTPUTS.R6,
-      diagnosisId: 'diag-p101',
       // This fixture only exercises telemetry + intake success; the
       // `implementation` candidate kind is MVP-disabled downstream and would
       // make `pd pain record` exit non-zero for an unrelated reason.

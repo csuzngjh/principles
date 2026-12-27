@@ -1421,7 +1421,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('full final V2 schema rejects a raw Stage C response without copied A/B fields', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(decision)));
       const adapter = makeAdapter({ maxRepairAttempts: 0 });
       await expect(adapter.startRun(makeStartRunInput({ outputSchemaRef: 'diagnostician-output' })))
@@ -1430,7 +1430,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('accepts the Stage C decision without upstream echoes in one real adapter request', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(decision)));
       const adapter = makeAdapter({ maxRepairAttempts: 0 });
       const handle = await adapter.startRun(makeStartRunInput({ outputSchemaRef: 'diag-router-output' }));
@@ -1439,13 +1439,14 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it.each([
+      ['mistyped upstream diagnosis ID', (decision: Record<string, unknown>) => { decision.diagnosisId = 'diag-test-2'; }],
       ['model decision omitted', (decision: Record<string, unknown>) => { delete decision.summary; }],
       ['recommendation omitted', (decision: Record<string, unknown>) => { delete decision.recommendations; }],
       ['fabricated upstream evidence', (decision: Record<string, unknown>) => { decision.evidence = [{ sourceRef: 'fabricated', note: 'fabricated' }]; }],
       ['wrong authority field', (decision: Record<string, unknown>) => { decision.confidence = 1; }],
       ['missing rule association', (decision: Record<string, unknown>) => { decision.recommendations = [{ kind: 'rule', description: 'missing link', recommendationRef: 'rule-1', triggerPattern: 'pattern', action: 'inspect' }]; }],
     ] as const)('rejects a malformed Stage C response: %s', async (_case, mutate) => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...rest } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...rest } = VALID_DIAGNOSIS;
       const decision: Record<string, unknown> = { ...rest };
       mutate(decision);
       mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(decision)));
@@ -2481,7 +2482,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('Stage C slim decision uses the actual narrower tool-call schema in one request', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValueOnce(makeToolCallResponse(decision, 'record_diag_router_output'));
       const adapter = makeAdapter({ outputPathStrategy: 'tool_call_first' });
       const handle = await adapter.startRun(makeToolCallInput({ outputSchemaRef: 'diag-router-output' }));
@@ -2650,7 +2651,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('Stage C slim decision succeeds in JSON-mode without fallback or repair', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(decision)));
       const adapter = makeAdapter({ outputPathStrategy: 'json_mode_first' });
       const handle = await adapter.startRun(makeJsonModeInput({ outputSchemaRef: 'diag-router-output' }));

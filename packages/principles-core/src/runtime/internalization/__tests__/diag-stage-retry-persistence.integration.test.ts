@@ -195,11 +195,8 @@ describe.each(['healthy', 'root throttled', 'root exhausted', 'hard quota', 'una
         if (!first || first.executionStatus !== 'failed') throw new Error('no real failed Stage C run');
       }
       if (stageCall > (cold ? 5 : 4)) throw new Error('unexpected repeated model call');
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = MOCK_ROUTER_OUTPUTS.R6;
-      return makeAssistantMessage(JSON.stringify({
-        ...routerDecision,
-        diagnosisId: 'diag-restart-001',
-      }));
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = MOCK_ROUTER_OUTPUTS.R6;
+      return makeAssistantMessage(JSON.stringify(routerDecision));
     });
 
     const writeRetryWait = manager.markTaskRetryWait.bind(manager);
