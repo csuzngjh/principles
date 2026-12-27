@@ -14,7 +14,7 @@ interface ScribePromptBuilderInput {
   /**
    * PRI-816 (R-01): authoritative dreamer artifact id, extracted by the
    * runner from the philosopher artifact's `sourceDreamerArtifactId`. When
-   * present the scribe copies it into `sourceTrace.dreamerArtifactId`;
+   * present the runner sets `sourceTrace.dreamerArtifactId`;
    * when absent the field stays optional (pre-PRI-508 flows).
    */
   sourceDreamerArtifactId?: string;
@@ -142,13 +142,11 @@ export function buildScribeProtocolInstruction(
 PROTOCOL:
 1. Review the philosopherArtifact to understand the philosophical thesis and principle candidate
 2. Transform the philosopher's analysis into a formal principle draft with clear statement, rationale, applicability, and anti-patterns
-3. Preserve the lineage trace from dreamer and philosopher artifacts
+3. Ground the draft in the supplied dreamer and philosopher evidence; the runner records the lineage trace
 4. Identify risks associated with applying this principle
 5. The principle draft should be concrete enough to guide implementation, not just philosophical
 ${coreAxiomsBlock}OUTPUT FORMAT (pure JSON, no markdown):
 {
-  "taskId": "<from input>",
-  "sourcePhilosopherArtifactId": "<copy exactly from input.sourcePhilosopherArtifactId>",
   "principleDraft": {
     "title": "<concise principle title, <=100 chars>",
     "statement": "<formal principle statement describing what should always be done>",
@@ -164,17 +162,12 @@ ${coreAxiomsBlock}OUTPUT FORMAT (pure JSON, no markdown):
     "evidenceSource": "<which real evidence (pain/diagnosis) this intent is distilled from>",
     "validationExpectation": "<what an evaluator should observe to accept a rule as faithful to this intent>"
   },
-  "sourceTrace": {
-    "dreamerArtifactId": "<copy exactly from input.sourceDreamerArtifactId; omit when input does not carry one>",
-    "philosopherArtifactId": "<copy exactly from input.sourcePhilosopherArtifactId>"
-  },
   "risks": ["<risk 1>", "<risk 2>"],
   "ownerRequirementGaps": ["<Owner-attributed requirement NOT carried into the contract, with the reason — omit the field entirely when none>"],
   "executionConditions": {
     "version": 1,
     "requiredFacts": []
-  },
-  "generatedAt": "<ISO-8601 timestamp>"
+  }
 }
 
 INTENT CONTRACT (required — the alignment anchor for every downstream stage):
@@ -215,11 +208,8 @@ CONSTRAINTS:
 - intentContract is REQUIRED and every one of its five fields MUST be a non-empty string (no placeholders, no "TBD")
 - intentContract itself MUST be a nested JSON OBJECT — never a JSON-encoded string (do not double-encode it as a string containing JSON)
 - intentContract.ownerIntent / targetBehavior / forbiddenBehavior MUST stay consistent with principleDraft.statement and antiPatterns — they express the SAME intent at different precision, never a different one; shortening the statement MUST NOT drop or weaken any of these anchors
-- sourcePhilosopherArtifactId MUST be copied exactly from input.sourcePhilosopherArtifactId (non-empty string)
-- sourceTrace.philosopherArtifactId MUST be copied exactly from input.sourcePhilosopherArtifactId
-- sourceTrace.dreamerArtifactId: when input.sourceDreamerArtifactId is provided, it MUST be copied exactly from input.sourceDreamerArtifactId (non-empty string); omit the field only when the input does not carry one. Never scrape artifact content for ids — use the input field
+- Do not emit taskId, sourcePhilosopherArtifactId, sourceTrace or generatedAt. The runner owns them and derives lineage from input.sourcePhilosopherArtifactId and, when available, input.sourceDreamerArtifactId. Never invent or scrape artifact IDs.
 - risks MUST be an array of strings (can be empty if no risks identified)
-- generatedAt MUST be the current ISO-8601 timestamp (use the actual current time, NOT a placeholder)
 - executionConditions is REQUIRED: a nested JSON object { "version": 1, "requiredFacts": [...] }; use "requiredFacts": [] when the principle needs no trusted external fact. Every entry needs non-empty factKind, boolean required, non-empty textualBasis (see EXECUTION CONDITIONS above)
 - If the CORE AXIOMS section is provided, ensure the principle draft does not duplicate or contradict any existing core axiom. If overlap exists, note it in risks
 ${formationEvidenceBlock}${temporalVisibilityBlock}${strategicBlock}${languageDirective}`;
@@ -344,7 +334,8 @@ ${formationEvidenceBlock}${temporalVisibilityBlock}${strategicBlock}${languageDi
  * anchoring is active. The model owns only conflicts/corePrincipleRefs; the server
  * derives the remaining strategic fields from the fixed Stage A basis.
  */
-export const SCRIBE_PROMPT_CONTRACT_VERSION = 'scribe-output-v1.prompt.v11';
+/** v12 removes runner-owned metadata from the fresh model contract only. The persisted V1 remains unchanged. */
+export const SCRIBE_PROMPT_CONTRACT_VERSION = 'scribe-output-v1.prompt.v12';
 
 export class ScribePromptBuilder {
   private readonly coreGrounding: boolean;

@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, cpSync, writeFileSync, openSync, closeSync } from 'node:fs';
 import * as path from 'node:path';
 import { getInstallLayoutPaths, getMcpServerEntry, getWorkbuddyWorkspaceDir } from '@principles/install-layout';
@@ -36,35 +35,13 @@ export interface WorkbuddyDetectDetails extends HostDetectResult {
 
 // ─── WorkBuddyHostInstaller ─────────────────────────────────────────────────
 
-/** Shared Git Bash failure message (win32 hooks launch through bash). */
-export function gitBashUnavailableReason(detail: string): { reason: string; nextAction: string } {
-  return {
-    reason: `git_bash_not_available: WorkBuddy executes command hooks through Git Bash on Windows, but "bash" is not resolvable (${detail}). Hooks would fail to launch.`,
-    nextAction: 'Install Git for Windows (or otherwise provide bash.exe on PATH), then re-run the installer.',
-  };
-}
-
 export interface WorkbuddyEarlyPreflightDeps {
   homeDir?: () => string;
-  /** Bash availability probe override (default: literal `bash -c "exit 0"`). */
-  probeBash?: () => { ok: true } | { ok: false; detail: string };
   /** Exclusive-open probe; returns the errno string when the file is held. */
   probeHostFileLock?: (filePath: string) => string | undefined;
-  platform?: (typeof process)['platform'];
 }
 
 export type WorkbuddyEarlyPreflight = { ok: true } | { ok: false; reason: string; nextAction: string };
-
-/** Default bash probe: literal program name + argv array, no shell. */
-function defaultProbeBash(): { ok: true } | { ok: false; detail: string } {
-  try {
-    execFileSync('bash', ['-c', 'exit 0'], { encoding: 'utf-8', timeout: 15_000, windowsHide: true });
-    return { ok: true };
-  } catch (error) {
-    const err = error as { status?: number; message?: string };
-    return { ok: false, detail: typeof err.status === 'number' ? `exit ${err.status}` : (err.message ?? 'unresolvable') };
-  }
-}
 
 /**
  * Default lock probe: a read-WRITE open of the host JSON file.
@@ -111,16 +88,11 @@ function defaultProbeHostFileLock(filePath: string): string | undefined {
  *
  * A RUNNING WorkBuddy holds settings.json with exclusive sharing — the
  * commit-stage atomic rename fails with EPERM after minutes of npm work and
- * the whole install rolls back. Git Bash availability is equally knowable
- * up front. Both checks are cheap (one bash spawn + two file opens) and
- * fail with a nextAction naming the exact user action.
+ * the whole install rolls back. Check the host file locks before deployment.
+ * PD installs and registers Node command hooks; the host owns their shell.
+ * A bare bash probe cannot verify that shell and may start WSL on Windows.
  */
 export function runWorkbuddyEarlyPreflight(deps: WorkbuddyEarlyPreflightDeps = {}): WorkbuddyEarlyPreflight {
-  const platform = deps.platform ?? process.platform;
-  if (platform === 'win32') {
-    const bash = (deps.probeBash ?? defaultProbeBash)();
-    if (!bash.ok) return { ok: false, ...gitBashUnavailableReason(bash.detail) };
-  }
   const paths = resolveWorkbuddyPaths((deps.homeDir ?? getHomeDir)());
   const probe = deps.probeHostFileLock ?? defaultProbeHostFileLock;
   const hostFiles: readonly (readonly [label: string, filePath: string])[] = [

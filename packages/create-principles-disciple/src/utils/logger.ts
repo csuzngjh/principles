@@ -23,8 +23,6 @@ const logger = {
   }
 };
 
-const banner = `${pc.blue('╔══════════════════════════════════════════════════════════════╗')}
-${pc.blue('║')}     ${pc.bold(pc.red('🦞 Principles Disciple'))} - Installer                        ${pc.blue('║')}
-${pc.blue('╚══════════════════════════════════════════════════════════════╝')}`;
+const banner = pc.bold('Principles Disciple (PD) - Installer');
 
 export { logger, banner };

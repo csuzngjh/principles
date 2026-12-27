@@ -4,10 +4,11 @@ import * as path from 'path';
 import * as url from 'url';
 import { createRequire } from 'module';
 import { realpathSync } from 'node:fs';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import * as yaml from 'js-yaml';
 import { banner, logger, setQuietMode } from './utils/logger.js';
-import { runPrompts, type InstallOptions, type ServiceHostConsent } from './prompts.js';
-import { install, resolveConsoleWorkspaceDir } from './installer.js';
+import { runPrompts, formatHostSelection, type InstallOptions, type ServiceHostConsent } from './prompts.js';
+import { install, resolveConsoleWorkspaceDir, readHostWorkspaceBinding } from './installer.js';
 import { uninstall, checkInstallStatus } from './uninstaller.js';
 import { checkEnvironment, detectWorkspace, inspectWorkspaceDir } from './utils/env.js';
 import {
@@ -15,14 +16,17 @@ import {
   buildFailureOutput,
   getHomeDir,
   getInstallManifestPath,
+  getConfigYamlPath,
   isValidHttpBaseUrl,
   projectPainAutomation,
   type PainAutomationProjection,
 } from './mvp-config.js';
 import { setLanguage, t, getLanguage, isLanguage } from './i18n.js';
 import { formatHostStateSummary, buildPostInstallGuidance, formatPostInstallGuidanceLines } from './install-summary.js';
-import { isHostSelection, isHostTarget, HOST_TARGETS, type HostSelection, type HostTarget } from './installers/index.js';
+import { detectInstalledHosts, isRecordedHost, isHostSelection, isHostTarget, HOST_TARGETS, type HostSelection, type HostTarget, type RecordedHost } from './installers/index.js';
 import { readWorkbuddyHostState } from './installers/workbuddy-host-installer.js';
+import { readPersistedInstallHosts } from './installer/manifest-and-hosts.js';
+import { isRecord } from './installer/primitives.js';
 import {
   AGENT_SKILL_HOSTS,
   agentSkillStatus,
@@ -283,8 +287,18 @@ export function formatPainAutomationLines(projection: PainAutomationProjection):
   return lines;
 }
 
-function printPainAutomationBlocks(result: InstallerResult, operatorWorkspaceDir: string): void {
-  const workspaceDirs = painAutomationWorkspaceDirs(result, operatorWorkspaceDir);
+/** For a routine update prefer the actual refreshed host bindings over the neutral default project path. */
+export function humanInstallWorkspaceDirs(result: InstallerResult, operatorWorkspaceDir: string, routineUpgrade: boolean): string[] {
+  if (routineUpgrade) {
+    const refreshed = result.hostRefreshResults?.filter(host => host.success && host.workspaceDir !== undefined)
+      .map(host => host.workspaceDir).filter((workspace): workspace is string => workspace !== undefined) ?? [];
+    if (refreshed.length > 0) return [...new Set(refreshed.map(workspace => path.resolve(workspace)))];
+  }
+  return painAutomationWorkspaceDirs(result, operatorWorkspaceDir);
+}
+
+function printPainAutomationBlocks(result: InstallerResult, operatorWorkspaceDir: string, routineUpgrade = false): void {
+  const workspaceDirs = humanInstallWorkspaceDirs(result, operatorWorkspaceDir, routineUpgrade);
   for (const workspaceDir of workspaceDirs) {
     const projection = projectPainAutomation(workspaceDir, { validateWithInstalledRuntime: true });
     if (workspaceDirs.length > 1) console.log(`  ${t('pain_automation_workspace')}: ${projection.workspaceDir}`);
@@ -292,7 +306,8 @@ function printPainAutomationBlocks(result: InstallerResult, operatorWorkspaceDir
   }
 }
 
-export function formatHostNoneInstallLines(workspaceDir: string): string[] {
+export function formatHostNoneInstallLines(workspaceDir: string, refreshResults: readonly InstallerHostResult[] = []): string[] {
+  if (refreshResults.some(host => host.success)) return ['', t('host_none_title'), `  ${t('host_none_refreshed')}`];
   return [
     '',
     t('host_none_title'),
@@ -308,6 +323,98 @@ export function formatHostNoneInstallLines(workspaceDir: string): string[] {
  * the scheduler, the workspace owner and the first real cycle — "Install
  * complete!" alone is not evidence of a working background.
  */
+interface HostPreviewRow {
+  hostId: RecordedHost;
+  detected: boolean;
+  workspaceDir?: string;
+}
+
+/** Human-only preview. A footprint/manifest record is not evidence a host is running. */
+export function formatUpgradeHostPreviewLines(rows: readonly HostPreviewRow[]): string[] {
+  const lines = [t('install_upgrade_intro'), t('install_upgrade_preview')];
+  if (rows.length === 0) lines.push(`  ${t('install_upgrade_no_evidence')}`);
+  for (const host of rows) {
+    lines.push(`  ${formatHostSelection(host.hostId, false)} — ${t(host.detected ? 'install_host_detected' : 'install_host_recorded')}`);
+    lines.push(host.workspaceDir !== undefined
+      ? `    ${t('existing_host_binding')}: ${host.workspaceDir}`
+      : `    ${t('install_host_unverified')}`);
+  }
+  return lines;
+}
+
+function printUpgradeHostPreview(): void {
+  try {
+    const detected = detectInstalledHosts();
+    const installed = new Set([...readPersistedInstallHosts().filter(isRecordedHost), ...detected.map(host => host.hostId)]);
+    const rows: HostPreviewRow[] = [];
+    for (const hostId of installed) {
+      const found = detected.some(host => host.hostId === hostId);
+      try {
+        const binding = readHostWorkspaceBinding(hostId);
+        rows.push({ hostId, detected: found, ...(binding.state === 'bound' ? { workspaceDir: binding.workspaceDir } : {}) });
+      } catch {
+        rows.push({ hostId, detected: found });
+      }
+    }
+    for (const line of formatUpgradeHostPreviewLines(rows)) console.log(line);
+  } catch {
+    console.log(t('install_upgrade_intro'));
+    console.log(t('install_upgrade_preview_unavailable'));
+  }
+}
+
+/** Only report the actual refresh outcome, not host enablement or live hook readiness. */
+export function formatHostRefreshLines(rows: readonly InstallerHostResult[] = []): string[] {
+  if (rows.length === 0) return [];
+  const lines = ['', t('host_refresh_label')];
+  for (const row of rows) {
+    const name = isRecordedHost(row.hostId) ? formatHostSelection(row.hostId, false) : row.hostId;
+    lines.push(`  ${name} — ${t(row.success ? 'host_refreshed' : 'host_refresh_not_verified')}`);
+    if (row.workspaceDir !== undefined) lines.push(`    ${t('existing_host_binding')}: ${row.workspaceDir}`);
+    if (!row.success) {
+      if (row.reason) lines.push(`    ${t('install_detail')}: ${row.reason}`);
+      if (row.nextAction) lines.push(`    ${t('next_action')}: ${row.nextAction}`);
+    }
+  }
+  return lines;
+}
+
+/** Read saved default-profile fields, not the installer's input or an inferred connection. */
+export function formatModelProfileLine(workspaceDir: string): string {
+  let status = 'model_profile_unknown';
+  try {
+    const raw: unknown = yaml.load(readFileSync(getConfigYamlPath(workspaceDir), 'utf8'), { schema: yaml.JSON_SCHEMA });
+    if (isRecord(raw) && isRecord(raw.runtimeProfiles)) {
+      const profile = raw.runtimeProfiles['pd.default'];
+      if (profile === undefined || isRecord(profile)) {
+        status = isRecord(profile) && [profile.provider, profile.model, profile.apiKeyEnv]
+          .every(value => typeof value === 'string' && value.trim().length > 0)
+          ? 'model_profile_existing' : 'model_profile_missing';
+      }
+    }
+  } catch {
+    // Missing/unreadable/malformed config is not evidence of a disabled model.
+  }
+  return `  ${t('model_profile_label')}: ${t(status)} (${workspaceDir})`;
+}
+
+/** Failed transactions may retain pre-rollback component flags; only a returned
+ * deployment result (not a rollback/error result) can describe usable partial installation. */
+export function isVerifiedPartialInstall(result: InstallerResult): boolean {
+  return result.error === undefined && result.hostResults !== undefined && result.components.plugin === 'verified'
+    && (result.components.cli === 'verified' || result.components.cli === 'verified_local_only');
+}
+
+/** Error details include the existing installer rollback result; don't lose it to reason || error. */
+export function formatInstallFailureLines(result: InstallerResult): string[] {
+  const lines = [`${t('install_failed')}: ${result.reason ?? result.error ?? t('install_detail')}`];
+  if (result.error !== undefined && result.error !== result.reason && result.reason !== undefined) {
+    lines.push(`  ${t('install_detail')}: ${result.error}`);
+  }
+  if (result.nextAction) lines.push(`  ${t('next_action')}: ${result.nextAction}`);
+  return lines;
+}
+
 function printServiceHostSummary(serviceHost: NonNullable<Awaited<ReturnType<typeof install>>['serviceHost']>): void {
   console.log();
   console.log(t('background_execution_title'));
@@ -385,7 +492,7 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
   }
 
   if (!jsonMode) {
-    console.log(banner);
+    console.log(`${banner} ${pkgVersion}`);
     console.log();
   }
 
@@ -442,17 +549,15 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
     logger.success(`OpenClaw ${env.openclawVersion}`);
   }
 
-  if (!jsonMode && host === 'codex') {
-    logger.info(`Host: Codex CLI (OpenClaw not required)`);
-  }
-  if (!jsonMode && host === 'none') {
-    logger.info(`${t('install_host_adapter')}: ${t('install_host_none')}`);
-  }
 
   // PRI-1278 Phase 5: --json alone means "non-interactive", NOT "accept the
   // recommended defaults". Accepting a persistent OS scheduler trigger requires
   // an explicit consent source (--yes, --enable-service-host, or interactive).
   const freshInstall = !existsSync(getInstallManifestPath());
+  if (!jsonMode) {
+    if (freshInstall) console.log(t('install_fresh_intro'));
+    else printUpgradeHostPreview();
+  }
 
   // PRI-1247: detection is host-aware. `--host codex` must not inherit the
   // OpenClaw-oriented environment/default workspace candidates.
@@ -485,18 +590,6 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       : workspaceInfo,
   });
   if (prePromptMode !== undefined) cliOptions.mode = prePromptMode;
-
-  if (!jsonMode && !options.nonInteractive && !options.yes) {
-    if (workspaceInfo.isFirstInstall) {
-      logger.info(t('first_install_detected'));
-    } else {
-      logger.info(t('existing_install_detected'));
-      if (workspaceInfo.coreFiles.length > 0) {
-        logger.info(`  ${t('existing_core_files')} ${workspaceInfo.coreFiles.join(', ')}`);
-      }
-    }
-    console.log();
-  }
 
   // Fix-4 (P0-BUG-4): In non-interactive mode, collect runtime profile from
   // CLI flags (--provider/--api-key-env/--model) or env vars
@@ -684,7 +777,8 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
   // below must name the directory the console/canary actually manage — the
   // governance workspace for the workbuddy host, the project dir otherwise
   // (same resolution the installer's own nextActions use).
-  const operatorWorkspaceDir = resolveConsoleWorkspaceDir(host, result.workspaceDir, getHomeDir());
+  const operatorWorkspaceDir = resolveConsoleWorkspaceDir(installOptions.host, result.workspaceDir, getHomeDir());
+  const routineUpgrade = !freshInstall && installOptions.host === 'none' && !installOptions.workspaceExplicit;
   // Agent-executable post-install checklist — printed in the text branches and
   // attached to --json via toInstallJsonOutput (same derivation, one builder).
   const runtimeUsable = result.success
@@ -710,18 +804,18 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
   } else {
     if (result.success) {
       console.log();
-      logger.success(t('install_complete'));
+      logger.success(t(freshInstall ? 'install_complete' : 'update_complete'));
       console.log();
       console.log(t('principles_disciple_setup'));
       console.log();
       console.log(t('detecting_environment'));
-      console.log(`  ${t('install_host_adapter')} ................... ${installOptions.host === 'none' ? t('install_host_none') : installOptions.host}`);
+      console.log(`  ${t('host_selection_label')}: ${formatHostSelection(installOptions.host, freshInstall)}`);
       console.log(`  Node.js ........................ ${t('node_found')} (${env.nodeVersion})`);
       console.log();
       console.log(t('installing_mvp_components'));
-      console.log(`  Runtime integration ............ ${result.components.plugin}`);
-      console.log(`  Operator CLI ................... ${result.components.cli}`);
-      console.log(`  Review console ................. ${result.components.console}${result.components.consoleEntrypoint ? ` (${result.components.consoleEntrypoint})` : ''}`);
+      console.log(`  ${t('runtime_integration')}: ${result.components.plugin}`);
+      console.log(`  ${t('operator_cli')}: ${result.components.cli}`);
+      console.log(`  ${t('review_console')}: ${result.components.console}${result.components.consoleEntrypoint ? ` (${result.components.consoleEntrypoint})` : ''}`);
       console.log();
       console.log(t('enabled_capabilities'));
       for (const ch of result.enabledChannels) {
@@ -729,37 +823,19 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       }
       console.log();
       console.log(t('verification'));
-      console.log(`  Configuration .................. ${result.verification.features}`);
-      console.log(`  Runtime-chain verification .............. ${result.verification.runtimeChain}${result.verification.runtimeChainSkipReason ? ` (${result.verification.runtimeChainSkipReason})` : ''}`);
-      // Fix-4: surface runtime profile status so the user knows whether LLM
-      // features (diagnose, candidate intake, internalization) will work.
-      // Round-3 remediation P1: the WorkBuddy host writes the profile into
-      // the GOVERNANCE workspace config (and fails the install loudly if the
-      // write fails), so this success line can truthfully name that file —
-      // reaching it at all means the write was round-trip verified. Other
-      // hosts keep the project-dir profile (operatorWorkspaceDir === project
-      // workspace there); the line stays path-free for them (an existing
-      // valid config is preserved verbatim, so a path claim could be false).
-      if (installOptions.runtimeProfile) {
-        const profileLocation = host === 'workbuddy'
-          ? ` [written to ${path.join(operatorWorkspaceDir, '.pd', 'config.yaml')}]`
-          : '';
-        console.log(`  LLM runtime profile ............ ${installOptions.runtimeProfile.provider} / ${installOptions.runtimeProfile.model ?? '(default)'} (key: $${installOptions.runtimeProfile.apiKeyEnv})${profileLocation}`);
-      } else {
-        console.log(`  LLM runtime profile ............ NOT CONFIGURED — internal agents stay in needs_setup`);
-        console.log(`             evidence is still captured, but nothing is diagnosed and no principle is proposed`);
-        console.log(`             fix: set provider / model / apiKeyEnv on 'pd.default' in .pd/config.yaml, or`);
-        console.log(`                  re-run with --provider <name> --api-key-env <ENV_VAR_NAME>, or`);
-        console.log(`                  use the console: pd console open --workspace "${operatorWorkspaceDir}"`);
-      }
+      console.log(`  ${t('feature_flags')}: ${result.verification.features}`);
+      console.log(`  ${t('runtime_chain')}: ${result.verification.runtimeChain}${result.verification.runtimeChainSkipReason ? ` (${result.verification.runtimeChainSkipReason})` : ''}`);
+      // Report saved configuration per real host workspace, never infer from prompt input.
+      for (const dir of humanInstallWorkspaceDirs(result, operatorWorkspaceDir, routineUpgrade)) console.log(formatModelProfileLine(dir));
       // SPEC §6.4: registration, host enablement and governance are three
       // INDEPENDENT facts — the summary never infers one from another, and it
       // prints nothing when the install failed.
       for (const line of formatHostStateSummary(result.hostResults, result.success)) console.log(line);
+      for (const line of formatHostRefreshLines(result.hostRefreshResults)) console.log(line);
       if (installOptions.host === 'none') {
-        for (const line of formatHostNoneInstallLines(operatorWorkspaceDir)) console.log(line);
+        for (const line of formatHostNoneInstallLines(operatorWorkspaceDir, result.hostRefreshResults)) console.log(line);
       }
-      printPainAutomationBlocks(result, operatorWorkspaceDir);
+      printPainAutomationBlocks(result, operatorWorkspaceDir, routineUpgrade);
       // PRI-1278 Phase 5: the background-execution fact block.
       if (result.serviceHost !== undefined) {
         printServiceHostSummary(result.serviceHost);
@@ -770,20 +846,21 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       console.log();
       console.log(t('ready'));
       console.log(`${t('diagnostics')}: pd runtime canary --workspace "${operatorWorkspaceDir}" --json`);
-    } else if (result.components.plugin === 'verified' && (result.components.cli === 'verified' || result.components.cli === 'verified_local_only')) {
+    } else if (isVerifiedPartialInstall(result)) {
       const cliLabel = result.components.cli === 'verified_local_only' ? 'verified (local only)' : result.components.cli;
       const diagCmd = result.components.cli === 'verified_local_only' && result.components.cliLocalPath
         ? `"${result.components.cliLocalPath}" runtime canary --workspace "${operatorWorkspaceDir}" --json`
         : `pd runtime canary --workspace "${operatorWorkspaceDir}" --json`;
       console.log();
       logger.warn(t('install_partial_complete'));
+      if (result.reason) logger.info(`${t('install_detail')}: ${result.reason}`);
       console.log();
       console.log(t('principles_disciple_setup'));
       console.log();
       console.log(t('installing_mvp_components'));
-      console.log(`  Runtime integration ............ ${result.components.plugin}`);
-      console.log(`  Operator CLI ................... ${cliLabel}`);
-      console.log(`  Review console ................. ${result.components.console}`);
+      console.log(`  ${t('runtime_integration')}: ${result.components.plugin}`);
+      console.log(`  ${t('operator_cli')}: ${cliLabel}`);
+      console.log(`  ${t('review_console')}: ${result.components.console}`);
       console.log();
       console.log(t('enabled_capabilities'));
       for (const ch of result.enabledChannels) {
@@ -791,17 +868,19 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       }
       console.log();
       console.log(t('verification'));
-      console.log(`  Configuration .................. ${result.verification.features}`);
-      console.log(`  Runtime-chain verification .............. ${result.verification.runtimeChain}${result.verification.runtimeChainSkipReason ? ` (${result.verification.runtimeChainSkipReason})` : ''}`);
+      console.log(`  ${t('feature_flags')}: ${result.verification.features}`);
+      console.log(`  ${t('runtime_chain')}: ${result.verification.runtimeChain}${result.verification.runtimeChainSkipReason ? ` (${result.verification.runtimeChainSkipReason})` : ''}`);
       console.log();
       // Runtime-usable partial completions need the same truthful host/Pain
       // state as the success branch; a pending manual host step must not hide
       // the workspace authorization facts that are already knowable.
       if (postInstallGuidance !== null) {
+        for (const line of formatHostRefreshLines(result.hostRefreshResults)) console.log(line);
+        for (const dir of humanInstallWorkspaceDirs(result, operatorWorkspaceDir, routineUpgrade)) console.log(formatModelProfileLine(dir));
         if (installOptions.host === 'none') {
-          for (const line of formatHostNoneInstallLines(operatorWorkspaceDir)) console.log(line);
+          for (const line of formatHostNoneInstallLines(operatorWorkspaceDir, result.hostRefreshResults)) console.log(line);
         }
-        printPainAutomationBlocks(result, operatorWorkspaceDir);
+        printPainAutomationBlocks(result, operatorWorkspaceDir, routineUpgrade);
       }
       console.log(t('not_ready_for_release'));
       console.log(`${t('diagnostics')}: ${diagCmd}`);
@@ -812,12 +891,12 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       if (result.manualActions !== undefined && result.manualActions.length > 0) {
         console.log();
         for (const action of result.manualActions) {
-          console.log(`  ${action.hostId} — MANUAL ACTION REQUIRED`);
-          console.log(`    ${action.reason ?? 'a manual step is pending for this host'}`);
-          console.log(`    next: ${action.nextAction}`);
+          console.log(`  ${action.hostId} — ${t('manual_action_required')}`);
+          console.log(`    ${action.reason ?? t('manual_action_pending')}`);
+          console.log(`    ${t('next_action')}: ${action.nextAction}`);
         }
         console.log();
-        console.log('  Already-installed hosts remain installed and usable. Complete the manual step, then re-run: npx create-principles-disciple install --host <target>');
+        console.log(`  ${t('manual_action_resume')}: npx create-principles-disciple install --host <target>`);
         if (postInstallGuidance !== null) {
           for (const line of formatPostInstallGuidanceLines(postInstallGuidance, t('post_install_checklist'))) console.log(line);
         }
@@ -825,13 +904,13 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
           printServiceHostSummary(result.serviceHost);
         }
       }
+      if (result.nextAction) logger.info(`${t('next_action')}: ${result.nextAction}`);
       process.exit(1);
       return;
     } else {
-      logger.error(`${t('install_failed')}: ${result.reason || result.error}`);
-      if (result.nextAction) {
-        logger.info(`${t('next_action')}: ${result.nextAction}`);
-      }
+      const [failure, ...details] = formatInstallFailureLines(result);
+      if (failure !== undefined) logger.error(failure);
+      for (const detail of details) logger.info(detail);
       process.exit(1);
       return;
     }
@@ -949,7 +1028,7 @@ program
   .option('--base-url <url>', 'OpenAI-compatible custom endpoint for pd.default (optional; present = call it directly, skip the provider model catalog). Env: PD_BASE_URL.')
   // ADR-0020 §2.3 / PRI-1278 Phase 5: host ADAPTER selector. There is NO
   // default: omitting it means Service-Host-only ('none'). Never OpenClaw.
-  .option('--host <host>', 'Host adapter to install (none/openclaw/codex/workbuddy/all; default none = PD Service Host only)')
+  .option('--host <host>', 'Host to connect (none/openclaw/codex/workbuddy/all; none = no new host; all = OpenClaw + Codex). Updates also refresh already-connected hosts.')
   // Gateway lock prevention: auto-stop a running OpenClaw gateway before
   // install (avoids EPERM on the backup rename) and restart it afterwards.
   .option('--stop-gateway', 'Stop the OpenClaw gateway before install if running, restart after; explicit Service Host migration requires a verified stopped Gateway', false)

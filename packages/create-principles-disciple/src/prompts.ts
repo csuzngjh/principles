@@ -77,7 +77,6 @@ const RUNTIME_PROFILE_PROVIDERS = [
   { name: 'openai', value: 'openai' },
   { name: 'anthropic', value: 'anthropic' },
   { name: 'deepseek', value: 'deepseek' },
-  { name: 'skip — configure later in console', value: '__skip__' },
 ] as const;
 
 /**
@@ -94,32 +93,32 @@ const RUNTIME_PROFILE_PROVIDERS = [
  */
 // Round-5 S3: exported for the interactive-collection regression tests (the
 // prompt flow IS a public surface; the test scripts the @inquirer layer).
-export async function promptRuntimeProfile(): Promise<RuntimeProfileInput | undefined> {
+export async function promptRuntimeProfile(defaultConfigure = true): Promise<RuntimeProfileInput | undefined> {
   const configure = await confirm({
-    message: 'Configure LLM runtime profile now? (recommended for first-time users — needed for pain diagnosis and principle generation)',
-    default: true,
+    message: t('model_profile_prompt'),
+    default: defaultConfigure,
   });
   if (!configure) return undefined;
 
   const providerChoice = await select({
-    message: 'Select LLM provider:',
-    choices: RUNTIME_PROFILE_PROVIDERS,
+    message: t('model_provider_prompt'),
+    choices: [...RUNTIME_PROFILE_PROVIDERS, { name: t('model_provider_skip'), value: '__skip__' as const }],
     default: 'openai',
   });
   if (providerChoice === '__skip__') return undefined;
 
   const apiKeyEnv = await input({
-    message: 'Enter API key environment variable name (e.g. OPENAI_API_KEY), or "skip" to skip:',
+    message: t('model_key_prompt'),
     default: providerChoice === 'openai' ? 'OPENAI_API_KEY'
       : providerChoice === 'anthropic' ? 'ANTHROPIC_API_KEY'
       : providerChoice === 'deepseek' ? 'DEEPSEEK_API_KEY'
       : 'LLM_API_KEY',
     validate: (value) => {
       const trimmed = value.trim();
-      if (!trimmed) return 'Environment variable name cannot be empty (enter "skip" to skip)';
+      if (!trimmed) return t('model_key_empty');
       if (trimmed.toLowerCase() === 'skip') return true;
       if (!/^[A-Z_][A-Z0-9_]*$/.test(trimmed)) {
-        return 'Must be a valid environment variable name (uppercase letters, digits, underscore; cannot start with a digit). Enter "skip" to skip.';
+        return t('model_key_invalid');
       }
       return true;
     },
@@ -137,13 +136,13 @@ export async function promptRuntimeProfile(): Promise<RuntimeProfileInput | unde
   // = provider default; anything given must parse as a real http(s) endpoint
   // (the ONE shared validation — a prefix regex let `https://` through).
   const baseUrl = await input({
-    message: 'Custom OpenAI-compatible endpoint URL (blank = provider default; for self-hosted or gateway deployments):',
+    message: t('model_endpoint_prompt'),
     default: '',
     validate: (value) => {
       const trimmed = value.trim();
       if (!trimmed) return true;
       if (!isValidHttpBaseUrl(trimmed)) {
-        return 'Must be a valid http(s) URL with a hostname (e.g. https://llm.example.com/v1). Leave blank for the provider default.';
+        return t('model_endpoint_invalid');
       }
       return true;
     },
@@ -165,14 +164,20 @@ export async function promptRuntimeProfile(): Promise<RuntimeProfileInput | unde
  * safe initial focus so an operator who does not pick a host never gets one
  * installed silently.
  */
-async function promptHost(defaultHost: HostSelection = 'none'): Promise<HostSelection> {
+export function formatHostSelection(host: HostSelection, freshInstall: boolean): string {
+  if (host === 'none') return t(freshInstall ? 'host_choice_fresh_none' : 'host_choice_upgrade_none');
+  if (host === 'all') return t('host_choice_pair');
+  return host === 'openclaw' ? 'OpenClaw' : host === 'codex' ? 'Codex CLI' : 'WorkBuddy';
+}
+
+async function promptHost(freshInstall: boolean, defaultHost: HostSelection = 'none'): Promise<HostSelection> {
   return await select({
-    message: t('service_host_host_select_message'),
+    message: t(freshInstall ? 'host_choice_fresh' : 'host_choice_upgrade'),
     choices: [
       {
-        name: t('service_host_host_none_name'),
+        name: formatHostSelection('none', freshInstall),
         value: 'none' as const,
-        description: t('service_host_host_none_desc'),
+        description: t(freshInstall ? 'host_choice_fresh_none_desc' : 'host_choice_upgrade_none_desc'),
       },
       {
         name: 'OpenClaw',
@@ -190,9 +195,9 @@ async function promptHost(defaultHost: HostSelection = 'none'): Promise<HostSele
         description: t('service_host_host_workbuddy_desc'),
       },
       {
-        name: 'All hosts (OpenClaw + Codex)',
+        name: formatHostSelection('all', freshInstall),
         value: 'all' as const,
-        description: t('service_host_host_all_desc'),
+        description: t('host_choice_pair_desc'),
       },
     ],
     default: defaultHost,
@@ -266,7 +271,7 @@ async function promptWorkspace(
   ];
 
   const selection = await select({
-    message: `${t('workspace_dir')} ${workspaceInfo.hasPrinciples ? '(Principles detected)' : ''}`,
+    message: `${t('workspace_dir')} ${workspaceInfo.hasPrinciples ? t('workspace_principles_detected') : ''}`,
     choices,
     default: 'detected',
   });
@@ -302,9 +307,9 @@ function showMvpCoreChannels(): void {
 }
 
 async function promptConfirm(options: Partial<InstallOptions>): Promise<boolean> {
-  console.log(`\n${t('install_config')}`);
+  console.log(`\n${t(options.freshInstall === true ? 'install_config' : 'update_config')}`);
   console.log(`  ${t('language')}: ${options.language}`);
-  console.log(`  ${t('install_host_adapter')}: ${options.host === 'none' ? t('install_host_none') : options.host ?? t('install_host_none')}`);
+  console.log(`  ${t('host_selection_label')}: ${formatHostSelection(options.host ?? 'none', options.freshInstall === true)}`);
   console.log(`  ${t('mode')}: ${options.mode === 'force' ? t('force_overwrite') : t('smart_merge')}`);
   console.log(`  ${t('workspace')}: ${options.workspaceDir}`);
   console.log(`  ${t('mvp_channels_enabled')}: ${MVP_CHANNELS.join(', ')}`);
@@ -319,6 +324,8 @@ async function promptConfirm(options: Partial<InstallOptions>): Promise<boolean>
   } else if (options.registerServiceHost === true) {
     console.log(`  ${t('background_scheduler_registered_summary')}`);
     console.log(`    ${t('background_scheduler_enable_hint')}`);
+  } else if (options.serviceHost?.intent === 'refresh_if_registered') {
+    console.log(`  ${t('background_scheduler_keep_summary')}`);
   } else {
     console.log(`  ${t('background_scheduler_disabled_summary')}`);
     console.log(`    ${t('background_scheduler_install_hint')}`);
@@ -328,21 +335,21 @@ async function promptConfirm(options: Partial<InstallOptions>): Promise<boolean>
   // takes effect BEFORE the confirmation (install consent = informed consent).
   if (options.host === 'workbuddy') {
     const layout = getInstallLayoutPaths(getHomeDir());
-    console.log('  WorkBuddy target host: WorkBuddy Desktop (settings.json + plugins registry)');
-    console.log(`  PD-owned marketplace: ${path.join(layout.pdDir, 'workbuddy-marketplace')} (rewritten)`);
-    console.log(`  Governance workspace: ${getWorkbuddyWorkspaceDir(getHomeDir(), process.env.WORKBUDDY_CONFIG_DIR)} (created if absent; NEVER deleted by uninstall)`);
-    console.log('  Write scope: settings.json enabledPlugins entry, plugins/installed_plugins.json entry, plugin cache copy, ~/.pd/install.json host+workspace record');
-    console.log('  Takes effect: NEW WorkBuddy sessions (or /reload-plugins). PD governance stays OFF until explicitly enabled.');
+    console.log(`  ${t('workbuddy_write_target')}`);
+    console.log(`  ${t('workbuddy_marketplace')}: ${path.join(layout.pdDir, 'workbuddy-marketplace')}`);
+    console.log(`  ${t('workbuddy_governance_dir')}: ${getWorkbuddyWorkspaceDir(getHomeDir(), process.env.WORKBUDDY_CONFIG_DIR)}`);
+    console.log(`  ${t('workbuddy_write_scope')}`);
+    console.log(`  ${t('workbuddy_take_effect')}`);
   }
   // Fix-4: surface runtime profile status so user knows whether LLM features will work.
   if (options.runtimeProfile) {
-    console.log(`  LLM runtime profile: ${options.runtimeProfile.provider} / ${options.runtimeProfile.model} (key: $${options.runtimeProfile.apiKeyEnv})`);
+    console.log(`  ${t('model_profile_label')}: ${t('model_profile_plan_requested').replace('{provider}', options.runtimeProfile.provider ?? '').replace('{model}', options.runtimeProfile.model ?? '')}`);
   } else {
-    console.log(`  LLM runtime profile: not configured (configure later via console)`);
+    console.log(`  ${t('model_profile_label')}: ${t(options.freshInstall === true ? 'model_profile_plan_skip_fresh' : 'model_profile_plan_skip_upgrade')}`);
   }
 
   return await confirm({
-    message: t('confirm_install'),
+    message: t(options.freshInstall === true ? 'confirm_install' : 'update_confirm'),
     default: true,
   });
 }
@@ -356,7 +363,8 @@ export async function runPrompts(
 
   // PRI-1278 Phase 5: prompt for host ADAPTER only (never implied by the
   // background-execution choice). No OpenClaw default.
-  const host = cliOptions.host ?? await promptHost();
+  const freshInstall = cliOptions.freshInstall === true;
+  const host = cliOptions.host ?? await promptHost(freshInstall);
 
   // The host is only known NOW. The caller's detection is OpenClaw-oriented
   // when --host was not supplied, so re-derive for every other host before
@@ -378,6 +386,8 @@ export async function runPrompts(
   if (!mode) {
     const finalWorkspace = inspectWorkspaceDir(workspaceSelection.workspaceDir);
     const defaultMode = finalWorkspace.isFirstInstall ? 'force' : 'smart';
+    // This is the selected workspace's file state, not the global install state.
+    console.log(`\n${t(finalWorkspace.isFirstInstall ? 'first_install_detected' : 'existing_install_detected')}: ${workspaceSelection.workspaceDir}`);
 
     if (!finalWorkspace.isFirstInstall && finalWorkspace.coreFiles.length > 0) {
       console.log(`\n${t('existing_core_files')} ${finalWorkspace.coreFiles.join(', ')}`);
@@ -394,13 +404,14 @@ export async function runPrompts(
   // (caller passes runtimeProfile via cliOptions or leaves it undefined).
   const runtimeProfile = cliOptions.runtimeProfile !== undefined
     ? cliOptions.runtimeProfile
-    : await promptRuntimeProfile();
+    : !freshInstall && host === 'none'
+      ? undefined // Routine updates preserve existing model profiles without asking again.
+      : await promptRuntimeProfile(freshInstall);
 
   // PRI-1278 Phase 5: on a FRESH install the recommended default is "enable
   // the PD Service Host"; the operator is asked explicitly (default Yes) and
   // the answer is repeated in the final confirmation. An upgrade NEVER gets
   // this prompt — it keeps the existing registration/refresh semantics.
-  const freshInstall = cliOptions.freshInstall === true;
   const explicitServiceHostChoice = cliOptions.enableServiceHost === true
     || cliOptions.registerServiceHost === true
     || cliOptions.disableServiceHost === true;

@@ -605,6 +605,35 @@ describe('Artificer RulePolicy generation loop', () => {
     expect(second.inputPayload).toContain('not-an-array');
   });
 
+  it('sends failing rows once on rounds two and three but retains both original failed attempts in the artifact', async () => {
+    const good = policy();
+    const bad = policy({ tests: good.tests.map((test) =>
+      test.origin === 'negative' ? { ...test, facts: facts('write') } : test) });
+    const { runner, starts, artifactStore } = await makeRunner([bad, bad, good].map((draft) =>
+      ({ kind: 'policy', policy: draft, rationale: 'verify writes' })));
+    expect((await runner.run(ARTIFICER_TASK_ID)).status).toBe('succeeded');
+    expect(starts).toHaveLength(3);
+    const [artifact] = await artifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
+    const content = validateRulePolicyArtifactContent(JSON.parse(artifact?.contentJson ?? ''));
+    if (!content.ok) throw new Error('expected validated policy artifact');
+    const { attempts } = content.content.generationReport;
+    expect(attempts).toHaveLength(2);
+    for (const [index, start] of starts.slice(1).entries()) {
+      const { inputPayload } = start as { inputPayload: string };
+      const [, json] = inputPayload.split('<pd_generation_report>');
+      const report = JSON.parse(json?.split('</pd_generation_report>')[0] ?? '') as {
+        failures: { kind: string; summary: string; details?: unknown }[];
+        test: { results: { id: string; pass: boolean }[] };
+      };
+      expect(report.test.results).toHaveLength(5);
+      const rows = report.test.results.filter((row) => !row.pass);
+      expect(rows.map((row) => row.id)).toEqual(['negative-a', 'negative-b']);
+      const summary = { kind: 'test', summary: '2 test case(s) failed' };
+      expect(report.failures.find((failure) => failure.kind === 'test')).toStrictEqual(summary);
+      expect(attempts[index]?.failures).toContainEqual({ ...summary, details: rows });
+    }
+  });
+
   it('exhausts three failed rounds into terminal failed without artifact', async () => {
     const { runner, artifactStore, starts } = await makeRunner([{ bad: 1 }, { bad: 2 }, { bad: 3 }]);
     const result = await runner.run(ARTIFICER_TASK_ID);
@@ -699,6 +728,11 @@ describe('Artificer RulePolicy generation loop', () => {
     // the negative write case remains a normal pass: applicability only falsifies impossible trigger expectations
     const writeNegative = assessment.test?.results.find((result) => result.id === 'negative-write');
     expect(writeNegative?.pass).toBe(true);
+    // Never project away differing evidence, even if marked as a test failure.
+    const distinct = { kind: 'test' as const, summary: 'another check', details: ['independent diagnostic'] };
+    const report = revisionReportText({ ...assessment, failures: [distinct] }, 'medium');
+    expect(report).toContain('independent diagnostic');
+    expect(testFailure?.details).toBeDefined();
   });
 
 

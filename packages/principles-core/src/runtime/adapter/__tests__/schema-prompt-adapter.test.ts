@@ -57,12 +57,12 @@ describe('DefaultSchemaPromptAdapter', () => {
       expect(Value.Check(DiagnosticianOutputV2Schema, parsed)).toBe(true);
     });
 
-    it('Stage C example and provider-tool schema never advertise the three upstream facts', () => {
+    it('Stage C example and provider-tool schema never advertise the four upstream facts', () => {
       const example: unknown = JSON.parse(adapter.generateExample(DiagRouterOutputSchema));
       expect(Value.Check(DiagRouterOutputSchema, example)).toBe(true);
       expect(Value.Check(DiagnosticianOutputV2Schema, example)).toBe(false);
       const tool = buildSchemaToolDefinition('diag-router-output', DiagRouterOutputSchema, adapter);
-      for (const field of ['rootCause', 'evidence', 'confidence']) {
+      for (const field of ['diagnosisId', 'rootCause', 'evidence', 'confidence']) {
         expect(example).not.toHaveProperty(field);
         expect(DiagRouterOutputSchema.properties).not.toHaveProperty(field);
         expect(tool.parameters).not.toHaveProperty(`properties.${field}`);
