@@ -33,10 +33,9 @@
       "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
       "expiresAt": "2027-06-27",
       "consumers": [
-        "packages/host-runtime/src/decision-registration.ts",
-        "packages/pd-mcp-server/src/decision-assembly.ts"
+        "packages/host-runtime/src/decision-registration.ts"
       ],
-      "whyNotInternal": "Native host capability and MCP tool assembly must publish the same core-owned wire schema derived from the cognitive-act contracts; input never determines workspace identity.",
+      "whyNotInternal": "The native host capability publishes the core-owned wire schema derived from the cognitive-act contracts; the MCP adapter obtains that same schema through the capability layer without opening a database. Input never determines workspace identity.",
       "alternativeConsidered": "Duplicating the schema in host-runtime or MCP would make tool discovery and registration validation disagree; use the existing mode-specific public entry."
     },
     {

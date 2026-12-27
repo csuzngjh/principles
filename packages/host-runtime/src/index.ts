@@ -1,5 +1,6 @@
 export {
   createDecisionRegistrationCapability,
+  decisionRegistrationSchema,
   isDecisionRegistrationEnabledForHost,
   PENDING_DECISION_PROTOCOL,
   registerModeDeclaration,

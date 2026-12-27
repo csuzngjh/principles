@@ -38,11 +38,11 @@ import {
   SqliteConnection,
 } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from '@principles/host-runtime/pd-config';
-import { decisionRegistrationSchema } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
   computeCrossCheckFromTrajectory,
   computePrincipleCrossCheck,
   createDecisionRegistrationCapability,
+  decisionRegistrationSchema,
   isDecisionRegistrationEnabledForHost,
   readCodexPainInvocation,
   readHostDecisionAttestation,

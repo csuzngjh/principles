@@ -12,7 +12,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDefaultPdConfig, SqliteConnection } from '@principles/core/runtime';
-import { attestHostDecisionInvocation } from '@principles/host-runtime';
+import { attestHostDecisionInvocation, decisionRegistrationSchema } from '@principles/host-runtime';
 import { bootstrapTestWorkspaceDatabases } from './test-workspace-bootstrap.js';
 import { assembleDecisionCapability } from '../decision-assembly.js';
 import { DECISION_TOOL_NAME } from '../decision-tool.js';
@@ -133,6 +133,7 @@ describe('assembleDecisionCapability — config gating & degradation (M1)', () =
         const res = assembleDecisionCapability(ws, host);
         expect(res.ok).toBe(true);
         expect(res.capability?.host).toBe(host);
+        expect(res.capability?.schema).toBe(decisionRegistrationSchema);
       }
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });

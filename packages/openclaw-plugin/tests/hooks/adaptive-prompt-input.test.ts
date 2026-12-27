@@ -12,13 +12,14 @@ describe('OpenClaw advisory Adaptive input', () => {
     expect(classifyAdaptivePromptInput({ ...prepared, currentUserMessage: 'new instruction', currentUserMessageId: 'm-1' }, ctx)).toEqual({
       kind: 'identified_instruction', text: 'new instruction', id: 'm-1',
     });
-    expect(classifyAdaptivePromptInput({ ...prepared, currentUserMessage: '' }, ctx)).toEqual({kind: 'unavailable'});
-    expect(classifyAdaptivePromptInput({ ...prepared, currentUserMessage: '[System] notice' }, ctx)).toEqual({kind: 'unavailable'});
-    expect(classifyAdaptivePromptInput(prepared, { ...ctx, trigger: 'cron' })).toEqual({kind: 'unavailable'});
-    expect(classifyAdaptivePromptInput(prepared, { ...ctx, trigger: 'subagent' })).toEqual({kind: 'unavailable'});
-    expect(classifyAdaptivePromptInput(prepared, { ...ctx, sessionId: 'agent:a:subagent:b' })).toEqual({kind: 'unavailable'});
+    expect(classifyAdaptivePromptInput({ ...prepared, currentUserMessage: '' }, ctx)).toEqual({kind: 'unavailable', reason: 'no_message_text'});
+    expect(classifyAdaptivePromptInput({ ...prepared, currentUserMessage: '[System] notice' }, ctx)).toEqual({kind: 'unavailable', reason: 'machine_generated_text'});
+    expect(classifyAdaptivePromptInput(prepared, { ...ctx, trigger: 'cron' })).toEqual({kind: 'unavailable', reason: 'non_user_trigger'});
+    expect(classifyAdaptivePromptInput(prepared, { ...ctx, trigger: 'subagent' })).toEqual({kind: 'unavailable', reason: 'non_user_trigger'});
+    expect(classifyAdaptivePromptInput(prepared, { ...ctx, sessionId: 'agent:a:subagent:b' })).toEqual({kind: 'unavailable', reason: 'minimal_trigger'});
+    expect(classifyAdaptivePromptInput(prepared, { ...ctx, sessionId: '  ' })).toEqual({kind: 'unavailable', reason: 'no_session_id'});
     const internal = { ...ctx, inputProvenance: { kind: 'internal_system' } };
-    expect(classifyAdaptivePromptInput(prepared, internal)).toEqual({kind: 'unavailable'});
+    expect(classifyAdaptivePromptInput(prepared, internal)).toEqual({kind: 'unavailable', reason: 'provenance_not_external'});
   });
   const candidate = (id: string, applicability?: string[]) => ({
     artifactId: id, activationId: id, principleId: id, text: id, applicability,

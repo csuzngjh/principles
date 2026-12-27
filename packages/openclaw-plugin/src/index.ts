@@ -181,49 +181,75 @@ export async function resolveOpenClawNativeGap(
   ]
 ) {
   if (!api) return undefined;
-  const sessionId = context.sessionId;
-  if (!sessionId?.trim() || !context.workspaceDir || !isUserInteractionTrigger(context.trigger)
-    || isMinimalTrigger(context.trigger, sessionId)
-    || readAdaptiveActivationConfig(api.pluginConfig, context.workspaceDir, Date.now())) return undefined;
-  const input = classifyAdaptivePromptInput(event, context);
-  const config = loadPdConfigForPlugin(context.workspaceDir);
-  const key = JSON.stringify([context.workspaceDir, context.agentId, context.sessionKey, sessionId]);
-  if (!config.ok || config.effective.config.features['host.openclaw.adaptive_activation']?.enabled !== true) {
-    clearAdaptiveTurn(key);
+  // Bounded observability (2026-12-27 workspace diagnosis): every exit below
+  // that skipped the provider before any diagnostic line was emitted was
+  // indistinguishable from a healthy turn. Each skip now carries one bounded
+  // line; net behavior (undefined → the Native assembly continues) is unchanged.
+  try {
+    const sessionId = context.sessionId;
+    // Non-user / minimal / pinned-mapping turns stay silent BY DESIGN: they
+    // are the normal state for cron, heartbeat and operator-admission turns,
+    // and logging them would add per-turn noise without diagnostic value.
+    if (!sessionId?.trim() || !context.workspaceDir || !isUserInteractionTrigger(context.trigger)
+      || isMinimalTrigger(context.trigger, sessionId)
+      || readAdaptiveActivationConfig(api.pluginConfig, context.workspaceDir, Date.now())) return undefined;
+    const input = classifyAdaptivePromptInput(event, context);
+    const config = loadPdConfigForPlugin(context.workspaceDir);
+    const key = JSON.stringify([context.workspaceDir, context.agentId, context.sessionKey, sessionId]);
+    if (!config.ok || config.effective.config.features['host.openclaw.adaptive_activation']?.enabled !== true) {
+      clearAdaptiveTurn(key);
+      // config_invalid is an anomaly worth one bounded line. flag_disabled is
+      // an intentional state — the factory's 'disabled' readiness below is
+      // also deliberately silent — so it stays silent to avoid per-turn noise
+      // on workspaces that chose not to opt in.
+      if (!config.ok) api.logger.warn('[PD:AA] Native gap skipped: config_invalid; nextAction=inspect .pd/config.yaml; degraded to Native for this turn');
+      return undefined;
+    }
+    if (input.kind !== 'identified_instruction') clearAdaptiveTurn(key);
+    if (input.kind === 'unavailable') {
+      api.logger.info(`[PD:AA] Native gap skipped: input_unavailable ${input.reason}`);
+      return undefined;
+    }
+    if (['unknown', 'openclaw:session-unavailable'].includes(sessionId.trim())) {
+      api.logger.info('[PD:AA] Native gap skipped: session_identity_unavailable');
+      return undefined;
+    }
+    if (input.kind === 'prepared_context') {
+      const deadlineAt = Date.now() + 2300; // same 2500ms host window minus 200ms output reserve
+      const result = selectContextRelevantGap(input.text, candidates, gapOptions);
+      api.logger.info(`[PD:AA] Native gap local_context:${result.reason} sends=0 offered=${candidates.length}`);
+      return result.target ? {
+        artifactId: result.target.artifactId, activationId: result.target.activationId, additiveOnly: true as const,
+        deadlineAt, signal: AbortSignal.timeout(Math.max(1, deadlineAt - Date.now())),
+      } : undefined;
+    }
+    const id = input.kind === 'identified_instruction' ? input.id : undefined;
+    const task = id === undefined ? undefined
+      : beginAdaptiveTurn(key, id, JSON.stringify(config.effective.config.adaptiveActivation ?? null), input.text);
+    const adaptive = createAdaptivePriorityProviderForConfig(config.effective.config, context.workspaceDir, {
+      flag: 'host.openclaw.adaptive_activation',
+      outerDeadlineAt: Date.now() + 2500,
+      ...(id === undefined ? {allowUnidentifiedInstruction: true} : {}),
+      ...(task?.prior ? {previousUserTask: task.prior} : {}),
+      onDiagnostic: (line) => {
+        if (line.sends === 1 && line.validatedAt !== null) task?.validated();
+        api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} resume=${Boolean(task?.prior && line.sends)} principleContext=${line.principleContext ?? 'not_reached'}`);
+      },
+    });
+    if (!adaptive.ok) {
+      if (adaptive.readiness !== 'disabled' && config.effective.config.adaptiveActivation !== undefined) api.logger.warn(`[PD:AA] ${adaptive.reason}`);
+      return undefined;
+    }
+    return await adaptive.provider({
+      ...hostEvent,
+      context: { ...hostEvent.context, sessionId, turnId: id, promptContent: input.text },
+    }, candidates, gapOptions);
+  } catch {
+    // The failure category is diagnostic; exception text (including its name)
+    // is not a safe logging surface. Continue the existing Native fallback.
+    api.logger.warn('[PD:AA] Native gap wrapper threw: wrapper_error; nextAction=inspect Adaptive configuration and plugin health; degraded to Native for this turn');
     return undefined;
   }
-  if (input.kind !== 'identified_instruction') clearAdaptiveTurn(key);
-  if (input.kind === 'unavailable' || ['unknown', 'openclaw:session-unavailable'].includes(sessionId.trim())) return undefined;
-  if (input.kind === 'prepared_context') {
-    const deadlineAt = Date.now() + 2300; // same 2500ms host window minus 200ms output reserve
-    const result = selectContextRelevantGap(input.text, candidates, gapOptions);
-    api.logger.info(`[PD:AA] Native gap local_context:${result.reason} sends=0 offered=${candidates.length}`);
-    return result.target ? {
-      artifactId: result.target.artifactId, activationId: result.target.activationId, additiveOnly: true as const,
-      deadlineAt, signal: AbortSignal.timeout(Math.max(1, deadlineAt - Date.now())),
-    } : undefined;
-  }
-  const id = input.kind === 'identified_instruction' ? input.id : undefined;
-  const task = id === undefined ? undefined
-    : beginAdaptiveTurn(key, id, JSON.stringify(config.effective.config.adaptiveActivation ?? null), input.text);
-  const adaptive = createAdaptivePriorityProviderForConfig(config.effective.config, context.workspaceDir, {
-    flag: 'host.openclaw.adaptive_activation',
-    outerDeadlineAt: Date.now() + 2500,
-    ...(id === undefined ? {allowUnidentifiedInstruction: true} : {}),
-    ...(task?.prior ? {previousUserTask: task.prior} : {}),
-    onDiagnostic: (line) => {
-      if (line.sends === 1 && line.validatedAt !== null) task?.validated();
-      api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} resume=${Boolean(task?.prior && line.sends)} principleContext=${line.principleContext ?? 'not_reached'}`);
-    },
-  });
-  if (!adaptive.ok) {
-    if (adaptive.readiness !== 'disabled' && config.effective.config.adaptiveActivation !== undefined) api.logger.warn(`[PD:AA] ${adaptive.reason}`);
-    return undefined;
-  }
-  return adaptive.provider({
-    ...hostEvent,
-    context: { ...hostEvent.context, sessionId, turnId: id, promptContent: input.text },
-  }, candidates, gapOptions);
 }
 
 /**

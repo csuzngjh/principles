@@ -5,24 +5,46 @@ import type { PluginHookAgentContext, PluginHookBeforePromptBuildEvent } from '.
 import { getOwnValue, resolveCurrentUserMessage } from './prompt-helpers.js';
 import { isMachineGeneratedUserTurn, isUserInteractionTrigger } from '../core/signal-collector-host.js';
 
+/**
+ * Bounded reason codes for the 'unavailable' classification. A closed enum —
+ * never free text, never derived from message content — so the OpenClaw
+ * native-gap wrapper can log WHY a turn exited before the provider without
+ * carrying prompt data. (2026-12-27 workspace diagnosis: every silent exit
+ * was indistinguishable from a healthy skip.)
+ */
+type AdaptiveInputUnavailableReason =
+  | 'no_session_id'
+  | 'non_user_trigger'
+  | 'minimal_trigger'
+  | 'provenance_not_external'
+  | 'no_message_text'
+  | 'machine_generated_text'
+  | 'agent_to_agent'
+  | 'empty_resolved_message';
+
 type PromptInput =
   | { kind: 'identified_instruction'; text: string; id: string }
   | { kind: 'unidentified_instruction' | 'prepared_context'; text: string }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; reason: AdaptiveInputUnavailableReason };
 
 /** Classification of the input for advisory scoring, NOT an admission or historical identity. */
 export function classifyAdaptivePromptInput(event: PluginHookBeforePromptBuildEvent, context: PluginHookAgentContext): PromptInput {
   const sessionId = context.sessionId;
   const provenance = getOwnValue(getOwnValue(context, 'inputProvenance'), 'kind');
-  if (!sessionId?.trim() || !isUserInteractionTrigger(context.trigger) ||
-      isMinimalTrigger(context.trigger, sessionId) || (typeof provenance === 'string' && provenance !== 'external_user')) {
-    return { kind: 'unavailable' };
-  }
+  // Sequential checks preserve the former ||-chain semantics while attributing
+  // each exit to exactly one bounded reason.
+  if (!sessionId?.trim()) return { kind: 'unavailable', reason: 'no_session_id' };
+  if (!isUserInteractionTrigger(context.trigger)) return { kind: 'unavailable', reason: 'non_user_trigger' };
+  if (isMinimalTrigger(context.trigger, sessionId)) return { kind: 'unavailable', reason: 'minimal_trigger' };
+  if (typeof provenance === 'string' && provenance !== 'external_user') return { kind: 'unavailable', reason: 'provenance_not_external' };
   const hasRaw = Object.hasOwn(event, 'currentUserMessage');
   const text = getOwnValue(event, hasRaw ? 'currentUserMessage' : 'prompt');
-  if (typeof text !== 'string' || !text.trim() || isMachineGeneratedUserTurn(text.trim())) return { kind: 'unavailable' };
+  if (typeof text !== 'string' || !text.trim()) return { kind: 'unavailable', reason: 'no_message_text' };
+  if (isMachineGeneratedUserTurn(text.trim())) return { kind: 'unavailable', reason: 'machine_generated_text' };
   const resolved = resolveCurrentUserMessage(event, sessionId);
-  if (!resolved.message.trim() || resolved.isAgentToAgent || isMachineGeneratedUserTurn(resolved.message.trim())) return { kind: 'unavailable' };
+  if (!resolved.message.trim()) return { kind: 'unavailable', reason: 'empty_resolved_message' };
+  if (resolved.isAgentToAgent) return { kind: 'unavailable', reason: 'agent_to_agent' };
+  if (isMachineGeneratedUserTurn(resolved.message.trim())) return { kind: 'unavailable', reason: 'machine_generated_text' };
   if (!hasRaw) return { kind: 'prepared_context', text };
   const id = getOwnValue(event, 'currentUserMessageId');
   return typeof id === 'string' && id.trim()

@@ -18,6 +18,9 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 import { computeCrossCheckFromTrajectory, computePrincipleCrossCheck } from './decision-cross-check.js';
 import { digestDecisionRegistrationInput } from './decision-delivery/host-decision-attestation.js';
 
+/** The native capability's core-owned wire schema, available without a database. */
+export { decisionRegistrationSchema };
+
 export type DecisionRegistrationHost = 'codex' | 'workbuddy' | 'openclaw';
 
 export const PENDING_DECISION_PROTOCOL = 'pd.decision-pending.v1' as const;
