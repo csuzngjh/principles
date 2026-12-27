@@ -258,12 +258,9 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
 
         // dispatch 期间可能被 stop/重启 ⇒ 不再写 keyword store / 健康度。
         if (isStale?.() || isSourceAuthorized?.() === false) return;
-        // PRI-812: 无条件投递——FP-only 裁决（updated=false 但 fpTerms 非空）
-        // 是 earned-high 降级闭环的唯一自动反证来源，applyResult 内部把
-        // store mutations 与 FP 记录分开处理，空结果只记 info 不产生变更。
-        // A governed reader does not supply attested correction hits. A
-        // hallucinated FP verdict must not demote one of the shared terms.
-        // Preserve OpenClaw's existing FP-only feedback path.
+        // Deliver FP-only results as review hints too, but they carry no
+        // stable detection identity and the service cannot count them as
+        // feedback (§4.1). A governed reader has no attested correction hits.
         const verdict = governanceSource && trajectoryHistory.length === 0
             ? { ...result, fpTerms: [], fpAnalysisStatus: 'skipped' as const }
             : result;

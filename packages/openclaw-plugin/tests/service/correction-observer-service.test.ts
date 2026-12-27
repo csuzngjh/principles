@@ -208,9 +208,8 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
   });
 
   it('PRI-812: delivers FP-only verdicts (updated=false) to the optimization service', async () => {
-    // PRI-812 C: observer 只报误报、不建议增删改时（updated=false + fpTerms），
-    // 该裁决必须到达 applyResult——它是 earned-high 词项唯一的自动降级证据。
-    // 旧实现 `if (result.updated)` 会把它静默吞掉。
+    // An FP-only result must still reach the service as a review hint;
+    // the aggregate list is not a durable event verdict (§4.1).
     const workspaceDir = makeObserverWorkspace('pd-corr-obs-fponly-');
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
