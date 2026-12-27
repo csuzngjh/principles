@@ -2,6 +2,7 @@ import { existsSync, lstatSync, realpathSync, readFileSync, mkdirSync, rmSync, c
 import { pathToFileURL } from 'node:url';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import { t } from '../i18n.js';
 import { getPdRuntimeDir, getInstalledPdCliDir, getInstalledConsoleDir, getHomeDir, isWindows } from '../mvp-config.js';
 import { getInstallLayoutPaths } from '@principles/install-layout';
 import { digestDirectory } from '../update/install-layout.js';
@@ -602,6 +603,13 @@ function readPackageJsonName(manifestPath: string): string | null {
   }
 }
 
+function reportCoreJunctionSkip(skip: { dir: string; reason: string }): void {
+  // No materialized copy is a normal layout, not a warning. The diagnostic
+  // record is still returned to callers just as before.
+  if (skip.reason === 'copy_absent') return;
+  logger.warn(`${t('core_optimization_skipped')} ${t('install_detail')}: ${skip.reason} (${skip.dir})`);
+}
+
 export function reconcilePluginCoreCanonicalJunction(): CoreJunctionReconciliation {
   const converted: string[] = [];
   const alreadyCanonical: string[] = [];
@@ -619,6 +627,7 @@ export function reconcilePluginCoreCanonicalJunction(): CoreJunctionReconciliati
     for (const pluginDir of pluginInstallDirs()) {
       skipped.push({ dir: path.join(pluginDir, 'node_modules', CORE_JUNCTION_PACKAGE), reason: 'canonical_runtime_core_missing' });
     }
+    skipped.forEach(reportCoreJunctionSkip);
     return { converted, alreadyCanonical, skipped };
   }
   // Computed at most once, only when a materialized candidate reaches gate 3.
@@ -631,8 +640,12 @@ export function reconcilePluginCoreCanonicalJunction(): CoreJunctionReconciliati
     let slotStat: Stats;
     try {
       slotStat = lstatSync(coreSlot);
-    } catch {
-      skipped.push({ dir: coreSlot, reason: 'copy_absent' });
+    } catch (error) {
+      const code: unknown = isRecord(error) ? error.code : undefined;
+      const reason = code === 'ENOENT' || code === 'ENOTDIR'
+        ? 'copy_absent'
+        : `copy_unreadable: ${typeof code === 'string' ? code + ': ' : ''}${error instanceof Error ? error.message : String(error)}`;
+      skipped.push({ dir: coreSlot, reason });
       continue;
     }
     try {
@@ -767,7 +780,7 @@ export function reconcilePluginCoreCanonicalJunction(): CoreJunctionReconciliati
         renameSync(backupPath, coreSlot);
       } catch (restoreError) {
         throw new Error(
-          `PRI-912 core junction conversion failed at ${coreSlot} AND the materialized copy could not be restored: `
+          `${t('core_optimization_restore_failed')} ${t('install_detail')}: core_junction_restore_failed at ${coreSlot}: `
           + `${restoreError instanceof Error ? restoreError.message : String(restoreError)}`
           + ` (original conversion failure: ${error instanceof Error ? error.message : String(error)})`,
           { cause: restoreError },
@@ -784,19 +797,17 @@ export function reconcilePluginCoreCanonicalJunction(): CoreJunctionReconciliati
       rmSync(backupPath, { recursive: true, force: true });
     } catch (error) {
       logger.warn(
-        `PRI-912: converted ${coreSlot} to a canonical junction but could not remove the redundant materialized backup at ${backupPath}: `
-        + `${error instanceof Error ? error.message : String(error)} — reclamation deferred, install is healthy.`,
+        `${t('core_optimization_cleanup')} ${t('install_detail')}: backup_cleanup_failed at ${backupPath}: `
+        + `${error instanceof Error ? error.message : String(error)}`,
       );
     }
     converted.push(coreSlot);
   }
 
   if (converted.length > 0) {
-    logger.info(`PRI-912: converted ${converted.length} materialized @principles/core plugin copy/copies to canonical junctions.`);
+    logger.info(t('core_optimization_converted'));
   }
-  for (const skip of skipped) {
-    logger.warn(`PRI-912: core dedup skipped at ${skip.dir}: ${skip.reason}`);
-  }
+  skipped.forEach(reportCoreJunctionSkip);
   return { converted, alreadyCanonical, skipped };
 }
 

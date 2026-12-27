@@ -144,7 +144,10 @@ describe('install() transaction journal integration (ADR-0024 D-2)', () => {
 
     expect(result.success).toBe(false);
     expect(result.reason).toMatch(/^transaction_journal_unavailable:/);
-    expect(result.error).toMatch(/unjournaled/i);
+    expect(result.error).toContain('Could not write the installation recovery record');
+    expect(result.error).toContain('before changes were made');
+    expect(result.reason).toContain('EACCES');
+    expect(result.nextAction).toContain('disk space / permissions');
     expect(result.journal).toMatchObject({ degraded: true });
     // Journal-first guarantee: the refusal happens BEFORE the first mutation.
     expect(fs.renameSync).not.toHaveBeenCalled();

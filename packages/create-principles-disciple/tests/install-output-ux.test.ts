@@ -23,7 +23,7 @@ import {
 import type { InstallResult } from '../src/installer.js';
 import type { HostInstallResult } from '@principles/core/host';
 import { setLanguage, t, type Language } from '../src/i18n.js';
-import { banner } from '../src/utils/logger.js';
+import { formatInstallerBanner } from '../src/utils/logger.js';
 import { planUpgradeHosts } from '../src/installer/manifest-and-hosts.js';
 
 const tempDirs: string[] = [];
@@ -497,7 +497,8 @@ describe('human install output projections', () => {
 });
 
 describe('human installer output — real state, not menu selection', () => {
-  it('has a host-neutral wordmark without emoji or a fixed-width box', () => {
+  it('has a host-neutral wordmark and an ASCII mark in plain output', () => {
+    const banner = formatInstallerBanner(undefined, 'plain');
     expect(banner).toContain('Principles Disciple (PD) - Installer');
     expect(banner).not.toMatch(/[🦞╔║╝]/u);
     expect(banner.split('\n')).toHaveLength(1);

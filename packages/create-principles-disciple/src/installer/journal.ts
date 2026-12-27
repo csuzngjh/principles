@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'fs';
 import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import { t } from '../i18n.js';
 import { getPdDir } from '../mvp-config.js';
 import { parseEmbeddedProductIdentity, ProductIdentityError } from '../update/product-identity.js';
 import { appendJournalTransition, type ReleaseMetadataDigestSource, type TransactionState } from '../update/transaction-journal.js';
@@ -245,9 +246,8 @@ export function journalInstallerTransitionDegrading(
   } catch (error) {
     journal.degraded = true;
     logger.error(
-      `Transaction journal append failed at '${to}' — continuing under the backup/restore safety net; `
-      + `this transaction is partially journaled (ADR-0024 D-2 Tier-2 degradation): `
-      + `${error instanceof Error ? error.message : String(error)}`,
+      `${t('journal_write_degraded').replace('{stage}', to)} ${t('journal_write_detail')} `
+      + `${t('install_detail')}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }

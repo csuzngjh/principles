@@ -39,7 +39,7 @@ function io(codexDefault: string) {
         // Mirrors resolveCodexHostWorkspace's redirect shape: a foreign target
         // falls back to Codex's own default and pushes the observable note.
         if (_options.workspaceDir === FOREIGN) {
-          notes.push(`workspace "${FOREIGN}" is openclaw's declared PD workspace; Codex uses its own "${codexDefault}" instead (PRI-1247)`);
+          notes.push(`workspace "${FOREIGN}" is openclaw's declared PD workspace; Codex uses its own "${codexDefault}" instead.`);
           return codexDefault;
         }
         return _options.workspaceDir;
@@ -68,7 +68,7 @@ describe('materializeCodexWorkspace (PRI-1247 review: redirect ⇒ the target EX
     expect(ensured).toEqual([CODEX_DEFAULT]);
     // rc-9: the redirect itself stays observable.
     expect(warnings.join(' ')).toContain('uses its own');
-    expect(warnings.join(' ')).toContain('PRI-1247');
+    expect(warnings.join(' ')).toContain(CODEX_DEFAULT);
   });
 
   it('the user’s explicit non-foreign workspace is never created (it is theirs)', async () => {

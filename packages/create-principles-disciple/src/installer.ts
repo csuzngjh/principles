@@ -4,7 +4,7 @@ import * as path from 'path';
 import { type ChildProcess } from 'child_process';
 import ora from 'ora';
 import { select } from '@inquirer/prompts';
-import { logger } from './utils/logger.js';
+import { logger, terminalPresentation } from './utils/logger.js';
 import { checkOpenClawGateway, stopOpenClawGateway, restartOpenClawGateway, type OpenClawGatewayStatus } from './utils/env.js';
 import { t } from './i18n.js';
 import { type InstallOptions } from './prompts.js';
@@ -16,7 +16,7 @@ import { resolveInstallManifestHosts, readPersistedInstallHosts, withDetectedHos
 import { setActiveHostTarget, installsOpenClaw, installsWorkbuddy } from './installer/host-target.js';
 import { SELF_CONTAINED_DEPENDENCY_NEXT_ACTION, SelfContainedDependencyError, missingNpmDistributedComponents, decideInstallPayloadMode, activePayloadMode, setActivePayloadMode, preflightSelfContainedReleaseAsset } from './installer/payload-dependencies.js';
 import { assertUsableWorkspaceDir } from './installer/workspace-paths.js';
-import { terminalProgressSurface, narratedProgress, updateProgress } from './installer/progress.js';
+import { terminalProgressSurface, plainProgressSurface, narratedProgress, updateProgress } from './installer/progress.js';
 import type { ProgressSurface } from './installer/progress.js';
 import { migrateLegacyPdBackups, reportLegacyBackupMigration, BackupIntegrityError, backupExistingInstall, restoreBackup, cleanUnactivatedFreshInstall, rollbackGlobalPdShim } from './installer/backup-and-rollback.js';
 import type { RestoreBackupResult } from './installer/backup-and-rollback.js';
@@ -335,7 +335,9 @@ export async function install(
   // flows somewhere; a quiet run that did not stays silent as before.
   const spinner: ProgressSurface | null = quiet
     ? (mode.onProgress === undefined ? null : narratedProgress(mode.onProgress))
-    : terminalProgressSurface(ora('Installing...').start());
+    : terminalPresentation() !== 'plain' && process.stderr.isTTY === true
+      ? terminalProgressSurface(ora({ text: t('progress_start'), color: 'blue' }).start())
+      : plainProgressSurface();
   let backupDir: string | null = null;
   let runtimeBackupDir: string | null = null;
   // ADR-0024 D-2: non-null once the transaction is planned (first mutation is imminent).
@@ -454,7 +456,7 @@ export async function install(
       } catch (journalError) {
         if (spinner) spinner.fail('Install failed');
         const journalDetail = journalError instanceof Error ? journalError.message : String(journalError);
-        logger.error(`Transaction journal unavailable — refusing to mutate the runtime unjournaled (ADR-0024 D-2): ${journalDetail}`);
+        logger.error(`${t('journal_write_refused')} ${t('journal_write_detail')} ${t('install_detail')}: ${journalDetail}`);
       return {
         success: false,
         workspaceDir: options.workspaceDir,
@@ -465,7 +467,7 @@ export async function install(
         enabledChannels: options.channels,
         nextAction: 'Resolve write access to ~/.pd/transactions (disk space / permissions), then re-run the installer. No changes were made.',
         reason: `transaction_journal_unavailable: ${journalDetail}`,
-        error: `Could not write the transaction journal — refusing to mutate the runtime unjournaled (ADR-0024 D-2). No changes were made.`,
+        error: t('journal_write_refused'),
         journal: { transactionId: journal.transactionId, journalPath: journal.journalPath, degraded: true },
       };
       }
