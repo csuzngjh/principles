@@ -478,6 +478,7 @@ describe('SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §8.3.2: localized enums a
         tensionCount: 1,
         consistentRate: 0.5,
         byPrinciple: [{ principleId: 'p1', displayLabel: '先查后改', title: '先查后改', status: 'active_in_workspace', citationCount: 2, overrideCount: 1 }],
+        unreadableSessionCount: 0,
       },
       sessions: [{
         hostKind: 'codex', hostSessionId: 's-v2', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0,
@@ -535,6 +536,7 @@ describe('SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §8.3.2: localized enums a
         tensionCount: 0,
         consistentRate: null,
         byPrinciple: [],
+        unreadableSessionCount: 0,
       },
     }) });
     renderPanel();

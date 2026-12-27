@@ -279,6 +279,8 @@ export interface DecisionBasisSummaryView {
   readonly mismatchCount: number;
   readonly tensionCount: number;
   readonly consistentRate: number | null;
+  /** Sessions in the window whose declarations could not be read; their declarations are not counted. */
+  readonly unreadableSessionCount: number;
   readonly byPrinciple: readonly DecisionBasisPrincipleSummaryView[];
 }
 
@@ -292,10 +294,19 @@ export function DecisionBasisSummaryLine({ summary, t }: { summary: DecisionBasi
       </div>
     );
   }
-  if (summary.totalDeclarations === 0) {
+  if (summary.totalDeclarations === 0 && summary.unreadableSessionCount === 0) {
     return (
       <div className="mb-4 rounded-[6px] border border-line bg-surface/60 px-3.5 py-2.5 text-caption text-ink-2" data-testid="decision-basis-summary-empty">
         <p>{t(`${DECISION_BASIS_SUMMARY}.empty`)}</p>
+        <p className="mt-0.5 text-ink-3">{t(`${DECISION_BASIS_SUMMARY}.scopeNote`)}</p>
+      </div>
+    );
+  }
+  if (summary.totalDeclarations === 0) {
+    // A session in the window could not be read, so "no declarations" cannot be claimed.
+    return (
+      <div className="mb-4 rounded-[6px] border border-line bg-surface/60 px-3.5 py-2.5 text-caption text-ink-2" data-testid="decision-basis-summary-incomplete">
+        <p>{t(`${DECISION_BASIS_SUMMARY}.unreadableSessions`, { count: summary.unreadableSessionCount })}</p>
         <p className="mt-0.5 text-ink-3">{t(`${DECISION_BASIS_SUMMARY}.scopeNote`)}</p>
       </div>
     );
@@ -330,6 +341,11 @@ export function DecisionBasisSummaryLine({ summary, t }: { summary: DecisionBasi
           </>
         )}
       </div>
+      {summary.unreadableSessionCount > 0 && (
+        <p className="mt-1.5 text-amber" data-testid="decision-basis-summary-unreadable-sessions">
+          {t(`${DECISION_BASIS_SUMMARY}.unreadableSessions`, { count: summary.unreadableSessionCount })}
+        </p>
+      )}
       {summary.byPrinciple.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="decision-basis-summary-principles">
           <span className="text-ink-3">{t(`${DECISION_BASIS_SUMMARY}.topPrinciples`)}:</span>

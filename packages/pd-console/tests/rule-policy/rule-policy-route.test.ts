@@ -61,7 +61,8 @@ describe('rule-policy production route boundary', () => {
     const data = result.json.data as Record<string, unknown>;
     expect(Array.isArray(data.unavailable)).toBe(true);
     expect(JSON.stringify(data.unavailable)).toContain('state.db missing');
-    expect(data.decisionBasisSummary).toMatchObject({ totalDeclarations: 0, checkableCount: 0, consistentRate: null });
+    // The route must not hand the UI a zero-count summary it would render as "no declarations yet".
+    expect(data.decisionBasisSummary).toBeNull();
   });
 
   it('exposes enriched V2 declaration DTO and 7-day decisionBasisSummary on /overview', async () => {
