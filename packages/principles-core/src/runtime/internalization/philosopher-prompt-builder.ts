@@ -130,8 +130,6 @@ PROTOCOL:
 6. The principle should be abstract and reusable, not tied to a specific instance
 ${coreAxiomsBlock}OUTPUT FORMAT (pure JSON, no markdown):
 {
-  "taskId": "<from input>",
-  "sourceDreamerArtifactId": "<copy exactly from input.sourceDreamerArtifactId>",
   "thesis": "<philosophical thesis synthesizing the Dreamer's analysis>",
   "principleCandidate": {
     "title": "<concise principle title, <=100 chars>",
@@ -139,8 +137,7 @@ ${coreAxiomsBlock}OUTPUT FORMAT (pure JSON, no markdown):
     "scope": "<when/where this principle applies>",
     "confidence": 0.8
   },
-  "risks": ["<risk 1>", "<risk 2>"],
-  "generatedAt": "<ISO-8601 timestamp>"
+  "risks": ["<risk 1>", "<risk 2>"]
 }
 
 CONSTRAINTS:
@@ -151,8 +148,7 @@ CONSTRAINTS:
 - principleCandidate.scope MUST be a non-empty string describing applicability
 - principleCandidate.confidence MUST be a number between 0.0 and 1.0 (NOT a string, NOT a percentage)
 - risks MUST be an array of strings (can be empty if no risks identified)
-- sourceDreamerArtifactId MUST be copied exactly from input.sourceDreamerArtifactId (non-empty string)
-- generatedAt MUST be the current ISO-8601 timestamp (use the actual current time, NOT a placeholder)
+- Do not emit taskId, sourceDreamerArtifactId or generatedAt. The runner owns them and derives lineage from input.sourceDreamerArtifactId, not from model output
 - If the CORE AXIOMS section is provided, check whether the new principle candidate duplicates or contradicts any existing core axiom. If it does, note this in the risks array
 ${dualAnchorBlock}${temporalVisibilityBlock}${languageDirective}`;
 }

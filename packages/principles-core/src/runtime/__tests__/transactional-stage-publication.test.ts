@@ -74,9 +74,9 @@ function distOutput(id: string, marker: string) {
     abstractedPrinciple: marker };
 }
 function philOutput(marker: string) {
-  return { taskId: PHIL, sourceDreamerArtifactId: DREAM_ART, thesis: marker,
+  return { thesis: marker,
     principleCandidate: { title: marker, rationale: 'Use confirmed notes', scope: 'Scheduling', confidence: 0.9 },
-    risks: [], generatedAt: new Date().toISOString() };
+    risks: [] };
 }
 async function seed(m: RuntimeStateManager, stage: Stage) {
   if (stage === 'rootcause') {
@@ -201,6 +201,13 @@ it.each(['rootcause', 'distiller', 'philosopher'] as const)('A1: %s later stale 
     const winnerRun = await cold.runStore.getRun(winner.runId);
     expect(winnerRun).toMatchObject({ executionStatus: 'succeeded', reason: 'task_completed', outputPayload: expect.stringContaining(WIN) });
     expect(winnerRun?.outputPayload).not.toContain(OLD);
+    if (stage === 'philosopher') {
+      const expected = { taskId: PHIL, sourceDreamerArtifactId: DREAM_ART,
+        ...philOutput(WIN), generatedAt: expect.any(String) };
+      if (!after[0] || !winnerRun?.outputPayload) throw Error('missing durable philosopher output');
+      expect(JSON.parse(after[0].contentJson)).toEqual(expected);
+      expect(JSON.parse(winnerRun.outputPayload)).toEqual(expected);
+    }
     expect(after[0]?.artifactId).toBe(winner.artifactId);
     expect(first.starts).toHaveBeenCalledTimes(1);
     expect(second.starts).toHaveBeenCalledTimes(1);

@@ -34,7 +34,9 @@ import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { SqliteDiagnosticianCommitter } from '../../store/commit/diagnostician-committer.js';
 import { SqliteContextAssembler } from '../../store/context/sqlite-context-assembler.js';
 import { SqliteHistoryQuery } from '../../store/history/sqlite-history-query.js';
-import { PainSignalBridge } from '../../pain-signal-bridge.js';
+import { PainSignalBridge, persistPainDiagnosis } from '../../pain-signal-bridge.js';
+import { DiagnosticianOutputV2Schema } from '../../diagnostician-output.js';
+import { Value } from '@sinclair/typebox/value';
 import { CandidateIntakeService } from '../../candidate-intake-service.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
 import { addPrincipleToLedger } from '../../../principle-tree-ledger.js';
@@ -43,7 +45,7 @@ import { DiagRootCauseRunner } from '../diag-rootcause-runner.js';
 import { DiagDistillerRunner } from '../diag-distiller-runner.js';
 import { DiagRouterRunner } from '../diag-router-runner.js';
 import { SplitDiagnosticianRunner } from '../split-diagnostician-runner.js';
-import { DefaultDiagRootCauseValidator } from '../../diagnostician/diag-rootcause-output.js';
+import { DefaultDiagRootCauseValidator, DiagRootCauseOutputV1Schema } from '../../diagnostician/diag-rootcause-output.js';
 import { DefaultDiagDistillerValidator } from '../../diagnostician/diag-distiller-output.js';
 import {
   readRouterContextReceipt,
@@ -158,11 +160,8 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
           sourceRootCauseArtifactId: stageAArtifactId,
         }));
       }
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = MOCK_ROUTER_OUTPUTS.R6;
-      return makeAssistantMessage(JSON.stringify({
-        ...routerDecision,
-        diagnosisId: 'diag-restart-001',
-      }));
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = MOCK_ROUTER_OUTPUTS.R6;
+      return makeAssistantMessage(JSON.stringify(routerDecision));
     });
 
     const eventEmitter = { emitTelemetry: vi.fn() } as Pick<StoreEventEmitter, 'emitTelemetry'>;
@@ -181,7 +180,7 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
     );
     const splitRunner = new SplitDiagnosticianRunner({ rootCauseRunner, distillerRunner, routerRunner, stateManager, committer });
     const intakeService = new CandidateIntakeService({ stateManager, ledgerAdapter });
-    const bridge = new PainSignalBridge({ stateManager, runner: splitRunner, intakeService, ledgerAdapter, autoIntakeEnabled: true, workspaceDir: tmpDir, isAutoPainSubmissionAuthorized: () => true });
+    const bridge = new PainSignalBridge({ stateManager, runner: splitRunner, intakeService, ledgerAdapter, autoIntakeEnabled: true, diagnosisPersistenceEnabled: true, workspaceDir: tmpDir, isAutoPainSubmissionAuthorized: () => true });
 
     await bridge.onPainDetected({
       painId: PAIN_ID,
@@ -192,6 +191,7 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
     });
 
     expect((await stateManager.getTask(ROUTER_TASK_ID))?.status).toBe('succeeded');
+    expect(providerCalls).toBe(3);
 
     // The router call is the one whose RAW user message carries `trustedContext`
     // (JSON.stringify would escape the quotes and defeat the search).
@@ -276,6 +276,34 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
       profileSystemPrompt: PROFILE_LAYER,
     });
   }
+
+  it('stores the Stage A identity through Stage C, then replays the same diagnosis without a duplicate after restart', async () => {
+    const manager = new RuntimeStateManager({ workspaceDir: tmpDir });
+    await manager.initialize();
+    try {
+      const [stageA] = await manager.piArtifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID);
+      expect(stageA).toBeDefined();
+      const stageAOutput: unknown = JSON.parse(stageA?.contentJson ?? 'null');
+      if (!Value.Check(DiagRootCauseOutputV1Schema, stageAOutput)) throw new Error('missing stored Stage A output');
+      expect(stageAOutput.diagnosisId).toBe('diag-restart-001');
+      const run = await manager.getRun(receipt.runId);
+      const output: unknown = JSON.parse(run?.outputPayload ?? 'null');
+      expect(Value.Check(DiagnosticianOutputV2Schema, output)).toBe(true);
+      if (!Value.Check(DiagnosticianOutputV2Schema, output)) throw new Error('missing stored V2 output');
+      expect(output.diagnosisId).toBe(stageAOutput.diagnosisId);
+      const [candidate] = await manager.getCandidatesByTaskId(PARENT_TASK_ID);
+      expect(candidate).toBeDefined();
+      const original = await manager.getDiagnosesByPainId(PAIN_ID);
+      expect(original).toHaveLength(1);
+      expect(original[0]).toMatchObject({ diagnosisId: 'diag-restart-001', artifactId: candidate?.artifactId });
+      await persistPainDiagnosis({ stateManager: manager }, {
+        painId: PAIN_ID, taskId: PARENT_TASK_ID, diagnosticianOutput: output, artifactId: candidate?.artifactId ?? null,
+      });
+      expect(await manager.getDiagnosesByPainId(PAIN_ID)).toEqual(original);
+    } finally {
+      await manager.close();
+    }
+  });
 
   it('re-verifies the FULL evidence set from persisted data in a new process', async () => {
     const persisted = await reloadEvidence(receipt.runId);

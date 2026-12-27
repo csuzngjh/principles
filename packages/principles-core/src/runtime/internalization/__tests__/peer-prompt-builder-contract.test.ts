@@ -170,7 +170,7 @@ const CASES: PeerBuilderCase[] = [
     confidenceIncludes: ['confidence MUST be a number between 0.0 and 1.0', 'NOT a string'],
     confidenceRegexes: [],
     copyDirectiveIncludes: [
-      'sourcePhilosopherArtifactId MUST be copied exactly from input.sourcePhilosopherArtifactId',
+      'The runner owns them and derives lineage from input.sourcePhilosopherArtifactId',
     ],
     contractVersion: () => SCRIBE_PROMPT_CONTRACT_VERSION,
   },

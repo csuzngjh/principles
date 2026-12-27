@@ -608,7 +608,7 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('rollout_reviewer_context_built'),
   Type.Literal('rollout_reviewer_dependency_not_succeeded'),
   Type.Literal('rollout_reviewer_evaluator_dep_selected'),
-  Type.Literal('rollout_reviewer_lineage_echo_corrected'),
+  // The reviewer returns judgment only; fresh lineage is runner-assembled.
   Type.Literal('rollout_reviewer_mark_failed_error'),
   Type.Literal('rollout_reviewer_mark_retry_error'),
   Type.Literal('rollout_reviewer_mark_succeeded_failed'),

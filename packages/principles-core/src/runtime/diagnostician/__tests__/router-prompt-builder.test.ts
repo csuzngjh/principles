@@ -91,13 +91,13 @@ describe('RouterPromptBuilder', () => {
     const built = new RouterPromptBuilder().buildPrompt(makeContext());
     expect(built.promptInput.rootCauseOutput).toEqual(mockRootCauseOutput);
     expect(built.promptInput.distillerOutput).toEqual(mockDistillerOutput);
-    expect(built.systemPrompt).toContain('Do NOT emit rootCause, evidence, or confidence');
+    expect(built.systemPrompt).toContain('Do NOT emit diagnosisId, rootCause, evidence, or confidence');
     expect(built.systemPrompt).toContain('Stage A rootCauseOutput.evidence in the input');
     const example = built.systemPrompt.split('COMPLETE EXAMPLE OUTPUT (follow this exact structure):\n')[1]?.split('\n\nIMPORTANT:')[0];
     expect(example).toBeDefined();
     const raw: unknown = JSON.parse(example ?? 'null');
     expect(Value.Check(DiagRouterOutputSchema, raw)).toBe(true);
-    for (const field of ['rootCause', 'evidence', 'confidence']) expect(raw).not.toHaveProperty(field);
+    for (const field of ['diagnosisId', 'rootCause', 'evidence', 'confidence']) expect(raw).not.toHaveProperty(field);
   });
 
   // P1-3: the prompt must state the SAME contract the system implements. The

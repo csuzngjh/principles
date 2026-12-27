@@ -271,7 +271,8 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
 
   it('T2 activation drift: activated 后 crash,LLM 返回 reject 也不得漂移 (无 reject+active)', async () => {
     await seedLineage();
-    await craftRolloutCrashState('approve_rollout');
+    const savedRunId = await craftRolloutCrashState('approve_rollout');
+    const saved = JSON.parse((await stateManager.runStore.getRun(savedRunId))?.outputPayload ?? '{}');
 
     const spy = { llmCalls: 0 };
     const dispatchCalls: number[] = [];
@@ -284,6 +285,7 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
     const result = await runner.run(ROLLOUT_ID);
     expect(result.status).toBe('succeeded');
 
+    expect(result.output).toEqual(saved);               // durable V1 + original time are not regenerated
     expect(spy.llmCalls).toBe(0);                       // LLM 未被调用
     expect(dispatchCalls.length).toBe(1);               // activation 恰好一条 (幂等重放)
     expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('succeeded');
@@ -628,10 +630,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     // Real store ordering, not a mocked list result.
     expect((await stateManager.piArtifactStore.listBySourceTaskId(sourceTask)).map(a => a.artifactId)).toEqual([olderRule, sourceArtifact]);
     const raw = rolloutOutput('reject');
-    const output = mode === 'code_chain' ? raw : {
-      taskId: raw.taskId, review: raw.review, risks: raw.risks, generatedAt: raw.generatedAt,
-      sourceScribeArtifactId: SCRIBE_ART, sourceTrace: { scribeArtifactId: SCRIBE_ART },
-    };
+    const output = { review: raw.review, risks: raw.risks };
     const calls = { llmCalls: 0 };
     const result = await makeRolloutRunner(driftAdapter(output, calls), { dispatch: async () => { throw Error('reject must not dispatch'); } }).run(ROLLOUT_ID);
     expect(result.status).toBe('succeeded');
@@ -642,6 +641,9 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       ? { sourceEvaluatorArtifactId: sourceArtifact, sourceTrace: { evaluatorArtifactId: sourceArtifact } }
       : { sourceScribeArtifactId: sourceArtifact, sourceTrace: { scribeArtifactId: sourceArtifact } });
     expect(stored?.outputPayload).not.toContain(olderRule);
+    expect(saved).toMatchObject({ taskId: ROLLOUT_ID, review: raw.review, risks: raw.risks });
+    expect(new Date(saved.generatedAt).toISOString()).toBe(saved.generatedAt);
+    expect(result.output).toEqual(saved);
     expect((await readMeta(ROLLOUT_ID))?.completionIntent).toMatchObject({ decision: 'reject', status: 'applied' });
   });
 
@@ -837,7 +839,8 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const rule = `pi-rule-${EVAL_ID}-${evaluation.runId}`;
     const calls = { llmCalls: 0 };
     let observed: unknown;
-    const first = await makeRolloutRunner(driftAdapter(rolloutOutput('approve_rollout'), calls), { dispatch: async () => {
+    const rawReview = rolloutOutput('approve_rollout');
+    const first = await makeRolloutRunner(driftAdapter({ review: rawReview.review, risks: rawReview.risks }, calls), { dispatch: async () => {
       const pi = await readMeta(ROLLOUT_ID);
       const run = (await stateManager.getRunsByTask(ROLLOUT_ID)).at(-1);
       observed = { task: (await stateManager.getTask(ROLLOUT_ID))?.status, intent: pi?.completionIntent?.status,
@@ -850,6 +853,9 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const source = pending?.completionIntent?.sourceRunId;
     if (!source) throw Error('durable verdict missing');
     expect(pending?.completionIntent).toMatchObject({ decision: 'approve_rollout', status: 'pending' });
+    const savedOutput = JSON.parse((await stateManager.runStore.getRun(source))?.outputPayload ?? '{}');
+    expect(savedOutput).toMatchObject({ review: rawReview.review, risks: rawReview.risks, taskId: ROLLOUT_ID });
+    expect(new Date(savedOutput.generatedAt).toISOString()).toBe(savedOutput.generatedAt);
     // Checkpoint is a recoverable response, NOT a successfully completed run.
     expect(observed).toEqual({ task: 'leased', intent: 'pending', execution: 'running', reason: 'output_captured', ended: null, hasResponse: true, artifact: true });
     const waiting = await stateManager.getTask(ROLLOUT_ID);
@@ -867,6 +873,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
         return { decision: outcome.decision };
       } }).run(ROLLOUT_ID);
       expect(recovered.status).toBe('succeeded'); expect(calls.llmCalls).toBe(1); expect(newCalls.llmCalls).toBe(0);
+      expect(recovered.output).toEqual(savedOutput);
       const final = await readMeta(ROLLOUT_ID);
       expect(final?.completionIntent).toMatchObject({ decision: 'approve_rollout', sourceRunId: source, status: 'applied' });
       expect(await stateManager.runStore.getRun(source)).toMatchObject({ executionStatus: 'failed', outputPayload: expect.stringContaining('approve_rollout') });

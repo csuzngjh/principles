@@ -172,9 +172,8 @@ function seedOwnerGovernanceConfig(extra = ''): void {
 type RunCommandResult = { status: number | null; stdout: string; stderr: string; error?: string };
 type RunCommand = (file: string, args: readonly string[], opts?: { timeoutMs?: number }) => RunCommandResult;
 
-/** Deterministic command boundary: no real `bash` spawn, no OS permission tricks. */
-const deterministicRunCommand: RunCommand = (file) =>
-  file === 'bash' ? { status: 0, stdout: '', stderr: '' } : { status: 0, stdout: 'v22', stderr: '' };
+/** Deterministic Node command boundary: no OS permission tricks. */
+const deterministicRunCommand: RunCommand = () => ({ status: 0, stdout: 'v22', stderr: '' });
 
 interface ScenarioDeps {
   pdCliEntry?: () => string | undefined;
@@ -851,8 +850,7 @@ describe('WorkBuddy install-transaction compensation (real fault injection)', ()
     const engineBin = path.join(home, 'fake-engine', 'workbuddy.js');
     const installer = freshScenario({
       enginePath: () => engineBin,
-      runCommand: (file, args) => {
-        if (file === 'bash') return { status: 0, stdout: '', stderr: '' };
+      runCommand: (_file, args) => {
         if (args.includes('marketplace') && args.includes('add')) {
           return { status: 0, stdout: 'Marketplace added successfully', stderr: '' };
         }

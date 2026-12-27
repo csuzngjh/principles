@@ -198,6 +198,7 @@ describe('buildPostInstallGuidance — restart semantics per host', () => {
     expect(workbuddyHost?.state).toBe('installed');
     expect(workbuddyHost?.restartRequired).toBe(true);
     expect(workbuddyHost?.restartHint).toContain('/reload-plugins');
+    expect(workbuddyHost?.restartHint).toContain('Live hook delivery is not verified by installation.');
     expect(workbuddyHost?.verifyCommand).toBe('pd health --host workbuddy --workspace "C:\\ws\\demo" --json');
   });
 

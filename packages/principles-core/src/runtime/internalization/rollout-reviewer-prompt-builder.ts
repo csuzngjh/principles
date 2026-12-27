@@ -54,13 +54,12 @@ PROTOCOL:
 5. List specific required changes if any
 6. Identify rollout-specific risks
 7. List safety checks that should be performed before/during rollout
-8. Preserve the lineage trace from evaluator, artificer, scribe, philosopher, and dreamer artifacts
-9. Identify risks associated with this review
+8. Identify risks associated with this review
 
 CRITICAL: Your ENTIRE response must be ONLY the JSON object below. Do NOT include any text before or after the JSON. Do NOT wrap the JSON in markdown code fences. Do NOT add explanatory prose. Output the raw JSON object and nothing else.
 
 COMPLETE EXAMPLE OUTPUT (follow this exact structure):
-{"taskId":"task-123","sourceEvaluatorArtifactId":"pi-art-evaluator-001","review":{"decision":"approve_rollout","summary":"The evaluation is thorough and the plan is safe to proceed with rollout.","confidence":0.9,"requiredChanges":[],"rolloutRisks":["Feature flag configuration may need adjustment"],"safetyChecks":["Verify feature flag is properly configured","Monitor error rates for 24h post-deploy"]},"sourceTrace":{"evaluatorArtifactId":"pi-art-evaluator-001"},"risks":["Rollback plan should be tested before deployment"],"generatedAt":"<current ISO-8601 timestamp>"}
+{"review":{"decision":"approve_rollout","summary":"The evaluation is thorough and the plan is safe to proceed with rollout.","confidence":0.9,"requiredChanges":[],"rolloutRisks":["Feature flag configuration may need adjustment"],"safetyChecks":["Verify feature flag is properly configured","Monitor error rates for 24h post-deploy"]},"risks":["Rollback plan should be tested before deployment"]}
 
 CONSTRAINTS:
 - Output ONLY valid JSON — no markdown, no explanatory text, no code fences, no prose before or after
@@ -70,17 +69,11 @@ CONSTRAINTS:
 - review.requiredChanges MUST be an array of strings (can be empty)
 - review.rolloutRisks MUST be an array of strings (can be empty)
 - review.safetyChecks MUST be an array of strings (can be empty)
-- sourceEvaluatorArtifactId MUST be copied exactly from input.sourceEvaluatorArtifactId (non-empty string)
-- sourceTrace.evaluatorArtifactId MUST be copied exactly from input.sourceEvaluatorArtifactId
-- sourceTrace.artificerArtifactId is optional — include only if available from evaluator artifact
-- sourceTrace.scribeArtifactId is optional — include only if available from evaluator artifact
-- sourceTrace.philosopherArtifactId is optional — include only if available from evaluator artifact
-- sourceTrace.dreamerArtifactId is optional — include only if available from evaluator artifact
 - risks MUST be an array of strings (can be empty if no risks identified)
-- generatedAt MUST be the current ISO-8601 timestamp (use the actual current time, NOT a placeholder)
+- Return only review and risks; the runner supplies identity, lineage and timestamp.
 `;
 
-export const ROLLOUT_REVIEWER_PROMPT_CONTRACT_VERSION = 'rollout-reviewer-output-v1.prompt.v1';
+export const ROLLOUT_REVIEWER_PROMPT_CONTRACT_VERSION = 'rollout-reviewer-output-v1.prompt.v2';
 
 /**
  * PRI-720 principle semantic mode (prompt/defer_archive standard topology):
@@ -136,7 +129,7 @@ PROTOCOL:
 CRITICAL: Your ENTIRE response must be ONLY the JSON object below. Do NOT include any text before or after the JSON. Do NOT wrap the JSON in markdown code fences. Do NOT add explanatory prose. Output the raw JSON object and nothing else.
 
 COMPLETE EXAMPLE OUTPUT (follow this exact structure):
-{"taskId":"task-123","sourceScribeArtifactId":"pi-art-scribe-001","review":{"decision":"approve_rollout","summary":"The principle faithfully captures the diagnosed failure and is safely scoped.","confidence":0.88,"requiredChanges":[],"rolloutRisks":["May trigger on adjacent shell tooling beyond the original evidence"],"safetyChecks":["Observe first activations for over-blocking","Owner can deactivate via Console if over-constraining"]},"sourceTrace":{"scribeArtifactId":"pi-art-scribe-001"},"risks":["Principle is derived from a single evidence session"],"generatedAt":"<current ISO-8601 timestamp>"}
+{"review":{"decision":"approve_rollout","summary":"The principle faithfully captures the diagnosed failure and is safely scoped.","confidence":0.88,"requiredChanges":[],"rolloutRisks":["May trigger on adjacent shell tooling beyond the original evidence"],"safetyChecks":["Observe first activations for over-blocking","Owner can deactivate via Console if over-constraining"]},"risks":["Principle is derived from a single evidence session"]}
 
 CONSTRAINTS:
 - Output ONLY valid JSON — no markdown, no explanatory text, no code fences, no prose before or after
@@ -148,12 +141,8 @@ CONSTRAINTS:
   * needs_revision → at least one concrete semantic fix naming what the Scribe must change (an empty array here is contradictory and rejected)
 - review.rolloutRisks MUST be an array of strings (can be empty)
 - review.safetyChecks MUST be an array of strings (can be empty)
-- sourceScribeArtifactId MUST be copied exactly from input.sourceScribeArtifactId (non-empty string)
-- sourceTrace.scribeArtifactId MUST be copied exactly from input.sourceScribeArtifactId
-- sourceTrace.evaluatorArtifactId / sourceTrace.artificerArtifactId MUST be OMITTED — no evaluator or artificer exists on this channel
-- sourceTrace.philosopherArtifactId / sourceTrace.dreamerArtifactId are optional — include only if available from the scribe artifact lineage
 - risks MUST be an array of strings (can be empty if no risks identified)
-- generatedAt MUST be the current ISO-8601 timestamp (use the actual current time, NOT a placeholder)
+- Return only review and risks; the runner supplies identity, lineage and timestamp.
 `;
 
 /**
@@ -173,7 +162,7 @@ CONSTRAINTS:
  * followed the old constraint (`needs_revision` + `[]`) would kill the
  * candidate outright. v3 makes the array decision-dependent.
  */
-const ROLLOUT_REVIEWER_PRINCIPLE_SEMANTIC_CONTRACT_VERSION = 'rollout-reviewer-output-v1.prompt.v3.principle-semantic';
+const ROLLOUT_REVIEWER_PRINCIPLE_SEMANTIC_CONTRACT_VERSION = 'rollout-reviewer-output-v1.prompt.v4.principle-semantic';
 
 export class RolloutReviewerPromptBuilder {
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this

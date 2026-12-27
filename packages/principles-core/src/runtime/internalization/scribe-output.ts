@@ -165,6 +165,11 @@ export const ScribeOutputV1Schema = Type.Object({
   ownerRequirementGaps: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 });
 
+/** Fresh model output; the trusted runner supplies lineage, trace and generation time. */
+export const ScribeModelOutputSchema = Type.Omit(
+  ScribeOutputV1Schema, ['taskId', 'sourcePhilosopherArtifactId', 'sourceTrace', 'generatedAt'],
+  { additionalProperties: false },
+);
 
 export interface ScribeValidationResult {
   readonly valid: boolean;

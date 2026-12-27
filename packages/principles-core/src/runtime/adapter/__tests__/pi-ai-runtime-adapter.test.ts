@@ -1346,8 +1346,6 @@ describe('PiAiRuntimeAdapter', () => {
     };
 
     const VALID_PHILOSOPHER_OUTPUT = {
-      taskId: 'task-philosopher-1',
-      sourceDreamerArtifactId: 'pi-art-dreamer-1',
       thesis: 'Error handling is essential for reliability',
       principleCandidate: {
         title: 'Always handle API errors',
@@ -1356,7 +1354,15 @@ describe('PiAiRuntimeAdapter', () => {
         confidence: 0.9,
       },
       risks: ['May add boilerplate'],
-      generatedAt: '2025-01-01T00:00:00.000Z',
+    };
+    const VALID_SCRIBE_OUTPUT = {
+      principleDraft: { title: 'Handle API errors', statement: 'Handle async errors explicitly',
+        rationale: 'Unhandled errors cascade', applicability: ['API calls'], antiPatterns: ['Ignoring failures'], confidence: 0.9 },
+      risks: ['May add boilerplate'],
+      intentContract: { ownerIntent: 'Prevent ignored errors', targetBehavior: 'Handle errors explicitly',
+        forbiddenBehavior: 'Ignore errors', evidenceSource: 'Source principle candidate', validationExpectation: 'Require explicit error handling' },
+      executionConditions: { version: 1, requiredFacts: [] },
+      ownerRequirementGaps: ['Owner requires retries; the evidence does not justify a retry policy.'],
     };
 
     it('validates dreamer-output with DreamerOutputV1Schema', async () => {
@@ -1383,7 +1389,7 @@ describe('PiAiRuntimeAdapter', () => {
       }))).rejects.toMatchObject({ category: 'output_invalid' });
     });
 
-    it('validates philosopher-output with PhilosopherOutputV1Schema', async () => {
+    it('validates philosopher-output without deterministic metadata', async () => {
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(VALID_PHILOSOPHER_OUTPUT)));
 
       const adapter = makeAdapter();
@@ -1393,7 +1399,45 @@ describe('PiAiRuntimeAdapter', () => {
       }));
 
       const output = await adapter.fetchOutput(handle.runId);
-      expect(output?.payload).toMatchObject({ thesis: 'Error handling is essential for reliability' });
+      expect(output?.payload).toEqual(VALID_PHILOSOPHER_OUTPUT);
+    });
+
+    it.each([
+      { ref: 'philosopher-output', raw: VALID_PHILOSOPHER_OUTPUT },
+      { ref: 'scribe-output', raw: VALID_SCRIBE_OUTPUT },
+    ])('$ref accepts semantic-only tool and JSON output, rejecting copied metadata', async ({ ref, raw }) => {
+      const toolName = `record_${ref.replaceAll('-', '_')}`;
+      mockComplete.mockResolvedValueOnce(makeAssistantMessage('', {
+        content: [{ type: 'toolCall', id: 'call-peer', name: toolName, arguments: raw }], stopReason: 'toolUse',
+      }));
+      const tool = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+      const toolHandle = await tool.startRun(makeStartRunInput({ outputSchemaRef: ref }));
+      expect((await tool.fetchOutput(toolHandle.runId))?.payload).toEqual(raw);
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+
+      mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(raw)));
+      const json = makeAdapter({ outputPathStrategy: 'json_mode_first' });
+      const jsonHandle = await json.startRun(makeStartRunInput({ outputSchemaRef: ref }));
+      expect((await json.fetchOutput(jsonHandle.runId))?.payload).toEqual(raw);
+      expect(mockComplete).toHaveBeenCalledTimes(2);
+
+      // A legacy-style echo must not be accepted at the fresh model boundary.
+      const unwanted = { ...raw, taskId: 'model-made-task', generatedAt: '2025-01-01T00:00:00.000Z',
+        ...(ref === 'scribe-output' ? { sourceTrace: { philosopherArtifactId: 'model-made' } } : { sourceDreamerArtifactId: 'model-made' }) };
+      mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(unwanted)));
+      const reject = makeAdapter({ outputPathStrategy: 'free_form_only', maxRepairAttempts: 0 });
+      await expect(reject.startRun(makeStartRunInput({ outputSchemaRef: ref })))
+        .rejects.toMatchObject({ category: 'output_invalid' });
+      expect(mockComplete).toHaveBeenCalledTimes(3);
+    });
+
+    it('rejects scribe missing its semantic execution conditions', async () => {
+      const { executionConditions: _conditions, ...invalid } = VALID_SCRIBE_OUTPUT;
+      mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(invalid)));
+      const adapter = makeAdapter({ maxRepairAttempts: 0 });
+      await expect(adapter.startRun(makeStartRunInput({ outputSchemaRef: 'scribe-output' })))
+        .rejects.toMatchObject({ category: 'output_invalid' });
+      expect(mockComplete).toHaveBeenCalledTimes(1);
     });
 
     it('rejects invalid philosopher output with output_invalid', async () => {
@@ -1421,7 +1465,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('full final V2 schema rejects a raw Stage C response without copied A/B fields', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(decision)));
       const adapter = makeAdapter({ maxRepairAttempts: 0 });
       await expect(adapter.startRun(makeStartRunInput({ outputSchemaRef: 'diagnostician-output' })))
@@ -1430,7 +1474,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('accepts the Stage C decision without upstream echoes in one real adapter request', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(decision)));
       const adapter = makeAdapter({ maxRepairAttempts: 0 });
       const handle = await adapter.startRun(makeStartRunInput({ outputSchemaRef: 'diag-router-output' }));
@@ -1439,13 +1483,14 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it.each([
+      ['mistyped upstream diagnosis ID', (decision: Record<string, unknown>) => { decision.diagnosisId = 'diag-test-2'; }],
       ['model decision omitted', (decision: Record<string, unknown>) => { delete decision.summary; }],
       ['recommendation omitted', (decision: Record<string, unknown>) => { delete decision.recommendations; }],
       ['fabricated upstream evidence', (decision: Record<string, unknown>) => { decision.evidence = [{ sourceRef: 'fabricated', note: 'fabricated' }]; }],
       ['wrong authority field', (decision: Record<string, unknown>) => { decision.confidence = 1; }],
       ['missing rule association', (decision: Record<string, unknown>) => { decision.recommendations = [{ kind: 'rule', description: 'missing link', recommendationRef: 'rule-1', triggerPattern: 'pattern', action: 'inspect' }]; }],
     ] as const)('rejects a malformed Stage C response: %s', async (_case, mutate) => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...rest } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...rest } = VALID_DIAGNOSIS;
       const decision: Record<string, unknown> = { ...rest };
       mutate(decision);
       mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(decision)));
@@ -2481,7 +2526,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('Stage C slim decision uses the actual narrower tool-call schema in one request', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValueOnce(makeToolCallResponse(decision, 'record_diag_router_output'));
       const adapter = makeAdapter({ outputPathStrategy: 'tool_call_first' });
       const handle = await adapter.startRun(makeToolCallInput({ outputSchemaRef: 'diag-router-output' }));
@@ -2650,7 +2695,7 @@ describe('PiAiRuntimeAdapter', () => {
     });
 
     it('Stage C slim decision succeeds in JSON-mode without fallback or repair', async () => {
-      const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
+      const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = VALID_DIAGNOSIS;
       mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(decision)));
       const adapter = makeAdapter({ outputPathStrategy: 'json_mode_first' });
       const handle = await adapter.startRun(makeJsonModeInput({ outputSchemaRef: 'diag-router-output' }));

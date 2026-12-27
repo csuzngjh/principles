@@ -22,12 +22,12 @@ import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema } from '../diagnost
 import { DiagRootCauseOutputV1Schema } from '../diagnostician/diag-rootcause-output.js';
 import { DiagDistillerOutputV1Schema } from '../diagnostician/diag-distiller-output.js';
 import { DreamerModelOutputSchema } from '../internalization/dreamer-output.js';
-import { PhilosopherOutputV1Schema } from '../internalization/philosopher-output.js';
-import { ScribeOutputV1Schema } from '../internalization/scribe-output.js';
+import { PhilosopherModelOutputSchema } from '../internalization/philosopher-output.js';
+import { ScribeModelOutputSchema } from '../internalization/scribe-output.js';
 import { ArtificerPolicyGenerationOutputSchema } from '../internalization/artificer-policy-generation.js';
 import { PolicyRefinerOutputSchema } from '../internalization/rule-policy/policy-refiner.js';
 import { EvaluatorOutputV1Schema } from '../internalization/evaluator-output.js';
-import { RolloutReviewerOutputV1Schema } from '../internalization/rollout-reviewer-output.js';
+import { RolloutReviewerModelOutputSchema } from '../internalization/rollout-reviewer-output.js';
 import { CorrectionObserverOutputV1Schema } from '../observer/correction-observer.js';
 import { SignalClassificationOutputV2Schema } from '../signal-collector/types.js';
 import { ReuseEvaluationOutputV1Schema } from '../principle-reuse/reuse-evaluation-output.js';
@@ -53,12 +53,12 @@ export const OUTPUT_SCHEMA_REGISTRY: ReadonlyMap<string, TSchema> = new Map<stri
   ['diag-rootcause-output', DiagRootCauseOutputV1Schema],
   ['diag-distiller-output', DiagDistillerOutputV1Schema],
   ['dreamer-output', DreamerModelOutputSchema],
-  ['philosopher-output', PhilosopherOutputV1Schema],
-  ['scribe-output', ScribeOutputV1Schema],
+  ['philosopher-output', PhilosopherModelOutputSchema],
+  ['scribe-output', ScribeModelOutputSchema],
   ['artificer-policy-output', ArtificerPolicyGenerationOutputSchema],
   ['policy-refiner-output', PolicyRefinerOutputSchema],
   ['evaluator-output', EvaluatorOutputV1Schema],
-  ['rollout-reviewer-output', RolloutReviewerOutputV1Schema],
+  ['rollout-reviewer-output', RolloutReviewerModelOutputSchema],
   ['correction-observer-output', CorrectionObserverOutputV1Schema],
   ['signal-classification-output', SignalClassificationOutputV2Schema],
   // PRI-917 v0.3.2: the Semantic Reuse Evaluation Capability's proposal contract
