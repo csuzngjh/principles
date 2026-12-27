@@ -6,7 +6,7 @@ import type {
   StartRunInput,
 } from '../runtime-protocol.js';
 import type { PeerRunnerTelemetryEmitter } from '../runner/peer-runner-types.js';
-import type { RolloutReviewerOutputV1, RolloutReviewerValidator, RolloutReviewMode } from './rollout-reviewer-output.js';
+import type { RolloutReviewerModelOutput, RolloutReviewerOutputV1, RolloutReviewerSourceTrace, RolloutReviewerValidator, RolloutReviewMode } from './rollout-reviewer-output.js';
 import type { PIArtifactStore } from './pi-artifact.js';
 import type { TaskRecord } from '../task-status.js';
 import { leaseFenceOf, type LeaseFence } from '../store/lifecycle/lease-fence.js';
@@ -27,7 +27,7 @@ import {
 } from './owner-review.js';
 import { RunnerPhase } from '../runner/runner-phase.js';
 import { RolloutReviewerPromptBuilder } from './rollout-reviewer-prompt-builder.js';
-import { reconcileLineageEcho, type PITaskRecord } from './peer-runner-contracts.js';
+import type { PITaskRecord } from './peer-runner-contracts.js';
 import { checkRuleActivationContent } from './rule-activation-contract.js';
 import type { OutputLanguage } from '../language-directive.js';
 // PRI-1301 (SPEC-PD-PIPELINE-SPINE-001 去重收编): 修订目标解析的唯一权威
@@ -334,7 +334,7 @@ export class RolloutReviewerRunner {
       const storeRunId = this.requireExecutionRunId();
 
       this.phase = RunnerPhase.BuildingContext;
-      const { contextHash, sourceArtifact, sourceArtifactId, reviewMode } = await this.buildContext(taskId);
+      const { contextHash, sourceArtifact, sourceArtifactId, sourceLineageIds, reviewMode } = await this.buildContext(taskId);
 
       if (!sourceArtifact || !sourceArtifactId) {
         return this.retryOrFail({
@@ -350,7 +350,10 @@ export class RolloutReviewerRunner {
       this.emitRolloutReviewerEvent('rollout_reviewer_context_built', taskId, { contextHash, reviewMode });
 
       this.phase = RunnerPhase.Invoking;
-      const runHandle = await this.invokeRuntime({ taskId, contextHash, sourceArtifact, sourceArtifactId, reviewMode });
+      let parsedSourceArtifact: unknown;
+      try { parsedSourceArtifact = JSON.parse(sourceArtifact); }
+      catch { parsedSourceArtifact = sourceArtifact; }
+      const runHandle = await this.invokeRuntime({ taskId, contextHash, parsedSourceArtifact, sourceArtifactId, reviewMode });
 
       this.emitRolloutReviewerEvent('rollout_reviewer_run_started', taskId, {
         runtimeKind: this.resolvedOptions.runtimeKind,
@@ -364,22 +367,19 @@ export class RolloutReviewerRunner {
       }
 
       this.phase = RunnerPhase.FetchingOutput;
-      const output = await this.fetchAndParseOutput(runHandle.runId);
-
-      // Lineage echo reconciliation (PRI-272 / ERR-004 / ERR-008 class):
-      // taskId and the mode-specific source artifact id are runner-owned
-      // lineage metadata whose authoritative sources are the task record and
-      // the artifact store read in buildContext(). LLMs routinely truncate or
-      // alter long IDs when echoing them back, and a mismatch fails
-      // validation as output_invalid — a permanent error with no retry —
-      // dead-ending the candidate before it can reach the approval queue.
-      // Overwrite the echoed lineage with the authoritative values before
-      // validation; emit telemetry whenever an echo differed so the
-      // correction rate stays observable (rc-9-no-silent-fallback).
-      this.reconcileLineageEcho(taskId, output, {
-        authoritativeSourceArtifactId: sourceArtifactId,
-        reviewMode,
-      });
+      const modelOutput = await this.fetchAndParseOutput(runHandle.runId);
+      // The model judges; identity and time belong to this execution and the
+      // exact artifact read in buildContext. Never echo model-supplied lineage.
+      const output: RolloutReviewerOutputV1 = {
+        taskId,
+        ...(reviewMode === 'principle_semantic'
+          ? { sourceScribeArtifactId: sourceArtifactId }
+          : { sourceEvaluatorArtifactId: sourceArtifactId }),
+        review: modelOutput.review,
+        sourceTrace: RolloutReviewerRunner.buildSourceTrace(reviewMode, sourceArtifactId, parsedSourceArtifact, sourceLineageIds),
+        risks: modelOutput.risks,
+        generatedAt: new Date().toISOString(),
+      };
 
       this.phase = RunnerPhase.Validating;
       const validationResult = await this.validator.validate(output, taskId, {
@@ -418,61 +418,46 @@ export class RolloutReviewerRunner {
   }
 
   /**
-   * Reconcile LLM-echoed lineage fields with the runner-owned authoritative
-   * values via the shared lineage echo gate (PRI-541, see
-   * peer-runner-contracts.ts). Thin wrapper: this runner does not extend
-   * BasePeerRunner, so it calls the shared helper directly and emits its own
-   * telemetry (no automatic runnerName prefix).
-   *
-   * The prompt asks the model to copy taskId / the mode-specific source
-   * artifact id / its sourceTrace counterpart verbatim, but long artifact IDs
-   * are routinely truncated or altered on echo. Because a mismatch is
-   * classified output_invalid (a permanent error — no retry), a bad echo
-   * permanently blocks the candidate from reaching the approval queue.
-   * Lineage is runner-owned metadata (rc-6): the authoritative values come
-   * from the task record and the artifact store read in buildContext().
-   * PRI-720: in principle semantic mode the reviewed source is the scribe
-   * artifact, so the reconciled fields are sourceScribeArtifactId /
-   * sourceTrace.scribeArtifactId.
-   *
-   * Whenever an echo differed (or sourceTrace was missing), a
-   * rollout_reviewer_lineage_echo_corrected telemetry event is emitted so
-   * the correction rate stays observable (rc-9-no-silent-fallback).
+   * Preserve optional ancestry only when the selected artifact's trace agrees
+   * with its stored lineage. Unconfirmed/missing ids are not filled in. The
+   * semantic channel never invents evaluator or artificer ancestry.
    */
-  private reconcileLineageEcho(
-    taskId: string,
-    output: RolloutReviewerOutputV1,
-    params: { authoritativeSourceArtifactId: string; reviewMode: RolloutReviewMode },
-  ): void {
-    const principleSemantic = params.reviewMode === 'principle_semantic';
-    const correctedFields = reconcileLineageEcho(output, {
-      topFields: [
-        { field: 'taskId', authoritativeValue: taskId },
-        principleSemantic
-          ? { field: 'sourceScribeArtifactId', authoritativeValue: params.authoritativeSourceArtifactId }
-          : { field: 'sourceEvaluatorArtifactId', authoritativeValue: params.authoritativeSourceArtifactId },
-      ],
-      trace: {
-        traceField: 'sourceTrace',
-        fields: [principleSemantic
-          ? { field: 'scribeArtifactId', authoritativeValue: params.authoritativeSourceArtifactId }
-          : { field: 'evaluatorArtifactId', authoritativeValue: params.authoritativeSourceArtifactId }],
-      },
-    });
-
-    if (correctedFields.length > 0) {
-      this.emitRolloutReviewerEvent('rollout_reviewer_lineage_echo_corrected', taskId, {
-        correctedFields,
-        authoritativeSourceArtifactId: params.authoritativeSourceArtifactId,
-        reviewMode: params.reviewMode,
-      });
+  private static buildSourceTrace(
+    reviewMode: RolloutReviewMode,
+    sourceArtifactId: string,
+    sourceArtifact: unknown,
+    sourceLineageIds: readonly string[],
+  ): RolloutReviewerSourceTrace {
+    const trace: unknown = typeof sourceArtifact === 'object' && sourceArtifact !== null
+      ? Reflect.get(sourceArtifact, 'sourceTrace') : undefined;
+    const confirmed = (field: keyof RolloutReviewerSourceTrace): string | undefined => {
+      const value: unknown = typeof trace === 'object' && trace !== null ? Reflect.get(trace, field) : undefined;
+      return typeof value === 'string' && value.trim() !== '' && sourceLineageIds.includes(value) ? value : undefined;
+    };
+    const philosopherArtifactId = confirmed('philosopherArtifactId');
+    const dreamerArtifactId = confirmed('dreamerArtifactId');
+    const ancestors = {
+      ...(philosopherArtifactId !== undefined ? { philosopherArtifactId } : {}),
+      ...(dreamerArtifactId !== undefined ? { dreamerArtifactId } : {}),
+    };
+    if (reviewMode === 'principle_semantic') {
+      return { ...ancestors, scribeArtifactId: sourceArtifactId };
     }
+    const artificerArtifactId = confirmed('artificerArtifactId');
+    const scribeArtifactId = confirmed('scribeArtifactId');
+    return {
+      ...ancestors,
+      evaluatorArtifactId: sourceArtifactId,
+      ...(artificerArtifactId !== undefined ? { artificerArtifactId } : {}),
+      ...(scribeArtifactId !== undefined ? { scribeArtifactId } : {}),
+    };
   }
 
   private async buildContext(taskId: string): Promise<{
     contextHash: string;
     sourceArtifact: string | null;
     sourceArtifactId: string | null;
+    sourceLineageIds: readonly string[];
     reviewMode: RolloutReviewMode;
   }> {
     const task = await this.stateManager.getTask(taskId);
@@ -486,7 +471,7 @@ export class RolloutReviewerRunner {
     if (deps.length === 0) {
       const emptyMode = resolveRolloutReviewMode(piTask?.channel, piTask?.pipelineMode);
       this.emitRolloutReviewerEvent('rollout_reviewer_no_dependencies', taskId, { reviewMode: emptyMode });
-      return { contextHash: 'empty', sourceArtifact: null, sourceArtifactId: null, reviewMode: emptyMode };
+      return { contextHash: 'empty', sourceArtifact: null, sourceArtifactId: null, sourceLineageIds: [], reviewMode: emptyMode };
     }
 
     // Fetch dep tasks once; the review mode is structural (PRI-720/AC12):
@@ -533,6 +518,7 @@ export class RolloutReviewerRunner {
           contextHash: RolloutReviewerRunner.hashContextRefs([firstArtifact.artifactId]),
           sourceArtifact: firstArtifact.contentJson,
           sourceArtifactId: firstArtifact.artifactId,
+          sourceLineageIds: firstArtifact.lineageArtifactIds,
           reviewMode,
         };
       }
@@ -543,7 +529,7 @@ export class RolloutReviewerRunner {
     } else {
       this.emitRolloutReviewerEvent('rollout_reviewer_no_evaluator_artifact', taskId, { reviewMode });
     }
-    return { contextHash: 'empty', sourceArtifact: null, sourceArtifactId: null, reviewMode };
+    return { contextHash: 'empty', sourceArtifact: null, sourceArtifactId: null, sourceLineageIds: [], reviewMode };
   }
 
   private static hashContextRefs(refs: readonly string[]): string {
@@ -573,27 +559,18 @@ export class RolloutReviewerRunner {
   private async invokeRuntime(params: {
     taskId: string;
     contextHash: string;
-    sourceArtifact: string | null;
+    parsedSourceArtifact: unknown;
     sourceArtifactId: string;
     reviewMode: RolloutReviewMode;
   }): Promise<RunHandle> {
-    let parsedSourceArtifact: unknown = null;
-    if (params.sourceArtifact) {
-      try {
-        parsedSourceArtifact = JSON.parse(params.sourceArtifact);
-      } catch {
-        parsedSourceArtifact = params.sourceArtifact;
-      }
-    }
-
     const builder = new RolloutReviewerPromptBuilder();
     const { message, systemPrompt } = builder.buildPrompt({
       taskId: params.taskId,
       contextHash: params.contextHash,
       reviewMode: params.reviewMode,
       ...(params.reviewMode === 'principle_semantic'
-        ? { sourceScribeArtifactId: params.sourceArtifactId, scribeArtifact: parsedSourceArtifact }
-        : { sourceEvaluatorArtifactId: params.sourceArtifactId, evaluatorArtifact: parsedSourceArtifact }),
+        ? { sourceScribeArtifactId: params.sourceArtifactId, scribeArtifact: params.parsedSourceArtifact }
+        : { sourceEvaluatorArtifactId: params.sourceArtifactId, evaluatorArtifact: params.parsedSourceArtifact }),
       // PRI-714: language directive for review fields (undefined = none).
       outputLanguage: this.resolvedOptions.outputLanguage,
     });
@@ -650,7 +627,7 @@ export class RolloutReviewerRunner {
     return remaining;
   }
 
-  private async fetchAndParseOutput(runId: string): Promise<RolloutReviewerOutputV1> {
+  private async fetchAndParseOutput(runId: string): Promise<RolloutReviewerModelOutput> {
     const result = await this.runtimeAdapter.fetchOutput(runId);
     if (!result || !result.payload) {
       throw new PDRuntimeError('output_invalid', `No output available for run ${runId}`);
@@ -662,7 +639,9 @@ export class RolloutReviewerRunner {
     if (typeof payload.review !== 'object' || payload.review === null) {
       throw new PDRuntimeError('output_invalid', `Output payload missing review object for run ${runId}`);
     }
-    return result.payload as RolloutReviewerOutputV1;
+    // Final semantic validator checks the model fields before persistence.
+    const modelOutput = result.payload as RolloutReviewerModelOutput;
+    return { review: modelOutput.review, risks: modelOutput.risks };
   }
 
   private async succeedTask(ctx: SucceedContext): Promise<RolloutReviewerRunnerResult> {
