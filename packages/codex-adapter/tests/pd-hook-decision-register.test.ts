@@ -185,6 +185,8 @@ describe('Codex decision registration adapter (M4)', () => {
     const ctxDisabled = additionalContextOf(resDisabled.stdout) ?? '';
     expect(ctxEnabled).toContain('动手之前，先判断当前情况属于哪一类');
     expect(ctxDisabled).toContain('动手之前，先判断当前情况属于哪一类');
+    expect(ctxEnabled).toMatch(/若当前工具列表有决策登记工具|if the PD decision registration tool is available/);
+    expect(ctxDisabled).not.toMatch(/若当前工具列表有决策登记工具|if the PD decision registration tool is available/);
     expect(ctxEnabled).not.toContain('pd_register_decision');
     expect(ctxDisabled).not.toContain('pd_register_decision');
   });

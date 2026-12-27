@@ -1148,22 +1148,20 @@ export function renderSituationGuidance(args: SituationGuidanceArgs): string {
   const rules = args.livePromptLines.map(plain).filter((line) => line.length > 0);
   const head = en ? SITUATION_EN_HEAD : SITUATION_ZH_HEAD;
   const toolState = args.decisionToolState;
-  // OpenClaw's before_prompt_build does not reveal the current tool list.
-  // Keep that stage unknown; an eligible live rule only justifies conditional
-  // guidance to use the tool if it is actually in this turn's tool list.
-  const conditionalOpenClaw = toolState?.hostKind === 'openclaw'
-    && toolState.capabilityStage === 'unknown' && rules.length > 0;
+  // Prompt hooks cannot prove which tools reached the model this turn.
+  const conditionalHint = toolState?.capabilityStage === 'unknown' && rules.length > 0
+    && (toolState.hostKind === 'openclaw' || toolState.hostKind === 'codex' || toolState.hostKind === 'workbuddy');
   const guidance = toolState?.enabled === true && toolState.capabilityStage === 'listed'
     ? (en
       ? 'Check the requested deliverable and current authority. For a consequential choice or required evidence, call pd_register_decision before acting to record the choice and basis, and inspect any gaps in the receipt. Routine tasks need no registration. Registration grants no permission.'
       : '先核对本次交付和授权。遇到影响下一步的取舍或确有登记要求时，行动前调用 pd_register_decision 提交选择和依据，并按回执核对缺口；例行任务无需登记。登记不授予权限。')
-    : toolState?.enabled === true && (toolState.capabilityStage === 'discoverable' || conditionalOpenClaw)
+    : toolState?.enabled === true && (toolState.capabilityStage === 'discoverable' || conditionalHint)
       ? (en
         ? 'Check the requested deliverable and current authority. For a consequential choice or required evidence, if the PD decision registration tool is available in your current tool list, record the choice and basis before acting and inspect any gaps in the receipt.'
-          + (conditionalOpenClaw ? ' Routine tasks need no registration. If the tool is not listed, continue permitted work and report any real blocker.' : '')
+          + (conditionalHint ? ' Routine tasks need no registration. If the tool is not listed, continue permitted work and report any real blocker.' : '')
           + ' Registration grants no permission.'
         : '先核对本次交付和授权。遇到影响下一步的取舍或确有登记要求时，若当前工具列表有决策登记工具，行动前提交选择和依据并按回执核对缺口。'
-          + (conditionalOpenClaw ? '例行任务无需登记。若当前工具未列出，继续已获准的工作并如实说明实际阻塞。' : '')
+          + (conditionalHint ? '例行任务无需登记。若当前工具未列出，继续已获准的工作并如实说明实际阻塞。' : '')
           + '登记不授予权限。')
       : (en
         ? 'Check the requested deliverable and current authority. Clarify the trade-off and basis before consequential actions, continue permitted work, and report any real blocker. Registration grants no permission.'
