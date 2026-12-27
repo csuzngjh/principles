@@ -991,7 +991,11 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       const bridge=new PainSignalBridge({stateManager,runner:{run:async()=>{throw Error('must not rediagnose')}},intakeService:intake,ledgerAdapter:adapter,autoIntakeEnabled:true});
       const initial=await intake.intake(candidateId);
       if(mode==='pending-evidence'){
-        expect(initial).toMatchObject({outcome:'ledger_entry',written:false,deduplicatedAgainst:p.id});
+        // B1 now bypasses semantic scoring on an exact match (#3306), but
+        // the same durable evidence still exists before worker consumption.
+        expect(initial).toMatchObject({outcome:'refused',reason:'reuse_selected',selectedPrincipleId:p.id});
+        expect(calls).toBe(0);
+        expect((await stateManager.getCandidate(candidateId))?.status).toBe('pending');
         expect(loadLedger(stateDir).tree.principles[p.id]?.reuseEvidence).toHaveLength(1);
       } else {
         expect(initial).toMatchObject({outcome:'refused',reason:'reuse_pending_owner'});
@@ -1021,7 +1025,7 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       expect(read.candidateOutcomes?.[0]?.reason).toBe(expected);
       expect(read.message).not.toContain('Task already succeeded');
       if(mode==='persisted-refusal')expect(read.candidateOutcomes?.[0]).toMatchObject({decision:'needs_evidence',nextAction:'attach_resolvable_real_behavior_sources_or_narrow_the_claim_scope'});
-      expect(calls).toBe(1);
+      expect(calls).toBe(mode==='pending-evidence'?0:1);
       expect(await stateManager.getAdmissionDocument(candidateId)).toEqual(before);
       expect(await stateManager.getCandidate(candidateId)).toEqual(stateBefore);
       expect(ledgerBytes()).toBe(ledgerBefore);
