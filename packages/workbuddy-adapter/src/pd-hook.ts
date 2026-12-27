@@ -465,7 +465,8 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         workspaceDir: resolution.workspaceDir,
         hostKind: 'workbuddy',
         locale: 'zh-CN',
-        decisionToolCapabilityStage: isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'workbuddy') ? 'listed' : 'unknown',
+        // Configuration cannot attest the model-visible tool list.
+        decisionToolCapabilityStage: 'unknown',
         warn: (message) => process.stderr.write(`${message}
 `),
       })?.text;
@@ -808,13 +809,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
               try {
                 connection = new SqliteConnection({ workspaceDir: resolution.workspaceDir, readonly: false, bootstrapIfMissing: false });
                 const callId = event.context.toolCallId;
-                const invocationKey = digestDecisionRegistrationInput([
-                  'workbuddy',
-                  resolution.workspaceDir,
-                  event.context.sessionId,
-                  '',
-                  callId,
-                ]);
+                const invocationKey = attested.attestation.key;
                 const finalReceipt = await registerModeDeclaration({
                   connection,
                   governanceWorkspace: resolution.workspaceDir,
@@ -826,6 +821,13 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
                   source: { invocationKey, requestDigest: expectedDigest },
                   stillAuthorized: () => {
                     if (!isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'workbuddy')) return false;
+                    if (Date.now() >= expiryMs) return false;
+                    const current = readHostDecisionAttestation({
+                      governanceWorkspace: resolution.workspaceDir, host: 'workbuddy',
+                      sessionId: event.context.sessionId, callId, request: event.context.toolInput,
+                    });
+                    if (current.status !== 'attested' || current.attestation.key !== invocationKey
+                      || current.attestation.projectRoot !== canonicalProjectRoot) return false;
                     const latest = loadPdConfigForPlugin(resolution.workspaceDir);
                     return latest.ok && computeFeatureFlagsFromConfig(latest.effective).flags.host_identity_minimal_metadata?.enabled === true;
                   },

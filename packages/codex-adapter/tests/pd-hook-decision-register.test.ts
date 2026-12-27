@@ -148,7 +148,7 @@ describe('Codex decision registration adapter (M4)', () => {
     expect(result.stderr.some((line) => line.includes('pain_receipt_'))).toBe(false);
   });
 
-  it('passes decisionToolCapabilityStage=listed when enabled and unknown when disabled on UserPromptSubmit', async () => {
+  it('does not infer tool listing from configuration on UserPromptSubmit', async () => {
     const enabled = createCodexWorkspace({ enableDecisionHost: true, enableMetadata: true });
     const connEnabled = new SqliteConnection(enabled.root);
     try {
@@ -185,7 +185,7 @@ describe('Codex decision registration adapter (M4)', () => {
     const ctxDisabled = additionalContextOf(resDisabled.stdout) ?? '';
     expect(ctxEnabled).toContain('动手之前，先判断当前情况属于哪一类');
     expect(ctxDisabled).toContain('动手之前，先判断当前情况属于哪一类');
-    expect(ctxEnabled).toContain('pd_register_decision');
+    expect(ctxEnabled).not.toContain('pd_register_decision');
     expect(ctxDisabled).not.toContain('pd_register_decision');
   });
 });

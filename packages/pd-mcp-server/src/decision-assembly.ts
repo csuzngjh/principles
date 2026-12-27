@@ -63,7 +63,6 @@ export interface DecisionAssemblyResult {
   readonly errorCount?: number;
 }
 
-const DEFAULT_INSTANCE_ID = 'installation';
 const FALLBACK_TURN_ID = 'no_turn';
 const SAFE_REASON_RE = /^[a-z_]{1,80}$/;
 
@@ -207,6 +206,7 @@ export function assembleDecisionCapability(
     input: unknown;
     meta: unknown;
     signal: AbortSignal;
+    invocationKey: string;
     projectRoot: string;
     sessionId: string;
     turnId: string;
@@ -215,13 +215,21 @@ export function assembleDecisionCapability(
     let crossCheckRefusal = false;
     const raw = await withWorkspaceConnection(workspaceDir, async (connection) => {
       const capability = createDecisionRegistrationCapability(connection, host, () => ({
-        instanceId: DEFAULT_INSTANCE_ID,
+        invocationKey: params.invocationKey,
         projectRoot: params.projectRoot,
         sessionId: params.sessionId,
         turnId: params.turnId,
         callId: params.callId,
-        stillAuthorized: () =>
-          isDecisionRegistrationEnabledForHost(workspaceDir, host) && isMinimalMetadataGranted(workspaceDir),
+        stillAuthorized: () => {
+          if (!isDecisionRegistrationEnabledForHost(workspaceDir, host) || !isMinimalMetadataGranted(workspaceDir)) return false;
+          const current = readHostDecisionAttestation({
+            governanceWorkspace: workspaceDir, host, sessionId: params.sessionId,
+            ...(host === 'codex' ? { turnId: params.turnId } : {}),
+            callId: params.callId, request: params.input,
+          });
+          return current.status === 'attested' && current.attestation.key === params.invocationKey
+            && current.attestation.projectRoot === params.projectRoot;
+        },
         async crossCheck(declaration) {
           const trajectoryRead = computeCrossCheckFromTrajectory({
             governanceWorkspace: workspaceDir,
@@ -285,6 +293,7 @@ export function assembleDecisionCapability(
           input,
           meta,
           signal,
+          invocationKey: attested.attestation.key,
           projectRoot: attested.attestation.projectRoot,
           sessionId: invocation.threadId,
           turnId: invocation.turnId,
@@ -308,7 +317,8 @@ export function assembleDecisionCapability(
           governanceWorkspace: workspaceDir,
           host,
           sessionId,
-          ...(submissionTurnId === undefined ? {} : { turnId: submissionTurnId }),
+          // Both native hooks attest at session + physical tool-call granularity.
+          // A transport-only turn id must not change the hook lookup key.
           callId: toolCallId,
           request: input,
         });
@@ -319,6 +329,7 @@ export function assembleDecisionCapability(
           input,
           meta,
           signal,
+          invocationKey: attested.attestation.key,
           projectRoot: attested.attestation.projectRoot,
           sessionId,
           turnId: submissionTurnId ?? FALLBACK_TURN_ID,

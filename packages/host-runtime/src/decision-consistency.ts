@@ -36,7 +36,8 @@ import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes, rulePolicyHostCapabilit
 import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
 import { readPolicyReplayTrajectoryRows, type PolicyReplayTrajectoryRow } from './rule-policy-replay-evidence.js';
 
-const WINDOW_ACTION_LIMIT = 20;
+const WINDOW_ACTION_LIMIT = 20; // preview only
+const EVALUATION_ACTION_LIMIT = 1_000;
 const TRAJECTORY_PAGE_SIZE = 50;
 const TRAJECTORY_MAX_FETCH_PAGES = 20;
 const MAX_ASSOCIATED_LINEAGES = 10;
@@ -152,6 +153,7 @@ export interface EvaluateDecisionConsistencyInput {
   declaration: DecisionChainDeclarationInput;
   /** Optional pre-loaded trajectory rows (skips opening trajectory.db). */
   trajectoryRows?: readonly PolicyReplayTrajectoryRow[];
+  sourceTruncated?: boolean;
   /** Optional governance state.db connection (used to check design_gate_declarations for await_owner). */
   governanceDb?: SqliteConnection;
   /** Optional tool semantics registry (resolved from workspaceDir when omitted). */
@@ -353,6 +355,7 @@ function readDeclarationWindowTrajectoryRows(input: {
   nextDeclarationRecordedAt?: string | null;
   decisionPointAtMs?: number;
   limit: number;
+  onTruncated: () => void;
 }): PolicyReplayTrajectoryRow[] {
   const recordedAtMs = parseTimestampMs(input.declaration.recordedAt);
   if (recordedAtMs === null) return [];
@@ -399,6 +402,7 @@ function readDeclarationWindowTrajectoryRows(input: {
 
     if (retainedCount > input.limit) break;
     if (page.length < TRAJECTORY_PAGE_SIZE) break;
+    if (pageIndex + 1 === TRAJECTORY_MAX_FETCH_PAGES) input.onTruncated();
     const last = page[page.length - 1];
     if (last === undefined) break;
     afterCursor = { createdAt: last.createdAt, id: last.id };
@@ -847,6 +851,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   }
   const decisionPointAtMs = parsedDecisionPointAt ?? undefined;
 
+  let sourceTruncated = input.sourceTruncated === true;
   let rows: readonly PolicyReplayTrajectoryRow[];
   if (input.trajectoryRows !== undefined) {
     rows = decisionPointAtMs === undefined
@@ -858,6 +863,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   } else {
     try {
       rows = readDeclarationWindowTrajectoryRows({
+        onTruncated: () => { sourceTruncated = true; },
         workspaceDir: input.workspaceDir,
         declaration,
         registry,
@@ -865,7 +871,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
         trustedPdBinaries: input.trustedPdBinaries,
         nextDeclarationRecordedAt: input.nextDeclarationRecordedAt,
         decisionPointAtMs,
-        limit: WINDOW_ACTION_LIMIT,
+        limit: EVALUATION_ACTION_LIMIT,
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -886,12 +892,12 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
     registry,
     exemptPrefixes,
     platform,
-    limit: WINDOW_ACTION_LIMIT + 1,
+    limit: EVALUATION_ACTION_LIMIT + 1,
     trustedPdBinaries: input.trustedPdBinaries,
   });
-  const windowTruncated = windowActionsWithLookahead.length > WINDOW_ACTION_LIMIT;
+  const windowTruncated = sourceTruncated || windowActionsWithLookahead.length > EVALUATION_ACTION_LIMIT;
   const windowActions = windowTruncated
-    ? windowActionsWithLookahead.slice(0, WINDOW_ACTION_LIMIT)
+    ? windowActionsWithLookahead.slice(0, EVALUATION_ACTION_LIMIT)
     : windowActionsWithLookahead;
 
   const hasTaskAction = windowActions.some((action) => !action.isRecoveryControl);
@@ -901,6 +907,9 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
     windowTruncated,
     choiceEvidence: deriveChoiceEvidenceStatus(declaration.declaration, hasTaskAction),
   };
+  const finishWindow = (unproven: boolean) => windowTruncated
+    ? buildResult({ base: withCount, status: 'trajectory_unavailable', unavailableReason: 'evaluation_limit_reached' })
+    : buildResult({ base: withCount, status: unproven ? 'unproven_target' : 'consistent' });
   if (!hasTaskAction) {
     return buildResult({ base: withCount, status: 'trajectory_unavailable', unavailableReason: 'no_observed_task_action' });
   }
@@ -948,7 +957,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
         });
       }
     }
-    return buildResult({ base: withCount, status: sawUnproven ? 'unproven_target' : 'consistent' });
+    return finishWindow(sawUnproven);
   }
 
   if (derivedPosture === 'scoped_write') {
@@ -987,7 +996,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
         }
       }
     }
-    return buildResult({ base: withCount, status: sawUnproven ? 'unproven_target' : 'consistent' });
+    return finishWindow(sawUnproven);
   }
 
   // derivedPosture === 'read_only'
@@ -1029,7 +1038,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
       });
     }
   }
-  return buildResult({ base: withCount, status: sawUnproven ? 'unproven_target' : 'consistent' });
+  return finishWindow(sawUnproven);
 }
 
 /**
@@ -1077,6 +1086,7 @@ export function collectDecisionChainEvidenceForDiagnosis(
   }
 
   let { registry } = input;
+  let sourceTruncated = false;
   let boundedTrajectoryRows: readonly PolicyReplayTrajectoryRow[] | undefined;
   let trajectoryUnavailableReason: string | undefined;
   if (input.trajectoryRows !== undefined) {
@@ -1096,13 +1106,14 @@ export function collectDecisionChainEvidenceForDiagnosis(
     if (registry !== undefined) {
       try {
         boundedTrajectoryRows = readDeclarationWindowTrajectoryRows({
+          onTruncated: () => { sourceTruncated = true; },
           workspaceDir: input.workspaceDir,
           declaration: latest,
           registry,
           platform,
           trustedPdBinaries: input.trustedPdBinaries,
           decisionPointAtMs,
-          limit: WINDOW_ACTION_LIMIT,
+          limit: EVALUATION_ACTION_LIMIT,
         });
       } catch (error) {
         trajectoryUnavailableReason = error instanceof Error ? error.message : String(error);
@@ -1137,7 +1148,7 @@ export function collectDecisionChainEvidenceForDiagnosis(
         declaration: latest.declaration,
         crossCheck: latest.crossCheck,
       },
-      ...(boundedTrajectoryRows === undefined ? {} : { trajectoryRows: boundedTrajectoryRows }),
+      ...(boundedTrajectoryRows === undefined ? {} : { trajectoryRows: boundedTrajectoryRows, sourceTruncated }),
       governanceDb: input.governanceDb,
       registry,
       decisionPointAt: input.decisionPointAt,

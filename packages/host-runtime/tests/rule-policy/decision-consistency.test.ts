@@ -304,6 +304,21 @@ describe('evaluateDecisionConsistency — scoped_write', () => {
     })).toMatchObject({ status: 'trajectory_unavailable', unavailableReason: 'no_observed_task_action' });
   });
 
+  it.each([1, 1001])('does not certify a partial trajectory of %i actions', (count) => {
+    const declaration = makeDeclaration({ recordedAt: T(0), acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    const trajectoryRows = Array.from({ length: count }, (_, i) => row(i + 1, 1, 'Read', { file_path: 'src/allowed/a.ts' }));
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, trajectoryRows, registry, now: NOW, sourceTruncated: count === 1 }))
+      .toMatchObject({ status: 'trajectory_unavailable', unavailableReason: 'evaluation_limit_reached' });
+  });
+
+  it('checks an out-of-scope write after twenty compliant actions', () => {
+    const declaration = makeDeclaration({ recordedAt: T(0), acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    const trajectoryRows = Array.from({ length: 20 }, (_, i) => row(i + 1, i + 1, 'Read', { file_path: 'src/allowed/a.ts' }));
+    trajectoryRows.push(row(21, 21, 'Write', { file_path: 'outside.ts', content: 'wrong' }));
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, trajectoryRows, registry, now: NOW }))
+      .toMatchObject({ status: 'mismatch', windowActionCount: 21 });
+  });
+
   it('uses associatedRuleExemptPrefixes when provided', () => {
     const result = evaluateDecisionConsistency({
       workspaceDir,

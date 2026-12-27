@@ -904,8 +904,8 @@ function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly s
     const actsText = actIds.length > 0 ? actIds.join(', ') : (en ? 'required steps' : '所需步骤');
     const checksText = checkIds.length > 0 ? (en ? `; answers: ${checkIds.join(', ')}` : `；回答：${checkIds.join('、')}`) : '';
     return [en
-      ? `2. Call pd_register_decision with situation, decision, ${actsText}${checksText}.`
-      : `2. 调用 pd_register_decision，填写 situation、decision 及 ${actsText}${checksText}。`];
+      ? `2. If available this turn, call pd_register_decision with situation, decision, ${actsText}${checksText}.`
+      : `2. 若本轮工具可用，调用 pd_register_decision，填写 situation、decision 及 ${actsText}${checksText}。`];
   }
   if (level.skeleton === 'fields') {
     const actsText = actIds.length > 0 ? actIds.join(', ') : (en ? 'required steps' : '所需步骤');
@@ -913,8 +913,8 @@ function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly s
       ? (en ? `; answers for: ${checkIds.join(', ')}` : `；并在 answers 中回答：${checkIds.join('、')}`)
       : '';
     return [en
-      ? `2. Call pd_register_decision with situation, decision, and required fields for: ${actsText}${checksText}.`
-      : `2. 调用 pd_register_decision，填写 situation、decision 以及以下动作的必填字段：${actsText}${checksText}。`];
+      ? `2. If available this turn, call pd_register_decision with situation, decision, and required fields for: ${actsText}${checksText}.`
+      : `2. 若本轮工具可用，调用 pd_register_decision，填写 situation、decision 以及以下动作的必填字段：${actsText}${checksText}。`];
   }
   const fields = Object.fromEntries(
     m.skeletonActs.map((act) => [act.id, { ...act.skeleton }]),
@@ -929,8 +929,8 @@ function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly s
   };
   return [
     en
-      ? '2. Call pd_register_decision with this shape (include live answers if listed above):'
-      : '2. 调用 pd_register_decision，按以下结构提交（如有附加问题请在 answers 中作答）：',
+      ? '2. If available this turn, call pd_register_decision with this shape (include live answers if listed above):'
+      : '2. 若本轮工具可用，调用 pd_register_decision，按以下结构提交（如有附加问题请在 answers 中作答）：',
     JSON.stringify(payload, null, 2),
   ];
 }
@@ -1081,8 +1081,8 @@ function buildScopeDrift(args: PolicyMessageArgs): string {
   const declareHint = hintOf(ctx.declareHint);
   const widenLine = ctx.decisionToolAvailable === true && declareHint === null
     ? (locale === 'en'
-      ? 'If you really need a wider scope: call pd_register_decision with updated scope.inScope including these paths and explain why in decision.'
-      : '如果确实需要扩大范围：调用 pd_register_decision，在 scope.inScope 中加入这些路径，并在 decision 中写明原因。')
+      ? 'Only for an already authorized wider scope, if available this turn, call pd_register_decision with updated scope.inScope including these paths and explain why in decision.'
+      : '仅在扩大范围已获授权且本轮工具可用时，调用 pd_register_decision，在 scope.inScope 中加入这些路径，并在 decision 中写明原因。')
     : w.scopeWiden(file, declareHint);
   lines.push(widenLine, w.scopeKeep);
   return truncate(lines.join('\n'), MAX_MESSAGE_CHARS);
