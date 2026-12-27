@@ -85,6 +85,8 @@ export function readPolicyReplayTrajectoryRows(
   options: {
     readonly since?: string;
     readonly afterCursor?: { readonly createdAt: string; readonly id: number };
+    /** Exact numeric declaration window; through is inclusive, before is exclusive. */
+    readonly timeWindow?: { readonly fromMs: number; readonly throughMs?: number; readonly beforeMs?: number };
     readonly hostKinds?: readonly GovernanceHostKind[];
     readonly projectDir?: string;
     readonly toolCallId?: number;
@@ -93,7 +95,13 @@ export function readPolicyReplayTrajectoryRows(
     readonly newestFirst?: boolean;
   } = {},
 ): PolicyReplayRowsResult {
-  const { since, afterCursor } = options;
+  const { since, afterCursor, timeWindow } = options;
+  if (timeWindow !== undefined && (
+    since !== undefined || afterCursor !== undefined
+    || !Number.isSafeInteger(timeWindow.fromMs)
+    || (timeWindow.throughMs !== undefined && !Number.isSafeInteger(timeWindow.throughMs))
+    || (timeWindow.beforeMs !== undefined && !Number.isSafeInteger(timeWindow.beforeMs))
+  )) throw new Error('replay_time_window_invalid');
   if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new Error('replay_since_invalid');
   if (
     afterCursor !== undefined
@@ -108,6 +116,25 @@ export function readPolicyReplayTrajectoryRows(
   try {
     const where:string[]=[];
     const bindings:(string|number)[]=[];
+    if (timeWindow !== undefined) {
+      // Match the declaration evaluator's Date.parse semantics, including ISO
+      // offsets, instead of assuming timestamps' text order is chronological.
+      // This function is connection-local; no DB schema or writes are involved.
+      db.function('pd_replay_time_ms', { deterministic: true }, (value: unknown) => {
+        const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+        return Number.isFinite(ms) ? ms : null;
+      });
+      where.push('pd_replay_time_ms(created_at) >= ?');
+      bindings.push(timeWindow.fromMs);
+      if (timeWindow.throughMs !== undefined) {
+        where.push('pd_replay_time_ms(created_at) <= ?');
+        bindings.push(timeWindow.throughMs);
+      }
+      if (timeWindow.beforeMs !== undefined) {
+        where.push('pd_replay_time_ms(created_at) < ?');
+        bindings.push(timeWindow.beforeMs);
+      }
+    }
     if(since!==undefined){where.push('created_at>=?');bindings.push(since);}
     if (afterCursor !== undefined) {
       where.push(
@@ -126,10 +153,12 @@ export function readPolicyReplayTrajectoryRows(
     if(options.toolCallId!==undefined){where.push('id=?');bindings.push(options.toolCallId);}
     if(options.sessionId!==undefined){where.push('session_id=?');bindings.push(options.sessionId);}
     if(options.maxRows!==undefined)bindings.push(options.maxRows);
+    const timeColumn = timeWindow === undefined ? 'created_at' : 'pd_replay_time_ms(created_at)';
+    const direction = options.newestFirst === true ? 'DESC' : 'ASC';
     const sql = `
       SELECT id, session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind, tool_use_id
       FROM tool_calls ${where.length===0?'':`WHERE ${where.join(' AND ')}`}
-      ORDER BY ${options.newestFirst===true?'created_at DESC, id DESC':'created_at ASC, id ASC'} ${options.maxRows===undefined?'':'LIMIT ?'}
+      ORDER BY ${timeColumn} ${direction}, id ${direction} ${options.maxRows===undefined?'':'LIMIT ?'}
     `;
     const rows:unknown[]=db.prepare(sql).all(...bindings);
     const valid: PolicyReplayTrajectoryRow[] = [];

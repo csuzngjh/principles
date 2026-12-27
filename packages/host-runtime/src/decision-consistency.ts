@@ -38,8 +38,6 @@ import { readPolicyReplayTrajectoryRows, type PolicyReplayTrajectoryRow } from '
 
 const WINDOW_ACTION_LIMIT = 20; // preview only
 const EVALUATION_ACTION_LIMIT = 1_000;
-const TRAJECTORY_PAGE_SIZE = 50;
-const TRAJECTORY_MAX_FETCH_PAGES = 20;
 const MAX_ASSOCIATED_LINEAGES = 10;
 const MISMATCH_TARGET_MAX = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -320,95 +318,38 @@ function isModeControlCommand(
   return sub === 'declare' || sub === 'waive' || sub === 'show' ? subcommands.includes(sub) : false;
 }
 
-function isExcludedModeDeclareRow(input: {
-  row: PolicyReplayTrajectoryRow;
-  hostKind?: GovernanceHostKind;
-  projectWorkspacePath: string;
-  registry: ToolSemanticRegistry;
-  platform: string;
-  trustedPdBinaries?: readonly string[];
-}): boolean {
-  if (isDecisionRegistrationControlTool(input.hostKind, input.row.toolName)) return true;
-  const parsedParams = parseParamsSafe(input.row.paramsJson);
-  if (!parsedParams.ok) return false;
-  const { params } = parsedParams;
-  const canonicalKind = input.registry.resolve(input.row.toolName);
-  const action = buildRuleHostAction(input.row.toolName, params, input.projectWorkspacePath, {
-    canonicalKind,
-    writePayloadFormat: input.registry.resolveWritePayloadFormat(input.row.toolName),
-    platform: input.platform,
-    ...(input.trustedPdBinaries === undefined ? {} : { trustedPdBinaries: input.trustedPdBinaries }),
-  });
-  const kind = action.canonicalKind ?? 'other';
-  if (kind !== 'execute') return false;
-  const command = extractCommandString(params);
-  return action.recoveryControl === 'mode_declare'
-    || isModeControlCommand(command, MODE_DECLARE_SUBCOMMANDS, input.trustedPdBinaries);
-}
-
 function readDeclarationWindowTrajectoryRows(input: {
   workspaceDir: string;
   declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
-  registry: ToolSemanticRegistry;
-  platform: string;
-  trustedPdBinaries?: readonly string[];
   nextDeclarationRecordedAt?: string | null;
   decisionPointAtMs?: number;
-  limit: number;
   onTruncated: () => void;
-}): PolicyReplayTrajectoryRow[] {
+}): readonly PolicyReplayTrajectoryRow[] {
   const recordedAtMs = parseTimestampMs(input.declaration.recordedAt);
   if (recordedAtMs === null) return [];
   const hasNextBound = input.nextDeclarationRecordedAt !== undefined && input.nextDeclarationRecordedAt !== null;
   const nextRecordedAtMs = hasNextBound ? parseTimestampMs(input.nextDeclarationRecordedAt) : null;
   if (hasNextBound && nextRecordedAtMs === null) return [];
 
-  const sinceIso = new Date(recordedAtMs).toISOString();
-  const collected: PolicyReplayTrajectoryRow[] = [];
-  let retainedCount = 0;
-  let afterCursor: { createdAt: string; id: number } | undefined;
-
-  for (let pageIndex = 0; pageIndex < TRAJECTORY_MAX_FETCH_PAGES; pageIndex += 1) {
-    const { rows: page } = readPolicyReplayTrajectoryRows(input.workspaceDir, {
-      hostKinds: [input.declaration.hostKind],
-      projectDir: input.declaration.projectWorkspacePath,
-      sessionId: input.declaration.hostSessionId,
-      since: sinceIso,
-      ...(afterCursor === undefined ? {} : { afterCursor }),
-      maxRows: TRAJECTORY_PAGE_SIZE,
-    });
-    if (page.length === 0) break;
-
-    for (const candidate of page) {
-      const candidateMs = parseTimestampMs(candidate.createdAt);
-      if (candidateMs === null) continue;
-      if (input.decisionPointAtMs !== undefined && candidateMs > input.decisionPointAtMs) continue;
-      if (candidateMs < recordedAtMs) continue;
-      if (nextRecordedAtMs !== null && candidateMs >= nextRecordedAtMs) continue;
-      collected.push(candidate);
-      if (
-        !isExcludedModeDeclareRow({
-          row: candidate,
-          hostKind: input.declaration.hostKind,
-          projectWorkspacePath: input.declaration.projectWorkspacePath,
-          registry: input.registry,
-          platform: input.platform,
-          trustedPdBinaries: input.trustedPdBinaries,
-        })
-      ) {
-        retainedCount += 1;
-      }
-    }
-
-    if (retainedCount > input.limit) break;
-    if (page.length < TRAJECTORY_PAGE_SIZE) break;
-    if (pageIndex + 1 === TRAJECTORY_MAX_FETCH_PAGES) input.onTruncated();
-    const last = page[page.length - 1];
-    if (last === undefined) break;
-    afterCursor = { createdAt: last.createdAt, id: last.id };
+  // The source cap remains 1000 rows (previously 20 pages × 50 rows).
+  // Restrict the real read to the historical window before applying that cap,
+  // and use one extra in-window row as positive proof of incompleteness.
+  const { rows } = readPolicyReplayTrajectoryRows(input.workspaceDir, {
+    hostKinds: [input.declaration.hostKind],
+    projectDir: input.declaration.projectWorkspacePath,
+    sessionId: input.declaration.hostSessionId,
+    timeWindow: {
+      fromMs: recordedAtMs,
+      ...(input.decisionPointAtMs === undefined ? {} : { throughMs: input.decisionPointAtMs }),
+      ...(nextRecordedAtMs === null ? {} : { beforeMs: nextRecordedAtMs }),
+    },
+    maxRows: EVALUATION_ACTION_LIMIT + 1,
+  });
+  if (rows.length > EVALUATION_ACTION_LIMIT) {
+    input.onTruncated();
+    return rows.slice(0, EVALUATION_ACTION_LIMIT);
   }
-
-  return collected;
+  return rows;
 }
 
 /**
@@ -866,12 +807,8 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
         onTruncated: () => { sourceTruncated = true; },
         workspaceDir: input.workspaceDir,
         declaration,
-        registry,
-        platform,
-        trustedPdBinaries: input.trustedPdBinaries,
         nextDeclarationRecordedAt: input.nextDeclarationRecordedAt,
         decisionPointAtMs,
-        limit: EVALUATION_ACTION_LIMIT,
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -911,7 +848,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
     ? buildResult({ base: withCount, status: 'trajectory_unavailable', unavailableReason: 'evaluation_limit_reached' })
     : buildResult({ base: withCount, status: unproven ? 'unproven_target' : 'consistent' });
   if (!hasTaskAction) {
-    return buildResult({ base: withCount, status: 'trajectory_unavailable', unavailableReason: 'no_observed_task_action' });
+    return buildResult({ base: withCount, status: 'trajectory_unavailable', unavailableReason: windowTruncated ? 'evaluation_limit_reached' : 'no_observed_task_action' });
   }
 
   if (derivedPosture === 'await_owner') {
@@ -1109,11 +1046,7 @@ export function collectDecisionChainEvidenceForDiagnosis(
           onTruncated: () => { sourceTruncated = true; },
           workspaceDir: input.workspaceDir,
           declaration: latest,
-          registry,
-          platform,
-          trustedPdBinaries: input.trustedPdBinaries,
           decisionPointAtMs,
-          limit: EVALUATION_ACTION_LIMIT,
         });
       } catch (error) {
         trajectoryUnavailableReason = error instanceof Error ? error.message : String(error);
