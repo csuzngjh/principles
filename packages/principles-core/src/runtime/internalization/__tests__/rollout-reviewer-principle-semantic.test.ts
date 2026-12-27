@@ -183,42 +183,16 @@ describe('真实 LLM 输出路径 — 注册表 schema 与 mode validator 契约
     expect(schema).toBeDefined();
   });
 
-  it('principle_semantic 合法输出 (省略 evaluator 字段) 通过注册表 schema', () => {
-    expect(schema).toBeDefined();
+  it('both modes use only the two semantic fields at the registered adapter boundary', () => {
     if (!schema) throw new Error('schema missing');
-    expect(Value.Check(schema, principleModeOutput('approve_rollout'))).toBe(true);
-  });
-
-  it('code_chain 合法输出 (evaluator 身份) 通过注册表 schema', () => {
-    expect(schema).toBeDefined();
-    if (!schema) throw new Error('schema missing');
-    const codeOutput = {
-      taskId: ROLLOUT_ID,
-      sourceEvaluatorArtifactId: 'pi-art-eval-1',
-      review: { decision: 'approve_rollout', summary: 's', confidence: 0.9, requiredChanges: [], rolloutRisks: [], safetyChecks: [] },
-      sourceTrace: { evaluatorArtifactId: 'pi-art-eval-1' },
-      risks: [],
-      generatedAt: '2026-09-15T00:00:00.000Z',
-    };
-    expect(Value.Check(schema, codeOutput)).toBe(true);
-  });
-
-  it('schema 层仍拒绝结构性缺失 (无任何 source 身份 / 坏 decision)', () => {
-    expect(schema).toBeDefined();
-    if (!schema) throw new Error('schema missing');
-    const noSource = {
-      taskId: ROLLOUT_ID,
-      review: { decision: 'approve_rollout', summary: 's', confidence: 0.9, requiredChanges: [], rolloutRisks: [], safetyChecks: [] },
-      sourceTrace: {},
-      risks: [],
-      generatedAt: '2026-09-15T00:00:00.000Z',
-    };
-    expect(Value.Check(schema, noSource)).toBe(true); // schema 层宽容: source 必填性由 mode validator 持有
-    const badDecision = {
-      ...principleModeOutput('approve_rollout'),
-      review: { ...principleModeOutput('approve_rollout').review, decision: 'maybe' },
-    };
-    expect(Value.Check(schema, badDecision)).toBe(false);
+    const { review, risks } = principleModeOutput('approve_rollout');
+    expect(Value.Check(schema, { review, risks })).toBe(true);
+    expect(Value.Check(schema, { review: { ...review, decision: 'needs_revision' }, risks })).toBe(true);
+    expect(schema.required).toEqual(['review', 'risks']);
+    expect(Object.keys(schema.properties)).toEqual(['review', 'risks']);
+    expect(Value.Check(schema, { review })).toBe(false);
+    expect(Value.Check(schema, { risks })).toBe(false);
+    expect(Value.Check(schema, { review: { ...review, decision: 'maybe' }, risks })).toBe(false);
   });
 
   it('mode validator 仍是 source 身份的唯一权威 (schema 放开 + validator 收紧)', async () => {
@@ -287,17 +261,23 @@ describe('RolloutReviewer principle semantic mode — fresh run', () => {
     const h = makeHarness({
       tasks: [rolloutTask, scribeSucceeded],
       artifacts,
-      output: principleModeOutput('approve_rollout'),
+      output: { review: principleModeOutput('approve_rollout').review, risks: principleModeOutput('approve_rollout').risks },
       dispatchDecision: 'activated',
     });
 
     const result = await h.runner.run(ROLLOUT_ID);
     expect(result.status).toBe('succeeded');
+    expect(result.output?.sourceScribeArtifactId).toBe(SCRIBE_ARTIFACT_ID);
+    expect(result.output?.sourceTrace).toEqual({ scribeArtifactId: SCRIBE_ARTIFACT_ID });
+    expect(result.output).not.toHaveProperty('sourceEvaluatorArtifactId');
 
     // C2: principle semantic prompt 被构建,评审源 = scribe artifact 原文
     expect(h.startRun).toHaveBeenCalledTimes(1);
     const startInput = h.startRun.mock.calls[0]?.[0] as { inputPayload: string; systemPrompt: string };
     expect(startInput.systemPrompt).toContain('PRINCIPLE SEMANTIC mode');
+    expect(startInput.systemPrompt).toContain('ownerRequirementGaps');
+    expect(startInput.systemPrompt).not.toContain('generatedAt');
+    expect(startInput.systemPrompt).not.toContain('sourceTrace');
     const promptInput = JSON.parse(startInput.inputPayload) as { sourceScribeArtifactId: string; scribeArtifact: { principleDraft: { title: string } } };
     expect(promptInput.sourceScribeArtifactId).toBe(SCRIBE_ARTIFACT_ID);
     expect(promptInput.scribeArtifact.principleDraft.title).toContain('consumer');
@@ -312,6 +292,27 @@ describe('RolloutReviewer principle semantic mode — fresh run', () => {
     // C3 事件可观测 (rc-9)
     const events = h.eventEmitter.emitTelemetry.mock.calls.map((c) => (c[0] as { eventType: string }).eventType);
     expect(events).toContain('rollout_principle_validated');
+  });
+
+  it.each([
+    { ...principleModeOutput('approve_rollout').review, requiredChanges: ['must fix material exception'] },
+    { ...principleModeOutput('needs_revision').review, requiredChanges: [] },
+  ])('contradictory raw semantic judgments never activate or persist a successful artifact ($decision)', async review => {
+    const artifacts = makeArtifacts();
+    const h = makeHarness({
+      tasks: [
+        task(ROLLOUT_ID, 'rollout_reviewer', { status: 'pending', m: meta({ dependencyTaskIds: [SCRIBE_ID] }) }),
+        task(SCRIBE_ID, 'scribe', { status: 'succeeded', m: meta({ dependencyTaskIds: [] }) }),
+      ],
+      artifacts, output: { review, risks: [] }, dispatchDecision: 'activated',
+    });
+    const result = await h.runner.run(ROLLOUT_ID);
+    expect(result.status).toBe('failed');
+    expect(result.errorCategory).toBe('output_invalid');
+    expect(h.dispatchActivation).not.toHaveBeenCalled();
+    expect(h.reopenRevisionTarget).not.toHaveBeenCalled();
+    expect(await artifacts.listBySourceTaskId(ROLLOUT_ID)).toHaveLength(0);
+    expect((await artifacts.getArtifactById(SCRIBE_ARTIFACT_ID))?.validationStatus).toBe('pending');
   });
 
   it('reject: 不翻转 validated、不 dispatch（terminal，零 side effect）', async () => {

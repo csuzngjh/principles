@@ -455,96 +455,58 @@ describe('RolloutReviewerRunner (vertical slice)', () => {
     expect(result.errorCategory).toBe('output_invalid');
   });
 
-  // ── Lineage echo reconciliation (PRI-272 / ERR-004 / ERR-008 class) ─────────
-  //
-  // The OLD contract (mismatched echo → output_invalid permanent failure)
-  // dead-ended candidates in production: LLMs routinely truncate long artifact
-  // IDs when echoing them back, and output_invalid has no retry, so the
-  // candidate never reached the approval queue ("数据暂不可用" in the Console).
-  //
-  // The NEW contract: lineage is runner-owned metadata. taskId and
-  // sourceEvaluatorArtifactId are overwritten with the authoritative values
-  // (task record + artifact store read in buildContext) BEFORE validation, and
-  // a rollout_reviewer_lineage_echo_corrected telemetry event is emitted so
-  // the correction rate stays observable (rc-9-no-silent-fallback).
-
-  it('LLM-echoed truncated lineage is reconciled to authoritative values and succeeds', async () => {
+  // ── Fresh model judgment → authoritative durable output ─────────
+  it('assembles durable identity and time from a raw judgment, preserving only confirmed ancestor ids', async () => {
     const store = new MemoryPIArtifactStore();
-    await store.upsertArtifact(makeEvaluatorArtifact());
+    const artifact = makeEvaluatorArtifact();
+    const longId = 'pi-art-evaluator-' + 'a'.repeat(220);
+    await store.upsertArtifact({
+      ...artifact, artifactId: longId,
+      lineageArtifactIds: ['pi-art-artificer-001'],
+      contentJson: JSON.stringify({
+        sourceTrace: { artificerArtifactId: 'pi-art-artificer-001', philosopherArtifactId: 'unconfirmed' },
+      }),
+    });
     const deps = createMockDeps({ artifactStore: store });
-
-    // Simulate the production failure mode: the model echoed the artifact ID
-    // without the trailing segment and the wrong taskId.
-    const echoedOutput = makeRolloutReviewerOutput();
-    (echoedOutput as unknown as Record<string, unknown>).taskId = 'rollout-reviewer-0';
-    (echoedOutput as unknown as Record<string, unknown>).sourceEvaluatorArtifactId = 'pi-art-evaluator-001';
-    (echoedOutput.sourceTrace as unknown as Record<string, unknown>).evaluatorArtifactId = 'pi-art-evaluator-001';
-
-    (deps.runtimeAdapter as unknown as Record<string, unknown>).fetchOutput = vi.fn().mockResolvedValue({
-      payload: echoedOutput,
+    const { review, risks } = makeRolloutReviewerOutput();
+    vi.mocked(deps.runtimeAdapter.fetchOutput).mockResolvedValue({
+      runId: 'run-rollout-reviewer-001', payload: { review, risks },
     });
-
-    const runner = new RolloutReviewerRunner(deps, {
-      owner: 'test',
-      runtimeKind: 'rollout_reviewer',
-      pollIntervalMs: 10,
-      timeoutMs: 1000,
-    });
-
+    const runner = new RolloutReviewerRunner(deps, { owner: 'test', runtimeKind: 'rollout_reviewer', pollIntervalMs: 10, timeoutMs: 1000 });
+    const before = Date.now();
     const result = await runner.run(ROLLOUT_REVIEWER_TASK_ID);
     expect(result.status).toBe('succeeded');
-    expect(deps.stateManager.markTaskSucceeded).toHaveBeenCalled();
-
-    // Persisted output carries the authoritative lineage, not the LLM echo.
-    const outputCalls = getMockCalls(deps.stateManager, 'updateRunOutput');
-    const persistedJson = outputCalls[0]?.[1] as string;
-    const persisted = JSON.parse(persistedJson) as Record<string, unknown>;
-    expect(persisted.taskId).toBe(ROLLOUT_REVIEWER_TASK_ID);
-    expect(persisted.sourceEvaluatorArtifactId).toBe('pi-art-evaluator-001-run-001');
-
-    // Telemetry makes the correction observable (rc-9).
-    const telemetryCalls = getMockCalls(deps.eventEmitter, 'emitTelemetry');
-    const correctedEvent = telemetryCalls
-      .map((call) => call[0] as { eventType: string; payload: Record<string, unknown> })
-      .find((evt) => evt.eventType === 'rollout_reviewer_lineage_echo_corrected');
-    expect(correctedEvent).toBeDefined();
-    expect(correctedEvent?.payload.correctedFields).toEqual(
-      expect.arrayContaining(['taskId', 'sourceEvaluatorArtifactId', 'sourceTrace.evaluatorArtifactId']),
-    );
+    expect(result.output).toEqual({
+      taskId: ROLLOUT_REVIEWER_TASK_ID, sourceEvaluatorArtifactId: longId,
+      review, risks, sourceTrace: { evaluatorArtifactId: longId, artificerArtifactId: 'pi-art-artificer-001' },
+      generatedAt: expect.any(String),
+    });
+    expect(Date.parse(result.output?.generatedAt ?? '')).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(result.output?.generatedAt ?? '')).toBeLessThanOrEqual(Date.now());
+    expect(JSON.parse(getMockCalls(deps.stateManager, 'updateRunOutput')[0]?.[1] as string)).toEqual(result.output);
   });
 
-  it('missing sourceTrace is injected with the authoritative evaluatorArtifactId', async () => {
+  it('discards unexpected model metadata, never injecting absent or unconfirmed lineage', async () => {
     const store = new MemoryPIArtifactStore();
     await store.upsertArtifact(makeEvaluatorArtifact());
     const deps = createMockDeps({ artifactStore: store });
-
-    const echoedOutput = makeRolloutReviewerOutput();
-    delete (echoedOutput as unknown as Record<string, unknown>).sourceTrace;
-
-    (deps.runtimeAdapter as unknown as Record<string, unknown>).fetchOutput = vi.fn().mockResolvedValue({
-      payload: echoedOutput,
+    const echoedOutput = {
+      ...makeRolloutReviewerOutput(), taskId: 'wrong-task', sourceEvaluatorArtifactId: 'truncated',
+      sourceTrace: { evaluatorArtifactId: 'truncated', artificerArtifactId: 'invented' },
+      generatedAt: '2000-01-01T00:00:00.000Z',
+    };
+    vi.mocked(deps.runtimeAdapter.fetchOutput).mockResolvedValue({
+      runId: 'run-rollout-reviewer-001', payload: echoedOutput,
     });
-
-    const runner = new RolloutReviewerRunner(deps, {
-      owner: 'test',
-      runtimeKind: 'rollout_reviewer',
-      pollIntervalMs: 10,
-      timeoutMs: 1000,
-    });
-
+    const runner = new RolloutReviewerRunner(deps, { owner: 'test', runtimeKind: 'rollout_reviewer', pollIntervalMs: 10, timeoutMs: 1000 });
     const result = await runner.run(ROLLOUT_REVIEWER_TASK_ID);
     expect(result.status).toBe('succeeded');
-
-    const outputCalls = getMockCalls(deps.stateManager, 'updateRunOutput');
-    const persistedJson = outputCalls[0]?.[1] as string;
-    const persisted = JSON.parse(persistedJson) as { sourceTrace?: { evaluatorArtifactId?: string } };
-    expect(persisted.sourceTrace?.evaluatorArtifactId).toBe('pi-art-evaluator-001-run-001');
-
-    const telemetryCalls = getMockCalls(deps.eventEmitter, 'emitTelemetry');
-    const correctedEvent = telemetryCalls
-      .map((call) => call[0] as { eventType: string; payload: Record<string, unknown> })
-      .find((evt) => evt.eventType === 'rollout_reviewer_lineage_echo_corrected');
-    expect(correctedEvent?.payload.correctedFields).toContain('sourceTrace');
+    expect(result.output).toMatchObject({
+      taskId: ROLLOUT_REVIEWER_TASK_ID, sourceEvaluatorArtifactId: 'pi-art-evaluator-001-run-001',
+      review: echoedOutput.review, risks: echoedOutput.risks,
+    });
+    expect(result.output?.sourceTrace).toEqual({ evaluatorArtifactId: 'pi-art-evaluator-001-run-001' });
+    expect(result.output?.generatedAt).not.toBe(echoedOutput.generatedAt);
   });
 
   it('content-field validation failures are NOT reconciled and still fail permanently', async () => {

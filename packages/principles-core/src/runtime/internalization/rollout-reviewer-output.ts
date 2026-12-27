@@ -12,11 +12,8 @@ export interface RolloutReviewerReview {
 export interface RolloutReviewerSourceTrace {
   /**
    * Code-chain reviews only (PRI-720): the reviewed evaluator artifact.
-   * Optional at the schema/contract level — which trace id is REQUIRED is
-   * enforced per review mode by DefaultRolloutReviewerValidator (code_chain
-   * ⇔ evaluatorArtifactId, principle_semantic ⇔ scribeArtifactId), so the
-   * real LLM output path (tool-call/JSON-mode validation against the
-   * registered `rollout-reviewer-output` schema) accepts both modes.
+   * Optional at the durable schema level; required per review mode by
+   * DefaultRolloutReviewerValidator (code_chain vs principle_semantic).
    */
   readonly evaluatorArtifactId?: string;
   readonly artificerArtifactId?: string;
@@ -67,12 +64,7 @@ export const RolloutReviewerReviewSchema = Type.Object({
 });
 
 export const RolloutReviewerSourceTraceSchema = Type.Object({
-  // PRI-720 P1 fix: optional here — the mode-aware DefaultRolloutReviewerValidator
-  // is the single authority for which trace id is required (evaluatorArtifactId
-  // on code_chain, scribeArtifactId on principle_semantic). A required entry in
-  // this schema made the registered `rollout-reviewer-output` structured
-  // output gate reject every valid principle-semantic LLM output before the
-  // runner validator ever ran.
+  // Mode-specific identity is checked by the durable-output validator.
   evaluatorArtifactId: Type.Optional(Type.String({ minLength: 1 })),
   artificerArtifactId: Type.Optional(Type.String()),
   scribeArtifactId: Type.Optional(Type.String()),
@@ -94,6 +86,9 @@ export const RolloutReviewerOutputV1Schema = Type.Object({
   generatedAt: Type.String({ minLength: 1 }),
 });
 
+/** The model supplies judgment only; the runner assembles the durable V1 envelope. */
+export type RolloutReviewerModelOutput = Pick<RolloutReviewerOutputV1, 'review' | 'risks'>;
+export const RolloutReviewerModelOutputSchema = Type.Pick(RolloutReviewerOutputV1Schema, ['review', 'risks']);
 
 export interface RolloutReviewerValidationResult {
   readonly valid: boolean;
