@@ -351,14 +351,6 @@ function normalizePrincipleRefId(value: string): string {
   return LEDGER_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
 }
 
-/** The bounded reason carried by an unreadable ledger availability, when it has one. */
-function unreadableLedgerReason(availability: unknown): string {
-  return typeof availability === 'object' && availability !== null && 'reason' in availability
-    && typeof availability.reason === 'string' && availability.reason.trim() !== ''
-    ? availability.reason
-    : 'unknown error';
-}
-
 /**
  * A principle lookup failure must not block the declaration, but it must not vanish
  * either: the reason goes to stderr (stdout keeps carrying exactly one JSON object)
@@ -391,7 +383,7 @@ async function computePrincipleCrossCheck(
     });
     const ledgerResult = readLedgerState(path.join(governanceWorkspace, '.state'), connection);
     if (ledgerResult.availability.status === 'unreadable') {
-      reportPrincipleCrossCheckUnavailable(unreadableLedgerReason(ledgerResult.availability));
+      reportPrincipleCrossCheckUnavailable(ledgerResult.availability.problem);
       return { status: 'unavailable', entries: [] };
     }
     const ledgerStatusById = new Map<string, string>();
