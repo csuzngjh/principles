@@ -164,33 +164,14 @@ export class KeywordOptimizationService {
       this.logger?.info?.('[KeywordOptimizationService] No store mutations to apply');
     }
 
-    // H-1: Record confirmed false positives — terms where correctionDetected fired
-    // but trajectory analysis shows user wasn't actually expressing frustration.
-    // PRI-812: recorded INDEPENDENTLY of `updated`/`updates` — the observer
-    // contract allows an FP-only verdict (updated=false, fpTerms=[...]), and
-    // that verdict is the counter-evidence the earned-high demotion loop
-    // consumes (high → FP=1 → precisionFor → ambiguous). Gating it behind
-    // store mutations silently discarded the only demotion signal.
-    if (result.fpAnalysisStatus === 'completed' && result.fpTerms && result.fpTerms.length > 0) {
-      // Normalize: trim, lowercase, dedupe, sanity cap
-      const MAX_FP_TERMS = 20;
-      const normalizedFpTerms = [...new Set(
-        result.fpTerms
-          .map((t: string) => t.trim().toLowerCase())
-          .filter((t: string) => t.length > 0)
-      )].slice(0, MAX_FP_TERMS);
-
-      for (const term of normalizedFpTerms) {
-        try {
-          if (learner.recordFalsePositive(term)) {
-            this.audit('FP_RECORDED', `term="${term}" (weight x0.8)`);
-          } else {
-            this.skip(term, 'fp', 'not in store');
-          }
-        } catch (fpErr) {
-          this.logger?.warn?.(`[KeywordOptimizationService] recordFalsePositive failed for term="${term}": ${String(fpErr)}`);
-        }
-      }
+    // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: fpTerms is an aggregate
+    // review hint, not an attributed event verdict. The same term may appear
+    // in overlapping observer windows, and the model may name a term that
+    // never fired. Without the original detection identity, neither replay
+    // nor per-cue evidence can be verified. Do not mutate the legacy counts
+    // or weight; the real-time confirmation feedback path is independent.
+    if (result.fpAnalysisStatus === 'completed' && result.fpTerms?.length) {
+      this.logger?.debug?.('[KeywordOptimizationService] Aggregate FP hints are not event-bound; no keyword feedback recorded.');
     }
   }
 
