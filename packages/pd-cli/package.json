@@ -1,6 +1,6 @@
 {
   "name": "@principles/pd-cli",
-  "version": "5.3.0",
+  "version": "5.3.1",
   "description": "PD CLI — Pain recording, sample management, and governance tasks for Principles Disciple",
   "type": "module",
   "bin": {
@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@principles/codex-adapter": "^0.19.0",
-    "@principles/core": "^14.7.0",
+    "@principles/core": "^14.7.1",
     "@principles/host-runtime": "^6.8.0",
     "@principles/install-layout": "^0.12.2",
     "@principles/workbuddy-adapter": "^0.13.0",

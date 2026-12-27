@@ -1,5 +1,13 @@
 # create-principles-disciple
 
+## 1.161.5
+
+### Patch Changes
+
+- 7d46679: Use host-neutral PD installer branding, truthful existing-host and model configuration summaries, and clearer localized installation/update guidance while preserving existing host selection, consent, and machine output contracts.
+- 7f3583d: Upgrade both released state schema 004 variants to one strict 005 baseline within offline installer maintenance, preserving historical database rows and rollback evidence. Preserve actual runtime initialization failure diagnostics.
+- 7153907: Install WorkBuddy Node hooks without probing or starting Bash/WSL on Windows; retain host lock and Node availability checks and report live hook delivery as unverified.
+
 ## 1.161.4
 
 ### Patch Changes
