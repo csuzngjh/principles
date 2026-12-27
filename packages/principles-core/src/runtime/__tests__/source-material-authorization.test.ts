@@ -20,7 +20,7 @@ import { fingerprintStatement } from '../store/candidate/admission-document.js';
 import { readPromotedEvidenceWindow } from '../store/context/promoted-evidence-reader.js';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import { assertPayloadSourceAuthorization, assertArtifactEvidenceAuthorized } from '../internalization/source-authorization-boundary.js';
-import type { SourceMaterialAuthorizationPort } from '../source-material-authorization.js';
+import type { SourceMaterialAuthorizationPort, SourceMaterialHostKind } from '../source-material-authorization.js';
 import type { DiagnosticianContextPayload } from '../context-payload.js';
 
 /**
@@ -35,7 +35,7 @@ const allowAll: SourceMaterialAuthorizationPort = {
   isHostSourceMaterialAuthorized: () => ({ authorized: true }),
 };
 
-function deny(hostToDeny: 'codex' | 'workbuddy'): SourceMaterialAuthorizationPort {
+function deny(hostToDeny: SourceMaterialHostKind): SourceMaterialAuthorizationPort {
   return {
     isHostSourceMaterialAuthorized: (host) => (host === hostToDeny
       ? { authorized: false, reason: 'consent_revoked' }

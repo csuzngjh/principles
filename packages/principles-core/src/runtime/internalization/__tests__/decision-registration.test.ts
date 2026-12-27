@@ -26,7 +26,7 @@ describe('decision registration at the untrusted wire boundary', () => {
       decision: 'Proceed with scoped change after reviewing callers.',
       scope: { inScope: ['src/a.ts'], outOfScope: ['src/b.ts'] },
       principles: [{ principleId: 'P-1' }, { principleId: ' P-1 ' }],
-    }, { projectRoot: process.cwd(), platform: process.platform });
+    }, { projectRoot: process.cwd(), platform: process.platform, requiredCustomCheckIds: undefined });
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.errors[0]?.path).toBe('principles');
   });
@@ -36,13 +36,13 @@ describe('decision registration at the untrusted wire boundary', () => {
       situation: 'substantial',
       decision: '            ',
       scope: { inScope: ['src/a.ts'], outOfScope: ['src/b.ts'] },
-    }, { projectRoot: process.cwd(), platform: process.platform });
+    }, { projectRoot: process.cwd(), platform: process.platform, requiredCustomCheckIds: undefined });
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.errors[0]?.path).toBe('decision');
   });
 
   it('rejects nested dangerous keys anywhere in input', () => {
-    const ctx = { projectRoot: process.cwd(), platform: process.platform };
+    const ctx = { projectRoot: process.cwd(), platform: process.platform, requiredCustomCheckIds: undefined };
     const withProto = JSON.parse(
       '{"situation":"substantial","decision":"Valid decision text.","scope":{"inScope":["src/a.ts"],"outOfScope":["x"],"__proto__":{"polluted":true}}}',
     ) as unknown;
