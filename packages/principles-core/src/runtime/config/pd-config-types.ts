@@ -511,7 +511,8 @@ export interface PdConfig {
    * Adaptive path reports `needs_setup` and Native remains unchanged.
    */
   adaptiveActivation?: AdaptiveActivationConfig;
-  /** Explicit per-host permission to register decisions. Does not authorize Pain or source reads. */
+  /** Decision registration host list. Absent enables the three supported hosts; [] disables all.
+   * Independent identity, metadata consent and other admission checks still apply. Does not authorize Pain or source reads. */
   decisionRegistration?: { enabledHosts: ('codex' | 'openclaw' | 'workbuddy')[] };
   /**
    * Owner-declared model capacity (PRI-1020) — optional; absent ⇒ the

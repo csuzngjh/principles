@@ -16,14 +16,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// OG-4 (Owner-authorized 2026-11-13, decision card r6) turned the write tool on
-// for all three hosts, so the installed server MUST expose both. A recall-only
-// inventory here means the installed bytes predate OG-4 (or degraded to
-// recall-only because the workspace config failed to load), and silently
-// shipping that would deliver a server whose advertised capability is missing.
+// The installed server is started as a supported bound host with an empty
+// workspace: recall, pain submission (OG-4) and default-on decision
+// registration must all be listed. A missing or extra advertised capability
+// would mean the installed bytes or config do not match the product contract.
 const RECALL_TOOL_NAME = 'pd_recall_principle_pains';
 const SUBMIT_TOOL_NAME = 'pd_submit_pain';
-const EXPECTED_TOOL_NAMES = [RECALL_TOOL_NAME, SUBMIT_TOOL_NAME];
+const DECISION_TOOL_NAME = 'pd_register_decision';
+const EXPECTED_TOOL_NAMES = [RECALL_TOOL_NAME, SUBMIT_TOOL_NAME, DECISION_TOOL_NAME].sort();
 
 function parseArgs(argv) {
   const args = {};
@@ -109,7 +109,7 @@ async function main() {
     await client.connect(transport);
     serverVersion = client.getServerVersion();
     tools = await client.listTools();
-    const toolNames = tools.tools.map((tool) => tool.name);
+    const toolNames = tools.tools.map((tool) => tool.name).sort();
     if (JSON.stringify(toolNames) !== JSON.stringify(EXPECTED_TOOL_NAMES)) {
       fail('unexpected_tool_list', { toolNames, expected: EXPECTED_TOOL_NAMES });
     }

@@ -103,6 +103,24 @@ describe('buildSituationGuidanceInjection', () => {
     await seedPolicy(workspace.connection, { ruleId: 'rule-live', action: LIVE, enforcement: BLOCK, label: 'Verify before editing' });
     const configPath = path.join(workspace.gov, '.pd', 'config.yaml');
     const base = computeEffectivePdConfig(null).config;
+    delete base.decisionRegistration;
+    fs.writeFileSync(configPath, JSON.stringify(base), 'utf8');
+    for (const hostKind of ['codex', 'workbuddy', 'openclaw'] as const) {
+      const defaultListed = buildSituationGuidanceInjection({
+        workspaceDir: workspace.gov,
+        hostKind,
+        locale: 'en',
+        decisionToolCapabilityStage: 'listed',
+      });
+      expect(defaultListed?.text).toContain('pd_register_decision');
+      const unknownStage = buildSituationGuidanceInjection({
+        workspaceDir: workspace.gov,
+        hostKind,
+        locale: 'en',
+        decisionToolCapabilityStage: 'unknown',
+      });
+      expect(unknownStage?.text).not.toContain('pd_register_decision');
+    }
     fs.writeFileSync(
       configPath,
       JSON.stringify({ ...base, decisionRegistration: { enabledHosts: ['codex'] } }),

@@ -24,8 +24,9 @@ function writeConfig(enabledHosts: ('codex' | 'workbuddy' | 'openclaw')[] | null
   const pdDir = path.join(workspace.gov, '.pd');
   fs.mkdirSync(pdDir, { recursive: true });
   const base = computeEffectivePdConfig(null).config;
-  const payload = enabledHosts === null ? base : { ...base, decisionRegistration: { enabledHosts } };
-  fs.writeFileSync(path.join(pdDir, 'config.yaml'), JSON.stringify(payload), 'utf8');
+  if (enabledHosts === null) delete base.decisionRegistration;
+  else base.decisionRegistration = { enabledHosts };
+  fs.writeFileSync(path.join(pdDir, 'config.yaml'), JSON.stringify(base), 'utf8');
 }
 
 const VALID_INPUT = {
@@ -46,8 +47,18 @@ afterEach(() => {
 });
 
 describe('isDecisionRegistrationEnabledForHost', () => {
-  it('returns true only when live config enables the exact host', () => {
-    expect(isDecisionRegistrationEnabledForHost(workspace.gov, 'codex')).toBe(false);
+  it('defaults missing workspace and legacy config to three hosts; respects exact explicit live settings', () => {
+    for (const host of ['codex', 'openclaw', 'workbuddy'] as const) {
+      expect(isDecisionRegistrationEnabledForHost(workspace.gov, host)).toBe(true);
+    }
+    writeConfig(null);
+    for (const host of ['codex', 'openclaw', 'workbuddy'] as const) {
+      expect(isDecisionRegistrationEnabledForHost(workspace.gov, host)).toBe(true);
+    }
+    writeConfig([]);
+    for (const host of ['codex', 'openclaw', 'workbuddy'] as const) {
+      expect(isDecisionRegistrationEnabledForHost(workspace.gov, host)).toBe(false);
+    }
     writeConfig(['codex']);
     expect(isDecisionRegistrationEnabledForHost(workspace.gov, 'codex')).toBe(true);
     expect(isDecisionRegistrationEnabledForHost(workspace.gov, 'workbuddy')).toBe(false);

@@ -32,9 +32,8 @@ function setupWorkbuddy(options: { enableDecisionHost?: boolean; enableMetadata?
     ...config.features.host_identity_minimal_metadata,
     enabled: options.enableMetadata ?? true,
   };
-  if (options.enableDecisionHost ?? true) {
-    config.decisionRegistration = { enabledHosts: ['workbuddy'] };
-  }
+  if (options.enableDecisionHost ?? true) delete config.decisionRegistration;
+  else config.decisionRegistration = { enabledHosts: [] };
   fs.writeFileSync(configPath, JSON.stringify(config));
   const conn = new SqliteConnection({ workspaceDir: workspace, readonly: false, bootstrapIfMissing: true });
   conn.getDb();

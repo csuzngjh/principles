@@ -22,6 +22,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { main } from '../index.js';
 import { SUBMIT_TOOL_NAME, TOOL_NAME } from '../server.js';
+import { DECISION_TOOL_NAME } from '../decision-tool.js';
 
 const DIST_ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'dist', 'index.js');
 let logDir = '';
@@ -90,8 +91,8 @@ describe('process stdio contract (real dist/index.js child process)', () => {
     expect(serverVersion?.name).toBe('pd-mcp-server');
 
     const tools = await client.listTools();
-    expect(tools.tools.map((t) => t.name)).toEqual([TOOL_NAME, SUBMIT_TOOL_NAME]);
-    const [toolEntry] = tools.tools;
+    expect(tools.tools.map((t) => t.name).sort()).toEqual([TOOL_NAME, SUBMIT_TOOL_NAME, DECISION_TOOL_NAME].sort());
+    const toolEntry = tools.tools.find((tool) => tool.name === TOOL_NAME);
     expect(toolEntry?.annotations?.readOnlyHint).toBe(true);
 
     // Real capability over an EMPTY workspace: sources missing → unavailable
@@ -118,11 +119,11 @@ describe('process stdio contract (real dist/index.js child process)', () => {
     }
   }, 30000);
 
-  it('OG-4: all three hosts expose both tools; a missing host stays recall-only', async () => {
+  it('all three hosts expose recall, pain and decisions by default; a missing host stays recall-only', async () => {
     for (const host of ['codex', 'openclaw', 'workbuddy'] as const) {
       const connected = await connectServer({ PD_MCP_WORKSPACE_DIR: workspaceDir, PD_MCP_HOST: host });
       const tools = await connected.client.listTools();
-      expect(tools.tools.map((tool) => tool.name), `${host} tools`).toEqual([TOOL_NAME, SUBMIT_TOOL_NAME]);
+      expect(tools.tools.map((tool) => tool.name).sort(), `${host} tools`).toEqual([TOOL_NAME, SUBMIT_TOOL_NAME, DECISION_TOOL_NAME].sort());
       const submit = tools.tools.find((tool) => tool.name === SUBMIT_TOOL_NAME);
       expect(submit?.annotations?.readOnlyHint).toBe(false);
       expect(submit?.annotations?.destructiveHint).toBe(false);
@@ -155,6 +156,8 @@ describe('process stdio contract (real dist/index.js child process)', () => {
     expect(codeMissing).toBe(1);
     const codeRelative = await main({ PD_MCP_WORKSPACE_DIR: 'relative/path', PD_MCP_LOG_DIR: logDir });
     expect(codeRelative).toBe(1);
+    const codeUnknownHost = await main({ PD_MCP_WORKSPACE_DIR: workspaceDir, PD_MCP_HOST: 'unsupported', PD_MCP_LOG_DIR: logDir });
+    expect(codeUnknownHost).toBe(1);
   });
 
   it('durable JSONL records the real initialize → tools/list → tool_call → shutdown order', async () => {

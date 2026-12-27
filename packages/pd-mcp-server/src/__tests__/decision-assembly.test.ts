@@ -58,6 +58,8 @@ function writeConfig(
     (config as Record<string, unknown>).decisionRegistration = {
       enabledHosts: [...options.enabledHosts],
     };
+  } else {
+    delete config.decisionRegistration;
   }
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
@@ -102,13 +104,25 @@ function namespacedMeta(sessionId: string, toolCallId: string, submissionTurnId?
 }
 
 describe('assembleDecisionCapability — config gating & degradation (M1)', () => {
-  it('leaves decision tool disabled by default when decisionRegistration is absent', async () => {
+  it('enables all three supported hosts when the legacy decisionRegistration field is absent', async () => {
     const ws = await createTempWorkspace();
     try {
       for (const host of ['codex', 'workbuddy', 'openclaw'] as const) {
         const res = assembleDecisionCapability(ws, host);
-        expect(res).toEqual({ ok: true });
-        expect(res.capability).toBeUndefined();
+        expect(res.ok).toBe(true);
+        expect(res.capability?.host).toBe(host);
+        expect(res.capability?.schema).toBe(decisionRegistrationSchema);
+      }
+    } finally {
+      fs.rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  it('hides the decision capability for all hosts with an explicit empty opt-out list', async () => {
+    const ws = await createTempWorkspace({ enabledHosts: [] });
+    try {
+      for (const host of ['codex', 'workbuddy', 'openclaw'] as const) {
+        expect(assembleDecisionCapability(ws, host)).toEqual({ ok: true });
       }
     } finally {
       fs.rmSync(ws, { recursive: true, force: true });
@@ -159,7 +173,7 @@ describe('assembleDecisionCapability — config gating & degradation (M1)', () =
 
 describe('assembleDecisionCapability — host identity verification (M2, M3)', () => {
   it('Codex: commits only with matching attestation; refuses missing/expired/conflicting attestation', async () => {
-    const ws = await createTempWorkspace({ enabledHosts: ['codex'] });
+    const ws = await createTempWorkspace();
     const assembled = assembleDecisionCapability(ws, 'codex');
     expect(assembled.capability).toBeDefined();
     const handle = createPdMcpServer({
@@ -257,7 +271,7 @@ describe('assembleDecisionCapability — host identity verification (M2, M3)', (
   });
 
   it('WorkBuddy: direct commit with host-context+attestation; pending_host_confirmation on baggage-only; refuses conflict', async () => {
-    const ws = await createTempWorkspace({ enabledHosts: ['workbuddy'] });
+    const ws = await createTempWorkspace();
     const assembled = assembleDecisionCapability(ws, 'workbuddy');
     const handle = createPdMcpServer({
       workspaceDir: ws,
@@ -326,7 +340,7 @@ describe('assembleDecisionCapability — host identity verification (M2, M3)', (
   });
 
   it('OpenClaw: direct commit with host-context+attestation; refuses absent _meta (NO pending_host_confirmation)', async () => {
-    const ws = await createTempWorkspace({ enabledHosts: ['openclaw'] });
+    const ws = await createTempWorkspace();
     const assembled = assembleDecisionCapability(ws, 'openclaw');
     const handle = createPdMcpServer({
       workspaceDir: ws,
@@ -378,7 +392,7 @@ describe('assembleDecisionCapability — host identity verification (M2, M3)', (
 
 describe('assembleDecisionCapability — live revocation without restart (M5)', () => {
   it('refuses immediately when host is removed from enabledHosts or metadata consent is revoked', async () => {
-    const ws = await createTempWorkspace({ enabledHosts: ['codex'], minimalMetadata: true });
+    const ws = await createTempWorkspace({ minimalMetadata: true });
     const assembled = assembleDecisionCapability(ws, 'codex');
     const handle = createPdMcpServer({
       workspaceDir: ws,
@@ -402,7 +416,7 @@ describe('assembleDecisionCapability — live revocation without restart (M5)', 
       expect(first.structuredContent).toMatchObject({ status: 'registered', revision: 1 });
 
       // Revoke host_identity_minimal_metadata without restarting server
-      writeConfig(ws, { enabledHosts: ['codex'], minimalMetadata: false });
+      writeConfig(ws, { minimalMetadata: false });
       attestHostDecisionInvocation({
         governanceWorkspace: ws, host: 'codex', sessionId: 's1', turnId: 't1', callId: 'c2',
         projectRoot: ws, request: REVIEW_INPUT,
@@ -578,7 +592,7 @@ describe('decision-registration.cases.json — all 18 contract cases over MCP', 
   });
 });
 
-describe('dist/index.js stdio wiring — default disabled vs enabled vs malformed config', () => {
+describe('dist/index.js stdio wiring — default enabled vs opted out vs malformed config', () => {
   const suite = fs.existsSync(DIST_ENTRY) ? describe : describe.skip;
 
   suite('built server stdio handshake', () => {
@@ -605,8 +619,20 @@ describe('dist/index.js stdio wiring — default disabled vs enabled vs malforme
       }
     }
 
-    it('hides pd_register_decision by default while keeping recall and submit', { timeout: 20_000 }, async () => {
+    it('lists pd_register_decision by default alongside recall and submit', { timeout: 20_000 }, async () => {
       const ws = await createTempWorkspace();
+      try {
+        const { tools } = await listToolsFromDist(ws, 'codex');
+        expect(tools).toContain(TOOL_NAME);
+        expect(tools).toContain(SUBMIT_TOOL_NAME);
+        expect(tools).toContain(DECISION_TOOL_NAME);
+      } finally {
+        fs.rmSync(ws, { recursive: true, force: true });
+      }
+    });
+
+    it('hides pd_register_decision when explicitly opted out while keeping recall and submit', { timeout: 20_000 }, async () => {
+      const ws = await createTempWorkspace({ enabledHosts: [] });
       try {
         const { tools } = await listToolsFromDist(ws, 'codex');
         expect(tools).toContain(TOOL_NAME);
