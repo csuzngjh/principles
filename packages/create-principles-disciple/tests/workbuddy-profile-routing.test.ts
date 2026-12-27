@@ -213,6 +213,7 @@ function makeLab(): Lab {
   // MCP server entry: the installer deploys it at dist/index.js.
   fs.writeFileSync(path.join(payloadDir, 'pd-mcp-server', 'dist', 'index.js'), 'export {};\n');
   fs.writeFileSync(path.join(payloadDir, 'pd-cli', 'dist', 'bundle.js'), 'export {};\n');
+  fs.writeFileSync(path.join(payloadDir, 'plugin', 'dist', 'bundle.js'), 'export {};\n');
   fs.writeFileSync(path.join(payloadDir, 'plugin', 'openclaw.plugin.json'), JSON.stringify({ name: 'principles-disciple', activation: { onCapabilities: ['hook'] } }));
   fs.writeFileSync(path.join(payloadDir, 'console', 'dist', 'server.js'), 'export {};');
   fs.mkdirSync(path.join(payloadDir, 'console', 'dist', 'web'), { recursive: true });

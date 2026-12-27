@@ -86,7 +86,7 @@ describe('existing OpenClaw physical payload follows host refresh coverage', () 
     expect(readVersion(getInstalledPluginDir())).toBe('8.4.0');
   });
 
-  it('restores both previous trees when the extension readback fails', async () => {
+  it.each(['corrupt', 'missing'] as const)('restores both previous trees when the extension readback is %s', async (failure) => {
     const ext = getPluginExtDir();
     writePlugin(ext, '8.3.1');
     cover('none', ['openclaw']);
@@ -94,9 +94,14 @@ describe('existing OpenClaw physical payload follows host refresh coverage', () 
     const copy = fse.copy.bind(fse);
     vi.spyOn(fse, 'copy').mockImplementation(async (source, destination, options) => {
       await copy(source, destination, options);
-      if (String(destination) === ext) fs.writeFileSync(path.join(ext, 'dist', 'bundle.js'), 'wrong bundle');
+      if (String(destination) !== ext) return;
+      const bundle = path.join(ext, 'dist', 'bundle.js');
+      if (failure === 'missing') fs.rmSync(bundle);
+      else fs.writeFileSync(bundle, 'wrong bundle');
     });
-    await expect(installPluginToStaging(payload, 'en')).rejects.toThrow(/OpenClaw extension payload does not match/);
+    await expect(installPluginToStaging(payload, 'en')).rejects.toThrow(
+      failure === 'missing' ? /ENOENT.*bundle\.js/ : /OpenClaw extension payload does not match/,
+    );
     const result = restoreBackup(backup.backupDir, backup.runtimeBackupDir ?? null);
     expect(result.restored).toBe(true);
     expect(readVersion(ext)).toBe('8.3.1');

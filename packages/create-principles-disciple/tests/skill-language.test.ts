@@ -163,6 +163,7 @@ describe('installPluginToStaging applies skill-language selection (production pa
     }
     fs.mkdirSync(path.join(plugin, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(plugin, 'dist', 'bundle.js'), '// bundle');
+    fs.writeFileSync(path.join(plugin, 'package.json'), JSON.stringify({ name: 'principles-disciple', version: '0.0.0' }));
     fs.writeFileSync(
       path.join(plugin, 'openclaw.plugin.json'),
       JSON.stringify({ id: 'principles-disciple', skills: ['templates/langs/zh/skills'] }, null, 2),
