@@ -49,6 +49,7 @@ import { atomicReplaceTextFile } from '../src/utils/config-file-io.js';
 import { formatHostStateSummary } from '../src/install-summary.js';
 import { computeEffectiveFlags, computeFeatureFlagsFromConfig, DEFAULT_FEATURE_FLAGS, getDefaultPdConfig } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from '@principles/host-runtime';
+import { withInstallManifestWriteLock } from '@principles/install-layout';
 
 vi.mock('node:child_process', { spy: true });
 
@@ -657,6 +658,16 @@ describe('WorkBuddyHostInstaller.install — refusals (fail loud, zero mutation)
         return { status: result.status, stdout: result.stdout, stderr: result.stderr };
       },
     } });
+    // Load the actual platform's SQLite binding before spoofing win32 on Linux.
+    // Otherwise the native loader tries to load win32-x64.node and the test
+    // becomes order-dependent. A separate lab manifest warms the real lock
+    // without pre-registering PD or bypassing the install's own lock.
+    const warmed = withInstallManifestWriteLock({
+      manifestPath: path.join(created.home, 'native-warmup.json'),
+      operation: 'test.native-binding-warmup',
+      context: created.home,
+    }, () => true);
+    expect(warmed.ok).toBe(true);
     const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
     try {
       const result = await created.installer.install(installCtx(created));
