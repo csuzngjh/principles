@@ -42,6 +42,9 @@ for (const [width, height] of [[390, 844], [1440, 900], [3840, 2160]] as const) 
       path: process.env.CI ? join(testInfo.config.rootDir, '../../playwright-report', name) : testInfo.outputPath(name),
       fullPage: true,
     });
+    const back = page.getByTestId('judgment-return');
+    await expect(back).toHaveAttribute('href', /\/focus$/);
+    await expect(back).toBeInViewport({ ratio: 1 });
     const wording = page.getByTestId('judgment-wording');
     const [left, right, reading, sheet] = await Promise.all([
       incident.boundingBox(), proposal.boundingBox(), wording.boundingBox(), page.getByTestId('reflection-sheet').boundingBox(),
@@ -55,6 +58,7 @@ for (const [width, height] of [[390, 844], [1440, 900], [3840, 2160]] as const) 
     expect(reading.width / textSize).toBeLessThan(36);
     expect(reading.x).toBeGreaterThan(right.x);
     expect(reading.x + reading.width).toBeLessThan(right.x + right.width);
+    expect(sheet.y).toBeLessThan(160); // never center a long reader far down the page
     expect(sheet.x).toBeGreaterThan(0);
     expect(sheet.x + sheet.width).toBeLessThan(width);
     if (width >= 1440) {
@@ -72,6 +76,11 @@ for (const [width, height] of [[390, 844], [1440, 900], [3840, 2160]] as const) 
     await expect(approve).toBeInViewport({ ratio: 1 });
     await expect(reject).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId('judgment-material').locator('summary')).toBeInViewport({ ratio: 1 });
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(back).toBeInViewport({ ratio: 1 });
+    await back.click();
+    await expect(page).toHaveURL(/#\/focus$/);
 
     await page.goto('/#/workbench?review=' + encodeURIComponent('approval:apr-hook-bad-trace'));
     await expect(page.getByTestId('judgment-blocked')).toBeVisible();

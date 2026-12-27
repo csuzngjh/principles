@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { BookOpen, Compass, Waves } from 'lucide-react';
+import { ArrowLeft, BookOpen, Compass, Waves } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -25,17 +25,24 @@ export function JudgmentSheet({ label, children, footer, back = '/focus' }: {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [label]);
-  return <article className="reflection-sheet judgment-sheet" data-testid="reflection-sheet">
-    <header className="judgment-head">
-      <div>
-        <p className="judgment-kicker">{t('pages.judgment.eyebrow')}</p>
-        <h1 ref={heading} tabIndex={-1} className="reflection-heading">{label}</h1>
-      </div>
-      <Link to={back} className="reflection-link">{t('pages.today.heading')}</Link>
-    </header>
-    {children}
-    {footer && <footer className="judgment-foot">{footer}</footer>}
-  </article>;
+  return <>
+    <nav className="judgment-navigation" aria-label={t('pages.review.backToday')}>
+      <Link to={back} replace className="reflection-link judgment-return" data-testid="judgment-return">
+        <ArrowLeft aria-hidden="true" focusable="false" strokeWidth={1.8}/>
+        {t('pages.review.backToday')}
+      </Link>
+    </nav>
+    <article className="reflection-sheet judgment-sheet" data-testid="reflection-sheet">
+      <header className="judgment-head">
+        <div>
+          <p className="judgment-kicker">{t('pages.judgment.eyebrow')}</p>
+          <h1 ref={heading} tabIndex={-1} className="reflection-heading">{label}</h1>
+        </div>
+      </header>
+      {children}
+      {footer && <footer className="judgment-foot">{footer}</footer>}
+    </article>
+  </>;
 }
 
 const readingCues = { evidence: BookOpen, behavior: Compass, effect: Waves } as const;
