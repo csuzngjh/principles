@@ -642,6 +642,33 @@ interface VerdictApplicationInput {
   readonly nowIso: string;
 }
 
+/** A human Inbox disposition is governance, not a semantic correction verdict.
+ * The resolution itself is NOT proof: classifier reasons are arbitrary text.
+ * The Inbox transition captures its actual mid-confidence verdict in the
+ * original queue snapshot. Approval also leaves a dedicated GSA bridge.
+ * Never infer a human disposition from a matching string alone.
+ */
+function openClawInboxProofSql(db: Database.Database): string {
+  const snapshot = "CASE WHEN json_valid(c.recent_assistant_turns_json) THEN c.recent_assistant_turns_json ELSE '{}' END";
+  const bridge = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_signal_admissions'").get()
+    ? ` OR (c.resolution = 'inbox_approved' AND EXISTS (
+        SELECT 1 FROM governance_signal_admissions a
+        WHERE a.logical_observation_key = 'openclaw:confirmation:' || c.id
+          AND a.host_kind = 'openclaw' AND a.signal_kind = 'user_correction'
+          AND a.decision = 'inbox_approved' AND a.rule_version = 'pain_inbox_v1'
+          AND a.root_session_id = c.session_id AND a.rollout_identity = c.session_id
+      ))`
+    : '';
+  return `COALESCE((
+    ((c.status = 'confirmed' AND c.resolution = 'inbox_approved')
+      OR (c.status = 'rejected' AND c.resolution IN ('acknowledged_observation', 'inbox_dismissed')))
+    AND ((json_type(${snapshot}, '$.verdict') = 'object'
+      AND json_type(${snapshot}, '$.verdict.confidence') IN ('real', 'integer')
+      AND json_extract(${snapshot}, '$.verdict.confidence') BETWEEN 0 AND 1
+      AND json_type(${snapshot}, '$.verdict.reason') = 'text')${bridge})
+  ), 0)`;
+}
+
 /**
  * Apply a verdict to a detection whose facts were recorded earlier (phase 2B
  * wiring). Without a recorded detection the verdict has nothing to bind to: the
@@ -653,15 +680,18 @@ function applyVerdictOnConnection(db: Database.Database, input: VerdictApplicati
   const existing = readContribution(db, key);
   if (existing === null) return { ok: true, changed: false, outcome: 'unknown', reason: 'source_unlinked' };
   let before: ContributionState = existing;
+  let inboxOperation = false;
   // Legacy immediate callbacks used occurrenceId instead of the original
   // detectionKey. Only the exact durable batch row can prove these are aliases.
   if (existing.hostKind === 'openclaw' && input.source.kind === 'classifier'
     && input.source.evidenceRef === openClawBatchCueEvidenceRef(input.detectionKey)
     && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_confirmations'").get()) {
-    const batch = db.prepare(`SELECT c.occurrence_id FROM signal_confirmations c
+    const batch = db.prepare(`SELECT c.occurrence_id, ${openClawInboxProofSql(db)} AS inbox_operation
+      FROM signal_confirmations c
       WHERE 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid = ?
       AND c.status IN ('confirmed', 'rejected')`).get(input.detectionKey);
     if (isRecord(batch) && isBoundedIdentity(batch.occurrence_id) && !batch.occurrence_id.startsWith('legacy:')) {
+      inboxOperation = batch.inbox_operation === 1;
       const alias = 'openclaw-batch:' + batch.occurrence_id;
       if (alias !== input.source.evidenceRef && Object.hasOwn(existing.classifierSources, alias)) {
         const classifierSources = { ...existing.classifierSources };
@@ -670,7 +700,12 @@ function applyVerdictOnConnection(db: Database.Database, input: VerdictApplicati
       }
     }
   }
-  const applied = applyDelivery(before, { source: input.source, verdict: input.verdict });
+  // A proven Inbox action never supplies a classifier verdict. Retract only
+  // the exact canonical source (and the attested old alias handled above);
+  // independent classifier and explicit Owner semantic sources stay intact.
+  const applied = inboxOperation && !Object.hasOwn(before.classifierSources, input.source.evidenceRef)
+    ? { state: before, changed: false }
+    : applyDelivery(before, { source: input.source, verdict: inboxOperation ? 'unknown' : input.verdict });
   const resolved = resolveOutcome(existing.recalled === null ? null : existing.recalled === 1, applied.state);
   const changed = before !== existing || applied.changed;
   if (changed) {
@@ -753,7 +788,7 @@ export function projectSettledVerdictsToCueFeedback(input: {
   const nowIso = (input.now ?? new Date()).toISOString();
   try {
     const hasTable = (name: string): boolean => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
-    const pending: { detectionKey: string; verdict: 'positive' | 'negative'; ref: string }[] = [];
+    const pending: { detectionKey: string; verdict: CueVerdict; ref: string }[] = [];
     if (hasTable('governance_signal_admissions')) {
       const markers = db.prepare(`SELECT f.detection_key AS detection_key, a.decision AS decision
         FROM governance_cue_feedback f
@@ -770,26 +805,32 @@ export function projectSettledVerdictsToCueFeedback(input: {
       }
     }
     if (hasTable('signal_confirmations')) {
-      const settled = db.prepare(`SELECT f.detection_key AS detection_key, c.status AS decision
+      const inboxProof = openClawInboxProofSql(db);
+      const settled = db.prepare(`SELECT f.detection_key AS detection_key, c.status AS decision, ${inboxProof} AS inbox_operation
         FROM governance_cue_feedback f
         JOIN signal_confirmations c
           ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
         WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
           AND c.status IN ('confirmed', 'rejected') AND c.occurrence_id NOT LIKE 'legacy:%'
-          AND (f.outcome = 'unknown' OR (
+          AND ((${inboxProof} AND EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
+              THEN f.classifier_sources_json ELSE '{}' END)
+            WHERE value IN ('positive', 'negative')
+              AND key IN ('openclaw-batch:' || f.detection_key, 'openclaw-batch:' || c.occurrence_id)
+          )) OR (NOT ${inboxProof} AND (f.outcome = 'unknown' OR (
             c.occurrence_id <> f.detection_key AND EXISTS (
               SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
                 THEN f.classifier_sources_json ELSE '{}' END)
               WHERE key = 'openclaw-batch:' || c.occurrence_id
             )
-          ))
+          ))))
         ORDER BY c.resolved_at ASC LIMIT ?`).all(input.domain, input.targetId, limit);
       for (const raw of settled) {
         if (!isRecord(raw)) continue;
         const row = raw;
         if (!isBoundedIdentity(row.detection_key)) continue;
         if (row.decision !== 'confirmed' && row.decision !== 'rejected') continue;
-        pending.push({ detectionKey: row.detection_key, verdict: row.decision === 'confirmed' ? 'positive' : 'negative', ref: openClawBatchCueEvidenceRef(row.detection_key) });
+        pending.push({ detectionKey: row.detection_key, verdict: row.inbox_operation === 1 ? 'unknown' : row.decision === 'confirmed' ? 'positive' : 'negative', ref: openClawBatchCueEvidenceRef(row.detection_key) });
       }
     }
     let projected = 0;
