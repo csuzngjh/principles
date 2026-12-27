@@ -189,7 +189,7 @@ function nextMaxTokensBudget(
 }
 
 /** Result of a specific output path attempt (PRI-271 B3). */
-type OutputPathLabel = 'tool_call' | 'json_object_mode' | 'free_form_with_repair';
+type OutputPathLabel = 'tool_call' | 'tool_call_text' | 'json_object_mode' | 'free_form_with_repair';
 
 /**
  * Configuration for PiAiRuntimeAdapter.
@@ -1036,7 +1036,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
         if (toolResult.success && toolResult.output !== undefined) {
           validatedOutput = toolResult.output;
           responseUsage = toolResult.usage ?? null;
-          this.emitOutputPathTelemetry({ runId, input, path: 'tool_call', fallbackReason: null });
+          this.emitOutputPathTelemetry({ runId, input, path: toolResult.outputPath ?? 'tool_call', fallbackReason: null });
         } else {
           this.emitOutputPathTelemetry({ runId, input, path: null, fallbackReason: toolResult.fallbackReason ?? 'provider_no_tool_use' });
         }
@@ -1613,7 +1613,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
       runId: string;
       requestBudget: RunRequestBudget;
     },
-  ): Promise<{ success: boolean; output?: unknown; fallbackReason?: string; usage?: { inputTokens: number | null; outputTokens: number | null; source: string } | null }> {
+  ): Promise<{ success: boolean; output?: unknown; outputPath?: 'tool_call_text'; fallbackReason?: string; usage?: { inputTokens: number | null; outputTokens: number | null; source: string } | null }> {
     try {
       const toolContext: Context = {
         ...params.baseContext,
@@ -1646,6 +1646,23 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
       const response = await completeSimple(params.model, toolContext, completeOptions);
 
       if (response.stopReason !== 'toolUse') {
+        // Some providers ignore required tool_choice but already return the
+        // complete answer. Reuse only one final text block (optional preceding
+        // thinking), never a partial, mixed-tool, failed or ambiguous response.
+        // JSON.parse requires the whole text to be one JSON value; the normal
+        // extraction/repair paths still own all other cases.
+        const finalBlock = response.content.at(-1);
+        if (response.stopReason === 'stop' && !params.signal.aborted && response.errorMessage === undefined
+          && finalBlock?.type === 'text'
+          && response.content.slice(0, -1).every(block => block.type === 'thinking')) {
+          const parsed: unknown = JSON.parse(finalBlock.text);
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && Value.Check(params.schema, parsed)) {
+            return {
+              success: true, output: stripLineageFields({ ...parsed }), outputPath: 'tool_call_text',
+              usage: usageSummaryOf(response.usage),
+            };
+          }
+        }
         return { success: false, fallbackReason: 'provider_no_tool_use' };
       }
 

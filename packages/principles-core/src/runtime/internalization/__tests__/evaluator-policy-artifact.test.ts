@@ -3,15 +3,18 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
+import { reopenTaskForRevision } from '../revision-reopen.js';
 import { EvaluatorRunner } from '../evaluator-runner.js';
 import { DefaultEvaluatorValidator } from '../evaluator-output.js';
 import { StoreEventEmitter } from '../../store/event-emitter.js';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-store.js';
-import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
+import { createPITaskDiagnosticJson, hydratePITaskRecord, mergePITaskMetadata } from '../pitask-metadata.js';
 import type { PDRuntimeAdapter } from '../../runtime-protocol.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 import { resolveLedgerActivationId } from '../../activation/ledger-identity.js';
+import { addPrincipleToLedger } from '../../../principle-tree-ledger.js';
+import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
 import { validateRulePolicyArtifactContent } from '../rule-policy/policy-artifact.js';
 
 let workspaceDir: string;
@@ -213,4 +216,223 @@ describe('EvaluatorRunner RulePolicy artifact branch', () => {
     expect(activationIdentity).toEqual({ status: 'resolved', principleId: PRINCIPLE_ID, how: 'direct_validated' });
   });
 
+});
+
+
+// Two wholly independent persisted candidate/principle lineages. The only
+// changed model material is the optional echoed Scribe identifier. The actual
+// evaluated policy and Artificer dependency belong to A in every case.
+const SCRIBE_B = 'pi-art-scribe-unrelated-b';
+const DREAMER_B = 'pi-art-dreamer-unrelated-b';
+const SCRIBE_TASK_B = 'scribe-unrelated-b';
+const DREAMER_TASK_B = 'dreamer-unrelated-b-prompt';
+const CANDIDATE_B = 'b6613112-173a-4185-a5e1-1e383836ab17';
+const PRINCIPLE_B = 'a1100000-0000-4000-8000-000000000100';
+
+async function seedIndependentPrinciples(): Promise<{ store: SqlitePIArtifactStore; ledger: PrincipleTreeLedgerAdapter }> {
+  const store = await seed();
+  const now = new Date().toISOString();
+  const stateDir = path.join(workspaceDir, '.state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const ledger = new PrincipleTreeLedgerAdapter({ stateDir });
+  for (const [candidateId, principleId, scribeId, scribeTask, dreamerId, dreamerTask] of [
+    [CANDIDATE_ID, PRINCIPLE_ID, SCRIBE_ART, SCRIBE_TASK, DREAMER_ART, DREAMER_TASK],
+    [CANDIDATE_B, PRINCIPLE_B, SCRIBE_B, SCRIBE_TASK_B, DREAMER_B, DREAMER_TASK_B],
+  ] as const) {
+    addPrincipleToLedger(stateDir, {
+      id: principleId, version: 1, text: 'Synthetic principle ' + principleId,
+      triggerPattern: 'synthetic condition', action: 'inspect evidence', status: 'active',
+      priority: 'P1', scope: 'general', evaluability: 'manual_only', valueScore: 0.5, adherenceRate: 0.8,
+      painPreventedCount: 0, derivedFromPainIds: [candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: now, updatedAt: now,
+    });
+    if (scribeId === SCRIBE_B) {
+      await stateManager.createTask({ taskId: dreamerTask, taskKind: 'dreamer', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+        diagnosticJson: JSON.stringify({ candidateId }) });
+      await store.upsertArtifact({ artifactId: dreamerId, artifactKind: 'principle', sourceTaskId: dreamerTask, lineageArtifactIds: [],
+        validationStatus: 'validated', contentJson: '{}', createdAt: now, updatedAt: now });
+      await mkTask(scribeTask, 'scribe', [dreamerTask]); await succeed(scribeTask);
+    }
+    await store.upsertArtifact({ artifactId: scribeId, artifactKind: 'principle', sourceTaskId: scribeTask,
+      sourcePrincipleId: principleId, lineageArtifactIds: [dreamerId], validationStatus: 'pending',
+      contentJson: JSON.stringify({ principleDraft: { title: 'Synthetic principle', statement: 'Inspect evidence.' },
+        sourceTrace: { dreamerArtifactId: dreamerId },
+        identityResolution: { candidateId, principleId, basis: 'derived_candidate' } }),
+      createdAt: now, updatedAt: now });
+  }
+  return { store, ledger };
+}
+
+describe('Evaluator authoritative Scribe provenance (native SQLite)', () => {
+  it.each(['correct', 'unrelated', 'omitted', 'modern-bound', 'legacy-pending', 'pending-stale'] as const)('approved verdict with %s Scribe echo never validates or binds B', async (echo) => {
+    const { store, ledger } = await seedIndependentPrinciples();
+    const ledgerIdentity = {
+      isAvailable: () => ledger.isAvailable(),
+      listForCandidate: (id: string) => ledger.listForCandidate(id),
+      hasPrinciple: (id: string) => ledger.hasPrinciple(id),
+      resolveForCandidate: async (candidateId: string) => ledger.resolveCandidatePrincipleIdentity(candidateId, 'principle'),
+    };
+    const payload = evaluatorOutput() as { sourceTrace: { artificerArtifactId: string; scribeArtifactId?: string } };
+    if (echo === 'unrelated' || echo === 'modern-bound' || echo === 'legacy-pending') payload.sourceTrace.scribeArtifactId = SCRIBE_B;
+    if (echo === 'omitted') delete payload.sourceTrace.scribeArtifactId;
+    if (echo === 'modern-bound') {
+      const artificer = await store.getArtifactById(ARTIFICER_ART);
+      if (!artificer) throw Error('Artificer missing');
+      await store.upsertArtifact({ ...artificer, contentJson: JSON.stringify(validPolicyArtifact({ inputContract: { sourceScribeArtifactId: SCRIBE_ART } })) });
+    }
+    let priorRun: string | undefined;
+    if (echo === 'legacy-pending' || echo === 'pending-stale') {
+      // Existing pre-fix checkpoint has the wrong optional echo, but no effect
+      // was applied. Recovery must use the original approved semantic verdict,
+      // actual input A and original run identity; no model and no history rewrite.
+      const acquired = await stateManager.acquireLeaseDetailed({ taskId: EVAL_ID, owner: 'old-policy-eval', runtimeKind: 'test-double' });
+      const pi = hydratePITaskRecord(acquired.task);
+      if (!pi) throw Error('missing evaluator state');
+      priorRun = acquired.runId;
+      const outputPayload = JSON.stringify(payload);
+      const fence = { taskId: EVAL_ID, owner: 'old-policy-eval', leaseGeneration: acquired.leaseGeneration };
+      const now = new Date().toISOString();
+      await stateManager.commitVerdictIntent({
+        fence, runId: priorRun, outputPayload, reviewedArtifactId: ARTIFICER_ART,
+        artifact: { artifactId: `pi-art-${EVAL_ID}-${priorRun}`, artifactKind: 'principle', sourceTaskId: EVAL_ID,
+          lineageArtifactIds: [ARTIFICER_ART], contentJson: outputPayload, validationStatus: 'pending', createdAt: now, updatedAt: now },
+        expectedDiagnosticJson: acquired.task.diagnosticJson ?? null,
+        diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(pi, { runnerDecision: 'approved',
+          completionIntent: { decision: 'approved', sourceRunId: priorRun, revisionEpoch: 0, status: 'pending' } })),
+      });
+      await stateManager.releaseLease(fence);
+    }
+
+    if (echo === 'pending-stale') {
+      await stateManager.updateTaskDiagnosticJson(DREAMER_TASK, JSON.stringify({ ...JSON.parse(meta({ correlationId: CANDIDATE_ID })), candidateId: CANDIDATE_ID }));
+      await stateManager.updateTaskDiagnosticJson(SCRIBE_TASK, meta({ dependencyTaskIds: [DREAMER_TASK], parentTaskId: DREAMER_TASK }));
+      await stateManager.updateTaskDiagnosticJson(ARTIFICER_ID, meta({ dependencyTaskIds: [SCRIBE_TASK], parentTaskId: SCRIBE_TASK }));
+      const oldScribe = await store.getArtifactById(SCRIBE_ART);
+      if (!oldScribe) throw Error('missing source');
+      expect(await reopenTaskForRevision(stateManager, SCRIBE_TASK, { revisionCauseId: 'real-scribe-review-revision', reason: 'upstream_revision_cascade' })).toMatchObject({ ok: true });
+      const lease = await stateManager.acquireLeaseDetailed({ taskId: SCRIBE_TASK, owner: 'revised-scribe', runtimeKind: 'test-double' });
+      const newScribeId = `pi-art-${SCRIBE_TASK}-${lease.runId}`;
+      await stateManager.commitPIArtifactAndFinalize({
+        fence: { taskId: SCRIBE_TASK, owner: 'revised-scribe', leaseGeneration: lease.leaseGeneration },
+        runId: lease.runId, resultRef: 'scribe://'+lease.runId, outputPayload: oldScribe.contentJson,
+        artifact: { ...oldScribe, artifactId: newScribeId },
+      });
+    }
+    const fakeAdapter = scriptedAdapter(payload);
+    let modelCalls = 0;
+    const runtimeAdapter = { ...fakeAdapter, startRun: async (input: Parameters<PDRuntimeAdapter['startRun']>[0]) => {
+      modelCalls++;
+      if (priorRun) throw Error('Must not re-evaluate a sealed verdict');
+      return fakeAdapter.startRun(input);
+    }};
+    const runner = new EvaluatorRunner({
+      stateManager, runtimeAdapter, eventEmitter: new StoreEventEmitter(), artifactStore: store,
+      validator: new DefaultEvaluatorValidator(), ledgerIdentity,
+    }, { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+    const context = await runner.buildContext(EVAL_ID);
+    expect(context.sourceScribeArtifactId).toBe(echo === 'pending-stale' ? null : SCRIBE_ART);
+    const result = await runner.run(EVAL_ID);
+    if (echo === 'pending-stale') {
+      expect(modelCalls).toBe(0);
+      expect((await store.getArtifactById(SCRIBE_ART))?.validationStatus).not.toBe('validated');
+      expect((await store.listBySourceTaskId(EVAL_ID)).filter(a => a.artifactKind === 'rule')).toEqual([]);
+      expect(result).toMatchObject({ status: 'retried', errorCategory: 'execution_failed' });
+      const raw = await stateManager.getTask(EVAL_ID);
+      expect(raw?.status).toBe('retry_wait');
+      if (!raw) throw Error('missing retried evaluator task');
+      expect(hydratePITaskRecord(raw)?.completionIntent).toMatchObject({ status: 'pending', sourceRunId: priorRun });
+      expect((await store.getArtifactById(SCRIBE_B))?.validationStatus).toBe('pending');
+      const [currentScribe] = await store.listBySourceTaskId(SCRIBE_TASK);
+      expect(currentScribe?.artifactId).not.toBe(SCRIBE_ART);
+      expect(currentScribe?.validationStatus).toBe('pending');
+      return;
+    }
+    expect(result.status, JSON.stringify(result)).toBe('succeeded');
+    expect(modelCalls).toBe(priorRun ? 0 : 1);
+    if (priorRun) {
+      expect(result.runId).toBe(priorRun);
+      expect(JSON.parse((await stateManager.runStore.getRun(priorRun))?.outputPayload ?? '{}').sourceTrace.scribeArtifactId).toBe(SCRIBE_B);
+    } else {
+      expect(result.output?.sourceTrace.scribeArtifactId).toBe(SCRIBE_ART);
+    }
+    const rule = (await store.listBySourceTaskId(EVAL_ID)).find(artifact => artifact.artifactKind === 'rule');
+    if (!rule) throw Error('validated rule missing');
+    const parsed = validateRulePolicyArtifactContent(JSON.parse(rule.contentJson));
+    if (!parsed.ok) throw Error(parsed.errors.join('; '));
+    const activation = await resolveLedgerActivationId(rule, {
+      ledger: ledgerIdentity, getArtifactById: id => store.getArtifactById(id),
+      getTaskDiagnosticJson: async id => (await stateManager.getTask(id))?.diagnosticJson ?? null,
+    });
+    expect({
+      aStatus: (await store.getArtifactById(SCRIBE_ART))?.validationStatus,
+      bStatus: (await store.getArtifactById(SCRIBE_B))?.validationStatus,
+      rulePrinciple: rule.sourcePrincipleId,
+      policyPrinciple: parsed.content.rulePolicy.principleId,
+      receiptPrinciple: parsed.content.identityResolution?.principleId,
+      receiptCandidate: parsed.content.identityResolution?.candidateId,
+      trace: parsed.content.sourceTrace,
+      activation,
+    }).toEqual({
+      aStatus: 'validated', bStatus: 'pending', rulePrinciple: PRINCIPLE_ID, policyPrinciple: PRINCIPLE_ID,
+      receiptPrinciple: PRINCIPLE_ID, receiptCandidate: CANDIDATE_ID, trace: { scribeArtifactId: SCRIBE_ART, dreamerArtifactId: DREAMER_ART },
+      activation: { status: 'resolved', principleId: PRINCIPLE_ID, how: 'direct_validated' },
+    });
+    expect(rule.lineageArtifactIds).not.toContain(SCRIBE_B);
+  });
+});
+
+
+describe('Evaluator checks the current Scribe revision', () => {
+  it.each(['stale-input', 'revised-input'] as const)('after a real Scribe revision (%s), historical echo cannot revalidate retired source', async (mode) => {
+    const { store, ledger } = await seedIndependentPrinciples();
+    await stateManager.updateTaskDiagnosticJson(DREAMER_TASK, JSON.stringify({ ...JSON.parse(meta({ correlationId: CANDIDATE_ID })), candidateId: CANDIDATE_ID }));
+    await stateManager.updateTaskDiagnosticJson(SCRIBE_TASK, meta({ dependencyTaskIds: [DREAMER_TASK], parentTaskId: DREAMER_TASK }));
+    await stateManager.updateTaskDiagnosticJson(ARTIFICER_ID, meta({ dependencyTaskIds: [SCRIBE_TASK], parentTaskId: SCRIBE_TASK }));
+    const scribe = await store.getArtifactById(SCRIBE_ART);
+    const artificer = await store.getArtifactById(ARTIFICER_ART);
+    if (!scribe || !artificer) throw Error('fixture source missing');
+    const boundPolicy = (scribeId: string) => JSON.stringify(validPolicyArtifact({ inputContract: { sourceScribeArtifactId: scribeId } }));
+    await store.upsertArtifact({ ...artificer, contentJson: boundPolicy(SCRIBE_ART) });
+    expect(await reopenTaskForRevision(stateManager, SCRIBE_TASK, { revisionCauseId: 'real-scribe-revision', reason: 'upstream_revision_cascade' })).toMatchObject({ ok: true });
+    const lease = await stateManager.acquireLeaseDetailed({ taskId: SCRIBE_TASK, owner: 'revised-scribe', runtimeKind: 'test-double' });
+    const newScribeId = `pi-art-${SCRIBE_TASK}-${lease.runId}`;
+    await stateManager.commitPIArtifactAndFinalize({
+      fence: { taskId: SCRIBE_TASK, owner: 'revised-scribe', leaseGeneration: lease.leaseGeneration },
+      runId: lease.runId, resultRef: 'scribe://'+lease.runId, outputPayload: scribe.contentJson,
+      artifact: { ...scribe, artifactId: newScribeId },
+    });
+    expect(await store.getArtifactById(SCRIBE_ART)).not.toBeNull(); // historical evidence is retained
+    if (mode === 'revised-input') {
+      expect(await reopenTaskForRevision(stateManager, ARTIFICER_ID, { revisionCauseId: 'real-artificer-revision', reason: 'upstream_revision_cascade' })).toMatchObject({ ok: true });
+      const updated = await stateManager.acquireLeaseDetailed({ taskId: ARTIFICER_ID, owner: 'revised-artificer', runtimeKind: 'test-double' });
+      const newArtificerId = `pi-art-${ARTIFICER_ID}-${updated.runId}`;
+      await stateManager.commitPIArtifactAndFinalize({
+        fence: { taskId: ARTIFICER_ID, owner: 'revised-artificer', leaseGeneration: updated.leaseGeneration },
+        runId: updated.runId, resultRef: 'artificer://'+updated.runId, outputPayload: boundPolicy(newScribeId),
+        artifact: { ...artificer, artifactId: newArtificerId, lineageArtifactIds: [newScribeId], contentJson: boundPolicy(newScribeId) },
+      });
+    }
+    let calls = 0;
+    const fakeAdapter = scriptedAdapter(evaluatorOutput()); // deliberately old Scribe/Artificer echo
+    const runner = new EvaluatorRunner({
+      stateManager, runtimeAdapter: { ...fakeAdapter, startRun: async input => { calls++; return fakeAdapter.startRun(input); } },
+      artifactStore: store, eventEmitter: new StoreEventEmitter(), validator: new DefaultEvaluatorValidator(),
+      ledgerIdentity: { isAvailable: () => ledger.isAvailable(),
+        hasPrinciple: id => ledger.hasPrinciple(id), resolveForCandidate: async candidateId => ledger.resolveCandidatePrincipleIdentity(candidateId, 'principle') },
+    }, { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+    const result = await runner.run(EVAL_ID);
+    expect((await store.getArtifactById(SCRIBE_ART))?.validationStatus).not.toBe('validated');
+    expect((await store.getArtifactById(SCRIBE_B))?.validationStatus).toBe('pending');
+    if (mode === 'stale-input') {
+      expect(result.status).toBe('failed'); expect(calls).toBe(0);
+      expect((await store.getArtifactById(newScribeId))?.validationStatus).toBe('pending');
+      expect(await store.listBySourceTaskId(EVAL_ID)).toEqual([]);
+    } else {
+      expect(result.status, JSON.stringify(result)).toBe('succeeded'); expect(calls).toBe(1);
+      expect(result.output?.sourceTrace.scribeArtifactId).toBe(newScribeId);
+      expect((await store.getArtifactById(newScribeId))?.validationStatus).toBe('validated');
+      const rule = (await store.listBySourceTaskId(EVAL_ID)).find(a => a.artifactKind === 'rule');
+      expect(rule?.sourcePrincipleId).toBe(PRINCIPLE_ID);
+      expect(JSON.parse(rule?.contentJson ?? '{}').sourceTrace.scribeArtifactId).toBe(newScribeId);
+    }
+  });
 });

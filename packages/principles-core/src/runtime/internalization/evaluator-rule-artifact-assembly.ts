@@ -10,11 +10,14 @@ import type { VerdictAuthority } from '../store/lifecycle/verdict-authority.js';
 import { PDRuntimeError } from '../error-categories.js';
 import { verifyArtifactCandidateIdentity } from './candidate-identity.js';
 import type { CandidateIdentityReceipt } from '../types/rule-candidate-binding.js';
-import type { EvaluatorOutputV1, EvaluatorOutputV2 } from './evaluator-output.js';
+import type { PIArtifactRecord } from './pi-artifact.js';
+import { hydratePITaskRecord } from './pitask-metadata.js';
+import { selectTaskRevisionArtifact } from './peer-runner-contracts.js';
 import type { PeerRunnerDeps } from '../runner/peer-runner-types.js';
 import { extractIntentContract } from './intent-contract.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import {
+  extractScribeArtifactId,
   hasPrincipleDraftContent,
   parseArtificerArtifactRecord,
   readDreamerArtifactIdFromScribeArtifact,
@@ -40,7 +43,7 @@ export interface RuleArtifactAssemblyPorts {
 export async function resolveTransitivePrincipleCandidates(
   ports: Pick<RuleArtifactAssemblyPorts, 'artifactStore' | 'resolveLineageArtifactIds'>,
   evaluatorTaskId: string,
-  directLineageArtifactIds: string[],
+  directLineageArtifactIds: readonly string[],
 ): Promise<string[]> {
   const candidates: string[] = [];
   const visited = new Set<string>([evaluatorTaskId]);
@@ -70,63 +73,72 @@ export async function resolveTransitivePrincipleCandidates(
 }
 
 /**
- * Resolve the principle-bearing artifact that the evaluator should validate.
- *
- * Strategy 1: Use scribeArtifactId from sourceTrace.
- * Strategy 2: Search direct & transitive (depth 2) lineage for principle-kind
- *             artifacts carrying principleDraft.
- * Ambiguous candidates (> 1) → fail loud with telemetry, return null (ERR-018).
+ * Resolve the principle-bearing artifact from the actual reviewed Artificer
+ * input, not from an Evaluator model echo. The Artificer's program-written
+ * reference is preferred; its lineage supports older unbound envelopes.
+ * Legacy tasks that lack either may recover a unique bearer from their
+ * persisted dependency lineage. Ambiguity is never resolved by the model.
  */
 export async function resolvePrincipleBearerArtifact(
-  ports: Pick<RuleArtifactAssemblyPorts, 'artifactStore' | 'resolveLineageArtifactIds' | 'emitEvent'>,
-  output: EvaluatorOutputV1,
+  ports: Pick<RuleArtifactAssemblyPorts, 'artifactStore' | 'stateManager' | 'resolveLineageArtifactIds' | 'emitEvent'>,
+  artificer: { readonly contentJson: string; readonly lineageArtifactIds: readonly string[] },
   taskId: string,
-): Promise<string | null> {
-  const scribeArtifactId = output.sourceTrace?.scribeArtifactId;
-  if (typeof scribeArtifactId === 'string' && scribeArtifactId.trim() !== '') {
+): Promise<PIArtifactRecord | null> {
+  // Current revision is determined by the existing successful-task selector;
+  // a retained historical artifact is not a new validation target.
+  const isCurrent = async (artifact: PIArtifactRecord): Promise<boolean> => {
+    if (artifact.artifactKind !== 'principle') return false;
+    const task = await ports.stateManager.getTask(artifact.sourceTaskId);
+    if (task === null || task.taskKind !== 'scribe' || task.status !== 'succeeded') return false;
+    try {
+      return selectTaskRevisionArtifact(task, [artifact], hydratePITaskRecord(task)?.revisionCount ?? 0)?.artifactId === artifact.artifactId;
+    } catch { return false; }
+  };
+  const scribeArtifactId = extractScribeArtifactId(artificer.contentJson);
+  if (scribeArtifactId !== null) {
     const scribeArtifact = await ports.artifactStore.getArtifactById(scribeArtifactId);
-    if (scribeArtifact && scribeArtifact.artifactKind === 'principle') {
-      return scribeArtifactId;
-    }
+    if (scribeArtifact && await isCurrent(scribeArtifact)) return scribeArtifact;
     ports.emitEvent('scribe_artifact_not_principle', taskId, {
       scribeArtifactId,
       actualKind: scribeArtifact?.artifactKind ?? 'not_found',
     });
+    // A named source is not interchangeable with another principle. It may
+    // be missing or stale; do not guess a replacement.
+    ports.emitEvent('no_principle_bearer_found', taskId, {
+      scribeArtifactId, reason: 'artificer_scribe_reference_unresolvable',
+      nextAction: 'restore_the_referenced_scribe_artifact',
+    });
+    return null;
   }
 
-  const { ids: lineageArtifactIds } = await ports.resolveLineageArtifactIds(taskId);
-  const candidates: string[] = [];
+  // The particular Artificer artifact is the primary lineage authority.
+  // Only historical envelopes without their own lineage use task dependencies.
+  const lineageArtifactIds = artificer.lineageArtifactIds.length > 0
+    ? artificer.lineageArtifactIds : (await ports.resolveLineageArtifactIds(taskId)).ids;
+  const candidates = new Map<string, PIArtifactRecord>();
   for (const lineageId of lineageArtifactIds) {
     const artifact = await ports.artifactStore.getArtifactById(lineageId);
-    if (!artifact) continue;
-    if (artifact.artifactKind !== 'principle') continue;
-    if (hasPrincipleDraftContent(artifact.contentJson)) {
-      candidates.push(lineageId);
+    if (artifact && hasPrincipleDraftContent(artifact.contentJson) && await isCurrent(artifact)) candidates.set(lineageId, artifact);
+  }
+
+  if (candidates.size === 0 && lineageArtifactIds.length > 0) {
+    const transitiveCandidates = await resolveTransitivePrincipleCandidates(ports, taskId, lineageArtifactIds);
+    for (const id of transitiveCandidates) {
+      const artifact = await ports.artifactStore.getArtifactById(id);
+      if (artifact && await isCurrent(artifact)) candidates.set(id, artifact);
     }
   }
-
-  if (candidates.length === 0 && lineageArtifactIds.length > 0) {
-    const transitiveCandidates = await resolveTransitivePrincipleCandidates(ports, taskId, lineageArtifactIds);
-    candidates.push(...transitiveCandidates);
-  }
-
-  if (candidates.length === 1) {
-    const [only] = candidates;
-    return only ?? null;
-  }
-
-  if (candidates.length > 1) {
+  if (candidates.size === 1) return candidates.values().next().value ?? null;
+  if (candidates.size > 1) {
     ports.emitEvent('principle_bearer_ambiguous', taskId, {
-      candidateArtifactIds: candidates,
+      candidateArtifactIds: [...candidates.keys()],
       reason: 'multiple_principle_bearing_artifacts_in_lineage',
       nextAction: 'disambiguate_principle_source_or_fix_lineage',
     });
     return null;
   }
-
   ports.emitEvent('no_principle_bearer_found', taskId, {
-    runId: output.taskId,
-    scribeArtifactId: scribeArtifactId ?? 'not_provided',
+    scribeArtifactId: 'not_provided',
     lineageCount: lineageArtifactIds.length,
     reason: 'no_principle_bearing_artifact_in_lineage',
     nextAction: 'verify_scribe_artifact_exists_and_has_principle_draft',
@@ -140,14 +152,14 @@ export async function resolvePrincipleBearerArtifact(
 export async function assembleEvaluatorRuleArtifact(
   ports: RuleArtifactAssemblyPorts,
   args: {
-    readonly output: EvaluatorOutputV2;
+    readonly principleBearer: PIArtifactRecord | null;
     readonly taskId: string;
     readonly runId: string;
     readonly assemblyInput: RuleAssemblyInput;
     readonly lineageArtifactIds: readonly string[];
   },
 ): Promise<string | null> {
-  const { output, taskId, runId, assemblyInput, lineageArtifactIds } = args;
+  const { principleBearer, taskId, runId, assemblyInput, lineageArtifactIds } = args;
   if (!assemblyInput.artificerArtifact) {
     ports.emitEvent('rule_assembly_failed', taskId, {
       runId,
@@ -195,6 +207,10 @@ export async function assembleEvaluatorRuleArtifact(
         ...(forwarded.dreamerArtifactId ? { dreamerArtifactId: forwarded.dreamerArtifactId } : {}),
       } } : {}),
     };
+    const authorityPrincipleId = forwarded?.identityReceipt?.principleId ?? forwarded?.sourcePrincipleId;
+    if (authorityPrincipleId !== undefined && authorityPrincipleId !== policyArtifactForAssembly.content.rulePolicy.principleId) {
+      throw new PDRuntimeError('input_invalid', 'Artificer RulePolicy principle does not match its authoritative Scribe identity');
+    }
     const validatedAssembly = validateRulePolicyArtifactContent(assembledContent);
     if (!validatedAssembly.ok) {
       ports.emitEvent('rule_assembly_failed', taskId, {
@@ -244,48 +260,46 @@ export async function assembleEvaluatorRuleArtifact(
   let forwardedDreamerArtifactId: string | undefined;
   let forwardedScribeArtifactId: string | undefined;
   try {
-    const principleBearerId = await resolvePrincipleBearerArtifact(ports, output, taskId);
-    if (principleBearerId) {
-      const principleArtifact = await ports.artifactStore.getArtifactById(principleBearerId);
-      if (principleArtifact) {
-        forwardedDreamerArtifactId = readDreamerArtifactIdFromScribeArtifact(principleArtifact.contentJson) ?? undefined;
-        forwardedScribeArtifactId = principleArtifact.artifactId;
-        if (ports.ledgerIdentity?.resolveForCandidate) {
-          const identity = await verifyArtifactCandidateIdentity(principleArtifact, {
-            ledger: { resolveForCandidate: ports.ledgerIdentity.resolveForCandidate },
-            getArtifactById: id => ports.artifactStore.getArtifactById(id),
-            getTaskDiagnosticJson: async id => (await ports.stateManager.getTask(id))?.diagnosticJson ?? null,
-          });
-          forwardedIdentityReceipt = {
-            candidateId: identity.candidateId, basis: identity.basis, principleId: identity.principleId,
-            ...(identity.bindingRevision !== undefined ? { bindingRevision: identity.bindingRevision } : {}),
-            ...(identity.decisionId !== undefined ? { decisionId: identity.decisionId } : {}),
-          };
-        }
-        const stamp = resolveRuleSourcePrincipleId(principleArtifact, ports.ledgerIdentity);
-        if (stamp.ok) {
-          resolvedSourcePrincipleId = stamp.principleId;
-          ports.emitEvent('identity_stamp_success', taskId, {
-            runId,
-            principleId: stamp.principleId,
-            bearerArtifactId: principleBearerId,
-          });
-        } else {
-          identityStampReason = stamp.reason;
-        }
-        let parsedPrincipleContent: unknown;
-        try {
-          parsedPrincipleContent = JSON.parse(principleArtifact.contentJson);
-        } catch {
-          parsedPrincipleContent = principleArtifact.contentJson;
-        }
-        const contract = extractIntentContract(parsedPrincipleContent);
-        if (contract === null) {
-          ports.emitEvent('intent_contract_absent_on_principle', taskId, {
-            principleArtifactId: principleBearerId,
-            nextAction: 'pre_contract_scribe_artifact_backward_compatible',
-          });
-        }
+    if (principleBearer) {
+      const principleArtifact = principleBearer;
+      const principleBearerId = principleArtifact.artifactId;
+      forwardedDreamerArtifactId = readDreamerArtifactIdFromScribeArtifact(principleArtifact.contentJson) ?? undefined;
+      forwardedScribeArtifactId = principleArtifact.artifactId;
+      if (ports.ledgerIdentity?.resolveForCandidate) {
+        const identity = await verifyArtifactCandidateIdentity(principleArtifact, {
+          ledger: { resolveForCandidate: ports.ledgerIdentity.resolveForCandidate },
+          getArtifactById: id => ports.artifactStore.getArtifactById(id),
+          getTaskDiagnosticJson: async id => (await ports.stateManager.getTask(id))?.diagnosticJson ?? null,
+        });
+        forwardedIdentityReceipt = {
+          candidateId: identity.candidateId, basis: identity.basis, principleId: identity.principleId,
+          ...(identity.bindingRevision !== undefined ? { bindingRevision: identity.bindingRevision } : {}),
+          ...(identity.decisionId !== undefined ? { decisionId: identity.decisionId } : {}),
+        };
+      }
+      const stamp = resolveRuleSourcePrincipleId(principleArtifact, ports.ledgerIdentity);
+      if (stamp.ok) {
+        resolvedSourcePrincipleId = stamp.principleId;
+        ports.emitEvent('identity_stamp_success', taskId, {
+          runId,
+          principleId: stamp.principleId,
+          bearerArtifactId: principleBearerId,
+        });
+      } else {
+        identityStampReason = stamp.reason;
+      }
+      let parsedPrincipleContent: unknown;
+      try {
+        parsedPrincipleContent = JSON.parse(principleArtifact.contentJson);
+      } catch {
+        parsedPrincipleContent = principleArtifact.contentJson;
+      }
+      const contract = extractIntentContract(parsedPrincipleContent);
+      if (contract === null) {
+        ports.emitEvent('intent_contract_absent_on_principle', taskId, {
+          principleArtifactId: principleBearerId,
+          nextAction: 'pre_contract_scribe_artifact_backward_compatible',
+        });
       }
     }
   } catch (resolveErr) {

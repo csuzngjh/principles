@@ -168,12 +168,12 @@ afterEach(cleanup);
 describe('Today states do not depend on the Rule_Glance request (3.7)', () => {
   it.each(STATES)('(a) a rejected glance request leaves the %s state exactly as without a glance', async (state) => {
     arrange(state);
-    mocks.glance.impl = vi.fn(async () => emptySummary); // nothing to say: renders no glance
+    mocks.glance.impl = vi.fn(async () => emptySummary);
     await renderToday();
     const baselineStates = presentStates();
     const baselineMarkup = todayWithoutGlance();
     expect(baselineStates).toEqual([STATE_TESTID[state]]);
-    expect(screen.queryByTestId('rule-glance')).toBeNull();
+    expect(screen.getByTestId('rule-glance-link')).toBeTruthy();
     cleanup();
 
     arrange(state);

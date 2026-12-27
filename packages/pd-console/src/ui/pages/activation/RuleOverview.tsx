@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { RuleEvents } from './RuleEvents.js';
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { fetchRuleActivitySummary } from "../../api.js";
@@ -221,6 +222,7 @@ function EntryCard({ entry, t, language }: { entry: UiRuleActivityEntry; t: Tran
         </div>
       )}
       <Moments entry={entry} t={t} language={language} />
+      {running.state === 'running' && <RuleEvents key={entry.activationId} activationId={entry.activationId} mode={entry.mode} />}
       <details className="mt-3 text-caption text-ink-3" data-testid={`rule-overview-technical-${entry.activationId}`}>
         <summary className="cursor-pointer">{t(`${OVERVIEW}.technical.summary`)}</summary>
         <p className="mt-1 font-mono break-all">{t(`${OVERVIEW}.technical.ruleId`, { id: entry.ruleId })}</p>

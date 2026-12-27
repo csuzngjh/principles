@@ -307,6 +307,9 @@ export class CandidateIntakeError extends Error {
  *   the adapter's writeProbationEntry implementation (m7-02).
  */
 export interface LedgerAdapter {
+  /** Try the existing B1 exact-match protection without inserting on a miss. */
+  tryAppendExactReuseEvidence?(text: string, evidence: ReuseEvidenceEntry): { principleId: string; evidence: ReuseEvidenceEntry } | null;
+
   /**
    * Write a probation principle entry to the ledger.
    *

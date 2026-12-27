@@ -6,13 +6,14 @@ import { randomUUID } from 'crypto';
 import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
-import { addPrincipleToLedger, loadLedger, readLedgerState } from '../../../principle-tree-ledger.js';
+import { addPrincipleToLedger, loadLedger, readLedgerState, updatePrinciple } from '../../../principle-tree-ledger.js';
 import { buildOwnerDecisionIntent } from '../../store/candidate/admission-document.js';
 import type { LedgerPrinciple } from '../../../principle-tree-ledger.js';
 import { CandidateIntakeService } from '../../candidate-intake-service.js';
 import type { CandidateIntakeServiceOptions } from '../../candidate-intake-service.js';import { INTAKE_ERROR_CODES } from '../../candidate-intake.js';
 import type { ReuseDecision, ReuseProposal } from '../reuse-proposal.js';
 import { PainSignalBridge } from '../../pain-signal-bridge.js';
+import { evaluateAndPersistAdmissionFromStore } from '../../pain-signal-admission-persistence.js';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqliteDiagnosticianCommitter } from '../../store/commit/diagnostician-committer.js';
 import type { DiagnosticianOutputV2 } from '../../diagnostician-output.js';
@@ -870,7 +871,7 @@ describe('v0.3.3 T10 — evaluation failure degrades to CREATE (Rule 4)', () => 
 });
 
 describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behavior', () => {
-  it('replays a real router candidate through admission and read-only reuse, preserving gate-off and rejected states', async () => {
+  it.each(['reuse', 'create'] as const)('projects real router dispositions without re-evaluating, including Owner %s', async (decision) => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir: join(workspaceDir, '.state') });
     const principle = makePrinciple();
     addPrincipleToLedger(join(workspaceDir, '.state'), principle);
@@ -899,23 +900,134 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
       const replay = await bridge.executePendingDiagnosis({ taskId: topId });
       expect(replay.status).toBe('degraded');
       expect(replay.candidateOutcomes?.[0]?.reason).toBe('reuse_review_required');
-      expect(evaluations).toBe(2);
+      expect(evaluations).toBe(1);
       expect(ledgerBytes()).toBe(before);
       expect(await candidateStatus(candidateId)).toBe('pending');
       const disabled = new PainSignalBridge({ stateManager, runner, intakeService: service({}), ledgerAdapter: adapter, autoIntakeEnabled: true });
-      expect((await disabled.executePendingDiagnosis({ taskId: topId })).status).toBe('failed');
+      expect((await disabled.executePendingDiagnosis({ taskId: topId })).status).toBe('degraded');
+      await stateManager.updateCandidateStatus(candidateId, { status: 'expired' });
+      const expired = await bridge.executePendingDiagnosis({ taskId: topId });
+      expect(expired.status).toBe('failed');
+      expect(expired.candidateOutcomes).toBeUndefined();
+      await stateManager.updateCandidateStatus(candidateId, { status: 'pending' });
       for (const rejected of [{ ...output, confidence: 0.3 }, { ...output, evidence: [] }]) {
         await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(rejected), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
         const result = await bridge.executePendingDiagnosis({ taskId: topId });
         expect(result.status).toBe('failed');
         expect(result.candidateOutcomes).toBeUndefined();
       }
-      expect(evaluations).toBe(2);
+      expect(evaluations).toBe(1);
       expect(ledgerBytes()).toBe(before);
+
+      await stateManager.runStore.updateRun(runId, { outputPayload: JSON.stringify(output), executionStatus: 'succeeded', reason: 'output_captured', endedAt: new Date().toISOString() });
+      await stateManager.recordPainDiagnosis({ painId: 'pain-replay', taskId: topId, diagnosisId: topId, category: 'People', rootCause: output.rootCause, evidence: [], confidence: output.confidence, artifactId: candidate.artifactId });
+      const intent = buildOwnerDecisionIntent({ candidateId, decision, ...(decision === 'reuse' ? { selectedPrincipleId: principle.id } : {}), ownerId: 'owner-test', identitySource: 'env', reason: 'same observed mechanism' });
+      expect((await stateManager.recordOwnerDecision(candidateId, intent)).status).toBe('appended');
+      const pending = await disabled.executePendingDiagnosis({ taskId: topId });
+      expect(pending.candidateOutcomes?.[0]?.reason).toBe('owner_decision_pending');
+      const applied = await service({}).intake(candidateId, { ownerDecision: { decisionId: intent.decisionId } });
+      if (decision === 'create') {
+        if (applied.outcome !== 'ledger_entry') throw new Error('expected a newly-bound principle');
+        expect((await stateManager.completeOwnerDecision(candidateId, intent.decisionId, { resultingPrincipleId: applied.entry.id, queueCreateTail: true })).status).toBe('completed');
+        const tail = await bridge.executePendingDiagnosis({ taskId: topId });
+        expect(tail.status).toBe('degraded');
+        expect(tail.candidateOutcomes?.[0]?.reason).toBe('owner_create_tail_pending');
+        expect(evaluations).toBe(1);
+        expect(await candidateStatus(candidateId)).toBe('pending');
+        await stateManager.updateAdmissionProcessing(candidateId, {
+          state: 'exhausted', attempts: 3, ownerCreateTailDecisionId: intent.decisionId,
+          lastFailure: { at: new Date().toISOString(), reason: 'test bounded failure', nextAction: 'Resume the same authorized Owner creation after repairing the failed step.' },
+        });
+        const exhausted = await bridge.executePendingDiagnosis({ taskId: topId });
+        expect(exhausted.status).toBe('degraded');
+        expect(exhausted.candidateOutcomes?.[0]?.nextAction).toBe('Resume the same authorized Owner creation after repairing the failed step.');
+        expect(evaluations).toBe(1);
+        return;
+      }
+      expect(applied).toMatchObject({ outcome: 'refused', reason: 'reuse_selected' });
+      expect((await stateManager.completeOwnerDecision(candidateId, intent.decisionId, { resultingPrincipleId: principle.id })).status).toBe('completed');
+      await stateManager.updateCandidateStatus(candidateId, { status: 'consumed' });
+      const beforeRead = ledgerBytes();
+      const resolved = await bridge.executePendingDiagnosis({ taskId: topId });
+      expect(resolved.status).toBe('succeeded');
+      expect(resolved.ledgerEntryIds).toEqual([]); // not a second principle
+      expect(evaluations).toBe(1);
+      expect(ledgerBytes()).toBe(beforeRead);
     } finally {
       connection.close();
     }
   });
+
+  it.each(['pending-evidence', 'owner-statement', 'owner-tail', 'persisted-refusal'] as const)('reads real durable %s without rerunning or writing', async mode => {
+    const stateDir = join(workspaceDir, '.state');
+    const adapter = new PrincipleTreeLedgerAdapter({stateDir});
+    const p = makePrinciple(mode === 'pending-evidence' ? {text:CANDIDATE_TEXT} : {});
+    addPrincipleToLedger(stateDir,p);
+    const topId=randomUUID(), routerId=randomUUID(), runId=randomUUID();
+    const ownerStatement = mode === 'owner-statement' || mode === 'owner-tail';
+    const ownerCorrection = {text:'I observed the missing verification personally.',classification:'owner_statement',channel:'cli_owner_statement'};
+    const ingress = { provenance: ownerStatement ? 'automatic_hook' : 'host_context_bound',
+      evidence: ownerStatement ? [] : [{sourceRef:'artifact://observed-report.txt',note:'observed input support'},{sourceRef:topId,note:'lineage'}],
+      ...(ownerStatement ? {correctionEvidence:ownerCorrection} : {}) };
+    await stateManager.createTask({taskId:topId,taskKind:'diagnostician',status:'succeeded',inputRef:'pain-review',attemptCount:1,maxAttempts:3,diagnosticJson:JSON.stringify(ingress)});
+    await stateManager.createTask({taskId:routerId,taskKind:'diag_router',status:'succeeded',inputRef:topId,attemptCount:1,maxAttempts:3});
+    const output: DiagnosticianOutputV2 = {
+      schemaVersion:'diagnostician-output-v2',valid:true,diagnosisId:topId,summary:'Replay diagnosis',rootCause:'People: evidence ignored',
+      violatedPrinciples:[],evidence:[{sourceRef:ownerStatement?'owner_reported:cli':topId,note:'source observation'}],confidence:.9,
+      recommendations:[{kind:'principle',description:CANDIDATE_TEXT,abstractedPrinciple:CANDIDATE_TEXT,triggerPattern:CANDIDATE_TRIGGER,action:CANDIDATE_ACTION,recommendationRef:'principle-1'}],
+    };
+    await stateManager.runStore.createRun({runId,taskId:routerId,runtimeKind:'openclaw',attemptNumber:1,executionStatus:'succeeded',startedAt:new Date().toISOString(),outputPayload:JSON.stringify(output)});
+    const connection = new SqliteConnection(workspaceDir);
+    try {
+      await new SqliteDiagnosticianCommitter(connection).commit({runId,taskId:routerId,output,idempotencyKey:runId});
+      const [candidate]=await stateManager.getCandidatesByTaskId(topId);
+      if (!candidate) throw new Error('missing real candidate');
+      const {candidateId}=candidate;
+      await stateManager.recordPainDiagnosis({painId:'pain-review',taskId:topId,diagnosisId:topId,category:'People',rootCause:output.rootCause,evidence:[],confidence:.9,artifactId:candidate.artifactId});
+      const first = await evaluateAndPersistAdmissionFromStore(stateManager,[candidateId],{taskId:routerId});
+      expect(first.ok && first.decisions.get(candidateId)?.decision).toBe('admitted');
+      let calls=0;
+      const intake=service({recommendation:async()=>{calls++;return mode==='pending-evidence'?{status:'recommended',recommendation:'create',confidence:.9,rationale:'fixture'}:recommendationOf(p.id);}});
+      const bridge=new PainSignalBridge({stateManager,runner:{run:async()=>{throw Error('must not rediagnose')}},intakeService:intake,ledgerAdapter:adapter,autoIntakeEnabled:true});
+      const initial=await intake.intake(candidateId);
+      if(mode==='pending-evidence'){
+        expect(initial).toMatchObject({outcome:'ledger_entry',written:false,deduplicatedAgainst:p.id});
+        expect(loadLedger(stateDir).tree.principles[p.id]?.reuseEvidence).toHaveLength(1);
+      } else {
+        expect(initial).toMatchObject({outcome:'refused',reason:'reuse_pending_owner'});
+        const decision=mode==='owner-tail'?'create':'reuse';
+        const intent=buildOwnerDecisionIntent({candidateId,decision,...(decision==='reuse'?{selectedPrincipleId:p.id}:{}),ownerId:'owner-review',identitySource:'env',reason:'fixture decision'});
+        expect((await stateManager.recordOwnerDecision(candidateId,intent)).status).toBe('appended');
+        if(mode!=='owner-statement'){
+          const applied=await service({}).intake(candidateId,{ownerDecision:{decisionId:intent.decisionId}});
+          const resultingPrincipleId=applied.outcome==='ledger_entry'?applied.entry.id:applied.selectedPrincipleId;
+          if (!resultingPrincipleId) throw Error('missing resulting principle');
+          expect((await stateManager.completeOwnerDecision(candidateId,intent.decisionId,{resultingPrincipleId,...(mode==='owner-tail'?{queueCreateTail:true}:{})})).status).toBe('completed');
+        }
+        if(mode==='persisted-refusal'){
+          await stateManager.updateCandidateStatus(candidateId,{status:'consumed'});
+          expect((await bridge.executePendingDiagnosis({taskId:topId})).status).toBe('succeeded');
+          await stateManager.updateTaskDiagnosticJson(topId,JSON.stringify({...ingress,evidence:[{sourceRef:topId,note:'lineage'}]}));
+          const reevaluated=await evaluateAndPersistAdmissionFromStore(stateManager,[candidateId],{taskId:routerId});
+          expect(reevaluated.ok && reevaluated.decisions.get(candidateId)).toMatchObject({decision:'needs_evidence',reason:'claim_evidence_insufficient',nextAction:'attach_resolvable_real_behavior_sources_or_narrow_the_claim_scope'});
+        }
+      }
+      const before=await stateManager.getAdmissionDocument(candidateId);
+      const stateBefore=await stateManager.getCandidate(candidateId);
+      const ledgerBefore=ledgerBytes();
+      const read=await bridge.executePendingDiagnosis({taskId:topId});
+      expect(read.status).toBe('degraded');
+      const expected=mode==='pending-evidence'?'reuse_resolution_pending':mode==='owner-statement'?'owner_decision_pending':mode==='owner-tail'?'owner_create_tail_pending':'claim_evidence_insufficient';
+      expect(read.candidateOutcomes?.[0]?.reason).toBe(expected);
+      expect(read.message).not.toContain('Task already succeeded');
+      if(mode==='persisted-refusal')expect(read.candidateOutcomes?.[0]).toMatchObject({decision:'needs_evidence',nextAction:'attach_resolvable_real_behavior_sources_or_narrow_the_claim_scope'});
+      expect(calls).toBe(1);
+      expect(await stateManager.getAdmissionDocument(candidateId)).toEqual(before);
+      expect(await stateManager.getCandidate(candidateId)).toEqual(stateBefore);
+      expect(ledgerBytes()).toBe(ledgerBefore);
+    } finally { connection.close(); }
+  });
+
   it('read-only replay never writes a Principle for create/uncertain/unavailable outcomes', async () => {
     const principle = makePrinciple();
     addPrincipleToLedger(join(workspaceDir, '.state'), principle);
@@ -938,9 +1050,11 @@ describe('v0.3.3 T11 — disabled capability restores the exact pre-v0.3.3 behav
     addPrincipleToLedger(join(workspaceDir, '.state'), principle);
     const candidateId = await seedPrincipleCandidate();
     const before = ledgerBytes();
-    const intake = service({ recommendation: async () => recommendationOf(principle.id) });
+    let explicitEvaluations = 0;
+    const intake = service({ recommendation: async () => { explicitEvaluations++; return recommendationOf(principle.id); } });
     expect(intake.reuseReviewEnabled).toBe(true);
     expect(await intake.reviewReuse(candidateId)).toMatchObject({ outcome: 'refused', reason: 'reuse_pending_owner' });
+    expect(explicitEvaluations).toBe(1); // explicitly request a new proposal, unlike reading the saved diagnosis
     expect(ledgerBytes()).toBe(before);
     expect(await candidateStatus(candidateId)).toBe('pending');
     const disabled = service({});
@@ -1290,4 +1404,123 @@ describe('PRI-939 Option A — unavailable evaluation is visible on the CREATE r
       connection.close();
     }
   });
+});
+
+
+
+describe('B1 before B2: existing exact-match authority', () => {
+  it.each([
+    {mode:'exact-create', text:CANDIDATE_TEXT, status:'active', verdict:'create'},
+    {mode:'exact-reuse', text:CANDIDATE_TEXT, status:'active', verdict:'reuse'},
+    {mode:'whitespace', text:'  '+ CANDIDATE_TEXT +'  ', status:'active', verdict:'create'},
+    {mode:'near', text:CANDIDATE_TEXT+'（补充限制）', status:'active', verdict:'create'},
+    {mode:'archived', text:CANDIDATE_TEXT, status:'archived', verdict:'create'},
+    {mode:'deprecated', text:CANDIDATE_TEXT, status:'deprecated', verdict:'create'},
+  ] as const)('$mode', async ({mode, text, status, verdict}) => {
+    const p = makePrinciple({text, status});
+    addPrincipleToLedger(join(workspaceDir,'.state'), p);
+    const candidateId = await seedPrincipleCandidate({painId:'pain-'+mode});
+    let calls = 0;
+    const intake = service({ recommendation: async () => {
+      calls++;
+      return verdict === 'reuse' ? recommendationOf(p.id) : {status:'recommended', recommendation:'create', confidence:.9, rationale:'synthetic create'};
+    }});
+    const result = await intake.intake(candidateId);
+    const replay = await intake.intake(candidateId);
+    const ledger = loadLedger(join(workspaceDir,'.state')).tree.principles;
+    expect(ledger[p.id]?.status).toBe(status);
+    if (mode === 'near' || mode === 'archived' || mode === 'deprecated') {
+      expect(calls).toBe(mode === 'near' ? 1 : 0);
+      expect(result).toMatchObject({ outcome: 'ledger_entry', written: true });
+      expect(Object.keys(ledger)).toHaveLength(2);
+      expect(ledger[p.id]?.reuseEvidence ?? []).toHaveLength(0);
+    } else {
+      expect(calls).toBe(0);
+      expect(result).toMatchObject({ outcome: 'refused', reason: 'reuse_selected', selectedPrincipleId: p.id });
+      expect(replay).toMatchObject({ outcome: 'refused', reason: 'reuse_selected', selectedPrincipleId: p.id });
+      expect(Object.keys(ledger)).toHaveLength(1);
+      expect(ledger[p.id]?.reuseEvidence).toHaveLength(1);
+      const admission = await stateManager.getAdmissionDocument(candidateId);
+      expect(admission.ok).toBe(true);
+      if (!admission.ok) throw new Error(admission.reason);
+      expect(admission.document?.processing?.state).not.toBe('awaiting_owner');
+    }
+  });
+
+  it('two simultaneous intakes resolve once without invoking the model', async () => {
+    const principle = makePrinciple({text: CANDIDATE_TEXT});
+    addPrincipleToLedger(join(workspaceDir, '.state'), principle);
+    const candidateId = await seedPrincipleCandidate({painId:'pain-concurrent-exact'});
+    let calls = 0;
+    const recommendation = async () => { calls++; return recommendationOf(principle.id); };
+    const results = await Promise.all([service({ recommendation }).intake(candidateId), service({ recommendation }).intake(candidateId)]);
+    expect(calls).toBe(0);
+    expect(results.every(result => result.outcome === 'refused' && result.reason === 'reuse_selected')).toBe(true);
+    expect(loadLedger(join(workspaceDir,'.state')).tree.principles[principle.id]?.reuseEvidence).toHaveLength(1);
+  });
+
+  it('an existing Owner park and selected reuse intent still outrank an exact match', async () => {
+    const near = makePrinciple();
+    addPrincipleToLedger(join(workspaceDir,'.state'), near);
+    const candidateId = await seedPrincipleCandidate({painId:'pain-owner-exact'});
+    let calls = 0;
+    const intake = service({recommendation: async () => { calls++; return recommendationOf(near.id); }});
+    expect(await intake.intake(candidateId)).toMatchObject({outcome:'refused', reason:'reuse_pending_owner'});
+    const exact = makePrinciple({text:CANDIDATE_TEXT});
+    addPrincipleToLedger(join(workspaceDir,'.state'), exact);
+    const read = await intake.intake(candidateId);
+    expect(read).toMatchObject({outcome:'refused', reason:'reuse_pending_owner'});
+    const intent = buildOwnerDecisionIntent({ candidateId, decision:'reuse', selectedPrincipleId:near.id, ownerId:'owner-exact', identitySource:'env', reason:'Owner selected the near principle' });
+    expect((await stateManager.recordOwnerDecision(candidateId,intent)).status).toBe('appended');
+    expect(await intake.intake(candidateId)).toMatchObject({outcome:'refused', reason:'reuse_pending_owner'});
+    expect(await service({}).intake(candidateId,{ownerDecision:{decisionId:intent.decisionId}})).toMatchObject({outcome:'refused',reason:'reuse_selected', selectedPrincipleId:near.id});
+    expect(calls).toBe(1);
+    const ledger=loadLedger(join(workspaceDir,'.state')).tree.principles;
+    expect(ledger[near.id]?.reuseEvidence).toHaveLength(1);
+    expect(ledger[exact.id]?.reuseEvidence ?? []).toHaveLength(0);
+  });
+
+  it('a match retired before the SQLite write is not reused, and live near matches still get evaluated', async () => {
+    const stateDir = join(workspaceDir, '.state');
+    const exact = makePrinciple({text:CANDIDATE_TEXT});
+    const near = makePrinciple();
+    addPrincipleToLedger(stateDir, exact);
+    addPrincipleToLedger(stateDir, near);
+    const candidateId = await seedPrincipleCandidate({painId:'pain-raced-retirement'});
+    const adapter = new PrincipleTreeLedgerAdapter({stateDir});
+    const original = adapter.tryAppendExactReuseEvidence.bind(adapter);
+    adapter.tryAppendExactReuseEvidence = (text, evidence) => {
+      updatePrinciple(stateDir, exact.id, {status:'archived'});
+      return original(text, evidence);
+    };
+    let calls = 0;
+    const intake = new CandidateIntakeService({stateManager, ledgerAdapter:adapter, reuseStateDir:stateDir,
+      reuseRecommendation: async () => { calls++; return recommendationOf(near.id); }});
+    expect(await intake.intake(candidateId)).toMatchObject({outcome:'refused',reason:'reuse_pending_owner'});
+    expect(calls).toBe(1);
+    const ledger = loadLedger(stateDir).tree.principles;
+    expect(ledger[exact.id]?.status).toBe('archived');
+    expect(ledger[exact.id]?.reuseEvidence ?? []).toHaveLength(0);
+  });
+
+  it('Owner create stays on the existing B1 audited write path despite the exact-match optimization', async () => {
+    const stateDir = join(workspaceDir,'.state');
+    const near = makePrinciple();
+    addPrincipleToLedger(stateDir, near);
+    const candidateId = await seedPrincipleCandidate({painId:'pain-owner-create'});
+    let calls = 0;
+    const intake = service({recommendation:async () => { calls++; return recommendationOf(near.id); }});
+    expect(await intake.intake(candidateId)).toMatchObject({outcome:'refused',reason:'reuse_pending_owner'});
+    const exact = makePrinciple({text:CANDIDATE_TEXT});
+    addPrincipleToLedger(stateDir,exact);
+    const intent = buildOwnerDecisionIntent({candidateId,decision:'create',ownerId:'owner-create',identitySource:'env',reason:'Owner approved creation'});
+    expect((await stateManager.recordOwnerDecision(candidateId,intent)).status).toBe('appended');
+    expect(await intake.intake(candidateId)).toMatchObject({outcome:'refused',reason:'reuse_pending_owner'});
+    const result = await service({}).intake(candidateId,{ownerDecision:{decisionId:intent.decisionId}});
+    expect(result).toMatchObject({outcome:'ledger_entry',written:false,deduplicatedAgainst:exact.id});
+    expect((await stateManager.completeOwnerDecision(candidateId,intent.decisionId,{resultingPrincipleId:exact.id})).status).toBe('completed');
+    expect(calls).toBe(1);
+    expect(loadLedger(stateDir).tree.principles[exact.id]?.reuseEvidence).toHaveLength(1);
+  });
+
 });

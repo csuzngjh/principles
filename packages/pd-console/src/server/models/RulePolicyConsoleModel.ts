@@ -5,7 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   RuntimeStateManager,
   SqliteActivationSafetyStore,
@@ -30,7 +30,7 @@ import {
   readPolicyReplayTrajectoryRows,
   reconstructPolicySourceCaseFromRows,
   resolveWorkspaceHostToolSemantics,
-  declaredPolicyEnforcementHost,
+  declaredPolicyEnforcementHost, resolvePolicyEnforcementHost,
 } from '@principles/host-runtime';
 import {
   SqliteDecisionLedgerStore,
@@ -255,11 +255,17 @@ export interface RuleActivityCoverage {
 }
 
 export interface RuleActivitySummary {
+  readonly operationCount?: number;
   readonly generatedAt: string;
   readonly windowDays: typeof ACTIVITY_WINDOW_DAYS;
   /** Start of the window; a verdict is counted when it happened, at or after this time. */
   readonly windowSince: string;
   readonly entries: readonly RuleActivityEntry[];
+  readonly attention?: {
+    workspaceKey: string;
+    cursor: string;
+    items: { activationId: string; eventId: string; kind: 'restricted' }[];
+  };
   readonly hosts: readonly RuleActivityHostSummary[];
   readonly coverage: RuleActivityCoverage;
   readonly unavailable: readonly RuleActivityUnavailableItem[];
@@ -624,6 +630,7 @@ export class RulePolicyConsoleModel {
     policy: ReturnType<typeof loadActivePolicies>['active'][number],
     options: {
       readonly mode: 'live' | 'shadow';
+      readonly operations?: Set<string>;
       readonly locale: 'zh-CN' | 'en';
       readonly now: Date;
       readonly constraint: PolicyEnforcementConstraint | null;
@@ -634,7 +641,9 @@ export class RulePolicyConsoleModel {
     try {
       const since = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
       const ledger = new SqliteDecisionLedgerStore(connection);
-      const rows = ledger.listDecisionsForRuleVersionInWindow(policy.ruleId, mode, since);
+      const rows = ledger.listDecisionsForRuleVersionInWindow(policy.ruleId, mode, since)
+        .filter(row => row.activationId === policy.activationId && row.artifactId === policy.artifactId
+          && row.ruleLineageId === policy.ruleLineageId && Date.parse(row.decidedAt) <= now.getTime());
       const checkedCount = ledger.countApplicableJudgements(policy.ruleId, mode, { since, until: now });
       // null = retention pruning removed rows inside the window; a count would be a truncated subset.
       if (checkedCount === null) return { status: 'unavailable', reason: 'policy_metrics_history_incomplete' };
@@ -648,11 +657,16 @@ export class RulePolicyConsoleModel {
         notes: row.trace.notes,
       }));
       const digest = summarizeRuleActivity({ decisions, since, now, locale });
+      const impact = RulePolicyConsoleModel.impactFor(policy, rows, { since, now, constraint, workspaceHost, digest });
+      if (options.operations) for (const row of rows) {
+        options.operations.add(JSON.stringify([row.hostKind, row.projectWorkspacePath, row.hostSessionId,
+          row.trace.notes.includes('evaluation_point:turn_end'), row.toolCallId]));
+      }
       return {
         status: 'ok',
-        checkedCount,
+        checkedCount: rows.length,
         digest,
-        impact: RulePolicyConsoleModel.impactFor(policy, rows, { since, now, constraint, workspaceHost, digest }),
+        impact,
       };
     } catch (error: unknown) {
       return { status: 'unavailable', reason: errorText(error) };
@@ -749,7 +763,44 @@ export class RulePolicyConsoleModel {
    * verdicts prove about its effect, and the last 7 days of decisions. Never writes.
    * An unreadable ledger is reported as `unavailable`, never as zero counts.
    */
+  getActivationEvents(activationId: string, unknownOnly: boolean, page: number): {
+    activationId: string; mode: string; page: number; unknownOnly: boolean; more: boolean;
+    items: { eventId: string; host: string; at: string; category: string; reason: string | null }[];
+  } | null {
+    const connection = this.connection(true);
+    try {
+      const policies = loadActivePolicies(connection).active.filter(p => p.activationId === activationId);
+      const [policy] = policies;
+      if (policies.length !== 1 || !policy || policy.mode === 'challenger') return null;
+      const now = new Date();
+      const since = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 86_400_000);
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      const rows = ledger.listActivationEvents({ ...policy, since, until: now, unknownOnly, page });
+      const items = rows.slice(0, 20).map(row => {
+        const digest = summarizeRuleActivity({ since, now, locale: 'en', decisions: [{
+          decidedAt: row.decidedAt, conclusion: row.conclusion, advisoryDelivered: row.advisoryDelivered,
+          missingActs: row.missing.acts, facts: row.facts, exprResult: row.exprResult, notes: row.trace.notes,
+        }] });
+        const category = digest.moments[0]?.category;
+        if (!category) throw new Error('event_category_missing');
+        const reason = row.trace.unknownFacts.map(fact => isRecord(fact) ? fact.reason : undefined)
+          .find(value => typeof value === 'string' && ['command_dynamic_unresolved', 'command_unparsed', 'host_did_not_provide', 'parse_failed'].includes(value));
+        return { eventId: createHash('sha256').update(row.decisionId).digest('hex'), host: row.hostKind,
+          at: row.decidedAt, category, reason: typeof reason === 'string' ? reason : null };
+      });
+      return { activationId, mode: policy.mode, page, unknownOnly, items, more: rows.length > 20 };
+    } finally { connection.close(); }
+  }
+
   getActivitySummary(): RuleActivitySummary {
+    return this.readActivity(false);
+  }
+
+  getAttention() {
+    return { attention: this.readActivity(true).attention };
+  }
+
+  private readActivity(attentionOnly: boolean): RuleActivitySummary {
     const now = new Date();
     const generatedAt = now.toISOString();
     const windowSince = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
@@ -769,8 +820,14 @@ export class RulePolicyConsoleModel {
           ? { ...item, activationId: fault.activationId, notRunning: true }
           : item);
       }
-      const workspaceHost = declaredPolicyEnforcementHost(this.workspaceDir);
+      const resolution = resolvePolicyEnforcementHost(this.workspaceDir);
+      if (!resolution.ok) unavailable.push({ area: 'host', reason: boundedText(resolution.reason), nextAction: boundedText(resolution.nextAction) });
+      const workspaceHost = resolution.ok ? resolution.host : null;
       const entries: RuleActivityEntry[] = [];
+      const operations = new Set<string>();
+      const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+      const items: NonNullable<RuleActivitySummary['attention']>['items'] = [];
+      let complete = workspaceHost !== null && this.configuredOwner() !== null;
       for (const policy of active) {
         if (policy.mode !== 'live' && policy.mode !== 'shadow') continue;
         const card = RulePolicyConsoleModel.cardFor(connection, policy, locale);
@@ -778,6 +835,17 @@ export class RulePolicyConsoleModel {
           unavailable.push({ area: `rule ${policy.ruleId}`, reason: card.reason, nextAction: ACTIVATION_PAGE_NEXT_ACTION });
           continue;
         }
+        const runningState = RulePolicyConsoleModel.runningStateFor(connection, policy.activationId, policy.artifactId);
+        if (!card.constraint || runningState.state === 'unknown') complete = false;
+        if (policy.mode === 'live' && runningState.state === 'running' && workspaceHost && card.constraint) {
+          const restriction = RulePolicyConsoleModel.restrictionOf(policy.enforcement.start, card.constraint, workspaceHost);
+          if (restriction) items.push({
+            activationId: policy.activationId, kind: 'restricted',
+            eventId: hash(JSON.stringify([policy.activationId, policy.enforcement.start, restriction.reason])),
+          });
+        }
+        // Companion polls configuration and control state only. No trajectory or decision scans.
+        if (attentionOnly) continue;
         entries.push({
           activationId: policy.activationId,
           ruleId: policy.ruleId,
@@ -786,11 +854,16 @@ export class RulePolicyConsoleModel {
           title: card.title,
           summary: card.summary,
           enforcement: policy.enforcement,
-          runningState: RulePolicyConsoleModel.runningStateFor(connection, policy.activationId, policy.artifactId),
-          activity: RulePolicyConsoleModel.activityFor(connection, policy, { mode: policy.mode, locale, now, constraint: card.constraint, workspaceHost }),
+          runningState,
+          activity: !resolution.ok ? { status: 'unavailable', reason: 'host_declaration_invalid' } : RulePolicyConsoleModel.activityFor(connection, policy, { mode: policy.mode, locale, now, constraint: card.constraint, workspaceHost,
+            ...(runningState.state === 'running' ? { operations } : {}) }),
         });
       }
+      items.sort((a, b) => a.eventId.localeCompare(b.eventId));
+      if (unavailable.length > 0) complete = false;
       return {
+        ...(complete ? { attention: { workspaceKey: hash(path.resolve(this.workspaceDir)), cursor: hash(JSON.stringify(items)), items } } : {}),
+        operationCount: operations.size,
         generatedAt,
         windowDays: ACTIVITY_WINDOW_DAYS,
         windowSince,

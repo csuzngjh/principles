@@ -27,7 +27,9 @@ import * as path from 'path';
 import Database from 'better-sqlite3';
 import { SqliteConnection } from '@principles/core';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
-import { handlePrinciplesEffectiveness } from '../../src/commands/principles-effectiveness.js';
+import { seedCohort, expected } from '../../../principles-core/tests/fixtures/follow-up-fixture.js';
+import { Command } from 'commander';
+import { registerPrinciplesEffectivenessCommand, handlePrinciplesEffectiveness } from '../../src/commands/principles-effectiveness.js';
 
 const P1 = '11111111-1111-4111-8111-111111111111';
 const P_UNKNOWN = '33333333-3333-4333-8333-333333333333';
@@ -132,6 +134,18 @@ describe('pd principles effectiveness — handler contract (real read model)', (
   function stderrText(): string {
     return stderrWriteSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
   }
+
+  it('T19 parses the explicit --follow-up projection without changing the standard report', async () => {
+    const ws = makeWorkspace();
+    try {
+      seedCohort(ws, P1);
+      const program = new Command();
+      registerPrinciplesEffectivenessCommand(program);
+      await program.parseAsync(['effectiveness', '--principle-id', P1, '-w', ws, '--follow-up', '--json'], { from: 'user' });
+      expect(parseJson(stdoutText())).toMatchObject(expected);
+      expect(stderrText()).toBe('');
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   it('--json prints exactly one JSON object and exits 0 for an activated principle without behavior evidence (cli-1)', async () => {
     const ws = makeWorkspace();

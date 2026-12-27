@@ -404,7 +404,7 @@ describe('PRI-419 L2AgentLoopAdapter — in-place finalization nudge', () => {
     expect(finishFn({ message: { stopReason: 'stop' }, toolResults: [] })).toEqual({ action: 'continue' });
     // The reminder is injected exactly once, on the following turn start.
     expect(prepareNextTurn()).toMatchObject({
-      messages: [{ role: 'user', content: expect.stringContaining('submit_output') }],
+      messages: [{ role: 'user', content: expect.stringContaining('call submit_output now with your complete candidates and contextRefs. The runner supplies the envelope.') }],
     });
     expect(prepareNextTurn()).toBeUndefined();
     // A second text-only stop after the single nudge is not nudged again.

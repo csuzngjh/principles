@@ -1,0 +1,148 @@
+{
+  "scope": "one",
+  "protocol": "reviewed-v2",
+  "approval": "fixture-owner",
+  "activation": "episode-1",
+  "host": "codex",
+  "hostVersion": "synthetic",
+  "policyDigest": "fixture-digest",
+  "origin": "automatic",
+  "sourceKind": "synthetic",
+  "start": "2026-01-01T00:00:00.000Z",
+  "activatedAt": "2026-01-02T00:00:00.000Z",
+  "end": "2026-01-31T00:00:00.000Z",
+  "rows": [
+    {
+      "at": "2026-01-03T00:00:00.000Z",
+      "scope": "one",
+      "activation": "episode-1",
+      "task": "task-3",
+      "source": "source-3",
+      "object": "file-3",
+      "opportunity": "op-3",
+      "session": "session-3",
+      "context": "ctx-3",
+      "action": "action-3",
+      "outcome": "outcome-3",
+      "evidence": "complete",
+      "applicable": true,
+      "expectedVisible": true,
+      "shouldIntervene": false,
+      "confounded": false,
+      "immediate": false,
+      "prompt": true,
+      "first": "compliant",
+      "intervention": "none",
+      "result": "complete",
+      "pains": [],
+      "sourceKind": "synthetic",
+      "generation": "synthetic-1",
+      "startedAt": "2026-01-03T00:00:00.000Z",
+      "endedAt": "2026-01-03T00:10:00.000Z",
+      "version": "v1",
+      "testedVersion": "v1",
+      "terminal": true,
+      "ownerTurns": [],
+      "attempt": "none",
+      "delivery": "none",
+      "owner": "fixture-owner",
+      "host": "codex",
+      "hostVersion": "synthetic",
+      "modelVersion": "synthetic",
+      "policyDigest": "fixture-digest"
+    },
+    {
+      "at": "2026-01-04T00:00:00.000Z",
+      "scope": "one",
+      "activation": "episode-1",
+      "task": "task-4",
+      "source": "source-4",
+      "object": "file-4",
+      "opportunity": "op-4",
+      "session": "session-4",
+      "context": "ctx-4",
+      "action": "action-4",
+      "outcome": "outcome-4",
+      "evidence": "complete",
+      "applicable": true,
+      "expectedVisible": true,
+      "shouldIntervene": true,
+      "confounded": false,
+      "immediate": false,
+      "prompt": true,
+      "first": "deviation",
+      "intervention": "none",
+      "result": "complete",
+      "pains": [],
+      "sourceKind": "synthetic",
+      "generation": "synthetic-1",
+      "startedAt": "2026-01-04T00:00:00.000Z",
+      "endedAt": "2026-01-04T00:10:00.000Z",
+      "version": "v1",
+      "testedVersion": "v1",
+      "terminal": true,
+      "ownerTurns": [
+        "turn-1"
+      ],
+      "attempt": "none",
+      "delivery": "none",
+      "owner": "fixture-owner",
+      "host": "codex",
+      "hostVersion": "synthetic",
+      "modelVersion": "synthetic",
+      "policyDigest": "fixture-digest"
+    }
+  ],
+  "modelVersion": "synthetic",
+  "generation": "synthetic-1",
+  "coverage": "complete",
+  "revision": "review-1",
+  "comparison": "matched",
+  "owner": "fixture-owner",
+  "expected": {
+    "sourceKind": "synthetic",
+    "coverage": "complete",
+    "units": {
+      "tasks": 2,
+      "opportunities": 2,
+      "decisions": 0
+    },
+    "firstProactive": {
+      "yes": 1,
+      "n": 2,
+      "unknown": 0
+    },
+    "firstRecurrence": {
+      "yes": 1,
+      "n": 2,
+      "unknown": 0
+    },
+    "missed": {
+      "yes": 1,
+      "n": 1,
+      "unknown": 0
+    },
+    "terminalCompliant": {
+      "yes": 2,
+      "n": 2,
+      "unknown": 0
+    },
+    "ownerReintervention": {
+      "yes": 1,
+      "n": 2,
+      "unknown": 0
+    },
+    "ruleCorrections": {
+      "yes": 0,
+      "n": 0,
+      "unknown": 0,
+      "rate": null
+    }
+  },
+  "observation": {
+    "beforeDays": 1,
+    "afterDays": 29,
+    "interrupted": false,
+    "exclusions": []
+  }
+}

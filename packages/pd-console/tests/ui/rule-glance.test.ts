@@ -169,14 +169,12 @@ describe('Rule_Glance 3.1: one sentence with the totals', () => {
 // ─── 3.2 ────────────────────────────────────────────────────────────────────
 
 describe('Rule_Glance 3.2: nothing to say, nothing rendered', () => {
-  it('renders nothing for no entries and no unavailable items', async () => {
+  it('keeps an entry and explains when no rules exist', async () => {
     serve(ok(summary([])));
     await renderGlance();
 
-    expect(screen.queryByTestId('rule-glance')).toBeNull();
-    expect(screen.queryByTestId('rule-glance-sentence')).toBeNull();
-    expect(screen.queryByTestId('rule-glance-link')).toBeNull();
-    expect(document.body.textContent).toBe('');
+    expect(screen.getByTestId('rule-glance-sentence').textContent).toContain('暂无规则');
+    expect(screen.getByTestId('rule-glance-link')).toBeTruthy();
   });
 
   it('renders nothing while the request is still pending', async () => {
@@ -440,11 +438,11 @@ describe('Rule_Glance 3.6: link to the rule overview', () => {
     expect(link.textContent).toBe('看看这些规则 ›');
   });
 
-  it('has no link when nothing is rendered', async () => {
+  it('keeps the rules link in a workspace with no rules', async () => {
     serve(ok(summary([])));
     await renderGlance();
 
-    expect(screen.queryByTestId('rule-glance-link')).toBeNull();
+    expect(screen.getByTestId('rule-glance-link').getAttribute('href')).toContain('activation');
   });
 });
 
@@ -500,7 +498,7 @@ describe('Rule_Glance: a rule that cannot act comes first', () => {
 
     expect(screen.getByTestId('rule-glance-restricted').textContent).toContain('1 条规则的执行方式无法按批准的方式生效。');
     expect(screen.getByTestId('rule-glance-restricted-rule').textContent).toBe(
-      '规则 d01　59 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。',
+      '规则 d01 · openclaw　59 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。',
     );
     expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe('/activation?activationId=act-d01');
     expect(screen.getByTestId('rule-glance-review-enforcement').textContent).toBe('检查执行方式');
@@ -512,7 +510,8 @@ describe('Rule_Glance: a rule that cannot act comes first', () => {
       '过去 7 天，2 条规则检查了智能体 150 次操作：3 次智能体表示已先做到要求，1 次被提醒，0 次判定应拦截（是否真的拦下未确认）。',
     );
     const glance = screen.getByTestId('rule-glance');
-    expect(glance.firstElementChild).toBe(screen.getByTestId('rule-glance-restricted'));
+    expect(glance.firstElementChild?.textContent).toBe('行为守护 · Rule Policy');
+    expect(glance.firstElementChild?.nextElementSibling).toBe(screen.getByTestId('rule-glance-restricted'));
     expect(glance.textContent).not.toMatch(/被拦下|拦下了|代码修改前/);
   });
 
@@ -537,7 +536,7 @@ describe('Rule_Glance: a rule that cannot act comes first', () => {
     })])));
     await renderGlance();
 
-    expect(screen.getByTestId('rule-glance-restricted-rule').textContent).toBe('规则 quiet　当前宿主没有这条规则的执行方式所需的通道。');
+    expect(screen.getByTestId('rule-glance-restricted-rule').textContent).toBe('规则 quiet · openclaw　当前宿主没有这条规则的执行方式所需的通道。');
     expect(sentence()).toBe('1 条规则在运行，过去 7 天还没遇到需要检查的操作。');
     expect(screen.queryByTestId('rule-glance-view-verdicts')).toBeNull();
     expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe('/activation?activationId=act-quiet');

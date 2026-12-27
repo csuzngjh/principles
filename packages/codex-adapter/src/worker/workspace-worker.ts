@@ -406,9 +406,15 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
             });
             // PRI-917 v0.3.3 review fix (P2-2): forward the parked-candidate
             // dispositions so the Owner sees the pending items instead of a bare
-            // degraded status with no subject.
+            // degraded status with no subject. `reason` is the fact source on both
+            // bridge paths: a candidate the Owner still has to act on is `admitted`
+            // or `needs_evidence` depending on the path, but always carries one of
+            // the Owner-wait reasons. Keep this list in step with
+            // pain-signal-bridge.ts (fresh path + completed-diagnosis re-read).
             const reuseReviewRequired = (executed.candidateOutcomes ?? [])
-              .filter((outcome) => outcome.reason === 'reuse_review_required')
+              .filter((outcome) => outcome.reason === 'reuse_review_required'
+                || outcome.reason === 'owner_decision_pending'
+                || outcome.reason === 'owner_create_tail_pending')
               .map((outcome) => outcome.candidateId);
             diagnostician = {
               taskId: candidate.taskId,

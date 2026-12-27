@@ -18,7 +18,7 @@ import {
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
-import { evaluateRuleActivation, saveHostToolDeclaration } from '@principles/host-runtime';
+import { evaluateRuleActivation, saveHostToolDeclaration, loadActivePolicies } from '@principles/host-runtime';
 import { closeServices, handleRequest, initServices } from '../../src/server/index.js';
 import { validPolicyArtifact } from '../helpers/policy-artifact.js';
 
@@ -184,13 +184,15 @@ async function seedGovernanceMaterial(workspaceDir: string, handle: RuntimeState
   return { candidateId: pipelineCandidate.candidateId, artifactId, approvalId: approval.approvalId };
 }
 
-async function seedShadowEvidence(workspaceDir: string, input: { artifactId: string; activationId: string; activatedAt: string }): Promise<void> {
+async function seedShadowEvidence(workspaceDir: string, input: { artifactId: string; activationId: string; activatedAt: string; host?: 'codex' | 'openclaw' }): Promise<void> {
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
   try {
     const ledger = new SqliteDecisionLedgerStore(handle.stateManager.connection);
+    const hostKind = input.host ?? 'openclaw';
+    const hostSessionId = hostKind + '-session-live-path';
     const baseMs = Date.parse(input.activatedAt);
     for (let index = 0; index < 5; index += 1) {
-      ledger.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'openclaw-session-live-path' }, new Date(baseMs + index));
+      ledger.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId }, new Date(baseMs + index));
     }
     const decision = (toolCallId: string, offsetMs: number, exprResult: 'true' | 'false' | 'unknown', conclusion: 'observe' | 'unknown') => ledger.recordDecision({
       ruleId: RULE_ID,
@@ -198,9 +200,9 @@ async function seedShadowEvidence(workspaceDir: string, input: { artifactId: str
       artifactId: input.artifactId,
       activationId: input.activationId,
       mode: 'shadow',
-      hostKind: 'openclaw',
+      hostKind,
       projectWorkspacePath: workspaceDir,
-      hostSessionId: 'openclaw-session-live-path',
+      hostSessionId,
       toolCallId,
       exprResult,
       conclusion,
@@ -219,7 +221,7 @@ async function seedShadowEvidence(workspaceDir: string, input: { artifactId: str
   }
 }
 
-describe('RulePolicy first live promotion through the real Console HTTP route', () => {
+describe.each(['openclaw', 'codex'] as const)('RulePolicy first live promotion through the real Console HTTP route on %s', (host) => {
   let server: http.Server | undefined;
   let baseUrl = '';
   let workspaceDir = '';
@@ -235,7 +237,7 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-rule-policy-live-path-'));
     const declared = saveHostToolDeclaration(workspaceDir, {
       version: 1,
-      hostKind: 'openclaw',
+      hostKind: host,
       mappings: [
         { rawToolName: 'exec', canonicalKind: 'execute' },
         { rawToolName: 'write', canonicalKind: 'write' },
@@ -271,7 +273,7 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
       const activations = await new SqliteActivationStateStore(readHandle.stateManager.connection).listCodeToolHookActivations(true);
       const activation = activations.find(record => record.artifactId === seeded.artifactId && record.action === 'code_tool_hook_shadow_activate' && record.deactivatedAt === null);
       if (!activation) throw new Error(`shadow activation was not created through the Console approval route: ${approved.text}`);
-      await seedShadowEvidence(workspaceDir, { artifactId: seeded.artifactId, activationId: activation.activationId, activatedAt: activation.activatedAt });
+      await seedShadowEvidence(workspaceDir, { host, artifactId: seeded.artifactId, activationId: activation.activationId, activatedAt: activation.activatedAt });
     } finally {
       await readHandle.close();
     }
@@ -389,10 +391,8 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
       triggerRate: 0.4,
       unknownRate: 0.2,
     });
-    // What the Owner may choose comes from the server: this rule is judged before a tool call, and
-    // the host declared in this workspace (OpenClaw) has no advisory channel. The artifact's own
-    // snapshot claims one; the workspace is the better witness and wins.
-    expect(review.policyEnforcementOptions).toMatchObject({ evaluationPoint: 'tool_call', allowedStarts: ['observe', 'block'] });
+    expect(review.policyEnforcementOptions).toMatchObject({ evaluationPoint: 'tool_call',
+      allowedStarts: host === 'codex' ? ['observe', 'remind', 'block'] : ['observe', 'block'] });
 
     const promotionBody = (idempotencyKey: string, enforcement: Record<string, unknown>) => JSON.stringify({
       idempotencyKey,
@@ -411,6 +411,50 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: promotionBody('rule-policy-live-path-promote-remind', { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 }),
     });
+    if (host === 'codex') {
+      // T14: the previously executable reminder loses its channel after the host changes.
+      // Neither the approval nor the Live enforcement is seeded in SQLite.
+      expect(remindResponse.status, remindResponse.text).toBe(200);
+      fs.rmSync(path.join(workspaceDir, '.pd', 'host-tool-semantics', 'codex.json'));
+      expect(saveHostToolDeclaration(workspaceDir, {
+        version: 1, hostKind: 'openclaw', declaredAt: NOW,
+        mappings: [{ rawToolName: 'write', canonicalKind: 'write' }, { rawToolName: 'exec', canonicalKind: 'execute' }, { rawToolName: 'edit', canonicalKind: 'write' }],
+      }).ok).toBe(true);
+      const live = dataOf((await fetchJson(baseUrl, `/api/activations/${activationId}/owner-review`)).body);
+      if (!isRecord(live.controlState)) throw new Error('missing live control');
+      const enforcement = { start: 'block', escalateAfterReminders: null, waiverQuota: 0 };
+      const request = { confirmed: true, artifactId, artifactDigest: artifact.digest, enforcement, note: 'Review on current host' };
+      const result = await fetchJson(baseUrl, `/api/activations/${activationId}/recover-to-shadow`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          ...request, reasonCode: 'repair_incompatible_live', hostKind: 'openclaw', controlVersion: live.controlState.version,
+          idempotencyKey: 'repair-host-change',
+        }),
+      });
+      expect(result.status, result.text).toBe(200);
+      const next = dataOf(result.body).shadowActivationId;
+      if (typeof next !== 'string') throw new Error('missing shadow');
+      const read = async () => dataOf((await fetchJson(baseUrl, `/api/activations/${next}/owner-review`)).body);
+      const fresh = await read();
+      expect(fresh.activation).toMatchObject({ action: 'code_tool_hook_shadow_activate' });
+      if (!isRecord(fresh.activation) || typeof fresh.activation.activatedAt !== 'string') throw new Error('missing observation window');
+      await seedShadowEvidence(workspaceDir, { activationId: next, artifactId, activatedAt: fresh.activation.activatedAt });
+      const observed = await read();
+      if (!isRecord(observed.controlState)) throw new Error('missing control version');
+      expect(observed.readiness).toMatchObject({ evidenceSnapshot: { shadowSummary: { applicableJudgments: 5 } } });
+      const resumed = await fetchJson(baseUrl, `/api/activations/${next}/promote`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          ...request, reasonCode: 'controlled_rollout', controlVersion: observed.controlState.version, idempotencyKey: 'promote-after-repair',
+        }),
+      });
+      expect(resumed.status, resumed.text).toBe(200);
+      const reopened = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+      try {
+        const connection = reopened.stateManager.connection;
+        expect(evaluateRuleActivation(connection.getDb(), next, artifactId)).toEqual({ evaluable: true });
+        expect(loadActivePolicies(connection).active).toMatchObject([{ activationId: next, mode: 'live', enforcement }]);
+      } finally { await reopened.close(); }
+      return;
+    }
     expect(remindResponse.status, remindResponse.text).toBe(409);
     expect(JSON.parse(remindResponse.text)).toMatchObject({
       success: false,

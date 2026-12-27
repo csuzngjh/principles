@@ -216,6 +216,21 @@ export async function emitPainDetectedEvent(
             .map((o) => o.candidateId),
           message: result.message,
         }));
+      } else if (result.status === 'degraded'
+        && (result.candidateOutcomes ?? []).some((o) => o.reason === 'owner_decision_pending' || o.reason === 'owner_create_tail_pending')) {
+        // A candidate that waits on the Owner for another reason than a reuse park (a recorded
+        // Owner decision still being applied, an unfinished Owner creation). `reason` is the
+        // fact source on both bridge paths. These used to reach this hook as a bare `degraded`
+        // result with no log line at all. Separate event, so the stream above stays unchanged.
+        SystemLogger.log(wctx.workspaceDir, 'PAIN_SERVICE_OWNER_WORK_PENDING', JSON.stringify({
+          painId: result.painId,
+          taskId: result.taskId,
+          latencyMs: result.latencyMs,
+          pending: (result.candidateOutcomes ?? [])
+            .filter((o) => o.reason === 'owner_decision_pending' || o.reason === 'owner_create_tail_pending')
+            .map((o) => ({ candidateId: o.candidateId, reason: o.reason, nextAction: o.nextAction })),
+          message: result.message,
+        }));
       }
     } catch (err) {
       // rc-9: no silent fallback — persist pain data to dead_letter_pains so

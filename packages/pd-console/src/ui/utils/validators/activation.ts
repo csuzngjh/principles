@@ -292,6 +292,7 @@ export interface RuleCodeOwnerReviewData {
    * `parsePolicyEnforcementOptions`, so an unreadable judgement is never a default.
    */
   policyEnforcement: RuleCodePolicyEnforcementData | null;
+  repairHost?: string;
   policyEnforcementOptions?: unknown;
 }
 
@@ -490,14 +491,15 @@ export function validateRuleCodeOwnerReview(v: unknown): RuleCodeOwnerReviewData
       delta: typeof behaviorDrift.delta === 'number' ? behaviorDrift.delta : null,
     },
     policyEnforcement,
+    ...(typeof v.repairHost === 'string' ? { repairHost: v.repairHost } : {}),
     ...(v.policyEnforcementOptions === undefined ? {} : { policyEnforcementOptions: v.policyEnforcementOptions }),
   };
 }
 
-export interface RuleCodeMutationData { decisionId?: string; activationId?: string; status?: string; pauseId?: string; version?: number }
+export interface RuleCodeMutationData { shadowActivationId?: string; sourceActivationId?: string; decisionId?: string; activationId?: string; status?: string; pauseId?: string; version?: number }
 export function validateRuleCodeMutation(v: unknown): RuleCodeMutationData | null {
   if (!isObject(v)) return null; const result: RuleCodeMutationData = {};
-  for (const key of ['decisionId', 'activationId', 'status', 'pauseId'] as const) { if (Object.hasOwn(v, key)) { if (!isString(v[key])) return null; result[key] = v[key]; } }
+  for (const key of ['decisionId', 'activationId', 'status', 'pauseId', 'shadowActivationId', 'sourceActivationId'] as const) { if (Object.hasOwn(v, key)) { if (!isString(v[key])) return null; result[key] = v[key]; } }
   if (Object.hasOwn(v, 'version')) { if (!isNumber(v.version)) return null; result.version = v.version; }
   return result;
 }

@@ -15,9 +15,9 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  * Tool set (dreamer, Phase 1):
  *   - read_principles : core axioms (T-01..T-10) + active internalized principles
  *   - read_artifact   : a predecessor pipeline artifact by id or source task id
- *   - submit_output   : the model's final DreamerOutputV1 submission (self-built;
+ *   - submit_output   : the model's final Dreamer model output submission (self-built;
  *                       pi-agent-core has no built-in submit_output). Its parameter
- *                       schema is the typebox DreamerOutputV1 redeclaration (§M6).
+ *                       schema is the typebox DreamerModelOutputSchema redeclaration (§M6).
  *
  * The submit_output tool does NOT terminate the loop via `terminate` (that is
  * unreliable — agent-loop uses .every() over the whole tool batch). Loop termination
@@ -194,7 +194,7 @@ export function buildDreamerL2Tools(ctx: PdL2ToolContext): AgentTool[] {
     label: 'Submit output',
     name: 'submit_output',
     description:
-      'Submit your final dreamer output. You MUST call this exactly once with a complete DreamerOutputV1 object (valid=true, taskId, 1-5 candidates, contextRefs, generatedAt). The loop stops after you call this. Do not emit the answer as free text — call this tool.',
+      'Submit your final dreamer candidates (1-5) and contextRefs exactly once. The runner supplies the envelope. The loop stops after this call. Do not emit the answer as free text.',
     parameters: DreamerOutputV1Typebox,
     execute: async (_id, params): Promise<AgentToolResult<undefined>> => {
       // Store the captured output. The adapter's finishTurn detects this and
