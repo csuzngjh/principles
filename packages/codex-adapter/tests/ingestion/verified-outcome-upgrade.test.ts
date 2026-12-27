@@ -73,10 +73,43 @@ function toolCallsRows(): Array<Record<string, unknown>> {
   }
 }
 
+const TOOL_TURN = '01a048ae-b344-7eb2-804b-a2fa34302fb3';
+
+function nativeToolCall(id: string, name: string) {
+  return { type: 'response_item', payload: {
+    type: 'function_call', call_id: id, name,
+    internal_chat_message_metadata_passthrough: { turn_id: TOOL_TURN },
+  } };
+}
+
+function nativeCommandCompletion(id: string, exitCode: number | null, command: string) {
+  return { type: 'event_msg', payload: { type: 'item_completed', turn_id: TOOL_TURN,
+    item: { type: 'CommandExecution', id, exit_code: exitCode, command: [command] },
+  } };
+}
+
+function writeNativeTranscript(records: readonly object[]): void {
+  const meta = { type: 'session_meta', payload: {
+    session_id: ROOT_SESSION, id: ROOT_SESSION, cli_version: '0.179.0-alpha.5.1',
+  } };
+  fs.writeFileSync(transcriptPath, [meta, ...records]
+    .map((record, ordinal) => JSON.stringify({ ...record, ordinal })).join('\n') + '\n');
+}
+
+function seedUnknownCommand(id: string, command: string): void {
+  const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try {
+    db.prepare('INSERT INTO tool_calls (session_id, tool_name, outcome, exit_code, params_json, result_preview, created_at, tool_use_id, host_kind, turn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(ROOT_SESSION, 'Bash', 'unknown', null, JSON.stringify({ command }), 'fixture', new Date().toISOString(), id, 'codex', TOOL_TURN);
+  } finally {
+    db.close();
+  }
+}
+
 describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', () => {
-  it.each([true, false])('binds Codex 0.179 exec_command to Bash only for matching native IDs (match=%s)', (match) => {
+  it.each([true, false])('uses the native command completion as Bash even without an exact model-parent link (match=%s)', (match) => {
     // 0.179.0-alpha.5.1 on-device probe: the Pre hook calls this Bash,
-    // while the transcript pairs function_call with CommandExecution.
+    // while the transcript can carry a matching function_call model ID or a different parent ID.
     const transcript = failingTranscript()
       .replace('0.150.1', '0.179.0-alpha.5.1')
       .replace('custom_tool_call', 'function_call')
@@ -86,9 +119,51 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
     expect(result.status).toBe('ok');
     expect(toolCallsRows()).toMatchObject([{
-      tool_name: match ? 'Bash' : 'exec_command', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID,
+      tool_name: 'Bash', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID,
     }]);
   });
+  it('upgrades the actual Bash row when a normal read precedes the command in the same turn', () => {
+    seedUnknownCommand('cmd-1', 'echo fixture');
+    writeNativeTranscript([
+      nativeToolCall('read-1', 'read_file'),
+      { type: 'response_item', payload: { type: 'function_call_output', call_id: 'read-1', output: 'fixture' } },
+      nativeToolCall('cmd-1', 'exec_command'),
+      nativeCommandCompletion('cmd-1', 0, 'echo fixture'),
+    ]);
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(result.status).toBe('ok');
+    expect(toolCallsRows()).toMatchObject([
+      { tool_name: 'Bash', outcome: 'success', exit_code: 0, tool_use_id: 'cmd-1' },
+    ]);
+    expect(ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
+    expect(toolCallsRows()).toHaveLength(1);
+  });
+
+  it('preserves each command exit code when native completions arrive in reverse order', () => {
+    seedUnknownCommand('cmd-1', 'fixture command one');
+    seedUnknownCommand('cmd-2', 'fixture command two');
+    writeNativeTranscript([
+      nativeToolCall('cmd-1', 'exec_command'),
+      nativeToolCall('cmd-2', 'exec_command'),
+      nativeCommandCompletion('cmd-2', 0, 'fixture command two'),
+      nativeCommandCompletion('cmd-1', 7, 'fixture command one'),
+    ]);
+    expect(ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
+    expect(toolCallsRows()).toMatchObject([
+      { tool_name: 'Bash', outcome: 'failure', exit_code: 7, tool_use_id: 'cmd-1' },
+      { tool_name: 'Bash', outcome: 'success', exit_code: 0, tool_use_id: 'cmd-2' },
+    ]);
+  });
+
+  it('does not invent a success or failure when no verified native exit code exists', () => {
+    seedUnknownCommand('cmd-1', 'echo fixture');
+    writeNativeTranscript([nativeToolCall('cmd-1', 'exec_command'), nativeCommandCompletion('cmd-1', null, 'echo fixture')]);
+    expect(ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
+    expect(toolCallsRows()).toMatchObject([
+      { tool_name: 'Bash', outcome: 'unknown', exit_code: null, tool_use_id: 'cmd-1' },
+    ]);
+  });
+
   it('inserts a verified success row for the fixture command (exit 0) with the Bash host name', () => {
     fs.copyFileSync(fs.realpathSync(new URL('transcripts/normal-tool-final-turn.jsonl', FIXTURES)), transcriptPath);
     const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });

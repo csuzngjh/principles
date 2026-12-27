@@ -227,7 +227,7 @@ describe('Stop ingestion through the production orchestrator', () => {
     const tool = tools[0];
     expect(tool?.toolUseId).toBe(TOOL_USE_ID);
     expect(tool?.transcriptRecordKey).toContain(`|13`); // enriched with the physical record identity
-    expect(tool?.transcriptToolCallId).toBe('call_CYLni3uCUFlFtk3fQ3z1pxgJ'); // bridged model call id
+    expect(tool?.transcriptToolCallId).toBeNull(); // legacy model parent ID is not a proven native link
   });
 
   it('resumes from the checkpoint after the transcript grows (restart continuation)', () => {

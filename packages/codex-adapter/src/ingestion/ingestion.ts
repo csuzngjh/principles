@@ -181,10 +181,9 @@ const CODEX_PIPELINE_DEGRADE_TEXTS = {
 
 /**
  * SPEC-CODEX-PAIN-CLOSURE-001 CR-01: project decoded CommandExecution facts
- * onto the shared verified-outcome upgrade. The transcript's model-level call
- * name for the shell tool is `exec` while the PostToolUse hook names it
- * `Bash` (g1 fixture 04-post-tool-use.json ↔ normal-tool-final-turn.jsonl,
- * same tool_use_id) — the host-specific mapping stays here in the adapter.
+ * onto the shared verified-outcome upgrade. The native item proves a shell
+ * process result for its own tool_use_id, not the success of an arbitrary
+ * model tool. Both legacy exec and unified exec hooks name it Bash.
  */
 function collectVerifiedToolOutcomes(observations: readonly GovernanceObservationInput[]): VerifiedToolOutcomeInput[] {
   const outcomes: VerifiedToolOutcomeInput[] = [];
@@ -194,12 +193,6 @@ function collectVerifiedToolOutcomes(observations: readonly GovernanceObservatio
     if (typeof facts !== 'object' || facts === null || Array.isArray(facts)) continue;
     const {exitCode} = (facts as Record<string, unknown>);
     if (typeof exitCode !== 'number' || !Number.isInteger(exitCode)) continue;
-    const rawName = (facts as Record<string, unknown>).toolName;
-    // Codex may call the shell Bash in PreToolUse and exec_command in
-    // the transcript. FIFO proximity alone cannot establish that alias.
-    const exactShell = rawName === 'exec_command' && observation.toolUseId.length > 0
-      && observation.transcriptToolCallId === observation.toolUseId;
-    const toolName = exactShell || rawName === 'exec' || typeof rawName !== 'string' || rawName.length === 0 ? 'Bash' : rawName;
     const {stdout} = (facts as Record<string, unknown>);
     const {stderr} = (facts as Record<string, unknown>);
     const previewParts: string[] = [];
@@ -217,7 +210,7 @@ function collectVerifiedToolOutcomes(observations: readonly GovernanceObservatio
     outcomes.push({
       toolUseId: observation.toolUseId,
       ...(observation.hostTurnId !== undefined ? { hostTurnId: observation.hostTurnId } : {}),
-      toolName,
+      toolName: 'Bash',
       params: liveShapeCommand !== undefined ? { command: liveShapeCommand } : undefined,
       exitCode,
       ...(previewParts.length > 0 ? { outputPreview: previewParts.join('\n') } : {}),
