@@ -94,6 +94,61 @@ describe('RulePolicyConsoleModel mutation authorization and honest strictness st
     const overview = new RulePolicyConsoleModel(workspace(), owner).getOverview();
     expect(overview.lineages).toEqual([]);
     expect(overview.unavailable.some((item) => item.area === 'policy activations')).toBe(true);
+    // Nothing was read, so "0 declarations" would be an invented fact: the summary is unavailable.
+    expect(overview.decisionBasisSummary).toBeNull();
+  });
+});
+
+describe('RulePolicyConsoleModel 7-day summary isolates an unreadable session', () => {
+  it('keeps counting the readable sessions and says the summary is incomplete', () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    const modeStore = new SqliteModeDeclarationStore(connection);
+    const now = new Date();
+    const declaration = {
+      version: 2,
+      situation: { class: 'routine', reason: 'quick note' },
+      mode: 'diagnose',
+      acts: {
+        diagnose: {
+          symptom: 'unexpected output in cache lookup',
+          reproduction: 'run lookup twice after modifying config',
+          hypotheses: [{ cause: 'stale cache entry', check: 'inspect cache timestamp', result: 'confirmed older than config' }],
+          nextStep: 'clear cache and re-run lookup',
+        },
+      },
+      decisionBasis: { principles: [], rationale: 'No specific workspace principle applied to this quick read-only diagnosis.' },
+    } as const;
+    const crossCheck = { acts: {}, principles: { status: 'checked', entries: [] } };
+    for (const hostSessionId of ['session-readable', 'session-legacy']) {
+      modeStore.declare({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId, now, crossCheck, declaration });
+    }
+    connection.close();
+
+    // The real store reports a session that still holds a pre-V2 row as record_corrupt for the whole
+    // session (pinned by the store's own test); reproduce that outcome for one session only.
+    const realListForSession = SqliteModeDeclarationStore.prototype.listForSession;
+    const listForSession = vi.spyOn(SqliteModeDeclarationStore.prototype, 'listForSession').mockImplementation(function (
+      this: SqliteModeDeclarationStore,
+      hostKind: Parameters<typeof realListForSession>[0],
+      projectWorkspacePath: string,
+      hostSessionId: string,
+    ) {
+      if (hostSessionId === 'session-legacy') throw new Error('record_corrupt: declaration content failed validation: version: must be 2');
+      return realListForSession.call(this, hostKind, projectWorkspacePath, hostSessionId);
+    });
+    let overview: ReturnType<RulePolicyConsoleModel['getOverview']>;
+    try {
+      overview = new RulePolicyConsoleModel(dir, owner).getOverview();
+    } finally {
+      listForSession.mockRestore();
+    }
+    expect(overview.decisionBasisSummary).toMatchObject({ totalDeclarations: 1, unreadableSessionCount: 1 });
+    expect(overview.decisionBasisSummary?.byPrinciple).toEqual([]);
+    expect(overview.unavailable.some((item) => item.area === 'declarations (codex:session-legacy)')).toBe(true);
   });
 });
 

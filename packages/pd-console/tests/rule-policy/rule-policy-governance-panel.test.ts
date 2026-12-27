@@ -145,6 +145,7 @@ describe('RulePolicyGovernancePanel', () => {
         tensionCount: 0,
         consistentRate: null,
         byPrinciple: [],
+        unreadableSessionCount: 0,
       },
       sessions: [{
         hostKind: 'codex', hostSessionId: 'sess-1', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 1, blockedCount: 0,
@@ -377,12 +378,49 @@ describe('RulePolicyGovernancePanel', () => {
         tensionCount: 0,
         consistentRate: null,
         byPrinciple: [],
+        unreadableSessionCount: 0,
       },
     }) });
     renderPanel();
     const summary = await screen.findByTestId('decision-basis-summary');
     expect(summary.textContent).toContain('pages.rulePolicy.decisionBasisSummary.noCheckable');
     expect(summary.textContent).not.toContain('0%');
+  });
+
+  it('marks the 7-day summary incomplete while a session cannot be read, instead of presenting complete counts', async () => {
+    const summaryWith = (unreadableSessionCount: number) => ({
+      windowDays: 7,
+      windowSince: '2025-12-25T00:00:00Z',
+      totalDeclarations: 2,
+      checkableCount: 2,
+      consistentCount: 1,
+      mismatchCount: 1,
+      tensionCount: 0,
+      consistentRate: 0.5,
+      byPrinciple: [],
+      unreadableSessionCount,
+    });
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ decisionBasisSummary: summaryWith(1) }) });
+    const first = renderPanel();
+    const summary = await screen.findByTestId('decision-basis-summary');
+    expect(summary.textContent).toContain('pages.rulePolicy.decisionBasisSummary.unreadableSessions');
+    first.unmount();
+
+    // "No declarations yet" would be false while a session is unreadable: say the summary is incomplete.
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      decisionBasisSummary: {
+        ...summaryWith(1),
+        totalDeclarations: 0,
+        checkableCount: 0,
+        consistentCount: 0,
+        mismatchCount: 0,
+        consistentRate: null,
+      },
+    }) });
+    renderPanel();
+    const incomplete = await screen.findByTestId('decision-basis-summary-incomplete');
+    expect(incomplete.textContent).toContain('pages.rulePolicy.decisionBasisSummary.unreadableSessions');
+    expect(screen.queryByTestId('decision-basis-summary-empty')).toBeNull();
   });
 });
 
