@@ -1,5 +1,16 @@
 # Changelog
 
+## 14.7.1
+
+### Patch Changes
+
+- 9947584: Omit duplicate failed test rows from Artificer retry prompts while preserving full persisted reports and independent evidence.
+- 76bede7: Evaluator repair rounds emit each requirement judgment once. The runner assembles the original requirement ledger from verified complete statuses and authoritative prior text before existing durable validation; recovery and semantic judgment remain unchanged.
+- 2e54fcd: Reduce RolloutReviewer model output to independent review and risk judgments. Populate durable review identity, confirmed lineage, and time from runtime-owned data before the existing validation and verdict transaction.
+- dbaa7e6: Limit fresh Philosopher and Scribe model output to semantic decisions. The runner supplies task identity, known upstream lineage and generation time; the durable output format and Owner-grounded analysis remain unchanged.
+- 425bd7e: Inherit the diagnosis ID from the validated Stage A artifact instead of asking Stage C to repeat it. Keep the persisted V2 diagnosis and its semantic decision contracts unchanged.
+- 7f3583d: Upgrade both released state schema 004 variants to one strict 005 baseline within offline installer maintenance, preserving historical database rows and rollback evidence. Preserve actual runtime initialization failure diagnostics.
+
 ## 14.7.0
 
 ### Minor Changes

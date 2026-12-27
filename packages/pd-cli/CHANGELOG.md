@@ -1,5 +1,18 @@
 # @principles/pd-cli
 
+## 5.3.1
+
+### Patch Changes
+
+- 7f3583d: Upgrade both released state schema 004 variants to one strict 005 baseline within offline installer maintenance, preserving historical database rows and rollback evidence. Preserve actual runtime initialization failure diagnostics.
+- Updated dependencies [9947584]
+- Updated dependencies [76bede7]
+- Updated dependencies [2e54fcd]
+- Updated dependencies [dbaa7e6]
+- Updated dependencies [425bd7e]
+- Updated dependencies [7f3583d]
+  - @principles/core@14.7.1
+
 ## 5.3.0
 
 ### Minor Changes
