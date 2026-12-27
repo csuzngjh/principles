@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   fetchEvidenceChain: vi.fn(), fetchApprovalReview: vi.fn(), fetchPrincipleDetail: vi.fn(),
   fetchOwnerDecisionView: vi.fn(), fetchAssistantTurn: vi.fn(), fetchPainPerceptionConfig: vi.fn(),
   fetchAllActivations: vi.fn(), fetchApprovalBrief: vi.fn(),
+  approveApproval: vi.fn(), rejectApproval: vi.fn(), editApproval: vi.fn(),
 }));
 vi.mock('../../src/ui/api.js', () => api);
 const translate = (key: string) => key;
@@ -329,6 +330,50 @@ describe('No false empty state', () => {
     expect(screen.getByText('pages.today.technicalSource')).toBeTruthy();
     expect(screen.queryByText('pages.today.noSource')).toBeNull();
   });
+  it('returns from the actual Today focused review without deciding, deferring or changing the queue', async () => {
+    api.fetchApprovalReview.mockImplementation(async (id:string) => ok({
+      expectedReview:{artifactState:'present',artifactDigest:'digest-'+id,approvalId:id,artifactId:'artifact-'+id,channel:'prompt'},
+      approval:{status:'pending'},material:{availability:'available',exactBody:{kind:'principle',text:'Proposal '+id},scope:[],risks:[]},
+    }));
+    api.fetchGovernanceExperience.mockResolvedValue(ok({readiness:{ownerIdentityConfiguration:'configured',governanceActions:[{kind:'principle_approval',status:'entry_conditions_met'}]}}));
+    api.fetchOwnerDecisionView.mockImplementation(async (principleId:string) => {
+      const id=principleId.replace('principle-','');
+      const refs=[{kind:'approval',relation:'exact_id',id},{kind:'pi_artifact',relation:'exact_id',id:'artifact-'+id}];
+      return ok({principleId,decisionSubjects:[{key:id,channel:'prompt',state:'pending',revisionArtifactId:{status:'known',value:'artifact-'+id},materialGates:['approve','reject'].map(actionSemantic=>({actionSemantic,status:'ready',requiredItems:[{key:'target_identity',status:'satisfied'}]})),targetRefs:refs}],
+        availableActions:['approve','reject'].map(semantic=>({semantic,channel:'prompt',targetRefs:refs}))});
+    });
+    await act(async()=>{
+      render(createElement(MemoryRouter,{initialEntries:['/focus']},createElement(Routes,null,
+        createElement(Route,{path:'/focus',element:createElement(TodayPage)}),
+        createElement(Route,{path:'/workbench',element:createElement(ReflectionPage)}))));
+    });
+    fireEvent.click(await screen.findByTestId('today-start'));
+    await screen.findByTestId('reflection-proposal');
+    const session=readReviewSession();
+    expect(session?.queueIds).toEqual(['a:first','a:last']);
+    const back=screen.getByTestId('judgment-return');
+    expect(back.textContent).toContain('pages.review.backToday');
+    fireEvent.click(back);
+    await screen.findByTestId('today-continue');
+    expect(readReviewSession()).toMatchObject({queueIds:session?.queueIds,currentIndex:session?.currentIndex,skippedIds:[],decisions:[]});
+    expect(api.approveApproval).not.toHaveBeenCalled();
+    expect(api.rejectApproval).not.toHaveBeenCalled();
+    expect(api.editApproval).not.toHaveBeenCalled();
+  });
+
+  it('can leave a directly opened focused reader even while its data is loading', async () => {
+    api.fetchApprovalsGrouped.mockImplementation(()=>new Promise(()=>{}));
+    await act(async()=>{
+      render(createElement(MemoryRouter,{initialEntries:['/reflection']},createElement(Routes,null,
+        createElement(Route,{path:'/reflection',element:createElement(ReflectionPage)}),
+        createElement(Route,{path:'/focus',element:createElement('p',null,'Today route')}))));
+    });
+    fireEvent.click(screen.getByTestId('judgment-return'));
+    expect(await screen.findByText('Today route')).toBeTruthy();
+    expect(readReviewSession()).toBeNull();
+    expect(api.approveApproval).not.toHaveBeenCalled();
+  });
+
   it('exposes Today and next-reflection exits after deferring in ReflectionPage without duplicate initial reads', async () => {
     api.fetchApprovalReview.mockImplementation(async (id: string) => ok({
       expectedReview: { artifactState: 'present', artifactDigest: 'digest-' + id, approvalId: id, artifactId: 'artifact-' + id, channel: 'prompt' },
@@ -374,7 +419,7 @@ describe('No false empty state', () => {
     expect(api.fetchOwnerDecisionView).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('pages.reflection.later'));
     await screen.findByTestId('reflection-held');
-    expect(screen.getByText('pages.today.heading').closest('a')?.getAttribute('href')).toBe('/focus');
+    expect(screen.getByTestId('judgment-return').getAttribute('href')).toBe('/focus');
     expect(screen.getByText('pages.judgment.stop').closest('a')?.getAttribute('href')).toBe('/focus');
     expect(screen.queryByText('pages.judgment.next')).toBeNull();
   });

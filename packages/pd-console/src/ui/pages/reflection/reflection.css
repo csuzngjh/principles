@@ -131,8 +131,31 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .reflection-sheet :is(button, .reflection-link, .reflection-primary) { min-height: 2.75em; }
 }
 
-/* The reading plane is anchored as one object. A short page starts at the
-   same calm inset as a long one; expanding evidence never repositions it. */
+/* Keep the only way out of the focused reading visible even when source
+   material is long. Reserve its height before the sheet; no floating control
+   covers the reading start or changes any decision state. */
+.judgment-navigation {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  min-block-size: calc(3.25rem + env(safe-area-inset-top, 0px));
+  padding-block-start: env(safe-area-inset-top, 0px);
+  padding-inline: clamp(1rem, 3vw, 4rem);
+  background: var(--color-paper);
+  border-bottom: 1px solid var(--color-line);
+}
+.judgment-navigation .judgment-return {
+  gap: .5rem;
+  min-block-size: 2.75rem;
+  font-size: clamp(1rem, .85rem + .25vw, 1.35rem);
+  font-weight: 600;
+}
+.judgment-return svg { inline-size: 1.15em; block-size: 1.15em; flex: 0 0 auto; }
+.judgment-return:focus-visible { outline: 2px solid var(--color-gov); outline-offset: 4px; }
+
+/* A stable small inset stays the same when the evidence expands. */
 .judgment-sheet {
   --judgment-inset: clamp(1rem, 3vw, 4rem);
   --judgment-gutter: clamp(1.125rem, 3.3vw, 4.25rem);
@@ -145,10 +168,10 @@ details[open] > summary.reflection-link::before { content: '−'; }
   --text-sm: var(--text-body);
   width: min(calc(100% - 2 * var(--judgment-inset)), clamp(46rem, 53vw, 68rem));
   max-inline-size: none;
-  margin-block: clamp(1.25rem, calc((100svh - 37rem) * .30), 32rem) clamp(1.25rem, 5svh, 5rem);
-  padding: clamp(1.125rem, 3.5svh, 3.5rem) var(--judgment-gutter);
+  margin-block: calc(4.25rem + env(safe-area-inset-top, 0px)) clamp(1.25rem, 5svh, 5rem);
+  padding: clamp(1.125rem, 2svh, 2rem) var(--judgment-gutter);
   grid-template-columns: minmax(0, 1fr);
-  row-gap: clamp(.925rem, 2.35svh, 2.8rem);
+  row-gap: clamp(.925rem, 1.3svh, 1.5rem);
   border: 1px solid var(--color-line);
   border-radius: clamp(.75rem, 1.3vw, 1.45rem);
   background: var(--color-panel);
@@ -186,6 +209,9 @@ details[open] > summary.reflection-link::before { content: '−'; }
   line-height: 1.19;
 }
 .judgment-head h1:focus { outline: none; }
+.judgment-sheet :is(.judgment-head h1, .judgment-material, #approval-gaps, a, button, input, textarea, summary) {
+  scroll-margin-block-start: calc(4.25rem + env(safe-area-inset-top, 0px));
+}
 .judgment-section-title {
   display: flex;
   align-items: center;
@@ -320,7 +346,7 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .judgment-sheet {
     --judgment-inset: .7rem;
     --judgment-gutter: .94rem;
-    margin-block: .85rem 1.25rem;
+    margin-block: calc(4.1rem + env(safe-area-inset-top, 0px)) 1.25rem;
     padding-block: 1rem .85rem;
     gap: .8rem;
     box-shadow: none;
@@ -328,5 +354,4 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .judgment-sheet .reflection-quote { font-size: 1.2rem; }
   .judgment-sheet .judgment-lead { font-size: 1.15rem; }
   .judgment-sheet [data-evidence="missing"] .judgment-lead { font-size: var(--text-body); }
-  .judgment-sheet .judgment-head .reflection-link { font-size: .875rem; }
 }

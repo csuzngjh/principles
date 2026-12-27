@@ -4,6 +4,7 @@ import { fetchApprovalBrief } from '../../api.js';
 import type { ApprovalReviewGuard } from '../../utils/approval-review.js';
 import type { ApprovalBrief, BriefLine, BriefResponse } from '../../../shared/owner-brief.js';
 import { TechnicalText } from '../review/TechnicalText.js';
+import { truncateByCodePoints } from '../../utils/reading-layout.js';
 
 export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, principleId: string) {
   const [state, setState] = useState<{ guard:ApprovalReviewGuard; data:ApprovalBrief|null; unavailable:boolean }>();
@@ -36,15 +37,53 @@ export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, princip
     setAcknowledged:(yes:boolean) => setAccepted(yes ? data?.receipt : undefined) };
 }
 
-function Citation({line}:{line:BriefLine}) {
+function Citation({line, inlineSources = false}:{line:BriefLine;inlineSources?:boolean}) {
   const { t } = useTranslation();
+  const sources = <>{line.sources.map((source,index) => <p key={index} className="mt-1 whitespace-pre-wrap border-l-2 border-line pl-3 text-body text-ink-2"><TechnicalText text={source}/></p>)}</>;
   return <div className="mt-2 break-words">
     <p className={line.high ? 'font-medium text-amber' : undefined}>{line.high && t('pages.brief.high')}<TechnicalText text={line.text}/></p>
-    {line.sources.length > 0 && <details className="mt-1 text-caption text-ink-3">
+    {line.sources.length > 0 && (inlineSources ? sources : <details className="mt-1 text-caption text-ink-3">
       <summary className="cursor-pointer text-gov">{t('pages.brief.source')}</summary>
-      {line.sources.map((source,index) => <p key={index} className="mt-1 whitespace-pre-wrap border-l-2 border-line pl-3 text-body text-ink-2"><TechnicalText text={source}/></p>)}
-    </details>}
+      {sources}
+    </details>)}
   </div>;
+}
+
+// The deterministic fallback is an excerpt, not a new model judgment. Keep
+// the daily reading short without rewriting or dropping any original material.
+// Only the focused reader supplies the original-material disclosure and
+// enforces read_full. Other readers retain their existing layout.
+function TemplatedReading({brief:b,showEvent}:{brief:ApprovalBrief;showEvent:boolean}) {
+  const {t} = useTranslation();
+  const high = b.risks.filter(line => line.high);
+  const firstRisk = high[0] ?? b.risks[0];
+  return <>
+    {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
+      <p className="mt-1 whitespace-pre-wrap"><TechnicalText text={truncateByCodePoints(b.event.text,120)}/></p></div>}
+    <div><h3 className="font-medium text-ink-2">{t('pages.judgment.behavior')}</h3>
+      <p className="mt-1 text-reading whitespace-pre-wrap"><TechnicalText text={truncateByCodePoints(b.claim.text,120)}/></p></div>
+    <div><h3 className="font-medium text-ink-2">{t('pages.judgment.effect')}</h3>
+      <p className="mt-1 whitespace-pre-wrap">{truncateByCodePoints(b.execution,120)}</p></div>
+    {(b.risks.length > 0 || b.unknowns.length > 0) && <div className="space-y-1">
+      {b.risks.length > 0 && <p className="font-medium text-amber">{t('pages.brief.recordedRisks',{count:b.risks.length})}{high.length > 0 && ` · ${t('pages.brief.importantRisks',{count:high.length})}`}</p>}
+      {firstRisk && <p className="text-ink-2"><TechnicalText text={truncateByCodePoints(firstRisk.text,120)}/></p>}
+      {b.unknowns.length > 0 && <div><p className="font-medium text-ink-2">{t('pages.brief.unconfirmedCount',{count:b.unknowns.length})}</p>
+        <p className="text-ink-2"><TechnicalText text={truncateByCodePoints(b.unknowns[0] ?? '',120)}/></p></div>}
+    </div>}
+    <details className="border-t border-line pt-3" data-testid="owner-brief-evidence">
+      <summary className="reflection-link cursor-pointer">{t('pages.brief.evidenceAndSources')}</summary>
+      <div className="mt-3 space-y-4">
+        {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
+          <Citation line={b.event} inlineSources/>{b.points.map((line,index)=><Citation key={index} line={line} inlineSources/>)}</div>}
+        <div><h3 className="font-medium text-ink-2">{t('pages.judgment.behavior')}</h3><Citation line={b.claim} inlineSources/></div>
+        <div><h3 className="font-medium text-ink-2">{t('pages.judgment.effect')}</h3><p className="mt-2 whitespace-pre-wrap">{b.execution}</p></div>
+        {!!b.risks.length && <div><h3 className="font-medium text-amber">{t('pages.brief.risks')}</h3>
+          {b.risks.map((line,index)=><Citation key={index} line={line} inlineSources/>)}</div>}
+        {!!b.unknowns.length && <div><h3 className="font-medium text-ink-2">{t('pages.brief.unknown')}</h3>
+          {b.unknowns.map((text,index)=><p key={index}>{text}</p>)}</div>}
+      </div>
+    </details>
+  </>;
 }
 
 export function OwnerBrief({reader, original, showEvent, allowAdvice}:{reader:ReturnType<typeof useApprovalBrief>;original?:()=>void;showEvent:boolean;allowAdvice:boolean}) {
@@ -57,6 +96,8 @@ export function OwnerBrief({reader, original, showEvent, allowAdvice}:{reader:Re
       {original ? <button type="button" className="reflection-link" onClick={original}>{t('pages.brief.original')}</button> :
         <a className="reflection-link" href="#approval-section-what" onClick={e=>{e.preventDefault();document.getElementById('approval-section-what')?.scrollIntoView();}}>{t('pages.brief.original')}</a>}
     </header>
+    {original && b.status === 'ready' && b.origin === 'templated' && b.gate === 'read_full'
+      ? <TemplatedReading brief={b} showEvent={showEvent}/> : <>
     {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
       <Citation line={b.event}/>{b.points.map((line,index)=><Citation key={index} line={line}/>)}</div>}
     <div><h3 className="font-medium text-ink-2">{t('pages.judgment.behavior')}</h3>
@@ -66,6 +107,7 @@ export function OwnerBrief({reader, original, showEvent, allowAdvice}:{reader:Re
       {b.risks.map((line,index)=><Citation key={index} line={line}/>)}</div>}
     {!!b.unknowns.length && <div><h3 className="font-medium text-ink-2">{t('pages.brief.unknown')}</h3>
       {b.unknowns.map((text,index)=><p key={index}>{text}</p>)}</div>}
+    </>}
     {b.recommendation !== 'none' && allowAdvice && <p>{t('pages.brief.' + b.recommendation)} · {b.reason}</p>}
     {b.gate === 'acknowledge_risks' && <label className="flex items-start gap-2">
       <input type="checkbox" checked={reader.acknowledged} onChange={e => reader.setAcknowledged(e.target.checked)}/>{t('pages.brief.ack')}</label>}
