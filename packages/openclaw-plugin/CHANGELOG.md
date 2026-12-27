@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 8.4.1
+
+### Patch Changes
+
+- bc8d52c: Keep registration guidance conditional on tool availability, bind retries to host attestations, retain original receipts and report incomplete evidence without claiming compliance. OpenClaw now registers a single native tool bound to the executing session instead of relying on MCP transport metadata.
+
 ## 8.4.0
 
 ### Minor Changes

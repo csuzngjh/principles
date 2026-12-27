@@ -1,5 +1,19 @@
 # @principles/host-runtime
 
+## 6.8.1
+
+### Patch Changes
+
+- bc8d52c: Keep registration guidance conditional on tool availability, bind retries to host attestations, retain original receipts and report incomplete evidence without claiming compliance. OpenClaw now registers a single native tool bound to the executing session instead of relying on MCP transport metadata.
+- 15789f5: Give OpenClaw conditional decision-registration guidance for eligible live rules when the current tool list is unknown. Only register consequential choices or required evidence if the tool is actually available, preserve opt-out and metadata consent, and leave other hosts and registration authority unchanged.
+- Updated dependencies [bc8d52c]
+- Updated dependencies [446dcb2]
+- Updated dependencies [d5fead9]
+- Updated dependencies [c978695]
+- Updated dependencies [15789f5]
+- Updated dependencies [b01965e]
+  - @principles/core@14.7.2
+
 ## 6.8.0
 
 ### Minor Changes
