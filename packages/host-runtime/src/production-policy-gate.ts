@@ -40,6 +40,7 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
+import { loadPdConfigForPlugin } from './pd-config.js';
 import {
   assembleFacts,
   normalizedPathTargetKeys,
@@ -388,10 +389,52 @@ function missingActivityReader(): ReadSessionActivityRows {
   };
 }
 
+/**
+ * Exact control-call recognition for the native `pd_register_decision` tool across hosts.
+ * Rejects bare `pd_register_decision`, foreign MCP servers, substrings, and mismatched host prefixes.
+ */
+export function isDecisionRegistrationControlTool(hostKind: string | undefined, toolName: string): boolean {
+  if (typeof toolName !== 'string' || toolName.length === 0) return false;
+  switch (hostKind) {
+    case 'codex':
+      return toolName === 'mcp__pd_recall__pd_register_decision'
+        || toolName === 'mcp__pd-recall__pd_register_decision';
+    case 'workbuddy':
+      return toolName === 'mcp__pd-recall__pd_register_decision';
+    case 'openclaw':
+      return toolName === 'pd-recall__pd_register_decision';
+    default:
+      return false;
+  }
+}
+
+function isDecisionToolEnabledLive(workspaceDir: string, hostKind: GovernanceHostKind | undefined): boolean {
+  if (hostKind !== 'codex' && hostKind !== 'workbuddy' && hostKind !== 'openclaw') return false;
+  const loaded = loadPdConfigForPlugin(workspaceDir);
+  if (!loaded.ok) return false;
+  const hosts = loaded.effective.config.decisionRegistration?.enabledHosts;
+  return Array.isArray(hosts) && hosts.includes(hostKind);
+}
+
+function createHostAwarePolicyMessageRenderer(
+  base: ReturnType<typeof createPolicyMessageRenderer>,
+  isDecisionToolAvailable: () => boolean,
+): ReturnType<typeof createPolicyMessageRenderer> {
+  const withToolAvailability = <T extends { readonly declareHint: string | null; readonly decisionToolAvailable?: boolean }>(ctx: T): T => {
+    if (ctx.decisionToolAvailable !== undefined || ctx.declareHint !== null) return ctx;
+    return isDecisionToolAvailable() ? { ...ctx, decisionToolAvailable: true } : ctx;
+  };
+  return {
+    block: (e, policy, ctx) => base.block(e, policy, withToolAvailability(ctx)),
+    remind: (e, policy, ctx) => base.remind(e, policy, withToolAvailability(ctx)),
+    scopeDrift: (e, policy, ctx) => base.scopeDrift(e, policy, withToolAvailability(ctx)),
+  };
+}
+
 export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, hostKind: GovernanceHostKind | undefined): PolicyRuntime {
   const locale = options?.locale ?? 'zh-CN';
   const platform = options?.platform ?? process.platform;
-  const renderer = createPolicyMessageRenderer();
+  const baseRenderer = createPolicyMessageRenderer();
   let pdBinary: TrustedPdBinary | undefined = options?.pdBinary;
   const resolvePdBinary = (): TrustedPdBinary => {
     pdBinary ??= resolveTrustedPdBinary();
@@ -449,6 +492,10 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     const outcomes: PolicyRuleOutcome[] = [];
     const errors: PolicyRuleError[] = [];
     const unreminded: ActivePolicy[] = [];
+    const renderer = createHostAwarePolicyMessageRenderer(
+      baseRenderer,
+      () => isDecisionToolEnabledLive(args.workspaceDir, hostKind),
+    );
     for (const active of args.candidates) {
       try {
         const withoutChannel = options?.advisoryChannelAvailable === false && active.mode === 'live' && active.enforcement.start === 'remind';

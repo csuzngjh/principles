@@ -47,6 +47,32 @@ export function policyModeOfAction(action: unknown): PolicyMode | null {
   return mode ?? null;
 }
 
+/** The CLI and the native registration capability must ask the same live questions. */
+type DecisionQuestion = ActivePolicy['policy']['obligation']['customChecks'][number];
+export function liveDecisionQuestions(policies: readonly ActivePolicy[]): {
+  required: Record<DecisionQuestion['act'], string[]> | undefined;
+  checks: DecisionQuestion[];
+} {
+  type Check = ActivePolicy['policy']['obligation']['customChecks'][number];
+  const checks = new Map<string, Check>();
+  const ids: Record<Check['act'], string[]> = {
+    clarify: [], investigate: [], weigh: [], anticipate: [], diagnose: [], scope: [], verify: [], escalate: [],
+  };
+  for (const entry of policies) {
+    if (entry.mode !== 'live') continue;
+    for (const check of entry.policy.obligation.customChecks) {
+      const key = JSON.stringify([check.act, check.id]);
+      const previous = checks.get(key);
+      if (previous && previous.question !== check.question) throw new Error('conflicting_live_question');
+      if (!previous) {
+        checks.set(key, check);
+        ids[check.act].push(check.id);
+      }
+    }
+  }
+  return { required: checks.size ? ids : undefined, checks: [...checks.values()] };
+}
+
 export interface ActivePolicy {
   readonly activationId: string;
   readonly artifactId: string;

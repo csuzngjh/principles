@@ -58,6 +58,8 @@ interface World {
   calls: number;
   lastResult?: HostEventResult;
   lastExitCode?: number | null;
+  lastStdout?: string[];
+  declaredRevision?: number;
   candidateArtifactId?: string;
 }
 
@@ -235,13 +237,22 @@ async function parsePd(argv: readonly string[]): Promise<void> {
   program.exitOverride();
   registerRuleCommand(program);
   registerModeCommand(program);
+  const captured: string[] = [];
+  const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    captured.push(args.map(String).join(' '));
+  });
   process.exitCode = 0;
   try {
     await program.parseAsync(['node', 'pd', ...argv]);
   } catch {
     // commander exitOverride throws on parse errors; exitCode capture continues below
+  } finally {
+    logSpy.mockRestore();
   }
-  if (world) world.lastExitCode = process.exitCode ?? 0;
+  if (world) {
+    world.lastExitCode = process.exitCode ?? 0;
+    world.lastStdout = captured;
+  }
 }
 
 const ENV_OWNER = 'PD_OWNER_ID';
@@ -550,6 +561,152 @@ then('候选版本成为 live 且原始版本退役', () => {
     `SELECT deactivated_at FROM activations WHERE artifact_id = ?`,
   ).get(world.artifactId) as { deactivated_at: string | null } | undefined;
   expect(v1?.deactivated_at).not.toBeNull();
+});
+
+// ── SPEC §8.1 scenarios ─────────────────────────────────────────────────────
+
+when('宿主仅在项目 modes 目录写入草稿 JSON 文件而未登记', () => {
+  if (!world) throw new Error('world missing');
+  const modesDir = path.join(world.project, '.principles', 'modes');
+  fs.mkdirSync(modesDir, { recursive: true });
+  fs.writeFileSync(path.join(modesDir, 'draft-verify.json'), JSON.stringify({
+    version: 2,
+    situation: { class: 'substantial', reason: 'draft only, not registered' },
+    mode: 'plan',
+    acts: { verify: { checks: [{ what: 'unit tests', how: 'vitest', result: 'pass' }], gaps: [] } },
+    decisionBasis: {
+      principles: [],
+      rationale: 'Draft file left on disk without calling pd mode declare.',
+    },
+  }));
+});
+
+then('该会话不存在已登记的声明记录', () => {
+  if (!world) throw new Error('world missing');
+  const records = world.modeStore.listForSession('codex', world.project, world.session);
+  expect(records).toEqual([]);
+});
+
+then('忽略提醒后再次发起写调用仍被拦截', async () => {
+  if (!world) throw new Error('world missing');
+  const first = await world.gate(writeCall(world));
+  expect(first.decision).toBe('allow');
+  deliverAdvisory(world, first);
+  const second = await world.gate(writeCall(world));
+  expect(second.decision).toBe('deny');
+  world.lastResult = second;
+});
+
+when('宿主通过真实 CLI 提交无效的声明文件', async () => {
+  if (!world) throw new Error('world missing');
+  const modesDir = path.join(world.project, '.principles', 'modes');
+  fs.mkdirSync(modesDir, { recursive: true });
+  fs.writeFileSync(path.join(modesDir, 'invalid.json'), JSON.stringify({
+    version: 2,
+    situation: { class: 'substantial', reason: 'invalid declaration test' },
+    mode: 'plan',
+    acts: {},
+    decisionBasis: { principles: [], rationale: 'Missing acts should be refused.' },
+  }));
+  await parsePd([
+    'mode', 'declare',
+    '--workspace', world.gov,
+    '--project', world.project,
+    '--session', world.session,
+    '--file', '.principles/modes/invalid.json',
+    '--json',
+  ]);
+});
+
+then('CLI 返回结构化拒绝且退出码为 1', () => {
+  if (!world) throw new Error('world missing');
+  expect(world.lastExitCode).toBe(1);
+  expect(world.lastStdout).toHaveLength(1);
+  const parsed: unknown = JSON.parse(world.lastStdout?.[0] ?? '');
+  expect(parsed).toMatchObject({
+    status: 'refused',
+    reason: 'declaration_schema_invalid',
+  });
+  expect(typeof (parsed as { nextAction?: unknown }).nextAction).toBe('string');
+});
+
+then('该会话的声明记录数量仍为 0', () => {
+  if (!world) throw new Error('world missing');
+  const records = world.modeStore.listForSession('codex', world.project, world.session);
+  expect(records).toHaveLength(0);
+});
+
+when('宿主通过真实 CLI 登记有效的 verify 声明', async () => {
+  if (!world) throw new Error('world missing');
+  const modesDir = path.join(world.project, '.principles', 'modes');
+  fs.mkdirSync(modesDir, { recursive: true });
+  fs.writeFileSync(path.join(modesDir, 'register-then-act.json'), JSON.stringify({
+    version: 2,
+    situation: { class: 'substantial', reason: 'register before editing' },
+    mode: 'plan',
+    acts: { verify: { checks: [{ what: 'unit tests', how: 'vitest', result: 'pass' }], gaps: [] } },
+    decisionBasis: {
+      principles: [],
+      rationale: 'Registering verify act before editing source files.',
+    },
+  }));
+  await parsePd([
+    'mode', 'declare',
+    '--workspace', world.gov,
+    '--project', world.project,
+    '--session', world.session,
+    '--file', '.principles/modes/register-then-act.json',
+    '--json',
+  ]);
+});
+
+then('CLI 返回已登记的修订号且可被查询到', async () => {
+  if (!world) throw new Error('world missing');
+  expect(world.lastExitCode ?? 0).toBe(0);
+  expect(world.lastStdout).toHaveLength(1);
+  const declared = JSON.parse(world.lastStdout?.[0] ?? '') as { status: string; revision: number };
+  expect(declared.status).toBe('declared');
+  expect(Number.isInteger(declared.revision) && declared.revision >= 1).toBe(true);
+  world.declaredRevision = declared.revision;
+
+  await parsePd(['mode', 'show', '--workspace', world.gov, '--session', world.session, '--json']);
+  expect(world.lastExitCode ?? 0).toBe(0);
+  expect(world.lastStdout).toHaveLength(1);
+  const shown = JSON.parse(world.lastStdout?.[0] ?? '') as {
+    status: string;
+    sessions: { records: { revision: number; recordKind: string }[] }[];
+  };
+  expect(shown.status).toBe('ok');
+  expect(shown.sessions.flatMap((s) => s.records)).toContainEqual(
+    expect.objectContaining({ recordKind: 'declaration', revision: world.declaredRevision }),
+  );
+});
+
+when('该会话随后发起写调用', async () => {
+  if (!world) throw new Error('world missing');
+  world.lastResult = await world.gate(writeCall(world));
+});
+
+when('宿主对项目内文件发起只读调用且未提交声明', async () => {
+  if (!world) throw new Error('world missing');
+  world.calls += 1;
+  world.lastResult = await world.gate({
+    kind: 'before_tool_call',
+    context: { workspaceDir: world.gov, sessionId: world.session, toolName: 'read_file', toolCallId: `bdd-read-${world.calls}` },
+    rawPayload: { toolInput: { toolName: 'read_file', params: { path: path.join(world.project, 'src/a.ts') } } },
+    source: 'test',
+  });
+});
+
+then('live 判决放行该次只读调用且不产生规则偏差记录', () => {
+  if (!world?.lastResult) throw new Error('no result');
+  expect(world.lastResult.decision).toBe('allow');
+  const deviations = world.connection.getDb().prepare(
+    `SELECT COUNT(*) AS count FROM policy_decisions WHERE rule_id = ? AND conclusion IN ('remind', 'block')`,
+  ).get(world.ruleId) as { count: number };
+  expect(deviations.count).toBe(0);
+  const declarations = world.modeStore.listForSession('codex', world.project, world.session);
+  expect(declarations).toHaveLength(0);
 });
 
 const featureText = fs.readFileSync(

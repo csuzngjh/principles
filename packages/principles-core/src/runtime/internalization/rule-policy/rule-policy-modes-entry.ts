@@ -7,6 +7,8 @@
  * `summarizeActIds`, `COGNITIVE_ACTS` and the registry version stay core-internal
  * because the store already returns acts and scope on every record.
  */
+export { normalizeDecisionRegistration, decisionRegistrationSchema } from './decision-registration.js';
+export { STATE_PRESETS } from './cognitive-acts.js';
 export {
   validateModeDeclarationV2,
   validateWaiverV1,
@@ -28,9 +30,11 @@ export {
   SqliteModeDeclarationStore,
   ModeDeclarationStoreError,
   checkHostSessionId,
+  inspectModeDeclarationSchemaReadiness,
 } from '../../store/mode-declaration/sqlite-mode-declaration-store.js';
 export type {
   ModeCrossCheck,
+  ModeDeclarationSchemaReadiness,
   PrincipleCrossCheckResult,
   PrincipleCrossCheckStatus,
 } from '../../store/mode-declaration/sqlite-mode-declaration-store.js';

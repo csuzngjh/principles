@@ -21,7 +21,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadPdConfigForPlugin, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
 import { hasBackReference, resolveCorrectionAnchor, type CorrectionAnchorResult } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
@@ -1111,6 +1111,7 @@ export async function handleBeforePromptBuild(
       workspaceDir,
       hostKind: 'openclaw',
       locale: 'zh-CN',
+      decisionToolCapabilityStage: 'unknown',
       warn: (message) => logger?.warn?.(message),
     });
     if (situationGuidance !== undefined) {

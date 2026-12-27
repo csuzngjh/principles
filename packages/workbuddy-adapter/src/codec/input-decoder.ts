@@ -374,3 +374,13 @@ export function isPainSubmitWorkbuddyToolName(toolName: string): boolean {
   const parsed = parseWorkbuddyMcpToolName(toolName);
   return parsed !== null && PAIN_SUBMIT_MCP_SERVER_IDS.has(parsed.serverId) && parsed.toolId === 'pd_submit_pain';
 }
+
+/**
+ * Exact gate for `pd_register_decision`: the tool must be served by the PD MCP
+ * server (`pd-recall`, hyphen preserved). Explicitly rejects `pd_recall`, bare
+ * names, and foreign servers.
+ */
+export function isDecisionRegisterWorkbuddyToolName(toolName: string): boolean {
+  const parsed = parseWorkbuddyMcpToolName(toolName);
+  return parsed !== null && parsed.serverId === 'pd-recall' && parsed.toolId === 'pd_register_decision';
+}

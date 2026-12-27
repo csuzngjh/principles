@@ -93,6 +93,8 @@ export interface PolicyRenderContext {
   readonly remindersUsed?: number;
   /** Revision of the registered scope; null or absent when unknown. */
   readonly scopeRevision?: number | null;
+  /** True when the live host exposes `pd_register_decision` for this session. */
+  readonly decisionToolAvailable?: boolean;
 }
 
 export interface PolicyMessageRenderer {

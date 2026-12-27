@@ -60,6 +60,10 @@ export function assertPayloadSourceAuthorization(
   // material and must not trigger a false-positive block. Any window carrying
   // readable text, or any bound-session window, still fails closed.
   const hostKind = payload.diagnosisTarget?.hostKind;
+  if (payload.decisionChainEvidence !== undefined
+    && (hostKind === undefined || !GOVERNED_TARGET_HOSTS.some(host => host === hostKind))) {
+    throw new PDRuntimeError('input_invalid', 'source_authorization_revoked: decision evidence has no verified source host');
+  }
   const window = payload.conversationWindow ?? [];
   const windowHasReadableText = window.some(
     (entry) => typeof entry.text === 'string' && entry.text.trim().length > 0,
@@ -69,7 +73,7 @@ export function assertPayloadSourceAuthorization(
   if (
     typeof hostKind === 'string'
     && (GOVERNED_TARGET_HOSTS as readonly string[]).includes(hostKind)
-    && (payload.diagnosisTarget?.requiresTargetAuthorization === true || windowHasReadableText || (window.length > 0 && hasBoundSession))
+    && (payload.decisionChainEvidence !== undefined || payload.diagnosisTarget?.requiresTargetAuthorization === true || windowHasReadableText || (window.length > 0 && hasBoundSession))
   ) {
     const decision = port.isHostSourceMaterialAuthorized(hostKind);
     if (!decision.authorized) {

@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url';
 import { recallPrinciplePainsCapability } from '@principles/core/runtime/pain-recall-capability';
 import { createConsentLedgerSourceMaterialAuthorization } from '@principles/host-runtime';
 import { createPdMcpServer } from './server.js';
+import { assembleDecisionCapability } from './decision-assembly.js';
 import { assembleSubmitCapability } from './submit-assembly.js';
 import { resolveWorkspaceBinding } from './workspace.js';
 import { combineSinks, createMcpFileLog } from './log-file.js';
@@ -255,6 +256,20 @@ export async function main(env: Record<string, unknown> = process.env): Promise<
     });
   }
 
+  const decisionAssembly = binding.binding.host === null
+    ? undefined
+    : assembleDecisionCapability(binding.binding.workspaceDir, binding.binding.host);
+  if (decisionAssembly !== undefined && decisionAssembly.ok !== true) {
+    // Fixed code + count only (same log contract as submit assembly).
+    log('warn', 'startup', {
+      host: binding.binding.host ?? 'unspecified',
+      workspaceFingerprint,
+      decisionTool: 'disabled',
+      reasonCode: decisionAssembly.reasonCode ?? 'pd_config_invalid',
+      errorCount: decisionAssembly.errorCount ?? 0,
+    });
+  }
+
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(
     binding.binding.workspaceDir,
   );
@@ -272,6 +287,9 @@ export async function main(env: Record<string, unknown> = process.env): Promise<
       ? { enableSubmitTool: true, callSubmitCapability: submitAssembly.call,
         ...(submitAssembly.resolveNativeMcpDelivery === undefined ? {} : { resolveNativeMcpDelivery: submitAssembly.resolveNativeMcpDelivery }),
       }
+      : {}),
+    ...(decisionAssembly?.ok === true && decisionAssembly.capability !== undefined
+      ? { enableDecisionTool: true, decisionCapability: decisionAssembly.capability }
       : {}),
   });
   const transport = new ObservingStdioTransport(log);

@@ -33,7 +33,7 @@ import { classifyAdaptivePromptInput, selectContextRelevantGap } from './hooks/a
 import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
-import { createAdaptivePriorityProviderForConfig, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
+import { attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, isDecisionRegistrationEnabledForHost, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
   evaluateTurnEndPolicies,
 } from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
@@ -42,7 +42,7 @@ import { createOpenClawPolicyActivityReader } from './core/rule-context-assemble
 import { currentWriteTargetsOf } from '@principles/host-runtime/session-write-targets';
 import { OPENCLAW_TOOL_SEMANTICS } from './constants/tool-semantics.js';
 import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from './hooks/pain.js';
-import { isPainSubmitOpenclawToolName, runAfterToolCallReceiptFallback } from './hooks/pain-receipt-fallback.js';
+import { isDecisionRegisterOpenclawToolName, isPainSubmitOpenclawToolName, runAfterToolCallReceiptFallback } from './hooks/pain-receipt-fallback.js';
 import { handleBeforeReset, handleBeforeCompaction, handleAfterCompaction } from './hooks/lifecycle.js';
 import { handleLlmOutput } from './hooks/llm.js';
 import * as TrajectoryCollector from './hooks/trajectory-collector.js';
@@ -59,7 +59,7 @@ import {
 } from './utils/workspace-resolver.js';
 import { normalizeWorkspaceKey } from './utils/io.js';
 import { validateWorkspaceDir } from './core/workspace-dir-validation.js';
-import { checkSurfaceGuard, guardHook, guardService, safeStringifyPreview } from '@principles/core/runtime';
+import { checkSurfaceGuard, computeFeatureFlagsFromConfig, guardHook, guardService, safeStringifyPreview } from '@principles/core/runtime';
 import { createOpenClawHostRuntime, toolModelEvidence } from './host-runtime/openclaw-host-runtime.js';
 import { readAdaptiveActivationConfig, isPrincipleIdentityMapping } from './hooks/adaptive-activation-config.js';
 import { rememberAdaptivePrincipleResolution } from './hooks/adaptive-principle-resolution.js';
@@ -661,6 +661,42 @@ const plugin = {
         try {
           const pluginConfig = api.pluginConfig ?? {};
           const {logger} = api;
+          if (isDecisionRegisterOpenclawToolName(event.toolName)) {
+            const eventToolCallId = Object.hasOwn(event, 'toolCallId') ? event.toolCallId : undefined;
+            const ctxToolCallId = Object.hasOwn(ctx, 'toolCallId') ? (ctx as Record<string, unknown>).toolCallId : undefined;
+            const callId = typeof eventToolCallId === 'string' && eventToolCallId.length > 0
+              ? eventToolCallId
+              : typeof ctxToolCallId === 'string' && ctxToolCallId.length > 0
+                ? ctxToolCallId
+                : undefined;
+            const loadedConfig = loadPdConfigForPlugin(workspaceDir);
+            const minimalMetadataGranted = loadedConfig.ok
+              && computeFeatureFlagsFromConfig(loadedConfig.effective).flags.host_identity_minimal_metadata?.enabled === true;
+            if (isDecisionRegistrationEnabledForHost(workspaceDir, 'openclaw')
+              && minimalMetadataGranted
+              && typeof ctx.sessionId === 'string' && ctx.sessionId.length > 0
+              && callId !== undefined) {
+              try {
+                const attested = attestHostDecisionInvocation({
+                  governanceWorkspace: workspaceDir,
+                  host: 'openclaw',
+                  sessionId: ctx.sessionId,
+                  callId,
+                  projectRoot: workspaceDir,
+                  request: event.params,
+                });
+                if (attested.status !== 'attested') {
+                  logger.warn(`[PD:before_tool_call] decision_attestation:${attested.status}; tool call was not blocked.`);
+                }
+              } catch (attestErr: unknown) {
+                logger.warn(`[PD:before_tool_call] decision_attestation_failed:${attestErr instanceof Error ? attestErr.message.slice(0, 120) : String(attestErr).slice(0, 120)}; tool call was not blocked.`);
+              }
+            }
+            WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({
+              hook: 'before_tool_call',
+            }, { flushImmediately: true });
+            return;
+          }
           const hookContext = { ...ctx, workspaceDir, pluginConfig, logger };
           return sharedHostRuntime.dispatchBeforeToolCall(event, hookContext).then((result) => {
             WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({
@@ -717,6 +753,12 @@ const plugin = {
           // only ordinary after-tool classification/admission/evidence.
           if (event.toolName === 'pain' || event.toolName === 'skill:pain') {
             handleAfterToolCall(event, hookContext, api);
+            WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({ hook: 'after_tool_call' }, { flushImmediately: true });
+            return;
+          }
+          // Decision registration never enters Pain receipt fallback and never
+          // fabricates a post-hoc write when `_meta` was absent on OpenClaw.
+          if (isDecisionRegisterOpenclawToolName(event.toolName)) {
             WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({ hook: 'after_tool_call' }, { flushImmediately: true });
             return;
           }

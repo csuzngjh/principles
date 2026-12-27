@@ -382,7 +382,7 @@ const DecisionChainMismatchReasonSchema = Type.Union([
 const DecisionChainAttributionHintSchema = Type.Object({
   kind: Type.Union([
     Type.Literal('principle_absent_from_decision'),
-    Type.Literal('decision_tradeoff_deviation'),
+    Type.Literal('active_principles_cited'),
     Type.Literal('action_commitment_divergence'),
   ]),
   note: Type.String(),

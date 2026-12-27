@@ -49,6 +49,15 @@ type MismatchReasonView =
   | "write_in_read_only"
   | "mutating_execute_in_read_only";
 type MismatchDetailView = { tool: string; kind: string; target: string | null; createdAt: string; reason: MismatchReasonView };
+type RegistrationStatusView = "not_observed" | "partial" | "complete" | "unavailable" | "unlinked";
+type ChoiceEvidenceStatusView = "explicit_comparison" | "declared_choice" | "action_only" | "unknown";
+type MissedBlockTargetView = {
+  ruleLineageId: string;
+  artifactId: string;
+  activationId: string;
+  decisionId: string;
+  toolCallId: number;
+};
 type DecisionConsistencyView = {
   targetId: string;
   derivedPosture: DerivedPostureView;
@@ -57,6 +66,9 @@ type DecisionConsistencyView = {
   hasPrincipleTension: boolean;
   windowActionCount: number;
   computedAt: string;
+  registration?: RegistrationStatusView;
+  choiceEvidence?: ChoiceEvidenceStatusView;
+  windowTruncated?: boolean;
   unavailableReason?: string;
 };
 type DeclarationQualityLabel = { ruleLineageId: string; label: string; note: string | null; actorKind: string; createdAt: string };
@@ -72,6 +84,10 @@ type Declaration = {
   resolvedPrinciples: ResolvedPrincipleView[];
   consistency: DecisionConsistencyView | null;
   mismatchToolCallId: number | null;
+  missedBlockTarget: MissedBlockTargetView | null;
+  registration: RegistrationStatusView | null;
+  choiceEvidence: ChoiceEvidenceStatusView | null;
+  windowTruncated: boolean;
   hasAssociatedRule: boolean;
   associatedRuleLineageId: string | null;
   associatedDecisionId: string | null;
@@ -228,6 +244,50 @@ const MISMATCH_REASONS = new Set<MismatchReasonView>([
   "write_in_read_only",
   "mutating_execute_in_read_only",
 ]);
+const REGISTRATION_STATUSES = new Set<RegistrationStatusView>([
+  "not_observed",
+  "partial",
+  "complete",
+  "unavailable",
+  "unlinked",
+]);
+const CHOICE_EVIDENCE_STATUSES = new Set<ChoiceEvidenceStatusView>([
+  "explicit_comparison",
+  "declared_choice",
+  "action_only",
+  "unknown",
+]);
+
+function parseRegistrationStatus(value: unknown): RegistrationStatusView | null {
+  return typeof value === "string" && REGISTRATION_STATUSES.has(value as RegistrationStatusView)
+    ? (value as RegistrationStatusView)
+    : null;
+}
+
+function parseChoiceEvidenceStatus(value: unknown): ChoiceEvidenceStatusView | null {
+  return typeof value === "string" && CHOICE_EVIDENCE_STATUSES.has(value as ChoiceEvidenceStatusView)
+    ? (value as ChoiceEvidenceStatusView)
+    : null;
+}
+
+function parseMissedBlockTarget(value: unknown): MissedBlockTargetView | null {
+  if (!record(value)) return null;
+  const ruleLineageId = text(value.ruleLineageId);
+  const artifactId = text(value.artifactId);
+  const activationId = text(value.activationId);
+  const decisionId = text(value.decisionId);
+  const toolCallId = typeof value.toolCallId === "number" && Number.isSafeInteger(value.toolCallId) ? value.toolCallId : null;
+  if (
+    ruleLineageId === null
+    || artifactId === null
+    || activationId === null
+    || decisionId === null
+    || toolCallId === null
+  ) {
+    return null;
+  }
+  return { ruleLineageId, artifactId, activationId, decisionId, toolCallId };
+}
 
 function truncateDisplayId(id: string, maxCodePoints = 12): string {
   const chars = Array.from(id.trim());
@@ -331,6 +391,9 @@ function parseConsistency(value: unknown): DecisionConsistencyView | null {
     }
   }
   const unavailableReason = text(value.unavailableReason);
+  const registration = parseRegistrationStatus(value.registration);
+  const choiceEvidence = parseChoiceEvidenceStatus(value.choiceEvidence);
+  const windowTruncated = typeof value.windowTruncated === "boolean" ? value.windowTruncated : undefined;
   return {
     targetId,
     derivedPosture: derivedPosture as DerivedPostureView,
@@ -339,6 +402,9 @@ function parseConsistency(value: unknown): DecisionConsistencyView | null {
     hasPrincipleTension: value.hasPrincipleTension === true,
     windowActionCount,
     computedAt,
+    ...(registration === null ? {} : { registration }),
+    ...(choiceEvidence === null ? {} : { choiceEvidence }),
+    ...(windowTruncated === undefined ? {} : { windowTruncated }),
     ...(unavailableReason === null ? {} : { unavailableReason }),
   };
 }
@@ -398,6 +464,7 @@ function parseDeclaration(value: Record<string, unknown>): Declaration | null {
   if (recordKind === null || revision === null || recordedAt === null) return null;
   const contentDecisionBasis = record(value.content) ? parseDecisionBasis(value.content.decisionBasis) : null;
   const crossCheck = parseCrossCheck(value.crossCheck);
+  const consistency = parseConsistency(value.consistency);
   return {
     recordKind,
     revision,
@@ -408,8 +475,12 @@ function parseDeclaration(value: Record<string, unknown>): Declaration | null {
     decisionBasis: parseDecisionBasis(value.decisionBasis) ?? contentDecisionBasis,
     principleCrossCheck: parsePrincipleCrossCheck(value.principleCrossCheck) ?? crossCheck?.principles ?? null,
     resolvedPrinciples: parseResolvedPrinciples(value.resolvedPrinciples),
-    consistency: parseConsistency(value.consistency),
+    consistency,
     mismatchToolCallId: typeof value.mismatchToolCallId === "number" && Number.isSafeInteger(value.mismatchToolCallId) ? value.mismatchToolCallId : null,
+    missedBlockTarget: parseMissedBlockTarget(value.missedBlockTarget),
+    registration: parseRegistrationStatus(value.registration) ?? consistency?.registration ?? null,
+    choiceEvidence: parseChoiceEvidenceStatus(value.choiceEvidence) ?? consistency?.choiceEvidence ?? null,
+    windowTruncated: value.windowTruncated === true || consistency?.windowTruncated === true,
     hasAssociatedRule: value.hasAssociatedRule === true,
     associatedRuleLineageId: text(value.associatedRuleLineageId),
     associatedDecisionId: text(value.associatedDecisionId),
@@ -467,6 +538,12 @@ function principleStatusClass(status: DecisionBasisPrincipleStatus): string {
   return "border-line bg-surface text-ink-3";
 }
 
+function registrationBadgeClass(status: RegistrationStatusView): string {
+  if (status === "complete") return "border-green/40 bg-green/10 text-green";
+  if (status === "partial" || status === "unavailable") return "border-amber/40 bg-amber/10 text-amber";
+  return "border-line bg-panel text-ink-3";
+}
+
 type CausalAction =
   | { kind: "link"; key: string; to: string; label: string; testId: string }
   | { kind: "button"; key: string; label: string; testId: string; onClick: () => void };
@@ -488,11 +565,13 @@ function DeclarationCausalCard({
     consistency,
     decisionBasis,
     principleCrossCheck,
-    mismatchToolCallId,
+    missedBlockTarget,
+    registration,
+    choiceEvidence,
+    windowTruncated,
     hasAssociatedRule,
     associatedRuleLineageId,
     associatedActivationId,
-    associatedArtifactId,
   } = declaration;
   const fallbackResolved: ResolvedPrincipleView[] = declaration.resolvedPrinciples.length > 0
     ? declaration.resolvedPrinciples
@@ -536,22 +615,19 @@ function DeclarationCausalCard({
     : (associatedRuleLineageId !== null ? `/activation?ruleLineageId=${encodeURIComponent(associatedRuleLineageId)}` : null);
 
   const labelAction: CausalAction | null = (() => {
-    if (!hasAssociatedRule || !isMismatch) return null;
-    if (associatedArtifactId !== null && mismatchToolCallId !== null) {
-      return {
-        kind: "button",
-        key: "deviation-label",
-        label: t("pages.rulePolicy.decisionChain.labelDeviation"),
-        testId: `causal-action-deviation-${sessionHostSessionId}-${declaration.revision}`,
-        onClick: () => void onLabelDeviation("/labels/missed", {
-          sessionId: sessionHostSessionId,
-          artifactId: associatedArtifactId,
-          toolCallId: mismatchToolCallId,
-          ...(mismatchNote === undefined ? {} : { note: mismatchNote }),
-        }),
-      };
-    }
-    return null;
+    if (!isMismatch || missedBlockTarget === null) return null;
+    return {
+      kind: "button",
+      key: "deviation-label",
+      label: t("pages.rulePolicy.decisionChain.labelDeviation"),
+      testId: `causal-action-deviation-${sessionHostSessionId}-${declaration.revision}`,
+      onClick: () => void onLabelDeviation("/labels/missed", {
+        sessionId: sessionHostSessionId,
+        artifactId: missedBlockTarget.artifactId,
+        toolCallId: missedBlockTarget.toolCallId,
+        ...(mismatchNote === undefined ? {} : { note: mismatchNote }),
+      }),
+    };
   })();
 
   const reviewRuleAction: CausalAction | null = ruleTarget === null ? null : {
@@ -571,7 +647,7 @@ function DeclarationCausalCard({
   } : null;
 
   const actions: CausalAction[] = [];
-  if (hasAssociatedRule && isMismatch && associatedRuleLineageId !== null) {
+  if (isMismatch && (labelAction !== null || (hasAssociatedRule && associatedRuleLineageId !== null))) {
     if (overriddenPrincipleAction !== null) {
       // Spec C#2: tension + overridden known principle ALWAYS keeps its link, max 2 actions total.
       actions.push(overriddenPrincipleAction);
@@ -624,6 +700,30 @@ function DeclarationCausalCard({
           {hasTension && (
             <span className="rounded-full border border-amber/40 bg-amber/10 px-2 py-0.5 text-amber">
               {t("pages.rulePolicy.decisionChain.tensionBadge")}
+            </span>
+          )}
+          {registration !== null && (
+            <span
+              className={`rounded-full border px-2 py-0.5 ${registrationBadgeClass(registration)}`}
+              data-testid={`causal-registration-${sessionHostSessionId}-${declaration.revision}`}
+            >
+              {t(`pages.rulePolicy.registrationStatus.${registration}`)}
+            </span>
+          )}
+          {choiceEvidence !== null && (
+            <span
+              className="rounded-full border border-line bg-panel px-2 py-0.5 text-ink-2"
+              data-testid={`causal-choice-evidence-${sessionHostSessionId}-${declaration.revision}`}
+            >
+              {t(`pages.rulePolicy.choiceEvidenceStatus.${choiceEvidence}`)}
+            </span>
+          )}
+          {windowTruncated && (
+            <span
+              className="rounded-full border border-amber/40 bg-amber/10 px-2 py-0.5 text-amber"
+              data-testid={`causal-window-truncated-${sessionHostSessionId}-${declaration.revision}`}
+            >
+              {t("pages.rulePolicy.decisionChain.windowTruncatedBadge")}
             </span>
           )}
         </span>

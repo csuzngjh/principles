@@ -9,6 +9,7 @@ export {
   CODEX_EVENT_USER_PROMPT_SUBMIT,
   CODEX_EVENT_SESSION_START,
   CODEX_EVENT_SESSION_END,
+  isDecisionRegisterCodexToolName,
 } from './input-decoder.js';
 
 export {

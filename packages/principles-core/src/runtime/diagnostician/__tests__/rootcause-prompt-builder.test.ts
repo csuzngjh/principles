@@ -314,3 +314,64 @@ describe('RootCausePromptBuilder — structured anchor consumption (T17)', () =>
   });
 });
 
+describe('RootCausePromptBuilder — decision-chain evidence (v0.7)', () => {
+  function basePayload(
+    decisionChainEvidence?: DiagnosticianContextPayload['decisionChainEvidence'],
+  ): DiagnosticianContextPayload {
+    return {
+      contextId: 'ctx-dc-1',
+      contextHash: 'hash-dc-1',
+      taskId: 'task-dc-1',
+      workspaceDir: '/tmp/ws',
+      sourceRefs: ['ref-1'],
+      diagnosisTarget: { painId: 'pain-dc-1' },
+      conversationWindow: [],
+      ...(decisionChainEvidence !== undefined ? { decisionChainEvidence } : {}),
+    };
+  }
+
+  it('keeps prompt byte-identical when decisionChainEvidence is absent', () => {
+    const baseline = buildRootCauseProtocolInstruction({ coreGrounding: false });
+    const withUndefined = buildRootCauseProtocolInstruction({
+      coreGrounding: false,
+      decisionChainEvidence: undefined,
+    });
+    expect(withUndefined).toBe(baseline);
+    expect(withUndefined).not.toContain('DECISION-CHAIN EVIDENCE');
+  });
+
+  it('includes non-prejudicial two-step block for declared decision-chain evidence', () => {
+    const result = new RootCausePromptBuilder().buildPrompt(basePayload({
+      decisionEvidenceStatus: 'declared',
+      declarationTargetId: 'decl-99',
+      recordedAt: '2026-10-30T13:20:00.000Z',
+      decisionBasis: { principles: [], rationale: 'Agent rationale.' },
+      principleCrossCheck: null,
+      postHocConsistency: {
+        targetId: 'decl-99',
+        derivedPosture: 'none',
+        status: 'consistent',
+        mismatchDetail: null,
+        hasPrincipleTension: false,
+        windowActionCount: 0,
+        computedAt: '2026-10-30T13:25:00.000Z',
+      },
+      hints: [],
+    }));
+    expect(result.systemPrompt).toContain('DECISION-CHAIN EVIDENCE (declared)');
+    expect(result.systemPrompt).toContain('Never treat agent-claimed decisionBasis.rationale as ground truth');
+    expect(result.systemPrompt).toContain('atDecision, observedAfter, and ownerLater');
+    expect(result.systemPrompt).toContain('mode_declaration:decl-99');
+  });
+
+  it('states that no_declaration is not a deviation and forbids citing mode_declaration:*', () => {
+    const result = new RootCausePromptBuilder().buildPrompt(basePayload({
+      decisionEvidenceStatus: 'no_declaration',
+      hints: [],
+    }));
+    expect(result.systemPrompt).toContain('DECISION-CHAIN EVIDENCE (no_declaration)');
+    expect(result.systemPrompt).toContain('NOT a behavior deviation by itself');
+    expect(result.systemPrompt).toContain('Do NOT cite any mode_declaration:*');
+  });
+});
+

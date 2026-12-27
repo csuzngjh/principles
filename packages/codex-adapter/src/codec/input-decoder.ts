@@ -158,3 +158,13 @@ export function isPainSubmitPostToolUseToolName(toolName: string): boolean {
   const parsed = parseCodexMcpToolName(toolName);
   return parsed !== null && PAIN_SUBMIT_MCP_SERVER_IDS.has(parsed.serverId) && parsed.toolId === 'pd_submit_pain';
 }
+
+/**
+ * Exact gate for `pd_register_decision`: the tool must be served by the PD MCP
+ * server (`pd-recall` or its Codex-sanitized spelling `pd_recall`). Bare names
+ * and foreign servers are rejected.
+ */
+export function isDecisionRegisterCodexToolName(toolName: string): boolean {
+  const parsed = parseCodexMcpToolName(toolName);
+  return parsed !== null && PAIN_SUBMIT_MCP_SERVER_IDS.has(parsed.serverId) && parsed.toolId === 'pd_register_decision';
+}

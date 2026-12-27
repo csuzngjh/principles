@@ -21,6 +21,7 @@ const captured = {
 };
 
 const FAKE_DEPS = {
+  decisionChainEvidenceReader: { readForDecisionPoint: () => undefined },
   intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: true, reason: 'not_found' }) },
   trajectoryTurnReader: { listUserTurnsForSession: () => [], listAssistantTurns: () => [] },
   sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
@@ -98,5 +99,6 @@ describe('createPluginPainToPrincipleService (PRI-1292 Phase 2A, Layer C)', () =
     expect(captured.serviceOptions?.telemetrySink).toBe(FAKE_DEPS.telemetrySink);
     expect(captured.serviceOptions?.isAutoPainSubmissionAuthorized).toBe(FAKE_DEPS.isAutoPainSubmissionAuthorized);
     expect(captured.serviceOptions?.owner).toBe('openclaw-plugin');
+    expect(captured.serviceOptions?.decisionChainEvidenceReader).toBe(FAKE_DEPS.decisionChainEvidenceReader);
   });
 });

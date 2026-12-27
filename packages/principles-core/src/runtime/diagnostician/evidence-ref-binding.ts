@@ -48,6 +48,18 @@ export function collectTrustedEvidenceRefs(
   // Owner's correction was actually supplied. It must never be a wildcard.
   if (target?.correctionEvidence) trusted.add(OWNER_CORRECTION_REF);
 
+  // Bind `mode_declaration:<declarationTargetId>` only when decision-chain
+  // evidence actually contains a declared record with a non-empty target id.
+  const decisionChain = payload.decisionChainEvidence;
+  if (decisionChain?.decisionEvidenceStatus === 'declared') {
+    const targetId = typeof decisionChain.declarationTargetId === 'string'
+      ? decisionChain.declarationTargetId.trim()
+      : '';
+    if (targetId.length > 0) {
+      trusted.add(`mode_declaration:${targetId}`);
+    }
+  }
+
   // Conversation entries have no sourceRef field of their own, so the prompt
   // allows citing their timestamp. Accept only the role/timestamp combinations
   // that actually exist in this context window.

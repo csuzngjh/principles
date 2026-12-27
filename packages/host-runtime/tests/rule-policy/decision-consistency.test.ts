@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
+import { recordConversationIngestionConsent } from '../../src/conversation-ingestion/consent.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -31,8 +32,10 @@ import {
   collectDecisionChainEvidenceForDiagnosis,
   evaluateDecisionConsistency,
   extractDeclarationWindowActions,
+  resolveApplicableRuleForAction,
   type DecisionChainDeclarationInput,
 } from '../../src/decision-consistency.js';
+import { isDecisionRegistrationControlTool } from '../../src/production-policy-gate.js';
 import { saveHostToolDeclaration } from '../../src/host-tool-declaration.js';
 import type { PolicyReplayTrajectoryRow } from '../../src/rule-policy-replay-evidence.js';
 import { resolveWorkspacePipelineHostDeps } from '../../src/workspace-pipeline-host-deps.js';
@@ -293,6 +296,12 @@ describe('evaluateDecisionConsistency — scoped_write', () => {
     });
     expect(result.status).toBe('unproven_target');
     expect(result.mismatchDetail).toBeNull();
+  });
+
+  it('does not treat an empty evidence window as compliance', () => {
+    expect(evaluateDecisionConsistency({
+      workspaceDir, declaration: scopeDecl(), registry, trajectoryRows: [], now: NOW,
+    })).toMatchObject({ status: 'trajectory_unavailable', unavailableReason: 'no_observed_task_action' });
   });
 
   it('uses associatedRuleExemptPrefixes when provided', () => {
@@ -817,12 +826,12 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     expect(lateEvidence.recordedAt).toBe(T(20));
     expect(lateEvidence.postHocConsistency.status).toBe('mismatch');
     expect(lateEvidence.hints.map((h) => h.kind)).toEqual([
-      'decision_tradeoff_deviation',
+      'active_principles_cited',
       'action_commitment_divergence',
     ]);
   });
 
-  it('does not emit decision_tradeoff_deviation when overridden principles are unknown_id or inactive_in_workspace', () => {
+  it('does not claim active citations for unknown or inactive principles', () => {
     const db = openState();
     seedHostSemantics('codex');
     const store = new SqliteModeDeclarationStore(db);
@@ -871,10 +880,11 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     });
     expect(evidence.decisionEvidenceStatus).toBe('declared');
     if (evidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
-    expect(evidence.hints.some((h) => h.kind === 'decision_tradeoff_deviation')).toBe(false);
+    expect(evidence.hints.some((h) => h.kind === 'active_principles_cited')).toBe(false);
   });
 
   it('wires resolveWorkspacePipelineHostDeps -> SqliteContextAssembler.assemble() with strict decisionPointAt isolation', async () => {
+    recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
     const stateManager = new RuntimeStateManager({ bootstrapIfMissing: true, workspaceDir });
     await stateManager.initialize();
     try {
@@ -882,7 +892,7 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       const store = new SqliteModeDeclarationStore(stateManager.connection);
       store.declare({
         hostKind: 'codex',
-        projectWorkspacePath: workspaceDir,
+        projectWorkspacePath: projectDir,
         hostSessionId: SESSION,
         declaration: {
           version: 2,
@@ -900,7 +910,7 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       // Future declaration after decisionBoundaryAt (T(10)) — MUST NOT leak
       store.declare({
         hostKind: 'codex',
-        projectWorkspacePath: workspaceDir,
+        projectWorkspacePath: projectDir,
         hostSessionId: SESSION,
         declaration: {
           version: 2,
@@ -921,7 +931,7 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       });
 
       seedTrajectoryRows([
-        row(1, 7, 'Write', { file_path: 'src/allowed/ok.ts', content: 'ok' }, { projectDir: workspaceDir }),
+        row(1, 7, 'Write', { file_path: 'src/allowed/ok.ts', content: 'ok' }, { projectDir }),
         row(2, 25, 'Write', { file_path: 'src/outside.ts', content: 'future' }, { projectDir: workspaceDir }),
       ]);
 
@@ -1008,6 +1018,10 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       expect(payload.decisionChainEvidence.recordedAt).toBe(T(5));
       expect(payload.decisionChainEvidence.postHocConsistency.status).toBe('consistent');
       expect(payload.decisionChainEvidence.postHocConsistency.windowActionCount).toBe(1);
+      recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'revoked', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
+      expect(() => hostDeps.decisionChainEvidenceReader.readForDecisionPoint({
+        hostKind: 'codex', hostSessionId: SESSION, decisionPointAt: T(10),
+      })).toThrow('source_not_authorized');
     } finally {
       await stateManager.close();
     }
@@ -1377,5 +1391,117 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     expect(evidence.decisionEvidenceStatus).toBe('declared');
     if (evidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
     expect(evidence.postHocConsistency.status).toBe('consistent');
+  });
+
+  it('excludes pd_register_decision control calls per host and rejects foreign servers', () => {
+    expect(isDecisionRegistrationControlTool('codex', 'mcp__pd_recall__pd_register_decision')).toBe(true);
+    expect(isDecisionRegistrationControlTool('codex', 'mcp__pd-recall__pd_register_decision')).toBe(true);
+    expect(isDecisionRegistrationControlTool('workbuddy', 'mcp__pd-recall__pd_register_decision')).toBe(true);
+    expect(isDecisionRegistrationControlTool('workbuddy', 'mcp__pd_recall__pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('openclaw', 'pd-recall__pd_register_decision')).toBe(true);
+    expect(isDecisionRegistrationControlTool('codex', 'pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('codex', 'mcp__evil__pd_register_decision')).toBe(false);
+
+    const actions = extractDeclarationWindowActions({
+      rows: [
+        row(1, 1, 'mcp__pd_recall__pd_register_decision', { situation: 'substantial' }),
+        row(2, 2, 'Read', { file_path: 'src/index.ts' }),
+        row(3, 3, 'mcp__evil__pd_register_decision', { situation: 'substantial' }),
+      ],
+      declaration: { hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: SESSION, recordedAt: T(0) },
+      registry,
+      exemptPrefixes: [],
+    });
+    expect(actions.map((a) => a.tool)).toEqual(['Read', 'mcp__evil__pd_register_decision']);
+  });
+
+  it('carries effective scope across a verify-only revision and emits D6 derived fields', () => {
+    const db = openState();
+    const store = new SqliteModeDeclarationStore(db);
+    store.declare({
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'First declaration sets scope' },
+        mode: 'plan',
+        acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } },
+        decisionBasis: { principles: [], rationale: 'Initial scoped edit.' },
+      },
+      now: new Date(T(1)),
+    });
+    store.declare({
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      declaration: {
+        version: 2,
+        situation: { class: 'closing', reason: 'Second declaration only records verify' },
+        mode: 'accept',
+        acts: { verify: { checks: [{ what: 'unit tests', how: 'npm test', result: 'pass' }], gaps: [] } },
+        decisionBasis: { principles: [], rationale: 'Verify after editing.' },
+      },
+      now: new Date(T(5)),
+    });
+
+    const evidence = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db,
+      workspaceDir,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      decisionPointAt: T(10),
+      trajectoryRows: [row(1, 7, 'Write', { file_path: 'src/outside/bad.ts', content: 'x' })],
+      registry,
+      now: NOW,
+    });
+    expect(evidence.decisionEvidenceStatus).toBe('declared');
+    if (evidence.decisionEvidenceStatus !== 'declared') throw new Error('expected declared');
+    expect(evidence.postHocConsistency.derivedPosture).toBe('scoped_write');
+    expect(evidence.postHocConsistency.status).toBe('mismatch');
+    expect(evidence.postHocConsistency.mismatchDetail?.reason).toBe('write_out_of_scope');
+    expect(evidence.postHocConsistency.registration).toBe('complete');
+    expect(evidence.postHocConsistency.choiceEvidence).toBe('declared_choice');
+    expect(evidence.postHocConsistency.windowTruncated).toBe(false);
+  });
+
+  it('resolveApplicableRuleForAction matches only exact toolCallId and returns null for unrelated decisions', () => {
+    const db = openState();
+    db.getDb().prepare(`INSERT INTO policy_decisions (
+      decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode,
+      host_kind, project_workspace_path, host_session_id, tool_call_id,
+      decided_at, expr_result, conclusion, missing_json, trace_json, facts_json, advisory_delivered
+    ) VALUES ('dec-exact-1', 'rule-1', 'lineage-1', 'art-1', 'act-1', 'live',
+      'codex', ?, ?, 'tc-exact', ?, 'true', 'remind', '[]', '{}', '{}', 0)`).run(
+      projectDir,
+      SESSION,
+      T(3),
+    );
+
+    const exact = resolveApplicableRuleForAction({
+      governanceDb: db,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      toolCallId: 'tc-exact',
+      recordedAt: T(10),
+    });
+    expect(exact).toEqual({
+      decisionId: 'dec-exact-1',
+      ruleLineageId: 'lineage-1',
+      artifactId: 'art-1',
+      activationId: 'act-1',
+    });
+
+    const unrelated = resolveApplicableRuleForAction({
+      governanceDb: db,
+      hostKind: 'codex',
+      projectWorkspacePath: projectDir,
+      hostSessionId: SESSION,
+      toolCallId: 'tc-other',
+      recordedAt: T(10),
+    });
+    expect(unrelated).toBeNull();
   });
 });

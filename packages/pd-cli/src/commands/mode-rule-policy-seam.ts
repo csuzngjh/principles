@@ -21,7 +21,7 @@
  */
 import { SqliteConnection } from '@principles/core/runtime';
 import type { validateModeDeclarationV2 } from '@principles/core/runtime/internalization/rule-policy-modes';
-import { loadActivePolicies, type ActivePolicy } from '@principles/host-runtime/rule-policy-active';
+import { loadActivePolicies, liveDecisionQuestions, type ActivePolicy } from '@principles/host-runtime/rule-policy-active';
 
 /** Follow-up question ids per act that the active rules require; undefined means none. */
 export type RequiredCustomCheckIds = Parameters<typeof validateModeDeclarationV2>[1]['requiredCustomCheckIds'];
@@ -39,7 +39,6 @@ export interface ModePolicySeam {
   loadWaiverPolicy(scope: { governanceWorkspace: string; ruleId: string }): WaiverPolicy | null;
 }
 
-type ActId = keyof NonNullable<RequiredCustomCheckIds>;
 
 function readActivePolicies(governanceWorkspace: string): readonly ActivePolicy[] {
   const connection = new SqliteConnection({ workspaceDir: governanceWorkspace, readonly: true, bootstrapIfMissing: false });
@@ -57,18 +56,7 @@ function livePolicies(policies: readonly ActivePolicy[]): ActivePolicy[] {
 
 export const ACTIVE_POLICY_SEAM: ModePolicySeam = {
   loadRequiredCustomCheckIds({ governanceWorkspace }): RequiredCustomCheckIds {
-    const required: Record<ActId, string[]> = {
-      clarify: [], investigate: [], weigh: [], anticipate: [], diagnose: [], scope: [], verify: [], escalate: [],
-    };
-    let any = false;
-    for (const { policy } of livePolicies(readActivePolicies(governanceWorkspace))) {
-      for (const check of policy.obligation.customChecks) {
-        const { [check.act]: ids } = required;
-        if (!ids.includes(check.id)) ids.push(check.id);
-        any = true;
-      }
-    }
-    return any ? required : undefined;
+    return liveDecisionQuestions(readActivePolicies(governanceWorkspace)).required;
   },
   loadWaiverPolicy({ governanceWorkspace, ruleId }): WaiverPolicy | null {
     const match = livePolicies(readActivePolicies(governanceWorkspace)).find((active) => active.ruleId === ruleId);

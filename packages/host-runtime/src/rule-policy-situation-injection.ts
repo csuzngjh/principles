@@ -21,10 +21,13 @@ import {
   type PdLocale,
   type SituationGuidanceArgs,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { loadPdConfigForPlugin } from './pd-config.js';
 import { loadActivePolicies, type PolicyLoadFault } from './rule-policy-active.js';
 import { rulePolicyHostCapabilities } from './rule-policy-host-defaults.js';
 
 const MAX_FAULT_WARNINGS = 5;
+
+export type DecisionToolCapabilityStage = 'listed' | 'discoverable' | 'unavailable' | 'unknown';
 
 export interface SituationGuidanceInjection {
   /** The verbatim P-1 guidance block, ending with one line per live rule. */
@@ -46,6 +49,8 @@ export function buildSituationGuidanceInjection(input: {
   readonly workspaceDir: string;
   readonly hostKind: GovernanceHostKind;
   readonly locale: PdLocale;
+  /** Observed host capability stage for `pd_register_decision`. */
+  readonly decisionToolCapabilityStage?: DecisionToolCapabilityStage;
   /**
    * Observability channel for load faults. Every fault is emitted exactly once
    * per call — whether or not any guidance ends up injected — because a live
@@ -74,12 +79,18 @@ export function buildSituationGuidanceInjection(input: {
     const promptLines = live.map(
       (policy) => renderRulePolicyCard(policy.policy, policy.enforcement, host, input.locale).promptLine,
     );
-    // The P-1 fallback line is the designed behavior when no hint is
-    // supplied: PD's block/reminder messages carry the full declare command.
+    const loadedConfig = loadPdConfigForPlugin(input.workspaceDir);
+    const enabledHosts = loadedConfig.ok ? loadedConfig.effective.config.decisionRegistration?.enabledHosts : undefined;
+    const isDecisionHost = input.hostKind === 'codex' || input.hostKind === 'workbuddy' || input.hostKind === 'openclaw';
+    const decisionToolEnabled = isDecisionHost && Array.isArray(enabledHosts) && enabledHosts.includes(input.hostKind);
     const guidanceArgs: SituationGuidanceArgs = {
       declareHint: null,
       livePromptLines: promptLines,
       locale: input.locale,
+      decisionToolState: {
+        capabilityStage: input.decisionToolCapabilityStage ?? 'unknown',
+        enabled: decisionToolEnabled,
+      },
     };
     const text = renderSituationGuidance(guidanceArgs);
     return { text, liveCount: live.length, faults };

@@ -60,6 +60,16 @@ function payloadFixture(args: { evidenceSourceRefs?: string[]; hostKind?: string
 }
 
 describe('PRI-1283 core — model-boundary source authorization', () => {
+  it('rechecks decision evidence even when conversation and evidence refs are empty', () => {
+    const evidence = { decisionEvidenceStatus: 'no_declaration' as const, hints: [] };
+    for (const hostKind of ['codex', 'workbuddy', 'openclaw'] as const) {
+      const payload = { ...payloadFixture({ hostKind }), decisionChainEvidence: evidence };
+      expect(() => assertPayloadSourceAuthorization(payload, deny(hostKind), 'task')).toThrow('source_authorization_revoked');
+      expect(() => assertPayloadSourceAuthorization(payload, allowAll, 'task')).not.toThrow();
+    }
+    expect(() => assertPayloadSourceAuthorization({ ...payloadFixture(), decisionChainEvidence: evidence }, allowAll, 'task'))
+      .toThrow('source_authorization_revoked');
+  });
   it('blocks a payload whose evidence cites a revoked source (exact ref in the error)', () => {
     expect(() => assertPayloadSourceAuthorization(payloadFixture({ evidenceSourceRefs: ['governance_observation:codex|r|t|user'] }), deny('codex'), 'task-1'))
       .toThrowError(/source_authorization_revoked.*codex\|r\|t\|user/);

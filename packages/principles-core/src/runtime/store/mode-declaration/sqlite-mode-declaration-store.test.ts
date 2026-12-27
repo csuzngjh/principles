@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { SqliteConnection } from '../sqlite-connection.js';
 import {
   checkHostSessionId,
+  inspectModeDeclarationSchemaReadiness,
   ModeDeclarationStoreError,
   SqliteModeDeclarationStore,
   type DeclareModeInput,
@@ -106,6 +107,18 @@ describe('SqliteModeDeclarationStore', () => {
   }
 
   describe('revisions', () => {
+    it('replays only the original native invocation and fails closed on conflicting provenance', () => {
+      const source = { invocationKey: 'a'.repeat(64), requestDigest: 'b'.repeat(64) };
+      const input = declareInput({ source });
+      expect(store.declare(input).revision).toBe(1);
+      const second = new SqliteModeDeclarationStore(connection);
+      expect(second.declare(input)).toMatchObject({ revision: 1, replayed: true });
+      expect(storeError(() => second.declare({ ...input, projectWorkspacePath: workspaceDir })).code).toBe('invocation_conflict');
+      expect(storeError(() => second.declare({ ...input, source: { ...source, requestDigest: 'c'.repeat(64) } })).code).toBe('invocation_conflict');
+      expect(rowCount()).toBe(1);
+      expect(second.declare({ ...input, source: { ...source, invocationKey: 'd'.repeat(64) } }).revision).toBe(2);
+      expect(rowCount()).toBe(2);
+    });
     it('starts at revision 1 and shares one sequence between declarations and waivers', () => {
       expect(store.declare(declareInput()).revision).toBe(1);
       expect(store.waive(waiveInput()).revision).toBe(2);
@@ -728,6 +741,95 @@ describe('SqliteModeDeclarationStore', () => {
     it('refuses placeholder and empty session ids', () => {
       expect(storeError(() => store.listProjectsForSession('unknown')).code).toBe('session_id_invalid');
       expect(storeError(() => store.listProjectsForSession('')).code).toBe('session_id_invalid');
+    });
+  });
+
+  describe('findBySourceInvocationKey', () => {
+    it('returns the stored declaration and requestDigest on hit, null on miss, and throws on malformed key', () => {
+      const invocationKey = 'a'.repeat(64);
+      const requestDigest = 'b'.repeat(64);
+      expect(store.findBySourceInvocationKey(invocationKey)).toBeNull();
+      const written = store.declare(declareInput({ source: { invocationKey, requestDigest } }));
+      const found = store.findBySourceInvocationKey(invocationKey);
+      expect(found).not.toBeNull();
+      expect(found?.record.revision).toBe(written.revision);
+      expect(found?.record.digest).toBe(written.digest);
+      expect(found?.requestDigest).toBe(requestDigest);
+      expect(store.findBySourceInvocationKey('f'.repeat(64))).toBeNull();
+      for (const bad of ['', 'not-a-digest', 'A'.repeat(64), 'a'.repeat(63)]) {
+        expect(storeError(() => store.findBySourceInvocationKey(bad)).code).toBe('invalid_input');
+      }
+    });
+  });
+
+  describe('inspectModeDeclarationSchemaReadiness', () => {
+    it('reports ready=true for the current clean baseline schema with no legacy rows', () => {
+      expect(inspectModeDeclarationSchemaReadiness(connection)).toEqual({
+        ready: true,
+        tableExists: true,
+        missingColumns: [],
+        legacyV1RowCount: 0,
+      });
+    });
+
+    it('reports old-schema DB missing provenance columns as ready=false without mutating DB', () => {
+      const legacyDbPath = path.join(workspaceDir, 'legacy.db');
+      const legacyDb = connection.getDb();
+      const rawConn = {
+        getDb: () => legacyDb,
+      } as unknown as SqliteConnection;
+      // Recreate mode_declarations without the two new columns on a fresh file handle.
+      const DatabaseCtor = legacyDb.constructor as new (file: string) => typeof legacyDb;
+      const oldDb = new DatabaseCtor(legacyDbPath);
+      try {
+        oldDb.exec(`
+          CREATE TABLE mode_declarations (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_kind TEXT NOT NULL,
+            host_kind TEXT NOT NULL,
+            project_workspace_path TEXT NOT NULL,
+            host_session_id TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            content_json TEXT NOT NULL,
+            content_digest TEXT NOT NULL,
+            act_registry_version INTEGER NOT NULL,
+            actor_kind TEXT NOT NULL,
+            recorded_at TEXT NOT NULL
+          );
+        `);
+        const readiness = inspectModeDeclarationSchemaReadiness({
+          getDb: () => oldDb,
+        } as unknown as SqliteConnection);
+        expect(readiness.ready).toBe(false);
+        expect(readiness.tableExists).toBe(true);
+        expect(readiness.missingColumns).toEqual(['source_invocation_key', 'source_request_digest']);
+        expect(readiness.legacyV1RowCount).toBe(0);
+        // Verify no mutation occurred: columns are still missing.
+        const cols = oldDb.prepare('PRAGMA table_info(mode_declarations)').all() as { name: string }[];
+        expect(cols.map((c) => c.name)).not.toContain('source_invocation_key');
+        expect(cols.map((c) => c.name)).not.toContain('source_request_digest');
+      } finally {
+        oldDb.close();
+        void rawConn;
+      }
+    });
+
+    it('detects legacy V1 declaration rows and leaves them untouched', () => {
+      const v1Json = JSON.stringify({ version: 1, mode: 'plan' });
+      connection.getDb().prepare(`
+        INSERT INTO mode_declarations (
+          record_kind, host_kind, project_workspace_path, host_session_id, revision,
+          content_json, content_digest, act_registry_version, actor_kind, recorded_at
+        ) VALUES ('declaration', 'codex', ?, 'legacy-session', 1, ?, ?, 1, 'host_agent', ?)
+      `).run(projectDir, v1Json, sha256(v1Json), NOW.toISOString());
+
+      const readiness = inspectModeDeclarationSchemaReadiness(connection);
+      expect(readiness.ready).toBe(false);
+      expect(readiness.tableExists).toBe(true);
+      expect(readiness.missingColumns).toEqual([]);
+      expect(readiness.legacyV1RowCount).toBe(1);
+      expect(rowCount()).toBe(1);
+      expect(selectOne('SELECT content_json FROM mode_declarations').content_json).toBe(v1Json);
     });
   });
 

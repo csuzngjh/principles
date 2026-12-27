@@ -40,3 +40,27 @@ Feature: RulePolicy Owner 核心旅程（提醒升级 / 申辩额度 / 自我改
     Then 候选版本的持久化报告显示全部标注用例通过
     When 挑战者试跑完成且 Owner 通过真实 CLI 批准
     Then 候选版本成为 live 且原始版本退役
+
+  @draft-not-declared
+  Scenario: 仅写入草稿文件但未登记不视为已声明
+    When 宿主仅在项目 modes 目录写入草稿 JSON 文件而未登记
+    Then 该会话不存在已登记的声明记录
+    And 忽略提醒后再次发起写调用仍被拦截
+
+  @invalid-declaration-refused
+  Scenario: 无效声明被结构化拒绝且不写入任何记录
+    When 宿主通过真实 CLI 提交无效的声明文件
+    Then CLI 返回结构化拒绝且退出码为 1
+    And 该会话的声明记录数量仍为 0
+
+  @register-then-act
+  Scenario: 先登记再执行成功并精确关联修订号
+    When 宿主通过真实 CLI 登记有效的 verify 声明
+    Then CLI 返回已登记的修订号且可被查询到
+    When 该会话随后发起写调用
+    Then live 判决放行该次写调用
+
+  @no-fabricated-deviation
+  Scenario: 正确完成无需声明的只读任务不会伪造偏差记录
+    When 宿主对项目内文件发起只读调用且未提交声明
+    Then live 判决放行该次只读调用且不产生规则偏差记录

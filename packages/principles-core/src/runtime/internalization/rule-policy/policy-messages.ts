@@ -44,11 +44,17 @@ export interface PolicyMessageArgs {
   readonly locale: PdLocale;
 }
 
+export interface DecisionToolGuidanceState {
+  readonly capabilityStage: 'listed' | 'discoverable' | 'unavailable' | 'unknown';
+  readonly enabled: boolean;
+}
+
 export interface SituationGuidanceArgs {
   readonly declareHint: string | null;
   /** One entry per live rule (the card's `promptLine`). */
   readonly livePromptLines: readonly string[];
   readonly locale: PdLocale;
+  readonly decisionToolState?: DecisionToolGuidanceState;
 }
 
 export interface ExpressionExplanation {
@@ -691,6 +697,7 @@ interface Model {
   readonly questions: readonly QuestionLine[];
   readonly file: string;
   readonly declareHint: string | null;
+  readonly decisionToolAvailable: boolean;
   /** Non-null only when waivers are allowed and remain. */
   readonly waiveHint: string | null;
   readonly waiversRemaining: number;
@@ -832,6 +839,7 @@ function modelOf(args: PolicyMessageArgs): Model {
     questions: questionLines(args),
     file: hintOf(ctx.suggestedFile) ?? wordingOf(locale).noFileYet,
     declareHint: hintOf(ctx.declareHint),
+    decisionToolAvailable: ctx.decisionToolAvailable === true,
     waiveHint: waiveHintOf(args),
     waiversRemaining: ctx.waiversRemaining,
     escalationLeft: escalationLeftOf(ctx),
@@ -885,13 +893,56 @@ function questionSection(m: Model, w: Wording): readonly string[] {
   return [w.questionsHead, ...m.questions.map((q) => w.question(q.name, q.question, q.id))];
 }
 
+function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly string[] {
+  const actIds = m.skeletonActs.map((act) => act.id);
+  const checkIds = m.questions.map((q) => q.id);
+  const en = locale === 'en';
+  if (level.skeleton === 'keys') {
+    const actsText = actIds.length > 0 ? actIds.join(', ') : (en ? 'required steps' : '所需步骤');
+    const checksText = checkIds.length > 0 ? (en ? `; answers: ${checkIds.join(', ')}` : `；回答：${checkIds.join('、')}`) : '';
+    return [en
+      ? `2. Call pd_register_decision with situation, decision, ${actsText}${checksText}.`
+      : `2. 调用 pd_register_decision，填写 situation、decision 及 ${actsText}${checksText}。`];
+  }
+  if (level.skeleton === 'fields') {
+    const actsText = actIds.length > 0 ? actIds.join(', ') : (en ? 'required steps' : '所需步骤');
+    const checksText = checkIds.length > 0
+      ? (en ? `; answers for: ${checkIds.join(', ')}` : `；并在 answers 中回答：${checkIds.join('、')}`)
+      : '';
+    return [en
+      ? `2. Call pd_register_decision with situation, decision, and required fields for: ${actsText}${checksText}.`
+      : `2. 调用 pd_register_decision，填写 situation、decision 以及以下动作的必填字段：${actsText}${checksText}。`];
+  }
+  const fields = Object.fromEntries(
+    m.skeletonActs.map((act) => [act.id, { ...act.skeleton }]),
+  );
+  const payload = {
+    situation: 'substantial',
+    decision: wordingOf(locale).situationReason,
+    ...fields,
+    ...(checkIds.length > 0
+      ? { answers: m.skeletonActs.flatMap((act) => act.checks.map((id) => ({ act: act.id, id, answer: '...' }))) }
+      : {}),
+  };
+  return [
+    en
+      ? '2. Call pd_register_decision with this shape (include live answers if listed above):'
+      : '2. 调用 pd_register_decision，按以下结构提交（如有附加问题请在 answers 中作答）：',
+    JSON.stringify(payload, null, 2),
+  ];
+}
+
 function buildBlock(m: Model, level: Level, locale: PdLocale): string {
   const w = wordingOf(locale);
   const lines: string[] = [w.blockFirst(m.label), w.why(m.why), w.triggerHead, ...bullets(m.triggers.slice(0, level.triggers))];
   if (m.missingTitles.length > 0) lines.push(w.missingHead, ...bullets(m.missingTitles));
   lines.push(...questionSection(m, w));
-  lines.push('', w.howHead, w.step1, w.step2(m.file), skeletonJson(m, level, locale));
-  lines.push(m.declareHint === null ? `3. ${w.fallbackSession}` : w.step3(m.declareHint), w.retry);
+  if (m.decisionToolAvailable && m.declareHint === null) {
+    lines.push('', w.howHead, w.step1, ...toolRecoveryLines(m, level, locale), w.retry);
+  } else {
+    lines.push('', w.howHead, w.step1, w.step2(m.file), skeletonJson(m, level, locale));
+    lines.push(m.declareHint === null ? `3. ${w.fallbackSession}` : w.step3(m.declareHint), w.retry);
+  }
   lines.push(...waiverLines(m, w));
   if (level.doLists || level.dontLists || level.fixedNotes) {
     for (const block of m.actBlocks) lines.push('', ...actBlockLines(block, level, w));
@@ -1024,7 +1075,13 @@ function buildScopeDrift(args: PolicyMessageArgs): string {
   const file = hintOf(ctx.suggestedFile) ?? w.noFileYet;
   const lines: string[] = [w.scopeFirst(revision, remind), ...bullets(shown)];
   if (targets.length > shown.length) lines.push(w.scopeMore(targets.length - shown.length));
-  lines.push(w.scopeWiden(file, hintOf(ctx.declareHint)), w.scopeKeep);
+  const declareHint = hintOf(ctx.declareHint);
+  const widenLine = ctx.decisionToolAvailable === true && declareHint === null
+    ? (locale === 'en'
+      ? 'If you really need a wider scope: call pd_register_decision with updated scope.inScope including these paths and explain why in decision.'
+      : '如果确实需要扩大范围：调用 pd_register_decision，在 scope.inScope 中加入这些路径，并在 decision 中写明原因。')
+    : w.scopeWiden(file, declareHint);
+  lines.push(widenLine, w.scopeKeep);
   return truncate(lines.join('\n'), MAX_MESSAGE_CHARS);
 }
 
@@ -1084,9 +1141,23 @@ const SITUATION_EN_FORMAT: readonly string[] = [
  */
 export function renderSituationGuidance(args: SituationGuidanceArgs): string {
   const en = args.locale === 'en';
-  const hint = hintOf(args.declareHint) ?? (en ? '(PD will give you the full command when it reminds you or blocks an action)' : '（PD 提醒或拦截时会给出完整的登记命令）');
+  const hint = hintOf(args.declareHint);
   const rules = args.livePromptLines.map(plain).filter((line) => line.length > 0);
-  const lines = en ? [...SITUATION_EN_HEAD, hint, ...SITUATION_EN_FORMAT] : [...SITUATION_ZH_HEAD, hint, ...SITUATION_ZH_FORMAT];
+  const head = en ? SITUATION_EN_HEAD : SITUATION_ZH_HEAD;
+  const toolState = args.decisionToolState;
+  const guidance = toolState?.enabled === true && toolState.capabilityStage === 'listed'
+    ? (en
+      ? 'Check the requested deliverable and current authority. For a consequential choice or required evidence, call pd_register_decision before acting to record the choice and basis, and inspect any gaps in the receipt. Routine tasks need no registration. Registration grants no permission.'
+      : '先核对本次交付和授权。遇到影响下一步的取舍或确有登记要求时，行动前调用 pd_register_decision 提交选择和依据，并按回执核对缺口；例行任务无需登记。登记不授予权限。')
+    : toolState?.enabled === true && toolState.capabilityStage === 'discoverable'
+      ? (en
+        ? 'Check the requested deliverable and current authority. For a consequential choice or required evidence, if the PD decision registration tool is available in your current tool list, record the choice and basis before acting and inspect any gaps in the receipt. Registration grants no permission.'
+        : '先核对本次交付和授权。遇到影响下一步的取舍或确有登记要求时，若当前工具列表有决策登记工具，行动前提交选择和依据并按回执核对缺口。登记不授予权限。')
+      : (en
+        ? 'Check the requested deliverable and current authority. Clarify the trade-off and basis before consequential actions, continue permitted work, and report any real blocker. Registration grants no permission.'
+        : '先核对本次交付和授权。遇到影响下一步的取舍时先理清依据，继续已获准的工作，并如实说明实际阻塞。登记不授予权限。');
+  const lines = hint === null ? [...head.slice(0, -1), guidance]
+    : [...head, hint, ...(en ? SITUATION_EN_FORMAT : SITUATION_ZH_FORMAT)];
   if (rules.length > 0) lines.push('', en ? 'Rules active in this workspace:' : '本工作区当前生效的规则：', ...bullets(rules));
   return lines.join('\n');
 }

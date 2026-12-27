@@ -45,6 +45,7 @@ import type { McpHealthHost, McpHealthSection, McpHealthStatus } from './health-
 const EXPECTED_TOOL_NAME = 'pd_recall_principle_pains' as const;
 /** The OG-4 host-gated submit tool; presence is REPORTED, never required. */
 const SUBMIT_TOOL_NAME = 'pd_submit_pain' as const;
+const DECISION_TOOL_NAME = 'pd_register_decision' as const;
 
 /**
  * The SDK's DEFAULT_NEGOTIATED_PROTOCOL_VERSION for the pinned family
@@ -108,6 +109,7 @@ export interface McpProbeResult {
   expectedToolPresent: boolean | null;
   /** Informational (OG-4 host gate): null before tools_list. */
   submitToolPresent: boolean | null;
+  decisionToolPresent: boolean | null;
   /** The protocolVersion the SERVER negotiated (null before initialize). */
   protocolVersion: string | null;
   serverInfo: { name: string | null; version: string | null };
@@ -291,6 +293,7 @@ async function spawnAndHandshake(input: SpawnAndHandshakeInput): Promise<McpProb
           tools,
           expectedToolPresent,
           submitToolPresent,
+          decisionToolPresent: toolNames === null ? null : tools.includes(DECISION_TOOL_NAME),
           protocolVersion: handshakeInfo.protocolVersion,
           serverInfo: { name: handshakeInfo.serverName, version: handshakeInfo.serverVersion },
           durationMs: Date.now() - startedAt,
@@ -488,6 +491,7 @@ export async function runMcpProbe(opts: McpProbeOptions): Promise<McpProbeResult
     tools: [],
     expectedToolPresent: null,
     submitToolPresent: null,
+    decisionToolPresent: null,
     protocolVersion: null,
     serverInfo: { name: null, version: null },
     durationMs: 0,
@@ -599,7 +603,8 @@ export async function handleMcpProbe(opts: McpProbeOptions = {}): Promise<void> 
     console.log(`server:          ${result.serverInfo.name ?? '?'} ${result.serverInfo.version ?? ''}`.trimEnd());
     console.log(`tools:           ${result.tools.length > 0 ? result.tools.join(', ') : '(none listed)'}`);
     console.log(`expectedTool:    ${result.expectedToolPresent === null ? '(not reached)' : result.expectedToolPresent ? `present (${EXPECTED_TOOL_NAME})` : 'MISSING'}`);
-    console.log(`submitTool:      ${result.submitToolPresent === null ? '(not reached)' : result.submitToolPresent ? 'present (host-gated)' : 'absent (recall-only)'}`);
+    console.log(`submitTool:      ${result.submitToolPresent === null ? '(not reached)' : result.submitToolPresent ? 'present (host-gated)' : 'absent'}`);
+    console.log(`decisionTool:    ${result.decisionToolPresent === null ? '(not reached)' : result.decisionToolPresent ? 'listed' : 'absent'}`);
     console.log(`durationMs:      ${result.durationMs}`);
     console.log(`exitCode:        ${result.exitCode ?? '(killed or not exited)'}`);
     if (result.reason) console.log(`reason:          ${result.reason}`);

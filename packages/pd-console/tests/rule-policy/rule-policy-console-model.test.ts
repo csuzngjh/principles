@@ -550,6 +550,7 @@ describe('RulePolicyConsoleModel Pass B: exempt prefixes, decision linkage, degr
     const declaration = overview.sessions.find((s) => s.hostSessionId === 'session-miss')?.declarations[0];
     expect(declaration?.consistency?.status).toBe('mismatch');
     expect(declaration?.mismatchToolCallId).toBe(1);
+    expect(declaration?.missedBlockTarget).toBeNull();
     expect(declaration?.associatedDecisionId).toBe(decision.decisionId);
     expect(declaration?.associatedActivationId).toBe('act-miss');
     expect(declaration?.associatedArtifactId).toBe('art-miss');
@@ -815,6 +816,255 @@ describe('RulePolicyConsoleModel Pass B: exempt prefixes, decision linkage, degr
     expect(declaration?.associatedRuleLineageId).toBe('lineage-old');
     expect(declaration?.associatedArtifactId).toBe('art-old');
     expect(declaration?.associatedActivationId).toBe('act-old');
+  });
+});
+
+describe('RulePolicyConsoleModel missedBlockTarget binding and D6 fields', () => {
+  it('never binds pre-declaration rule A to post-declaration action B and rejects labeling B against A', async () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1,
+      hostKind: 'codex',
+      mappings: [{ rawToolName: 'Write', canonicalKind: 'write' }],
+      declaredAt: '2026-12-05T00:00:00.000Z',
+    });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    await seedRuleArtifactAndMaybeActivate(connection, {
+      ruleId: 'rule-a',
+      lineageId: 'lineage-a',
+      artifactId: 'art-a',
+      activationId: 'act-a',
+      extraExemptPrefixes: [],
+    });
+    const now = new Date();
+    const preDecisionTime = new Date(now.getTime() - 2 * 60 * 1000);
+    const declaredTime = new Date(now.getTime() - 60 * 1000);
+    const actionTime = new Date(now.getTime() - 30 * 1000);
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    const ruleADecision = ledger.recordDecision({
+      ruleId: 'rule-a', ruleLineageId: 'lineage-a', artifactId: 'art-a', activationId: 'act-a',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-misbind', toolCallId: 'call-rule-a',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['investigate'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: true,
+    }, preDecisionTime);
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-misbind', now: declaredTime,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'scoped edit' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+        decisionBasis: { principles: [], rationale: 'Only edit src/a.ts.' },
+      },
+    });
+    connection.close();
+
+    writeTrajectoryToolCalls(dir, [{
+      hostKind: 'codex',
+      projectDir,
+      sessionId: 'session-misbind',
+      toolName: 'Write',
+      outcome: 'success',
+      params: { file_path: path.join(projectDir, 'src', 'b.ts') },
+      createdAt: actionTime.toISOString(),
+    }]);
+
+    const model = new RulePolicyConsoleModel(dir, owner);
+    const overview = model.getOverview();
+    const declaration = overview.sessions.find((s) => s.hostSessionId === 'session-misbind')?.declarations[0];
+    expect(declaration?.consistency?.status).toBe('mismatch');
+    expect(declaration?.mismatchToolCallId).toBe(1);
+    expect(declaration?.associatedDecisionId).toBe(ruleADecision.decisionId);
+    expect(declaration?.associatedArtifactId).toBe('art-a');
+    expect(declaration?.missedBlockTarget).toBeNull();
+    // D6 read-only fields round-trip on the declaration view.
+    expect(declaration?.registration).toBe('complete');
+    expect(declaration?.choiceEvidence).toBe('declared_choice');
+    expect(declaration?.windowTruncated).toBe(false);
+
+    const rejected = model.labelMissed({ sessionId: 'session-misbind', toolCallId: 1, artifactId: 'art-a' });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.statusCode).toBe(409);
+      expect(rejected.reason).toBe('applicable_rule_not_found');
+    }
+  });
+
+  it('populates missedBlockTarget for an exact unambiguous decision, allows labeling once, and rejects tampered/duplicate requests', async () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1,
+      hostKind: 'codex',
+      mappings: [{ rawToolName: 'Write', canonicalKind: 'write' }],
+      declaredAt: '2026-12-05T00:00:00.000Z',
+    });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    await seedRuleArtifactAndMaybeActivate(connection, {
+      ruleId: 'rule-exact',
+      lineageId: 'lineage-exact',
+      artifactId: 'art-exact',
+      activationId: 'act-exact',
+      extraExemptPrefixes: [],
+    });
+    await seedRuleArtifactAndMaybeActivate(connection, {
+      ruleId: 'rule-other',
+      lineageId: 'lineage-other',
+      artifactId: 'art-other',
+      activationId: 'act-other',
+      extraExemptPrefixes: [],
+    });
+    const now = new Date();
+    const declaredTime = new Date(now.getTime() - 60 * 1000);
+    const actionTime = new Date(now.getTime() - 30 * 1000);
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    // Exact post-declaration live decision matching trajectory row id 1 ("1").
+    const exactDecision = ledger.recordDecision({
+      ruleId: 'rule-exact', ruleLineageId: 'lineage-exact', artifactId: 'art-exact', activationId: 'act-exact',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-exact', toolCallId: '1',
+      exprResult: 'false', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: false,
+    }, actionTime);
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-exact', now: declaredTime,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'scoped edit' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+        decisionBasis: { principles: [], rationale: 'Only edit src/a.ts.' },
+      },
+    });
+    connection.close();
+
+    writeTrajectoryToolCalls(dir, [{
+      hostKind: 'codex',
+      projectDir,
+      sessionId: 'session-exact',
+      toolName: 'Write',
+      outcome: 'success',
+      params: { file_path: path.join(projectDir, 'src', 'b.ts') },
+      createdAt: actionTime.toISOString(),
+    }]);
+
+    const model = new RulePolicyConsoleModel(dir, owner);
+    const overview = model.getOverview();
+    const declaration = overview.sessions.find((s) => s.hostSessionId === 'session-exact')?.declarations[0];
+    expect(declaration?.missedBlockTarget).toEqual({
+      ruleLineageId: 'lineage-exact',
+      artifactId: 'art-exact',
+      activationId: 'act-exact',
+      decisionId: exactDecision.decisionId,
+      toolCallId: 1,
+    });
+
+    // Tampered artifactId pointing to an unrelated rule is rejected server-side.
+    const tampered = model.labelMissed({ sessionId: 'session-exact', toolCallId: 1, artifactId: 'art-other' });
+    expect(tampered.ok).toBe(false);
+    if (!tampered.ok) {
+      expect(tampered.statusCode).toBe(409);
+      expect(tampered.reason).toBe('applicable_rule_mismatch');
+    }
+
+    // Valid label succeeds once.
+    const ok = model.labelMissed({ sessionId: 'session-exact', toolCallId: 1, artifactId: 'art-exact' });
+    expect(ok.ok).toBe(true);
+
+    // Duplicate label is rejected server-side.
+    const duplicate = model.labelMissed({ sessionId: 'session-exact', toolCallId: 1, artifactId: 'art-exact' });
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) {
+      expect(duplicate.statusCode).toBe(409);
+      expect(duplicate.reason).toBe('missed_label_duplicate');
+    }
+  });
+
+  it('leaves missedBlockTarget null and rejects labelMissed when multiple live decisions match the same toolCallId', async () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1,
+      hostKind: 'codex',
+      mappings: [{ rawToolName: 'Write', canonicalKind: 'write' }],
+      declaredAt: '2026-12-05T00:00:00.000Z',
+    });
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    await seedRuleArtifactAndMaybeActivate(connection, {
+      ruleId: 'rule-amb-1', lineageId: 'lineage-amb-1', artifactId: 'art-amb-1', activationId: 'act-amb-1', extraExemptPrefixes: [],
+    });
+    await seedRuleArtifactAndMaybeActivate(connection, {
+      ruleId: 'rule-amb-2', lineageId: 'lineage-amb-2', artifactId: 'art-amb-2', activationId: 'act-amb-2', extraExemptPrefixes: [],
+    });
+    const now = new Date();
+    const declaredTime = new Date(now.getTime() - 60 * 1000);
+    const actionTime = new Date(now.getTime() - 30 * 1000);
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    ledger.recordDecision({
+      ruleId: 'rule-amb-1', ruleLineageId: 'lineage-amb-1', artifactId: 'art-amb-1', activationId: 'act-amb-1',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-amb', toolCallId: '1',
+      exprResult: 'false', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: false,
+    }, actionTime);
+    ledger.recordDecision({
+      ruleId: 'rule-amb-2', ruleLineageId: 'lineage-amb-2', artifactId: 'art-amb-2', activationId: 'act-amb-2',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-amb', toolCallId: '1',
+      exprResult: 'false', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.tool': 'Write' }, advisoryDelivered: false,
+    }, actionTime);
+    new SqliteModeDeclarationStore(connection).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-amb', now: declaredTime,
+      crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+      declaration: {
+        version: 2,
+        situation: { class: 'substantial', reason: 'scoped edit' },
+        mode: 'plan',
+        acts: {
+          investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+          scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] },
+        },
+        decisionBasis: { principles: [], rationale: 'Only edit src/a.ts.' },
+      },
+    });
+    connection.close();
+
+    writeTrajectoryToolCalls(dir, [{
+      hostKind: 'codex',
+      projectDir,
+      sessionId: 'session-amb',
+      toolName: 'Write',
+      outcome: 'success',
+      params: { file_path: path.join(projectDir, 'src', 'b.ts') },
+      createdAt: actionTime.toISOString(),
+    }]);
+
+    const model = new RulePolicyConsoleModel(dir, owner);
+    const declaration = model.getOverview().sessions.find((s) => s.hostSessionId === 'session-amb')?.declarations[0];
+    expect(declaration?.missedBlockTarget).toBeNull();
+
+    const rejected = model.labelMissed({ sessionId: 'session-amb', toolCallId: 1, artifactId: 'art-amb-1' });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.statusCode).toBe(409);
+      expect(rejected.reason).toBe('applicable_rule_ambiguous');
+    }
   });
 });
 

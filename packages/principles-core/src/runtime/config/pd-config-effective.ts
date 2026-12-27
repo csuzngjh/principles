@@ -235,6 +235,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
     principles,
     reuseEvaluation,
     ...(userConfig.adaptiveActivation ? { adaptiveActivation: userConfig.adaptiveActivation } : {}),
+    ...(userConfig.decisionRegistration ? { decisionRegistration: { enabledHosts: [...userConfig.decisionRegistration.enabledHosts] } } : {}),
     ...(userConfig.promptBudget ? { promptBudget: userConfig.promptBudget } : {}),
     ...(userConfig.trajectoryRetention ? { trajectoryRetention: userConfig.trajectoryRetention } : {}),
     ...(userConfig.profile ? { profile: userConfig.profile } : {}),

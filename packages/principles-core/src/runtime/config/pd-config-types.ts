@@ -511,6 +511,8 @@ export interface PdConfig {
    * Adaptive path reports `needs_setup` and Native remains unchanged.
    */
   adaptiveActivation?: AdaptiveActivationConfig;
+  /** Explicit per-host permission to register decisions. Does not authorize Pain or source reads. */
+  decisionRegistration?: { enabledHosts: ('codex' | 'openclaw' | 'workbuddy')[] };
   /**
    * Owner-declared model capacity (PRI-1020) — optional; absent ⇒ the
    * injection budget chain is unchanged. Values validated at load with the
@@ -645,6 +647,8 @@ export interface RedactedPdConfigSummary {
   reuseEvaluation?: ReuseEvaluationConfig;
   /** PRI-1020 — Owner-declared model capacity (read-only display). */
   promptBudget?: PromptBudgetConfig;
+  /** Decision registration host allowlist (no secrets, safe to display). */
+  decisionRegistration?: { enabledHosts: ('codex' | 'openclaw' | 'workbuddy')[] };
   warnings: string[];
 }
 

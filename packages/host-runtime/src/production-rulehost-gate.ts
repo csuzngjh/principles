@@ -26,6 +26,7 @@ import type { HostEvent, HostEventResult } from '@principles/core/host';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import {
   createPolicyRuntime,
+  isDecisionRegistrationControlTool,
   type PolicyRun,
   type RulePolicyGateOptions,
 } from './production-policy-gate.js';
@@ -217,6 +218,13 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
     const input = readToolInput(event.rawPayload);
     if (!input || input.toolName !== event.context.toolName) {
       return { decision: 'allow', source: event.source, warnings: [boundedWarning('tool_input_invalid', 'decode and validate toolName and params before dispatch')] };
+    }
+    if (isDecisionRegistrationControlTool(options.hostKind, input.toolName)) {
+      return {
+        decision: 'allow',
+        source: event.source,
+        metadata: withFaults({ evaluatedLiveRules: 0, recoveryControl: 'pd_register_decision' }, evaluationFaults),
+      };
     }
 
     const route = assessRulePolicyProductionRoute({

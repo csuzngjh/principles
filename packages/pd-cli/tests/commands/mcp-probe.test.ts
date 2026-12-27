@@ -28,12 +28,13 @@ function writeJson(file: string, value: unknown): void {
 
 /**
  * A real, spawnable minimal MCP stdio server. Modes:
- *  - 'ok'      — full handshake, exposes the contract tool (+ submit tool).
- *  - 'silent'  — stays alive, never answers (probe must time out).
- *  - 'exit'    — exits immediately with code 3 after writing stderr.
- *  - 'wrong'   — handshakes, but tools/list omits the contract tool.
+ *  - 'ok'          — full handshake, exposes the contract tool (+ submit tool).
+ *  - 'ok-decision' — full handshake, also exposes pd_register_decision.
+ *  - 'silent'      — stays alive, never answers (probe must time out).
+ *  - 'exit'        — exits immediately with code 3 after writing stderr.
+ *  - 'wrong'       — handshakes, but tools/list omits the contract tool.
  */
-function writeFixtureServer(serverEntry: string, mode: 'ok' | 'silent' | 'exit' | 'wrong'): void {
+function writeFixtureServer(serverEntry: string, mode: 'ok' | 'ok-decision' | 'silent' | 'exit' | 'wrong'): void {
   fs.mkdirSync(path.dirname(serverEntry), { recursive: true });
   const body = `
 const mode = ${JSON.stringify(mode)};
@@ -65,7 +66,9 @@ if (mode === 'silent') {
     } else if (msg.id === 2 && msg.method === 'tools/list') {
       const tools = mode === 'wrong'
         ? [{ name: 'some_other_tool' }]
-        : [{ name: 'pd_recall_principle_pains' }, { name: 'pd_submit_pain' }];
+        : mode === 'ok-decision'
+          ? [{ name: 'pd_recall_principle_pains' }, { name: 'pd_submit_pain' }, { name: 'pd_register_decision' }]
+          : [{ name: 'pd_recall_principle_pains' }, { name: 'pd_submit_pain' }];
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 2, result: { tools } }) + '\\n');
     }
   });
@@ -87,7 +90,7 @@ interface ProbeFixture {
  * config + canonical runtime entry + agreeing binding. `serverMode` decides
  * what the "installed server" actually does when spawned.
  */
-function makeFixture(home: string, serverMode: 'ok' | 'silent' | 'exit' | 'wrong'): ProbeFixture {
+function makeFixture(home: string, serverMode: 'ok' | 'ok-decision' | 'silent' | 'exit' | 'wrong'): ProbeFixture {
   const payloadRoot = path.join(home, '.openclaw', 'extensions', 'principles-disciple');
   const runtimeDir = path.join(home, '.pd', 'runtime');
   const serverEntry = path.join(runtimeDir, 'pd-mcp-server', 'dist', 'index.js');
@@ -212,6 +215,7 @@ describe('pd mcp probe — happy path', () => {
       expect(result.tools).toContain('pd_recall_principle_pains');
       expect(result.expectedToolPresent).toBe(true);
       expect(result.submitToolPresent).toBe(true);
+      expect(result.decisionToolPresent).toBe(false);
       expect(result.protocolVersion).toBe('2025-03-26');
       expect(result.serverInfo).toEqual({ name: 'pd-mcp-server-fixture', version: '0.1.0' });
       expect(result.reason).toBeUndefined();
@@ -231,6 +235,36 @@ describe('pd mcp probe — happy path', () => {
       expect(result.host).toBe('openclaw');
       expect(result.ok).toBe(true);
     });
+  });
+
+  it('reports pd_register_decision as present when exposed by tools/list', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await withHome(async (home) => {
+        const fixture = makeFixture(home, 'ok-decision');
+        const result = await runMcpProbe({
+          workspace: fixture.workspace,
+          host: 'openclaw',
+          homeDir: home,
+          timeoutMs: 15_000,
+        });
+        expect(result.ok).toBe(true);
+        expect(result.tools).toContain('pd_register_decision');
+        expect(result.decisionToolPresent).toBe(true);
+
+        await handleMcpProbe({
+          workspace: fixture.workspace,
+          host: 'openclaw',
+          homeDir: home,
+          timeoutMs: 15_000,
+        });
+        const lines = logSpy.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+        expect(lines).toContain('decisionTool:    listed');
+      });
+    } finally {
+      logSpy.mockRestore();
+      process.exitCode = originalExitCode;
+    }
   });
 });
 

@@ -1,3 +1,39 @@
+export {
+  createDecisionRegistrationCapability,
+  isDecisionRegistrationEnabledForHost,
+  PENDING_DECISION_PROTOCOL,
+  registerModeDeclaration,
+  validatePendingDecisionRegistration,
+  type DecisionCheckStatus,
+  type DecisionCoverageSummary,
+  type DecisionObligationStatus,
+  type DecisionQuestionPrompt,
+  type DecisionRegistrationHost,
+  type DecisionRegistrationOutcome,
+  type DecisionRegistrationSource,
+  type DecisionValidationIssue,
+  type PendingDecisionValidationOutcome,
+  type RegisterModeDeclarationInput,
+  type ValidatePendingDecisionRegistrationInput,
+  type VerifiedDecisionInvocation,
+} from './decision-registration.js';
+export {
+  attestHostDecisionInvocation,
+  DECISION_ATTESTATION_VERSION,
+  DEFAULT_DECISION_ATTESTATION_TTL_MS,
+  digestDecisionRegistrationInput,
+  readHostDecisionAttestation,
+  type AttestHostDecisionInvocationInput,
+  type DecisionAttestationHost,
+  type HostDecisionAttestation,
+  type HostDecisionAttestationResult,
+  type ReadHostDecisionAttestationInput,
+} from './decision-delivery/host-decision-attestation.js';
+export {
+  computeCrossCheckFromTrajectory,
+  computePrincipleCrossCheck,
+} from './decision-cross-check.js';
+export { isDecisionRegistrationControlTool } from './production-policy-gate.js';
 import { channel } from 'node:diagnostics_channel';
 import {
   isHostEvent,
@@ -169,7 +205,7 @@ export * from './rule-policy-replay-evidence.js';
 export * from './rule-policy-production-route.js';
 export { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 export { buildSituationGuidanceInjection } from './rule-policy-situation-injection.js';
-export type { SituationGuidanceInjection } from './rule-policy-situation-injection.js';
+export type { DecisionToolCapabilityStage, SituationGuidanceInjection } from './rule-policy-situation-injection.js';
 // PRI-661: ONE evaluator replay-context builder for host-neutral CLI entries.
 export * from './evaluator-runtime-context.js';
 // PRI-634 A3: workspace-scoped critical telemetry — canonical implementation
@@ -735,6 +771,9 @@ export { createWorkspaceSourceRuleEvidence, createWorkspaceSourceRuleGovernance 
 export {
   evaluateDecisionConsistency,
   collectDecisionChainEvidenceForDiagnosis,
+  resolveApplicableRuleForAction,
+  type ApplicableRuleForAction,
+  type ChoiceEvidenceStatus,
   type DerivedPosture,
   type ConsistencyStatus,
   type MismatchReason,
@@ -745,4 +784,6 @@ export {
   type DecisionChainDiagnosisEvidence,
   type NormalizedDeclarationWindowAction,
   type DecisionChainDeclarationInput,
+  type RegistrationStatus,
+  type ResolveApplicableRuleForActionInput,
 } from './decision-consistency.js';

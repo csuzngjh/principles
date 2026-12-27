@@ -590,6 +590,13 @@ describe('SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §8.3.2: localized enums a
             associatedDecisionId: 'dec-guard',
             associatedArtifactId: 'art-guard',
             mismatchToolCallId: 42,
+            missedBlockTarget: {
+              ruleLineageId: 'lin-guard',
+              artifactId: 'art-guard',
+              activationId: 'act-guard',
+              decisionId: 'dec-guard',
+              toolCallId: 42,
+            },
           },
         ],
       }],

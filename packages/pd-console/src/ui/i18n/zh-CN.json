@@ -4187,6 +4187,19 @@
         "command": "命令核对"
       },
       "principleCheckUnavailable": "原则存在性核对暂不可用",
+      "registrationStatus": {
+        "not_observed": "登记：未观测",
+        "partial": "登记：部分完成",
+        "complete": "登记：完整",
+        "unavailable": "登记：不可用",
+        "unlinked": "登记：未关联"
+      },
+      "choiceEvidenceStatus": {
+        "explicit_comparison": "选择依据：已比较方案",
+        "declared_choice": "选择依据：已声明理由",
+        "action_only": "选择依据：仅见动作",
+        "unknown": "选择依据：未知"
+      },
       "decisionChain": {
         "title": "三段因果摘要",
         "stepBasis": "原则依据",
@@ -4198,6 +4211,7 @@
         "postureLabel": "推导约束",
         "conflictResolutionLabel": "冲突裁决",
         "tensionBadge": "存在原则张力",
+        "windowTruncatedBadge": "窗口已截断",
         "windowCount": "扫描后续 {{count}} 步",
         "mismatchTool": "越界工具",
         "mismatchTarget": "目标路径",
