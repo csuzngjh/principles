@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
-import { DiagDistillerOutputV1Schema, DefaultDiagDistillerValidator } from '../diag-distiller-output.js';
+import { DiagDistillerModelOutputSchema, DiagDistillerOutputV1Schema, DefaultDiagDistillerValidator } from '../diag-distiller-output.js';
 
 describe('DiagDistillerOutputV1Schema', () => {
   const validOutput = {
@@ -14,6 +14,16 @@ describe('DiagDistillerOutputV1Schema', () => {
     confidence: 0.85,
     ambiguityNotes: [],
   };
+
+  it('validates fresh model fields separately from the authoritative durable V1 fields', () => {
+    const { taskId: _taskId, sourceRootCauseArtifactId: _artifactId, ...raw } = validOutput;
+    expect(Value.Check(DiagDistillerModelOutputSchema, raw)).toBe(true);
+    expect(Value.Check(DiagDistillerOutputV1Schema, raw)).toBe(false);
+    expect(Value.Check(DiagDistillerModelOutputSchema, validOutput)).toBe(false);
+    expect(Value.Check(DiagDistillerOutputV1Schema, validOutput)).toBe(true);
+    const { rationale: _rationale, ...missingRationale } = raw;
+    expect(Value.Check(DiagDistillerModelOutputSchema, missingRationale)).toBe(false);
+  });
 
   it('valid distiller output passes Value.Check', () => {
     expect(Value.Check(DiagDistillerOutputV1Schema, validOutput)).toBe(true);

@@ -46,7 +46,7 @@ import { DiagDistillerRunner } from '../diag-distiller-runner.js';
 import { DiagRouterRunner } from '../diag-router-runner.js';
 import { SplitDiagnosticianRunner } from '../split-diagnostician-runner.js';
 import { DefaultDiagRootCauseValidator, DiagRootCauseOutputV1Schema } from '../../diagnostician/diag-rootcause-output.js';
-import { DefaultDiagDistillerValidator } from '../../diagnostician/diag-distiller-output.js';
+import { DefaultDiagDistillerValidator, DiagDistillerOutputV1Schema } from '../../diagnostician/diag-distiller-output.js';
 import {
   readRouterContextReceipt,
   verifyRouterContextReceipt,
@@ -137,28 +137,21 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
       systemPrompt: PROFILE_LAYER,
     });
 
-    // Deterministic provider: Stage A → B → C in call order. The distiller's
-    // source artifact id is read back from the real store at call time, exactly
-    // like production.
+    // Deterministic provider: Stage A → B → C in call order. A/B return only fresh
+    // model fields; the production runners restore the authoritative lineage.
     let providerCalls = 0;
     mockComplete.mockImplementation(async () => {
       providerCalls++;
       if (providerCalls === 1) {
-        return makeAssistantMessage(JSON.stringify({
-          ...MOCK_ROOT_CAUSE_OUTPUTS.R6,
-          diagnosisId: 'diag-restart-001',
-          taskId: ROOTCAUSE_TASK_ID,
-        }));
+        const { taskId: _taskId, ...analysis } = MOCK_ROOT_CAUSE_OUTPUTS.R6;
+        return makeAssistantMessage(JSON.stringify({ ...analysis, diagnosisId: 'diag-restart-001' }));
       }
       if (providerCalls === 2) {
         const stageAArtifacts = await stateManager.piArtifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID);
         const stageAArtifactId = stageAArtifacts[0]?.artifactId;
         if (!stageAArtifactId) throw new Error('stage A artifact missing before stage B');
-        return makeAssistantMessage(JSON.stringify({
-          ...MOCK_DISTILLER_OUTPUTS.R6,
-          taskId: DISTILLER_TASK_ID,
-          sourceRootCauseArtifactId: stageAArtifactId,
-        }));
+        const { taskId: _taskId, sourceRootCauseArtifactId: _sourceRootCauseArtifactId, ...abstraction } = MOCK_DISTILLER_OUTPUTS.R6;
+        return makeAssistantMessage(JSON.stringify(abstraction));
       }
       const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = MOCK_ROUTER_OUTPUTS.R6;
       return makeAssistantMessage(JSON.stringify(routerDecision));
@@ -286,6 +279,15 @@ describe('PRI-1146 P2-01 — receipt survives restart and fully re-verifies', ()
       const stageAOutput: unknown = JSON.parse(stageA?.contentJson ?? 'null');
       if (!Value.Check(DiagRootCauseOutputV1Schema, stageAOutput)) throw new Error('missing stored Stage A output');
       expect(stageAOutput.diagnosisId).toBe('diag-restart-001');
+      expect(stageAOutput.taskId).toBe(ROOTCAUSE_TASK_ID);
+      const [stageB] = await manager.piArtifactStore.listBySourceTaskId(DISTILLER_TASK_ID);
+      expect(stageB).toBeDefined();
+      const stageBOutput: unknown = JSON.parse(stageB?.contentJson ?? 'null');
+      if (!Value.Check(DiagDistillerOutputV1Schema, stageBOutput)) throw new Error('missing stored Stage B output');
+      expect(stageBOutput.taskId).toBe(DISTILLER_TASK_ID);
+      expect(stageBOutput.sourceRootCauseArtifactId).toBe(stageA?.artifactId);
+      expect(stageBOutput.abstractedPrinciple).toBe(MOCK_DISTILLER_OUTPUTS.R6.abstractedPrinciple);
+      expect(stageBOutput.groundedOnCorePrincipleIds).toEqual(MOCK_DISTILLER_OUTPUTS.R6.groundedOnCorePrincipleIds);
       const run = await manager.getRun(receipt.runId);
       const output: unknown = JSON.parse(run?.outputPayload ?? 'null');
       expect(Value.Check(DiagnosticianOutputV2Schema, output)).toBe(true);

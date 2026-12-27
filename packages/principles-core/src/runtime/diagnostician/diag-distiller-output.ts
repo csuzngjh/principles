@@ -69,6 +69,13 @@ export const DiagDistillerOutputV1Schema = Type.Object({
   ambiguityNotes: Type.Optional(Type.Array(Type.String())),
 });
 
+/** Fresh model output only; the runner restores validated lineage before V1 validation. */
+export const DiagDistillerModelOutputSchema = Type.Omit(
+  DiagDistillerOutputV1Schema,
+  ['taskId', 'sourceRootCauseArtifactId'],
+  { additionalProperties: false },
+);
+
 /** Inferred TypeScript type for Stage B (Distiller) output. */
 export type DiagDistillerOutputV1 = Static<typeof DiagDistillerOutputV1Schema>;
 

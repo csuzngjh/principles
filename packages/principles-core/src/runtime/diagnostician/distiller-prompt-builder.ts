@@ -10,7 +10,7 @@
  * 1. Role — principle distiller identity
  * 2. Input — Stage A root cause output (structured data)
  * 3. Core Axioms — T-01..T-10 list (when coreGrounding=true)
- * 4. Output Requirements — DiagDistillerOutputV1Schema
+ * 4. Output Requirements — DiagDistillerModelOutputSchema
  * 5. Quality Guard — abstract vs rule-like distinction
  *
  * @see PRI-372
@@ -19,7 +19,7 @@
 import type { TSchema } from '@sinclair/typebox';
 import type { SchemaPromptAdapter } from '../adapter/schema-prompt-adapter.js';
 import { DefaultSchemaPromptAdapter } from '../adapter/schema-prompt-adapter.js';
-import { DiagDistillerOutputV1Schema } from './diag-distiller-output.js';
+import { DiagDistillerModelOutputSchema } from './diag-distiller-output.js';
 import type { DiagRootCauseOutputV1 } from './diag-rootcause-output.js';
 import { buildCoreAxiomBlock } from '../core-principles/core-axiom-block.js';
 import type { OutputLanguage } from '../language-directive.js';
@@ -38,7 +38,7 @@ import type { BuildPromptOptions } from '../diagnostician-prompt-builder.js';
 interface DistillerPromptBuilderOptions {
   /** Schema prompt adapter (default: DefaultSchemaPromptAdapter) */
   adapter?: SchemaPromptAdapter;
-  /** TypeBox schema for output validation (default: DiagDistillerOutputV1Schema) */
+  /** TypeBox schema for output validation (default: DiagDistillerModelOutputSchema) */
   schema?: TSchema;
   /** Output language directive (default: none) */
   outputLanguage?: OutputLanguage;
@@ -119,7 +119,7 @@ export function buildDistillerProtocolInstruction(
   opts: DistillerPromptBuilderOptions = {},
 ): string {
   const adapter = opts.adapter ?? new DefaultSchemaPromptAdapter();
-  const schema = opts.schema ?? DiagDistillerOutputV1Schema;
+  const schema = opts.schema ?? DiagDistillerModelOutputSchema;
   const { outputLanguage, coreGrounding } = opts;
 
   const example = adapter.generateExample(schema);
@@ -156,7 +156,6 @@ ${example}
 Key fields:
 - abstractedPrinciple: ≤200 chars, abstract, cross-scenario principle that grows from the root cause
 - groundedOnCorePrincipleIds: subset of the provided axiom IDs${coreGrounding ? ' above' : ' when a CORE AXIOMS section is supplied'} (empty array if none apply or none were supplied)
-- sourceRootCauseArtifactId: MUST match the provided artifact ID exactly
 - scope: 'general' | 'domain' | 'scenario'
 - rationale: why this principle addresses the root cause
 - confidence: 0-1 scale
@@ -212,7 +211,7 @@ CONSTRAINTS:
 - Do NOT read files, call tools, or write to any database
 - abstractedPrinciple MUST be ≤200 characters
 - groundedOnCorePrincipleIds MUST only contain IDs from the provided axiom list${coreGrounding ? ' above' : ''}; fabricated IDs cause validation failure. If no CORE AXIOMS section was supplied, or none genuinely applies, it MUST be an empty array — never copy an illustrative axiom ID from an example as evidence of applicability
-- sourceRootCauseArtifactId MUST match the provided artifact ID
+- Do not emit taskId or sourceRootCauseArtifactId; the runner supplies them from the current task and the validated Stage A artifact.
 ${constraints}${languageDirective}`;
 }
 
@@ -234,7 +233,7 @@ export class DistillerPromptBuilder {
 
   constructor(opts: DistillerPromptBuilderOptions = {}) {
     this.adapter = opts.adapter ?? new DefaultSchemaPromptAdapter();
-    this.schema = opts.schema ?? DiagDistillerOutputV1Schema;
+    this.schema = opts.schema ?? DiagDistillerModelOutputSchema;
   }
 
   /**

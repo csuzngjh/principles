@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
-import { DiagRootCauseOutputV1Schema, DefaultDiagRootCauseValidator } from '../diag-rootcause-output.js';
+import { DiagRootCauseModelOutputSchema, DiagRootCauseOutputV1Schema, DefaultDiagRootCauseValidator } from '../diag-rootcause-output.js';
 import type { IntentTension } from '../diag-rootcause-output.js';
 
 // Module-scope fixture so all describe blocks can share it.
@@ -21,6 +21,16 @@ const validOutput = {
 };
 
 describe('DiagRootCauseOutputV1Schema', () => {
+  it('validates fresh model fields separately from the authoritative durable V1 fields', () => {
+    const { taskId: _taskId, ...raw } = validOutput;
+    expect(Value.Check(DiagRootCauseModelOutputSchema, raw)).toBe(true);
+    expect(Value.Check(DiagRootCauseOutputV1Schema, raw)).toBe(false);
+    expect(Value.Check(DiagRootCauseModelOutputSchema, validOutput)).toBe(false);
+    expect(Value.Check(DiagRootCauseOutputV1Schema, validOutput)).toBe(true);
+    const { diagnosisId: _diagnosisId, ...missingDiagnosisId } = raw;
+    expect(Value.Check(DiagRootCauseModelOutputSchema, missingDiagnosisId)).toBe(false);
+  });
+
   it('valid root cause output passes Value.Check', () => {
     expect(Value.Check(DiagRootCauseOutputV1Schema, validOutput)).toBe(true);
   });

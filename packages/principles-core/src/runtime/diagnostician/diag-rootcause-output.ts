@@ -231,12 +231,19 @@ export const DiagRootCauseOutputV1Schema = Type.Object({
   intentTension: Type.Optional(IntentTensionSchema),
 });
 
+/** Fresh model output only; the runner restores validated lineage before V1 validation. */
+export const DiagRootCauseModelOutputSchema = Type.Omit(
+  DiagRootCauseOutputV1Schema,
+  ['taskId'],
+  { additionalProperties: false },
+);
+
 /**
  * Typed output of the Root Cause stage (Stage A).
  *
  * `intentSnapshot` is a SERVER-authored sibling key added to the persisted
  * artifact (SPEC v1.2 §6.3). It is deliberately NOT part of the TypeBox schema
- * above: the schema is the model's output contract, and the model may never
+ * above: the fresh model schema is derived from it, and the model may never
  * author the strategic basis. The type carries it so Stage C's additive
  * passthrough can read it without an `as` cast (rc-2).
  */

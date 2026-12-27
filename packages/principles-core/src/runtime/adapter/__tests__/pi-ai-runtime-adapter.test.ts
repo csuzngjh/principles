@@ -27,6 +27,7 @@ import { getModel, completeSimple } from '@earendil-works/pi-ai/compat';
 import { storeEmitter } from '../../store/event-emitter.js';
 import { PiAiRuntimeAdapter } from '../pi-ai-runtime-adapter.js';
 import type { StartRunInput } from '../../runtime-protocol.js';
+import { MOCK_ROOT_CAUSE_OUTPUTS, MOCK_DISTILLER_OUTPUTS } from '../split-pipeline-fixtures.js';
 
 const mockGetModel = getModel as ReturnType<typeof vi.fn>;
 const mockComplete = completeSimple as ReturnType<typeof vi.fn>;
@@ -45,6 +46,13 @@ const VALID_DIAGNOSIS = {
   recommendations: [{ kind: 'defer', description: 'no actionable recommendation', recommendationRef: 'defer-1' }],
   confidence: 0.9,
 };
+
+const { taskId: _rootTaskId, ...ROOTCAUSE_MODEL_OUTPUT } = MOCK_ROOT_CAUSE_OUTPUTS.R6;
+const { taskId: _distillerTaskId, sourceRootCauseArtifactId: _sourceRootCauseArtifactId, ...DISTILLER_MODEL_OUTPUT } = MOCK_DISTILLER_OUTPUTS.R6;
+const STAGE_AB_MODEL_CASES = [
+  ['diag-rootcause-output', 'record_diag_rootcause_output', ROOTCAUSE_MODEL_OUTPUT],
+  ['diag-distiller-output', 'record_diag_distiller_output', DISTILLER_MODEL_OUTPUT],
+] as const;
 
 function makeAssistantMessage(text: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -2345,7 +2353,6 @@ describe('PiAiRuntimeAdapter', () => {
     const VALID_ROOT_CAUSE_OUTPUT = {
       valid: true,
       diagnosisId: 'diag-pri405-1',
-      taskId: 'diag_rootcause-diagnosis_pain-pri405',
       summary: 'AI助手在修改代码前未阅读错误手册，导致重复了类型断言绕过校验问题',
       causalChain: [
         {
@@ -2416,7 +2423,7 @@ describe('PiAiRuntimeAdapter', () => {
         diagnosisId: 'diag-pri405-1',
         rootCauseCategory: 'Design',
       });
-      // taskId is a lineage field — stripped by adapter (PRI-272)
+      // Fresh model output does not contain runner-owned taskId
       const payload = output?.payload as Record<string, unknown>;
       expect(payload.taskId).toBeUndefined();
     });
@@ -2523,6 +2530,15 @@ describe('PiAiRuntimeAdapter', () => {
         outputPath: 'tool_call',
         outputSchemaRef: 'diagnostician-output',
       });
+    });
+
+    it.each(STAGE_AB_MODEL_CASES)('%s fresh fields complete in one tool request', async (outputSchemaRef, toolName, raw) => {
+      mockComplete.mockResolvedValueOnce(makeToolCallResponse(raw, toolName));
+      const adapter = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+      const handle = await adapter.startRun(makeToolCallInput({ outputSchemaRef }));
+      expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(raw);
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+      expect(findTelemetryEvent('output_path_chosen')?.payload).toMatchObject({ outputPath: 'tool_call', outputSchemaRef });
     });
 
     it('Stage C slim decision uses the actual narrower tool-call schema in one request', async () => {
@@ -2692,6 +2708,15 @@ describe('PiAiRuntimeAdapter', () => {
       expect(pathEvent?.payload).toMatchObject({
         outputPath: 'json_object_mode',
       });
+    });
+
+    it.each(STAGE_AB_MODEL_CASES)('%s fresh fields complete in one JSON request', async (outputSchemaRef, _toolName, raw) => {
+      mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(raw)));
+      const adapter = makeAdapter({ outputPathStrategy: 'json_mode_first' });
+      const handle = await adapter.startRun(makeJsonModeInput({ outputSchemaRef }));
+      expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(raw);
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+      expect(findTelemetryEvent('output_path_chosen')?.payload).toMatchObject({ outputPath: 'json_object_mode', outputSchemaRef });
     });
 
     it('Stage C slim decision succeeds in JSON-mode without fallback or repair', async () => {
