@@ -1,0 +1,80 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { CorrectionCueLearner, _resetCorrectionCueCache, _resetCorrectionCueLearnerInstance } from '../src/correction-cue-learner.js';
+import { KeywordOptimizationService } from '../src/keyword-optimization-service.js';
+
+let workspaceDir: string | undefined;
+afterEach(() => {
+  _resetCorrectionCueCache();
+  _resetCorrectionCueLearnerInstance();
+  KeywordOptimizationService.reset();
+  if (workspaceDir) fs.rmSync(workspaceDir, { recursive: true, force: true });
+});
+
+describe('Observer aggregate FP evidence boundary (SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1)', () => {
+  it('leaves previously learned values unchanged on ambiguous aggregate verdict replay, without blocking valid feedback or ADD', async () => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-observer-fp-'));
+    const stateDir = path.join(workspaceDir, '.state');
+    fs.mkdirSync(stateDir);
+    const db = new Database(path.join(stateDir, 'trajectory.db'));
+    try {
+      applyTrajectorySchemaBase(db);
+      const now = '2026-12-26T00:00:00.000Z';
+      db.prepare('INSERT INTO sessions(session_id, started_at, updated_at) VALUES(?,?,?)').run('session-1', now, now);
+      db.prepare('INSERT INTO user_turns(session_id,turn_index,raw_excerpt,correction_detected,correction_cue,created_at) VALUES(?,?,?,?,?,?)')
+        .run('session-1', 1, 'the wrong road is closed', 1, 'wrong road', now);
+    } finally {
+      db.close();
+    }
+
+    const learner = CorrectionCueLearner.get(stateDir);
+    learner.add({ term: 'wrong road', weight: 0.5, source: 'llm' });
+    learner.add({ term: 'invented cue', weight: 0.5, source: 'llm' });
+    learner.add({ term: 'owner term', weight: 0.9, source: 'user' });
+    // Existing confirmed runtime feedback still has its prior behavior.
+    learner.recordTruePositive('wrong road');
+    learner.recordFalsePositive('wrong road');
+    const tracked = ['wrong road', 'invented cue', 'owner term'];
+    const before = tracked.map(term => structuredClone(learner.find(term)));
+    expect(before[0]).toMatchObject({ weight: 0.4, truePositiveCount: 1, falsePositiveCount: 1 });
+
+    const audit: string[] = [];
+    const service = new KeywordOptimizationService(stateDir, workspaceDir, { audit: detail => audit.push(detail) });
+    const history = await service.buildTrajectoryHistory(['session-1']);
+    expect(history).toHaveLength(1);
+    expect(history[0]?.term).toBe('wrong road');
+
+    const result = { updated: false, fpTerms: tracked, fpAnalysisStatus: 'completed' as const, summary: 'aggregate review' };
+    const filename = path.join(stateDir, 'correction_keywords.json');
+    const durableBefore = fs.readFileSync(filename, 'utf8');
+    service.applyResult(result);
+    service.applyResult(result);
+    expect(tracked.map(term => learner.find(term))).toEqual(before);
+    expect(fs.readFileSync(filename, 'utf8')).toBe(durableBefore);
+    expect(audit).not.toEqual(expect.arrayContaining([expect.stringContaining('FP_RECORDED')]));
+
+    // Batching FP hints must not swallow legitimate ADD mutations.
+    service.applyResult({
+      ...result,
+      updated: true,
+      updates: { 'new correction': { action: 'add', weight: 0.5, reasoning: 'new reusable fragment' } },
+    });
+    expect(learner.find('new correction')).toMatchObject({ weight: 0.5, source: 'llm' });
+    expect(tracked.map(term => learner.find(term))).toEqual(before);
+
+    // Restart cannot resurrect skipped aggregate evidence; a real subsequent
+    // per-event feedback call remains independent of the observer hint.
+    _resetCorrectionCueCache();
+    _resetCorrectionCueLearnerInstance();
+    const reopened = CorrectionCueLearner.get(stateDir);
+    new KeywordOptimizationService(stateDir, workspaceDir).applyResult(result);
+    expect(tracked.map(term => reopened.find(term))).toEqual(before);
+    reopened.recordFalsePositive('wrong road');
+    expect(reopened.find('wrong road')?.falsePositiveCount).toBe(2);
+    expect(reopened.find('wrong road')?.weight).toBeCloseTo(0.32);
+  });
+});

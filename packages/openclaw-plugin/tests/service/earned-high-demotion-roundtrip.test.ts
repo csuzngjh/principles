@@ -5,7 +5,7 @@
  *   - 真实 CorrectionCueLearner（原子写 + flush + 模块级缓存）
  *   - 真实 <workspace>/.state/correction_keywords.json
  *   - 真实 createSharedCorrectionKeywordStore（mtime 重载 + precisionFor 投影）
- *   - 真实 KeywordOptimizationService.applyResult（observer FP-only 裁决的生产入口）
+ *   - 真实 KeywordOptimizationService.applyResult（observer FP-only 线索的生产入口）
  *   - 真实 SignalCollectorHost.detectSync（high → STRONG 确定性快速路径）
  *
  * 仅 mock 与词库无关的副作用（pain 事件 / 摩擦累积 / 系统日志）。
@@ -82,7 +82,7 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
     expect(tp3?.source).toBe('llm_learned');
   });
 
-  it('learned term never enters the STRONG fast path; a confirmed FP keeps it ambiguous', async () => {
+  it('learned term stays ambiguous and an unbound Observer FP hint does not change its counts', async () => {
     const learner = CorrectionCueLearner.get(stateDir);
     learner.add({ term: LEARNED_TERM, weight: 0.5, source: 'llm' });
     learner.recordTruePositive(LEARNED_TERM);
@@ -112,7 +112,7 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
     };
     expect(before).toEqual({ tp: 3, fp: 0, precision: 'ambiguous' });
 
-    // ── 反证：observer FP-only 裁决经生产入口 applyResult 进入 learner ──────
+    // Aggregate Observer FP hints lack event identity and cannot write feedback.
     await sleep(20);
     const optimizationService = KeywordOptimizationService.get(stateDir, workspaceDir, {
       info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn(),
@@ -126,12 +126,12 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
     } as unknown as CorrectionObserverResult;
     optimizationService.applyResult(fpOnlyVerdict);
 
-    // 持久化证据：文件里 FP=1
+    // Durable store preserves the previous evidence.
     const persisted = JSON.parse(fs.readFileSync(path.join(stateDir, 'correction_keywords.json'), 'utf-8')) as {
       keywords: { term: string; truePositiveCount?: number; falsePositiveCount?: number }[];
     };
     const persistedEntry = persisted.keywords.find((k) => k.term === LEARNED_TERM);
-    expect(persistedEntry?.falsePositiveCount).toBe(1);
+    expect(persistedEntry?.falsePositiveCount ?? 0).toBe(0);
     expect(persistedEntry?.truePositiveCount).toBe(3);
 
     // 共享 store 按 mtime 重载 → precisionFor → ambiguous
@@ -142,9 +142,9 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
       fp: persistedEntry?.falsePositiveCount ?? 0,
       precision: afterEntry?.precision,
     };
-    expect(after).toEqual({ tp: 3, fp: 1, precision: 'ambiguous' });
+    expect(after).toEqual({ tp: 3, fp: 0, precision: 'ambiguous' });
 
-    // 降级后的行为语义：同一 store 再次检测不再走确定性 STRONG，
+    // Unchanged behavior: another detection does not take the STRONG path,
     // 而是进入歧义候选（needsLlmConfirmation=true）
     vi.mocked(emitPainDetectedEvent).mockClear();
     host.detectSync(`请${LEARNED_TERM}，第二次出现`, 'sess-roundtrip-2', 'user', { captureAuthorized: true, turnIndex: 2 });
