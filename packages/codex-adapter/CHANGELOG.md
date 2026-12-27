@@ -1,5 +1,44 @@
 # @principles/codex-adapter
 
+## 0.19.0
+
+### Minor Changes
+
+- 07416a9: Add the SPEC v0.7 native decision registration path across the three hosts, MCP, CLI, and Console. Assemble only V2 mode declarations, store trusted invocation provenance for idempotent registration, and read decisions with their original host identity and actual registration time. Retired V1 rows remain untouched and do not block new V2 registration. Preserve existing authorization, deterministic evidence validation, and the single correction-feedback ledger.
+
+### Patch Changes
+
+- 4f558fd: Read saved diagnosis and reuse decisions without invoking the model again. A finished reuse no longer reports a missing new principle, and rereading does not consume a candidate. `pd pain retry`, the OpenClaw pain hook and the Codex worker recognise a candidate that waits on the Owner for any recorded reason (not only a reuse park) and show its own guidance instead of a bare degraded status.
+- Updated dependencies [01b3be2]
+- Updated dependencies [9a94204]
+- Updated dependencies [4a70fe6]
+- Updated dependencies [5285f04]
+- Updated dependencies [3d38a45]
+- Updated dependencies [a145833]
+- Updated dependencies [48b4253]
+- Updated dependencies [685a048]
+- Updated dependencies [3e57433]
+- Updated dependencies [1d71c6d]
+- Updated dependencies [07326b7]
+- Updated dependencies [ae9047c]
+- Updated dependencies [07416a9]
+- Updated dependencies [f817260]
+- Updated dependencies [bbd2596]
+- Updated dependencies [c010e0e]
+- Updated dependencies [53c5ace]
+- Updated dependencies [4f558fd]
+- Updated dependencies [e843034]
+- Updated dependencies [3466c3a]
+- Updated dependencies [6a1fe3d]
+- Updated dependencies [4a46995]
+- Updated dependencies [dbb5245]
+- Updated dependencies [76e55b2]
+- Updated dependencies [07326b7]
+- Updated dependencies [195eb63]
+- Updated dependencies [31ff643]
+  - @principles/core@14.7.0
+  - @principles/host-runtime@6.8.0
+
 ## 0.18.2
 
 ### Patch Changes

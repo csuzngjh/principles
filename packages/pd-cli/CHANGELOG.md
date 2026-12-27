@@ -1,5 +1,57 @@
 # @principles/pd-cli
 
+## 5.3.0
+
+### Minor Changes
+
+- 3d38a45: Upgrade mode declarations to Clean-Slate `ModeDeclarationV2` with embedded `decisionBasis`, add deterministic on-demand `evaluateDecisionConsistency`, wire read-only diagnosis evidence hints, and render 3-step causal summaries in `pd-console` (`SPEC-PD-RULE-POLICY-DECISION-CHAIN-001` v0.4). Removes `ModeDeclarationV1` and `validateModeDeclarationV1` from `@principles/core/runtime/internalization/rule-policy-modes`.
+- 07416a9: Add the SPEC v0.7 native decision registration path across the three hosts, MCP, CLI, and Console. Assemble only V2 mode declarations, store trusted invocation provenance for idempotent registration, and read decisions with their original host identity and actual registration time. Retired V1 rows remain untouched and do not block new V2 registration. Preserve existing authorization, deterministic evidence validation, and the single correction-feedback ledger.
+
+### Patch Changes
+
+- 5ba886e: Add read-only `pd principles list` and `pd principles show <principleId[@version]>` commands as the agent query prerequisite for retiring `.state/principle_training_state.json` (PRI-1361 P4-3c).
+- 4f558fd: Read saved diagnosis and reuse decisions without invoking the model again. A finished reuse no longer reports a missing new principle, and rereading does not consume a candidate. `pd pain retry`, the OpenClaw pain hook and the Codex worker recognise a candidate that waits on the Owner for any recorded reason (not only a reuse park) and show its own guidance instead of a bare degraded status.
+- 4a46995: Make rule-policy effects observable and recoverable: add a fail-closed independent-task follow-up section to the principle effectiveness report, bounded per-activation event drill-down in the decision ledger, host-compatible recovery for restricted Live rules, and a read-only CLI follow-up view.
+- 07326b7: Finish transactional stage publication for Dreamer, Philosopher's downstream Scribe, Artificer, OwnerBrief and PolicyRefiner. Keep human-review refusal and fact requests in the same fenced settlement, retaining valid checkpoint recovery and eliminating the separate run-output success shortcut. Observer errors after committed verdicts no longer reverse their returned status.
+- 31ff643: Use the existing state.db as the sole runtime principle ledger authority. Preserve admission, reuse evidence, Owner decision history, activation and recall contracts with native row transactions. Provide a one-time offline lossless migration through the standalone installer for existing workspaces instead of a permanent JSON fallback.
+  
+  Remove obsolete JSON file APIs LedgerFileAvailability, getLedgerFilePathPublic, readLedgerFileState and saveLedger. External readers use readLedgerState. Existing principle add/update/evidence/metrics operations retain their contract.
+  
+  For the first SQLite-only release, existing users close their relevant host applications and run the official signed standalone installer once. The installer verifies and migrates their existing data; users do not run maintenance scripts or delete files. Subsequent compatible updates use the normal update path.
+- Updated dependencies [a8985b4]
+- Updated dependencies [01b3be2]
+- Updated dependencies [9a94204]
+- Updated dependencies [4a70fe6]
+- Updated dependencies [5285f04]
+- Updated dependencies [3d38a45]
+- Updated dependencies [a145833]
+- Updated dependencies [48b4253]
+- Updated dependencies [685a048]
+- Updated dependencies [3e57433]
+- Updated dependencies [1d71c6d]
+- Updated dependencies [07326b7]
+- Updated dependencies [ae9047c]
+- Updated dependencies [07416a9]
+- Updated dependencies [f817260]
+- Updated dependencies [bbd2596]
+- Updated dependencies [c010e0e]
+- Updated dependencies [53c5ace]
+- Updated dependencies [4f558fd]
+- Updated dependencies [e843034]
+- Updated dependencies [3466c3a]
+- Updated dependencies [6a1fe3d]
+- Updated dependencies [4a46995]
+- Updated dependencies [dbb5245]
+- Updated dependencies [76e55b2]
+- Updated dependencies [07326b7]
+- Updated dependencies [195eb63]
+- Updated dependencies [31ff643]
+  - principles-disciple@8.4.0
+  - @principles/core@14.7.0
+  - @principles/host-runtime@6.8.0
+  - @principles/workbuddy-adapter@0.13.0
+  - @principles/codex-adapter@0.19.0
+
 ## 5.2.1
 
 ### Patch Changes

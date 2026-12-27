@@ -1,5 +1,28 @@
 # principles-disciple
 
+## 8.4.0
+
+### Minor Changes
+
+- 07416a9: Add the SPEC v0.7 native decision registration path across the three hosts, MCP, CLI, and Console. Assemble only V2 mode declarations, store trusted invocation provenance for idempotent registration, and read decisions with their original host identity and actual registration time. Retired V1 rows remain untouched and do not block new V2 registration. Preserve existing authorization, deterministic evidence validation, and the single correction-feedback ledger.
+
+### Patch Changes
+
+- a8985b4: Make every silent exit of the OpenClaw adaptive native-gap wrapper observable: each skipped turn now logs one bounded line (input-classifier unavailability carries a closed-set reason enum, invalid workspace config carries a fixed safe category and nextAction, placeholder session ids are named, and a wrapper exception carries a fixed safe category and an explicit degraded-to-Native note (no raw validator or exception text)). The flag-disabled state stays silent by design, mirroring the factory's existing 'disabled' readiness silence. Injection behavior is unchanged: every exit still returns undefined and the Native assembly continues.
+- 01b3be2: Let genuine current instructions without a native turn ID receive per-callback Adaptive advice on OpenClaw and WorkBuddy without manufacturing an admission identity. OpenClaw prepared context uses only local bounded applicability matching over authorized appendable Native gaps, never replacing an existing directive and falling back to Native when uncertain. Protect mixed and unidentified input from session score caching and remote background scoring while retaining Always-On tiers.
+- 5285f04: Use event-bound SQLite feedback as the sole correction-learning evidence and project current cue counts only within the authorized host scope. Retire the old per-term JSON TP/FP writer methods and the OpenClaw legacy recorder, including real-time and queued paths. Missing statistics are unavailable, not zero. Existing static cue weights and valid historical fields remain untouched; automatic UPDATE/REMOVE and capacity eviction stop, while ADD with room and explicit manual changes remain supported. Preserve true late-rowid verdicts only for the same authorized occurrence. Observer semantically evaluates existing input and proposes ADD; event-level Observer handles and validation-driven retirement remain separate work.
+- ae9047c: Keep ordinary OpenClaw Pain Inbox dispositions out of correction feedback statistics. Recover real classifier verdicts as before, and withdraw only an attested Inbox operation's previously misprojected batch contribution without changing independent or explicit Owner verdicts.
+  
+  The authorized OpenClaw correction cycle also repairs historical labels in bounded batches; scoped statistics stay unavailable while proven mislabels remain.
+- c010e0e: Prune 14 zero-caller dead exports from `@principles/core/principle-tree-ledger` (and their re-exports in `openclaw-plugin`) as Track P4-3a of `PLAN-PD-ARCH-SLIMDOWN-001`.
+- 4f558fd: Read saved diagnosis and reuse decisions without invoking the model again. A finished reuse no longer reports a missing new principle, and rereading does not consume a candidate. `pd pain retry`, the OpenClaw pain hook and the Codex worker recognise a candidate that waits on the Owner for any recorded reason (not only a reuse park) and show its own guidance instead of a bare degraded status.
+- dbb5245: Add a read-only, host-authorized feedback statistics projection for active cue identities. Use the same OpenClaw batch evidence reference for immediate delivery and crash recovery, reconciling the old alias only when the original durable confirmation proves the binding. Existing learning policy and pain routing are unchanged.
+- 31ff643: Use the existing state.db as the sole runtime principle ledger authority. Preserve admission, reuse evidence, Owner decision history, activation and recall contracts with native row transactions. Provide a one-time offline lossless migration through the standalone installer for existing workspaces instead of a permanent JSON fallback.
+  
+  Remove obsolete JSON file APIs LedgerFileAvailability, getLedgerFilePathPublic, readLedgerFileState and saveLedger. External readers use readLedgerState. Existing principle add/update/evidence/metrics operations retain their contract.
+  
+  For the first SQLite-only release, existing users close their relevant host applications and run the official signed standalone installer once. The installer verifies and migrates their existing data; users do not run maintenance scripts or delete files. Subsequent compatible updates use the normal update path.
+
 ## 8.3.1
 
 ### Patch Changes
