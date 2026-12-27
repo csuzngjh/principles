@@ -195,7 +195,7 @@ describe('schema-to-ledger standalone multi-workspace migration',()=>{
     expect(f.enabled()).toBe(false);
     m.markCommitIntent(); await m.completeAfterCommit();
     for(const w of f.workspaces) {
-      expect(fs.readdirSync(path.join(w,'.pd')).filter(n=>n.endsWith('.snapshot'))).toEqual([]);
+      expect(fs.readdirSync(path.join(w,'.pd')).filter(n=>n.startsWith('state.db.upgrade-004-'))).toEqual([]);
       const c=new SqliteConnection(w);expect(c.getDb().prepare('SELECT value FROM migration_fixture').get()).toEqual({value:'retained'});c.close();
     }
     expect(f.sources.every(source=>!fs.existsSync(source))).toBe(true);expect(f.enabled()).toBe(true);
@@ -211,7 +211,7 @@ describe('schema-to-ledger standalone multi-workspace migration',()=>{
     await m.rollbackSchema();await m.restoreScheduler();
     for(const w of f.workspaces) {
       expect(schemaUpgrade.inspectOfflineStateSchema(w)).toBe('new004');
-      expect(fs.readdirSync(path.join(w,'.pd')).filter(n=>n.endsWith('.snapshot'))).toEqual([]);
+      expect(fs.readdirSync(path.join(w,'.pd')).filter(n=>n.startsWith('state.db.upgrade-004-'))).toEqual([]);
     }
     expect(f.sources.every(source=>fs.existsSync(source))).toBe(true);expect(f.enabled()).toBe(true);
     const retry=f.make();await retry.prepare();await retry.stageSchema(f.workspaces,schemaUpgrade);retry.validateBeforeCommit();retry.markCommitIntent();await retry.completeAfterCommit();

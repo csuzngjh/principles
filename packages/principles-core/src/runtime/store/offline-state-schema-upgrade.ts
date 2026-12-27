@@ -84,7 +84,6 @@ export function inspectOfflineStateSchema(workspace: string): StateSchemaUpgrade
   try { return classify(db); } finally { db.close(); }
 }
 
-const OLD_COLUMNS = 'sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at';
 function upgradeOldTable(db: Database.Database): void {
   const schema = getExpectedStateBaselineSql();
   const requiredSql = (key: string): string => {
@@ -94,8 +93,8 @@ function upgradeOldTable(db: Database.Database): void {
   };
   db.exec('ALTER TABLE mode_declarations RENAME TO pd_mode_declarations_004');
   db.exec(requiredSql('table:mode_declarations'));
-  db.exec(`INSERT INTO mode_declarations (${OLD_COLUMNS}) SELECT ${OLD_COLUMNS} FROM pd_mode_declarations_004`);
-  const difference = db.prepare(`SELECT 1 FROM (SELECT ${OLD_COLUMNS} FROM pd_mode_declarations_004 EXCEPT SELECT ${OLD_COLUMNS} FROM mode_declarations) UNION ALL SELECT 1 FROM (SELECT ${OLD_COLUMNS} FROM mode_declarations EXCEPT SELECT ${OLD_COLUMNS} FROM pd_mode_declarations_004) LIMIT 1`).get();
+  db.exec(`INSERT INTO mode_declarations (sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at) SELECT sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at FROM pd_mode_declarations_004`);
+  const difference = db.prepare(`SELECT 1 FROM (SELECT sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at FROM pd_mode_declarations_004 EXCEPT SELECT sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at FROM mode_declarations) UNION ALL SELECT 1 FROM (SELECT sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at FROM mode_declarations EXCEPT SELECT sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_ids_json,scope_json,situation_class,waived_rule_id,cross_check_json,act_registry_version,actor_kind,recorded_at FROM pd_mode_declarations_004) LIMIT 1`).get();
   if (difference) throw new Error('State schema upgrade changed historical mode records.');
   // Preserve SQLite's integer high-water mark natively (even above JS safe
   // integer precision). The rename kept its old sqlite_sequence entry.

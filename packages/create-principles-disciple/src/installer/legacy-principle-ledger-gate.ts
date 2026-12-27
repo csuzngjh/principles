@@ -184,8 +184,13 @@ export class LegacyLedgerMaintenance {
   private cleanupSchemaSnapshots(): void {
     if (!this.record) return;
     for (const backup of this.record.schemaBackups ?? []) {
-      try { fs.unlinkSync(backup.path); }
-      catch (error) { if ((error as {code?: string}).code !== 'ENOENT') throw error; }
+      // SQLite backup verification can leave WAL/SHM sidecars even after its
+      // last readonly connection closes. These are precisely the installer-
+      // owned random snapshot's files, never the live state.db companions.
+      for (const suffix of ['-wal','-shm','-journal','']) {
+        try { fs.unlinkSync(backup.path + suffix); }
+        catch (error) { if ((error as {code?: string}).code !== 'ENOENT') throw error; }
+      }
     }
     this.save({...this.record, schemaBackups: [], schemaMutationStarted: false});
   }
