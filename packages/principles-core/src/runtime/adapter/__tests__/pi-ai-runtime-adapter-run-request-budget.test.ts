@@ -68,12 +68,12 @@ const DUMMY_KEY = 'offline-dummy-key-not-a-credential';
 
 const VALID_ACTION_JSON = JSON.stringify({ type: 'proceed' });
 
-function sseTextResponse(text: string): Response {
+function sseTextResponse(text: string, finishReason = 'stop'): Response {
   const chunks = [
     { choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] },
     { choices: [{ index: 0, delta: { content: text }, finish_reason: null }] },
     {
-      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
     },
   ];
@@ -156,6 +156,48 @@ describe('S6 characterization — one request per successful path', () => {
 
     expect(wire.requests).toHaveLength(1);
     expect(Value.Check(LearningLabActorActionV1Schema, output?.payload)).toBe(true);
+  });
+
+  it('tool request with one complete schema-valid JSON text result costs 1 actual wire request', async () => {
+    // Real pi-ai SSE parser + adapter, only transport replaced. A weak
+    // provider ignores required tool_choice and returns the answer directly.
+    wire.handler = () => sseTextResponse(VALID_ACTION_JSON);
+    const { adapter, events } = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+    const handle = await adapter.startRun(makeInput());
+    const output = await adapter.fetchOutput(handle.runId);
+
+    expect(wire.requests).toHaveLength(1);
+    expect(wire.requests[0]?.body).toMatchObject({ tool_choice: 'required' });
+    expect(wire.requests[0]?.body.response_format).toBeUndefined();
+    expect(Value.Check(LearningLabActorActionV1Schema, output?.payload)).toBe(true);
+    expect(output?.payload).toEqual({ type: 'proceed' });
+    expect(events.find((event) => event.eventType === 'output_path_chosen')?.payload).toMatchObject({ outputPath: 'tool_call_text' });
+    expect(events.some((event) => event.eventType === 'output_path_fallback')).toBe(false);
+    expect(events.find((event) => event.eventType === 'runtime_invocation_succeeded')?.payload).toMatchObject({
+      usage: { inputTokens: 10, outputTokens: 5 },
+    });
+  });
+
+  it.each([
+    { name: 'partial', response: () => sseTextResponse('{"type":') },
+    { name: 'invalid schema', response: () => sseTextResponse('{"type":"unknown"}') },
+    { name: 'multiple objects', response: () => sseTextResponse(VALID_ACTION_JSON + VALID_ACTION_JSON) },
+    { name: 'prose wrapper', response: () => sseTextResponse('Answer: ' + VALID_ACTION_JSON) },
+    { name: 'array', response: () => sseTextResponse('[' + VALID_ACTION_JSON + ']') },
+    { name: 'length even with parseable partial result', response: () => sseTextResponse(VALID_ACTION_JSON, 'length') },
+    { name: 'invalid tool arguments', response: () => sseToolCallResponse('record_learning_lab_actor_action', '{"type":"unknown"}') },
+  ])('tool request: $name still uses the existing JSON-mode fallback', async ({ response }) => {
+    wire.handler = () => wire.requests.length === 1 ? response() : sseTextResponse(VALID_ACTION_JSON);
+    const { adapter, events } = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+    const handle = await adapter.startRun(makeInput());
+    const output = await adapter.fetchOutput(handle.runId);
+
+    expect(wire.requests).toHaveLength(2);
+    expect(wire.requests[0]?.body.tool_choice).toBe('required');
+    expect(wire.requests[1]?.body.response_format).toMatchObject({ type: 'json_schema' });
+    expect(output?.payload).toEqual({ type: 'proceed' });
+    expect(events.find((event) => event.eventType === 'output_path_chosen')?.payload).toMatchObject({ outputPath: 'json_object_mode' });
+    expect(events.some((event) => event.eventType === 'output_path_fallback')).toBe(true);
   });
 
   it('json-schema path success costs 1 request', async () => {
@@ -398,6 +440,26 @@ function makeDiagInput(): StartRunInput {
 }
 
 describe('D-01 — nested optional object shape and repair feedback', () => {
+  it('one complete text response on the tool request validates Stage A then strips modeled lineage', async () => {
+    const synthetic = {
+      valid: true, diagnosisId: 'synthetic-diag', taskId: 'untrusted-task',
+      summary: 'synthetic summary',
+      causalChain: [],
+      rootCause: 'Design: synthetic root cause.',
+      rootCauseCategory: 'Design', evidence: [], confidence: 0.9,
+    };
+    wire.handler = () => sseTextResponse(JSON.stringify(synthetic));
+    const { adapter, events } = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+    const handle = await adapter.startRun(makeDiagInput());
+    const output = await adapter.fetchOutput(handle.runId);
+
+    expect(wire.requests).toHaveLength(1);
+    const { taskId: _taskId, ...expected } = synthetic;
+    expect(output?.payload).toEqual(expected);
+    expect(output?.payload).not.toHaveProperty('taskId');
+    expect(events.find((event) => event.eventType === 'output_path_chosen')?.payload).toMatchObject({ outputPath: 'tool_call_text' });
+  });
+
   it('the Stage A prompt advertises every sub-field the validator enforces on intentTension', async () => {
     // The production Stage A prompt builder is the boundary that actually
     // carries the schema description to the model.
