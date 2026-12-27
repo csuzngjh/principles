@@ -4254,6 +4254,7 @@
         "scopeNote": "统计仅涵盖进入模式登记的关键决策",
         "empty": "近 7 天暂无模式登记决策记录。",
         "unavailable": "近 7 天模式决策依据摘要暂不可用。",
+        "unreadableSessions": "窗口内有 {{count}} 个会话的声明无法读取，未计入统计。",
         "declarations": "共登记 {{count}} 次",
         "consistencyRate": "可核对一致率 {{rate}}（{{consistent}}/{{checkable}}）",
         "noCheckable": "暂无可核对记录",

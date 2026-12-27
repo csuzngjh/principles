@@ -354,9 +354,11 @@ function parseDecisionBasisSummary(value: unknown): DecisionBasisSummaryView | n
   const consistentCount = finiteNumber(value.consistentCount);
   const mismatchCount = finiteNumber(value.mismatchCount);
   const tensionCount = finiteNumber(value.tensionCount);
+  const unreadableSessionCount = finiteNumber(value.unreadableSessionCount);
   if (
     windowDays === null || windowSince === null || totalDeclarations === null
     || checkableCount === null || consistentCount === null || mismatchCount === null || tensionCount === null
+    || unreadableSessionCount === null
   ) {
     return null;
   }
@@ -384,6 +386,7 @@ function parseDecisionBasisSummary(value: unknown): DecisionBasisSummaryView | n
     mismatchCount,
     tensionCount,
     consistentRate: finiteNumber(value.consistentRate),
+    unreadableSessionCount,
     byPrinciple,
   };
 }

@@ -159,6 +159,8 @@ export interface DecisionBasisSummary {
   readonly tensionCount: number;
   /** null when checkableCount === 0 so the UI never invents a fake 0%. */
   readonly consistentRate: number | null;
+  /** Sessions in the window whose declarations could not be read; none of their declarations is counted. */
+  readonly unreadableSessionCount: number;
   readonly byPrinciple: readonly DecisionBasisPrincipleSummary[];
 }
 
@@ -322,6 +324,7 @@ function emptyDecisionBasisSummary(windowSince: string): DecisionBasisSummary {
     mismatchCount: 0,
     tensionCount: 0,
     consistentRate: null,
+    unreadableSessionCount: 0,
     byPrinciple: [],
   };
 }
@@ -908,6 +911,7 @@ export class RulePolicyConsoleModel {
       let consistentCount = 0;
       let mismatchCount = 0;
       let tensionCount = 0;
+      let unreadableSessionCount = 0;
       const byPrinciple = new Map<string, {
         principleId: string;
         displayLabel: string;
@@ -922,7 +926,20 @@ export class RulePolicyConsoleModel {
         const projectWorkspacePath = typeof keyRow.project_workspace_path === 'string' ? keyRow.project_workspace_path : '';
         const hostSessionId = typeof keyRow.host_session_id === 'string' ? keyRow.host_session_id : '';
         if (hostKind === '' || projectWorkspacePath === '' || hostSessionId === '') continue;
-        const records = declarationStore.listForSession(hostKind, projectWorkspacePath, hostSessionId);
+        let records: ReturnType<SqliteModeDeclarationStore['listForSession']>;
+        try {
+          records = declarationStore.listForSession(hostKind, projectWorkspacePath, hostSessionId);
+        } catch (error: unknown) {
+          // One unreadable session (for example one that still holds a pre-V2 row) must not take the
+          // whole window down. Its declarations are excluded, and the summary says how many were.
+          unreadableSessionCount += 1;
+          pushUnavailableOnce(unavailable, {
+            area: `declarations (${hostKind}:${hostSessionId})`,
+            reason: errorText(error),
+            nextAction: 'Inspect mode declaration storage for this session; its declarations are not part of the 7-day summary.',
+          });
+          continue;
+        }
         for (let index = 0; index < records.length; index += 1) {
           const record = records[index];
           if (record === undefined || record.recordKind !== 'declaration' || record.recordedAt < windowSince) continue;
@@ -997,6 +1014,7 @@ export class RulePolicyConsoleModel {
         mismatchCount,
         tensionCount,
         consistentRate: checkableCount === 0 ? null : consistentCount / checkableCount,
+        unreadableSessionCount,
         byPrinciple: [...byPrinciple.values()].sort((left, right) => (
           right.citationCount !== left.citationCount
             ? right.citationCount - left.citationCount
@@ -1018,7 +1036,6 @@ export class RulePolicyConsoleModel {
     const unavailable: RulePolicyOverview['unavailable'][number][] = [];
     const strictness = this.strictness();
     if (!fs.existsSync(path.join(this.workspaceDir, '.pd', 'state.db'))) {
-      const windowSince = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
       unavailable.push({ area: 'policy activations', reason: 'state.db missing', nextAction: 'Initialize or repair this PD workspace before interpreting rule-policy evidence.' });
       return {
         generatedAt: now.toISOString(),
@@ -1028,7 +1045,8 @@ export class RulePolicyConsoleModel {
         recentJudgments: [],
         sessions: [],
         factRequests: [],
-        decisionBasisSummary: emptyDecisionBasisSummary(windowSince),
+        // Nothing was read, so a zero-count summary would be an invented fact.
+        decisionBasisSummary: null,
         unavailable,
       };
     }

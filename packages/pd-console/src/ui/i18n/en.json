@@ -4254,6 +4254,7 @@
         "scopeNote": "Covers only key decisions recorded via mode declarations",
         "empty": "No mode declaration decisions recorded in the past 7 days.",
         "unavailable": "7-day decision basis summary is currently unavailable.",
+        "unreadableSessions": "{{count}} session(s) in this window could not be read; their declarations are not included.",
         "declarations": "{{count}} declaration(s)",
         "consistencyRate": "Checkable consistency {{rate}} ({{consistent}}/{{checkable}})",
         "noCheckable": "No checkable declarations yet",
