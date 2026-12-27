@@ -160,10 +160,10 @@ export interface ModeDeclarationV2 {
 `packages/principles-core/src/runtime/internalization/rule-policy/policy-messages.ts` 存在 `MAX_MESSAGE_CHARS = 3000` 硬上限及 `LEVELS` 阶梯裁剪机制，且 `skeletonJson()` 与 `SITUATION_ZH_FORMAT` / `SITUATION_EN_FORMAT`（L1054–1083）两处均硬编码了 `version: 1`：
 1. 两处模板均升级为 `"version": 2` 并纳入 `decisionBasis` 骨架。
 2. 在 `LEVELS` 三档骨架缩减中的保留策略：
-   - `full` 档：展示 `{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}` 及可选字段说明；
+   - `full` 档：展示 `{"principles":[{"principleId":"<id>"}],"rationale":"<10-500 chars>"}`；可选字段（`overridden` / `conflictResolution` / `readOnly`）的说明由引导消息承担，不列入拦截消息骨架——骨架增量不得把常规长度的英文拦截文本挤出 `full` 档（第一档缩减会丢弃各步骤的“不要”清单，其中含 NG6 的审批护栏）；
    - `fields` 档：展示 `{"principles":[],"rationale":"..."}`（确保必填键不丢失）；
    - `keys` 档：顶层键列表包含 `decisionBasis`。
-3. 单测须验证所有 5 种预设模式在 3 档缩减下均不超过 `MAX_MESSAGE_CHARS` 且生成合法 JSON 示例。
+3. 单测须验证所有 5 种预设模式在 3 档缩减下均不超过 `MAX_MESSAGE_CHARS` 且生成合法 JSON 示例，并锁定常规长度的中英文拦截文本仍渲染在 `full` 档（两组“不要”清单俱在）。
 
 ---
 

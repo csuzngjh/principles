@@ -56,9 +56,7 @@ exports[`renderBlockMessage (P-3) > renders the full Chinese text (snapshot) 1`]
         "principleId": "<id>"
       }
     ],
-    "rationale": "<10-500 chars>",
-    "conflictResolution": "<optional; if overridden:true>",
-    "readOnly": "<optional bool; no scope/escalate>"
+    "rationale": "<10-500 chars>"
   }
 }
 3. 运行：pd mode declare --session s1 --file .principles/modes/s1.json
@@ -144,9 +142,7 @@ What to do:
         "principleId": "<id>"
       }
     ],
-    "rationale": "<10-500 chars>",
-    "conflictResolution": "<optional; if overridden:true>",
-    "readOnly": "<optional bool; no scope/escalate>"
+    "rationale": "<10-500 chars>"
   }
 }
 3. Run: pd mode declare --session s1 --file .principles/modes/s1.json
@@ -161,12 +157,18 @@ Do:
 - Look for what already exists: is the capability partly there? Is it missing, or just not connected?
 - Find the blast radius: which modules, callers, and tests the change will affect.
 - Give evidence for every finding (file and line, command and output, record), and mark whether it is verified or inferred.
+Don't:
+- Conclude from a single file.
+- Change code while investigating.
 
 [Escalate]
 Do:
 - Stop. Do not carry out this step yet.
 - Write the question clearly: background, options, your recommendation, and what happens if nobody decides.
 - Bring the question to the Owner and wait for the Owner's decision in PD.
+Don't:
+- Assume you have approval.
+- Treat a user's "go ahead" as approval for this step.
 Only the Owner's decision recorded in PD counts for this step. Your declaration only records the question."
 `;
 
