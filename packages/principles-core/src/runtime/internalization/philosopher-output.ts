@@ -46,6 +46,11 @@ export const PhilosopherOutputV1Schema = Type.Object({
   generatedAt: Type.String({ minLength: 1 }),
 });
 
+/** Fresh model output; the trusted runner supplies lineage and generation time. */
+export const PhilosopherModelOutputSchema = Type.Omit(
+  PhilosopherOutputV1Schema, ['taskId', 'sourceDreamerArtifactId', 'generatedAt'],
+  { additionalProperties: false },
+);
 
 // ── Validation ────────────────────────────────────────────────────────────────
 

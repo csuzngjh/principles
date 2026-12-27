@@ -70,12 +70,11 @@ async function seed(manager: RuntimeStateManager, revisionCount = 0) {
     maxAttempts: 3, diagnosticJson: diagnostic([SCRIBE]) });
 }
 
-function output(marker: string): ScribeOutputV1 {
-  return { taskId: SCRIBE, sourcePhilosopherArtifactId: PHILOSOPHER_ART,
+function output(marker: string): Omit<ScribeOutputV1, 'taskId' | 'sourcePhilosopherArtifactId' | 'sourceTrace' | 'generatedAt'> {
+  return {
     principleDraft: { title: marker, statement: marker, rationale: 'Confirmed notes prevent stale scheduling',
       applicability: ['Scheduling updates'], antiPatterns: ['Reusing stale notes'], confidence: 0.9 },
-    sourceTrace: { philosopherArtifactId: PHILOSOPHER_ART, dreamerArtifactId: DREAMER_ART },
-    risks: [], generatedAt: new Date().toISOString(),
+    risks: [],
     intentContract: { ownerIntent: 'Protect the confirmed schedule', targetBehavior: 'Use confirmed scheduling notes',
       forbiddenBehavior: 'Reuse stale notes', evidenceSource: 'The source Philosopher candidate',
       validationExpectation: 'Prefer the most recently confirmed scheduling note' },
@@ -181,6 +180,13 @@ it.each([
     cold = await open(temp);
     expect(await cold.getTask(SCRIBE)).toEqual(winnerTask);
     expect(await cold.piArtifactStore.listBySourceTaskId(SCRIBE)).toEqual(winnerArtifacts);
+    const persisted = winnerArtifacts[0];
+    if (!persisted) throw Error('missing durable scribe artifact');
+    expect(JSON.parse(persisted.contentJson)).toMatchObject({
+      ...output(WINNING_WRITER), taskId: SCRIBE, sourcePhilosopherArtifactId: PHILOSOPHER_ART,
+      sourceTrace: { philosopherArtifactId: PHILOSOPHER_ART, dreamerArtifactId: DREAMER_ART },
+      generatedAt: expect.any(String),
+    });
     expect(await cold.runStore.getRun(staleRun)).toEqual(oldRun);
     expect(retryA).not.toHaveBeenCalled();
     const inert = new TestDoubleRuntimeAdapter();

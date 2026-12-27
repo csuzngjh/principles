@@ -46,7 +46,7 @@ function scribeOutput(intentContract: unknown): Record<string, unknown> {
 
 describe('Scribe prompt — strategic block is mode-gated', () => {
   it('prompt contract version was bumped for the V2 surface', () => {
-    expect(SCRIBE_PROMPT_CONTRACT_VERSION).toBe('scribe-output-v1.prompt.v11');
+    expect(SCRIBE_PROMPT_CONTRACT_VERSION).toBe('scribe-output-v1.prompt.v12');
   });
 
   it('flag off: the instruction is byte-identical to the pre-SIA contract', () => {

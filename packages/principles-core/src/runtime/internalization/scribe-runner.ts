@@ -1396,8 +1396,11 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
     // sourceDreamerArtifactId, `sourceTrace.dreamerArtifactId` is now echo-
     // corrected the same way (a wrong/absent copy used to strand the dreamer
     // lineage: artificer's resolveDreamerContext silently lost the five
-    // dreamer dimensions). Without an authoritative value the field stays
-    // untouched (pre-PRI-508 flows).
+    // dreamer dimensions). A fresh model no longer emits these fields.
+    // Without an authoritative dreamer value, omit it instead of trusting an echo.
+    const record = untrustedOutput !== null && typeof untrustedOutput === 'object' && !Array.isArray(untrustedOutput)
+      ? untrustedOutput as Record<string, unknown> : undefined;
+    const hadTrace = record !== undefined && Object.hasOwn(record, 'sourceTrace');
     const dreamerTraceFields =
       _context.sourceDreamerArtifactId !== undefined
         ? [{ field: 'dreamerArtifactId', authoritativeValue: _context.sourceDreamerArtifactId }]
@@ -1415,8 +1418,16 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
         ],
       },
     });
-    if (correctedFields.length > 0) {
-      this.emitEvent('lineage_echo_corrected', taskId, { correctedFields });
+    const trace = record?.sourceTrace;
+    if (_context.sourceDreamerArtifactId === undefined && trace !== null && typeof trace === 'object'
+      && !Array.isArray(trace) && Object.hasOwn(trace, 'dreamerArtifactId')) {
+      Reflect.deleteProperty(trace, 'dreamerArtifactId');
+      correctedFields.push('sourceTrace.dreamerArtifactId');
+    }
+    // A missing trace is now the expected model contract, not an echo error.
+    const unexpectedCorrections = correctedFields.filter(field => field !== 'sourceTrace' || hadTrace);
+    if (unexpectedCorrections.length > 0) {
+      this.emitEvent('lineage_echo_corrected', taskId, { correctedFields: unexpectedCorrections });
     }
     if (normalizeStringEncodedIntentContract(untrustedOutput)) {
       this.emitEvent('intent_contract_string_normalized', taskId, {});
