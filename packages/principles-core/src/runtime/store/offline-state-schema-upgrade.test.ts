@@ -45,7 +45,7 @@ function seeded(kind: 'old004'|'new004'|'current'): string {
     db.exec('DROP TABLE mode_declarations');
     db.exec(OLD_TABLE);
     const baseline = getExpectedStateBaselineSql();
-    for (const name of ['index:idx_mode_declarations_session','trigger:mode_declarations_no_delete','trigger:mode_declarations_no_update']) db.exec(baseline.get(name)!);
+    for (const name of ['index:idx_mode_declarations_session','trigger:mode_declarations_no_delete','trigger:mode_declarations_no_update']) { const sql=baseline.get(name); if(!sql)throw new Error(`Missing fixture ${name}`); db.exec(sql); }
     db.exec(OLD_TRIGGER);
   }
   db.exec("INSERT INTO mode_declarations(sequence,record_kind,host_kind,project_workspace_path,host_session_id,revision,content_json,content_digest,act_registry_version,actor_kind,recorded_at) VALUES (5,'declaration','codex','project','session',1,'{}','abc',1,'host_agent','2026-12-01T00:00:00Z'); UPDATE sqlite_sequence SET seq=100 WHERE name='mode_declarations';");

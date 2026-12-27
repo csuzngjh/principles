@@ -396,13 +396,14 @@ export async function install(
 
   let packagedMigration: LedgerMaintenancePorts['migrate'] | undefined;
   const maintenance = needsLedgerMaintenance ? new LegacyLedgerMaintenance(getPdDir(), ledgerGate.ok ? [] : ledgerGate.pendingWorkspaces, {
+    schemaWorkspaces: ledgerGate.workspaces,
     scheduler: (op) => runServiceHostCli(getPdDir(), ['service', op]),
     scan: () => scanLegacyLedgerWriters(),
     migrate: (workspace, migrationMode) => {
       if (!packagedMigration) throw new Error('Packaged ledger migration unavailable.');
       return packagedMigration(workspace, migrationMode);
     },
-  }, ledgerGate.workspaces) : undefined;
+  }) : undefined;
   try {
     if (maintenance) {
       try {
@@ -591,7 +592,7 @@ export async function install(
     let schemaRestoreFailure: string | undefined;
     if (maintenance?.hasSchemaChanges && !childUnconfirmed && !probeHadJoinFailure) {
       try { await maintenance.rollbackSchema(); }
-      catch (error) { schemaRestoreFailure = String(error); }
+      catch (rollbackError) { schemaRestoreFailure = String(rollbackError); }
     }
     if (childUnconfirmed || probeHadJoinFailure || schemaRestoreFailure !== undefined) {
       // I-4 (SPEC v1.2 §17): an unconfirmed probe child forbids destructive

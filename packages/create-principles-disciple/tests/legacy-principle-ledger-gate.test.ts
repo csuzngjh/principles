@@ -179,7 +179,7 @@ function multiWorkspaceFixture() {
       return cutoverOfflinePrincipleLedger(w,mode);
     },
   };
-  return {pdHome,workspaces,sources, make:()=>new LegacyLedgerMaintenance(pdHome,workspaces,ports,workspaces), enabled:()=>enabled, failConfirm:()=>{failConfirm=true;}, recover:()=>{failConfirm=false;}};
+  return {pdHome,workspaces,sources, make:()=>new LegacyLedgerMaintenance(pdHome,workspaces,{...ports,schemaWorkspaces:workspaces}), enabled:()=>enabled, failConfirm:()=>{failConfirm=true;}, recover:()=>{failConfirm=false;}};
 }
 describe('schema-to-ledger standalone multi-workspace migration',()=>{
   it('discovers existing 004 even with no JSON and no manual repair',()=>{

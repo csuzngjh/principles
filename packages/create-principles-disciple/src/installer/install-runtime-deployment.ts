@@ -338,7 +338,7 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     // rc-9: surface failure — do not silently swallow.
     // Non-fatal: the runtime-chain probe and runtime hooks will surface DB issues.
     const initWarn = runtimeInitFailure(err);
-    if (context.ledgerMaintenance) throw new Error(`PD runtime initialization failed: ${initWarn}`);
+    if (context.ledgerMaintenance) throw new Error(`PD runtime initialization failed: ${initWarn}`, {cause: err});
     logger.warn(`pd runtime init failed (non-fatal): ${initWarn}`);
   }
   stepIndex++;

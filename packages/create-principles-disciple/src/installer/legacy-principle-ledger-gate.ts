@@ -89,6 +89,7 @@ export function inspectLegacyLedgerUpgrade(input: {
 
 /** Only used by the standalone maintenance installer, never by runtime. */
 export interface LedgerMaintenancePorts {
+  schemaWorkspaces?: readonly string[];
   scheduler(op: 'status' | 'disable' | 'enable'): Promise<{ ok: boolean; detail?: string; registered?: boolean | null; enabled?: boolean | null }>;
   scan(): { ok: boolean; writerPids: readonly number[] };
   migrate(workspace: string, mode: 'dry-run' | 'confirmOffline'): { ok: boolean };
@@ -127,8 +128,10 @@ export function assertLedgerWritersStopped(ports: Pick<LedgerMaintenancePorts, '
 export class LegacyLedgerMaintenance {
   private record: MaintenanceRecord | undefined;
   private readonly marker: string;
-  constructor(private readonly pdHome: string, private readonly workspaces: readonly string[], private readonly ports: LedgerMaintenancePorts, private readonly allWorkspaces = workspaces) {
+  private readonly allWorkspaces: readonly string[];
+  constructor(private readonly pdHome: string, private readonly workspaces: readonly string[], private readonly ports: LedgerMaintenancePorts) {
     this.marker = markerPath(pdHome);
+    this.allWorkspaces = ports.schemaWorkspaces ?? workspaces;
   }
   get committed(): boolean { return this.record?.committed === true || this.record?.forwardOnly === true; }
   get ownsRecord(): boolean { return this.record !== undefined; }
