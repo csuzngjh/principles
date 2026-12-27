@@ -195,7 +195,7 @@ function validateDecisionBasis(
         if (checkedId !== null) {
           const normalized = normalizePrincipleId(checkedId);
           if (seenIds.has(normalized)) {
-            errors.push({ path: `${entryPath}.principleId`, message: `duplicate principleId "${normalized}"` });
+            errors.push({ path: `${entryPath}.principleId`, message: 'duplicate principleId' });
           } else {
             seenIds.add(normalized);
             principleId = normalized;

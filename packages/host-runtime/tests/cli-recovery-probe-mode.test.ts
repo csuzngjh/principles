@@ -83,7 +83,11 @@ describe('probeCliModeDeclare', () => {
     expect(result).toEqual({ capabilityId: 'mode_declare', channel: 'cli', ok: true, workspaceMatched: true });
     const [call] = fake.calls;
     expect(call?.args.slice(0, 2)).toEqual(['mode', 'declare']);
-    expect(JSON.parse(call?.declarationAtSpawn ?? 'null')).toMatchObject({ version: 1, mode: 'plan' });
+    expect(JSON.parse(call?.declarationAtSpawn ?? 'null')).toMatchObject({
+      version: 2,
+      mode: 'plan',
+      decisionBasis: { principles: [], rationale: 'Synthetic probe declaration: no PD principle grounds it and nothing is recorded.' },
+    });
     const project = call?.args[call.args.indexOf('--project') + 1] ?? '';
     expect(project).not.toBe(WORKSPACE);
     expect(existsSync(project)).toBe(false);

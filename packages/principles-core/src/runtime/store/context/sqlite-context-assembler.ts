@@ -657,39 +657,44 @@ export class SqliteContextAssembler implements ContextAssembler {
 
     // SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 §4.3: attach optional read-only
     // time-isolated decision-chain evidence when the host port is wired.
-    // Never mutates conversationWindow; uses the validated decisionBoundaryAt
-    // (or task creation time when uncorroborated) so post-correction boundaries
-    // never leak into the reader.
+    // Never mutates conversationWindow; requires a validated decisionBoundaryAt
+    // and never falls back to task createdAt so post-decision records cannot leak.
     let decisionChainEvidence: DiagnosticianContextPayload['decisionChainEvidence'];
-    const evidenceDecisionPointAt = decisionBoundaryAt ?? dt.createdAt;
     if (
       !unresolvedMcpTarget
       && this.decisionChainEvidenceReader !== undefined
       && typeof dt.sessionIdHint === 'string'
       && dt.sessionIdHint.length > 0
       && dt.workspaceDir !== '<unknown>'
-      && parseIsoTimestampMs(evidenceDecisionPointAt) !== null
     ) {
-      try {
-        const rawEvidence = this.decisionChainEvidenceReader.readForDecisionPoint({
-          ...(diagnosisTarget.hostKind !== undefined ? { hostKind: diagnosisTarget.hostKind } : {}),
-          projectWorkspacePath: dt.workspaceDir,
-          hostSessionId: dt.sessionIdHint,
-          decisionPointAt: evidenceDecisionPointAt,
-        });
-        if (rawEvidence !== undefined) {
-          if (Value.Check(DecisionChainDiagnosisEvidenceSchema, rawEvidence)) {
-            decisionChainEvidence = rawEvidence;
-          } else {
-            ambiguityNotes.push(
-              'decision_chain_evidence_invalid: reader returned payload that did not match DecisionChainDiagnosisEvidenceSchema; omitted',
-            );
-          }
-        }
-      } catch (err) {
+      if (decisionBoundaryAt === undefined || parseIsoTimestampMs(decisionBoundaryAt) === null) {
         ambiguityNotes.push(
-          `decision_chain_evidence_unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          decisionBoundaryAt === undefined
+            ? 'decision_chain_evidence_omitted: decisionBoundaryAt is unavailable; refusing to use task createdAt as decision time'
+            : 'decision_chain_evidence_omitted: decisionBoundaryAt is not a valid ISO timestamp; refusing to use task createdAt as decision time',
         );
+      } else {
+        try {
+          const rawEvidence = this.decisionChainEvidenceReader.readForDecisionPoint({
+            ...(diagnosisTarget.hostKind !== undefined ? { hostKind: diagnosisTarget.hostKind } : {}),
+            projectWorkspacePath: dt.workspaceDir,
+            hostSessionId: dt.sessionIdHint,
+            decisionPointAt: decisionBoundaryAt,
+          });
+          if (rawEvidence !== undefined) {
+            if (Value.Check(DecisionChainDiagnosisEvidenceSchema, rawEvidence)) {
+              decisionChainEvidence = rawEvidence;
+            } else {
+              ambiguityNotes.push(
+                'decision_chain_evidence_invalid: reader returned payload that did not match DecisionChainDiagnosisEvidenceSchema; omitted',
+              );
+            }
+          }
+        } catch (err) {
+          ambiguityNotes.push(
+            `decision_chain_evidence_unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
     }
 

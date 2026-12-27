@@ -246,7 +246,7 @@ describe('RulePolicyGovernancePanel', () => {
     expect(screen.getByTestId('causal-actions-sess-1-3').querySelectorAll('a, button').length).toBeLessThanOrEqual(2);
   });
 
-  it('keeps viewOverriddenPrinciple on mismatch + tension + associated rule and calls real label APIs', async () => {
+  it('keeps viewOverriddenPrinciple on mismatch + tension + associated rule and only submits /labels/missed for violating calls', async () => {
     const baseConsistency = {
       derivedPosture: 'scoped_write',
       windowActionCount: 4,
@@ -280,12 +280,12 @@ describe('RulePolicyGovernancePanel', () => {
               hasPrincipleTension: true,
               mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/other.ts', createdAt: '2026-01-01T00:01:30Z', reason: 'write_out_of_scope' },
             },
+            mismatchToolCallId: 55,
             hasAssociatedRule: true,
             associatedRuleLineageId: 'lin-1',
             associatedActivationId: 'act-1',
             associatedDecisionId: 'dec-block-1',
             associatedArtifactId: 'art-1',
-            associatedDecisionBlockEligible: true,
           },
           {
             recordKind: 'declaration', revision: 2, recordedAt: '2026-01-01T00:02:00Z',
@@ -301,19 +301,17 @@ describe('RulePolicyGovernancePanel', () => {
               hasPrincipleTension: false,
               mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/b.ts', createdAt: '2026-01-01T00:02:30Z', reason: 'write_out_of_scope' },
             },
-            mismatchToolCallId: 77,
             hasAssociatedRule: true,
             associatedRuleLineageId: 'lin-2',
-            associatedDecisionId: 'dec-remind-2',
+            associatedDecisionId: 'dec-prior-block-2',
             associatedArtifactId: 'art-2',
-            associatedDecisionBlockEligible: false,
           },
         ],
       }],
     }) });
 
     renderPanel();
-    // rev 1: mismatch + tension + overridden known + eligible decision -> [viewOverriddenPrinciple, labelDeviation(/labels/decision)]
+    // rev 1: mismatch + tension + overridden known + artifactId + mismatchToolCallId -> [viewOverriddenPrinciple, labelDeviation(/labels/missed)]
     const rev1Actions = await screen.findByTestId('causal-actions-sess-lbl-1');
     expect(rev1Actions.querySelectorAll('a, button').length).toBe(2);
     expect(screen.getByTestId('causal-action-principle-sess-lbl-1').getAttribute('href')).toBe('/principles/p-ovr');
@@ -321,20 +319,18 @@ describe('RulePolicyGovernancePanel', () => {
     expect(rev1LabelBtn.tagName).toBe('BUTTON');
     fireEvent.click(rev1LabelBtn);
     await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith(
-      '/labels/decision',
-      expect.objectContaining({ decisionId: 'dec-block-1', label: 'correct_block' }),
+      '/labels/missed',
+      expect.objectContaining({ sessionId: 'sess-lbl', artifactId: 'art-1', toolCallId: 55 }),
     ));
+    expect(vi.mocked(mutateRulePolicy)).not.toHaveBeenCalledWith(
+      '/labels/decision',
+      expect.anything(),
+    );
 
-    // rev 2: mismatch + non-eligible decision + mismatchToolCallId -> deep link uses ruleLineageId fallback + /labels/missed
+    // rev 2: mismatch + prior associatedDecisionId WITHOUT mismatchToolCallId -> omit deviation button (never auto-confirm prior block!)
     const rev2RuleLink = screen.getByTestId('causal-action-rule-sess-lbl-2');
     expect(rev2RuleLink.getAttribute('href')).toBe('/activation?ruleLineageId=lin-2');
-    const rev2LabelBtn = screen.getByTestId('causal-action-deviation-sess-lbl-2');
-    expect(rev2LabelBtn.tagName).toBe('BUTTON');
-    fireEvent.click(rev2LabelBtn);
-    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith(
-      '/labels/missed',
-      expect.objectContaining({ sessionId: 'sess-lbl', artifactId: 'art-2', toolCallId: 77 }),
-    ));
+    expect(screen.queryByTestId('causal-action-deviation-sess-lbl-2')).toBeNull();
   });
 
   it('links reviewAssociatedRule to ?activationId= when associatedActivationId is present', async () => {

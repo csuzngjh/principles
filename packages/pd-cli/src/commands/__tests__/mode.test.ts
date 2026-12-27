@@ -1526,6 +1526,26 @@ describe('pd mode declare — V2 decisionBasis and principle cross-check (SPEC v
     expect(rowCount()).toBe(0);
   });
 
+  it('does not echo a duplicate secret-like principleId in JSON or text refusal output', async () => {
+    const secretLikeId = 'sk-proj-duplicateSecretValue9876543210';
+    const dupDecl = scopeDeclaration({}, {
+      principles: [{ principleId: secretLikeId }, { principleId: secretLikeId }],
+      rationale: 'Testing duplicate secret-like principleId does not leak in errors.',
+    });
+    const file = writeDeclaration('dup-secret-id.json', dupDecl);
+    const asJson = await run(declareArgs(file, ['--json']));
+    const parsed = strictJson(asJson);
+    expect(asJson.exitCode).toBe(1);
+    expect(parsed).toMatchObject({ status: 'refused', reason: 'declaration_schema_invalid' });
+    expect(JSON.stringify(parsed)).not.toContain(secretLikeId);
+
+    const asText = await run(declareArgs(file));
+    expect(asText.exitCode).toBe(1);
+    expect(asText.stdout.join('\n')).not.toContain(secretLikeId);
+    expect(asText.stderr.join('\n')).not.toContain(secretLikeId);
+    expect(rowCount()).toBe(0);
+  });
+
   it('keeps content_digest invariant when cross_check_json changes for the same V2 declaration', async () => {
     const decl = scopeDeclaration({}, {
       principles: [{ principleId: ACTIVE_UUID }],
