@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RecoveryCapabilityEvidence } from '@principles/core/runtime';
+import type { ModeDeclarationV2 } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 /**
  * SPEC-RULECODE-HOST-PROMOTION-001 review round 4 (P1): per-capability
@@ -209,13 +210,21 @@ export async function probeCliDeactivateDryRun(options: CliRecoveryProbeOptions)
   return capability('rulecode_deactivate', { channel: 'cli', ok: true, workspaceMatched: true });
 }
 
-/** A declaration `pd mode declare` accepts; the probe never gets as far as recording it. */
+/**
+ * A declaration `pd mode declare` accepts; the probe never gets as far as recording it.
+ * Typed against the current contract so a later required field fails this build instead of
+ * turning the probe into a false "mode_declare unreachable" (which fails emergency_controls).
+ */
 const MODE_PROBE_DECLARATION = JSON.stringify({
-  version: 1,
+  version: 2,
   situation: { class: 'substantial', reason: 'recovery reachability probe' },
   mode: 'plan',
   acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] } },
-});
+  decisionBasis: {
+    principles: [],
+    rationale: 'Synthetic probe declaration: no PD principle grounds it and nothing is recorded.',
+  },
+} satisfies ModeDeclarationV2);
 const MODE_PROBE_REASON = 'recovery reachability probe, nothing is recorded';
 
 /**

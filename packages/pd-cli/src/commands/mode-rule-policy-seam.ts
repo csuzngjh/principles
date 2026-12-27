@@ -20,11 +20,11 @@
  * evaluation fault on every call.
  */
 import { SqliteConnection } from '@principles/core/runtime';
-import type { validateModeDeclarationV1 } from '@principles/core/runtime/internalization/rule-policy-modes';
+import type { validateModeDeclarationV2 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { loadActivePolicies, type ActivePolicy } from '@principles/host-runtime/rule-policy-active';
 
 /** Follow-up question ids per act that the active rules require; undefined means none. */
-export type RequiredCustomCheckIds = Parameters<typeof validateModeDeclarationV1>[1]['requiredCustomCheckIds'];
+export type RequiredCustomCheckIds = Parameters<typeof validateModeDeclarationV2>[1]['requiredCustomCheckIds'];
 
 export interface WaiverPolicy {
   /** What the rule asks for, in the words shown to the host in the waiver result (P-10). */

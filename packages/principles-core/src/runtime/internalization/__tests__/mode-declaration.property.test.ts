@@ -2,7 +2,7 @@
  * Property 4: mode declaration registration validation, round trip and
  * path confinement.
  *
- * For any valid ModeDeclarationV1, serialize-then-validate yields a deeply
+ * For any valid ModeDeclarationV2, serialize-then-validate yields a deeply
  * equal object. For any single-point mutation (unknown top-level field,
  * illegal situation.class, over-long mode, empty acts, act id outside the
  * registry, broken act output, total size above 32KB, `__proto__` keys) the
@@ -21,7 +21,7 @@ import fc from 'fast-check';
 import {
   MODE_DECLARATION_MAX_BYTES,
   isDeclarationFilePath,
-  validateModeDeclarationV1,
+  validateModeDeclarationV2,
   type ModeDeclarationContext,
 } from '../rule-policy/mode-declaration.js';
 
@@ -117,14 +117,21 @@ const actsArb: fc.Arbitrary<Rec> = fc
   )
   .map((entries) => Object.fromEntries(entries));
 
+const decisionBasisArb: fc.Arbitrary<Rec> = fc.record({
+  principles: fc.uniqueArray(fc.constantFrom('p-1', 'p-2', 'p-3', 'p-4'), { minLength: 0, maxLength: 4 })
+    .map((ids) => ids.map((principleId) => ({ principleId }))),
+  rationale: fc.integer({ min: 10, max: 40 }).map((n) => 'r'.repeat(n)),
+});
+
 const declarationArb: fc.Arbitrary<Rec> = fc.record({
-  version: fc.constant(1),
+  version: fc.constant(2),
   situation: fc.record({
     class: fc.constantFrom('routine', 'substantial', 'high_stakes', 'blocked', 'closing'),
     reason: paddedText(500),
   }),
   mode: paddedText(40),
   acts: actsArb,
+  decisionBasis: decisionBasisArb,
 });
 
 // ---------------------------------------------------------------------------
@@ -283,7 +290,7 @@ describe('Property 4: mode declaration validation, round trip and path confineme
   it('Property 4: serialize-then-validate returns a deeply equal declaration', () => {
     fc.assert(
       fc.property(declarationArb, (declaration) => {
-        const outcome = validateModeDeclarationV1(JSON.parse(JSON.stringify(declaration)) as unknown, ctx);
+        const outcome = validateModeDeclarationV2(JSON.parse(JSON.stringify(declaration)) as unknown, ctx);
         expect(outcome.ok, JSON.stringify(outcome)).toBe(true);
         if (outcome.ok) expect(outcome.declaration).toEqual(declaration);
       }),
@@ -300,7 +307,7 @@ describe('Property 4: mode declaration validation, round trip and path confineme
         if (mutation === undefined) throw new Error('no mutation');
         seen.add(mutation.kind);
         const candidate = mutation.build(declaration);
-        const outcome = validateModeDeclarationV1(candidate, ctx);
+        const outcome = validateModeDeclarationV2(candidate, ctx);
         expect(outcome.ok, `${mutation.kind} should be rejected`).toBe(false);
         if (!outcome.ok) {
           const hit = outcome.errors.some(

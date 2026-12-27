@@ -369,6 +369,95 @@ export const ContextPayloadSchema = Type.Object({
 
 export type ContextPayload = Static<typeof ContextPayloadSchema>;
 
+// ── Decision Chain Diagnosis Evidence (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 §4.3) ──
+
+const DecisionChainMismatchReasonSchema = Type.Union([
+  Type.Literal('write_out_of_scope'),
+  Type.Literal('write_before_owner_approval'),
+  Type.Literal('execute_before_owner_approval'),
+  Type.Literal('write_in_read_only'),
+  Type.Literal('mutating_execute_in_read_only'),
+]);
+
+const DecisionChainAttributionHintSchema = Type.Object({
+  kind: Type.Union([
+    Type.Literal('principle_absent_from_decision'),
+    Type.Literal('decision_tradeoff_deviation'),
+    Type.Literal('action_commitment_divergence'),
+  ]),
+  note: Type.String(),
+  principleIds: Type.Optional(Type.Array(Type.String())),
+  mismatchReason: Type.Optional(DecisionChainMismatchReasonSchema),
+});
+
+export const DecisionChainDiagnosisEvidenceSchema = Type.Union([
+  Type.Object({
+    decisionEvidenceStatus: Type.Literal('no_declaration'),
+    hints: Type.Array(DecisionChainAttributionHintSchema, { maxItems: 0 }),
+  }),
+  Type.Object({
+    decisionEvidenceStatus: Type.Literal('declared'),
+    declarationTargetId: Type.String({ minLength: 1 }),
+    recordedAt: Type.String({ minLength: 1 }),
+    decisionBasis: Type.Object({
+      principles: Type.Array(Type.Object({
+        principleId: Type.String({ minLength: 1 }),
+        overridden: Type.Optional(Type.Boolean()),
+      })),
+      rationale: Type.String(),
+      conflictResolution: Type.Optional(Type.String()),
+      readOnly: Type.Optional(Type.Boolean()),
+    }),
+    principleCrossCheck: Type.Union([
+      Type.Null(),
+      Type.Object({
+        status: Type.Union([Type.Literal('checked'), Type.Literal('unavailable')]),
+        entries: Type.Array(Type.Object({
+          principleId: Type.String({ minLength: 1 }),
+          status: Type.Union([
+            Type.Literal('active_in_workspace'),
+            Type.Literal('inactive_in_workspace'),
+            Type.Literal('unknown_id'),
+          ]),
+        })),
+      }),
+    ]),
+    postHocConsistency: Type.Object({
+      targetId: Type.String(),
+      derivedPosture: Type.Union([
+        Type.Literal('await_owner'),
+        Type.Literal('scoped_write'),
+        Type.Literal('read_only'),
+        Type.Literal('none'),
+      ]),
+      status: Type.Union([
+        Type.Literal('consistent'),
+        Type.Literal('mismatch'),
+        Type.Literal('not_applicable'),
+        Type.Literal('unproven_target'),
+        Type.Literal('trajectory_unavailable'),
+      ]),
+      mismatchDetail: Type.Union([
+        Type.Null(),
+        Type.Object({
+          tool: Type.String(),
+          kind: Type.String(),
+          target: Type.Union([Type.String(), Type.Null()]),
+          createdAt: Type.String(),
+          reason: DecisionChainMismatchReasonSchema,
+        }),
+      ]),
+      hasPrincipleTension: Type.Boolean(),
+      windowActionCount: Type.Integer({ minimum: 0 }),
+      computedAt: Type.String(),
+      unavailableReason: Type.Optional(Type.String()),
+    }),
+    hints: Type.Array(DecisionChainAttributionHintSchema),
+  }),
+]);
+
+export type DecisionChainDiagnosisEvidencePayload = Static<typeof DecisionChainDiagnosisEvidenceSchema>;
+
 // ── Diagnostician-specific Context Payload ──
 
 export const DiagnosticianContextPayloadSchema = Type.Object({
@@ -381,6 +470,7 @@ export const DiagnosticianContextPayloadSchema = Type.Object({
   conversationWindow: Type.Array(HistoryQueryEntrySchema),
   ambiguityNotes: Type.Optional(Type.Array(Type.String())),
   fullTrace: Type.Optional(Type.Union([FullTracePayloadSchema, FullTracePayloadV2SchemaImport, Type.Null()])),
+  decisionChainEvidence: Type.Optional(DecisionChainDiagnosisEvidenceSchema),
 });
 
 export type DiagnosticianContextPayload = Static<typeof DiagnosticianContextPayloadSchema>;

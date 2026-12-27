@@ -1,5 +1,6 @@
 import type { ActivationStatusRecord } from './activation-types.js';
 import { createHash } from 'node:crypto';
+import { LEDGER_PRINCIPLE_ID_RE } from '../principle-id-normalize.js';
 
 /**
  * Reference principle budget for a 200K-token window (UTF-16 code units).
@@ -75,8 +76,6 @@ export function filterPromptActivations(
     (a) => a.channel === 'prompt' && a.action === 'prompt_activate' && a.deactivatedAt === null,
   );
 }
-
-const LEDGER_PRINCIPLE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Formal principle identity: a ledger UUID, never a generated title. */
 function formalPrincipleId(value: unknown): string | null {

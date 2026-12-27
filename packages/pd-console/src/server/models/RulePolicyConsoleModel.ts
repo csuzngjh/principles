@@ -13,13 +13,19 @@ import {
   SqlitePIArtifactStore,
   SqliteConnection,
   computeArtifactDigest,
+  filterPromptActivations,
   isFeatureEnabled,
+  resolvePrincipleFromArtifact,
   type ActivationDecisionRecord,
+  type ActivationStatusRecord,
   type OwnerPromotionActor,
   type OwnerPromotionResult,
   type PromotionRollbackActivationBinding,
+  type ToolSemanticRegistry,
 } from '@principles/core/runtime';
+import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import {
+  evaluateDecisionConsistency,
   evaluatePolicyChallengerPromotionReadiness,
   evaluatePolicyRollbackPromotionReadiness,
   evaluateRuleActivation,
@@ -29,8 +35,11 @@ import {
   readPolicyChallengerStatuses,
   readPolicyReplayTrajectoryRows,
   reconstructPolicySourceCaseFromRows,
+  resolveAssociatedRuleExemptPrefixes,
   resolveWorkspaceHostToolSemantics,
-  declaredPolicyEnforcementHost, resolvePolicyEnforcementHost,
+  declaredPolicyEnforcementHost,
+  resolvePolicyEnforcementHost,
+  type DecisionConsistencyResult,
 } from '@principles/host-runtime';
 import {
   SqliteDecisionLedgerStore,
@@ -38,6 +47,9 @@ import {
   SqliteFactRequestStore,
   computePolicyMetrics,
   STRICTNESS_TRIGGER_BUDGETS,
+  type DecisionBasisV1,
+  type ModeCrossCheck,
+  type PrincipleCrossCheckResult,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
   buildPolicyLabelCase,
@@ -117,6 +129,44 @@ export interface RulePolicyLineageView {
   readonly versions: readonly RulePolicyVersionView[];
 }
 
+export type ResolvedPrincipleStatus =
+  | 'active_in_workspace'
+  | 'inactive_in_workspace'
+  | 'unknown_id'
+  | 'unavailable';
+
+export interface ResolvedPrincipleRef {
+  readonly principleId: string;
+  readonly displayLabel: string;
+  readonly title: string | null;
+  readonly overridden: boolean;
+  readonly status: ResolvedPrincipleStatus;
+}
+
+export interface DecisionBasisPrincipleSummary {
+  readonly principleId: string;
+  readonly displayLabel: string;
+  readonly title: string | null;
+  readonly status: ResolvedPrincipleStatus;
+  readonly citationCount: number;
+  readonly overrideCount: number;
+}
+
+export interface DecisionBasisSummary {
+  readonly windowDays: typeof ACTIVITY_WINDOW_DAYS;
+  readonly windowSince: string;
+  readonly totalDeclarations: number;
+  readonly checkableCount: number;
+  readonly consistentCount: number;
+  readonly mismatchCount: number;
+  readonly tensionCount: number;
+  /** null when checkableCount === 0 so the UI never invents a fake 0%. */
+  readonly consistentRate: number | null;
+  /** Sessions in the window whose declarations could not be read; none of their declarations is counted. */
+  readonly unreadableSessionCount: number;
+  readonly byPrinciple: readonly DecisionBasisPrincipleSummary[];
+}
+
 export interface RulePolicyDeclarationQualityLabel {
   readonly ruleLineageId: string;
   readonly label: string;
@@ -130,8 +180,18 @@ export interface RulePolicyDeclarationView {
   readonly revision: number;
   readonly recordedAt: string;
   readonly content: unknown;
-  readonly crossCheck: unknown;
+  readonly crossCheck: ModeCrossCheck | null;
   readonly qualityLabels: readonly RulePolicyDeclarationQualityLabel[];
+  readonly decisionBasis?: DecisionBasisV1;
+  readonly principleCrossCheck?: PrincipleCrossCheckResult | null;
+  readonly resolvedPrinciples?: readonly ResolvedPrincipleRef[];
+  readonly consistency?: DecisionConsistencyResult;
+  readonly mismatchToolCallId?: number;
+  readonly hasAssociatedRule: boolean;
+  readonly associatedRuleLineageId?: string;
+  readonly associatedDecisionId?: string;
+  readonly associatedActivationId?: string;
+  readonly associatedArtifactId?: string;
 }
 
 export interface RulePolicyFactRequestView {
@@ -167,13 +227,110 @@ export interface RulePolicyOverview {
   readonly recentJudgments: readonly RulePolicyDecisionView[];
   readonly sessions: readonly RulePolicySessionView[];
   readonly factRequests: readonly RulePolicyFactRequestView[];
+  readonly decisionBasisSummary: DecisionBasisSummary | null;
   readonly unavailable: readonly { area: string; reason: string; nextAction: string }[];
 }
 
 /** Owner-facing activity window. The decision-ledger retention floor is 7 days (docs/runtime/rule-policy-retention.md). */
 const ACTIVITY_WINDOW_DAYS = 7;
 const MAX_REASON_CHARS = 300;
+const MISMATCH_LOOKUP_PAGE_SIZE = 50;
+const MISMATCH_LOOKUP_MAX_PAGES = 20;
 const ACTIVATION_PAGE_NEXT_ACTION = 'Open the activation page, inspect this rule artifact, and repair or re-propose the rule.';
+const LEDGER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type ModeStoreRecord = ReturnType<SqliteModeDeclarationStore['listForSession']>[number];
+type ModeStoreDeclarationRecord = Extract<ModeStoreRecord, { recordKind: 'declaration' }>;
+
+interface PrincipleLookupEntry {
+  readonly status: 'active_in_workspace' | 'inactive_in_workspace';
+  readonly title: string | null;
+}
+
+interface PrincipleLookup {
+  readonly available: boolean;
+  readonly byId: ReadonlyMap<string, PrincipleLookupEntry>;
+  readonly unavailableReason?: string;
+}
+
+interface MatchedLiveDecisionRow {
+  readonly decision_id: string;
+  readonly rule_lineage_id: string;
+  readonly artifact_id: string;
+  readonly activation_id: string;
+  readonly decided_at: string;
+}
+
+function pushUnavailableOnce(
+  unavailable: RulePolicyOverview['unavailable'][number][],
+  entry: RulePolicyOverview['unavailable'][number],
+): void {
+  if (unavailable.some((item) => item.area === entry.area && item.reason === entry.reason)) return;
+  unavailable.push(entry);
+}
+
+function normalizePrincipleRefId(value: string): string {
+  const trimmed = value.trim();
+  return LEDGER_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+function truncateCodePoints(text: string, maxCodePoints: number): string {
+  const chars = Array.from(text);
+  return chars.length > maxCodePoints ? `${chars.slice(0, maxCodePoints).join('')}…` : chars.join('');
+}
+
+function extractPrincipleTitle(text: string): string | null {
+  const firstLine = text.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  const cleaned = firstLine.replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim();
+  if (cleaned === '') return null;
+  const chars = Array.from(cleaned);
+  return chars.length > 60 ? `${chars.slice(0, 59).join('')}…` : cleaned;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function mapPromptActivationRow(row: unknown): ActivationStatusRecord | null {
+  if (!isRecord(row)) return null;
+  const { activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at } = row;
+  if (
+    typeof activation_id !== 'string' || activation_id.length === 0
+    || typeof idempotency_key !== 'string' || idempotency_key.length === 0
+    || typeof artifact_id !== 'string' || artifact_id.length === 0
+    || channel !== 'prompt'
+    || typeof action !== 'string' || action.length === 0
+    || typeof activated_at !== 'string' || activated_at.length === 0
+  ) {
+    return null;
+  }
+  return {
+    activationId: activation_id,
+    idempotencyKey: idempotency_key,
+    artifactId: artifact_id,
+    channel: 'prompt',
+    action,
+    targetRef: typeof target_ref === 'string' ? target_ref : '',
+    activatedAt: activated_at,
+    promotedAt: typeof promoted_at === 'string' && promoted_at.length > 0 ? promoted_at : null,
+    deactivatedAt: typeof deactivated_at === 'string' && deactivated_at.length > 0 ? deactivated_at : null,
+  };
+}
+
+function emptyDecisionBasisSummary(windowSince: string): DecisionBasisSummary {
+  return {
+    windowDays: ACTIVITY_WINDOW_DAYS,
+    windowSince,
+    totalDeclarations: 0,
+    checkableCount: 0,
+    consistentCount: 0,
+    mismatchCount: 0,
+    tensionCount: 0,
+    consistentRate: null,
+    unreadableSessionCount: 0,
+    byPrinciple: [],
+  };
+}
 
 /**
  * What a rule's verdicts can prove about its effect (SPEC-PD-RULE-POLICY-IMPACT-001 R2, §9).
@@ -285,10 +442,6 @@ function errorText(error: unknown): string {
 export type MutationResult =
   | { ok: true; [key: string]: unknown }
   | { ok: false; statusCode: number; reason: string; nextAction: string; details?: Record<string, unknown> };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function fail(statusCode: number, reason: string, nextAction: string): MutationResult {
   return { ok: false, statusCode, reason, nextAction };
@@ -449,19 +602,439 @@ export class RulePolicyConsoleModel {
     };
   }
 
+  private static buildPrincipleLookup(workspaceDir: string, connection: SqliteConnection): PrincipleLookup {
+    const byId = new Map<string, PrincipleLookupEntry>();
+    try {
+      const ledgerResult = readLedgerState(path.join(workspaceDir, '.state'), connection);
+      if (ledgerResult.availability.status === 'unreadable') {
+        // The unreadable availability carries `problem`; keep the generic label only for an empty one.
+        const problem = boundedText(ledgerResult.availability.problem);
+        return { available: false, byId, unavailableReason: problem === '' ? 'principle_ledger_unreadable' : problem };
+      }
+      for (const [id, principle] of Object.entries(ledgerResult.ledger.tree.principles)) {
+        const title = typeof principle.text === 'string' ? extractPrincipleTitle(principle.text) : null;
+        byId.set(normalizePrincipleRefId(id), {
+          status: principle.status === 'active' ? 'active_in_workspace' : 'inactive_in_workspace',
+          title,
+        });
+      }
+      const db = connection.getDb();
+      const rawActivations: unknown = db.prepare(`
+        SELECT activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at
+        FROM activations
+        WHERE channel = 'prompt' AND deactivated_at IS NULL
+        ORDER BY activated_at ASC, activation_id ASC
+      `).all();
+      const activations = filterPromptActivations(
+        Array.isArray(rawActivations)
+          ? rawActivations.map(mapPromptActivationRow).filter((item): item is ActivationStatusRecord => item !== null)
+          : [],
+      );
+      if (activations.length > 0) {
+        const artifactStmt = db.prepare(`
+          SELECT artifact_id, artifact_kind, content_json, validation_status, source_principle_id
+          FROM pi_artifacts
+          WHERE artifact_id = ?
+        `);
+        for (const activation of activations) {
+          const artifact: unknown = artifactStmt.get(activation.artifactId);
+          if (!isRecord(artifact) || typeof artifact.artifact_id !== 'string' || typeof artifact.artifact_kind !== 'string'
+            || typeof artifact.content_json !== 'string' || typeof artifact.validation_status !== 'string') {
+            continue;
+          }
+          const resolved = resolvePrincipleFromArtifact({
+            artifact_id: artifact.artifact_id,
+            artifact_kind: artifact.artifact_kind,
+            content_json: artifact.content_json,
+            validation_status: artifact.validation_status,
+            source_principle_id: typeof artifact.source_principle_id === 'string' ? artifact.source_principle_id : null,
+          }, activation);
+          if (!resolved.ok) continue;
+          const id = normalizePrincipleRefId(resolved.principle.principleId);
+          const existing = byId.get(id);
+          const resolvedTitle = typeof resolved.principle.title === 'string' && resolved.principle.title.trim() !== ''
+            ? truncateCodePoints(resolved.principle.title.trim(), 60)
+            : extractPrincipleTitle(resolved.principle.text);
+          byId.set(id, {
+            status: 'active_in_workspace',
+            title: existing?.title ?? resolvedTitle,
+          });
+        }
+      }
+      return { available: true, byId };
+    } catch (error: unknown) {
+      return { available: false, byId, unavailableReason: errorText(error) };
+    }
+  }
+
+  private static resolvePrincipleRefs(
+    basis: DecisionBasisV1,
+    principleCrossCheck: PrincipleCrossCheckResult | null,
+    lookup: PrincipleLookup,
+  ): readonly ResolvedPrincipleRef[] {
+    const recordedStatusById = new Map<string, ResolvedPrincipleStatus>();
+    if (principleCrossCheck?.status === 'checked') {
+      for (const entry of principleCrossCheck.entries) {
+        recordedStatusById.set(normalizePrincipleRefId(entry.principleId), entry.status);
+      }
+    }
+    return basis.principles.map((ref): ResolvedPrincipleRef => {
+      const normalized = normalizePrincipleRefId(ref.principleId);
+      const hit = lookup.byId.get(normalized);
+      const overridden = ref.overridden === true;
+      if (hit !== undefined) {
+        return {
+          principleId: ref.principleId,
+          displayLabel: hit.title ?? truncateCodePoints(ref.principleId.trim(), 12),
+          title: hit.title,
+          overridden,
+          status: hit.status,
+        };
+      }
+      const status: ResolvedPrincipleStatus = lookup.available
+        ? 'unknown_id'
+        : (recordedStatusById.get(normalized) ?? 'unavailable');
+      return {
+        principleId: ref.principleId,
+        displayLabel: truncateCodePoints(ref.principleId.trim(), 12),
+        title: null,
+        overridden,
+        status,
+      };
+    });
+  }
+
+  private static findNextDeclarationRecordedAt(
+    records: readonly ModeStoreRecord[],
+    currentIndex: number,
+  ): string | null {
+    for (let idx = currentIndex + 1; idx < records.length; idx += 1) {
+      const candidate = records[idx];
+      if (candidate?.recordKind === 'declaration') return candidate.recordedAt;
+    }
+    return null;
+  }
+
+  private static resolveMismatchToolCallIdForDeclaration(options: {
+    workspaceDir: string;
+    consistency: DecisionConsistencyResult;
+    record: Pick<ModeStoreDeclarationRecord, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
+    nextDeclarationRecordedAt: string | null;
+  }): { toolCallId?: number; unavailableReason?: string } {
+    const { workspaceDir, consistency, record, nextDeclarationRecordedAt } = options;
+    if (consistency.status !== 'mismatch' || consistency.mismatchDetail === null) {
+      return {};
+    }
+    const { hostKind, projectWorkspacePath, hostSessionId } = record;
+    if (hostKind !== 'openclaw' && hostKind !== 'codex' && hostKind !== 'workbuddy') {
+      return { unavailableReason: `unsupported_host_kind:${hostKind}` };
+    }
+    const { tool, createdAt } = consistency.mismatchDetail;
+    const mismatchMs = Date.parse(createdAt);
+    const recordedMs = Date.parse(record.recordedAt);
+    const nextMs = nextDeclarationRecordedAt === null ? null : Date.parse(nextDeclarationRecordedAt);
+    if (!Number.isFinite(mismatchMs) || !Number.isFinite(recordedMs)) return {};
+    if (mismatchMs < recordedMs) return {};
+    if (nextMs !== null && (!Number.isFinite(nextMs) || mismatchMs >= nextMs)) return {};
+    try {
+      const matches: number[] = [];
+      let afterCursor: { createdAt: string; id: number } | undefined;
+      for (let page = 0; page < MISMATCH_LOOKUP_MAX_PAGES; page += 1) {
+        const { rows } = readPolicyReplayTrajectoryRows(workspaceDir, {
+          hostKinds: [hostKind],
+          projectDir: projectWorkspacePath,
+          sessionId: hostSessionId,
+          since: createdAt,
+          ...(afterCursor === undefined ? {} : { afterCursor }),
+          maxRows: MISMATCH_LOOKUP_PAGE_SIZE,
+        });
+        if (rows.length === 0) break;
+        let passedMismatchTime = false;
+        for (const row of rows) {
+          const rowMs = Date.parse(row.createdAt);
+          if (!Number.isFinite(rowMs)) continue;
+          if (rowMs > mismatchMs) {
+            passedMismatchTime = true;
+            break;
+          }
+          if (rowMs === mismatchMs && row.toolName === tool && row.createdAt === createdAt) {
+            matches.push(row.id);
+          }
+        }
+        if (matches.length > 1 || passedMismatchTime || rows.length < MISMATCH_LOOKUP_PAGE_SIZE) break;
+        const last = rows[rows.length - 1];
+        if (last === undefined) break;
+        afterCursor = { createdAt: last.createdAt, id: last.id };
+      }
+      return matches.length === 1 ? { toolCallId: matches[0] } : {};
+    } catch (error: unknown) {
+      return { unavailableReason: errorText(error) };
+    }
+  }
+
+
+  private static readLatestLiveDecisionBeforeDeclaration(options: {
+    latestLiveDecisionStmt: { readonly get: (...params: unknown[]) => unknown };
+    hostKind: string;
+    projectWorkspacePath: string;
+    hostSessionId: string;
+    recordedAt: string;
+  }): MatchedLiveDecisionRow | undefined {
+    const { latestLiveDecisionStmt, hostKind, projectWorkspacePath, hostSessionId, recordedAt } = options;
+    const item: unknown = latestLiveDecisionStmt.get(hostKind, projectWorkspacePath, hostSessionId, recordedAt);
+    if (!isRecord(item)) return undefined;
+    const {
+      decision_id,
+      rule_lineage_id,
+      artifact_id,
+      activation_id,
+      decided_at,
+    } = item;
+    if (
+      typeof decision_id === 'string'
+      && typeof rule_lineage_id === 'string'
+      && typeof artifact_id === 'string'
+      && typeof activation_id === 'string'
+      && typeof decided_at === 'string'
+    ) {
+      return {
+        decision_id,
+        rule_lineage_id,
+        artifact_id,
+        activation_id,
+        decided_at,
+      };
+    }
+    return undefined;
+  }
+
+  private static evaluateDeclarationConsistencyForRecord(options: {
+    workspaceDir: string;
+    connection: SqliteConnection;
+    record: ModeStoreDeclarationRecord;
+    nextDeclarationRecordedAt: string | null;
+    associatedRuleExemptPrefixes: readonly string[] | undefined;
+    registry?: ToolSemanticRegistry;
+    now: Date;
+  }): DecisionConsistencyResult {
+    const {
+      workspaceDir,
+      connection,
+      record,
+      nextDeclarationRecordedAt,
+      associatedRuleExemptPrefixes,
+      registry,
+      now,
+    } = options;
+    return evaluateDecisionConsistency({
+      workspaceDir,
+      declaration: {
+        hostKind: record.hostKind,
+        projectWorkspacePath: record.projectWorkspacePath,
+        hostSessionId: record.hostSessionId,
+        revision: record.revision,
+        recordedAt: record.recordedAt,
+        declaration: record.declaration,
+        crossCheck: record.crossCheck,
+      },
+      ...(associatedRuleExemptPrefixes === undefined || associatedRuleExemptPrefixes.length === 0 ? {} : { associatedRuleExemptPrefixes }),
+      ...(registry === undefined ? {} : { registry }),
+      governanceDb: connection,
+      nextDeclarationRecordedAt,
+      now,
+    });
+  }
+
+  private static computeDecisionBasisSummary(options: {
+    workspaceDir: string;
+    connection: SqliteConnection;
+    readSessionRecords: (
+      hostKind: string,
+      projectWorkspacePath: string,
+      hostSessionId: string,
+    ) => { ok: true; records: readonly ModeStoreRecord[] } | { ok: false; error: unknown };
+    getSharedRegistry: () => ToolSemanticRegistry | undefined;
+    consistencyByTargetId: Map<string, DecisionConsistencyResult>;
+    lookup: PrincipleLookup;
+    now: Date;
+    unavailable: RulePolicyOverview['unavailable'][number][];
+  }): DecisionBasisSummary | null {
+    const {
+      workspaceDir,
+      connection,
+      readSessionRecords,
+      getSharedRegistry,
+      consistencyByTargetId,
+      lookup,
+      now,
+      unavailable,
+    } = options;
+    const windowSince = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    try {
+      const sessionKeys: unknown = connection.getDb().prepare(`
+        SELECT DISTINCT host_kind, project_workspace_path, host_session_id
+        FROM mode_declarations
+        WHERE record_kind = 'declaration' AND recorded_at >= ?
+      `).all(windowSince);
+      if (!Array.isArray(sessionKeys) || sessionKeys.length === 0) {
+        return emptyDecisionBasisSummary(windowSince);
+      }
+      let totalDeclarations = 0;
+      let checkableCount = 0;
+      let consistentCount = 0;
+      let mismatchCount = 0;
+      let tensionCount = 0;
+      let unreadableSessionCount = 0;
+      const byPrinciple = new Map<string, {
+        principleId: string;
+        displayLabel: string;
+        title: string | null;
+        status: ResolvedPrincipleStatus;
+        citationCount: number;
+        overrideCount: number;
+      }>();
+
+      for (const keyRow of sessionKeys.filter(isRecord)) {
+        const hostKind = typeof keyRow.host_kind === 'string' ? keyRow.host_kind : '';
+        const projectWorkspacePath = typeof keyRow.project_workspace_path === 'string' ? keyRow.project_workspace_path : '';
+        const hostSessionId = typeof keyRow.host_session_id === 'string' ? keyRow.host_session_id : '';
+        if (hostKind === '' || projectWorkspacePath === '' || hostSessionId === '') continue;
+        const readResult = readSessionRecords(hostKind, projectWorkspacePath, hostSessionId);
+        if (!readResult.ok) {
+          // One unreadable session (for example one that still holds a pre-V2 row) must not take the
+          // whole window down. Its declarations are excluded, and the summary says how many were.
+          unreadableSessionCount += 1;
+          pushUnavailableOnce(unavailable, {
+            area: `declarations (${hostKind}:${hostSessionId})`,
+            reason: errorText(readResult.error),
+            nextAction: 'Inspect mode declaration storage for this session; its declarations are not part of the 7-day summary.',
+          });
+          continue;
+        }
+        const { records } = readResult;
+        for (let index = 0; index < records.length; index += 1) {
+          const record = records[index];
+          if (record === undefined || record.recordKind !== 'declaration' || record.recordedAt < windowSince) continue;
+          totalDeclarations += 1;
+          const targetId = `${record.hostKind}:${record.projectWorkspacePath}:${record.hostSessionId}:${record.revision}`;
+          let consistency = consistencyByTargetId.get(targetId);
+          if (consistency === undefined) {
+            const nextDeclarationRecordedAt = RulePolicyConsoleModel.findNextDeclarationRecordedAt(records, index);
+            const associatedRuleExemptPrefixes = resolveAssociatedRuleExemptPrefixes(connection, record);
+            consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
+              workspaceDir,
+              connection,
+              record,
+              nextDeclarationRecordedAt,
+              associatedRuleExemptPrefixes,
+              registry: getSharedRegistry(),
+              now,
+            });
+            consistencyByTargetId.set(targetId, consistency);
+          }
+          if (consistency.status === 'trajectory_unavailable') {
+            pushUnavailableOnce(unavailable, {
+              area: `trajectory (${hostKind}:${hostSessionId})`,
+              reason: consistency.unavailableReason ?? 'trajectory_unavailable',
+              nextAction: 'Inspect trajectory.db for this workspace; consistency is reported as trajectory_unavailable.',
+            });
+          }
+          if (consistency.status === 'consistent') {
+            checkableCount += 1;
+            consistentCount += 1;
+          } else if (consistency.status === 'mismatch') {
+            checkableCount += 1;
+            mismatchCount += 1;
+          }
+          if (consistency.hasPrincipleTension) {
+            tensionCount += 1;
+          }
+          const resolved = RulePolicyConsoleModel.resolvePrincipleRefs(
+            record.declaration.decisionBasis,
+            record.crossCheck?.principles ?? null,
+            lookup,
+          );
+          for (const ref of resolved) {
+            const key = normalizePrincipleRefId(ref.principleId);
+            const existing = byPrinciple.get(key);
+            if (existing === undefined) {
+              byPrinciple.set(key, {
+                principleId: ref.principleId,
+                displayLabel: ref.displayLabel,
+                title: ref.title,
+                status: ref.status,
+                citationCount: 1,
+                overrideCount: ref.overridden ? 1 : 0,
+              });
+            } else {
+              existing.citationCount += 1;
+              if (ref.overridden) existing.overrideCount += 1;
+            }
+          }
+        }
+      }
+
+      return {
+        windowDays: ACTIVITY_WINDOW_DAYS,
+        windowSince,
+        totalDeclarations,
+        checkableCount,
+        consistentCount,
+        mismatchCount,
+        tensionCount,
+        consistentRate: checkableCount === 0 ? null : consistentCount / checkableCount,
+        unreadableSessionCount,
+        byPrinciple: [...byPrinciple.values()].sort((left, right) => (
+          right.citationCount !== left.citationCount
+            ? right.citationCount - left.citationCount
+            : left.principleId.localeCompare(right.principleId)
+        )),
+      };
+    } catch (error: unknown) {
+      unavailable.push({
+        area: 'decision basis summary',
+        reason: errorText(error),
+        nextAction: 'Inspect mode declaration storage; other rule-policy evidence remains available.',
+      });
+      return null;
+    }
+  }
+
   getOverview(): RulePolicyOverview {
+    const now = new Date();
     const unavailable: RulePolicyOverview['unavailable'][number][] = [];
     const strictness = this.strictness();
     if (!fs.existsSync(path.join(this.workspaceDir, '.pd', 'state.db'))) {
       unavailable.push({ area: 'policy activations', reason: 'state.db missing', nextAction: 'Initialize or repair this PD workspace before interpreting rule-policy evidence.' });
-      return { generatedAt: new Date().toISOString(), strictness, lineages: [], challengers: [], recentJudgments: [], sessions: [], factRequests: [], unavailable };
+      return {
+        generatedAt: now.toISOString(),
+        strictness,
+        lineages: [],
+        challengers: [],
+        recentJudgments: [],
+        sessions: [],
+        factRequests: [],
+        // Nothing was read, so a zero-count summary would be an invented fact.
+        decisionBasisSummary: null,
+        unavailable,
+      };
     }
     const connection = this.connection(true);
     try {
       const { active, faults } = loadActivePolicies(connection);
       for (const fault of faults) unavailable.push({ area: 'policies', reason: fault.reason, nextAction: fault.nextAction });
       const workspaceHost = declaredPolicyEnforcementHost(this.workspaceDir);
-      const lineages = active.filter((policy) => policy.mode === 'live').map((policy) => ({
+      const principleLookup = RulePolicyConsoleModel.buildPrincipleLookup(this.workspaceDir, connection);
+      if (!principleLookup.available) {
+        pushUnavailableOnce(unavailable, {
+          area: 'principle lookup',
+          reason: principleLookup.unavailableReason ?? 'principle_ledger_unreadable',
+          nextAction: 'Inspect .state principle ledger and prompt activations; declaration references remain visible as unavailable.',
+        });
+      }
+      const livePolicies = active.filter((policy) => policy.mode === 'live');
+      const activationIdByLineage = new Map(livePolicies.map((policy) => [policy.ruleLineageId, policy.activationId]));
+      const lineages = livePolicies.map((policy) => ({
         ruleLineageId: policy.ruleLineageId,
         ruleId: policy.ruleId,
         activationId: policy.activationId,
@@ -498,6 +1071,55 @@ export class RulePolicyConsoleModel {
         ORDER BY last_at DESC LIMIT 10
       `).all();
       const declarationStore = new SqliteModeDeclarationStore(connection);
+      const sessionSeeds = new Map<string, {
+        hostKind: string;
+        projectWorkspacePath: string;
+        hostSessionId: string;
+        lastAt: string;
+        decisionCount: number;
+        blockedCount: number;
+        turnEndBlockVerdicts: number;
+      }>();
+      if (Array.isArray(sessionRows)) {
+        for (const row of sessionRows.filter(isRecord)) {
+          const hostKind = String(row.host_kind);
+          const projectWorkspacePath = String(row.project_workspace_path);
+          const hostSessionId = String(row.host_session_id);
+          sessionSeeds.set(`${hostKind}:${projectWorkspacePath}:${hostSessionId}`, {
+            hostKind,
+            projectWorkspacePath,
+            hostSessionId,
+            lastAt: String(row.last_at),
+            decisionCount: typeof row.decision_count === 'number' ? row.decision_count : 0,
+            blockedCount: typeof row.blocked_count === 'number' ? row.blocked_count : 0,
+            turnEndBlockVerdicts: typeof row.turn_end_block_count === 'number' ? row.turn_end_block_count : 0,
+          });
+        }
+      }
+      try {
+        for (const summary of declarationStore.listRecentSessions(10)) {
+          const key = `${summary.hostKind}:${summary.projectWorkspacePath}:${summary.hostSessionId}`;
+          const existing = sessionSeeds.get(key);
+          if (existing === undefined) {
+            sessionSeeds.set(key, {
+              hostKind: summary.hostKind,
+              projectWorkspacePath: summary.projectWorkspacePath,
+              hostSessionId: summary.hostSessionId,
+              lastAt: summary.lastRecordedAt,
+              decisionCount: 0,
+              blockedCount: 0,
+              turnEndBlockVerdicts: 0,
+            });
+          } else if (summary.lastRecordedAt > existing.lastAt) {
+            existing.lastAt = summary.lastRecordedAt;
+          }
+        }
+      } catch (error: unknown) {
+        unavailable.push({ area: 'declarations', reason: errorText(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
+      }
+      const mergedSessions = [...sessionSeeds.values()]
+        .sort((left, right) => right.lastAt.localeCompare(left.lastAt))
+        .slice(0, 10);
       const declarationLabelRows: unknown = connection.getDb().prepare(`
         SELECT rule_lineage_id, target_id, label, note, actor_kind, created_at
         FROM policy_labels
@@ -517,32 +1139,153 @@ export class RulePolicyConsoleModel {
         });
         qualityLabelsByTarget.set(target, list);
       }
-      const sessions = Array.isArray(sessionRows) ? sessionRows.filter(isRecord).map((row) => {
-        let declarations: RulePolicyDeclarationView[] = [];
+      const latestLiveDecisionStmt = connection.getDb().prepare(`
+        SELECT decision_id, rule_lineage_id, artifact_id, activation_id, decided_at
+        FROM policy_decisions
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND mode = 'live' AND decided_at <= ?
+        ORDER BY decided_at DESC, rowid DESC
+        LIMIT 1
+      `);
+      let cachedToolSemantics: ReturnType<typeof resolveWorkspaceHostToolSemantics> | undefined;
+      const getSharedRegistry = (): ToolSemanticRegistry | undefined => {
+        cachedToolSemantics ??= resolveWorkspaceHostToolSemantics(this.workspaceDir);
+        return cachedToolSemantics.ok ? cachedToolSemantics.registry : undefined;
+      };
+      const sessionRecordsCache = new Map<string, { ok: true; records: readonly ModeStoreRecord[] } | { ok: false; error: unknown }>();
+      const readSessionRecords = (
+        hostKind: string,
+        projectWorkspacePath: string,
+        hostSessionId: string,
+      ): { ok: true; records: readonly ModeStoreRecord[] } | { ok: false; error: unknown } => {
+        const key = `${hostKind}\0${projectWorkspacePath}\0${hostSessionId}`;
+        const cached = sessionRecordsCache.get(key);
+        if (cached !== undefined) return cached;
         try {
-          const records = declarationStore.listForSession(String(row.host_kind), String(row.project_workspace_path), String(row.host_session_id));
-          declarations = records.map((record) => {
+          const result = { ok: true as const, records: declarationStore.listForSession(hostKind, projectWorkspacePath, hostSessionId) };
+          sessionRecordsCache.set(key, result);
+          return result;
+        } catch (error: unknown) {
+          const result = { ok: false as const, error };
+          sessionRecordsCache.set(key, result);
+          return result;
+        }
+      };
+      const consistencyByTargetId = new Map<string, DecisionConsistencyResult>();
+      const sessions = mergedSessions.map((seed) => {
+        let declarations: RulePolicyDeclarationView[] = [];
+        const readResult = readSessionRecords(seed.hostKind, seed.projectWorkspacePath, seed.hostSessionId);
+        if (!readResult.ok) {
+          const { error } = readResult;
+          unavailable.push({ area: 'declarations', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
+        } else {
+          const { records } = readResult;
+          declarations = records.map((record, index): RulePolicyDeclarationView => {
             const targetId = `${record.hostKind}:${record.projectWorkspacePath}:${record.hostSessionId}:${record.revision}`;
+            const qualityLabels = qualityLabelsByTarget.get(targetId) ?? [];
+            if (record.recordKind !== 'declaration') {
+              return {
+                recordKind: record.recordKind,
+                revision: record.revision,
+                recordedAt: record.recordedAt,
+                content: record.waiver,
+                crossCheck: null,
+                qualityLabels,
+                hasAssociatedRule: false,
+              };
+            }
+            const nextDeclarationRecordedAt = RulePolicyConsoleModel.findNextDeclarationRecordedAt(records, index);
+            const matchedDecision = RulePolicyConsoleModel.readLatestLiveDecisionBeforeDeclaration({
+              latestLiveDecisionStmt,
+              hostKind: seed.hostKind,
+              projectWorkspacePath: seed.projectWorkspacePath,
+              hostSessionId: seed.hostSessionId,
+              recordedAt: record.recordedAt,
+            });
+            const associatedRuleLineageId = matchedDecision?.rule_lineage_id;
+            const associatedRuleExemptPrefixes = resolveAssociatedRuleExemptPrefixes(connection, record);
+            const consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
+              workspaceDir: this.workspaceDir,
+              connection,
+              record,
+              nextDeclarationRecordedAt,
+              associatedRuleExemptPrefixes,
+              registry: getSharedRegistry(),
+              now,
+            });
+            consistencyByTargetId.set(targetId, consistency);
+            if (consistency.status === 'trajectory_unavailable') {
+              pushUnavailableOnce(unavailable, {
+                area: `trajectory (${seed.hostKind}:${seed.hostSessionId})`,
+                reason: consistency.unavailableReason ?? 'trajectory_unavailable',
+                nextAction: 'Inspect trajectory.db for this workspace; consistency is reported as trajectory_unavailable.',
+              });
+            }
+            const mismatchLookup = RulePolicyConsoleModel.resolveMismatchToolCallIdForDeclaration({
+              workspaceDir: this.workspaceDir,
+              consistency,
+              record,
+              nextDeclarationRecordedAt,
+            });
+            if (mismatchLookup.unavailableReason !== undefined) {
+              pushUnavailableOnce(unavailable, {
+                area: `trajectory (${seed.hostKind}:${seed.hostSessionId})`,
+                reason: mismatchLookup.unavailableReason,
+                nextAction: 'Inspect trajectory.db for this workspace; missed-block tool call ID could not be resolved.',
+              });
+            }
+            const mismatchToolCallId = mismatchLookup.toolCallId;
+            const associatedActivationId = associatedRuleLineageId === undefined
+              ? undefined
+              : (activationIdByLineage.get(associatedRuleLineageId) ?? matchedDecision?.activation_id);
+            const principleCrossCheck = record.crossCheck?.principles ?? null;
+            const resolvedPrinciples = RulePolicyConsoleModel.resolvePrincipleRefs(
+              record.declaration.decisionBasis,
+              principleCrossCheck,
+              principleLookup,
+            );
             return {
               recordKind: record.recordKind,
               revision: record.revision,
               recordedAt: record.recordedAt,
-              content: record.recordKind === 'declaration' ? record.declaration : record.waiver,
-              crossCheck: record.recordKind === 'declaration' ? record.crossCheck : null,
-              qualityLabels: qualityLabelsByTarget.get(targetId) ?? [],
+              content: record.declaration,
+              crossCheck: record.crossCheck,
+              qualityLabels,
+              decisionBasis: record.declaration.decisionBasis,
+              principleCrossCheck,
+              resolvedPrinciples,
+              consistency,
+              ...(mismatchToolCallId === undefined ? {} : { mismatchToolCallId }),
+              hasAssociatedRule: associatedRuleLineageId !== undefined,
+              ...(associatedRuleLineageId === undefined ? {} : { associatedRuleLineageId }),
+              ...(matchedDecision === undefined ? {} : {
+                associatedDecisionId: matchedDecision.decision_id,
+                associatedArtifactId: matchedDecision.artifact_id,
+              }),
+              ...(associatedActivationId === undefined ? {} : { associatedActivationId }),
             };
           });
-        } catch (error: unknown) {
-          unavailable.push({ area: 'declarations', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
         }
         return {
-          hostKind: String(row.host_kind), projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
-          lastAt: String(row.last_at), decisionCount: typeof row.decision_count === 'number' ? row.decision_count : 0,
-          blockedCount: typeof row.blocked_count === 'number' ? row.blocked_count : 0,
-          turnEndBlockVerdicts: typeof row.turn_end_block_count === 'number' ? row.turn_end_block_count : 0,
+          hostKind: seed.hostKind,
+          projectWorkspacePath: seed.projectWorkspacePath,
+          hostSessionId: seed.hostSessionId,
+          lastAt: seed.lastAt,
+          decisionCount: seed.decisionCount,
+          blockedCount: seed.blockedCount,
+          turnEndBlockVerdicts: seed.turnEndBlockVerdicts,
           declarations,
         };
-      }) : [];
+      });
+      const decisionBasisSummary = RulePolicyConsoleModel.computeDecisionBasisSummary({
+        workspaceDir: this.workspaceDir,
+        connection,
+        readSessionRecords,
+        getSharedRegistry,
+        consistencyByTargetId,
+        lookup: principleLookup,
+        now,
+        unavailable,
+      });
       let factRequests: readonly RulePolicyFactRequestView[] = [];
       try {
         factRequests = new SqliteFactRequestStore(connection).listFactRequests({ limit: 100 }).map((request) => ({
@@ -568,7 +1311,7 @@ export class RulePolicyConsoleModel {
           return enforcementOptions === undefined ? status : { ...status, enforcementOptions };
         });
       } catch (error: unknown) { unavailable.push({ area: 'challengers', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect challenger activation state; live rules remain available.' }); }
-      return { generatedAt: new Date().toISOString(), strictness, lineages, challengers, recentJudgments, sessions, factRequests, unavailable };
+      return { generatedAt: now.toISOString(), strictness, lineages, challengers, recentJudgments, sessions, factRequests, decisionBasisSummary, unavailable };
     } finally { connection.close(); }
   }
 

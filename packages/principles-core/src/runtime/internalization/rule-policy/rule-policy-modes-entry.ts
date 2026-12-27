@@ -8,7 +8,7 @@
  * because the store already returns acts and scope on every record.
  */
 export {
-  validateModeDeclarationV1,
+  validateModeDeclarationV2,
   validateWaiverV1,
   isDeclarationFilePath,
   isWaiverReasonFilePath,
@@ -16,7 +16,11 @@ export {
   MODE_DECLARATION_DIR_KEY,
   MODE_DECLARATION_EXEMPT_PREFIXES,
 } from './mode-declaration.js';
-export type { ModeDeclarationV1 } from './mode-declaration.js';
+export type {
+  ModeDeclarationV2,
+  DecisionBasisV1,
+  PrincipleReference,
+} from './mode-declaration.js';
 export { SqliteDecisionLedgerStore } from '../../store/rule-policy/sqlite-decision-ledger-store.js';
 export { SqliteFactRequestStore } from '../../store/rule-policy/sqlite-fact-request-store.js';
 export type { FactRequestRecorder, FactRequestWrite } from '../../store/rule-policy/sqlite-fact-request-store.js';
@@ -24,6 +28,11 @@ export {
   SqliteModeDeclarationStore,
   ModeDeclarationStoreError,
   checkHostSessionId,
+} from '../../store/mode-declaration/sqlite-mode-declaration-store.js';
+export type {
+  ModeCrossCheck,
+  PrincipleCrossCheckResult,
+  PrincipleCrossCheckStatus,
 } from '../../store/mode-declaration/sqlite-mode-declaration-store.js';
 
 // SPEC-PD-RULE-POLICY-001 task 27: refinement trigger metrics. The pure functions

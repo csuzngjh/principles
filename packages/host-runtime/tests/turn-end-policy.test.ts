@@ -375,7 +375,7 @@ describe('evaluateTurnEndPolicies', () => {
         projectWorkspacePath: workspace.project,
         hostSessionId: SESSION,
         declaration: {
-          version: 1,
+          version: 2,
           situation: { class: 'substantial', reason: 'verified the finished deliverable' },
           mode: 'plan',
           acts: {
@@ -389,6 +389,7 @@ describe('evaluateTurnEndPolicies', () => {
               },
             },
           },
+          decisionBasis: { principles: [], rationale: 'Verified the deliverable before ending the turn.' },
         },
         requiredCustomCheckIds: { verify: ['criteria_checked', 'prerequisites_checked', 'untested_scope_stated'] },
         now: new Date(BASE_MS + 1500),

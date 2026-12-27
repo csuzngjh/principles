@@ -225,10 +225,11 @@ export function declareVerify(workspace: Workspace): void {
     projectWorkspacePath: workspace.project,
     hostSessionId: SESSION,
     declaration: {
-      version: 1,
+      version: 2,
       situation: { class: 'substantial', reason: 'testing the gate' },
       mode: 'plan',
       acts: { verify: { checks: [{ what: 'unit tests', how: 'vitest', result: 'pass' }], gaps: [] } },
+      decisionBasis: { principles: [], rationale: 'Testing the production gate with a verify declaration.' },
     },
     requiredCustomCheckIds: undefined,
     now: new Date(),
