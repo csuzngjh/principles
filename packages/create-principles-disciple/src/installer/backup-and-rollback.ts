@@ -1,16 +1,18 @@
-import { existsSync, readdirSync, rmdirSync, statSync, mkdirSync, rmSync, cpSync, renameSync, readlinkSync, openSync, readSync, closeSync, type Dirent } from 'fs';
+import { existsSync, lstatSync, readdirSync, rmdirSync, statSync, mkdirSync, rmSync, cpSync, renameSync, readlinkSync, openSync, readSync, closeSync, type Dirent } from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { getOpenClawDir, getPdRuntimeDir, getPdRuntimeBackupsDir, getPluginExtDir, getPdBackupsDir } from '../mvp-config.js';
 import { type HostSelection } from '../installers/index.js';
 import { errnoCode } from '../utils/config-file-io.js';
-import { activeHostTarget, installsOpenClaw } from './host-target.js';
+import { deploysOpenClawPayload, installsOpenClaw } from './host-target.js';
 import type { GlobalPdShimResult } from './plugin-and-shim-deployment.js';
 
 export interface BackupResult {
   type: 'no_existing' | 'backed_up';
   backupDir: string | null;
   runtimeBackupDir?: string | null;
+  /** The backed-up runtime had no extension entry before this deployment. */
+  extensionWasAbsent?: true;
 }
 
 /**
@@ -303,11 +305,18 @@ function verifyCopiedTree(source: string, copy: string): number {
 /**
  * Exported for real-filesystem tests (tests/backup-location.test.ts).
  */
-export function backupExistingInstall(host: HostSelection = 'openclaw'): BackupResult {
+export function backupExistingInstall(host: HostSelection = 'openclaw', includeOpenClawPayload = installsOpenClaw(host)): BackupResult {
   const extDir = getPluginExtDir();
   const runtimeDir = getPdRuntimeDir();
-  const hasExt = installsOpenClaw(host) && existsSync(extDir);
+  const hasExt = includeOpenClawPayload && existsSync(extDir);
   const hasRuntime = existsSync(runtimeDir);
+  // A runtime-only backup does not restore an extension that did not exist.
+  // Record this only for a proven missing slot, not an unreadable/dangling one.
+  const extensionWasAbsent = includeOpenClawPayload && !hasExt && hasRuntime
+    && lstatSync(extDir, { throwIfNoEntry: false }) === undefined;
+  if (includeOpenClawPayload && !installsOpenClaw(host) && !hasExt && hasRuntime && !extensionWasAbsent) {
+    throw new Error(`Cannot back up the unresolved OpenClaw extension at ${extDir}.`);
+  }
   if (!hasExt && !hasRuntime) return { type: 'no_existing', backupDir: null };
 
   // The backup must live OUTSIDE the extensions dir (see getPdBackupsDir):
@@ -368,7 +377,7 @@ export function backupExistingInstall(host: HostSelection = 'openclaw'): BackupR
       renameSync(runtimeDir, runtimeBackupDir);
     }
     logger.info(`Backed up existing install to ${backupDir ?? runtimeBackupDir}`);
-    return { type: 'backed_up', backupDir, runtimeBackupDir };
+    return { type: 'backed_up', backupDir, runtimeBackupDir, ...(extensionWasAbsent ? { extensionWasAbsent: true } : {}) };
   } catch (e) {
     // BackupIntegrityError already carries the exact recovery state (full
     // backup path + what failed) — rethrow untouched, never re-wrapped into a
@@ -537,12 +546,19 @@ function restoreTreeAside(tree: 'extension' | 'runtime', backupDir: string | nul
  * when every tree is genuinely back (or had no backup to apply). A partial
  * restore is reported as such — never as success, never as rolled_back.
  */
-export function restoreBackup(backupDir: string | null, runtimeBackupDir: string | null): RestoreBackupResult {
+export function restoreBackup(backupDir: string | null, runtimeBackupDir: string | null, removeCreatedExtension = false): RestoreBackupResult {
   const extDir = getPluginExtDir();
   const runtimeDir = getPdRuntimeDir();
-  const extension = backupDir !== null || runtimeBackupDir !== null
+  let extension = backupDir !== null || runtimeBackupDir !== null
     ? restoreTreeAside('extension', backupDir, extDir)
     : { tree: 'extension' as const, status: 'no_backup' as const, preservedDirs: [] };
+  if (removeCreatedExtension && backupDir === null && runtimeBackupDir !== null) {
+    try {
+      rmSync(extDir, { recursive: true, force: true });
+    } catch (error) {
+      extension = { tree: 'extension', status: 'failed', detail: `Could not remove this install's new extension: ${String(error)}`, preservedDirs: [extDir] };
+    }
+  }
   const runtime = backupDir !== null || runtimeBackupDir !== null
     ? restoreTreeAside('runtime', runtimeBackupDir, runtimeDir)
     : { tree: 'runtime' as const, status: 'no_backup' as const, preservedDirs: [] };
@@ -571,7 +587,7 @@ export function restoreBackup(backupDir: string | null, runtimeBackupDir: string
  */
 export function cleanUnactivatedFreshInstall(): { removed: string[]; failed: { dir: string; error: string }[] } {
   const targets: string[] = [getPdRuntimeDir()];
-  if (installsOpenClaw(activeHostTarget)) targets.push(getPluginExtDir());
+  if (deploysOpenClawPayload()) targets.push(getPluginExtDir());
   const removed: string[] = [];
   const failed: { dir: string; error: string }[] = [];
   for (const dir of targets) {

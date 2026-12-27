@@ -1281,8 +1281,6 @@ describe('PiAiRuntimeAdapter', () => {
 
     it('repairs evaluator-output-v1 with prose-wrapped JSON', async () => {
       const EVALUATOR_OUTPUT_INVALID = {
-        taskId: 'task-eval-repair-1',
-        sourceArtificerArtifactId: 'pi-art-artificer-repair-1',
         evaluation: {
           decision: 'approved',
           summary: 'Good plan',
@@ -1291,16 +1289,10 @@ describe('PiAiRuntimeAdapter', () => {
           concerns: [],
           requiredChanges: [],
         },
-        sourceTrace: {
-          artificerArtifactId: 'pi-art-artificer-repair-1',
-        },
         risks: [],
-        generatedAt: '2026-05-11T12:00:00.000Z',
       };
 
       const EVALUATOR_OUTPUT_VALID = {
-        taskId: 'task-eval-repair-1',
-        sourceArtificerArtifactId: 'pi-art-artificer-repair-1',
         evaluation: {
           decision: 'approved',
           summary: 'Good plan',
@@ -1309,11 +1301,7 @@ describe('PiAiRuntimeAdapter', () => {
           concerns: [],
           requiredChanges: [],
         },
-        sourceTrace: {
-          artificerArtifactId: 'pi-art-artificer-repair-1',
-        },
         risks: [],
-        generatedAt: '2026-05-11T12:00:00.000Z',
       };
 
       mockComplete

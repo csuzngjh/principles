@@ -14,13 +14,12 @@ import { PiAiRuntimeAdapter } from '../pi-ai-runtime-adapter.js';
 const mockComplete = vi.mocked(completeSimple);
 const mockGetModel = vi.mocked(getModel);
 const raw = {
-  taskId: 'eval-1', sourceArtificerArtifactId: 'artificer-1',
   evaluation: {
     decision: 'needs_revision', summary: 'Review complete', score: 0.7,
     strengths: [], concerns: ['One remaining issue'], requiredChanges: ['Fix retry'],
     priorRequirementStatuses: [{ id: 'req-1', status: 'resolved' }, { id: 'req-2', status: 'still_open' }],
   },
-  sourceTrace: { artificerArtifactId: 'artificer-1' }, risks: [], generatedAt: '2026-12-27T00:00:00Z',
+  risks: [],
 };
 
 describe('Evaluator status-only model output via production adapter', () => {
@@ -51,8 +50,7 @@ describe('Evaluator status-only model output via production adapter', () => {
       inputPayload: JSON.stringify({ previousEvaluation: { requirements: [{ id: 'req-1', statement: 'Fix timeout' }, { id: 'req-2', statement: 'Fix retry' }] } }),
       contextItems: [], timeoutMs: 60_000, outputSchemaRef: 'evaluator-output',
     });
-    const { taskId: _taskId, ...stripped } = raw;
-    expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(stripped);
+    expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(raw);
     expect(mockComplete).toHaveBeenCalledTimes(1);
   });
 });

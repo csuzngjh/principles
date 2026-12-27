@@ -3,7 +3,7 @@ import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
 import { Type } from '@sinclair/typebox';
 import { resolveOutputSchema } from '../output-schema-registry.js';
-import { EvaluatorOutputV1Schema } from '../../internalization/evaluator-output.js';
+import { EvaluatorOutputV1Schema, DefaultEvaluatorValidator } from '../../internalization/evaluator-output.js';
 import { DefaultSchemaPromptAdapter } from '../schema-prompt-adapter.js';
 import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema, type DiagnosticianOutputV2 } from '../../diagnostician-output.js';
 import { buildRecordDiagnosisV1Tool, buildSchemaToolDefinition } from '../tools/diagnostician-tool.js';
@@ -43,6 +43,36 @@ describe('DefaultSchemaPromptAdapter', () => {
     expect(adapter.generateSchemaSummary(schema)).not.toContain('requirementLedger');
     expect(JSON.stringify(schema)).toContain('priorRequirementStatuses');
     expect(JSON.stringify(EvaluatorOutputV1Schema)).toContain('requirementLedger');
+  });
+
+  it('Evaluator model schema omits only known runner-owned fields, not optional upstream trace or V2 semantics', async () => {
+    const schema = resolveOutputSchema('evaluator-output');
+    if (!schema) throw Error('Evaluator model schema missing');
+    const tool = buildSchemaToolDefinition('evaluator-output', schema, adapter);
+    for (const field of ['taskId', 'sourceArtificerArtifactId', 'generatedAt']) {
+      expect(tool.parameters).not.toHaveProperty(`properties.${field}`);
+      expect(adapter.generateExample(schema)).not.toContain(`"${field}"`);
+      expect(EvaluatorOutputV1Schema.properties).toHaveProperty(field);
+    }
+    for (const field of ['artificerArtifactId', 'scribeArtifactId']) {
+      expect(tool.parameters).not.toHaveProperty(`properties.sourceTrace.properties.${field}`);
+    }
+    for (const field of ['dreamerArtifactId', 'philosopherArtifactId']) {
+      expect(tool.parameters).toHaveProperty(`properties.sourceTrace.properties.${field}`);
+    }
+    const judgment = {
+      evaluation: { decision: 'approved', summary: 'Faithful', score: 0.9, strengths: [], concerns: [], requiredChanges: [] },
+      risks: [],
+    };
+    expect(Value.Check(schema, judgment)).toBe(true);
+    expect(Value.Check(schema, { ...judgment, sourceTrace: { dreamerArtifactId: 'dreamer', philosopherArtifactId: 'philosopher' } })).toBe(true);
+    expect(Value.Check(schema, { ...judgment, sourceTrace: { dreamerArtifactId: 7 } })).toBe(false);
+    expect(Value.Check(schema, { ...judgment, evaluation: { ...judgment.evaluation, score: '0.9' } })).toBe(false);
+    // The established V2 extensions remain open at the raw root; the durable validator owns their strict checks.
+    const coverage = { intentConsistency: { aligned: true, explanation: 'Matches' }, scopePrecision: { verdict: 'precise', explanation: 'Narrow' }, traceCoverage: { sufficient: true, gaps: [], explanation: 'Complete' } };
+    expect(Value.Check(schema, { ...judgment, codeReview: coverage })).toBe(true);
+    expect((await new DefaultEvaluatorValidator().validate(judgment, 'task', 'artificer')).valid).toBe(false);
+    expect(Value.Check(EvaluatorOutputV1Schema, judgment)).toBe(false);
   });
 
   describe('generateExample()', () => {
