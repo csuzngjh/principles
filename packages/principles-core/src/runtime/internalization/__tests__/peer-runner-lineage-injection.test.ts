@@ -231,7 +231,7 @@ describe('static regression: no truthiness pattern in runners', () => {
     expect(modelContract).toContain("Type.Pick(RolloutReviewerOutputV1Schema, ['review', 'risks'])");
     expect(runner).not.toContain('reconcileLineageEcho');
     expect(runner).toContain('return { review: modelOutput.review, risks: modelOutput.risks };');
-    expect(runner).toContain('sourceTrace: RolloutReviewerRunner.buildSourceTrace(reviewMode, sourceArtifactId, parsedSourceArtifact, sourceLineageIds)');
+    expect(runner).toContain('sourceTrace: RolloutReviewerRunner.buildSourceTrace({ reviewMode, sourceArtifactId, sourceArtifact: parsedSourceArtifact, sourceLineageIds })');
     expect(runner).toContain('sourceScribeArtifactId: sourceArtifactId');
     expect(runner).toContain('sourceEvaluatorArtifactId: sourceArtifactId');
     expect(runner).toContain('generatedAt: new Date().toISOString()');

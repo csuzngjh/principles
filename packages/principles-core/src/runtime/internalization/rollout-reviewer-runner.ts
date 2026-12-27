@@ -376,7 +376,7 @@ export class RolloutReviewerRunner {
           ? { sourceScribeArtifactId: sourceArtifactId }
           : { sourceEvaluatorArtifactId: sourceArtifactId }),
         review: modelOutput.review,
-        sourceTrace: RolloutReviewerRunner.buildSourceTrace(reviewMode, sourceArtifactId, parsedSourceArtifact, sourceLineageIds),
+        sourceTrace: RolloutReviewerRunner.buildSourceTrace({ reviewMode, sourceArtifactId, sourceArtifact: parsedSourceArtifact, sourceLineageIds }),
         risks: modelOutput.risks,
         generatedAt: new Date().toISOString(),
       };
@@ -422,12 +422,12 @@ export class RolloutReviewerRunner {
    * with its stored lineage. Unconfirmed/missing ids are not filled in. The
    * semantic channel never invents evaluator or artificer ancestry.
    */
-  private static buildSourceTrace(
-    reviewMode: RolloutReviewMode,
-    sourceArtifactId: string,
-    sourceArtifact: unknown,
-    sourceLineageIds: readonly string[],
-  ): RolloutReviewerSourceTrace {
+  private static buildSourceTrace({ reviewMode, sourceArtifactId, sourceArtifact, sourceLineageIds }: {
+    reviewMode: RolloutReviewMode;
+    sourceArtifactId: string;
+    sourceArtifact: unknown;
+    sourceLineageIds: readonly string[];
+  }): RolloutReviewerSourceTrace {
     const trace: unknown = typeof sourceArtifact === 'object' && sourceArtifact !== null
       ? Reflect.get(sourceArtifact, 'sourceTrace') : undefined;
     const confirmed = (field: keyof RolloutReviewerSourceTrace): string | undefined => {
