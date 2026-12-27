@@ -13,7 +13,7 @@ import {
   type ModeDeclarationV2,
   type ModeCrossCheck,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
-import { loadActivePolicies, liveDecisionQuestions, type ActivePolicy } from './rule-policy-active.js';
+import { loadActivePolicies, liveDecisionQuestions } from './rule-policy-active.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { computeCrossCheckFromTrajectory, computePrincipleCrossCheck } from './decision-cross-check.js';
 import { digestDecisionRegistrationInput } from './decision-delivery/host-decision-attestation.js';
@@ -27,7 +27,7 @@ export const PENDING_DECISION_PROTOCOL = 'pd.decision-pending.v1' as const;
 const READBACK_DEADLINE_MS = 1000;
 
 export interface VerifiedDecisionInvocation {
-  readonly instanceId: string;
+  readonly invocationKey: string;
   readonly projectRoot: string;
   readonly sessionId: string;
   readonly callId: string;
@@ -221,57 +221,19 @@ function buildNeedsInput(
   };
 }
 
-function computeObligation(
-  live: readonly ActivePolicy[],
-  declaration: ModeDeclarationV2,
-  recordedActs: readonly string[],
-): { obligation: DecisionObligationStatus; missingActs: string[] } {
-  if (live.length === 0) return { obligation: 'none_observed', missingActs: [] };
-  const requiredActs = new Set<string>();
-  let hasAnyRequirement = false;
-  let allCovered = true;
-  for (const entry of live) {
-    for (const act of entry.policy.obligation.acts) {
-      hasAnyRequirement = true;
-      if (!recordedActs.includes(act)) {
-        allCovered = false;
-        requiredActs.add(act);
-      }
-    }
-    for (const check of entry.policy.obligation.customChecks) {
-      hasAnyRequirement = true;
-      const actRecord: unknown = Reflect.get(declaration.acts, check.act);
-      const customAnswers: unknown = actRecord && typeof actRecord === 'object'
-        ? Reflect.get(actRecord, 'customAnswers')
-        : undefined;
-      const answer: unknown = customAnswers && typeof customAnswers === 'object'
-        ? Reflect.get(customAnswers, check.id)
-        : undefined;
-      if (typeof answer !== 'string' || answer.trim().length === 0) {
-        allCovered = false;
-        requiredActs.add(check.act);
-      }
-    }
-  }
-  if (!hasAnyRequirement) return { obligation: 'none_observed', missingActs: [] };
-  return allCovered
-    ? { obligation: 'satisfied_for_target', missingActs: [] }
-    : { obligation: 'outstanding', missingActs: [...requiredActs] };
-}
-
 function computeCheckStatus(
   declaration: ModeDeclarationV2,
   crossCheck: ModeCrossCheck | null,
 ): DecisionCheckStatus {
   const hasOverridden = declaration.decisionBasis.principles.some((p) => p.overridden === true);
-  if (hasOverridden) return 'conflict_observed';
+  if (hasOverridden) return 'insufficient_evidence';
   if (crossCheck === null) return 'not_applicable';
 
   const principleEntries = crossCheck.principles?.entries ?? [];
   const hasUnknownPrinciple = principleEntries.some((entry) => entry.status === 'unknown_id');
   const actScores = Object.values(crossCheck.acts ?? {});
   const hasLowActScore = actScores.some((entry) => entry !== undefined && entry.score !== null && entry.score < 0.5);
-  if (hasUnknownPrinciple || hasLowActScore) return 'conflict_observed';
+  if (hasUnknownPrinciple || hasLowActScore) return 'insufficient_evidence';
 
   const hasCheckedPrinciple = crossCheck.principles?.status === 'checked' && principleEntries.length > 0;
   const hasScoredAct = actScores.some((entry) => entry !== undefined && entry.score !== null);
@@ -285,24 +247,19 @@ function computeNextAction(args: {
   replayed: boolean;
   declaration: ModeDeclarationV2;
   crossCheck: ModeCrossCheck | null;
-  obligation: DecisionObligationStatus;
-  missingActs: readonly string[];
 }): string {
-  const hasUnknownPrinciple = (args.crossCheck?.principles?.entries ?? [])
-    .some((entry) => entry.status === 'unknown_id');
-  if (hasUnknownPrinciple) {
-    return '存在未在工作区匹配到的原则 ID，请核对上下文 ID 并仅继续允许的只读工作。';
+  if (args.replayed) return '已确认原修订。历史核对结果不代表当前授权。';
+  const unknown = args.crossCheck?.principles?.entries.some(entry => entry.status === 'unknown_id');
+  const note = unknown ? '原则 ID 未匹配，请核对引用。' : '';
+  if (args.declaration.decisionBasis.readOnly) return note + '已记录只读承诺。继续允许的只读工作。';
+  const {verify} = args.declaration.acts;
+  if (verify && typeof verify === 'object') {
+    const checks: unknown = Reflect.get(verify, 'checks');
+    if (Array.isArray(checks) && checks.some(item => item?.result === 'not_run')) {
+      return note + '仍有检查未执行。请在授权范围内验证，或交付时说明缺口。';
+    }
   }
-  if (args.declaration.decisionBasis.readOnly) {
-    return '已记录只读承诺。继续允许的只读工作。';
-  }
-  if (args.obligation === 'outstanding' && args.missingActs.length > 0) {
-    return `已登记，但当前生效规则仍缺：${args.missingActs.join('、')}。请补齐或核对当前授权。`;
-  }
-  if (args.replayed) {
-    return '已确认原修订。重新核对当前授权。';
-  }
-  return '已登记。仅执行当前已获准的行动。';
+  return note + '已登记。按当前授权继续，具体操作仍由适用规则判定。';
 }
 
 function buildRegisteredReceipt(args: {
@@ -311,10 +268,11 @@ function buildRegisteredReceipt(args: {
   recordedActs: readonly string[];
   declaration: ModeDeclarationV2;
   crossCheck: ModeCrossCheck | null;
-  live: readonly ActivePolicy[];
+  hasLivePolicies: boolean;
 }) {
   const preset = Object.values(STATE_PRESETS).find((p) => p.id === args.declaration.mode);
-  const { obligation, missingActs } = computeObligation(args.live, args.declaration, args.recordedActs);
+  // No action target or RuleHost verdict is available at registration.
+  const obligation: DecisionObligationStatus = args.replayed || args.hasLivePolicies ? 'unknown' : 'none_observed';
   const check = computeCheckStatus(args.declaration, args.crossCheck);
   const warnings: string[] = [];
   if (args.crossCheck?.principles?.status === 'unavailable') {
@@ -324,8 +282,6 @@ function buildRegisteredReceipt(args: {
     replayed: args.replayed,
     declaration: args.declaration,
     crossCheck: args.crossCheck,
-    obligation,
-    missingActs,
   });
   return {
     status: 'registered' as const,
@@ -365,9 +321,6 @@ export async function registerModeDeclaration(
 ): Promise<DecisionRegistrationOutcome> {
   const platform = args.platform ?? process.platform;
   let enteredWrite = false;
-  let liveSnapshot: ReturnType<typeof policySnapshot> | null = null;
-  let resolvedDeclaration: ModeDeclarationV2 | null = null;
-  let resolvedCrossCheck: ModeCrossCheck | null = null;
 
   try {
     const readiness = inspectModeDeclarationSchemaReadiness(args.connection);
@@ -394,7 +347,6 @@ export async function registerModeDeclaration(
     }
 
     const snapshot = policySnapshot(args.connection);
-    liveSnapshot = snapshot;
 
     const normalized = args.mode === 'v2_declaration'
       ? validateModeDeclarationV2(args.input, {
@@ -413,7 +365,6 @@ export async function registerModeDeclaration(
     }
 
     const { declaration } = normalized;
-    resolvedDeclaration = declaration;
 
     let crossCheck: ModeCrossCheck | null = null;
     if (args.crossCheckOverride) {
@@ -439,7 +390,6 @@ export async function registerModeDeclaration(
         principles: principleCrossCheck,
       };
     }
-    resolvedCrossCheck = crossCheck;
 
     const store = new SqliteModeDeclarationStore(args.connection, { platform });
     const record = args.connection.getDb().transaction(() => {
@@ -472,9 +422,9 @@ export async function registerModeDeclaration(
       revision: record.revision,
       replayed: record.replayed === true,
       recordedActs: record.actIds,
-      declaration,
-      crossCheck,
-      live: snapshot.live,
+      declaration: record.declaration,
+      crossCheck: record.crossCheck,
+      hasLivePolicies: snapshot.live.length > 0,
     });
   } catch (error) {
     if (error instanceof ModeDeclarationStoreError && error.code === 'invocation_conflict') {
@@ -488,14 +438,19 @@ export async function registerModeDeclaration(
         try {
           const store = new SqliteModeDeclarationStore(args.connection, { platform });
           const found = store.findBySourceInvocationKey(invocationKey);
-          if (Date.now() - readbackStart <= READBACK_DEADLINE_MS && found && found.requestDigest === requestDigest) {
+          if (found && found.requestDigest === requestDigest
+            && found.record.hostKind === args.host && found.record.hostSessionId === args.sessionId
+            && found.record.projectWorkspacePath === args.projectRoot
+            && canonicalRealpath(args.projectRoot) === args.projectRoot
+            && (!args.stillAuthorized || args.stillAuthorized())
+            && Date.now() - readbackStart <= READBACK_DEADLINE_MS) {
             return buildRegisteredReceipt({
               revision: found.record.revision,
               replayed: true,
               recordedActs: found.record.actIds,
-              declaration: resolvedDeclaration ?? found.record.declaration,
-              crossCheck: resolvedCrossCheck ?? found.record.crossCheck,
-              live: liveSnapshot?.live ?? [],
+              declaration: found.record.declaration,
+              crossCheck: found.record.crossCheck,
+              hasLivePolicies: false,
             });
           }
         } catch {
@@ -596,16 +551,16 @@ export function createDecisionRegistrationCapability(
       if (!origin || signal.aborted || !origin.stillAuthorized()) {
         return stop('identity_unverified');
       }
-      const { instanceId, projectRoot, sessionId, callId, turnId } = origin;
+      const { invocationKey, projectRoot, sessionId, callId, turnId } = origin;
       if (
-        ![instanceId, sessionId, callId, turnId].every((id) => checkHostSessionId(id).ok)
+        !/^[a-f0-9]{64}$/.test(invocationKey) || ![sessionId, callId, turnId].every((id) => checkHostSessionId(id).ok)
         || !isAbsolute(projectRoot)
         || canonicalRealpath(projectRoot) !== projectRoot
       ) {
         return stop('identity_invalid');
       }
       const source: DecisionRegistrationSource = {
-        invocationKey: digestDecisionRegistrationInput([host, instanceId, sessionId, turnId, callId]),
+        invocationKey,
         requestDigest: digestDecisionRegistrationInput(input),
       };
       return registerModeDeclaration({

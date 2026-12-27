@@ -134,7 +134,7 @@ describe('registerModeDeclaration', () => {
     }
   });
 
-  it('computes real obligation, check, and nextAction from live rules and cross-check', async () => {
+  it('keeps target obligations unknown without a concrete action', async () => {
     await seedPolicy(workspace.connection, {
       ruleId: 'rule-live-1',
       action: LIVE,
@@ -159,9 +159,24 @@ describe('registerModeDeclaration', () => {
     });
     expect(result.status).toBe('registered');
     if (result.status !== 'registered') return;
-    expect(result.obligation).toBe('outstanding');
+    expect(result.obligation).toBe('unknown');
     expect(result.check).toBe('no_conflict_observed');
-    expect(result.nextAction).toContain('verify');
+    expect(result.nextAction).not.toContain('verify');
+  });
+
+  it('never grants satisfaction for a not-run check or narrows permissions for an unknown reference', async () => {
+    await seedPolicy(workspace.connection, { ruleId: 'rule-live-2', action: LIVE, enforcement: BLOCK, acts: ['verify'] });
+    const result = await registerModeDeclaration({
+      connection: workspace.connection, host: 'codex', projectRoot: fs.realpathSync.native(workspace.project),
+      sessionId: 'session-not-run', input: {
+        situation: 'closing', decision: 'Perform the current verification before delivery.',
+        principles: [{ principleId: 'p-other' }],
+        verify: { checks: [{ what: 'login', how: 'test', result: 'not_run' }], gaps: ['pending'] },
+      },
+      crossCheckOverride: async () => ({ acts: {}, principles: { status: 'checked', entries: [{ principleId: 'p-other', status: 'unknown_id' }] } }),
+    });
+    expect(result).toMatchObject({ status: 'registered', obligation: 'unknown', check: 'insufficient_evidence' });
+    expect(result.nextAction).not.toContain('只读');
   });
 
   it('reports principle_cross_check_unavailable warning when cross-check degrades', async () => {
@@ -219,7 +234,10 @@ describe('registerModeDeclaration', () => {
       expect(evidenceAt(during).decisionEvidenceStatus).toBe('no_declaration');
       expect(evidenceAt(committed)).toMatchObject({ decisionEvidenceStatus: 'declared', recordedAt: committed.toISOString() });
       vi.setSystemTime(later);
-      const replay = await registerModeDeclaration({ ...input, crossCheckOverride: async () => ({ acts: {} }) });
+      const replay = await registerModeDeclaration({ ...input, crossCheckOverride: async () => ({
+        acts: {}, principles: { status: 'checked', entries: [{ principleId: 'later', status: 'active_in_workspace' }] },
+      }) });
+      expect(replay).toMatchObject({ check: 'insufficient_evidence' });
       expect(replay).toMatchObject({ status: 'registered', revision: 1, replayed: true });
       expect(workspace.modeStore.listForSession('codex', projectRoot, sessionId)).toHaveLength(1);
       expect(evidenceAt(later)).toMatchObject({ decisionEvidenceStatus: 'declared', recordedAt: committed.toISOString() });
@@ -228,7 +246,7 @@ describe('registerModeDeclaration', () => {
     }
   });
 
-  it('recovers via bounded read-back returning replayed registered when commit succeeded before error', async () => {
+  it.each([true, false])('checks continuing authority during post-commit read-back (authorized=%s)', async (authorized) => {
     const projectRoot = fs.realpathSync.native(workspace.project);
     const invocationKey = digestDecisionRegistrationInput(['codex', 'inst-1', 'sess-rb', 'turn-1', 'call-1']);
     const requestDigest = digestDecisionRegistrationInput(VALID_INPUT);
@@ -249,7 +267,9 @@ describe('registerModeDeclaration', () => {
       },
       now: new Date(),
     });
+    let committed = false;
     vi.spyOn(SqliteModeDeclarationStore.prototype, 'declare').mockImplementationOnce(() => {
+      committed = true;
       throw new Error('simulated_post_commit_error');
     });
 
@@ -260,7 +280,12 @@ describe('registerModeDeclaration', () => {
       sessionId: 'sess-rb',
       input: VALID_INPUT,
       source: { invocationKey, requestDigest },
+      stillAuthorized: () => !committed || authorized,
     });
+    if (!authorized) {
+      expect(result.status).toBe('unconfirmed');
+      return;
+    }
     expect(result.status).toBe('registered');
     if (result.status !== 'registered') return;
     expect(result.replayed).toBe(true);
@@ -334,7 +359,7 @@ describe('createDecisionRegistrationCapability', () => {
   it('delegates through registerModeDeclaration and enforces live stillAuthorized', async () => {
     const projectRoot = fs.realpathSync.native(workspace.project);
     const capability = createDecisionRegistrationCapability(workspace.connection, 'codex', () => ({
-      instanceId: 'inst-cap-1',
+      invocationKey: digestDecisionRegistrationInput(['codex', 'inst-cap-1', 'sess-cap-1', 'turn-cap-1', 'call-cap-1']),
       projectRoot,
       sessionId: 'sess-cap-1',
       callId: 'call-cap-1',

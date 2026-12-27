@@ -84,10 +84,8 @@ export function buildSituationGuidanceInjection(input: {
     const isDecisionHost = input.hostKind === 'codex' || input.hostKind === 'workbuddy' || input.hostKind === 'openclaw';
     const capabilityStage = input.decisionToolCapabilityStage ?? 'unknown';
     const decisionToolEnabled = isDecisionHost && Array.isArray(enabledHosts) && enabledHosts.includes(input.hostKind)
-      // Only the new OpenClaw conditional hint needs this existing consent
-      // here. Do not suggest registration when the live request would refuse
-      // preemptively, and do not change the other hosts' guidance contract.
-      && (input.hostKind !== 'openclaw' || capabilityStage !== 'unknown'
+      // Do not suggest registration when the metadata gate would refuse it.
+      && (capabilityStage !== 'unknown'
         || (loadedConfig.ok && computeFeatureFlagsFromConfig(loadedConfig.effective).flags.host_identity_minimal_metadata?.enabled === true));
     const guidanceArgs: SituationGuidanceArgs = {
       declareHint: null,

@@ -18,7 +18,7 @@ it('commits only a verified live invocation and reads its original revision over
   let verified = false;
   let current = true;
   const decisionCapability = createDecisionRegistrationCapability(connection, 'codex', () => verified ? {
-    projectRoot: root, sessionId: 'session-alpha', instanceId: 'installation', turnId: 'turn-alpha', callId: 'call-alpha',
+    projectRoot: root, sessionId: 'session-alpha', invocationKey: 'a'.repeat(64), turnId: 'turn-alpha', callId: 'call-alpha',
     stillAuthorized: () => current,
     async crossCheck() { return { acts: {} }; },
   } : null);

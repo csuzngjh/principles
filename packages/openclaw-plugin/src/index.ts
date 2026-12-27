@@ -15,6 +15,7 @@ import type {
   PluginHookBeforeMessageWriteEvent,
 } from './openclaw-sdk.js';
 import * as path from 'path';
+import { registerNativeDecisionTool } from './hooks/native-decision-tool.js';
 import { randomUUID } from 'node:crypto';
 import * as os from 'os';
 import { ensureMcpBinding, invalidateMcpBinding } from './core/mcp-binding.js';
@@ -390,6 +391,7 @@ const plugin = {
   register(api: OpenClawPluginApi) {
     api.logger.info(`Principles Disciple Plugin registered. (Path: ${api.rootDir ?? '(unknown)'})`);
     setExtensionRoot(api.rootDir ?? '.');
+    registerNativeDecisionTool(api);
 
     // ── Startup Health Check: MCP binding requires an EXPLICIT PD workspace ──
     // Gate 4 (PRI-1071): this host-wide binding may only record an owner-declared

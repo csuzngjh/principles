@@ -106,6 +106,18 @@ describe('OpenClaw decision registration adapter (M7)', () => {
       request: VALID_INPUT,
     });
     expect(attested.status).toBe('attested');
+    expect(api.registerTool).toHaveBeenCalledTimes(1);
+    const factory = api.registerTool.mock.calls[0][0];
+    expect(factory({ workspaceDir })).toBeNull();
+    const tool = factory({ workspaceDir, sessionId: 'oc-sess-m7' });
+    expect(tool.name).toBe(OPENCLAW_DECISION_REGISTER_TOOL_NAME);
+    const manifest = JSON.parse(fs.readFileSync(new URL('../../openclaw.plugin.json', import.meta.url), 'utf8'));
+    expect(manifest.contracts.tools).toEqual([tool.name]);
+    const other = factory({ workspaceDir, sessionId: 'oc-other' });
+    expect((await other.execute('oc-call-m7', VALID_INPUT)).details.status).toBe('refused');
+    expect((await tool.execute('oc-call-m7', { ...VALID_INPUT, goal: 'changed' })).details.status).toBe('refused');
+    const wrong = await tool.execute('oc-wrong', VALID_INPUT);
+    expect(wrong.details.status).toBe('refused');
 
     await afterToolCall?.(
       {
@@ -122,6 +134,17 @@ describe('OpenClaw decision registration adapter (M7)', () => {
     try {
       const row = conn.getDb().prepare('SELECT COUNT(*) AS count FROM mode_declarations').get() as { count: number };
       expect(row.count).toBe(0);
+      const first = await tool.execute('oc-call-m7', VALID_INPUT);
+      expect(first.details).toMatchObject({ status: 'registered', revision: 1, replayed: false });
+      const again = await tool.execute('oc-call-m7', VALID_INPUT);
+      expect(again.details).toMatchObject({ status: 'registered', revision: 1, replayed: true });
+      const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+      const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      config.features.host_identity_minimal_metadata.enabled = false;
+      fs.writeFileSync(configPath, JSON.stringify(config));
+      expect(factory({ workspaceDir, sessionId: 'oc-sess-m7' })).toBeNull();
+      expect((await tool.execute('oc-call-m7', VALID_INPUT)).details.status).toBe('refused');
+      expect(conn.getDb().prepare('SELECT COUNT(*) AS count FROM mode_declarations').get()).toEqual({ count: 1 });
     } finally {
       conn.close();
     }

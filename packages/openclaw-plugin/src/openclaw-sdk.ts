@@ -22,6 +22,7 @@ export interface AgentTool {
   description?: string;
   parameters?: unknown;
   result?: unknown;
+  execute?: (callId: string, input: unknown, signal?: AbortSignal) => Promise<{ content: { type: string; text: string }[]; details: unknown }>;
 }
 
 export interface SubagentRunParams {
@@ -196,7 +197,7 @@ export interface OpenClawPluginApi {
   };
   registerCommand: (cmd: PluginCommandDefinition) => void;
   registerService: (service: OpenClawPluginService) => void;
-  registerTool: (tool: AgentTool) => void;
+  registerTool: (tool: AgentTool | ((context: { workspaceDir?: string; sessionId?: string }) => AgentTool | null), options?: { name: string }) => void;
   registerHttpRoute: (route: {
     path: string;
     auth?: 'plugin' | 'gateway';

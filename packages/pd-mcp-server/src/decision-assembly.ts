@@ -25,12 +25,7 @@
  *       via `validatePendingDecisionRegistration` returning
  *       `pending_host_confirmation` (zero writes; WorkBuddy `PostToolUse` commits).
  *     - Conflicting or missing identity → fail closed (`refused`, zero writes).
- *   - OpenClaw: `_meta` via `resolveHostSubmissionContext('openclaw', meta)`.
- *     - `pd.host-context.v1` with `(sessionId, toolCallId)` matching OpenClaw's
- *       `before_tool_call` attestation → direct synchronous commit (`registered`).
- *     - Absent `_meta` or missing `toolCallId` → fail closed (`refused`,
- *       `reason: 'identity_unverified'`, zero writes — never emits
- *       `pending_host_confirmation`).
+ *   - OpenClaw uses its native tool factory, never a duplicate MCP binding.
  */
 import * as fs from 'node:fs';
 import {
@@ -63,7 +58,6 @@ export interface DecisionAssemblyResult {
   readonly errorCount?: number;
 }
 
-const DEFAULT_INSTANCE_ID = 'installation';
 const FALLBACK_TURN_ID = 'no_turn';
 const SAFE_REASON_RE = /^[a-z_]{1,80}$/;
 
@@ -195,6 +189,7 @@ export function assembleDecisionCapability(
     };
   }
 
+  if (host === 'openclaw') return { ok: true };
   const enabledHosts = loaded.effective.config.decisionRegistration?.enabledHosts;
   if (!Array.isArray(enabledHosts) || !enabledHosts.includes(host)) {
     return { ok: true };
@@ -207,6 +202,7 @@ export function assembleDecisionCapability(
     input: unknown;
     meta: unknown;
     signal: AbortSignal;
+    invocationKey: string;
     projectRoot: string;
     sessionId: string;
     turnId: string;
@@ -215,13 +211,21 @@ export function assembleDecisionCapability(
     let crossCheckRefusal = false;
     const raw = await withWorkspaceConnection(workspaceDir, async (connection) => {
       const capability = createDecisionRegistrationCapability(connection, host, () => ({
-        instanceId: DEFAULT_INSTANCE_ID,
+        invocationKey: params.invocationKey,
         projectRoot: params.projectRoot,
         sessionId: params.sessionId,
         turnId: params.turnId,
         callId: params.callId,
-        stillAuthorized: () =>
-          isDecisionRegistrationEnabledForHost(workspaceDir, host) && isMinimalMetadataGranted(workspaceDir),
+        stillAuthorized: () => {
+          if (!isDecisionRegistrationEnabledForHost(workspaceDir, host) || !isMinimalMetadataGranted(workspaceDir)) return false;
+          const current = readHostDecisionAttestation({
+            governanceWorkspace: workspaceDir, host, sessionId: params.sessionId,
+            ...(host === 'codex' ? { turnId: params.turnId } : {}),
+            callId: params.callId, request: params.input,
+          });
+          return current.status === 'attested' && current.attestation.key === params.invocationKey
+            && current.attestation.projectRoot === params.projectRoot;
+        },
         async crossCheck(declaration) {
           const trajectoryRead = computeCrossCheckFromTrajectory({
             governanceWorkspace: workspaceDir,
@@ -285,6 +289,7 @@ export function assembleDecisionCapability(
           input,
           meta,
           signal,
+          invocationKey: attested.attestation.key,
           projectRoot: attested.attestation.projectRoot,
           sessionId: invocation.threadId,
           turnId: invocation.turnId,
@@ -308,7 +313,8 @@ export function assembleDecisionCapability(
           governanceWorkspace: workspaceDir,
           host,
           sessionId,
-          ...(submissionTurnId === undefined ? {} : { turnId: submissionTurnId }),
+          // The WorkBuddy hook attests at session + physical tool-call granularity.
+          // A transport-only turn id must not change the hook lookup key.
           callId: toolCallId,
           request: input,
         });
@@ -319,6 +325,7 @@ export function assembleDecisionCapability(
           input,
           meta,
           signal,
+          invocationKey: attested.attestation.key,
           projectRoot: attested.attestation.projectRoot,
           sessionId,
           turnId: submissionTurnId ?? FALLBACK_TURN_ID,
@@ -326,29 +333,23 @@ export function assembleDecisionCapability(
         });
       }
 
-      if (host === 'workbuddy') {
-        // WorkBuddy baggage-only `_meta`: pre-validate with ZERO writes and
-        // return `pending_host_confirmation` so WorkBuddy's synchronous
-        // `PostToolUse` hook performs the actual commit.
-        const projectRoot = canonicalRealpath(workspaceDir);
-        if (projectRoot === null) {
-          return refused('identity_invalid');
-        }
-        const pending = await withWorkspaceConnection(workspaceDir, (connection) =>
-          validatePendingDecisionRegistration({
-            connection,
-            governanceWorkspace: workspaceDir,
-            host: 'workbuddy',
-            projectRoot,
-            input,
-          }),
-        );
-        return sanitizeOutcomeForMcp(pending);
+      // WorkBuddy baggage-only `_meta`: pre-validate with ZERO writes and
+      // return `pending_host_confirmation` so WorkBuddy's synchronous
+      // `PostToolUse` hook performs the actual commit.
+      const projectRoot = canonicalRealpath(workspaceDir);
+      if (projectRoot === null) {
+        return refused('identity_invalid');
       }
-
-      // OpenClaw `after_tool_call` returns void, so a missing toolCallId can
-      // never be confirmed post-hoc. Fail closed with zero writes.
-      return refused('identity_unverified', '缺少可信的 OpenClaw 调用标识，未登记。仅继续独立获准的工作。');
+      const pending = await withWorkspaceConnection(workspaceDir, (connection) =>
+        validatePendingDecisionRegistration({
+          connection,
+          governanceWorkspace: workspaceDir,
+          host: 'workbuddy',
+          projectRoot,
+          input,
+        }),
+      );
+      return sanitizeOutcomeForMcp(pending);
     },
   };
 

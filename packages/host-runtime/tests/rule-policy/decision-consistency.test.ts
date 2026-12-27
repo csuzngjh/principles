@@ -304,6 +304,21 @@ describe('evaluateDecisionConsistency — scoped_write', () => {
     })).toMatchObject({ status: 'trajectory_unavailable', unavailableReason: 'no_observed_task_action' });
   });
 
+  it.each([1, 1001])('does not certify a partial trajectory of %i actions', (count) => {
+    const declaration = makeDeclaration({ recordedAt: T(0), acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    const trajectoryRows = Array.from({ length: count }, (_, i) => row(i + 1, 1, 'Read', { file_path: 'src/allowed/a.ts' }));
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, trajectoryRows, registry, now: NOW, sourceTruncated: count === 1 }))
+      .toMatchObject({ status: 'trajectory_unavailable', unavailableReason: 'evaluation_limit_reached' });
+  });
+
+  it('checks an out-of-scope write after twenty compliant actions', () => {
+    const declaration = makeDeclaration({ recordedAt: T(0), acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    const trajectoryRows = Array.from({ length: 20 }, (_, i) => row(i + 1, i + 1, 'Read', { file_path: 'src/allowed/a.ts' }));
+    trajectoryRows.push(row(21, 21, 'Write', { file_path: 'outside.ts', content: 'wrong' }));
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, trajectoryRows, registry, now: NOW }))
+      .toMatchObject({ status: 'mismatch', windowActionCount: 21 });
+  });
+
   it('uses associatedRuleExemptPrefixes when provided', () => {
     const result = evaluateDecisionConsistency({
       workspaceDir,
@@ -1295,7 +1310,7 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     expect(extracted.map((a) => a.target)).toEqual(['src/inside.ts']);
   });
 
-  it('paginates trajectory.db after excluding failed pd mode declare calls so the 20th retained action is checked (#8)', () => {
+  it('reads trajectory.db after excluding failed pd mode declare calls so the 20th retained action is checked (#8)', () => {
     seedHostSemantics('codex');
     const decl = makeDeclaration({
       recordedAt: T(0),
@@ -1325,7 +1340,7 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
       reason: 'write_out_of_scope',
     });
 
-    // Also verify multi-page cursor fetching across page size 50:
+    // Also verify the source read is not capped at the former page size 50:
     const manyRows: PolicyReplayTrajectoryRow[] = [];
     for (let i = 0; i < 55; i += 1) {
       manyRows.push(row(200 + i, 1 + i, 'Bash', { command: `pd mode declare --file .principles/modes/retry-${i}.json` }, { outcome: 'error' }));
@@ -1342,6 +1357,86 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     expect(pagedResult.status).toBe('mismatch');
     expect(pagedResult.windowActionCount).toBe(1);
     expect(pagedResult.mismatchDetail?.target).toBe('src/forbidden/page2.ts');
+  });
+
+  it.each(['decision-point', 'next-declaration'] as const)('keeps a complete historical SQLite window (%s) independent of later rows', bound => {
+    const declaration = makeDeclaration({ acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    const rows = [
+      row(1, 1, 'Read', { file_path: 'src/allowed/a.ts' }),
+      row(2, 2, 'Read', { file_path: 'src/allowed/b.ts' }),
+      ...Array.from({ length: 1000 }, (_, i) => row(i + 3, 3 + i, 'Read', { file_path: 'src/allowed/later.ts' })),
+    ];
+    seedTrajectoryRows(rows);
+    const input = bound === 'decision-point' ? { decisionPointAt: T(2) } : { nextDeclarationRecordedAt: T(2) };
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, registry, now: NOW, ...input })).toMatchObject({
+      status: 'consistent', windowActionCount: bound === 'decision-point' ? 2 : 1, windowTruncated: false,
+    });
+  });
+
+  it.each([1000, 1001])('marks a native SQLite trajectory of %i rows truncated only with an actual extra row', count => {
+    const declaration = makeDeclaration({ acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    seedTrajectoryRows(Array.from({ length: count }, (_, i) => row(i + 1, 1, 'Read', { file_path: 'src/allowed/a.ts' })));
+    const result = evaluateDecisionConsistency({ workspaceDir, declaration, registry, now: NOW });
+    expect(result).toMatchObject({ status: count === 1000 ? 'consistent' : 'trajectory_unavailable', windowActionCount: 1000, windowTruncated: count > 1000 });
+    if (count > 1000) expect(result.unavailableReason).toBe('evaluation_limit_reached');
+  });
+
+  it('uses numeric time and row id for the native cutoff, including alternate ISO offsets', () => {
+    const declaration = makeDeclaration({ acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    seedTrajectoryRows([
+      { ...row(1, 0, 'Read', { file_path: 'src/allowed/before.ts' }), createdAt: '2026-12-26T09:59:59.999Z' },
+      { ...row(2, 1, 'Write', { file_path: 'src/first.ts', content: 'ordinary test' }), createdAt: '2026-12-26T09:00:01.000-01:00' },
+      { ...row(3, 1, 'Write', { file_path: 'src/second.ts', content: 'ordinary test' }), createdAt: '2026-12-26T11:00:01.000+01:00' },
+      row(4, 2, 'Read', { file_path: 'src/allowed/at-bound.ts' }),
+      { ...row(5, 3, 'Write', { file_path: 'src/after.ts', content: 'later' }), createdAt: '2026-12-26T09:00:03.000-01:00' },
+    ]);
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, registry, now: NOW, decisionPointAt: T(2) })).toMatchObject({
+      status: 'mismatch', windowActionCount: 3, windowTruncated: false,
+      mismatchDetail: { target: 'src/first.ts', createdAt: '2026-12-26T09:00:01.000-01:00' },
+    });
+  });
+
+  it('keeps an observed mismatch on a genuinely truncated native SQLite trajectory', () => {
+    const declaration = makeDeclaration({ acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    seedTrajectoryRows([
+      row(1, 1, 'Write', { file_path: 'src/other.ts', content: 'ordinary fixture' }),
+      ...Array.from({ length: 1000 }, (_, i) => row(i + 2, 1, 'Read', { file_path: 'src/allowed/a.ts' })),
+    ]);
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, registry, now: NOW })).toMatchObject({
+      status: 'mismatch', windowActionCount: 1000, windowTruncated: true, mismatchDetail: { target: 'src/other.ts' },
+    });
+  });
+
+  it('does not treat a truncated prefix containing only registration controls as a complete empty window', () => {
+    const declaration = makeDeclaration({ acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    seedTrajectoryRows([
+      ...Array.from({ length: 1000 }, (_, i) => row(i + 1, 1, 'Bash', { command: 'pd mode declare --file .principles/modes/plan.json' })),
+      row(1001, 2, 'Read', { file_path: 'src/allowed/a.ts' }),
+    ]);
+    expect(evaluateDecisionConsistency({ workspaceDir, declaration, registry, now: NOW })).toMatchObject({
+      status: 'trajectory_unavailable', windowActionCount: 0, windowTruncated: true, unavailableReason: 'evaluation_limit_reached',
+    });
+  });
+
+  it('feeds complete cutoff-bounded native evidence to the actual diagnosis collector', () => {
+    const db = openState();
+    seedHostSemantics('codex');
+    const declaration = makeDeclaration({ acts: { scope: { inScope: ['src/allowed'], outOfScope: [] } } });
+    new SqliteModeDeclarationStore(db).declare({
+      hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: SESSION,
+      declaration: declaration.declaration, now: new Date(T(0)),
+    });
+    seedTrajectoryRows([
+      row(1, 1, 'Read', { file_path: 'src/allowed/a.ts' }),
+      ...Array.from({ length: 1000 }, (_, i) => row(i + 2, 3 + i, 'Read', { file_path: 'src/allowed/later.ts' })),
+    ]);
+    const evidence = collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: db, workspaceDir, hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: SESSION,
+      decisionPointAt: T(2), registry, now: NOW,
+    });
+    expect(evidence).toMatchObject({ decisionEvidenceStatus: 'declared', postHocConsistency: {
+      status: 'consistent', windowActionCount: 1, windowTruncated: false,
+    } });
   });
 
   it('loads associated live rule exemptPrefixes from pi_artifacts in collectDecisionChainEvidenceForDiagnosis (#9)', () => {

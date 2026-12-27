@@ -904,8 +904,8 @@ function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly s
     const actsText = actIds.length > 0 ? actIds.join(', ') : (en ? 'required steps' : '所需步骤');
     const checksText = checkIds.length > 0 ? (en ? `; answers: ${checkIds.join(', ')}` : `；回答：${checkIds.join('、')}`) : '';
     return [en
-      ? `2. Call pd_register_decision with situation, decision, ${actsText}${checksText}.`
-      : `2. 调用 pd_register_decision，填写 situation、decision 及 ${actsText}${checksText}。`];
+      ? `2. If available this turn, call pd_register_decision with situation, decision, ${actsText}${checksText}.`
+      : `2. 若本轮工具可用，调用 pd_register_decision，填写 situation、decision 及 ${actsText}${checksText}。`];
   }
   if (level.skeleton === 'fields') {
     const actsText = actIds.length > 0 ? actIds.join(', ') : (en ? 'required steps' : '所需步骤');
@@ -913,8 +913,8 @@ function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly s
       ? (en ? `; answers for: ${checkIds.join(', ')}` : `；并在 answers 中回答：${checkIds.join('、')}`)
       : '';
     return [en
-      ? `2. Call pd_register_decision with situation, decision, and required fields for: ${actsText}${checksText}.`
-      : `2. 调用 pd_register_decision，填写 situation、decision 以及以下动作的必填字段：${actsText}${checksText}。`];
+      ? `2. If available this turn, call pd_register_decision with situation, decision, and required fields for: ${actsText}${checksText}.`
+      : `2. 若本轮工具可用，调用 pd_register_decision，填写 situation、decision 以及以下动作的必填字段：${actsText}${checksText}。`];
   }
   const fields = Object.fromEntries(
     m.skeletonActs.map((act) => [act.id, { ...act.skeleton }]),
@@ -929,8 +929,8 @@ function toolRecoveryLines(m: Model, level: Level, locale: PdLocale): readonly s
   };
   return [
     en
-      ? '2. Call pd_register_decision with this shape (include live answers if listed above):'
-      : '2. 调用 pd_register_decision，按以下结构提交（如有附加问题请在 answers 中作答）：',
+      ? '2. If available this turn, call pd_register_decision with this shape (include live answers if listed above):'
+      : '2. 若本轮工具可用，调用 pd_register_decision，按以下结构提交（如有附加问题请在 answers 中作答）：',
     JSON.stringify(payload, null, 2),
   ];
 }
@@ -1081,8 +1081,8 @@ function buildScopeDrift(args: PolicyMessageArgs): string {
   const declareHint = hintOf(ctx.declareHint);
   const widenLine = ctx.decisionToolAvailable === true && declareHint === null
     ? (locale === 'en'
-      ? 'If you really need a wider scope: call pd_register_decision with updated scope.inScope including these paths and explain why in decision.'
-      : '如果确实需要扩大范围：调用 pd_register_decision，在 scope.inScope 中加入这些路径，并在 decision 中写明原因。')
+      ? 'Only for an already authorized wider scope, if available this turn, call pd_register_decision with updated scope.inScope including these paths and explain why in decision.'
+      : '仅在扩大范围已获授权且本轮工具可用时，调用 pd_register_decision，在 scope.inScope 中加入这些路径，并在 decision 中写明原因。')
     : w.scopeWiden(file, declareHint);
   lines.push(widenLine, w.scopeKeep);
   return truncate(lines.join('\n'), MAX_MESSAGE_CHARS);
@@ -1148,22 +1148,20 @@ export function renderSituationGuidance(args: SituationGuidanceArgs): string {
   const rules = args.livePromptLines.map(plain).filter((line) => line.length > 0);
   const head = en ? SITUATION_EN_HEAD : SITUATION_ZH_HEAD;
   const toolState = args.decisionToolState;
-  // OpenClaw's before_prompt_build does not reveal the current tool list.
-  // Keep that stage unknown; an eligible live rule only justifies conditional
-  // guidance to use the tool if it is actually in this turn's tool list.
-  const conditionalOpenClaw = toolState?.hostKind === 'openclaw'
-    && toolState.capabilityStage === 'unknown' && rules.length > 0;
+  // Prompt hooks cannot prove which tools reached the model this turn.
+  const conditionalHint = toolState?.capabilityStage === 'unknown' && rules.length > 0
+    && (toolState.hostKind === 'openclaw' || toolState.hostKind === 'codex' || toolState.hostKind === 'workbuddy');
   const guidance = toolState?.enabled === true && toolState.capabilityStage === 'listed'
     ? (en
       ? 'Check the requested deliverable and current authority. For a consequential choice or required evidence, call pd_register_decision before acting to record the choice and basis, and inspect any gaps in the receipt. Routine tasks need no registration. Registration grants no permission.'
       : '先核对本次交付和授权。遇到影响下一步的取舍或确有登记要求时，行动前调用 pd_register_decision 提交选择和依据，并按回执核对缺口；例行任务无需登记。登记不授予权限。')
-    : toolState?.enabled === true && (toolState.capabilityStage === 'discoverable' || conditionalOpenClaw)
+    : toolState?.enabled === true && (toolState.capabilityStage === 'discoverable' || conditionalHint)
       ? (en
         ? 'Check the requested deliverable and current authority. For a consequential choice or required evidence, if the PD decision registration tool is available in your current tool list, record the choice and basis before acting and inspect any gaps in the receipt.'
-          + (conditionalOpenClaw ? ' Routine tasks need no registration. If the tool is not listed, continue permitted work and report any real blocker.' : '')
+          + (conditionalHint ? ' Routine tasks need no registration. If the tool is not listed, continue permitted work and report any real blocker.' : '')
           + ' Registration grants no permission.'
         : '先核对本次交付和授权。遇到影响下一步的取舍或确有登记要求时，若当前工具列表有决策登记工具，行动前提交选择和依据并按回执核对缺口。'
-          + (conditionalOpenClaw ? '例行任务无需登记。若当前工具未列出，继续已获准的工作并如实说明实际阻塞。' : '')
+          + (conditionalHint ? '例行任务无需登记。若当前工具未列出，继续已获准的工作并如实说明实际阻塞。' : '')
           + '登记不授予权限。')
       : (en
         ? 'Check the requested deliverable and current authority. Clarify the trade-off and basis before consequential actions, continue permitted work, and report any real blocker. Registration grants no permission.'

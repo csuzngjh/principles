@@ -179,6 +179,37 @@ describe('rule-policy replay evidence', () => {
     expect(result.skippedUnscopedRows).toBe(1);
   });
 
+  it('reads a numeric window without changing database bytes or ordinary scoped readers', () => {
+    const projectDir = tempdir('pd-replay-project-');
+    const { workspace } = seedWorkspace(projectDir);
+    const dbPath = resolveTrajectoryDbPath(workspace);
+    const db = new Database(dbPath);
+    const insert = db.prepare(`INSERT INTO tool_calls
+      (session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind)
+      VALUES (?, 'write_file', 'success', '{}', ?, ?, ?)`);
+    insert.run('s-replay', '2025-12-31T23:01:00.000-01:00', projectDir, 'codex');
+    insert.run('other-session', at(1), projectDir, 'codex');
+    insert.run('s-replay', at(1), '/other-project', 'codex');
+    insert.run('s-replay', at(1), projectDir, 'openclaw');
+    db.close();
+    const before = sha256(dbPath);
+    const scope = { hostKinds: ['codex'] as const, projectDir, sessionId: 's-replay' };
+    const scoped = readPolicyReplayTrajectoryRows(workspace, {
+      ...scope, timeWindow: { fromMs: Date.parse(at(1)), throughMs: Date.parse(at(2)), beforeMs: Date.parse(at(2)) }, maxRows: 3,
+    });
+    expect(scoped.rows.map(r => r.id)).toEqual([1, 3]);
+    expect(readPolicyReplayTrajectoryRows(workspace, { ...scope, since: at(1) }).rows.map(r => r.id)).toEqual([1, 2]);
+    expect(sha256(dbPath)).toBe(before);
+  });
+
+  it('rejects invalid numeric window parameters and incompatible cursors before reading', () => {
+    const { workspace } = seedWorkspace(tempdir('pd-replay-project-'));
+    expect(() => readPolicyReplayTrajectoryRows(workspace, { timeWindow: { fromMs: NaN } })).toThrow('replay_time_window_invalid');
+    expect(() => readPolicyReplayTrajectoryRows(workspace, { timeWindow: { fromMs: 1, throughMs: Infinity } })).toThrow('replay_time_window_invalid');
+    expect(() => readPolicyReplayTrajectoryRows(workspace, { timeWindow: { fromMs: 1 }, since: at(1) })).toThrow('replay_time_window_invalid');
+    expect(() => readPolicyReplayTrajectoryRows(workspace, { timeWindow: { fromMs: 1 }, afterCursor: { createdAt: at(1), id: 1 } })).toThrow('replay_time_window_invalid');
+  });
+
   it('reconstructs a source PolicyTestCase without filling unproven facts', () => {
     const projectDir = tempdir('pd-replay-project-');
     fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });

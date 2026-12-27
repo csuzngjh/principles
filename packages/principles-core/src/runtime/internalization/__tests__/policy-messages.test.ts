@@ -660,13 +660,13 @@ describe('renderSituationGuidance (P-1)', () => {
     }
   });
 
-  it('uses conditional OpenClaw guidance without claiming the unknown tool is listed', () => {
+  it.each(['openclaw', 'codex', 'workbuddy'] as const)('uses conditional %s guidance without claiming the unknown tool is listed', (hostKind) => {
     for (const locale of [ZH, EN] as const) {
       const livePromptLines = ['Verify the deliverable before acting'];
-      const unknownOpenClaw = { capabilityStage: 'unknown' as const, enabled: true, hostKind: 'openclaw' as const };
+      const unknownHost = { capabilityStage: 'unknown' as const, enabled: true, hostKind };
       const render = (decisionToolState: Parameters<typeof renderSituationGuidance>[0]['decisionToolState'], rules = livePromptLines) =>
         renderSituationGuidance({ declareHint: null, livePromptLines: rules, locale, decisionToolState });
-      const text = render(unknownOpenClaw);
+      const text = render(unknownHost);
       expect(text).toContain(locale === EN ? 'if the PD decision registration tool is available in your current tool list' : '若当前工具列表有决策登记工具');
       expect(text).toContain(locale === EN ? 'For a consequential choice or required evidence' : '遇到影响下一步的取舍或确有登记要求时');
       expect(text).toContain(locale === EN ? 'Routine tasks need no registration' : '例行任务无需登记');
@@ -676,12 +676,10 @@ describe('renderSituationGuidance (P-1)', () => {
 
       const generic = render({ capabilityStage: 'unknown', enabled: true });
       for (const state of [
-        { ...unknownOpenClaw, enabled: false },
-        { ...unknownOpenClaw, capabilityStage: 'unavailable' as const },
-        { ...unknownOpenClaw, hostKind: 'codex' as const },
-        { ...unknownOpenClaw, hostKind: 'workbuddy' as const },
+        { ...unknownHost, enabled: false },
+        { ...unknownHost, capabilityStage: 'unavailable' as const },
       ]) expect(render(state)).toBe(generic);
-      expect(render(unknownOpenClaw, [])).toBe(render({ capabilityStage: 'unknown', enabled: true }, []));
+      expect(render(unknownHost, [])).toBe(render({ capabilityStage: 'unknown', enabled: true }, []));
     }
   });
 

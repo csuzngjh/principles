@@ -9,6 +9,9 @@
       "hook"
     ]
   },
+  "contracts": {
+    "tools": ["pd-recall__pd_register_decision"]
+  },
   "skills": [
     "templates/langs/zh/skills"
   ],

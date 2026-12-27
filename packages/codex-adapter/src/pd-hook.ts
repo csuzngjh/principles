@@ -911,7 +911,8 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
           workspaceDir: resolution.workspaceDir,
           hostKind: 'codex',
           locale: 'zh-CN',
-          decisionToolCapabilityStage: isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'codex') ? 'listed' : 'unknown',
+          // Configuration cannot attest the model-visible tool list.
+          decisionToolCapabilityStage: 'unknown',
           warn: (message) => process.stderr.write(`${message}
 `),
         });
