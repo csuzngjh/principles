@@ -25,7 +25,7 @@ const s19 = (result: OB.ValidateBriefResult) => result.errors.filter(e => e.code
 
 describe('S19 retains exact numeric facts while tolerating numeric-unit typography', () => {
   it.each([' ', '\t', '\u00a0', '\u3000'])('accepts both directions of horizontal spacing %j', space => {
-    for (const [source, output] of [[`30${space}秒`, '30秒'], ['30秒', `30${space}秒`]]) {
+    for (const [source, output] of [[`30${space}秒`, '30秒'], ['30秒', `30${space}秒`]] as const) {
       const result = riskResult([riskText(source)], riskText(output));
       expect(result.errors, JSON.stringify(result.errors)).toEqual([]);
       expect(result.ok).toBe(true);
