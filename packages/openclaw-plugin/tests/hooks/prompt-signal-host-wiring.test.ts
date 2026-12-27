@@ -27,9 +27,12 @@ import { getSignalCollectorHost, resetPromptStateForTest } from '../../src/hooks
 import { getDefaultPdConfig } from '@principles/core/runtime';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
+import { TrajectoryRegistry } from '../../src/core/trajectory.js';
 import {
   CorrectionCueLearner,
   _resetCorrectionCueLearnerInstance,
+  applyCueVerdictToRecordedDetection, openClawBatchCueEvidenceRef, recordCueFeedback, projectSettledVerdictsToCueFeedback,
+  CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
 } from '@principles/host-runtime';
 
 function makeLogger() {
@@ -182,5 +185,46 @@ describe('P2-2: 真实 wiring — recorder 真的接到 learner', () => {
     expect(learnerB.find('乙之词')?.truePositiveCount ?? 0).toBe(0);
     // B 的 logger 只允许出现既有的"无 pi-ai profile"配置告警，绝不允许出现 TP/FP 反馈
     expect(b.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('dropped'));
+  });
+});
+
+describe('batch wake and immediate callback share one classifier reference', () => {
+  it('a recovered batch, late callback and independent verdict update the same real detection', async () => {
+    const { wctx, logger } = makeWorkspace('pd-wiring-batch-ref-');
+    const host = getSignalCollectorHost(wctx, logger as never);
+    const trajectory = TrajectoryRegistry.get(wctx.workspaceDir);
+    const rowid = trajectory.recordUserTurn({
+      sessionId: 'batch-session', turnIndex: 1, rawText: 'fixture cue',
+      correctionDetected: false, correctionCue: 'fixture cue', referencesAssistantTurnId: null,
+    });
+    const id = trajectory.enqueueSignalConfirmation({
+      sessionId: 'batch-session', userTurnRowid: rowid, occurrenceId: 'real-occurrence',
+      excerpt: 'fixture cue', terms: ['fixture cue'], suggestedType: 'correction',
+      createdAt: new Date().toISOString(),
+    });
+    const detectionKey = `openclaw|batch-session|user_turn:${rowid}`;
+    const scope = { workspaceDir: wctx.workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID };
+    const source = { kind: 'classifier' as const, evidenceRef: openClawBatchCueEvidenceRef(detectionKey) };
+    expect(recordCueFeedback({ workspaceDir: scope.workspaceDir, domain: scope.domain,
+      target: { id: scope.targetId, active: true }, source: { kind: 'classifier', evidenceRef: 'pending:' + detectionKey },
+      verdict: 'unknown', detection: { detectionKey, hostKind: 'openclaw', recalled: true, storeRevision: 1,
+        attribution: [{ cueId:'cue-fixture',start:0,end:11 }] },
+    })).toMatchObject({ ok:true, outcome:'unknown' });
+    const result = await host.confirmPendingSignal({
+      id, sessionId:'batch-session', userTurnRowid:rowid, occurrenceId:'real-occurrence',
+      excerpt:'fixture cue', terms:['fixture cue'], termsVerified:true, pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
+    }, noneVerdict);
+    expect(result).toMatchObject({ disposition:'rejected', terminalCommitted:true });
+    expect(projectSettledVerdictsToCueFeedback(scope)).toEqual({ ok:true, projected:0 });
+    // A new verdict on the same original batch reference replaces rather than
+    // conflicts with the immediate callback. This assertion failed with the
+    // old occurrence-id based immediate callback.
+    expect(applyCueVerdictToRecordedDetection({ ...scope, detectionKey, source, verdict:'positive' }))
+      .toMatchObject({ ok:true, changed:true, outcome:'tp' });
+    expect(applyCueVerdictToRecordedDetection({ ...scope, detectionKey, source, verdict:'positive' }))
+      .toMatchObject({ ok:true, changed:false, outcome:'tp' });
+    expect(applyCueVerdictToRecordedDetection({ ...scope, detectionKey,
+      source:{ kind:'classifier', evidenceRef:'independent:'+detectionKey }, verdict:'negative' }))
+      .toMatchObject({ ok:true, outcome:'excluded' });
   });
 });
