@@ -1,4 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+// adapter-chain-mock-exempt: actual production adapter, runner and SQLite; mock the external provider boundary only.
+vi.mock('@earendil-works/pi-ai/compat', () => ({
+  getModel: vi.fn(),
+  getProviders: vi.fn(() => ['openrouter']),
+  getModels: vi.fn(() => []),
+  completeSimple: vi.fn(),
+}));
+import { completeSimple, getModel } from '@earendil-works/pi-ai/compat';
+import { PiAiRuntimeAdapter } from '../../adapter/pi-ai-runtime-adapter.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -38,6 +47,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await stateManager.close();
+  vi.unstubAllEnvs();
+  vi.resetAllMocks();
   try { fs.rmSync(workspaceDir, { recursive: true, force: true }); } catch { /* temp */ }
 });
 
@@ -134,6 +145,68 @@ async function seed(): Promise<SqlitePIArtifactStore> {
   });
   return store;
 }
+
+describe('EvaluatorRunner model-only judgment through real adapter and SQLite', () => {
+  it.each(['omit-trace', 'upstream-trace'] as const)('persists exact runner lineage and semantic verdict (%s)', async mode => {
+    const store = await seed();
+    if (mode === 'upstream-trace') {
+      const scribe = await store.getArtifactById(SCRIBE_ART);
+      if (!scribe) throw Error('missing Scribe fixture');
+      await store.upsertArtifact({ ...scribe, contentJson: JSON.stringify({ ...JSON.parse(scribe.contentJson), sourceTrace: { dreamerArtifactId: DREAMER_ART, philosopherArtifactId: 'pi-art-philosopher-fixture' } }) });
+    }
+    const judgment = {
+      evaluation: { decision: 'approved', summary: 'policy is faithful', score: 0.9, strengths: ['clear'], concerns: [], requiredChanges: [] },
+      risks: ['remaining work'],
+      ...(mode === 'upstream-trace' ? { sourceTrace: { dreamerArtifactId: DREAMER_ART, philosopherArtifactId: 'pi-art-philosopher-fixture' } } : {}),
+    };
+    vi.stubEnv('TEST_EVAL_LINEAGE_API_KEY', 'unused-synthetic-key');
+    vi.mocked(getModel).mockReturnValue({ id: 'anthropic/claude-sonnet-4' } as ReturnType<typeof getModel>);
+    vi.mocked(completeSimple).mockResolvedValue({
+      content: [{ type: 'toolCall', id: 'call-model-judgment', name: 'record_evaluator_output', arguments: judgment }],
+      role: 'assistant', stopReason: 'toolUse',
+      api: 'openai-completions', provider: 'openrouter', model: 'anthropic/claude-sonnet-4',
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      timestamp: Date.now(),
+    });
+    const adapter = new PiAiRuntimeAdapter({
+      provider: 'openrouter', model: 'anthropic/claude-sonnet-4', apiKeyEnv: 'TEST_EVAL_LINEAGE_API_KEY', outputPathStrategy: 'tool_call_first',
+    });
+    const runner = new EvaluatorRunner({
+      stateManager, runtimeAdapter: adapter, eventEmitter: new StoreEventEmitter(), artifactStore: store, validator: new DefaultEvaluatorValidator(),
+    }, { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+    const before = Date.now();
+    const result = await runner.run(EVAL_ID);
+    expect(result.status, JSON.stringify(result)).toBe('succeeded');
+    expect(vi.mocked(completeSimple)).toHaveBeenCalledTimes(1);
+    const artifact = (await store.listBySourceTaskId(EVAL_ID)).find(row => row.artifactKind === 'principle');
+    if (!artifact || !result.runId) throw Error('missing committed verdict');
+    const output = JSON.parse(artifact.contentJson);
+    expect(output).toMatchObject({
+      taskId: EVAL_ID,
+      sourceArtificerArtifactId: ARTIFICER_ART,
+      sourceTrace: {
+        artificerArtifactId: ARTIFICER_ART, scribeArtifactId: SCRIBE_ART,
+        ...(judgment.sourceTrace ?? {}),
+      },
+      evaluation: judgment.evaluation,
+      risks: judgment.risks,
+    });
+    expect(output.sourceTrace).toEqual({
+      artificerArtifactId: ARTIFICER_ART, scribeArtifactId: SCRIBE_ART,
+      ...(judgment.sourceTrace ?? {}),
+    });
+    expect(Date.parse(output.generatedAt)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(output.generatedAt)).toBeLessThanOrEqual(Date.now());
+    expect(JSON.parse((await stateManager.runStore.getRun(result.runId))?.outputPayload ?? '{}')).toEqual(output);
+    expect(await new DefaultEvaluatorValidator().validate(output, EVAL_ID, ARTIFICER_ART)).toMatchObject({ valid: true });
+    const terminalTask = await stateManager.getTask(EVAL_ID);
+    if (!terminalTask) throw Error('missing terminal task');
+    const recovered = await runner.recoverSucceededResult(terminalTask);
+    expect(recovered).toMatchObject({ outcome: 'recovered', result: { status: 'succeeded', runId: result.runId, output } });
+    expect(vi.mocked(completeSimple)).toHaveBeenCalledTimes(1);
+    expect((await store.listBySourceTaskId(EVAL_ID)).find(row => row.artifactKind === 'principle')?.contentJson).toBe(artifact.contentJson);
+  });
+});
 
 describe('EvaluatorRunner RulePolicy artifact branch', () => {
   it('approved policy strips model adversarialResult, skips implementationCode replay, and writes a validated rule artifact', async () => {

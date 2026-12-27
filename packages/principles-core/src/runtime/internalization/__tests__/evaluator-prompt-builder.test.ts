@@ -35,11 +35,13 @@ describe('EvaluatorPromptBuilder', () => {
   // The exact systemPrompt === EVALUATOR_PROTOCOL_INSTRUCTION comparator pin
   // and all PRI/sourceTrace pins stay here.
 
-  it('instruction says copy sourceTrace.artificerArtifactId exactly', () => {
-    expect(EVALUATOR_PROTOCOL_INSTRUCTION).toContain('sourceTrace.artificerArtifactId MUST be copied exactly from input.sourceArtificerArtifactId');
+  it('instruction delegates program-owned lineage to the runner', () => {
+    expect(EVALUATOR_PROTOCOL_INSTRUCTION).toContain('Do not emit taskId, sourceArtificerArtifactId, generatedAt, sourceTrace.artificerArtifactId or sourceTrace.scribeArtifactId.');
+    expect(EVALUATOR_PROTOCOL_INSTRUCTION).toContain('sourceTrace is optional');
+    expect(EVALUATOR_PROTOCOL_INSTRUCTION).toContain('Do not invent lineage.');
   });
 
-  it('promptContractVersion value is evaluator-output-v1.prompt.v17 (RulePolicy final reports once)', () => {
+  it('promptContractVersion value is evaluator-output-v1.prompt.v18 (runner-owned identity and time)', () => {
     // v7 (2026-10-11 closeout) anchored the first kind-semantics clause but
     // asserted a FALSE mapping ("EVERY writeTools entry dispatches as
     // 'write'") — the real OpenClaw catalog's writeTools is a risk grouping
@@ -47,7 +49,7 @@ describe('EvaluatorPromptBuilder', () => {
     // agent-delegation tool dispatching 'agent'. v8 (review round) makes the
     // host's OWN tool-to-kind mapping the authority and keeps unknown when
     // no mapping is present.
-    expect(EVALUATOR_PROMPT_CONTRACT_VERSION).toBe('evaluator-output-v1.prompt.v17');
+    expect(EVALUATOR_PROMPT_CONTRACT_VERSION).toBe('evaluator-output-v1.prompt.v18');
   });
 
   it('explains the supported designGate fact and keeps its four states distinct', () => {
@@ -274,8 +276,8 @@ describe('EvaluatorPromptBuilder', () => {
     const parsed = extractJsonObject(EVALUATOR_PROTOCOL_INSTRUCTION);
     expect(parsed).not.toBeNull();
     const example = parsed as Record<string, unknown>;
-    expect(example).toHaveProperty('taskId');
-    expect(example).toHaveProperty('sourceArtificerArtifactId');
+    expect(example).not.toHaveProperty('taskId');
+    expect(example).not.toHaveProperty('sourceArtificerArtifactId');
     expect(example).toHaveProperty('evaluation');
     const evaluation = example.evaluation as Record<string, unknown>;
     expect(evaluation).toHaveProperty('decision');
@@ -288,13 +290,10 @@ describe('EvaluatorPromptBuilder', () => {
     expect(Array.isArray(evaluation.concerns)).toBe(true);
     expect(evaluation).toHaveProperty('requiredChanges');
     expect(Array.isArray(evaluation.requiredChanges)).toBe(true);
-    expect(example).toHaveProperty('sourceTrace');
-    const sourceTrace = example.sourceTrace as Record<string, unknown>;
-    expect(sourceTrace).toHaveProperty('artificerArtifactId');
-    expect(sourceTrace.artificerArtifactId).toBe(example.sourceArtificerArtifactId);
+    expect(example).not.toHaveProperty('sourceTrace');
     expect(example).toHaveProperty('risks');
     expect(Array.isArray(example.risks)).toBe(true);
-    expect(example).toHaveProperty('generatedAt');
+    expect(example).not.toHaveProperty('generatedAt');
   });
 
   it('instruction says ENTIRE response must be ONLY the JSON object', () => {

@@ -204,7 +204,7 @@ const CASES: PeerBuilderCase[] = [
     confidenceIncludes: [],
     confidenceRegexes: [],
     copyDirectiveIncludes: [
-      'sourceArtificerArtifactId MUST be copied exactly from input.sourceArtificerArtifactId',
+      'The runner owns these fields and derives them from its actual task and selected artifacts',
     ],
     contractVersion: () => EVALUATOR_PROMPT_CONTRACT_VERSION,
   },

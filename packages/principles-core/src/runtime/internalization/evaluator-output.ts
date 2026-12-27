@@ -306,11 +306,13 @@ export const EvaluatorOutputV1Schema = Type.Object({
 });
 
 
-// Only the model-facing schema omits the program-owned ledger. The canonical
-// artifact schema and durable validator below remain unchanged.
+// The model supplies judgment, not runner-owned identity, time or ledger.
+// The runner restores lineage before validating the unchanged durable schema.
+// Keep the optional upstream trace fields and existing V2 semantic extensions.
 export const EvaluatorModelOutputSchema = Type.Object({
-  ...EvaluatorOutputV1Schema.properties,
   evaluation: Type.Omit(EvaluatorEvaluationSchema, ['requirementLedger'], { additionalProperties: false }),
+  sourceTrace: Type.Optional(Type.Omit(EvaluatorSourceTraceSchema, ['artificerArtifactId', 'scribeArtifactId'])),
+  risks: EvaluatorOutputV1Schema.properties.risks,
 });
 
 
