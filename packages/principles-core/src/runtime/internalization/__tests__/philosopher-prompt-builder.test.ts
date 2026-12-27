@@ -55,8 +55,9 @@ describe('PhilosopherPromptBuilder', () => {
       const result = builder.buildPrompt(MINIMAL_INPUT);
 
       const instruction = result.systemPrompt;
-      expect(instruction).toContain('"taskId"');
-      expect(instruction).toContain('"sourceDreamerArtifactId"');
+      expect(instruction).not.toContain('"taskId"');
+      expect(instruction).not.toContain('"sourceDreamerArtifactId"');
+      expect(instruction).toContain('Do not emit taskId, sourceDreamerArtifactId or generatedAt');
       expect(instruction).toContain('"thesis"');
       expect(instruction).toContain('"principleCandidate"');
       expect(instruction).toContain('"title"');
@@ -64,7 +65,7 @@ describe('PhilosopherPromptBuilder', () => {
       expect(instruction).toContain('"scope"');
       expect(instruction).toContain('"confidence"');
       expect(instruction).toContain('"risks"');
-      expect(instruction).toContain('"generatedAt"');
+      expect(instruction).not.toContain('"generatedAt"');
     });
 
     it('handles null dreamerArtifact gracefully', () => {

@@ -391,6 +391,26 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
 
   // ── Existing behavior: valid output marks succeeded ────────────────────────
 
+  it('semantic-only model output obtains authoritative lineage and does not log a false echo correction', async () => {
+    const store = new MemoryPIArtifactStore();
+    await store.upsertArtifact(makePhilosopherArtifact());
+    const deps = createMockDeps({ artifactStore: store, validator: new DefaultScribeValidator({ requireRuleCodeContracts: true }) });
+    const { taskId: _taskId, sourcePhilosopherArtifactId: _source, sourceTrace: _trace, generatedAt: _generatedAt, ...semantic } = makeScribeOutput();
+    (deps.runtimeAdapter as unknown as Record<string, unknown>).fetchOutput = vi.fn().mockResolvedValue({ payload: semantic });
+    const runner = new ScribeRunner(deps, { owner: 'test', runtimeKind: 'scribe', pollIntervalMs: 10, timeoutMs: 1000 });
+    expect((await runner.run(SCRIBE_TASK_ID)).status).toBe('succeeded');
+    const artifacts = await store.listBySourceTaskId(SCRIBE_TASK_ID);
+    expect(artifacts).toHaveLength(1);
+    if (!artifacts[0]) throw Error('missing durable output');
+    expect(JSON.parse(artifacts[0].contentJson)).toMatchObject({ ...semantic, taskId: SCRIBE_TASK_ID,
+      sourcePhilosopherArtifactId: 'pi-art-philosopher-001-run-001',
+      sourceTrace: { philosopherArtifactId: 'pi-art-philosopher-001-run-001', dreamerArtifactId: LAWFUL_DREAMER_ART_ID },
+      generatedAt: expect.any(String),
+    });
+    const telemetry = getMockCalls(deps.eventEmitter, 'emitTelemetry');
+    expect(telemetry.some(call => (call[0] as { eventType: string }).eventType === 'scribe_lineage_echo_corrected')).toBe(false);
+  });
+
   it('valid runtime output marks task succeeded', async () => {
     const store = new MemoryPIArtifactStore();
     await store.upsertArtifact(makePhilosopherArtifact());

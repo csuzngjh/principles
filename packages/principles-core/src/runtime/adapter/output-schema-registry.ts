@@ -22,8 +22,8 @@ import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema } from '../diagnost
 import { DiagRootCauseOutputV1Schema } from '../diagnostician/diag-rootcause-output.js';
 import { DiagDistillerOutputV1Schema } from '../diagnostician/diag-distiller-output.js';
 import { DreamerModelOutputSchema } from '../internalization/dreamer-output.js';
-import { PhilosopherOutputV1Schema } from '../internalization/philosopher-output.js';
-import { ScribeOutputV1Schema } from '../internalization/scribe-output.js';
+import { PhilosopherModelOutputSchema } from '../internalization/philosopher-output.js';
+import { ScribeModelOutputSchema } from '../internalization/scribe-output.js';
 import { ArtificerPolicyGenerationOutputSchema } from '../internalization/artificer-policy-generation.js';
 import { PolicyRefinerOutputSchema } from '../internalization/rule-policy/policy-refiner.js';
 import { EvaluatorOutputV1Schema } from '../internalization/evaluator-output.js';
@@ -53,8 +53,8 @@ export const OUTPUT_SCHEMA_REGISTRY: ReadonlyMap<string, TSchema> = new Map<stri
   ['diag-rootcause-output', DiagRootCauseOutputV1Schema],
   ['diag-distiller-output', DiagDistillerOutputV1Schema],
   ['dreamer-output', DreamerModelOutputSchema],
-  ['philosopher-output', PhilosopherOutputV1Schema],
-  ['scribe-output', ScribeOutputV1Schema],
+  ['philosopher-output', PhilosopherModelOutputSchema],
+  ['scribe-output', ScribeModelOutputSchema],
   ['artificer-policy-output', ArtificerPolicyGenerationOutputSchema],
   ['policy-refiner-output', PolicyRefinerOutputSchema],
   ['evaluator-output', EvaluatorOutputV1Schema],

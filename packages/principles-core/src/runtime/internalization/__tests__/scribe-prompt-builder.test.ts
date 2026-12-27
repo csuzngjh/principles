@@ -47,9 +47,13 @@ describe('ScribePromptBuilder (PRI-109)', () => {
     expect(Object.hasOwn(parsed, 'sourceDreamerArtifactId')).toBe(false);
   });
 
-  it('instruction tells scribe to copy sourceTrace.dreamerArtifactId from input (PRI-816)', () => {
+  it('instruction leaves deterministic lineage and time to the runner (PRI-816)', () => {
     const instruction = buildScribeProtocolInstruction();
-    expect(instruction).toContain('MUST be copied exactly from input.sourceDreamerArtifactId');
+    expect(instruction).toContain('Do not emit taskId, sourcePhilosopherArtifactId, sourceTrace or generatedAt');
+    expect(instruction).toContain('input.sourceDreamerArtifactId');
+    for (const field of ['taskId', 'sourcePhilosopherArtifactId', 'sourceTrace', 'generatedAt']) {
+      expect(instruction).not.toContain(`"${field}":`);
+    }
     // The old "scrape from philosopher artifact" instruction must be gone.
     expect(instruction).not.toContain('from philosopher artifact if available');
   });
@@ -106,8 +110,8 @@ describe('ScribePromptBuilder — PRI-838 formation evidence', () => {
     truncationNotes: [],
   };
 
-  it('promptContractVersion v11 combines Prompt V2 default-first facts with the SIA v1.2 strategic surface', () => {
-    expect(SCRIBE_PROMPT_CONTRACT_VERSION).toBe('scribe-output-v1.prompt.v11');
+  it('promptContractVersion v12 preserves Prompt V2 default-first facts with the SIA v1.2 strategic surface', () => {
+    expect(SCRIBE_PROMPT_CONTRACT_VERSION).toBe('scribe-output-v1.prompt.v12');
     const instruction = buildScribeProtocolInstruction();
     expect(instruction).toContain('"requiredFacts": []');
     expect(instruction).toContain('The DEFAULT is an empty requiredFacts array');
