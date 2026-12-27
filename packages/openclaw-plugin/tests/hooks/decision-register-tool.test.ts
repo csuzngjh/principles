@@ -127,8 +127,13 @@ describe('OpenClaw decision registration adapter (M7)', () => {
     }
   });
 
-  it('passes honest decisionToolCapabilityStage=unknown in prompt.ts', async () => {
+  it.each([true, false])('passes honest unknown availability through the real OpenClaw prompt (enabled=%s)', async (enabled) => {
     const workspaceDir = createWorkspace(true);
+    if (!enabled) {
+      const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+      const config = { ...getDefaultPdConfig(), decisionRegistration: { enabledHosts: [] } };
+      fs.writeFileSync(configPath, JSON.stringify(config));
+    }
     const conn = new SqliteConnection(workspaceDir);
     try {
       await seedPolicy(conn, { ruleId: 'rule-oc-m7', action: LIVE, enforcement: REMIND, label: 'Verify before write' });
@@ -154,5 +159,13 @@ describe('OpenClaw decision registration adapter (M7)', () => {
     const prepend = (result as { prependSystemContext?: string })?.prependSystemContext ?? '';
     expect(prepend).toContain('动手之前，先判断当前情况属于哪一类');
     expect(prepend).not.toContain('pd_register_decision');
+    if (enabled) {
+      expect(prepend).toContain('若当前工具列表有决策登记工具');
+      expect(prepend).toContain('遇到影响下一步的取舍或确有登记要求时');
+      expect(prepend).toContain('例行任务无需登记');
+      expect(prepend).toContain('登记不授予权限');
+    } else {
+      expect(prepend).not.toContain('若当前工具列表有决策登记工具');
+    }
   });
 });

@@ -14,7 +14,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { SqliteConnection, type GovernanceHostKind } from '@principles/core/runtime';
+import { computeFeatureFlagsFromConfig, SqliteConnection, type GovernanceHostKind } from '@principles/core/runtime';
 import {
   renderRulePolicyCard,
   renderSituationGuidance,
@@ -82,14 +82,21 @@ export function buildSituationGuidanceInjection(input: {
     const loadedConfig = loadPdConfigForPlugin(input.workspaceDir);
     const enabledHosts = loadedConfig.ok ? loadedConfig.effective.config.decisionRegistration?.enabledHosts : undefined;
     const isDecisionHost = input.hostKind === 'codex' || input.hostKind === 'workbuddy' || input.hostKind === 'openclaw';
-    const decisionToolEnabled = isDecisionHost && Array.isArray(enabledHosts) && enabledHosts.includes(input.hostKind);
+    const capabilityStage = input.decisionToolCapabilityStage ?? 'unknown';
+    const decisionToolEnabled = isDecisionHost && Array.isArray(enabledHosts) && enabledHosts.includes(input.hostKind)
+      // Only the new OpenClaw conditional hint needs this existing consent
+      // here. Do not suggest registration when the live request would refuse
+      // preemptively, and do not change the other hosts' guidance contract.
+      && (input.hostKind !== 'openclaw' || capabilityStage !== 'unknown'
+        || (loadedConfig.ok && computeFeatureFlagsFromConfig(loadedConfig.effective).flags.host_identity_minimal_metadata?.enabled === true));
     const guidanceArgs: SituationGuidanceArgs = {
       declareHint: null,
       livePromptLines: promptLines,
       locale: input.locale,
       decisionToolState: {
-        capabilityStage: input.decisionToolCapabilityStage ?? 'unknown',
+        capabilityStage,
         enabled: decisionToolEnabled,
+        hostKind: input.hostKind,
       },
     };
     const text = renderSituationGuidance(guidanceArgs);

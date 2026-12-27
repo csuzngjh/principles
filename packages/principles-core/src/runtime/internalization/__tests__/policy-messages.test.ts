@@ -660,6 +660,31 @@ describe('renderSituationGuidance (P-1)', () => {
     }
   });
 
+  it('uses conditional OpenClaw guidance without claiming the unknown tool is listed', () => {
+    for (const locale of [ZH, EN] as const) {
+      const livePromptLines = ['Verify the deliverable before acting'];
+      const unknownOpenClaw = { capabilityStage: 'unknown' as const, enabled: true, hostKind: 'openclaw' as const };
+      const render = (decisionToolState: Parameters<typeof renderSituationGuidance>[0]['decisionToolState'], rules = livePromptLines) =>
+        renderSituationGuidance({ declareHint: null, livePromptLines: rules, locale, decisionToolState });
+      const text = render(unknownOpenClaw);
+      expect(text).toContain(locale === EN ? 'if the PD decision registration tool is available in your current tool list' : '若当前工具列表有决策登记工具');
+      expect(text).toContain(locale === EN ? 'For a consequential choice or required evidence' : '遇到影响下一步的取舍或确有登记要求时');
+      expect(text).toContain(locale === EN ? 'Routine tasks need no registration' : '例行任务无需登记');
+      expect(text).toContain(locale === EN ? 'If the tool is not listed, continue permitted work' : '若当前工具未列出，继续已获准的工作');
+      expect(text).toContain(locale === EN ? 'Registration grants no permission' : '登记不授予权限');
+      expect(text).not.toMatch(/pd_register_decision|mode declare|\.principles\/modes/);
+
+      const generic = render({ capabilityStage: 'unknown', enabled: true });
+      for (const state of [
+        { ...unknownOpenClaw, enabled: false },
+        { ...unknownOpenClaw, capabilityStage: 'unavailable' as const },
+        { ...unknownOpenClaw, hostKind: 'codex' as const },
+        { ...unknownOpenClaw, hostKind: 'workbuddy' as const },
+      ]) expect(render(state)).toBe(generic);
+      expect(render(unknownOpenClaw, [])).toBe(render({ capabilityStage: 'unknown', enabled: true }, []));
+    }
+  });
+
   it('uses pd_register_decision recovery for block and scope drift across full/fields/keys when tool is available and declareHint is null', () => {
     const five: readonly CognitiveActId[] = ['clarify', 'investigate', 'weigh', 'anticipate', 'scope'];
     for (const locale of [ZH, EN] as const) {
