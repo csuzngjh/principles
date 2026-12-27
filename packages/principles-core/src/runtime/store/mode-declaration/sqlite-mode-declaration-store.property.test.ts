@@ -150,7 +150,10 @@ const actsArb: fc.Arbitrary<Rec> = fc
 const decisionBasisArb: fc.Arbitrary<Rec> = fc.record({
   principles: fc.uniqueArray(fc.constantFrom('p-1', 'p-2', 'p-3'), { minLength: 0, maxLength: 3 })
     .map((ids) => ids.map((principleId) => ({ principleId }))),
-  rationale: fc.integer({ min: 10, max: 40 }).map((n) => 'r'.repeat(n)),
+  // Words separated by spaces (trimmed length 13..55). A bare run of 40+ alphanumeric characters
+  // is token-shaped, and the sanitizer redacts those by design, which would make the
+  // "no inserted secret ⇒ stored text unchanged" property fail on the generator's own output.
+  rationale: fc.integer({ min: 2, max: 8 }).map((words) => 'reason '.repeat(words).trim()),
 });
 
 const declarationArb: fc.Arbitrary<Rec> = fc.record({
