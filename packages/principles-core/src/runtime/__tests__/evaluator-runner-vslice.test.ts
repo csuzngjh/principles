@@ -548,7 +548,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
     );
     const noBearerEvent = events.find((e) => e.eventType === 'evaluator_no_principle_bearer_found');
     expect(noBearerEvent).toBeDefined();
-    expect(noBearerEvent?.payload?.scribeArtifactId).toBe('pi-art-nonexistent');
+    expect(noBearerEvent?.payload?.scribeArtifactId).toBe('pi-art-scribe-001'); // actual Artificer reference, never an echoed ID
 
     const evaluatorArtifacts = await store.listBySourceTaskId(EVALUATOR_TASK_ID);
     expect(evaluatorArtifacts.filter((artifact) => artifact.artifactKind === 'rule')).toHaveLength(0);
@@ -678,7 +678,11 @@ describe('EvaluatorRunner (vertical slice)', () => {
 
   it('fallback lineage with 2 principle-bearing artifacts emits ambiguity and validates none', async () => {
     const store = new MemoryPIArtifactStore();
-    await store.upsertArtifact(makeArtificerArtifact());
+    // A real historical ambiguous input has no authoritative explicit Scribe.
+    // An omitted model echo cannot make a known Artificer source ambiguous.
+    const historical = makeArtificerArtifact();
+    historical.contentJson = JSON.stringify({ implementationPlan: { summary: 'legacy plan' } });
+    await store.upsertArtifact(historical);
     await store.upsertArtifact(makeScribeArtifact());
 
     // Add a second principle-bearing artifact from a different task
@@ -1007,7 +1011,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
       .map((call) => call[0] as { eventType: string; payload: Record<string, unknown> })
       .find((evt) => evt.eventType === 'evaluator_lineage_echo_corrected');
     expect(correctedEvent).toBeDefined();
-    expect(correctedEvent?.payload.correctedFields).toEqual(['sourceTrace.artificerArtifactId']);
+    expect(correctedEvent?.payload.correctedFields).toEqual(['sourceTrace.artificerArtifactId', 'sourceTrace.scribeArtifactId']);
   });
 
   it('malformed output does not update validationStatus', async () => {
@@ -1107,7 +1111,7 @@ describe('EvaluatorRunner (vertical slice)', () => {
     );
     const notPrincipleEvent = events.find((e) => e.eventType === 'evaluator_scribe_artifact_not_principle');
     expect(notPrincipleEvent).toBeDefined();
-    expect(notPrincipleEvent?.payload?.scribeArtifactId).toBe('pi-art-scribe-nonexistent');
+    expect(notPrincipleEvent?.payload?.scribeArtifactId).toBe('pi-art-scribe-001'); // actual missing reference
   });
 
   // ── Telemetry dedup regression test ───────────────────────────────────────
