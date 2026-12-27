@@ -246,7 +246,6 @@ OUTPUT REQUIREMENTS (Stage C routing decision — schemaVersion MUST be the lite
 Your output MUST match the Stage C decision schema. The system assembles the full DiagnosticianOutputV2. Generate these fields:
 
 - schemaVersion: the literal string "diagnostician-output-v2"
-- diagnosisId: copy EXACTLY from rootCauseOutput.diagnosisId (Stage A) in the input payload (REQUIRED in your raw output — see RAW OUTPUT CONTRACT below)
 - violatedPrinciples: array of violated principles, derived from Stage A's rootCause + Stage B's grounding
   - title: short descriptive name for the violated principle (REQUIRED, 3-8 words)
   - principleId: ONLY if the principle corresponds to an exact principleId in the input payload's trustedContext.principles array (status "available")${CORE_DISPLAY.early ? ', or a core axiom e.g. T-01..T-10' : ''}; otherwise omit
@@ -272,7 +271,7 @@ For EVERY kind:"rule" recommendation you MUST also include a principleAssociatio
 - evidenceRefs MUST reference sourceRef values that appear in Stage A rootCauseOutput.evidence in the input. Free-text rationale alone is NEVER a substitute for the structured association.
 
 RAW OUTPUT CONTRACT (schema-validated BEFORE system assembly):
-Do NOT emit rootCause, evidence, or confidence. The system copies them directly,
+Do NOT emit diagnosisId, rootCause, evidence, or confidence. The system copies them directly,
 without reinterpretation, from Stage A rootCauseOutput and Stage B distillerOutput.
 The final V2 still requires those fields; they are not your decisions.
 Two other system-owned values remain unchanged:

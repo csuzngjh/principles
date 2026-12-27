@@ -36,6 +36,17 @@ export function applyRouterUpstreamFacts(untrustedOutput: unknown, context: Rout
   if (isRecord(untrustedOutput)) {
     const output = untrustedOutput;
 
+    // The diagnosis identity already exists on the validated Stage A artifact.
+    // Its persisted id must not depend on the router repeating a string.
+    const stageADiagnosisId = context.rootCauseOutput.diagnosisId;
+    if (output.diagnosisId !== undefined && output.diagnosisId !== stageADiagnosisId) {
+      onOverride?.({
+        field: 'diagnosisId',
+        reason: 'LLM output did not match Stage A diagnosisId — overridden with upstream value',
+      });
+    }
+    output.diagnosisId = stageADiagnosisId;
+
     // rootCause ← Stage A (EP-07: must come from rootCauseOutput, not LLM)
     const stageARootCause = context.rootCauseOutput.rootCause;
     if (stageARootCause !== undefined) {

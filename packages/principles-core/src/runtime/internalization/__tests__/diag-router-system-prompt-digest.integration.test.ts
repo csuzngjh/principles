@@ -88,7 +88,7 @@ describe('PRI-1146 P1-02 — router receipt binds the actual provider system pro
     vi.clearAllMocks();
     process.env.TEST_API_KEY = 'test-key-123';
     mockGetModel.mockReturnValue({ id: 'anthropic/claude-sonnet-4' });
-    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = makeRouterOutput();
+    const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...routerDecision } = makeRouterOutput();
     mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(routerDecision)));
   });
 
@@ -97,7 +97,7 @@ describe('PRI-1146 P1-02 — router receipt binds the actual provider system pro
   });
 
   it.each(['evidence', 'target'] as const)('slim provider decision still rejects an invented %s reference before commit', async (field) => {
-    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
+    const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
     const rule = decision.recommendations.find((rec) => rec.kind === 'rule');
     if (rule?.kind !== 'rule' || rule.principleAssociation.status !== 'linked') throw new Error('missing fixture rule');
     const association = rule.principleAssociation;
@@ -115,7 +115,7 @@ describe('PRI-1146 P1-02 — router receipt binds the actual provider system pro
   });
 
   it('slim provider decision cannot resolve a canonical link absent from the actual exposure', async () => {
-    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
+    const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
     const rule = decision.recommendations.find((rec) => rec.kind === 'rule');
     if (rule?.kind !== 'rule' || rule.principleAssociation.status !== 'linked') throw new Error('missing fixture rule');
     const inventedId = '11111111-1111-4111-8111-111111111111';
@@ -129,7 +129,7 @@ describe('PRI-1146 P1-02 — router receipt binds the actual provider system pro
   });
 
   it('preserves explicit defer and uncertainty, rather than synthesizing a recommendation from A/B', async () => {
-    const { rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
+    const { diagnosisId: _diagnosisId, rootCause: _rootCause, evidence: _evidence, confidence: _confidence, ...decision } = makeRouterOutput();
     const raw = { ...decision, valid: false, recommendations: [{ kind: 'defer', description: 'Insufficient evidence to choose a carrier', recommendationRef: 'defer-1' }], ambiguityNotes: ['Competing interpretations remain'] };
     mockComplete.mockResolvedValue(makeAssistantMessage(JSON.stringify(raw)));
     const { harness } = await runRouterWith(makeAdapter());
