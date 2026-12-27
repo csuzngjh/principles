@@ -1,5 +1,56 @@
 # @principles/host-runtime
 
+## 6.8.0
+
+### Minor Changes
+
+- 3d38a45: Upgrade mode declarations to Clean-Slate `ModeDeclarationV2` with embedded `decisionBasis`, add deterministic on-demand `evaluateDecisionConsistency`, wire read-only diagnosis evidence hints, and render 3-step causal summaries in `pd-console` (`SPEC-PD-RULE-POLICY-DECISION-CHAIN-001` v0.4). Removes `ModeDeclarationV1` and `validateModeDeclarationV1` from `@principles/core/runtime/internalization/rule-policy-modes`.
+- 07416a9: Add the SPEC v0.7 native decision registration path across the three hosts, MCP, CLI, and Console. Assemble only V2 mode declarations, store trusted invocation provenance for idempotent registration, and read decisions with their original host identity and actual registration time. Retired V1 rows remain untouched and do not block new V2 registration. Preserve existing authorization, deterministic evidence validation, and the single correction-feedback ledger.
+
+### Patch Changes
+
+- 01b3be2: Let genuine current instructions without a native turn ID receive per-callback Adaptive advice on OpenClaw and WorkBuddy without manufacturing an admission identity. OpenClaw prepared context uses only local bounded applicability matching over authorized appendable Native gaps, never replacing an existing directive and falling back to Native when uncertain. Protect mixed and unidentified input from session score caching and remote background scoring while retaining Always-On tiers.
+- 4a70fe6: Consolidate workspace SQLite open primitive onto `@principles/core/runtime/sqlite-open` and remove duplicated `new Database(...)` logic from `@principles/host-runtime` (PRI-1360 P3-1).
+- 5285f04: Use event-bound SQLite feedback as the sole correction-learning evidence and project current cue counts only within the authorized host scope. Retire the old per-term JSON TP/FP writer methods and the OpenClaw legacy recorder, including real-time and queued paths. Missing statistics are unavailable, not zero. Existing static cue weights and valid historical fields remain untouched; automatic UPDATE/REMOVE and capacity eviction stop, while ADD with room and explicit manual changes remain supported. Preserve true late-rowid verdicts only for the same authorized occurrence. Observer semantically evaluates existing input and proposes ADD; event-level Observer handles and validation-driven retirement remain separate work.
+- 07326b7: Persist validated evaluator and rollout reviewer verdicts as execution-bound checkpoints, resume the same decision after interruption, and guard approval, repair and revision effects against stale decisions. Preserve existing Owner decision and review paths.
+- ae9047c: Keep ordinary OpenClaw Pain Inbox dispositions out of correction feedback statistics. Recover real classifier verdicts as before, and withdraw only an attested Inbox operation's previously misprojected batch contribution without changing independent or explicit Owner verdicts.
+  
+  The authorized OpenClaw correction cycle also repairs historical labels in bounded batches; scoped statistics stay unavailable while proven mislabels remain.
+- f817260: Treat CorrectionObserver aggregate FP terms as review hints, not identified detection feedback. Repeated or never-observed hints no longer mutate existing keyword weights or false-positive counts; real-time feedback and other keyword mutations are unchanged.
+- 4a46995: Make rule-policy effects observable and recoverable: add a fail-closed independent-task follow-up section to the principle effectiveness report, bounded per-activation event drill-down in the decision ledger, host-compatible recovery for restricted Live rules, and a read-only CLI follow-up view.
+- dbb5245: Add a read-only, host-authorized feedback statistics projection for active cue identities. Use the same OpenClaw batch evidence reference for immediate delivery and crash recovery, reconciling the old alias only when the original durable confirmation proves the binding. Existing learning policy and pain routing are unchanged.
+- 07326b7: Finish transactional stage publication for Dreamer, Philosopher's downstream Scribe, Artificer, OwnerBrief and PolicyRefiner. Keep human-review refusal and fact requests in the same fenced settlement, retaining valid checkpoint recovery and eliminating the separate run-output success shortcut. Observer errors after committed verdicts no longer reverse their returned status.
+- 31ff643: Use the existing state.db as the sole runtime principle ledger authority. Preserve admission, reuse evidence, Owner decision history, activation and recall contracts with native row transactions. Provide a one-time offline lossless migration through the standalone installer for existing workspaces instead of a permanent JSON fallback.
+  
+  Remove obsolete JSON file APIs LedgerFileAvailability, getLedgerFilePathPublic, readLedgerFileState and saveLedger. External readers use readLedgerState. Existing principle add/update/evidence/metrics operations retain their contract.
+  
+  For the first SQLite-only release, existing users close their relevant host applications and run the official signed standalone installer once. The installer verifies and migrates their existing data; users do not run maintenance scripts or delete files. Subsequent compatible updates use the normal update path.
+- Updated dependencies [01b3be2]
+- Updated dependencies [9a94204]
+- Updated dependencies [4a70fe6]
+- Updated dependencies [5285f04]
+- Updated dependencies [3d38a45]
+- Updated dependencies [a145833]
+- Updated dependencies [48b4253]
+- Updated dependencies [685a048]
+- Updated dependencies [3e57433]
+- Updated dependencies [1d71c6d]
+- Updated dependencies [07326b7]
+- Updated dependencies [07416a9]
+- Updated dependencies [bbd2596]
+- Updated dependencies [c010e0e]
+- Updated dependencies [53c5ace]
+- Updated dependencies [4f558fd]
+- Updated dependencies [e843034]
+- Updated dependencies [3466c3a]
+- Updated dependencies [6a1fe3d]
+- Updated dependencies [4a46995]
+- Updated dependencies [76e55b2]
+- Updated dependencies [07326b7]
+- Updated dependencies [195eb63]
+- Updated dependencies [31ff643]
+  - @principles/core@14.7.0
+
 ## 6.7.1
 
 ### Patch Changes
