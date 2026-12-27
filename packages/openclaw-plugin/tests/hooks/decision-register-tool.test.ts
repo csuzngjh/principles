@@ -47,9 +47,8 @@ function createWorkspace(enableDecisionHost = true) {
     ...config.features.host_identity_minimal_metadata,
     enabled: true,
   };
-  if (enableDecisionHost) {
-    config.decisionRegistration = { enabledHosts: ['openclaw'] };
-  }
+  if (enableDecisionHost) delete config.decisionRegistration;
+  else config.decisionRegistration = { enabledHosts: [] };
   fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), JSON.stringify(config));
   const conn = new SqliteConnection({ workspaceDir: dir, readonly: false, bootstrapIfMissing: true });
   conn.getDb();

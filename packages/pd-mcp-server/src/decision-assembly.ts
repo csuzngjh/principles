@@ -3,8 +3,9 @@
  * (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.7 §2.3 / M1–M3, M5, M8).
  *
  * Startup gate: returns an enabled capability ONLY when `host !== null` AND
- * `.pd/config.yaml` lists `host` in `decisionRegistration.enabledHosts`.
- * The default (`[]` / absent) leaves `pd_register_decision` unregistered on
+ * the effective configuration enables `host` in `decisionRegistration.enabledHosts`.
+ * An absent host list defaults to the supported hosts; an explicit empty
+ * list (or an omitted host in a subset) leaves the tool unregistered on
  * `tools/list`. A malformed `.pd/config.yaml` degrades the decision tool
  * cleanly (`pd_config_invalid`) without affecting recall or submit.
  *
@@ -54,7 +55,7 @@ import type { PdMcpHost } from './workspace.js';
 
 export interface DecisionAssemblyResult {
   readonly ok: boolean;
-  /** Present ONLY when `ok === true` AND `decisionRegistration.enabledHosts` includes `host`. */
+  /** Present ONLY when `ok === true` AND the effective decisionRegistration.enabledHosts includes host. */
   readonly capability?: DecisionCapability;
   /** Fixed closed reason code safe for logs (never raw paths or YAML fragments). */
   readonly reasonCode?: 'pd_config_invalid';

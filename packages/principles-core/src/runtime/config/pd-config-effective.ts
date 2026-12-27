@@ -29,6 +29,7 @@ import {
   DEFAULT_UI,
   DEFAULT_CONTEXT_INJECTION,
   DEFAULT_REUSE_EVALUATION,
+  DEFAULT_DECISION_REGISTRATION_HOSTS,
   getDefaultInternalAgents,
   getDefaultPdConfig,
 } from './pd-config-defaults.js';
@@ -235,7 +236,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
     principles,
     reuseEvaluation,
     ...(userConfig.adaptiveActivation ? { adaptiveActivation: userConfig.adaptiveActivation } : {}),
-    ...(userConfig.decisionRegistration ? { decisionRegistration: { enabledHosts: [...userConfig.decisionRegistration.enabledHosts] } } : {}),
+    decisionRegistration: { enabledHosts: [...(userConfig.decisionRegistration?.enabledHosts ?? DEFAULT_DECISION_REGISTRATION_HOSTS)] },
     ...(userConfig.promptBudget ? { promptBudget: userConfig.promptBudget } : {}),
     ...(userConfig.trajectoryRetention ? { trajectoryRetention: userConfig.trajectoryRetention } : {}),
     ...(userConfig.profile ? { profile: userConfig.profile } : {}),

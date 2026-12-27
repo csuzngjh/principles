@@ -34,9 +34,8 @@ function createCodexWorkspace(options: { enableDecisionHost: boolean; enableMeta
     ...config.features.host_identity_minimal_metadata,
     enabled: options.enableMetadata,
   };
-  if (options.enableDecisionHost) {
-    config.decisionRegistration = { enabledHosts: ['codex'] };
-  }
+  if (options.enableDecisionHost) delete config.decisionRegistration;
+  else config.decisionRegistration = { enabledHosts: [] };
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   initializeCodexRuntimeBaseline(root);
 

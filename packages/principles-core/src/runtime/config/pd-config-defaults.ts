@@ -139,6 +139,10 @@ function cloneDefaultFeatureFlags(): Record<string, FeatureFlagEntry> {
   return entries;
 }
 
+// Owner-approved default-on applies only to decision registration.
+// Keep the supported host default in one place; never share mutable arrays.
+export const DEFAULT_DECISION_REGISTRATION_HOSTS = ['codex', 'openclaw', 'workbuddy'] as const;
+
 export function getDefaultPdConfig(): PdConfig {
   return {
     version: PD_CONFIG_VERSION,
@@ -154,6 +158,7 @@ export function getDefaultPdConfig(): PdConfig {
     // PRI-917 v0.3.2 §8: default ON (PRI-797 precedent); runtimeProfile
     // resolved against internalAgents.defaultRuntime by the effective layer.
     reuseEvaluation: { ...DEFAULT_REUSE_EVALUATION },
+    decisionRegistration: { enabledHosts: [...DEFAULT_DECISION_REGISTRATION_HOSTS] },
     sessionSelection: { enabled: true, persistentCache: true },
     contextInjection: undefined,
   };
