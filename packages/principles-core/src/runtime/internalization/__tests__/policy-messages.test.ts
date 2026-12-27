@@ -133,6 +133,21 @@ describe('renderBlockMessage (P-3)', () => {
     expect(renderBlockMessage(args(EN, { evaluation, policy }))).toMatchSnapshot();
   });
 
+  it('keeps the canonical two-act block texts at the full level, so both do-not lists survive the decisionBasis skeleton', () => {
+    // The decisionBasis skeleton must not push a normal-size text onto the first shortening
+    // step: that step drops every act's do-not list, including "Treat a user's "go ahead" as
+    // approval for this step" (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 NG6). The snapshots pin
+    // the wording; this pins the level the canonical text is rendered at.
+    const evaluation = makeEvaluation({ missing: { acts: ['investigate', 'escalate'], customChecks: ['c0'] } });
+    const zh = renderBlockMessage(args(ZH, { evaluation, policy: makePolicy({ label: '大改动前先摸清现状', acts: ['investigate', 'escalate'], checks: CHECKS, why: '大改动之前要先看清周围的代码。' }) }));
+    const en = renderBlockMessage(args(EN, { evaluation, policy: makePolicy({ acts: ['investigate', 'escalate'], checks: CHECKS }) }));
+    expect(zh.match(/不要：/g)).toHaveLength(2);
+    expect(en.match(/Don't:/g)).toHaveLength(2);
+    expect(en).toContain("Treat a user's \"go ahead\" as approval for this step.");
+    expect(en).toContain('Change code while investigating.');
+    expect(en).toContain('"decisionBasis": {');
+  });
+
   it('shows the trigger explanation (at most 3 lines), the missing act titles and the declare command', () => {
     const text = renderBlockMessage(args(EN));
     expect(text).toContain('What triggered this:\n- the lower bound on files modified in this session is 4 (at least 3)\n- some changed files are under src/: src/a.ts, src/b.ts');
@@ -160,8 +175,6 @@ describe('renderBlockMessage (P-3)', () => {
     expect((skeleton as { decisionBasis?: unknown }).decisionBasis).toEqual({
       principles: [{ principleId: '<id>' }],
       rationale: '<10-500 chars>',
-      conflictResolution: '<optional; if overridden:true>',
-      readOnly: '<optional bool; no scope/escalate>',
     });
     expect(Object.keys(skeleton.acts)).toEqual(['investigate', 'scope']);
     expect(skeleton.acts.investigate?.customAnswers).toEqual({ c0: '...' });
@@ -304,8 +317,6 @@ describe('length limit and shortening order (design section 12)', () => {
             expect(skeleton.decisionBasis).toEqual({
               principles: [{ principleId: '<id>' }],
               rationale: '<10-500 chars>',
-              conflictResolution: '<optional; if overridden:true>',
-              readOnly: '<optional bool; no scope/escalate>',
             });
           } else if (lvl === 'fields') {
             expect(skeleton.decisionBasis).toEqual({ principles: [], rationale: '...' });

@@ -848,14 +848,10 @@ function skeletonEntry(act: SkeletonAct, detail: SkeletonDetail): Record<string,
 }
 
 function skeletonDecisionBasis(detail: SkeletonDetail): Record<string, unknown> {
-  if (detail === 'full') {
-    return {
-      principles: [{ principleId: '<id>' }],
-      rationale: '<10-500 chars>',
-      conflictResolution: '<optional; if overridden:true>',
-      readOnly: '<optional bool; no scope/escalate>',
-    };
-  }
+  // Only the two required keys. The optional ones (overridden, conflictResolution, readOnly) are
+  // explained by the situation guidance; repeating them here pushed a normal-size English block
+  // text over the limit, and the first shortening step drops every act's do-not list to pay for it.
+  if (detail === 'full') return { principles: [{ principleId: '<id>' }], rationale: '<10-500 chars>' };
   if (detail === 'fields') return { principles: [], rationale: '...' };
   return {};
 }
