@@ -16,6 +16,8 @@
  *      gate then reads the new level.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -26,6 +28,7 @@ import { MemoryRouter } from 'react-router-dom';
 import {
   SqliteActivationStateStore,
   SqliteConnection,
+  getDefaultPdConfig,
   computeArtifactDigest,
   mapPiArtifactRow,
   type PiArtifactRow,
@@ -149,9 +152,10 @@ function writeConfig(dir: string): void {
   fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
   const project = path.join(dir, 'project');
   fs.mkdirSync(project, { recursive: true });
-  fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), [
-    'version: 1', 'workspace:', `  default: ${dir.replace(/\\/g, '/')}`, '  strictness: medium', 'features: {}', '',
-  ].join('\n'), 'utf8');
+  const config = getDefaultPdConfig();
+  fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), JSON.stringify({
+    ...config, workspace: { ...config.workspace, default: dir, strictness: 'medium' },
+  }), 'utf8');
 }
 
 function newWorkspace(label: string, host: HostKind | null = null): string {
@@ -270,7 +274,7 @@ describe('T01: the installed anomaly reads the same everywhere, and never as 59 
       const verdict = (exprResult: 'true' | 'false' | 'unknown', conclusion: 'block' | 'observe' | 'unknown'): void => {
         seq += 1;
         ledger.recordDecision({
-          ruleId: D01_RULE, ruleLineageId: `lineage-${D01_RULE}`, artifactId: D01_ARTIFACT, activationId: D01_ACTIVATION, mode: 'live',
+          ruleId: D01_RULE, ruleLineageId: `lineage-${D01_RULE}`, artifactId: D01_ARTIFACT, activationId: seq === 147 ? 'another-epoch' : D01_ACTIVATION, mode: 'live',
           hostKind: 'openclaw', projectWorkspacePath: project, hostSessionId: `d01-session-${Math.floor(seq / 4)}`, toolCallId: `d01-turn-${seq}`,
           exprResult, conclusion, missing: { acts: [], customChecks: [] },
           trace: { conditions: [], unknownFacts: [], notes: ['evaluation_point:turn_end'] },
@@ -280,6 +284,7 @@ describe('T01: the installed anomaly reads the same everywhere, and never as 59 
       for (let i = 0; i < 59; i += 1) verdict('true', 'block');
       for (let i = 0; i < 55; i += 1) verdict('false', 'observe');
       for (let i = 0; i < 32; i += 1) verdict('unknown', 'unknown');
+      verdict('true', 'block'); // another activation of this same rule must not contribute
     } finally {
       connection.close();
     }
@@ -444,6 +449,27 @@ describe('T02: what an Owner may choose is judged per host and check point, and 
 
 // ─── T03 ────────────────────────────────────────────────────────────────────
 
+it('T07 distinguishes two matching rules from a single native call', async () => {
+  const dir = newWorkspace('shared', 'codex');
+  const connection = new SqliteConnection({ workspaceDir: dir });
+  try {
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    for (const ruleId of ['one', 'two']) {
+      await seedApprovedRulePolicyShadow(dir, `act-${ruleId}`, `art-${ruleId}`, policyContent({ ruleId, appliesTo: ['write'] }));
+      ledger.recordDecision({
+        ruleId, ruleLineageId: `lineage-${ruleId}`, artifactId: `art-${ruleId}`, activationId: `act-${ruleId}`, mode: 'shadow',
+        hostKind: 'codex', projectWorkspacePath: path.join(dir, 'project'), hostSessionId: 'shared', toolCallId: 'one-operation',
+        exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+      }, new Date());
+    }
+    const summary = new RulePolicyConsoleModel(dir, null).getActivitySummary();
+    expect(summary.entries).toHaveLength(2);
+    expect(summary).toMatchObject({ operationCount: 1 });
+    expect(parseRuleActivitySummary(summary)).toMatchObject({ operationCount: 1 });
+  } finally { connection.close(); removeWorkspace(dir); }
+});
+
 describe('T03: one unreadable rule leaves the others readable', () => {
   let dir = '';
   let summary: ReturnType<RulePolicyConsoleModel['getActivitySummary']>;
@@ -512,7 +538,7 @@ describe('T03: one unreadable rule leaves the others readable', () => {
 
 // ─── T03: the way out of the anomaly, through the real route ────────────────
 
-describe('T03: a shadow rule whose approved level cannot act is restarted with a level that can, and the gate reads the new level', () => {
+describe.each([false, true])('T03/T14 Live=%s rule whose approved level cannot act is restarted with a level that can, and the gate reads the new level', (live) => {
   const RULE = 'rule-restart-turn-end';
   const ARTIFACT = 'art-restart-turn-end';
   const ACTIVATION = 'act-restart-turn-end';
@@ -523,6 +549,7 @@ describe('T03: a shadow rule whose approved level cannot act is restarted with a
   let server: http.Server | undefined;
   let priorOwner: string | undefined;
   let priorCredential: string | undefined;
+  let digest = '';
   let recovered = '';
 
   beforeAll(async () => {
@@ -531,7 +558,7 @@ describe('T03: a shadow rule whose approved level cannot act is restarted with a
     process.env.PD_OWNER_ID = 'owner-impact-w1';
     process.env.PD_OWNER_CREDENTIAL_ID = 'credential-impact-w1';
     dir = newWorkspace('restart', 'openclaw');
-    const content = policyContent({ ruleId: RULE, appliesTo: ['turn_end'] });
+    const content = policyContent({ ruleId: RULE, appliesTo: live ? ['write'] : ['turn_end'] });
     // The artifact seals "this host can ask for a follow-up turn"; OpenClaw declared itself here and has that channel.
     const withPushback = JSON.parse(JSON.stringify(content)) as { inputContract: { hostCapabilities: Record<string, unknown> } };
     withPushback.inputContract.hostCapabilities.hasTurnEndPushback = true;
@@ -548,16 +575,18 @@ describe('T03: a shadow rule whose approved level cannot act is restarted with a
       `).run(row.artifact_id, row.artifact_kind, row.source_task_id, row.source_principle_id, row.source_rule_id, row.lineage_artifact_ids, row.validation_status, row.content_json, row.created_at, row.updated_at);
       await new SqliteActivationStateStore(connection).recordActivation({
         activationId: ACTIVATION, idempotencyKey: `${ARTIFACT}::code_tool_hook`, artifactId: ARTIFACT, channel: 'code_tool_hook',
-        action: 'code_tool_hook_shadow_activate', targetRef: `impl://${RULE}`, activatedAt: NOW, deactivatedAt: null,
+        action: live ? 'code_tool_hook_live_activate' : 'code_tool_hook_shadow_activate', targetRef: `impl://${RULE}`, activatedAt: NOW, deactivatedAt: null,
       });
+      digest = computeArtifactDigest(mapPiArtifactRow(row));
+      const approved = live ? { start: 'remind', escalateAfterReminders: 1, waiverQuota: 0 } : BLOCK;
       // Approved at block while the rule is judged after the turn: written before that was judged.
       connection.getDb().prepare(`
         INSERT INTO activation_decisions (
           decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
           decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
         ) VALUES (?, 'activation', ?, ?, ?, ?, ?, 'configured_owner', 'owner-impact-w1', 'local_owner_session', 'credential-impact-w1', ?, ?)
-      `).run('dec-restart-init', ACTIVATION, ARTIFACT, computeArtifactDigest(mapPiArtifactRow(row)), JSON.stringify(BLOCK), 'continue_observing', 'initial_shadow_approval', NOW);
-      expect(await productionVerdict(dir, ACTIVATION, ARTIFACT)).toEqual({ verdict: { evaluable: true }, enforcement: BLOCK });
+      `).run('dec-restart-init', ACTIVATION, ARTIFACT, computeArtifactDigest(mapPiArtifactRow(row)), JSON.stringify(approved), live ? 'promote_live' : 'continue_observing', 'initial_shadow_approval', NOW);
+      expect(await productionVerdict(dir, ACTIVATION, ARTIFACT)).toEqual({ verdict: { evaluable: true }, enforcement: approved });
     } finally {
       connection.close();
     }
@@ -585,11 +614,17 @@ describe('T03: a shadow rule whose approved level cannot act is restarted with a
     const review = await fetchJson(base, `/api/activations/${encodeURIComponent(ACTIVATION)}/owner-review`);
     expect(review.status, review.text).toBe(200);
     const data = partOf(review.body, 'data', review.text);
+    if (live) {
+      expect(data.repairHost).toBe('openclaw');
+      expect(data.policyEnforcement).toMatchObject({ start: 'remind' });
+      expect(data.policyEnforcementOptions).toMatchObject({ allowedStarts: ['observe', 'block'] });
+      return;
+    }
     expect(data.policyEnforcement).toEqual(BLOCK);
     expect(partOf(data, 'policyEnforcementOptions', review.text)).toMatchObject({ evaluationPoint: 'turn_end', allowedStarts: ['observe', 'pushback'] });
   });
 
-  it('"continue observing" would carry the level forward, so it is refused and writes nothing', async () => {
+  it.runIf(!live)('"continue observing" would carry the level forward, so it is refused and writes nothing', async () => {
     const before = await decisionRows(dir, ACTIVATION);
     const response = await post('continue-observing', { idempotencyKey: 'continue-anomaly' });
     expect(response.status, response.text).toBe(409);
@@ -607,6 +642,105 @@ describe('T03: a shadow rule whose approved level cannot act is restarted with a
     expect(refused.status, refused.text).toBe(409);
     expect(await decisionRows(dir, ACTIVATION)).toHaveLength(1);
 
+    if (live) {
+      const repair = { idempotencyKey: 'live-repair', hostKind: 'openclaw', reasonCode: 'repair_incompatible_live', controlVersion, artifactId: ARTIFACT, artifactDigest: digest, confirmed: true, enforcement: BLOCK };
+      for (const invalid of [{ confirmed: false }, { artifactDigest: 'wrong' }, { controlVersion: -1 }, { enforcement: PUSHBACK }]) {
+        expect((await post('recover-to-shadow', { ...repair, ...invalid })).status).toBe(409);
+      }
+      expect(await decisionRows(dir, ACTIVATION)).toHaveLength(1);
+      const ledgerConnection = new SqliteConnection({ workspaceDir: dir });
+      try {
+        const ledger = new SqliteDecisionLedgerStore(ledgerConnection);
+        for (let index = 0; index < 211; index++) {
+          const unknown = index < 148;
+          ledger.recordDecision({
+            activationId: ACTIVATION, ruleId: RULE, ruleLineageId: `lineage-${RULE}`, artifactId: ARTIFACT, mode: 'live',
+            hostKind: 'openclaw', projectWorkspacePath: path.join(dir, 'project'), hostSessionId: 'session-private', toolCallId: 'tool-' + index,
+            exprResult: unknown ? 'unknown' : index === 148 ? 'true' : 'false', conclusion: unknown ? 'unknown' : 'observe',
+            missing: { acts: [], customChecks: [] }, advisoryDelivered: false, facts: {},
+            trace: { conditions: [], unknownFacts: unknown ? [{ id: 'action.commandClasses', reason: 'command_dynamic_unresolved' }] : [], notes: [] },
+          }, new Date(Date.now() - (211 - index) * 1000));
+        }
+      } finally { ledgerConnection.close(); }
+      const eventsPath = '/api/rule-policy/events?activationId=' + ACTIVATION;
+      const events = await fetchJson(base, eventsPath + '&unknown=1');
+      expect(events.status).toBe(200);
+      expect(events.text).not.toContain('session-private');
+      const page = partOf(events.body, 'data', events.text);
+      expect(page.items).toHaveLength(20);
+      expect(page.items).toContainEqual(expect.objectContaining({ reason: 'command_dynamic_unresolved', category: 'undecidable' }));
+      expect((await fetchJson(base, eventsPath + '&owner=fake')).status).toBe(400);
+      const activity = await fetchJson(base, '/api/rule-policy/activity');
+      expect(partOf(activity.body, 'data', activity.text).entries).toMatchObject([{ activity: { checkedCount: 211,
+        digest: { counts: { undecidable: 148, not_triggered: 62, recorded_only: 1 } } } }]);
+      const snapshot = await fetchJson(base, '/api/rule-policy/attention');
+      expect(partOf(snapshot.body, 'data', snapshot.text)).toEqual({ attention: partOf(activity.body, 'data', activity.text).attention });
+      const declarations = path.join(dir, '.pd', 'host-tool-semantics');
+      const filename = path.join(declarations, 'openclaw.json');
+      const original = fs.readFileSync(filename);
+      try {
+        fs.writeFileSync(filename, '{');
+        const broken = await fetchJson(base, '/api/rule-policy/activity');
+        expect(partOf(broken.body, 'data', broken.text).attention).toBeUndefined();
+        expect((await post('recover-to-shadow', repair)).status).toBe(409);
+      } finally { fs.writeFileSync(filename, original); }
+      expect((await post('recover-to-shadow', { ...repair, hostKind: 'codex' })).status).toBe(409);
+      expect(partOf(activity.body, 'data', activity.text).attention).toMatchObject({
+        items: [{ activationId: ACTIVATION, kind: 'restricted' }],
+      });
+      const failure = new SqliteConnection({ workspaceDir: dir });
+      try {
+        const db = failure.getDb();
+        // On Codex the same immutable remind approval is healthy. Neither a stale
+        // OpenClaw review nor forging the new host gives the caller repair authority.
+        const held = filename + '.held';
+        fs.renameSync(filename, held);
+        try {
+          const declared = saveHostToolDeclaration(dir, {
+            version: 1, hostKind: 'codex', declaredAt: NOW, mappings: [{ rawToolName: 'write', canonicalKind: 'write' }],
+          });
+          expect(declared.ok).toBe(true);
+          expect((await post('recover-to-shadow', repair)).status).toBe(409);
+          expect((await post('recover-to-shadow', { ...repair, hostKind: 'codex' })).status).toBe(409);
+          expect(await decisionRows(dir, ACTIVATION)).toHaveLength(1);
+        } finally {
+          fs.rmSync(path.join(declarations, 'codex.json'), { force: true });
+          fs.renameSync(held, filename);
+        }
+        db.exec(`CREATE TRIGGER fail_child BEFORE INSERT ON activations
+          WHEN NEW.action='code_tool_hook_shadow_activate'
+          BEGIN SELECT RAISE(ABORT,'simulated child insert failure'); END`);
+        try {
+          expect((await post('recover-to-shadow', repair)).status).toBe(500);
+          expect(await decisionRows(dir, ACTIVATION)).toHaveLength(1);
+          expect(db.prepare('SELECT deactivated_at FROM activations WHERE activation_id=?').get(ACTIVATION)).toEqual({ deactivated_at: null });
+        } finally { db.exec('DROP TRIGGER fail_child'); }
+      } finally { failure.close(); }
+      if (process.env.PD_IMPACT_BROWSER === '1') {
+        const { stdout } = await promisify(execFile)(process.execPath, ['tests/helpers/live-repair-browser.mjs', base, ACTIVATION], { timeout: 110000 });
+        const payload: unknown = JSON.parse(stdout);
+        if (typeof payload !== 'object' || !payload || !('idempotencyKey' in payload) || typeof payload.idempotencyKey !== 'string') throw new Error('Missing browser request');
+        Object.assign(repair, payload);
+        console.info('T14 Chromium zh-CN/en 390/1280: Live -> Shadow confirmed');
+      }
+      const [result, replay] = await Promise.all([post('recover-to-shadow', repair), post('recover-to-shadow', repair)]);
+      expect(replay.status).toBe(200);
+      expect(replay.body).toEqual(result.body);
+      expect(result.status, result.text).toBe(200);
+      recovered = String(partOf(result.body, 'data', result.text).shadowActivationId);
+      expect((await post('recover-to-shadow', repair)).body).toEqual(result.body);
+      expect((await post('recover-to-shadow', { ...repair, note: 'changed' })).status).toBe(409);
+      expect((await post('recover-to-shadow', { ...repair, idempotencyKey: 'late' })).status).toBe(409);
+      expect(await productionVerdict(dir, recovered, ARTIFACT)).toEqual({ verdict: { evaluable: true }, enforcement: BLOCK });
+      const finalState = new SqliteConnection({ workspaceDir: dir, readonly: true });
+      try {
+        expect(finalState.getDb().prepare('SELECT activation_id, action FROM activations WHERE deactivated_at IS NULL').all())
+          .toEqual([{ activation_id: recovered, action: 'code_tool_hook_shadow_activate' }]);
+      } finally { finalState.close(); }
+      const after = await fetchJson(base, '/api/rule-policy/attention');
+      expect(partOf(after.body, 'data', after.text).attention).toMatchObject({ items: [] });
+      return;
+    }
     const restarted = await post('recover-to-shadow', { idempotencyKey: 'restart-anomaly-pushback', controlVersion, enforcement: PUSHBACK });
     expect(restarted.status, restarted.text).toBe(200);
     const data = partOf(restarted.body, 'data', restarted.text);
@@ -616,9 +750,9 @@ describe('T03: a shadow rule whose approved level cannot act is restarted with a
     // The recovered row records what the Owner chose.
     const rows = await decisionRows(dir, recovered);
     expect(rows.map((row) => [row.decision, JSON.parse(String(row.enforcement_json))])).toEqual([['continue_observing', PUSHBACK]]);
-  });
+  }, 130_000);
 
-  it('after the restart, continuing the observation keeps the level that can act', async () => {
+  it.runIf(!live)('after the restart, continuing the observation keeps the level that can act', async () => {
     const review = partOf((await fetchJson(base, `/api/activations/${encodeURIComponent(recovered)}/owner-review`)).body, 'data', 'owner review');
     const controlVersion = partOf(review, 'controlState', 'owner review').version;
     const response = await fetchJson(base, `/api/activations/${encodeURIComponent(recovered)}/continue-observing`, {

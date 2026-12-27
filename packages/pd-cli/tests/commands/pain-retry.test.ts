@@ -101,20 +101,23 @@ const { MockPrincipleTreeLedgerAdapter } = vi.hoisted(() => {
 
 // PRI-935: capture PainSignalBridge constructor args so the dead-letter
 // replay branch can be asserted to receive the persistence flag + emitter.
-const { MockPainSignalBridge, painSignalBridgeCtorCalls, painSignalBridgePainInputs } = vi.hoisted(() => {
+const { MockPainSignalBridge, painSignalBridgeCtorCalls, painSignalBridgePainInputs, mockBridgeOnPainDetected } = vi.hoisted(() => {
   const painSignalBridgeCtorCalls: Record<string, unknown>[] = [];
   const painSignalBridgePainInputs: unknown[] = [];
+  // The dead-letter replay branch reads the result of `onPainDetected`. A test injects the
+  // bridge result it needs; the default is the bare success shape every existing test expects.
+  const mockBridgeOnPainDetected = vi.fn();
   function MockPainSignalBridge(this: any, opts: Record<string, unknown>) {
     painSignalBridgeCtorCalls.push(opts);
     return {
       onPainDetected: vi.fn().mockImplementation(async (data: unknown) => {
         painSignalBridgePainInputs.push(data);
-        return { status: 'succeeded', candidateIds: [], ledgerEntryIds: [] };
+        return mockBridgeOnPainDetected(data);
       }),
     };
   }
   MockPainSignalBridge.prototype = {};
-  return { MockPainSignalBridge, painSignalBridgeCtorCalls, painSignalBridgePainInputs };
+  return { MockPainSignalBridge, painSignalBridgeCtorCalls, painSignalBridgePainInputs, mockBridgeOnPainDetected };
 });
 
 const { mockRun, mockResolveRuntimeFromPdConfig } = vi.hoisted(() => {
@@ -1696,6 +1699,9 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
     mockPersistPainDiagnosis.mockResolvedValue(undefined);
     painSignalBridgeCtorCalls.length = 0;
     painSignalBridgePainInputs.length = 0;
+    // vi.clearAllMocks() above drops implementations: restore the bare bridge result unless a
+    // test injects its own.
+    mockBridgeOnPainDetected.mockResolvedValue({ status: 'succeeded', candidateIds: [], ledgerEntryIds: [] });
     mockRun.mockResolvedValue({
       status: 'succeeded',
       taskId: 'diagnosis_test-pain-1',
@@ -1824,6 +1830,59 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
     expect(output.source).toBe('dead_letter');
     // mvp-q-2: the dead-letter branch must also OBSERVE the ledger dispatch.
     expect(output.painDiagnosisLedgerWrite).toBe('attempted');
+
+    logSpy.mockRestore();
+    exitSpy.mockRestore();
+  });
+
+  it('dead-letter replay: a candidate that awaits an Owner-side step is never suggested for internalize', async () => {
+    // A re-read of a completed diagnosis reports durable Owner-side dispositions under the
+    // bridge's `needs_evidence` marker with their own reason (`owner_decision_pending`,
+    // `owner_create_tail_pending`, a persisted admission refusal). P2-4's rule applies to all of
+    // them: guidance only, never an internalize command that would bypass the Owner decision.
+    mockGetTask.mockResolvedValue(null);
+    mockDeadLetterGetByPainId.mockReturnValue({
+      id: 'dl-owner-pending',
+      painId: 'test-pain-1',
+      painData: {
+        painId: 'test-pain-1',
+        painType: 'unclassified',
+        source: 'openclaw',
+        reason: 'owner confirmed a behavior deviation that fits no narrower category',
+      },
+      failedAt: '2026-09-27T00:00:00.000Z',
+      retryCount: 0,
+      retriedAt: null,
+    });
+    mockBridgeOnPainDetected.mockResolvedValue({
+      status: 'degraded',
+      painId: 'test-pain-1',
+      candidateIds: ['cand-ready', 'cand-owner-pending'],
+      ledgerEntryIds: [],
+      candidateOutcomes: [{
+        candidateId: 'cand-owner-pending',
+        decision: 'needs_evidence',
+        reason: 'owner_decision_pending',
+        nextAction: 'Resume the SAME recorded Owner decision for candidate cand-owner-pending; do not make a new decision.',
+      }],
+    });
+
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as () => never);
+
+    await handlePainRetry({ painId: 'test-pain-1', workspace: '/tmp/fake-workspace', runtime: 'test-double', json: true });
+
+    const output = JSON.parse(logSpy.mock.calls.find((call) => {
+      try { JSON.parse(call[0] as string); return true; } catch { return false; }
+    })![0] as string);
+    expect(output.bridgeStatus).toBe('degraded');
+    // A degraded replay is not a success, so no internalize command is printed for any candidate;
+    // what matters is that the Owner is told WHICH candidate waits on them and what to do.
+    expect(output.nextAction).not.toContain('pd candidate internalize');
+    // The bridge's own guidance is passed through; no reuse-review command is invented for it.
+    expect(output.nextAction).toContain('cand-owner-pending: owner_decision_pending');
+    expect(output.nextAction).toContain('Resume the SAME recorded Owner decision');
+    expect(output.nextAction).not.toContain('pd candidate review --candidate-id cand-owner-pending');
 
     logSpy.mockRestore();
     exitSpy.mockRestore();

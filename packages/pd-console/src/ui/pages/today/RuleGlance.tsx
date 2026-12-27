@@ -83,16 +83,20 @@ export function RuleGlance() {
       || summary.unavailable.some(item => item.notRunning !== true && item.malformed !== true));
 
   // `hidden` with every rule not running keeps the not-running sentence and the link.
-  if (kind === 'hidden' && notRunning === 0) return null;
+  const undecidable = summary?.entries.reduce((sum, entry) => sum + (
+    entry.runningState.state === 'running' && entry.activity.status === 'ok' ? entry.activity.counts.undecidable : 0
+  ), 0) ?? 0;
   let sentence: string | null = null;
   if (kind === 'hidden') {
-    sentence = null;
+    sentence = notRunning === 0 ? t('pages.today.rules.noRules') : null;
   } else if (kind === 'unreadable' || totals === null) {
     sentence = t('pages.today.rules.unavailable');
   } else if (kind === 'allZero' || (kind === 'attention' && totals.checked === 0)) {
     sentence = t('pages.today.rules.allZero', { rules: totals.runningRuleCount });
   } else {
-    sentence = t('pages.today.rules.glance', {
+    const multiple = summary?.operationCount !== undefined && summary.operationCount < totals.checked;
+    sentence = t(multiple ? 'ruleEvents.shared' : 'pages.today.rules.glance', {
+      operations: summary?.operationCount,
       rules: totals.runningRuleCount,
       checked: totals.checked,
       followed: totals.followed,
@@ -103,12 +107,15 @@ export function RuleGlance() {
 
   return (
     <div className="mt-4 space-y-1 text-body leading-relaxed text-ink-3" data-testid="rule-glance">
+      <h3 className="font-medium text-ink">{t('ruleEvents.heading')}</h3>
       {kind === 'attention' && totals !== null && (
         <div className="space-y-1" data-testid="rule-glance-restricted">
           <p className="text-ink-2">{t('pages.today.rules.restricted', { count: totals.restrictedRuleCount })}</p>
           {firstRestricted !== undefined && firstSentence !== null && (
             <p className="text-ink" data-testid="rule-glance-restricted-rule">
               <strong className="font-medium">{firstRestricted.title}</strong>
+              {firstRestricted.activity.status === 'ok' && firstRestricted.activity.impact.hosts.length > 0 &&
+                <span> · {firstRestricted.activity.impact.hosts.join(' / ')}</span>}
               {'　'}
               {translateRef(firstSentence, t)}
             </p>
@@ -135,6 +142,8 @@ export function RuleGlance() {
         </div>
       )}
       {sentence !== null && <p data-testid="rule-glance-sentence">{sentence}</p>}
+      {totals && undecidable > 0 && undecidable === totals.checked && <p>{t('ruleEvents.allUnknown')}</p>}
+      {undecidable > 0 && <p data-testid="rule-glance-unknown">{t('pages.today.rules.undecidable', { count: undecidable })}</p>}
       {partial && <p data-testid="rule-glance-partial">{t('pages.today.rules.partial')}</p>}
       {summary !== null && hasUnreadableItems(summary) && (
         <p data-testid="rule-glance-unreadable-items">{t('pages.today.rules.unreadableItems')}</p>

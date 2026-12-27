@@ -805,7 +805,19 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
         const dlParkedIds = (bridgeResult.candidateOutcomes ?? [])
           .filter((o) => o.reason === 'reuse_review_required')
           .map((o) => o.candidateId);
-        const dlInternalizableIds = bridgeResult.candidateIds.filter((id) => !dlParkedIds.includes(id));
+        // A re-read of a completed diagnosis reports further Owner-side dispositions
+        // (`owner_decision_pending`, `owner_create_tail_pending`; the fresh path emits
+        // `owner_decision_pending` too). `reason` is the fact source on both bridge paths.
+        // None may be suggested for internalize either, and each carries its own nextAction,
+        // which is passed through instead of a reuse-review command.
+        const dlOtherPending = (bridgeResult.candidateOutcomes ?? [])
+          .filter((o) => o.reason === 'owner_decision_pending' || o.reason === 'owner_create_tail_pending');
+        const dlHeldIds = [...dlParkedIds, ...dlOtherPending.map((o) => o.candidateId)];
+        const dlInternalizableIds = bridgeResult.candidateIds.filter((id) => !dlHeldIds.includes(id));
+        const dlPendingLines = dlOtherPending.map((o) => `${o.candidateId}: ${o.reason} — ${o.nextAction}`);
+        const dlPendingNote = dlPendingLines.length > 0
+          ? `${dlPendingLines.length} candidate(s) still await an Owner-side step:\n  ${dlPendingLines.join('\n  ')}`
+          : '';
         // cli-1-strict-json: exactly one parseable JSON object on stdout.
         console.log(JSON.stringify({
           status: success ? 'succeeded' : 'failed',
@@ -822,13 +834,17 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
           painDiagnosisLedgerWrite: dlLedgerWrite,
           nextAction: success
             ? (dlInternalizableIds.length > 0
-              ? `Dead letter replayed. Internalize candidates:\n  ${dlInternalizableIds.map((id) => `pd candidate internalize --candidate-id ${id} --workspace "${workspaceDir}"`).join('\n  ')}${dlParkedIds.length > 0 ? `\n${dlParkedIds.length} candidate(s) parked for reuse review — decide with: pd candidate review --candidate-id <id> --decide reuse|create` : ''}`
+              ? `Dead letter replayed. Internalize candidates:\n  ${dlInternalizableIds.map((id) => `pd candidate internalize --candidate-id ${id} --workspace "${workspaceDir}"`).join('\n  ')}${dlParkedIds.length > 0 ? `\n${dlParkedIds.length} candidate(s) parked for reuse review — decide with: pd candidate review --candidate-id <id> --decide reuse|create` : ''}${dlPendingNote !== '' ? `\n${dlPendingNote}` : ''}`
               : dlParkedIds.length > 0
-                ? `Dead letter replayed. ${dlParkedIds.length} candidate(s) parked for reuse review (suspected duplicates) — decide with:\n  ${dlParkedIds.map((id) => `pd candidate review --candidate-id ${id} --decide reuse|create`).join('\n  ')}`
-                : 'Dead letter replayed. No candidates generated.')
+                ? `Dead letter replayed. ${dlParkedIds.length} candidate(s) parked for reuse review (suspected duplicates) — decide with:\n  ${dlParkedIds.map((id) => `pd candidate review --candidate-id ${id} --decide reuse|create`).join('\n  ')}${dlPendingNote !== '' ? `\n${dlPendingNote}` : ''}`
+                : dlPendingNote !== ''
+                  ? `Dead letter replayed. ${dlPendingNote}`
+                  : 'Dead letter replayed. No candidates generated.')
             : dlParkedIds.length > 0
               ? `Replay parked ${dlParkedIds.length} candidate(s) for reuse review (suspected duplicates) — decide with: pd candidate review --candidate-id <id> --decide reuse|create. The dead letter remains available for future retry.`
-              : `Replay did not succeed (status=${bridgeResult.status}). The dead letter remains available for future retry.`,
+              : dlPendingNote !== ''
+                ? `Replay did not succeed (status=${bridgeResult.status}). ${dlPendingNote} The dead letter remains available for future retry.`
+                : `Replay did not succeed (status=${bridgeResult.status}). The dead letter remains available for future retry.`,
         }, null, 2));
         if (!success) {
           process.exit(1);

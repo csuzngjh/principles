@@ -34,7 +34,7 @@ import { buildEvaluatorWorstCaseSystemPrompt } from '../internalization/evaluato
 
 /**
  * A small window whose Policy_Size_Budget is positive but below the test drafts. EVALUATOR_FIXED_OVERHEAD_CHARS
- * (repair-round worst case, 52,500) exceeds 0.8 x the cap of a 32,000-token window, so that window now has a
+ * (repair-round worst case, 48,000) exceeds 0.8 x the cap of a 31,000-token window, so that window now has a
  * budget of 0; 40,000 tokens (8,000 reserved) is the smallest round-number window with a usable budget.
  * The budget is derived from the real functions, never pinned to a literal.
  */

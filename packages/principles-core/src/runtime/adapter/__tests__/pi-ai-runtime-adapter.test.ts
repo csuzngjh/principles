@@ -2546,24 +2546,53 @@ describe('PiAiRuntimeAdapter', () => {
       expect(output?.payload).toMatchObject({ diagnosisId: 'diag-test-1' });
     });
 
-    it('provider ignoring tool_choice: tool_call_first falls back while json_mode_first succeeds on the first production path', async () => {
-      // The fake provider never emits a tool call; it only returns valid JSON text.
-      // tool_call_first is a superset strategy, so the run still succeeds through
-      // JSON-mode fallback — the observable cost is the extra ignored tool-call round trip.
+    it('provider ignoring tool_choice: tool-call and JSON-mode both use one request for a complete legal JSON answer', async () => {
       mockComplete.mockImplementation(async () => makeAssistantMessage(JSON.stringify(VALID_DIAGNOSIS)));
 
       const toolFirst = makeAdapter({ outputPathStrategy: 'tool_call_first' });
       const toolHandle = await toolFirst.startRun(makeToolCallInput());
       const toolOutput = await toolFirst.fetchOutput(toolHandle.runId);
-      expect(toolOutput?.payload).toMatchObject({ diagnosisId: 'diag-test-1' });
-      expect(mockComplete).toHaveBeenCalledTimes(2);
+      expect(toolOutput?.payload).toEqual(VALID_DIAGNOSIS);
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+      expect(findTelemetryEvent('output_path_chosen')?.payload).toMatchObject({ outputPath: 'tool_call_text' });
 
       mockComplete.mockClear();
       const jsonFirst = makeAdapter({ outputPathStrategy: 'json_mode_first' });
       const jsonHandle = await jsonFirst.startRun(makeToolCallInput());
       const jsonOutput = await jsonFirst.fetchOutput(jsonHandle.runId);
-      expect(jsonOutput?.payload).toMatchObject({ diagnosisId: 'diag-test-1' });
+      expect(jsonOutput?.payload).toEqual(VALID_DIAGNOSIS);
       expect(mockComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it('reasoning with one final valid JSON text still needs one request', async () => {
+      mockComplete.mockResolvedValueOnce(makeAssistantMessage('', {
+        content: [
+          { type: 'thinking', thinking: 'Private reasoning, not the answer' },
+          { type: 'text', text: JSON.stringify(VALID_DIAGNOSIS) },
+        ],
+      }));
+      const adapter = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+      const handle = await adapter.startRun(makeToolCallInput());
+      expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(VALID_DIAGNOSIS);
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { name: 'multiple text blocks', overrides: { content: [{ type: 'text', text: JSON.stringify(VALID_DIAGNOSIS) }, { type: 'text', text: JSON.stringify(VALID_DIAGNOSIS) }] } },
+      { name: 'thinking after text', overrides: { content: [{ type: 'text', text: JSON.stringify(VALID_DIAGNOSIS) }, { type: 'thinking', thinking: 'unfinished' }] } },
+      { name: 'thinking-only', overrides: { content: [{ type: 'thinking', thinking: JSON.stringify(VALID_DIAGNOSIS) }] } },
+      { name: 'mixed tool and text', overrides: { content: [{ type: 'text', text: JSON.stringify(VALID_DIAGNOSIS) }, { type: 'toolCall', id: 'mixed', name: 'record_diagnostician_output', arguments: {} }] } },
+      { name: 'error stop', overrides: { stopReason: 'error', errorMessage: 'provider rejected' } },
+      { name: 'aborted stop', overrides: { stopReason: 'aborted' } },
+      { name: 'reported error despite stop', overrides: { errorMessage: 'provider rejected' } },
+    ])('does not reuse ambiguous or unsuccessful text: $name', async ({ overrides }) => {
+      mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify(VALID_DIAGNOSIS), overrides));
+      mockComplete.mockResolvedValueOnce(makeAssistantMessage(JSON.stringify({ ...VALID_DIAGNOSIS, diagnosisId: 'fallback-result' })));
+      const adapter = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+      const handle = await adapter.startRun(makeToolCallInput());
+      expect((await adapter.fetchOutput(handle.runId))?.payload).toMatchObject({ diagnosisId: 'fallback-result' });
+      expect(mockComplete).toHaveBeenCalledTimes(2);
+      expect(findTelemetryEvent('output_path_chosen')?.payload).toMatchObject({ outputPath: 'json_object_mode' });
     });
 
     it('tool_call uses per-runner schema from registry, not hardcoded (PRI-284)', async () => {

@@ -271,6 +271,34 @@ describe('PolicyRefinerRunner', () => {
     expect(payload).not.toContain('PROMPT_INJECTION_BEYOND_CAP');
   });
 
+  it.each([5, 20])('provides %i permanent rule tests once in every refinement round', async (count) => {
+    const base = basePolicy();
+    const currentPolicy = {
+      ...base,
+      tests: [...base.tests, ...Array.from({ length: count - base.tests.length }, (_, i) =>
+        testCase(`historic-${i}`, 'negative', 'read'))],
+    };
+    const evidence = { ...inputEvidence(), currentPolicy };
+    const { runner, starts, artifactStore } = await makeRunner([
+      { kind: 'revision', policy: { ...currentPolicy, trigger: { const: false } }, changeSummary: 'bad trigger', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+      { kind: 'revision', policy: currentPolicy, changeSummary: 'fixed trigger', evidenceUsed: ['label-1'], suggestedEnforcement: null },
+    ], evidence);
+    expect((await runner.run(TASK_ID)).status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    for (const start of starts as { inputPayload: string; systemPrompt: string }[]) {
+      const rawBase = start.inputPayload.split('\n\n<pd_generation_report>')[0] ?? '';
+      const input = JSON.parse(rawBase);
+      expect(input.currentRule.tests).toEqual(currentPolicy.tests);
+      expect(input.labeledCases).toEqual(evidence.labelCases);
+      expect(input).not.toHaveProperty('ruleTests');
+      expect(start.systemPrompt).toContain('currentRule.tests');
+      expect(start.systemPrompt).toContain('labeledCases');
+    }
+    const [artifact] = await artifactStore.listBySourceTaskId(TASK_ID);
+    expect(artifact?.validationStatus).toBe('pending');
+    expect(JSON.parse(artifact?.contentJson ?? '{}').rulePolicy).toEqual(currentPolicy);
+  });
+
   it('revises once after a failing labeled case and includes the fresh round report', async () => {
     const base = basePolicy();
     const bad = basePolicy({ trigger: { const: false }, obligation: { ...base.obligation, customChecks: [{ id: 'previous_round_marker', act: 'verify', question: 'previous round marker?' }] } });

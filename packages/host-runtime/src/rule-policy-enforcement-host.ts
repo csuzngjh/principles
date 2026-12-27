@@ -65,6 +65,15 @@ export function policyEnforcementHostFor(workspaceDir: string, sealed: PolicyEnf
  * null when none is declared (or a declaration is malformed and is reported by
  * the tool-semantics resolver) — the artifact's snapshot then decides.
  */
+export function singlePolicyEnforcementHost(workspaceDir: string) {
+  const loaded = loadHostToolDeclarations(workspaceDir);
+  if (!loaded.ok || loaded.declarations.length !== 1) return null;
+  const kind = loaded.declarations[0]?.hostKind;
+  if (!kind || !isGovernanceHostKind(kind)) return null;
+  const { hasAdvisoryChannel, hasTurnEndPushback } = rulePolicyHostCapabilities(kind);
+  return { kind, hasAdvisoryChannel, hasTurnEndPushback };
+}
+
 export function declaredPolicyEnforcementHost(workspaceDir: string): PolicyEnforcementHost | null {
   const resolved = resolvePolicyEnforcementHost(workspaceDir);
   return resolved.ok ? resolved.host : null;

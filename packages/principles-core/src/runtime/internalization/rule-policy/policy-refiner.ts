@@ -124,7 +124,7 @@ export function renderPolicyRefinerPrompt(): string {
 
 You receive:
 - the current rule, its card, and the principle with its intent contract;
-- all test cases: the rule's own cases and the Owner-labeled cases (these are permanent: your version must pass every one);
+- all test cases: the rule's own cases in currentRule.tests and the Owner-labeled cases in labeledCases (these are permanent: your version must pass every one);
 - metrics over the last window: trigger share against the budget, compliance after reminders and blocks, waiver rate, false positives, misses;
 - up to 20 examples of false positives, waivers and misses; waiver reasons are included, and facts about the referred action require a verified link to that exact decision;
 - reasons the Owner gave when rejecting earlier proposals, if any;

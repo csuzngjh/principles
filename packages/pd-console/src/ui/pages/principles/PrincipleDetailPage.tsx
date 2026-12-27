@@ -3,6 +3,7 @@ import { useParams, useNavigate, useLocation, useOutletContext, Link } from "rea
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Activity, ChevronDown, Layers, Target } from "lucide-react";
+import { FollowUp } from "./FollowUp.js";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
@@ -1087,6 +1088,8 @@ export function PrincipleDetailPage() {
           )}
         </section>
       )}
+
+      <FollowUp key={principle.id} principleId={principle.id} />
 
       {/* ── PRI-533: Receipt history (生效履历) ─────────────────────────── */}
       {receipts !== null && (
