@@ -119,11 +119,12 @@ describe('process stdio contract (real dist/index.js child process)', () => {
     }
   }, 30000);
 
-  it('all three hosts expose recall, pain and decisions by default; a missing host stays recall-only', async () => {
+  it('only Codex and WorkBuddy expose decisions over MCP; OpenClaw uses its native binding', async () => {
     for (const host of ['codex', 'openclaw', 'workbuddy'] as const) {
       const connected = await connectServer({ PD_MCP_WORKSPACE_DIR: workspaceDir, PD_MCP_HOST: host });
       const tools = await connected.client.listTools();
-      expect(tools.tools.map((tool) => tool.name).sort(), `${host} tools`).toEqual([TOOL_NAME, SUBMIT_TOOL_NAME, DECISION_TOOL_NAME].sort());
+      const expected = host === 'openclaw' ? [TOOL_NAME, SUBMIT_TOOL_NAME] : [TOOL_NAME, SUBMIT_TOOL_NAME, DECISION_TOOL_NAME];
+      expect(tools.tools.map((tool) => tool.name).sort(), `${host} tools`).toEqual(expected.sort());
       const submit = tools.tools.find((tool) => tool.name === SUBMIT_TOOL_NAME);
       expect(submit?.annotations?.readOnlyHint).toBe(false);
       expect(submit?.annotations?.destructiveHint).toBe(false);
