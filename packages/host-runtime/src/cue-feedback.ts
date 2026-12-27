@@ -598,6 +598,14 @@ export function readActiveCueFeedbackStats(input: {
     db = opened;
     if (!authorized()) return unavailable('cue_feedback_source_unauthorized');
     const result = opened.transaction((): ReadActiveCueFeedbackStatsResult => {
+      // A bounded repair can leave attested Inbox labels in the ledger.
+      // Until the current scope drains, do not present contaminated counts.
+      if (input.hostKind === 'openclaw' && hasSignalConfirmationTable(opened)) {
+        const dirty = opened.prepare(`SELECT 1 ${OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL}
+          AND ${openClawInboxDirtySourcesSql(openClawInboxProofSql(opened))} LIMIT 1`)
+          .get(input.domain, input.targetId);
+        if (dirty !== undefined) return unavailable('cue_feedback_recovery_pending');
+      }
       const activeCueIds: Record<string, string> = Object.create(null);
       const activeRows = opened.prepare('SELECT term, cue_id FROM governance_cue_state WHERE domain = ? AND target_id = ? AND retired_at IS NULL')
         .all(input.domain, input.targetId);
@@ -667,6 +675,26 @@ function openClawInboxProofSql(db: Database.Database): string {
       AND json_extract(${snapshot}, '$.verdict.confidence') BETWEEN 0 AND 1
       AND json_type(${snapshot}, '$.verdict.reason') = 'text')${bridge})
   ), 0)`;
+}
+
+// Keep the read guard and replay selector on exactly the same proof and scope.
+const OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL = `FROM governance_cue_feedback f
+  JOIN signal_confirmations c
+    ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
+  WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
+    AND c.status IN ('confirmed', 'rejected') AND c.occurrence_id NOT LIKE 'legacy:%'`;
+
+function hasSignalConfirmationTable(db: Database.Database): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_confirmations'").get() !== undefined;
+}
+
+function openClawInboxDirtySourcesSql(inboxProof: string): string {
+  return `(${inboxProof} AND EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
+      THEN f.classifier_sources_json ELSE '{}' END)
+    WHERE value IN ('positive', 'negative')
+      AND key IN ('openclaw-batch:' || f.detection_key, 'openclaw-batch:' || c.occurrence_id)
+  ))`;
 }
 
 /**
@@ -778,6 +806,8 @@ export function projectSettledVerdictsToCueFeedback(input: {
   readonly domain: string;
   readonly targetId: string;
   readonly limit?: number;
+  /** An authorized OpenClaw host cycle must not recover other host records. */
+  readonly openClawOnly?: true;
   readonly now?: Date;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }): ProjectSettledVerdictsResult {
@@ -789,7 +819,7 @@ export function projectSettledVerdictsToCueFeedback(input: {
   try {
     const hasTable = (name: string): boolean => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
     const pending: { detectionKey: string; verdict: CueVerdict; ref: string }[] = [];
-    if (hasTable('governance_signal_admissions')) {
+    if (!input.openClawOnly && hasTable('governance_signal_admissions')) {
       const markers = db.prepare(`SELECT f.detection_key AS detection_key, a.decision AS decision
         FROM governance_cue_feedback f
         JOIN governance_signal_admissions a ON a.logical_observation_key = f.detection_key
@@ -804,20 +834,11 @@ export function projectSettledVerdictsToCueFeedback(input: {
         pending.push({ detectionKey: row.detection_key, verdict: row.decision === 'admitted' ? 'positive' : 'negative', ref: 'stage2:' + row.detection_key });
       }
     }
-    if (hasTable('signal_confirmations')) {
+    if (hasSignalConfirmationTable(db)) {
       const inboxProof = openClawInboxProofSql(db);
       const settled = db.prepare(`SELECT f.detection_key AS detection_key, c.status AS decision, ${inboxProof} AS inbox_operation
-        FROM governance_cue_feedback f
-        JOIN signal_confirmations c
-          ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
-        WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
-          AND c.status IN ('confirmed', 'rejected') AND c.occurrence_id NOT LIKE 'legacy:%'
-          AND ((${inboxProof} AND EXISTS (
-            SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
-              THEN f.classifier_sources_json ELSE '{}' END)
-            WHERE value IN ('positive', 'negative')
-              AND key IN ('openclaw-batch:' || f.detection_key, 'openclaw-batch:' || c.occurrence_id)
-          )) OR (NOT ${inboxProof} AND (f.outcome = 'unknown' OR (
+        ${OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL}
+        AND (${openClawInboxDirtySourcesSql(inboxProof)} OR (NOT ${inboxProof} AND (f.outcome = 'unknown' OR (
             c.occurrence_id <> f.detection_key AND EXISTS (
               SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
                 THEN f.classifier_sources_json ELSE '{}' END)

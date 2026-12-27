@@ -4,10 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { assignCueIdentities } from '../src/cue-state.js';
+import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { ensureGovernanceAdmissionSchema } from '../src/governance-admission-storage.js';
 import {
   applyCueVerdictToRecordedDetection, openClawBatchCueEvidenceRef,
-  projectSettledVerdictsToCueFeedback, readCueFeedbackStats, recordCueFeedback,
+  projectSettledVerdictsToCueFeedback, readCueFeedbackStats, readActiveCueFeedbackStats, recordCueFeedback,
   type CueVerdict,
 } from '../src/cue-feedback.js';
 
@@ -132,4 +134,70 @@ describe('Inbox dispositions are governance, not correction labels', () => {
     expect(sources(12).outcome).toBe('tp');
     expect(projectSettledVerdictsToCueFeedback(scope())).toEqual({ ok: true, projected: 0 });
   });
+  it('keeps the authorized OpenClaw scoped counts unavailable until bounded proof-based repair drains', () => {
+    for (const host of ['openclaw', 'codex'] as const) expect(recordConversationIngestionConsent(workspaceDir, host, {
+      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test', evidenceRef: 'fixture',
+    }).ok).toBe(true);
+    expect(assignCueIdentities({ ...scope(), terms: ['fixture cue'] }).ok).toBe(true);
+    const codexKey = 'codex|fixture|turn:1';
+    expect(recordCueFeedback({
+      ...scope(), target: { id: targetId, active: true },
+      source: { kind: 'classifier', evidenceRef: 'pending-codex' }, verdict: 'unknown',
+      detection: { detectionKey: codexKey, hostKind: 'codex', recalled: true, storeRevision: 1,
+        attribution: [{ cueId: 'codex-cue', start: 0, end: 1 }] },
+    }).ok).toBe(true);
+    useDb(db => {
+      ensureGovernanceAdmissionSchema(db);
+      db.prepare(`INSERT INTO governance_signal_admissions
+        (logical_observation_key, host_kind, rollout_identity, root_session_id,
+          signal_kind, decision, rule_version, created_at, updated_at)
+        VALUES (?, 'codex', 'fixture', 'fixture', 'user_correction', 'admitted', 1, ?, ?)`)
+        .run(codexKey, now, now);
+    });
+    // 60 historical mislabeled Inbox actions, plus independent evidence and
+    // actual classifier reasons that collide with the disposition strings.
+    for (let n = 1; n <= 67; n++) original(n);
+    for (let n = 1; n <= 60; n++) {
+      const approved = n <= 20;
+      apply(n, canonical(n), approved ? 'positive' : 'negative');
+      terminal(n, approved ? 'confirmed' : 'rejected',
+        approved ? 'inbox_approved' : n <= 40 ? 'acknowledged_observation' : 'inbox_dismissed', true);
+    }
+    apply(61, canonical(61), 'positive');
+    apply(61, 'explicit-owner', 'negative', 'owner_semantic');
+    terminal(61, 'confirmed', 'inbox_approved', true);
+    apply(62, alias(62), 'negative');
+    apply(62, 'independent-classifier', 'positive');
+    terminal(62, 'rejected', 'inbox_dismissed', true);
+    apply(63, canonical(63), 'negative'); terminal(63, 'rejected', 'inbox_dismissed', false);
+    apply(64, canonical(64), 'positive'); terminal(64, 'confirmed', 'inbox_approved', false);
+    apply(65, canonical(65), 'negative'); terminal(65, 'rejected', 'true negative', false);
+    terminal(66, 'confirmed', 'inbox_approved', true);
+    const oc = () => readActiveCueFeedbackStats({ ...scope(), hostKind: 'openclaw' });
+    const codex = () => readActiveCueFeedbackStats({ ...scope(), hostKind: 'codex' });
+    const repair = () => projectSettledVerdictsToCueFeedback({ ...scope(), openClawOnly: true });
+    expect(oc()).toMatchObject({ ok: false, reason: 'cue_feedback_recovery_pending' });
+    expect(codex()).toMatchObject({ ok: true, counts: { tp: 0, unknown: 1 } });
+    expect(readActiveCueFeedbackStats({ ...scope(), targetId: 'other-target', hostKind: 'openclaw' }))
+      .toMatchObject({ ok: true, counts: { tp: 0, fp: 0 } });
+    expect(repair()).toEqual({ ok: true, projected: 50 });
+    expect(oc()).toMatchObject({ ok: false, reason: 'cue_feedback_recovery_pending' });
+    expect(codex()).toMatchObject({ ok: true, counts: { tp: 0, unknown: 1 } });
+    expect(repair()).toEqual({ ok: true, projected: 12 });
+    expect(oc()).toMatchObject({ ok: true, counts: { tp: 2, fp: 3, unknown: 62, excluded: 0 } });
+    expect(sources(61).outcome).toBe('fp');
+    expect(sources(62)).toMatchObject({ outcome: 'tp', sources: { 'independent-classifier': 'positive' } });
+    expect(sources(62).sources[alias(62)]).toBeUndefined();
+    expect(sources(63).sources[canonical(63)]).toBe('negative');
+    expect(sources(64).sources[canonical(64)]).toBe('positive');
+    for (let i = 0; i < 2; i++) {
+      expect(repair()).toEqual({ ok: true, projected: 0 });
+      expect(apply(62, canonical(62), 'negative')).toMatchObject({ ok: true, changed: false, outcome: 'tp' });
+      expect(oc()).toMatchObject({ ok: true, counts: { tp: 2, fp: 3, unknown: 62 } });
+    }
+    // Default shared worker behavior still projects its original GSA marker.
+    expect(projectSettledVerdictsToCueFeedback(scope())).toEqual({ ok: true, projected: 1 });
+    expect(codex()).toMatchObject({ ok: true, counts: { tp: 1, unknown: 0 } });
+  });
+
 });
