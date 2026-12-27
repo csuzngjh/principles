@@ -134,7 +134,6 @@ function resolveDiagnosticianHostKind(value: string | undefined): 'openclaw' | '
 export interface DecisionChainEvidenceReader {
   readForDecisionPoint(input: {
     hostKind?: string;
-    projectWorkspacePath: string;
     hostSessionId: string;
     decisionPointAt: string;
   }): unknown | undefined;
@@ -677,7 +676,6 @@ export class SqliteContextAssembler implements ContextAssembler {
         try {
           const rawEvidence = this.decisionChainEvidenceReader.readForDecisionPoint({
             ...(diagnosisTarget.hostKind !== undefined ? { hostKind: diagnosisTarget.hostKind } : {}),
-            projectWorkspacePath: dt.workspaceDir,
             hostSessionId: dt.sessionIdHint,
             decisionPointAt: decisionBoundaryAt,
           });
@@ -690,9 +688,9 @@ export class SqliteContextAssembler implements ContextAssembler {
               );
             }
           }
-        } catch (err) {
+        } catch {
           ambiguityNotes.push(
-            `decision_chain_evidence_unavailable: ${err instanceof Error ? err.message : String(err)}`,
+            'decision_chain_evidence_unavailable: authorization, scope or source unavailable',
           );
         }
       }

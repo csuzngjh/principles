@@ -35,9 +35,9 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData } from '@principles/core/runtime';
+import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, SqliteConnection } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { buildSituationGuidanceInjection, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -46,13 +46,17 @@ import { WorkBuddyDecoderError, WorkBuddyEncoderError, isWorkBuddyHookOutput, WO
 import { recordWorkbuddyOwnerStatement } from './explicit-owner-statement.js';
 import { recordWorkbuddyPromptDeliveryEvidence, recordWorkbuddyDenyEvidence } from './workbuddy-evidence-recorder.js';
 import { ingestWorkbuddyConversation } from './ingestion/ingestion.js';
-import { attemptPainReceiptFallback, painReceiptFallbackDiagnostic } from './ingestion/pain-receipt-fallback.js';
-import { isPainSubmitWorkbuddyToolName } from './codec/input-decoder.js';
+import { attemptPainReceiptFallback, extractReceiptText, painReceiptFallbackDiagnostic } from './ingestion/pain-receipt-fallback.js';
+import { isDecisionRegisterWorkbuddyToolName, isPainSubmitWorkbuddyToolName } from './codec/input-decoder.js';
 
 type EnvMap = Record<string, string | undefined>;
 export interface WorkBuddyPdHookResult { stdout: WorkBuddyHookOutput | null; exitCode: number; stderr: string[] }
 
 const MAX_DIAGNOSTIC = 500;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function bound(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_DIAGNOSTIC);
@@ -461,6 +465,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         workspaceDir: resolution.workspaceDir,
         hostKind: 'workbuddy',
         locale: 'zh-CN',
+        decisionToolCapabilityStage: isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'workbuddy') ? 'listed' : 'unknown',
         warn: (message) => process.stderr.write(`${message}
 `),
       })?.text;
@@ -649,7 +654,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     if (encodedUnknown !== null && !isWorkBuddyHookOutput(encodedUnknown)) {
       throw new WorkBuddyEncoderError('encodeOutput produced a non-whitelisted document', 'Encode only the frozen hookSpecificOutput contract.');
     }
-    const encoded = encodedUnknown;
+    let encoded = encodedUnknown;
     if (result.decision === 'deny') {
       try {
         let liveActivationId: string | undefined;
@@ -703,6 +708,148 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     // Each hook invocation resolves the flags from the CURRENT config, so a
     // revoked minimal identity authorization stops binding on the next event.
     const minimalMetadataGranted = flags.host_identity_minimal_metadata?.enabled === true;
+    // SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.7 (Path B):
+    // 1. PreToolUse: record decision-only attestation (fail-open, never self-block,
+    //    never emit permissionDecision: "allow").
+    if (event.kind === 'before_tool_call'
+      && event.context.toolName !== undefined
+      && isDecisionRegisterWorkbuddyToolName(event.context.toolName)
+      && isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'workbuddy')
+      && minimalMetadataGranted
+      && event.context.toolCallId !== undefined
+      && projectDir !== undefined) {
+      try {
+        const attested = attestHostDecisionInvocation({
+          governanceWorkspace: resolution.workspaceDir,
+          host: 'workbuddy',
+          sessionId: event.context.sessionId,
+          callId: event.context.toolCallId,
+          projectRoot: projectDir,
+          request: result.modifiedInput ?? event.context.toolInput,
+        });
+        if (attested.status !== 'attested') {
+          receiptDiagnostics.push(diagnostic(
+            'degraded',
+            `decision_attestation:${attested.status}`,
+            'The PreToolUse decision attestation was not written; the tool call was not blocked.',
+          ));
+        }
+      } catch (error: unknown) {
+        receiptDiagnostics.push(diagnostic(
+          'degraded',
+          `decision_attestation_failed:${errorMessage(error)}`,
+          'The PreToolUse decision attestation failed open; the tool call was not blocked.',
+        ));
+      }
+    }
+    // 2. PostToolUse ONLY (NEVER PostToolUseFailure!): commit verified
+    //    `pending_host_confirmation` synchronously and emit the final receipt
+    //    via PostToolUse `hookSpecificOutput.additionalContext`.
+    if (channelEventName === 'PostToolUse'
+      && event.source === 'workbuddy:post_tool_use'
+      && event.kind === 'after_tool_call'
+      && event.context.toolName !== undefined
+      && isDecisionRegisterWorkbuddyToolName(event.context.toolName)) {
+      const output = event.context.toolOutput;
+      let payload: Record<string, unknown> | null = null;
+      if (Array.isArray(output)) {
+        const extracted = extractReceiptText(output);
+        if (extracted.ok) {
+          try {
+            const parsedOutput: unknown = JSON.parse(extracted.text);
+            if (isRecord(parsedOutput)) payload = parsedOutput;
+          } catch {
+            // Non-JSON text block; ignore.
+          }
+        }
+      } else if (isRecord(output)) {
+        payload = output;
+      }
+      const status = payload && Object.hasOwn(payload, 'status') ? payload.status : undefined;
+      if (status === 'registered') {
+        // Already committed on main path — never double-write.
+      } else if (status === 'pending_host_confirmation' && payload !== null) {
+        const protocol = Object.hasOwn(payload, 'protocol') ? payload.protocol : undefined;
+        const inputDigest = Object.hasOwn(payload, 'inputDigest') ? payload.inputDigest : undefined;
+        const expiresAt = Object.hasOwn(payload, 'expiresAt') ? payload.expiresAt : undefined;
+        const expectedDigest = digestDecisionRegistrationInput(event.context.toolInput);
+        const expiryMs = typeof expiresAt === 'string' ? Date.parse(expiresAt) : Number.NaN;
+        if (protocol !== PENDING_DECISION_PROTOCOL
+          || typeof inputDigest !== 'string'
+          || inputDigest !== expectedDigest
+          || !Number.isFinite(expiryMs)
+          || expiryMs <= Date.now()) {
+          receiptDiagnostics.push(diagnostic('degraded', 'decision_pending_invalid_or_expired', 'The pending decision confirmation did not match this call or expired; nothing was written.'));
+        } else if (event.context.toolCallId === undefined || projectDir === undefined) {
+          receiptDiagnostics.push(diagnostic('degraded', 'decision_pending_identity_missing', 'Host call identity or project directory is missing; nothing was written.'));
+        } else if (!isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'workbuddy') || !minimalMetadataGranted) {
+          receiptDiagnostics.push(diagnostic('degraded', 'decision_pending_not_authorized', 'Decision registration or minimal identity metadata is disabled; nothing was written.'));
+        } else {
+          const attested = readHostDecisionAttestation({
+            governanceWorkspace: resolution.workspaceDir,
+            host: 'workbuddy',
+            sessionId: event.context.sessionId,
+            callId: event.context.toolCallId,
+            request: event.context.toolInput,
+          });
+          if (attested.status !== 'attested') {
+            receiptDiagnostics.push(diagnostic('degraded', `decision_attestation_rejected:${attested.status}`, 'The PreToolUse attestation was missing, expired, or conflicted; nothing was written.'));
+          } else {
+            let canonicalProjectRoot: string | null = null;
+            try {
+              canonicalProjectRoot = realpathSync.native(projectDir);
+            } catch {
+              canonicalProjectRoot = null;
+            }
+            if (canonicalProjectRoot === null || canonicalProjectRoot !== attested.attestation.projectRoot) {
+              receiptDiagnostics.push(diagnostic('degraded', 'decision_attestation_rejected:project_mismatch', 'The project directory did not match the PreToolUse attestation; nothing was written.'));
+            } else {
+              let connection: SqliteConnection | null = null;
+              try {
+                connection = new SqliteConnection({ workspaceDir: resolution.workspaceDir, readonly: false, bootstrapIfMissing: false });
+                const callId = event.context.toolCallId;
+                const invocationKey = digestDecisionRegistrationInput([
+                  'workbuddy',
+                  resolution.workspaceDir,
+                  event.context.sessionId,
+                  '',
+                  callId,
+                ]);
+                const finalReceipt = await registerModeDeclaration({
+                  connection,
+                  governanceWorkspace: resolution.workspaceDir,
+                  host: 'workbuddy',
+                  projectRoot: canonicalProjectRoot,
+                  sessionId: event.context.sessionId,
+                  input: event.context.toolInput,
+                  mode: 'mcp_registration',
+                  source: { invocationKey, requestDigest: expectedDigest },
+                  stillAuthorized: () => {
+                    if (!isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'workbuddy')) return false;
+                    const latest = loadPdConfigForPlugin(resolution.workspaceDir);
+                    return latest.ok && computeFeatureFlagsFromConfig(latest.effective).flags.host_identity_minimal_metadata?.enabled === true;
+                  },
+                });
+                const receiptJson = JSON.stringify(finalReceipt);
+                encoded = {
+                  hookSpecificOutput: {
+                    hookEventName: 'PostToolUse',
+                    additionalContext: receiptJson,
+                  },
+                };
+                if (finalReceipt.status !== 'registered') {
+                  receiptDiagnostics.push(diagnostic('degraded', `decision_post_commit:${finalReceipt.status}`, 'The pending decision confirmation did not register; inspect the PostToolUse receipt.'));
+                }
+              } catch (error: unknown) {
+                receiptDiagnostics.push(diagnostic('degraded', `decision_post_commit_failed:${errorMessage(error)}`, 'The PostToolUse decision commit failed; nothing was fabricated.'));
+              } finally {
+                connection?.close();
+              }
+            }
+          }
+        }
+      }
+    }
     if (event.kind === 'after_tool_call'
       && event.context.toolName !== undefined
       && isPainSubmitWorkbuddyToolName(event.context.toolName)

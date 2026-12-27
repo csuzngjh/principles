@@ -8,9 +8,9 @@
  * never fire on a real Codex event.
  *
  * EVIDENCE BOUND: this declaration contains only names with in-repo
- * evidence — the shipped hook matcher `Bash|apply_patch|pd_submit_pain`
+ * evidence — the shipped hook matcher `Bash|apply_patch|pd_submit_pain|pd_register_decision`
  * (plugins/principles-disciple/hooks/hooks.json:5, locked by
- * packages/codex-adapter/tests/codex-plugin-bundle.test.ts:183 and used as
+ * packages/codex-adapter/tests/codex-plugin-bundle.test.ts and used as
  * the installed-hook fixture in
  * packages/create-principles-disciple/tests/codex-host-installer.test.ts
  * lines 122/162/170). Extending it with the remaining
@@ -19,14 +19,15 @@
  * correct names).
  *
  * OG-4 DELIBERATE OMISSION (2026-11-13): the PreToolUse matcher now also
- * routes `pd_submit_pain` (the shared MCP write tool) so the hook OBSERVES the
- * call, but the name is intentionally NOT declared here. `CanonicalKind` is a
- * file-mutation axis: `write` feeds `computeBehaviorFacts.writeCount` and
- * disables the `'other' ⇒ facts incomplete` conservative guard. Declaring a
- * ledger write as a file write would fabricate file-level facts, and the
- * payload carries no target path. Until the enum grows a non-file mutation
- * kind (or host-sampled events justify a mapping), it resolves to `'other'`,
- * which the provider treats as an incomplete semantic view.
+ * routes `pd_submit_pain` and `pd_register_decision` (the shared MCP write
+ * tools) so the hook OBSERVES the call, but those names are intentionally NOT
+ * declared here. `CanonicalKind` is a file-mutation axis: `write` feeds
+ * `computeBehaviorFacts.writeCount` and disables the `'other' ⇒ facts incomplete`
+ * conservative guard. Declaring a ledger write as a file write would fabricate
+ * file-level facts, and the payload carries no target path. Until the enum
+ * grows a non-file mutation kind (or host-sampled events justify a mapping),
+ * they resolve to `'other'`, which the provider treats as an incomplete
+ * semantic view.
  */
 
 import { buildToolSemanticRegistry, type ToolSemanticMappingV1, type ToolSemanticRegistry } from '@principles/core/runtime';

@@ -608,8 +608,109 @@ describe('renderSituationGuidance (P-1)', () => {
   it('leaves out the rule section when no rule is live, and uses the fallback line without a declare command', () => {
     const text = renderSituationGuidance({ declareHint: null, livePromptLines: [], locale: ZH });
     expect(text).not.toContain('本工作区当前生效的规则');
-    expect(text).toContain('然后运行：\n（PD 提醒或拦截时会给出完整的登记命令）\n文件格式：');
-    expect(renderSituationGuidance({ declareHint: null, livePromptLines: [], locale: EN })).toContain('and run:\n(PD will give you the full command when it reminds you or blocks an action)\nFile format:');
+    expect(text).toContain('登记不授予权限');
+    const english = renderSituationGuidance({ declareHint: null, livePromptLines: [], locale: EN });
+    expect(english).toContain('Registration grants no permission');
+    for (const message of [text, english]) {
+      expect(message).not.toMatch(/\.principles\/modes|mode declare|JSON|pd_register_decision/);
+    }
+  });
+
+  it('adapts situation guidance to decisionToolState in both locales', () => {
+    const listedZh = renderSituationGuidance({
+      declareHint: null, livePromptLines: [], locale: ZH,
+      decisionToolState: { capabilityStage: 'listed', enabled: true },
+    });
+    expect(listedZh).toContain('pd_register_decision');
+    expect(listedZh).toContain('例行任务无需登记');
+    expect(listedZh).toContain('登记不授予权限');
+
+    const listedEn = renderSituationGuidance({
+      declareHint: null, livePromptLines: [], locale: EN,
+      decisionToolState: { capabilityStage: 'listed', enabled: true },
+    });
+    expect(listedEn).toContain('pd_register_decision');
+    expect(listedEn).toContain('Routine tasks need no registration');
+    expect(listedEn).toContain('Registration grants no permission');
+
+    const discZh = renderSituationGuidance({
+      declareHint: null, livePromptLines: [], locale: ZH,
+      decisionToolState: { capabilityStage: 'discoverable', enabled: true },
+    });
+    expect(discZh).toContain('若当前工具列表有决策登记工具');
+    expect(discZh).not.toContain('pd_register_decision');
+
+    const discEn = renderSituationGuidance({
+      declareHint: null, livePromptLines: [], locale: EN,
+      decisionToolState: { capabilityStage: 'discoverable', enabled: true },
+    });
+    expect(discEn).toContain('if the PD decision registration tool is available');
+    expect(discEn).not.toContain('pd_register_decision');
+
+    for (const state of [
+      { capabilityStage: 'listed' as const, enabled: false },
+      { capabilityStage: 'unavailable' as const, enabled: true },
+      { capabilityStage: 'unknown' as const, enabled: true },
+    ]) {
+      for (const locale of [ZH, EN] as const) {
+        const msg = renderSituationGuidance({ declareHint: null, livePromptLines: [], locale, decisionToolState: state });
+        expect(msg).not.toContain('pd_register_decision');
+        expect(msg).not.toMatch(/\.principles\/modes|mode declare|JSON/);
+      }
+    }
+  });
+
+  it('uses pd_register_decision recovery for block and scope drift across full/fields/keys when tool is available and declareHint is null', () => {
+    const five: readonly CognitiveActId[] = ['clarify', 'investigate', 'weigh', 'anticipate', 'scope'];
+    for (const locale of [ZH, EN] as const) {
+      const normal = renderBlockMessage(args(locale, {
+        policy: makePolicy({ acts: ['investigate', 'scope'], checks: CHECKS }),
+        evaluation: makeEvaluation({ missing: { acts: ['investigate', 'scope'], customChecks: ['c0', 'c1'] } }),
+        ctx: { declareHint: null, waiveHint: null, decisionToolAvailable: true },
+      }));
+      expect(normal).toContain('pd_register_decision');
+      expect(normal).toContain('c0');
+      expect(normal).toContain('c1');
+      expect(normal).not.toContain('"customAnswers"');
+      expect(normal).not.toContain('.principles/modes/');
+
+      const compact = renderBlockMessage(args(locale, {
+        policy: makePolicy({
+          acts: five,
+          checks: [0, 1, 2].map((i) => ({ id: `k${i}`, act: five[i] ?? 'clarify', question: `q${i} ${'x'.repeat(180)}` })),
+          why: 'w'.repeat(400),
+        }),
+        evaluation: makeEvaluation({ missing: { acts: five, customChecks: ['k0', 'k1', 'k2'] } }),
+        ctx: { declareHint: null, waiveHint: null, decisionToolAvailable: true },
+      }));
+      expect(compact.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+      expect(compact).toContain('pd_register_decision');
+      expect(compact).toContain('k0');
+      expect(compact).toContain('k1');
+      expect(compact).toContain('k2');
+      expect(compact).not.toContain('.principles/modes/');
+
+      const keysOnly = renderBlockMessage(args(locale, {
+        policy: makePolicy({
+          acts: five,
+          checks: [0, 1, 2].map((i) => ({ id: `z${i}`, act: five[i] ?? 'clarify', question: `q${i} ${'y'.repeat(350)}` })),
+          why: 'w'.repeat(400),
+        }),
+        evaluation: makeEvaluation({ missing: { acts: five, customChecks: ['z0', 'z1', 'z2'] } }),
+        ctx: { declareHint: null, waiveHint: null, decisionToolAvailable: true },
+      }));
+      expect(keysOnly.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+      expect(keysOnly).toContain('pd_register_decision');
+      expect(keysOnly).not.toContain('.principles/modes/');
+
+      const scope = renderScopeDriftMessage(args(locale, {
+        evaluation: makeEvaluation({ conclusion: 'block', reason: 'scope_drift', outOfScope: ['src/other.ts'], missing: { acts: [], customChecks: [] } }),
+        ctx: { declareHint: null, suggestedFile: null, decisionToolAvailable: true },
+      }));
+      expect(scope).toContain('pd_register_decision');
+      expect(scope).toContain('scope.inScope');
+      expect(scope).not.toContain('.principles/modes/');
+    }
   });
 });
 

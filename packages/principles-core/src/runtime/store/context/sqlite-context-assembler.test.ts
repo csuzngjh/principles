@@ -2859,8 +2859,10 @@ describe('decisionChainEvidence time-isolation boundary', () => {
       expect(readForDecisionPoint).toHaveBeenCalledTimes(1);
       expect(payload.decisionChainEvidence).toBeUndefined();
       expect(payload.ambiguityNotes).toContain(
-        'decision_chain_evidence_unavailable: record_corrupt: legacy V1 mode declaration',
+        'decision_chain_evidence_unavailable: authorization, scope or source unavailable',
       );
+      // The reader may throw source-specific details. Do not forward them into the model context.
+      expect(JSON.stringify(payload)).not.toContain('record_corrupt: legacy V1 mode declaration');
     } finally {
       cleanupFixture(f);
     }

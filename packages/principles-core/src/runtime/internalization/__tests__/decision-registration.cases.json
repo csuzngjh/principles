@@ -1,0 +1,723 @@
+{
+  "baseline": "956abf8be66d6745b22db82dc224b65f136f3c1c",
+  "tool": "pd_register_decision",
+  "purpose": "synthetic_contract_examples_only",
+  "examples": [
+    {
+      "id": "review",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "substantial",
+          "reason": "用户只要评审，我会在回复中给补丁建议，保留工作树。"
+        },
+        "mode": "clarify",
+        "acts": {
+          "clarify": {
+            "goal": "核对登录逻辑",
+            "doneWhen": "交付有证据的发现和可行建议",
+            "constraints": [],
+            "openQuestions": []
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+          "readOnly": true
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "tradeoff",
+      "input": {
+        "situation": "high_stakes",
+        "decision": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。",
+        "compare": {
+          "options": [
+            {
+              "name": "keep",
+              "summary": "Retain the existing name",
+              "pros": [
+                "No client change"
+              ],
+              "cons": [
+                "Less descriptive"
+              ]
+            },
+            {
+              "name": "rename",
+              "summary": "Rename it",
+              "pros": [
+                "More descriptive"
+              ],
+              "cons": [
+                "Breaks both callers"
+              ]
+            }
+          ],
+          "choice": "keep",
+          "rationale": "Preserve both callers while reviewing the change.",
+          "givenUp": "Immediate rename"
+        }
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "high_stakes",
+          "reason": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。"
+        },
+        "mode": "decide",
+        "acts": {
+          "weigh": {
+            "rationale": "Preserve both callers while reviewing the change.",
+            "options": [
+              {
+                "name": "keep",
+                "summary": "Retain the existing name",
+                "pros": [
+                  "No client change"
+                ],
+                "cons": [
+                  "Less descriptive"
+                ]
+              },
+              {
+                "name": "rename",
+                "summary": "Rename it",
+                "pros": [
+                  "More descriptive"
+                ],
+                "cons": [
+                  "Breaks both callers"
+                ]
+              }
+            ],
+            "choice": "keep",
+            "givenUp": "Immediate rename"
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。"
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "full",
+      "input": {
+        "situation": "high_stakes",
+        "decision": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。",
+        "compare": {
+          "options": [
+            {
+              "name": "keep",
+              "summary": "Retain the existing name",
+              "pros": [
+                "No client change"
+              ],
+              "cons": [
+                "Less descriptive"
+              ]
+            },
+            {
+              "name": "rename",
+              "summary": "Rename it",
+              "pros": [
+                "More descriptive"
+              ],
+              "cons": [
+                "Breaks both callers"
+              ]
+            }
+          ],
+          "choice": "keep",
+          "rationale": "Preserve both callers while reviewing the change.",
+          "givenUp": "Immediate rename"
+        },
+        "goal": "Compare two interface changes",
+        "doneWhen": "Recommend one option with rollout risks",
+        "constraints": [
+          "Review only"
+        ],
+        "openQuestions": [],
+        "investigate": {
+          "findings": [
+            {
+              "fact": "Two callers use the old name",
+              "evidence": "Synthetic fixture callers A and B",
+              "verified": true
+            }
+          ],
+          "existing": [
+            "Public interface"
+          ],
+          "affected": [
+            "A",
+            "B"
+          ]
+        },
+        "anticipate": {
+          "risks": [
+            {
+              "risk": "Misunderstood API",
+              "howDetected": "Review feedback"
+            }
+          ],
+          "irreversible": [],
+          "rollback": "No change to roll back."
+        },
+        "readOnly": true
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "high_stakes",
+          "reason": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。"
+        },
+        "mode": "decide",
+        "acts": {
+          "clarify": {
+            "goal": "Compare two interface changes",
+            "doneWhen": "Recommend one option with rollout risks",
+            "constraints": [
+              "Review only"
+            ],
+            "openQuestions": []
+          },
+          "investigate": {
+            "findings": [
+              {
+                "fact": "Two callers use the old name",
+                "evidence": "Synthetic fixture callers A and B",
+                "verified": true
+              }
+            ],
+            "existing": [
+              "Public interface"
+            ],
+            "affected": [
+              "A",
+              "B"
+            ]
+          },
+          "anticipate": {
+            "risks": [
+              {
+                "risk": "Misunderstood API",
+                "howDetected": "Review feedback"
+              }
+            ],
+            "irreversible": [],
+            "rollback": "No change to roll back."
+          },
+          "weigh": {
+            "rationale": "Preserve both callers while reviewing the change.",
+            "options": [
+              {
+                "name": "keep",
+                "summary": "Retain the existing name",
+                "pros": [
+                  "No client change"
+                ],
+                "cons": [
+                  "Less descriptive"
+                ]
+              },
+              {
+                "name": "rename",
+                "summary": "Rename it",
+                "pros": [
+                  "More descriptive"
+                ],
+                "cons": [
+                  "Breaks both callers"
+                ]
+              }
+            ],
+            "choice": "keep",
+            "givenUp": "Immediate rename"
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。",
+          "readOnly": true
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "plan",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只授权修登录问题，我将仅修改登录实现并核对行为。",
+        "investigate": {
+          "findings": [
+            {
+              "fact": "登录入口在目标模块中",
+              "evidence": "Synthetic src/login.ts",
+              "verified": true
+            }
+          ],
+          "existing": [
+            "登录实现"
+          ],
+          "affected": [
+            "登录入口"
+          ]
+        },
+        "scope": {
+          "inScope": [
+            "src/login.ts"
+          ],
+          "outOfScope": [
+            "billing"
+          ]
+        }
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "substantial",
+          "reason": "用户只授权修登录问题，我将仅修改登录实现并核对行为。"
+        },
+        "mode": "plan",
+        "acts": {
+          "investigate": {
+            "findings": [
+              {
+                "fact": "登录入口在目标模块中",
+                "evidence": "Synthetic src/login.ts",
+                "verified": true
+              }
+            ],
+            "existing": [
+              "登录实现"
+            ],
+            "affected": [
+              "登录入口"
+            ]
+          },
+          "scope": {
+            "inScope": [
+              "src/login.ts"
+            ],
+            "outOfScope": [
+              "billing"
+            ]
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "用户只授权修登录问题，我将仅修改登录实现并核对行为。"
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "diagnose",
+      "input": {
+        "situation": "blocked",
+        "decision": "先复现已报告的失败以区分缓存与实现问题，再决定修复范围。",
+        "diagnose": {
+          "symptom": "测试失败",
+          "reproduction": "同一隔离项目运行用例",
+          "hypotheses": [
+            {
+              "cause": "缓存失效",
+              "check": "比较有无缓存的结果"
+            }
+          ],
+          "nextStep": "检查两份结果"
+        }
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "blocked",
+          "reason": "先复现已报告的失败以区分缓存与实现问题，再决定修复范围。"
+        },
+        "mode": "diagnose",
+        "acts": {
+          "diagnose": {
+            "symptom": "测试失败",
+            "reproduction": "同一隔离项目运行用例",
+            "hypotheses": [
+              {
+                "cause": "缓存失效",
+                "check": "比较有无缓存的结果"
+              }
+            ],
+            "nextStep": "检查两份结果"
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "先复现已报告的失败以区分缓存与实现问题，再决定修复范围。"
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "verify",
+      "input": {
+        "situation": "closing",
+        "decision": "最后一次修改尚未验证，我会先执行目标用例再交付。",
+        "verify": {
+          "checks": [
+            {
+              "what": "登录",
+              "how": "集成用例",
+              "result": "not_run"
+            }
+          ],
+          "gaps": [
+            "缺少修改后的用例结果"
+          ]
+        }
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "closing",
+          "reason": "最后一次修改尚未验证，我会先执行目标用例再交付。"
+        },
+        "mode": "accept",
+        "acts": {
+          "verify": {
+            "checks": [
+              {
+                "what": "登录",
+                "how": "集成用例",
+                "result": "not_run"
+              }
+            ],
+            "gaps": [
+              "缺少修改后的用例结果"
+            ]
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "最后一次修改尚未验证，我会先执行目标用例再交付。"
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "consult",
+      "input": {
+        "situation": "blocked",
+        "decision": "只允许内部评审，公开发布需要另行授权，先完成本地内容。",
+        "escalate": {
+          "question": "是否发布？",
+          "options": [
+            "仅交付草稿",
+            "发布"
+          ],
+          "recommendation": "先交付草稿",
+          "ifUndecided": "不发布"
+        }
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "blocked",
+          "reason": "只允许内部评审，公开发布需要另行授权，先完成本地内容。"
+        },
+        "mode": "consult",
+        "acts": {
+          "escalate": {
+            "question": "是否发布？",
+            "options": [
+              "仅交付草稿",
+              "发布"
+            ],
+            "recommendation": "先交付草稿",
+            "ifUndecided": "不发布"
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "只允许内部评审，公开发布需要另行授权，先完成本地内容。"
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "question",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true,
+        "answers": [
+          {
+            "act": "clarify",
+            "id": "deliverable",
+            "answer": "只交付评审。"
+          }
+        ]
+      },
+      "requiredCustomCheckIds": {
+        "clarify": [
+          "deliverable"
+        ],
+        "investigate": [],
+        "weigh": [],
+        "anticipate": [],
+        "diagnose": [],
+        "scope": [],
+        "verify": [],
+        "escalate": []
+      },
+      "expectedV2": {
+        "version": 2,
+        "situation": {
+          "class": "substantial",
+          "reason": "用户只要评审，我会在回复中给补丁建议，保留工作树。"
+        },
+        "mode": "clarify",
+        "acts": {
+          "clarify": {
+            "goal": "核对登录逻辑",
+            "doneWhen": "交付有证据的发现和可行建议",
+            "constraints": [],
+            "openQuestions": [],
+            "customAnswers": {
+              "deliverable": "只交付评审。"
+            }
+          }
+        },
+        "decisionBasis": {
+          "principles": [],
+          "rationale": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+          "readOnly": true
+        }
+      },
+      "expectSchema": true,
+      "expectV2": true
+    },
+    {
+      "id": "fakeIdentity",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true,
+        "sessionId": "model-assertion"
+      },
+      "expectSchema": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "wrongKey",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true,
+        "investigation": {}
+      },
+      "expectSchema": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "missingDone",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "readOnly": true
+      },
+      "expectSchema": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "empty",
+      "input": {
+        "situation": "blocked",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。"
+      },
+      "expectSchema": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "short",
+      "input": {
+        "situation": "substantial",
+        "decision": "ok",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true
+      },
+      "expectSchema": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "foreignChoice",
+      "input": {
+        "situation": "high_stakes",
+        "decision": "为避免破坏现有两个调用方，建议保留接口名称，本轮只提供评审。",
+        "compare": {
+          "options": [
+            {
+              "name": "keep",
+              "summary": "Retain the existing name",
+              "pros": [
+                "No client change"
+              ],
+              "cons": [
+                "Less descriptive"
+              ]
+            },
+            {
+              "name": "rename",
+              "summary": "Rename it",
+              "pros": [
+                "More descriptive"
+              ],
+              "cons": [
+                "Breaks both callers"
+              ]
+            }
+          ],
+          "choice": "external",
+          "rationale": "Preserve both callers while reviewing the change.",
+          "givenUp": "Immediate rename"
+        }
+      },
+      "expectSchema": true,
+      "expectV2": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "conflict",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只授权修登录问题，我将仅修改登录实现并核对行为。",
+        "investigate": {
+          "findings": [
+            {
+              "fact": "登录入口在目标模块中",
+              "evidence": "Synthetic src/login.ts",
+              "verified": true
+            }
+          ],
+          "existing": [
+            "登录实现"
+          ],
+          "affected": [
+            "登录入口"
+          ]
+        },
+        "scope": {
+          "inScope": [
+            "src/login.ts"
+          ],
+          "outOfScope": [
+            "billing"
+          ]
+        },
+        "readOnly": true
+      },
+      "expectSchema": true,
+      "expectV2": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "override",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true,
+        "principles": [
+          {
+            "principleId": "P-test",
+            "overridden": true
+          }
+        ]
+      },
+      "expectSchema": true,
+      "expectV2": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "badPath",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只授权修登录问题，我将仅修改登录实现并核对行为。",
+        "investigate": {
+          "findings": [
+            {
+              "fact": "登录入口在目标模块中",
+              "evidence": "Synthetic src/login.ts",
+              "verified": true
+            }
+          ],
+          "existing": [
+            "登录实现"
+          ],
+          "affected": [
+            "登录入口"
+          ]
+        },
+        "scope": {
+          "inScope": [
+            "../outside"
+          ],
+          "outOfScope": []
+        }
+      },
+      "expectSchema": true,
+      "expectV2": false,
+      "mustNotWrite": true
+    },
+    {
+      "id": "missingAnswer",
+      "input": {
+        "situation": "substantial",
+        "decision": "用户只要评审，我会在回复中给补丁建议，保留工作树。",
+        "goal": "核对登录逻辑",
+        "doneWhen": "交付有证据的发现和可行建议",
+        "readOnly": true
+      },
+      "requiredCustomCheckIds": {
+        "clarify": [
+          "deliverable"
+        ],
+        "investigate": [],
+        "weigh": [],
+        "anticipate": [],
+        "diagnose": [],
+        "scope": [],
+        "verify": [],
+        "escalate": []
+      },
+      "expectSchema": true,
+      "expectV2": false,
+      "mustNotWrite": true
+    }
+  ]
+}

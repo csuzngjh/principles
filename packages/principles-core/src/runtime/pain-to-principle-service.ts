@@ -9,6 +9,7 @@
  */
 import { createPainSignalBridge } from './pain-signal-runtime-factory.js';
 import { acceptLocalCliPain, isExpiredLocalCliPainKey, prepareLocalCliPain, type LocalCliPainAcceptance, type PreparedLocalCliPain } from './controlled-pain-submission.js';
+import type { DecisionChainEvidenceReader } from './store/context/sqlite-context-assembler.js';
 import type { NativePainMetadataOwner } from './store/native-pain-metadata-authority.js';
 import { recordAcceptedMcpPainObservability, recordPainSignalObservability } from './pain-signal-observability.js';
 import { FAILURE_CATEGORY_MAP } from './error-categories.js';
@@ -54,6 +55,7 @@ export type FailureCategory =
  * must never let `undefined` slip through the compile-time check.
  */
 export interface PainToPrincipleServiceBaseOptions {
+  readonly decisionChainEvidenceReader?: DecisionChainEvidenceReader;
   workspaceDir: string;
   stateDir: string;
   ledgerAdapter: LedgerAdapter;
@@ -353,6 +355,7 @@ export class PainToPrincipleService {
           getEnvVar: this.opts.getEnvVar,
           intentDocReader: this.opts.intentDocReader,
           trajectoryTurnReader: this.opts.trajectoryTurnReader,
+          decisionChainEvidenceReader: this.opts.decisionChainEvidenceReader,
           // SPEC-PD-PIPELINE-SPINE-001 D1: forward the sync entry's
           // authorization so authorized governance material survives the
           // bridge's latest-consent gate instead of silently falling back to

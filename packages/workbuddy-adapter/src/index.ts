@@ -20,6 +20,7 @@ export {
   WORKBUDDY_EVENT_POST_TOOL_USE_FAILURE,
   WORKBUDDY_EVENT_USER_PROMPT_SUBMIT,
   WORKBUDDY_EVENT_SESSION_START,
+  isDecisionRegisterWorkbuddyToolName,
   type WorkBuddyHookOutput,
 } from './codec/index.js';
 export {

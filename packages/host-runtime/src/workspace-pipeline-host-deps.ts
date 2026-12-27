@@ -37,6 +37,8 @@ import {
   type TrajectoryTurnReader,
 } from '@principles/core/runtime';
 import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
+import { projectScopeAt } from './workspace-behavior-evidence.js';
+import { openWorkspaceTrajectoryDatabase } from './workspace-database.js';
 import {
   collectDecisionChainEvidenceForDiagnosis,
   type DecisionChainDiagnosisEvidence,
@@ -49,7 +51,6 @@ import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 export interface WorkspaceDecisionChainEvidenceReader {
   readForDecisionPoint(input: {
     hostKind?: string;
-    projectWorkspacePath: string;
     hostSessionId: string;
     decisionPointAt: string;
   }): DecisionChainDiagnosisEvidence | undefined;
@@ -124,11 +125,25 @@ function authorizeTrajectoryTurnReaderOverride(input: {
   return wrapped;
 }
 
-function createWorkspaceDecisionChainEvidenceReader(workspaceDir: string): WorkspaceDecisionChainEvidenceReader {
+function createWorkspaceDecisionChainEvidenceReader(workspaceDir: string, authorization: SourceMaterialAuthorizationPort): WorkspaceDecisionChainEvidenceReader {
   return {
     readForDecisionPoint(input) {
       if (input.hostKind !== 'openclaw' && input.hostKind !== 'codex' && input.hostKind !== 'workbuddy') {
         return undefined;
+      }
+      const host = input.hostKind;
+      if (!authorization.isHostSourceMaterialAuthorized(host).authorized) throw new Error('source_not_authorized');
+      const trajectory = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
+      let project: string;
+      try {
+        ({ project } = projectScopeAt({
+          db: trajectory,
+          host,
+          session: input.hostSessionId,
+          cutoff: input.decisionPointAt,
+        }));
+      } finally {
+        trajectory.close();
       }
       const connection = new SqliteConnection({
         workspaceDir,
@@ -137,14 +152,16 @@ function createWorkspaceDecisionChainEvidenceReader(workspaceDir: string): Works
       });
       try {
         connection.getDb();
-        return collectDecisionChainEvidenceForDiagnosis({
+        const evidence = collectDecisionChainEvidenceForDiagnosis({
           governanceDb: connection,
           workspaceDir,
           hostKind: input.hostKind,
-          projectWorkspacePath: input.projectWorkspacePath,
+          projectWorkspacePath: project,
           hostSessionId: input.hostSessionId,
           decisionPointAt: input.decisionPointAt,
         });
+        if (!authorization.isHostSourceMaterialAuthorized(host).authorized) throw new Error('source_not_authorized');
+        return evidence;
       } finally {
         connection.close();
       }
@@ -184,7 +201,7 @@ export function resolveWorkspacePipelineHostDeps(
     }),
     trajectoryTurnReader,
     sourceMaterialAuthorization,
-    decisionChainEvidenceReader: createWorkspaceDecisionChainEvidenceReader(input.workspaceDir),
+    decisionChainEvidenceReader: createWorkspaceDecisionChainEvidenceReader(input.workspaceDir, sourceMaterialAuthorization),
     // Same workspace-scoped semantics as the CLI wrapper: allowlisted critical
     // events persist to <workspace>/.pd/telemetry/critical-events.jsonl and
     // every event still forwards to the storeEmitter singleton. Persist

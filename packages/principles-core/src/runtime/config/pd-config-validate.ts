@@ -867,6 +867,23 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     };
   }
 
+  const registration = readOwn(raw, 'decisionRegistration');
+  let decisionRegistration: { enabledHosts: ('codex' | 'openclaw' | 'workbuddy')[] } | undefined;
+  if (Object.hasOwn(raw, 'decisionRegistration')) {
+    const hosts = isRecord(registration) ? readOwn(registration, 'enabledHosts') : undefined;
+    const enabledHosts: ('codex' | 'openclaw' | 'workbuddy')[] = [];
+    if (isRecord(registration) && Object.keys(registration).length === 1 && Array.isArray(hosts) && hosts.length <= 3) {
+      for (const host of hosts) {
+        if ((host === 'codex' || host === 'openclaw' || host === 'workbuddy') && !enabledHosts.includes(host)) enabledHosts.push(host);
+      }
+      if (enabledHosts.length === hosts.length) decisionRegistration = { enabledHosts };
+    }
+    if (!decisionRegistration) {
+      errors.push(err('decisionRegistration.enabledHosts', 'Invalid decision registration host list',
+        'Use a unique list of codex, openclaw or workbuddy. Use [] to disable registration.'));
+    }
+  }
+
   // Reject dangerous keys at root
   for (const dk of DANGEROUS_KEYS) {
     if (Object.hasOwn(raw, dk)) {
@@ -1475,6 +1492,7 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     ...(principles ? { principles } : {}),
     ...(reuseEvaluation ? { reuseEvaluation } : {}),
     ...(adaptiveActivation ? { adaptiveActivation } : {}),
+    ...(decisionRegistration ? { decisionRegistration } : {}),
     ...(promptBudget ? { promptBudget } : {}),
     ...(trajectoryRetention ? { trajectoryRetention } : {}),
     ...(profile ? { profile } : {}),

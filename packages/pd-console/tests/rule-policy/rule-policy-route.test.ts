@@ -150,4 +150,37 @@ describe('rule-policy production route boundary', () => {
       warn.mockRestore();
     }
   });
+
+  it('rejects /labels/missed server-side when action has no matching applicable rule decision', async () => {
+    const dir = workspace();
+    const ownerActor = {
+      principal: { kind: 'configured_owner' as const, ownerId: 'owner-route-test' },
+      authentication: { method: 'console_token' as const, credentialId: 'cred-route-test' },
+    };
+    const connection = new SqliteConnection(dir);
+    connection.getDb().prepare(`
+      INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+      VALUES ('art-missing', 'rule', 't1', 'p1', 'r1', '[]', 'validated', '{}', '2026-12-05T00:00:00.000Z', '2026-12-05T00:00:00.000Z')
+    `).run();
+    connection.close();
+
+    const server: Server = createServer((req, res) => {
+      void handleRulePolicyRoute(req, res, { workspaceDir: dir, subPath: '/labels/missed', ownerActor });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/labels/missed`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'sess-x', artifactId: 'art-missing', toolCallId: 1 }),
+      });
+      const json = await response.json() as Record<string, unknown>;
+      expect(response.status).toBe(400);
+      expect(json.success).toBe(false);
+      expect(typeof json.nextAction).toBe('string');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

@@ -282,6 +282,13 @@ describe('RulePolicyGovernancePanel', () => {
               mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/other.ts', createdAt: '2026-01-01T00:01:30Z', reason: 'write_out_of_scope' },
             },
             mismatchToolCallId: 55,
+            missedBlockTarget: {
+              ruleLineageId: 'lin-1',
+              artifactId: 'art-1',
+              activationId: 'act-1',
+              decisionId: 'dec-block-1',
+              toolCallId: 55,
+            },
             hasAssociatedRule: true,
             associatedRuleLineageId: 'lin-1',
             associatedActivationId: 'act-1',
@@ -302,6 +309,8 @@ describe('RulePolicyGovernancePanel', () => {
               hasPrincipleTension: false,
               mismatchDetail: { tool: 'Write', kind: 'write', target: 'src/b.ts', createdAt: '2026-01-01T00:02:30Z', reason: 'write_out_of_scope' },
             },
+            mismatchToolCallId: 99,
+            missedBlockTarget: null,
             hasAssociatedRule: true,
             associatedRuleLineageId: 'lin-2',
             associatedDecisionId: 'dec-prior-block-2',
@@ -328,10 +337,47 @@ describe('RulePolicyGovernancePanel', () => {
       expect.anything(),
     );
 
-    // rev 2: mismatch + prior associatedDecisionId WITHOUT mismatchToolCallId -> omit deviation button (never auto-confirm prior block!)
+    // rev 2: mismatch + prior associatedArtifactId + mismatchToolCallId WITHOUT missedBlockTarget -> omit deviation button (never misbind!)
     const rev2RuleLink = screen.getByTestId('causal-action-rule-sess-lbl-2');
     expect(rev2RuleLink.getAttribute('href')).toBe('/activation?ruleLineageId=lin-2');
     expect(screen.queryByTestId('causal-action-deviation-sess-lbl-2')).toBeNull();
+  });
+
+  it('renders read-only D6 badges for registration, choiceEvidence and windowTruncated from parser', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      sessions: [{
+        hostKind: 'codex', hostSessionId: 'sess-d6', projectWorkspacePath: '/w', lastAt: '2026-01-01T00:00:00Z', decisionCount: 0, blockedCount: 0,
+        declarations: [{
+          recordKind: 'declaration', revision: 1, recordedAt: '2026-01-01T00:01:00Z',
+          content: { version: 2, mode: 'plan' },
+          crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+          qualityLabels: [],
+          decisionBasis: { principles: [], rationale: 'Comparing two options.' },
+          resolvedPrinciples: [],
+          consistency: {
+            targetId: 'codex:/w:sess-d6:1',
+            derivedPosture: 'scoped_write',
+            status: 'consistent',
+            mismatchDetail: null,
+            hasPrincipleTension: false,
+            windowActionCount: 20,
+            computedAt: '2026-01-01T00:05:00Z',
+            registration: 'partial',
+            choiceEvidence: 'explicit_comparison',
+            windowTruncated: true,
+          },
+          missedBlockTarget: null,
+          hasAssociatedRule: false,
+        }],
+      }],
+    }) });
+
+    renderPanel();
+    await screen.findByTestId('declaration-sess-d6-1');
+    expect(screen.getByTestId('causal-registration-sess-d6-1').textContent).toBeTruthy();
+    expect(screen.getByTestId('causal-choice-evidence-sess-d6-1').textContent).toBeTruthy();
+    expect(screen.getByTestId('causal-window-truncated-sess-d6-1').textContent).toBeTruthy();
+    expect(screen.queryByTestId('causal-action-deviation-sess-d6-1')).toBeNull();
   });
 
   it('links reviewAssociatedRule to ?activationId= when associatedActivationId is present', async () => {

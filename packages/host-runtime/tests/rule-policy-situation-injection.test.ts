@@ -4,6 +4,9 @@
  * P-1 text rendered solely by core, one line per live rule.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { computeEffectivePdConfig } from '@principles/core/runtime';
 import { buildSituationGuidanceInjection } from '../src/rule-policy-situation-injection.js';
 import { createWorkspace, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
 
@@ -94,5 +97,30 @@ describe('buildSituationGuidanceInjection', () => {
     const first = buildSituationGuidanceInjection({ workspaceDir: workspace.gov, hostKind: 'openclaw', locale: 'zh-CN' });
     const second = buildSituationGuidanceInjection({ workspaceDir: workspace.gov, hostKind: 'openclaw', locale: 'zh-CN' });
     expect(first?.text).toBe(second?.text);
+  });
+
+  it('forwards decisionToolCapabilityStage and live enabledHosts to guidance rendering', async () => {
+    await seedPolicy(workspace.connection, { ruleId: 'rule-live', action: LIVE, enforcement: BLOCK, label: 'Verify before editing' });
+    const configPath = path.join(workspace.gov, '.pd', 'config.yaml');
+    const base = computeEffectivePdConfig(null).config;
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ ...base, decisionRegistration: { enabledHosts: ['codex'] } }),
+      'utf8',
+    );
+    const enabledListed = buildSituationGuidanceInjection({
+      workspaceDir: workspace.gov,
+      hostKind: 'codex',
+      locale: 'en',
+      decisionToolCapabilityStage: 'listed',
+    });
+    const disabledHost = buildSituationGuidanceInjection({
+      workspaceDir: workspace.gov,
+      hostKind: 'workbuddy',
+      locale: 'en',
+      decisionToolCapabilityStage: 'listed',
+    });
+    expect(enabledListed?.text).toContain('pd_register_decision');
+    expect(disabledHost?.text).not.toBe(enabledListed?.text);
   });
 });

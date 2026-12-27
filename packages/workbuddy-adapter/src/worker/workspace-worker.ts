@@ -341,6 +341,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
               getEnvVar: (name: string) => process.env[name],
               intentDocReader: hostDeps.intentDocReader,
               trajectoryTurnReader: hostDeps.trajectoryTurnReader,
+              decisionChainEvidenceReader: hostDeps.decisionChainEvidenceReader,
               sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
               // PRI-939 Option A: allowlisted runner/bridge events persist to
               // the workspace sink instead of the unsubscribed singleton.

@@ -261,6 +261,11 @@ CREATE TABLE IF NOT EXISTS mode_declarations (
         act_registry_version INTEGER NOT NULL,
         actor_kind TEXT NOT NULL CHECK (actor_kind = 'host_agent'),
         recorded_at TEXT NOT NULL,
+        source_invocation_key TEXT UNIQUE,
+        source_request_digest TEXT,
+        CHECK ((source_invocation_key IS NULL AND source_request_digest IS NULL) OR
+          (record_kind = 'declaration' AND source_invocation_key IS NOT NULL AND source_request_digest IS NOT NULL
+           AND length(source_invocation_key) = 64 AND length(source_request_digest) = 64)),
         UNIQUE (host_kind, project_workspace_path, host_session_id, revision)
       );
 
@@ -643,6 +648,7 @@ CREATE TRIGGER IF NOT EXISTS mode_declarations_no_replace
             AND project_workspace_path = NEW.project_workspace_path
             AND host_session_id = NEW.host_session_id
             AND revision = NEW.revision
+          OR source_invocation_key = NEW.source_invocation_key
         )
         BEGIN SELECT RAISE(ABORT, 'mode declaration records are immutable'); END;
 

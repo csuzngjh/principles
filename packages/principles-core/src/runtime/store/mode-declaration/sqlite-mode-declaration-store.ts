@@ -31,6 +31,10 @@ import { findUnredactableSecret, SANITIZE_MAX_DEPTH, sanitizeJsonValue as saniti
 
 export type ModeHostKind = 'openclaw' | 'codex' | 'workbuddy';
 
+function validDigest(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
 export type ModeStoreErrorCode =
   | 'invalid_input'
   | 'session_id_invalid'
@@ -39,6 +43,7 @@ export type ModeStoreErrorCode =
   | 'sanitization_invalid'
   | 'store_busy'
   | 'revision_conflict'
+  | 'invocation_conflict'
   | 'record_corrupt';
 
 /** Typed failure. `code` is the machine reason; `nextAction` tells the caller what to do about it. */
@@ -63,6 +68,11 @@ export class ModeDeclarationStoreError extends Error {
     this.fieldIssues = issues;
     return this;
   }
+}
+
+function invocationConflict(): ModeDeclarationStoreError {
+  return new ModeDeclarationStoreError('invocation_conflict', 'Native invocation identity or content conflict.',
+    'Check the trusted host binding and original invocation. Do not resubmit automatically.');
 }
 
 /** Outcome of the host session id rule shared by the store and Mode_CLI (Requirement 5.5). */
@@ -91,6 +101,8 @@ export interface ModeCrossCheck {
 }
 
 export interface DeclareModeInput {
+  /** Trusted adapter provenance only. Never read from the model declaration. */
+  source?: { readonly invocationKey: string; readonly requestDigest: string };
   hostKind: ModeHostKind;
   projectWorkspacePath: string;
   hostSessionId: string;
@@ -125,6 +137,7 @@ interface ModeRecordBase {
 }
 
 export interface ModeDeclarationRecord extends ModeRecordBase {
+  replayed?: true;
   recordKind: 'declaration';
   situationClass: SituationClass;
   mode: string;
@@ -181,6 +194,7 @@ interface SessionSummaryRow {
 }
 
 interface NewRow {
+  source?: DeclareModeInput['source'];
   recordKind: 'declaration' | 'waiver';
   hostKind: ModeHostKind;
   projectWorkspacePath: string;
@@ -372,6 +386,10 @@ export function isIsoTimestamp(value: string): boolean {
 
 function isModeRow(value: unknown): value is ModeRow {
   if (!isRecord(value)) return false;
+  if (value.source_invocation_key !== null || value.source_request_digest !== null) {
+    if (value.record_kind !== 'declaration' || !validDigest(value.source_invocation_key)
+      || !validDigest(value.source_request_digest)) return false;
+  }
   const nullableString = (field: unknown): boolean => field === null || typeof field === 'string';
   return isPositiveInteger(value.sequence)
     && typeof value.record_kind === 'string'
@@ -594,6 +612,87 @@ function serializeContent(content: unknown): { json: string; digest: string } {
   return { json: text, digest: sha256Hex(text) };
 }
 
+export interface ModeDeclarationSchemaReadiness {
+  readonly ready: boolean;
+  readonly tableExists: boolean;
+  readonly missingColumns: readonly string[];
+  readonly legacyV1RowCount: number;
+  readonly reason?: string;
+}
+
+const REQUIRED_DECISION_COLUMNS: readonly string[] = ['source_invocation_key', 'source_request_digest'];
+
+/**
+ * Read-only schema readiness pre-flight for `mode_declarations`.
+ * Never mutates, migrates, or deletes existing data.
+ */
+export function inspectModeDeclarationSchemaReadiness(
+  connection: SqliteConnection,
+): ModeDeclarationSchemaReadiness {
+  const db = connection.getDb();
+  const columns: unknown[] = db.prepare('PRAGMA table_info(mode_declarations)').all();
+  if (columns.length === 0) {
+    return {
+      ready: false,
+      tableExists: false,
+      missingColumns: [...REQUIRED_DECISION_COLUMNS],
+      legacyV1RowCount: 0,
+      reason: 'mode_declarations table does not exist',
+    };
+  }
+  const presentNames = new Set<string>();
+  for (const col of columns) {
+    if (isRecord(col) && typeof col.name === 'string') {
+      presentNames.add(col.name);
+    }
+  }
+  const missingColumns = REQUIRED_DECISION_COLUMNS.filter((name) => !presentNames.has(name));
+  let legacyV1RowCount = 0;
+  let reason: string | undefined;
+  try {
+    const row: unknown = db.prepare(`
+      WITH versions AS (
+        SELECT CASE
+            WHEN record_kind = 'declaration' AND json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 1, 0)
+            ELSE 0 END AS retired,
+          CASE WHEN json_valid(content_json)
+            THEN COALESCE(json_type(content_json, '$.version') = 'integer'
+              AND json_extract(content_json, '$.version') = 2, 0)
+            ELSE 0 END AS supported
+        FROM mode_declarations
+        WHERE record_kind = 'declaration'
+      )
+      SELECT COUNT(*) FILTER (WHERE retired = 1) AS legacy,
+        COUNT(*) FILTER (WHERE retired = 0 AND supported = 0) AS unsupported
+      FROM versions
+    `).get();
+    if (!isRecord(row) || typeof row.legacy !== 'number' || !Number.isSafeInteger(row.legacy)
+      || typeof row.unsupported !== 'number' || !Number.isSafeInteger(row.unsupported)) {
+      reason = 'mode declaration version count unavailable';
+    } else {
+      legacyV1RowCount = row.legacy;
+      if (row.unsupported > 0) reason = `found ${row.unsupported} malformed or unsupported declaration row(s)`;
+    }
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
+  }
+  const reasons: string[] = [];
+  if (missingColumns.length > 0) {
+    reasons.push(`missing columns: ${missingColumns.join(', ')}`);
+  }
+  if (reason !== undefined) reasons.push(reason);
+  const ready = missingColumns.length === 0 && reason === undefined;
+  return {
+    ready,
+    tableExists: true,
+    missingColumns,
+    legacyV1RowCount,
+    ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+  };
+}
+
 /** Append-only declaration and waiver history over the existing state.db connection. */
 export class SqliteModeDeclarationStore {
   private readonly platform: string;
@@ -680,6 +779,7 @@ export class SqliteModeDeclarationStore {
     const content = serializeContent(declaration);
     return this.append({
       recordKind: 'declaration',
+      source: input.source,
       ...target,
       contentJson: content.json,
       contentDigest: content.digest,
@@ -755,6 +855,32 @@ export class SqliteModeDeclarationStore {
     } catch (error) {
       throw translateWriteError(error);
     }
+  }
+
+  /**
+   * Look up a declaration by its trusted native invocation key (64-char lowercase hex SHA-256).
+   * Throws `invalid_input` for malformed keys and `record_corrupt` if the stored row fails validation.
+   * Returns `null` when no record matches.
+   */
+  findBySourceInvocationKey(
+    invocationKey: string,
+  ): { record: ModeDeclarationRecord; requestDigest: string } | null {
+    if (!validDigest(invocationKey)) {
+      throw new ModeDeclarationStoreError(
+        'invalid_input',
+        'source invocation key must be a 64-character lowercase hex digest.',
+        'Pass a SHA-256 hex digest computed by the trusted host adapter.',
+      );
+    }
+    const found: unknown = this.connection.getDb()
+      .prepare('SELECT * FROM mode_declarations WHERE source_invocation_key = ?')
+      .get(invocationKey);
+    if (found === undefined) return null;
+    const record = parseRow(found, this.platform);
+    if (record.recordKind !== 'declaration' || !isRecord(found) || !validDigest(found.source_request_digest)) {
+      throw corrupt(record, 'source_invocation_key row is not a declaration with a valid source_request_digest');
+    }
+    return { record, requestDigest: found.source_request_digest };
   }
 
   /** V2 declarations and waivers from one host-scoped session, oldest revision first. */
@@ -930,6 +1056,20 @@ export class SqliteModeDeclarationStore {
   private append(row: NewRow, kind: 'declaration' | 'waiver'): ModeRecord {
     const db = this.connection.getDb();
     const write = db.transaction((): ModeRecord => {
+      if (row.source !== undefined) {
+        const { invocationKey, requestDigest } = row.source;
+        if (!validDigest(invocationKey) || !validDigest(requestDigest)) throw invocationConflict();
+        const found: unknown = db.prepare('SELECT * FROM mode_declarations WHERE source_invocation_key = ?').get(invocationKey);
+        if (found !== undefined) {
+          const prior = parseRow(found, this.platform);
+          if (!isRecord(found) || found.source_request_digest !== requestDigest || prior.recordKind !== 'declaration'
+            || prior.hostKind !== row.hostKind || prior.hostSessionId !== row.hostSessionId
+            || prior.projectWorkspacePath !== row.projectWorkspacePath || prior.digest !== row.contentDigest) {
+            throw invocationConflict();
+          }
+          return { ...prior, replayed: true };
+        }
+      }
       const next = db.prepare(`
         SELECT COALESCE(MAX(revision), 0) + 1 AS next_revision FROM mode_declarations
         WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
@@ -941,8 +1081,9 @@ export class SqliteModeDeclarationStore {
         INSERT INTO mode_declarations (
           record_kind, host_kind, project_workspace_path, host_session_id, revision,
           content_json, content_digest, act_ids_json, scope_json, situation_class,
-          waived_rule_id, cross_check_json, act_registry_version, actor_kind, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'host_agent', ?)
+          waived_rule_id, cross_check_json, act_registry_version, actor_kind, recorded_at,
+          source_invocation_key, source_request_digest
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'host_agent', ?, ?, ?)
       `).run(
         row.recordKind,
         row.hostKind,
@@ -958,6 +1099,8 @@ export class SqliteModeDeclarationStore {
         row.crossCheckJson,
         COGNITIVE_ACT_REGISTRY_VERSION,
         row.recordedAt,
+        row.source?.invocationKey ?? null,
+        row.source?.requestDigest ?? null,
       );
       // Read the row back through the same validation as every later reader; a write that cannot be read is a failure.
       const stored: unknown = db.prepare('SELECT * FROM mode_declarations WHERE sequence = ?').get(result.lastInsertRowid);

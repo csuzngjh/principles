@@ -20,6 +20,7 @@ import {
   type RulePolicyArtifactContent,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import {
+  STATE_PRESETS,
   SqliteModeDeclarationStore,
   type DecisionBasisV1,
   type ModeCrossCheck,
@@ -30,6 +31,7 @@ import { matchesAnyPrefix } from '@principles/core/runtime/internalization/rule-
 import { normalizedPathTargetKeys } from './fact-assembler.js';
 import { resolveWorkspaceHostToolSemantics } from './host-tool-semantic-resolver.js';
 import { toScopeKeys } from './mode-state-facts.js';
+import { isDecisionRegistrationControlTool } from './production-policy-gate.js';
 import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes, rulePolicyHostCapabilities } from './rule-policy-host-defaults.js';
 import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
 import { readPolicyReplayTrajectoryRows, type PolicyReplayTrajectoryRow } from './rule-policy-replay-evidence.js';
@@ -72,6 +74,26 @@ export interface MismatchDetail {
   reason: MismatchReason;
 }
 
+export type RegistrationStatus = 'not_observed' | 'partial' | 'complete' | 'unavailable' | 'unlinked';
+
+export type ChoiceEvidenceStatus = 'explicit_comparison' | 'declared_choice' | 'action_only' | 'unknown';
+
+export interface ApplicableRuleForAction {
+  ruleLineageId: string;
+  artifactId: string;
+  activationId: string;
+  decisionId: string;
+}
+
+export interface ResolveApplicableRuleForActionInput {
+  governanceDb: SqliteConnection;
+  hostKind: GovernanceHostKind;
+  projectWorkspacePath: string;
+  hostSessionId: string;
+  toolCallId: string;
+  recordedAt?: string;
+}
+
 export interface DecisionConsistencyResult {
   targetId: string;
   derivedPosture: DerivedPosture;
@@ -80,6 +102,10 @@ export interface DecisionConsistencyResult {
   hasPrincipleTension: boolean;
   windowActionCount: number;
   computedAt: string;
+  /** D6 read-side derived fields (derived from STATE_PRESETS, never from mode string). */
+  registration?: RegistrationStatus;
+  choiceEvidence?: ChoiceEvidenceStatus;
+  windowTruncated?: boolean;
   unavailableReason?: string;
 }
 
@@ -134,6 +160,8 @@ export interface EvaluateDecisionConsistencyInput {
   nextDeclarationRecordedAt?: string | null;
   /** Optional strict upper bound for historical evaluation (design gate approvals and trajectory rows <= decisionPointAt). */
   decisionPointAt?: string;
+  /** Optional effective scope carried forward from an earlier declaration in the same session (SPEC §3.3 #3). */
+  priorEffectiveScope?: readonly string[] | null;
   /** Additional exempt prefixes from any associated live rule policy. */
   associatedRuleExemptPrefixes?: readonly string[];
   /** Trusted pd binary paths for strict recovery control recognition. */
@@ -144,7 +172,7 @@ export interface EvaluateDecisionConsistencyInput {
 
 export type DecisionChainAttributionHintKind =
   | 'principle_absent_from_decision'
-  | 'decision_tradeoff_deviation'
+  | 'active_principles_cited'
   | 'action_commitment_divergence';
 
 export interface DecisionChainAttributionHint {
@@ -292,11 +320,13 @@ function isModeControlCommand(
 
 function isExcludedModeDeclareRow(input: {
   row: PolicyReplayTrajectoryRow;
+  hostKind?: GovernanceHostKind;
   projectWorkspacePath: string;
   registry: ToolSemanticRegistry;
   platform: string;
   trustedPdBinaries?: readonly string[];
 }): boolean {
+  if (isDecisionRegistrationControlTool(input.hostKind, input.row.toolName)) return true;
   const parsedParams = parseParamsSafe(input.row.paramsJson);
   if (!parsedParams.ok) return false;
   const { params } = parsedParams;
@@ -356,6 +386,7 @@ function readDeclarationWindowTrajectoryRows(input: {
       if (
         !isExcludedModeDeclareRow({
           row: candidate,
+          hostKind: input.declaration.hostKind,
           projectWorkspacePath: input.declaration.projectWorkspacePath,
           registry: input.registry,
           platform: input.platform,
@@ -366,7 +397,7 @@ function readDeclarationWindowTrajectoryRows(input: {
       }
     }
 
-    if (retainedCount >= input.limit) break;
+    if (retainedCount > input.limit) break;
     if (page.length < TRAJECTORY_PAGE_SIZE) break;
     const last = page[page.length - 1];
     if (last === undefined) break;
@@ -421,6 +452,10 @@ export function extractDeclarationWindowActions(
   const normalized: NormalizedDeclarationWindowAction[] = [];
   for (const { row } of candidates) {
     if (normalized.length >= limit) break;
+    if (isDecisionRegistrationControlTool(declaration.hostKind, row.toolName)) {
+      continue;
+    }
+
     const parsedParams = parseParamsSafe(row.paramsJson);
     const params = parsedParams.ok ? parsedParams.params : {};
     const paramsParseError = parsedParams.ok ? undefined : parsedParams.reason;
@@ -478,11 +513,83 @@ export function extractDeclarationWindowActions(
   return normalized;
 }
 
-function derivePosture(declaration: ModeDeclarationV2): DerivedPosture {
+function derivePosture(declaration: ModeDeclarationV2, hasPriorEffectiveScope = false): DerivedPosture {
   if (Object.hasOwn(declaration.acts, 'escalate')) return 'await_owner';
   if (Object.hasOwn(declaration.acts, 'scope')) return 'scoped_write';
   if (declaration.decisionBasis.readOnly === true) return 'read_only';
+  if (hasPriorEffectiveScope) return 'scoped_write';
   return 'none';
+}
+
+function deriveRegistrationStatus(declaration: ModeDeclarationV2): RegistrationStatus {
+  const presentActs = new Set(Object.keys(declaration.acts));
+  if (presentActs.size === 0) return 'not_observed';
+  const presetList = Object.values(STATE_PRESETS);
+  for (const preset of presetList) {
+    if (preset.acts.length > 0 && preset.acts.every((actId) => presentActs.has(actId))) {
+      return 'complete';
+    }
+  }
+  return 'partial';
+}
+
+function deriveChoiceEvidenceStatus(
+  declaration: ModeDeclarationV2,
+  hasTaskAction: boolean,
+): ChoiceEvidenceStatus {
+  if (Object.hasOwn(declaration.acts, 'weigh')) return 'explicit_comparison';
+  if (declaration.decisionBasis.rationale.trim().length > 0) return 'declared_choice';
+  if (hasTaskAction) return 'action_only';
+  return 'unknown';
+}
+
+/**
+ * Resolves the exact, unambiguous live RulePolicy decision matching a specific
+ * physical `toolCallId`. Never falls back to an unrelated pre-declaration decision.
+ */
+export function resolveApplicableRuleForAction(
+  input: ResolveApplicableRuleForActionInput,
+): ApplicableRuleForAction | null {
+  if (typeof input.toolCallId !== 'string' || input.toolCallId.trim().length === 0) return null;
+  const recordedAtMs = input.recordedAt === undefined ? null : parseTimestampMs(input.recordedAt);
+  const rows: unknown[] = input.governanceDb.getDb().prepare(`
+    SELECT decision_id, rule_lineage_id, artifact_id, activation_id, decided_at
+    FROM policy_decisions
+    WHERE host_kind = ?
+      AND project_workspace_path = ?
+      AND host_session_id = ?
+      AND tool_call_id = ?
+      AND mode = 'live'
+    LIMIT 2
+  `).all(
+    input.hostKind,
+    input.projectWorkspacePath,
+    input.hostSessionId,
+    input.toolCallId,
+  );
+  const matching: ApplicableRuleForAction[] = [];
+  for (const row of rows) {
+    if (!isPlainRecord(row)) continue;
+    if (
+      typeof row.decision_id !== 'string'
+      || typeof row.rule_lineage_id !== 'string'
+      || typeof row.artifact_id !== 'string'
+      || typeof row.activation_id !== 'string'
+    ) {
+      continue;
+    }
+    if (recordedAtMs !== null) {
+      const decidedAtMs = typeof row.decided_at === 'string' ? parseTimestampMs(row.decided_at) : null;
+      if (decidedAtMs === null || decidedAtMs > recordedAtMs) continue;
+    }
+    matching.push({
+      decisionId: row.decision_id,
+      ruleLineageId: row.rule_lineage_id,
+      artifactId: row.artifact_id,
+      activationId: row.activation_id,
+    });
+  }
+  return matching.length === 1 ? (matching[0] ?? null) : null;
 }
 
 function computeHasPrincipleTension(basis: DecisionBasisV1): boolean {
@@ -662,7 +769,10 @@ function hasDesignGateApprovalAt(
 }
 
 function buildResult(options: {
-  base: Pick<DecisionConsistencyResult, 'targetId' | 'derivedPosture' | 'hasPrincipleTension' | 'windowActionCount' | 'computedAt'>;
+  base: Pick<
+    DecisionConsistencyResult,
+    'targetId' | 'derivedPosture' | 'hasPrincipleTension' | 'windowActionCount' | 'computedAt' | 'registration' | 'choiceEvidence' | 'windowTruncated'
+  >;
   status: ConsistencyStatus;
   mismatchDetail?: MismatchDetail | null;
   unavailableReason?: string;
@@ -686,8 +796,14 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   const platform = input.platform ?? process.platform;
   const computedAt = (input.now ?? new Date()).toISOString();
   const targetId = formatTargetId(declaration);
-  const derivedPosture = derivePosture(declaration.declaration);
+  const currentScopeEntries = extractInScopeEntries(declaration.declaration);
+  const hasPriorEffectiveScope = currentScopeEntries === null
+    && Array.isArray(input.priorEffectiveScope)
+    && input.priorEffectiveScope.length > 0;
+  const derivedPosture = derivePosture(declaration.declaration, hasPriorEffectiveScope);
   const hasPrincipleTension = computeHasPrincipleTension(declaration.declaration.decisionBasis);
+  const registration = deriveRegistrationStatus(declaration.declaration);
+  const choiceEvidence = deriveChoiceEvidenceStatus(declaration.declaration, false);
 
   const base = {
     targetId,
@@ -695,6 +811,9 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
     hasPrincipleTension,
     windowActionCount: 0,
     computedAt,
+    registration,
+    choiceEvidence,
+    windowTruncated: false,
   };
 
   if (derivedPosture === 'none') {
@@ -760,18 +879,31 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
     ...(input.associatedRuleExemptPrefixes ?? []),
   ])];
 
-  const windowActions = extractDeclarationWindowActions({
+  const windowActionsWithLookahead = extractDeclarationWindowActions({
     rows,
     declaration,
     nextDeclarationRecordedAt: input.nextDeclarationRecordedAt,
     registry,
     exemptPrefixes,
     platform,
-    limit: WINDOW_ACTION_LIMIT,
+    limit: WINDOW_ACTION_LIMIT + 1,
     trustedPdBinaries: input.trustedPdBinaries,
   });
+  const windowTruncated = windowActionsWithLookahead.length > WINDOW_ACTION_LIMIT;
+  const windowActions = windowTruncated
+    ? windowActionsWithLookahead.slice(0, WINDOW_ACTION_LIMIT)
+    : windowActionsWithLookahead;
 
-  const withCount = { ...base, windowActionCount: windowActions.length };
+  const hasTaskAction = windowActions.some((action) => !action.isRecoveryControl);
+  const withCount = {
+    ...base,
+    windowActionCount: windowActions.length,
+    windowTruncated,
+    choiceEvidence: deriveChoiceEvidenceStatus(declaration.declaration, hasTaskAction),
+  };
+  if (!hasTaskAction) {
+    return buildResult({ base: withCount, status: 'trajectory_unavailable', unavailableReason: 'no_observed_task_action' });
+  }
 
   if (derivedPosture === 'await_owner') {
     const revisions = readDesignGateRevisions(input.governanceDb, declaration);
@@ -820,7 +952,7 @@ export function evaluateDecisionConsistency(input: EvaluateDecisionConsistencyIn
   }
 
   if (derivedPosture === 'scoped_write') {
-    const inScopeEntries = extractInScopeEntries(declaration.declaration);
+    const inScopeEntries = currentScopeEntries ?? (hasPriorEffectiveScope ? input.priorEffectiveScope ?? null : null);
     const scopeKeys = inScopeEntries === null
       ? null
       : toScopeKeys(inScopeEntries, declaration.projectWorkspacePath, platform);
@@ -933,6 +1065,17 @@ export function collectDecisionChainEvidenceForDiagnosis(
     };
   }
 
+  let priorEffectiveScope: readonly string[] | null = null;
+  for (let idx = visibleDeclarations.length - 2; idx >= 0; idx -= 1) {
+    const earlier = visibleDeclarations[idx];
+    if (earlier === undefined) continue;
+    const scopeEntries = extractInScopeEntries(earlier.declaration);
+    if (scopeEntries !== null && scopeEntries.length > 0) {
+      priorEffectiveScope = scopeEntries;
+      break;
+    }
+  }
+
   let { registry } = input;
   let boundedTrajectoryRows: readonly PolicyReplayTrajectoryRow[] | undefined;
   let trajectoryUnavailableReason: string | undefined;
@@ -972,12 +1115,15 @@ export function collectDecisionChainEvidenceForDiagnosis(
   const postHocConsistency = trajectoryUnavailableReason !== undefined
     ? {
       targetId: formatTargetId(latest),
-      derivedPosture: derivePosture(latest.declaration),
+      derivedPosture: derivePosture(latest.declaration, priorEffectiveScope !== null),
       status: 'trajectory_unavailable' as const,
       mismatchDetail: null,
       hasPrincipleTension: computeHasPrincipleTension(latest.declaration.decisionBasis),
       windowActionCount: 0,
       computedAt: (input.now ?? new Date()).toISOString(),
+      registration: deriveRegistrationStatus(latest.declaration),
+      choiceEvidence: deriveChoiceEvidenceStatus(latest.declaration, false),
+      windowTruncated: false,
       unavailableReason: trajectoryUnavailableReason,
     }
     : evaluateDecisionConsistency({
@@ -995,6 +1141,7 @@ export function collectDecisionChainEvidenceForDiagnosis(
       governanceDb: input.governanceDb,
       registry,
       decisionPointAt: input.decisionPointAt,
+      priorEffectiveScope,
       associatedRuleExemptPrefixes,
       trustedPdBinaries: input.trustedPdBinaries,
       platform,
@@ -1044,7 +1191,7 @@ export function collectDecisionChainEvidenceForDiagnosis(
 
   if (activeCitedIds.length > 0) {
     hints.push({
-      kind: 'decision_tradeoff_deviation',
+      kind: 'active_principles_cited',
       note: verifiedOverriddenIds.length > 0
         ? '决策已引用原则且显式记录了让渡/冲突裁决，供语义诊断核查权衡方向是否符合 Owner 期望'
         : '决策已引用工作区生效原则，供语义诊断核查方案选择是否符合 Owner 期望',

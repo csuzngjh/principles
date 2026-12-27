@@ -861,6 +861,7 @@ describe('pd mode declare — every refusal, both output modes (8.2)', () => {
   const storeFailures: { code: ConstructorParameters<typeof ModeDeclarationStoreError>[0]; reason: string }[] = [
     { code: 'store_busy', reason: 'store_busy' },
     { code: 'revision_conflict', reason: 'revision_conflict' },
+    { code: 'invocation_conflict', reason: 'invocation_conflict' },
     { code: 'record_corrupt', reason: 'record_corrupt' },
     { code: 'sanitization_invalid', reason: 'sanitization_invalid' },
     { code: 'invalid_input', reason: 'invalid_input' },

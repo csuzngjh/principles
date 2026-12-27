@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -16,7 +16,7 @@ import { CodexDecoderError, CodexEncoderError } from './codec/index.js';
 import { codexSessionVersion, ingestCodexConversation } from './ingestion/ingestion.js';
 import { runGovernanceAdmission } from './ingestion/admission.js';
 import { attemptPainReceiptFallback, painReceiptFallbackDiagnostic } from './ingestion/pain-receipt-fallback.js';
-import { isPainSubmitPostToolUseToolName } from './codec/input-decoder.js';
+import { isDecisionRegisterCodexToolName, isPainSubmitPostToolUseToolName } from './codec/input-decoder.js';
 import { parseOwnerStatementPrefix, recordExplicitOwnerStatement } from './ingestion/explicit-owner-statement.js';
 import { writeCurrentTurnContext, clearCurrentTurnContext } from './ingestion/turn-context.js';
 import { recordCodexPromptDeliveryEvidence, recordCodexDenyEvidence } from './codex-evidence-recorder.js';
@@ -911,6 +911,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
           workspaceDir: resolution.workspaceDir,
           hostKind: 'codex',
           locale: 'zh-CN',
+          decisionToolCapabilityStage: isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'codex') ? 'listed' : 'unknown',
           warn: (message) => process.stderr.write(`${message}
 `),
         });
@@ -1112,6 +1113,37 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // host_identity_minimal_metadata authorization. Fail-open: a fallback
     // failure never changes the host decision.
     const receiptDiagnostics: string[] = [];
+    if (event.kind === 'before_tool_call'
+      && event.context.toolName !== undefined
+      && isDecisionRegisterCodexToolName(event.context.toolName)
+      && isDecisionRegistrationEnabledForHost(resolution.workspaceDir, 'codex')
+      && flags.host_identity_minimal_metadata?.enabled === true
+      && event.context.turnId !== undefined
+      && event.context.toolCallId !== undefined
+      && requestedCwd !== undefined) {
+      try {
+        const attested = attestHostDecisionInvocation({
+          governanceWorkspace: resolution.workspaceDir,
+          host: 'codex',
+          sessionId: event.context.sessionId,
+          turnId: event.context.turnId,
+          callId: event.context.toolCallId,
+          projectRoot: requestedCwd,
+          request: result.modifiedInput ?? event.context.toolInput,
+        });
+        if (attested.status !== 'attested') {
+          receiptDiagnostics.push(diagnostic(
+            `decision_attestation:${attested.status}`,
+            'The PreToolUse decision attestation was not written; the tool call was not blocked.',
+          ));
+        }
+      } catch (error: unknown) {
+        receiptDiagnostics.push(diagnostic(
+          `decision_attestation_failed:${errorMessage(error)}`,
+          'The PreToolUse decision attestation failed open; the tool call was not blocked.',
+        ));
+      }
+    }
     if (event.kind === 'before_tool_call' && result.decision !== 'deny'
       && event.context.toolName !== undefined && isPainSubmitPostToolUseToolName(event.context.toolName)
       && event.context.turnId !== undefined && event.context.toolCallId !== undefined

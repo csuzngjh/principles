@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|apply_patch|pd_submit_pain",
+        "matcher": "Bash|apply_patch|pd_submit_pain|pd_register_decision",
         "hooks": [
           {
             "type": "command",

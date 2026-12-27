@@ -37,6 +37,30 @@ function contextRow(value: unknown): RuleHostContextRow {
   };
 }
 
+export function projectScopeAt(scope: {
+  db: Database.Database;
+  host: string;
+  session: string;
+  cutoff: string;
+}) {
+  const { db, host, session, cutoff } = scope;
+  if (!session.trim() || !Number.isFinite(Date.parse(cutoff))) throw new Error('invalid_evidence_boundary');
+  // User-level PD stores receive many projects. Resolve only from the event's
+  // own pre-cutoff host/session, never from the governance workspace path.
+  // Ignore unscoped NULL-project backfill rows (e.g. verified outcome ingestion)
+  // so they do not poison a session with a single proven project_dir; selected
+  // rows and context queries still enforce project_dir = scope.project.
+  const projects: unknown[] = db.prepare(`
+    SELECT DISTINCT project_dir FROM tool_calls WHERE host_kind = ? AND session_id = ?
+    AND project_dir IS NOT NULL AND julianday(created_at) <= julianday(?) LIMIT 2
+  `).all(host, session, cutoff);
+  const [project] = projects;
+  if (projects.length !== 1 || !record(project) || typeof project.project_dir !== 'string' || !path.isAbsolute(project.project_dir)) {
+    throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+  }
+  return { host, session, cutoff, project: project.project_dir };
+}
+
 function evidenceScope(db: Database.Database, workspaceDir: string, painId: string) {
   const rows: unknown[] = db.prepare('SELECT session_id, host_kind, created_at FROM pain_events WHERE canonical_pain_id = ? LIMIT 2').all(painId);
   const [pain] = rows;
@@ -48,20 +72,7 @@ function evidenceScope(db: Database.Database, workspaceDir: string, painId: stri
   }
   const authorization = readSourceMaterialAuthorization({ workspaceDir, hostKind: pain.host_kind });
   if (authorization.status !== 'authorized') throw createOwnerEvidenceScopeError('evidence_source_error', authorization.reason);
-  // User-level PD stores receive many projects. Resolve only from the Pain's
-  // own pre-cutoff host/session, never from the governance workspace path.
-  // Ignore unscoped NULL-project backfill rows (e.g. verified outcome ingestion)
-  // so they do not poison a session with a single proven project_dir; selected
-  // rows and context queries still enforce project_dir = scope.project.
-  const projects: unknown[] = db.prepare(`
-    SELECT DISTINCT project_dir FROM tool_calls WHERE host_kind = ? AND session_id = ?
-    AND project_dir IS NOT NULL AND julianday(created_at) <= julianday(?) LIMIT 2
-  `).all(pain.host_kind, pain.session_id, pain.created_at);
-  const [project] = projects;
-  if (projects.length !== 1 || !record(project) || typeof project.project_dir !== 'string' || !path.isAbsolute(project.project_dir)) {
-    throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
-  }
-  return { host: pain.host_kind, session: pain.session_id, cutoff: pain.created_at, project: project.project_dir };
+  return projectScopeAt({ db, host: pain.host_kind, session: pain.session_id, cutoff: pain.created_at });
 }
 
 /** Bounded unlabelled suggestions. No raw parameters, tool output or inferred Owner judgments. */

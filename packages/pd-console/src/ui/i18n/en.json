@@ -4226,6 +4226,19 @@
         "command": "Command check"
       },
       "principleCheckUnavailable": "Principle check unavailable",
+      "registrationStatus": {
+        "not_observed": "Registration: not observed",
+        "partial": "Registration: partial",
+        "complete": "Registration: complete",
+        "unavailable": "Registration: unavailable",
+        "unlinked": "Registration: unlinked"
+      },
+      "choiceEvidenceStatus": {
+        "explicit_comparison": "Choice: compared options",
+        "declared_choice": "Choice: rationale stated",
+        "action_only": "Choice: action only",
+        "unknown": "Choice: unknown"
+      },
       "decisionChain": {
         "title": "3-step causal summary",
         "stepBasis": "Principle basis",
@@ -4237,6 +4250,7 @@
         "postureLabel": "Derived posture",
         "conflictResolutionLabel": "Conflict resolution",
         "tensionBadge": "Principle tension",
+        "windowTruncatedBadge": "Window truncated",
         "windowCount": "Checked {{count}} subsequent step(s)",
         "mismatchTool": "Offending tool",
         "mismatchTarget": "Target",

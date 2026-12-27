@@ -61,6 +61,7 @@ export function createPluginPainToPrincipleService(wctx: WorkspaceContext): Pain
     // the in-process trajectory reader and the workspace consent-ledger
     // authorization (SPEC-PD-PIPELINE-SPINE-001 D1 / §4.2).
     trajectoryTurnReader: hostDeps.trajectoryTurnReader,
+    decisionChainEvidenceReader: hostDeps.decisionChainEvidenceReader,
     sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
     intentDocReader: hostDeps.intentDocReader,
     telemetrySink: hostDeps.telemetrySink,

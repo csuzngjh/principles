@@ -55,7 +55,7 @@ export interface CognitiveActDefinition {
   text: Readonly<Record<PdLocale, CognitiveActText>>;
   /** Output skeleton per locale (P-2 gives a different English `scope` placeholder). */
   outputSkeleton: Readonly<Record<PdLocale, Readonly<Record<string, unknown>>>>;
-  validateOutput(value: unknown, ctx: ActValidationContext): ValidationOutcome;
+  validateOutput: ReturnType<typeof makeValidator>;
 }
 
 export type StatePresetId = 'plan' | 'decide' | 'diagnose' | 'accept' | 'consult';
@@ -260,9 +260,9 @@ function weighExtra(value: Record<string, unknown>, errors: ValidationError[]): 
 function makeValidator(
   fields: Record<string, { spec: Spec; optional?: boolean }>,
   extra?: Extra,
-): (value: unknown, ctx: ActValidationContext) => ValidationOutcome {
+) {
   const spec = obj(fields);
-  return (value, ctx) => {
+  const validate = (value: unknown, ctx: ActValidationContext): ValidationOutcome => {
     const errors: ValidationError[] = [];
     if (!isPlainRecord(value)) {
       errors.push({ path: '$', message: `expected an object, got ${describeType(value)}` });
@@ -276,6 +276,7 @@ function makeValidator(
     if (extra !== undefined) extra(value, errors);
     return errors.length === 0 ? { ok: true } : { ok: false, errors };
   };
+  return Object.assign(validate, { fields });
 }
 
 // ---------------------------------------------------------------------------

@@ -193,6 +193,9 @@ export function redactPdConfig(effective: EffectivePdConfig): RedactedPdConfigSu
     reuseEvaluation: config.reuseEvaluation,
     // PRI-1020: owner-declared capacity windows; token counts only, no secrets.
     promptBudget: config.promptBudget,
+    ...(config.decisionRegistration
+      ? { decisionRegistration: { enabledHosts: [...config.decisionRegistration.enabledHosts] } }
+      : {}),
     warnings,
   };
 }

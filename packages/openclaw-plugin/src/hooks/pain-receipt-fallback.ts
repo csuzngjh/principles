@@ -47,7 +47,7 @@
  */
 import { resolveOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
 import * as path from 'node:path';
-import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
+import { isDecisionRegistrationControlTool, createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig, isSentinelSessionId } from '@principles/core/runtime';
 import type { TargetTurnEvidenceRead } from '@principles/core/runtime';
 import {
@@ -62,6 +62,9 @@ import { SystemLogger } from '../core/system-logger.js';
  * Exact equality — no substring, no regex, no second spelling. */
 export const OPENCLAW_PAIN_SUBMIT_TOOL_NAME = 'pd-recall__pd_submit_pain' as const;
 
+/** Exact materialized tool name for OpenClaw `pd_register_decision`. */
+export const OPENCLAW_DECISION_REGISTER_TOOL_NAME = 'pd-recall__pd_register_decision' as const;
+
 /** The MCP server id the PD plugin manifest declares (`openclaw.plugin.json`
  * `mcpServers["pd-recall"]`) and the host's own result attribution must agree
  * with. */
@@ -71,6 +74,11 @@ export const OPENCLAW_PAIN_SUBMIT_SERVER_ID = 'pd-recall' as const;
  * completion may enter the recovery path. */
 export function isPainSubmitOpenclawToolName(toolName: string): boolean {
   return toolName === OPENCLAW_PAIN_SUBMIT_TOOL_NAME;
+}
+
+/** Exact gate: only the PD MCP server's materialized `pd_register_decision`. */
+export function isDecisionRegisterOpenclawToolName(toolName: string): boolean {
+  return isDecisionRegistrationControlTool('openclaw', toolName);
 }
 
 export type PainReceiptFallbackResult =

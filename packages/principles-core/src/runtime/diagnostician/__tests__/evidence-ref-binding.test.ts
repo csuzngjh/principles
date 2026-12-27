@@ -125,4 +125,41 @@ describe('evidence reference binding (PRI-1059)', () => {
     expect(findUnboundEvidenceRefs(null, trusted)).toEqual([]);
     expect(findUnboundEvidenceRefs({ evidence: 'not-an-array' }, trusted)).toEqual([]);
   });
+
+  it('binds mode_declaration:<declarationTargetId> only when decisionChainEvidence is declared with a non-empty id', () => {
+    const absent = makePayload();
+    expect(collectTrustedEvidenceRefs(absent).has('mode_declaration:decl-42')).toBe(false);
+
+    const noDecl = makePayload({
+      decisionChainEvidence: {
+        decisionEvidenceStatus: 'no_declaration',
+        hints: [],
+      },
+    });
+    expect(collectTrustedEvidenceRefs(noDecl).has('mode_declaration:decl-42')).toBe(false);
+
+    const declared = makePayload({
+      decisionChainEvidence: {
+        decisionEvidenceStatus: 'declared',
+        declarationTargetId: ' decl-42 ',
+        recordedAt: '2026-10-30T13:20:00.000Z',
+        decisionBasis: { principles: [], rationale: 'Proceeded after checking callers.' },
+        principleCrossCheck: null,
+        postHocConsistency: {
+          targetId: 'decl-42',
+          derivedPosture: 'none',
+          status: 'consistent',
+          mismatchDetail: null,
+          hasPrincipleTension: false,
+          windowActionCount: 0,
+          computedAt: '2026-10-30T13:25:00.000Z',
+        },
+        hints: [],
+      },
+    });
+    const trusted = collectTrustedEvidenceRefs(declared);
+    expect(trusted.has('mode_declaration:decl-42')).toBe(true);
+    expect(findUnboundEvidenceRefs(makeOutput('mode_declaration:decl-42', ['mode_declaration:decl-42']), trusted)).toEqual([]);
+    expect(findUnboundEvidenceRefs(makeOutput('mode_declaration:other', ['mode_declaration:other']), trusted)).not.toEqual([]);
+  });
 });

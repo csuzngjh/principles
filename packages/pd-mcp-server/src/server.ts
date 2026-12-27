@@ -20,6 +20,7 @@
  * module — startup fails first (`workspace.ts` → `host_invalid`).
  */
 import { randomBytes } from 'node:crypto';
+import { registerDecisionTool, type DecisionCapability } from './decision-tool.js';
 import { McpServer, fromJsonSchema, type StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
@@ -269,6 +270,8 @@ export type CapabilityCall = (input: {
 }) => Promise<PainRecallCapabilityResult>;
 
 export interface PdMcpServerOptions {
+  readonly enableDecisionTool?: boolean;
+  readonly decisionCapability?: DecisionCapability;
   readonly workspaceDir: string;
   readonly host?: PdMcpHost | null;
   readonly deadlineMs?: number;
@@ -362,6 +365,16 @@ export function createPdMcpServer(options: PdMcpServerOptions): PdMcpServerHandl
   let shuttingDown = false;
 
   const mcpServer = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  if (options.enableDecisionTool === true) {
+    if (!host || !options.decisionCapability) throw new Error('decision_binding_required');
+    registerDecisionTool(mcpServer, {
+      capability: options.decisionCapability,
+      host,
+      admissions,
+      stopping: () => shuttingDown,
+      deadlineMs,
+    });
+  }
 
   const log = createLogger(logSink, { host: host ?? 'unspecified' });
 

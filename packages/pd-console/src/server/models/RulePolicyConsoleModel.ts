@@ -35,11 +35,14 @@ import {
   readPolicyChallengerStatuses,
   readPolicyReplayTrajectoryRows,
   reconstructPolicySourceCaseFromRows,
+  resolveApplicableRuleForAction,
   resolveAssociatedRuleExemptPrefixes,
   resolveWorkspaceHostToolSemantics,
   declaredPolicyEnforcementHost,
   resolvePolicyEnforcementHost,
+  type ChoiceEvidenceStatus,
   type DecisionConsistencyResult,
+  type RegistrationStatus,
 } from '@principles/host-runtime';
 import {
   SqliteDecisionLedgerStore,
@@ -175,6 +178,14 @@ export interface RulePolicyDeclarationQualityLabel {
   readonly createdAt: string;
 }
 
+export interface RulePolicyMissedBlockTarget {
+  readonly ruleLineageId: string;
+  readonly artifactId: string;
+  readonly activationId: string;
+  readonly decisionId: string;
+  readonly toolCallId: number;
+}
+
 export interface RulePolicyDeclarationView {
   readonly recordKind: string;
   readonly revision: number;
@@ -187,7 +198,18 @@ export interface RulePolicyDeclarationView {
   readonly resolvedPrinciples?: readonly ResolvedPrincipleRef[];
   readonly consistency?: DecisionConsistencyResult;
   readonly mismatchToolCallId?: number;
+  /**
+   * Exact, unambiguous live rule decision for the post-declaration `mismatchToolCallId`.
+   * Sole authority for `/labels/missed`. Null when absent or ambiguous — never falls back
+   * to the pre-declaration `associated*` review context.
+   */
+  readonly missedBlockTarget: RulePolicyMissedBlockTarget | null;
+  /** D6 read-only derived fields from `evaluateDecisionConsistency`. */
+  readonly registration?: RegistrationStatus;
+  readonly choiceEvidence?: ChoiceEvidenceStatus;
+  readonly windowTruncated?: boolean;
   readonly hasAssociatedRule: boolean;
+  /** Pre-declaration rule review context only (`decided_at <= recordedAt`). Never use for `/labels/missed`. */
   readonly associatedRuleLineageId?: string;
   readonly associatedDecisionId?: string;
   readonly associatedActivationId?: string;
@@ -720,7 +742,7 @@ export class RulePolicyConsoleModel {
     consistency: DecisionConsistencyResult;
     record: Pick<ModeStoreDeclarationRecord, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
     nextDeclarationRecordedAt: string | null;
-  }): { toolCallId?: number; unavailableReason?: string } {
+  }): { toolCallId?: number; nativeToolCallId?: string; unavailableReason?: string } {
     const { workspaceDir, consistency, record, nextDeclarationRecordedAt } = options;
     if (consistency.status !== 'mismatch' || consistency.mismatchDetail === null) {
       return {};
@@ -737,7 +759,7 @@ export class RulePolicyConsoleModel {
     if (mismatchMs < recordedMs) return {};
     if (nextMs !== null && (!Number.isFinite(nextMs) || mismatchMs >= nextMs)) return {};
     try {
-      const matches: number[] = [];
+      const matches: { rowId: number; nativeId?: string }[] = [];
       let afterCursor: { createdAt: string; id: number } | undefined;
       for (let page = 0; page < MISMATCH_LOOKUP_MAX_PAGES; page += 1) {
         const { rows } = readPolicyReplayTrajectoryRows(workspaceDir, {
@@ -758,7 +780,10 @@ export class RulePolicyConsoleModel {
             break;
           }
           if (rowMs === mismatchMs && row.toolName === tool && row.createdAt === createdAt) {
-            matches.push(row.id);
+            matches.push({
+              rowId: row.id,
+              ...(row.toolUseId !== undefined && row.toolUseId.trim().length > 0 ? { nativeId: row.toolUseId } : {}),
+            });
           }
         }
         if (matches.length > 1 || passedMismatchTime || rows.length < MISMATCH_LOOKUP_PAGE_SIZE) break;
@@ -766,7 +791,14 @@ export class RulePolicyConsoleModel {
         if (last === undefined) break;
         afterCursor = { createdAt: last.createdAt, id: last.id };
       }
-      return matches.length === 1 ? { toolCallId: matches[0] } : {};
+      const match = matches.length === 1 ? matches[0] : undefined;
+      if (match === undefined) return {};
+      // The number identifies a trajectory row for navigation, not the
+      // original physical call ID stored in the rule decision ledger.
+      if (match.nativeId === undefined) {
+        return { toolCallId: match.rowId, unavailableReason: 'native_tool_call_id_missing' };
+      }
+      return { toolCallId: match.rowId, nativeToolCallId: match.nativeId };
     } catch (error: unknown) {
       return { unavailableReason: errorText(error) };
     }
@@ -1190,6 +1222,7 @@ export class RulePolicyConsoleModel {
                 content: record.waiver,
                 crossCheck: null,
                 qualityLabels,
+                missedBlockTarget: null,
                 hasAssociatedRule: false,
               };
             }
@@ -1234,6 +1267,25 @@ export class RulePolicyConsoleModel {
               });
             }
             const mismatchToolCallId = mismatchLookup.toolCallId;
+            const applicableForMismatch = mismatchLookup.nativeToolCallId === undefined
+              ? null
+              : resolveApplicableRuleForAction({
+                  governanceDb: connection,
+                  hostKind: record.hostKind,
+                  projectWorkspacePath: record.projectWorkspacePath,
+                  hostSessionId: record.hostSessionId,
+                  toolCallId: mismatchLookup.nativeToolCallId,
+                });
+            const missedBlockTarget: RulePolicyMissedBlockTarget | null =
+              mismatchToolCallId !== undefined && applicableForMismatch !== null
+                ? {
+                    ruleLineageId: applicableForMismatch.ruleLineageId,
+                    artifactId: applicableForMismatch.artifactId,
+                    activationId: applicableForMismatch.activationId,
+                    decisionId: applicableForMismatch.decisionId,
+                    toolCallId: mismatchToolCallId,
+                  }
+                : null;
             const associatedActivationId = associatedRuleLineageId === undefined
               ? undefined
               : (activationIdByLineage.get(associatedRuleLineageId) ?? matchedDecision?.activation_id);
@@ -1255,6 +1307,10 @@ export class RulePolicyConsoleModel {
               resolvedPrinciples,
               consistency,
               ...(mismatchToolCallId === undefined ? {} : { mismatchToolCallId }),
+              missedBlockTarget,
+              ...(consistency.registration === undefined ? {} : { registration: consistency.registration }),
+              ...(consistency.choiceEvidence === undefined ? {} : { choiceEvidence: consistency.choiceEvidence }),
+              ...(consistency.windowTruncated === undefined ? {} : { windowTruncated: consistency.windowTruncated }),
               hasAssociatedRule: associatedRuleLineageId !== undefined,
               ...(associatedRuleLineageId === undefined ? {} : { associatedRuleLineageId }),
               ...(matchedDecision === undefined ? {} : {
@@ -1670,6 +1726,37 @@ export class RulePolicyConsoleModel {
       if (target === undefined || target.sessionId !== input.sessionId) return fail(404, 'tool_call_not_found', 'Pass the trajectory row id of a call inside the session being labeled.');
       const ambiguousSession = rows.rows.some((row) => row.sessionId === input.sessionId && (row.projectDir !== target.projectDir || row.hostKind !== target.hostKind));
       if (ambiguousSession) return fail(409, 'tool_call_not_in_session', 'That session id is used across multiple hosts or workspaces; use the Console session scope that owns the call.');
+      if (target.hostKind !== 'openclaw' && target.hostKind !== 'codex' && target.hostKind !== 'workbuddy') {
+        return fail(409, 'unsupported_host_kind', `Host kind '${target.hostKind}' is not supported for missed-block labeling.`);
+      }
+      // The API receives a local row ID for exact evidence reconstruction.
+      // Rule judgments instead carry the host's native physical call ID.
+      const toolCallKey = target.toolUseId;
+      if (toolCallKey === undefined || toolCallKey.trim().length === 0) {
+        return fail(409, 'native_tool_call_id_missing', 'The original host call ID is unavailable; this action cannot be safely labeled against a specific live rule.');
+      }
+      const applicable = resolveApplicableRuleForAction({
+        governanceDb: connection,
+        hostKind: target.hostKind,
+        projectWorkspacePath: target.projectDir,
+        hostSessionId: target.sessionId,
+        toolCallId: toolCallKey,
+      });
+      if (applicable === null) {
+        const candidateRows: unknown = connection.getDb().prepare(`
+          SELECT 1 FROM policy_decisions
+          WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND tool_call_id = ? AND mode = 'live'
+          LIMIT 2
+        `).all(target.hostKind, target.projectDir, target.sessionId, toolCallKey);
+        const count = Array.isArray(candidateRows) ? candidateRows.length : 0;
+        if (count > 1) {
+          return fail(409, 'applicable_rule_ambiguous', 'Multiple live rule decisions match this action; missed-block labeling is rejected for ambiguous targets.');
+        }
+        return fail(409, 'applicable_rule_not_found', 'No live rule decision matches this action; only actions with an exact applicable rule decision can be labeled as missed.');
+      }
+      if (applicable.artifactId !== input.artifactId || applicable.ruleLineageId !== ruleLineageId) {
+        return fail(409, 'applicable_rule_mismatch', 'The submitted rule artifact does not match the live rule decision for this action; refresh and try again.');
+      }
       const reconstructed = reconstructPolicySourceCaseFromRows({
         rows: rows.rows, toolCallId: input.toolCallId, policy: policyValidated.policy,
         options: { toolSemantics: semantics.registry, neededFactIds: referencedFactIds(policyValidated.policy) },
@@ -1679,7 +1766,17 @@ export class RulePolicyConsoleModel {
       const now = new Date();
       const spec = buildPolicyLabelCase({ label: 'missed', facts: reconstructed.facts, target: { kind: 'session', sessionId: input.sessionId, toolCallId: input.toolCallId } });
       if (spec === null) return fail(400, 'label_case_invalid', 'The reconstructed call cannot form a permanent label case.');
+      const existingCase: unknown = connection.getDb().prepare(`
+        SELECT 1 FROM policy_label_cases WHERE rule_lineage_id = ? AND description = ? LIMIT 1
+      `).get(ruleLineageId, spec.description);
+      if (existingCase !== undefined) {
+        return fail(409, 'missed_label_duplicate', 'This action has already been labeled as missed for the matching rule lineage.');
+      }
       const written = connection.getDb().transaction(() => {
+        const duplicateInTx: unknown = connection.getDb().prepare(`
+          SELECT 1 FROM policy_label_cases WHERE rule_lineage_id = ? AND description = ? LIMIT 1
+        `).get(ruleLineageId, spec.description);
+        if (duplicateInTx !== undefined) return null;
         const label = ledger.addLabel({
           ruleLineageId, targetKind: 'session', targetId: input.sessionId,
           label: 'missed', ...(input.note === undefined ? {} : { note: input.note }), actorKind: 'owner', ownerId: actor.principal.kind === 'configured_owner' ? actor.principal.ownerId : '',
@@ -1687,6 +1784,9 @@ export class RulePolicyConsoleModel {
         const labelCase = ledger.addLabelCase({ ruleLineageId, labelId: label.labelId, facts: spec.facts, expect: spec.expect, description: spec.description }, now);
         return { label, labelCase };
       }).immediate();
+      if (written === null) {
+        return fail(409, 'missed_label_duplicate', 'This action has already been labeled as missed for the matching rule lineage.');
+      }
       return { ok: true, labelId: written.label.labelId, caseId: written.labelCase.caseId, expect: written.labelCase.expect };
     } catch { return fail(500, 'missed_label_write_failed', 'No partial label should be assumed. Inspect state.db and trajectory integrity, then retry from a fresh overview.'); }
     finally { connection.close(); }

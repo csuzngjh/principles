@@ -44,6 +44,7 @@
  */
 import path from 'node:path';
 import type { HostEvent, HostEventContext, HostEventKind } from '@principles/core/host';
+import { isDecisionRegistrationControlTool, parseNativeMcpHookToolName } from '@principles/host-runtime';
 
 const HOST_CONTRACT_BASELINE = 'WorkBuddy Desktop 5.8.1 / engine 2.161.0 (Phase 0 probe contract, 2026-10-12)';
 
@@ -357,11 +358,7 @@ export interface ParsedWorkbuddyMcpToolName {
 /** Decompose a WorkBuddy MCP tool name into (serverId, toolId); null when
  * the name is not a namespaced MCP tool name. No substring semantics. */
 export function parseWorkbuddyMcpToolName(toolName: string): ParsedWorkbuddyMcpToolName | null {
-  if (!toolName.startsWith('mcp__')) return null;
-  const rest = toolName.slice('mcp__'.length);
-  const separator = rest.indexOf('__');
-  if (separator <= 0 || separator + 2 >= rest.length) return null;
-  return { serverId: rest.slice(0, separator), toolId: rest.slice(separator + 2) };
+  return parseNativeMcpHookToolName(toolName, 'workbuddy');
 }
 
 /**
@@ -373,4 +370,13 @@ export function parseWorkbuddyMcpToolName(toolName: string): ParsedWorkbuddyMcpT
 export function isPainSubmitWorkbuddyToolName(toolName: string): boolean {
   const parsed = parseWorkbuddyMcpToolName(toolName);
   return parsed !== null && PAIN_SUBMIT_MCP_SERVER_IDS.has(parsed.serverId) && parsed.toolId === 'pd_submit_pain';
+}
+
+/**
+ * Exact gate for `pd_register_decision`: the tool must be served by the PD MCP
+ * server (`pd-recall`, hyphen preserved). Explicitly rejects `pd_recall`, bare
+ * names, and foreign servers.
+ */
+export function isDecisionRegisterWorkbuddyToolName(toolName: string): boolean {
+  return isDecisionRegistrationControlTool('workbuddy', toolName);
 }

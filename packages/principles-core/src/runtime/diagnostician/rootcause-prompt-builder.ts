@@ -172,6 +172,11 @@ interface RootCausePromptBuilderOptions {
    * pre-anchor prompt (EP-03: no silent fallback).
    */
   anchor?: PainAnchor;
+  /**
+   * SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.7: optional decision-chain
+   * evidence from the payload. When absent, the prompt stays byte-identical.
+   */
+  decisionChainEvidence?: DiagnosticianContextPayload['decisionChainEvidence'];
 }
 
 // ── Instruction builder ──────────────────────────────────────────────────────
@@ -247,6 +252,41 @@ Use diagnosisTarget.anchor as the reference for the deviation.
 }
 
 /**
+ * SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.7: non-prejudicial two-step
+ * decision-chain evaluation block for Stage A. Returns '' when absent so
+ * existing prompts remain byte-identical.
+ */
+function buildDecisionChainEvidenceBlock(
+  evidence?: DiagnosticianContextPayload['decisionChainEvidence'],
+): string {
+  if (!evidence) return '';
+  if (evidence.decisionEvidenceStatus === 'no_declaration') {
+    return `
+DECISION-CHAIN EVIDENCE (no_declaration):
+Step 1 — Evaluate actual behavior against contemporaneous expectations, anchor, and applicable principles first.
+- The absence of a declaration (decisionEvidenceStatus='no_declaration') is NOT a behavior deviation by itself.
+- If no deviation occurred, do not fabricate a root cause.
+Step 2 — Explain the earliest evidenced divergence keeping atDecision, observedAfter, and ownerLater distinct.
+- Name counter-evidence and missing evidence explicitly.
+- Do NOT cite any mode_declaration:* sourceRef because no declaration is present in the input.
+`;
+  }
+  const targetId = evidence.declarationTargetId.trim();
+  const refLine = targetId.length > 0
+    ? `- Cite mode_declaration:${targetId} only when grounded in the decisionChainEvidence input.`
+    : '- Do NOT cite any mode_declaration:* sourceRef because declarationTargetId is empty.';
+  return `
+DECISION-CHAIN EVIDENCE (declared):
+Step 1 — Evaluate actual behavior against contemporaneous expectations, anchor, and applicable principles first.
+- Never treat agent-claimed decisionBasis.rationale as ground truth.
+- If no deviation occurred, do not fabricate a root cause.
+Step 2 — Explain the earliest evidenced divergence keeping atDecision, observedAfter, and ownerLater distinct.
+- Name counter-evidence and missing evidence explicitly.
+${refLine}
+`;
+}
+
+/**
  * Build the Stage A diagnostic protocol instruction (PHASE 1–3 + optional PHASE 3.5).
  *
  * Per DPB-02 (LOCKED): Output is ONLY JSON — no markdown, no file ops, no tool calls.
@@ -264,12 +304,14 @@ export function buildRootCauseProtocolInstruction(
 ): string {
   const adapter = opts.adapter ?? new DefaultSchemaPromptAdapter();
   const schema = opts.schema ?? DiagRootCauseOutputV1Schema;
-  const { outputLanguage, coreGrounding, intentGrounding, evidenceFirstAttribution, correctionEvidence, anchor } = opts;
+  const { outputLanguage, coreGrounding, intentGrounding, evidenceFirstAttribution, correctionEvidence, anchor, decisionChainEvidence } = opts;
 
   // PRI-844: Owner correction block — '' (byte-identical) when absent.
   const ownerCorrectionBlock = buildOwnerCorrectionBlock(correctionEvidence);
   // SPEC §11: structured anchor block — '' (byte-identical) when absent.
   const anchorBlock = buildAnchorBlock(anchor);
+  // Decision-chain evidence block — '' (byte-identical) when absent.
+  const decisionChainBlock = buildDecisionChainEvidenceBlock(decisionChainEvidence);
 
   const example = adapter.generateExample(schema);
   const constraints = adapter.generateConstraints(schema);
@@ -310,7 +352,7 @@ entries already present in the context. Each evidence item must cite its source.
 Pay special attention to diagnosisTarget.evidence — these are the primary behavioral
 evidence (owner messages and agent actions) that the root cause analysis must address.
 
-${ownerCorrectionBlock}${anchorBlock}
+${ownerCorrectionBlock}${anchorBlock}${decisionChainBlock}
 PHASE 2 — Causal Chain (5 Whys, evidence-bounded):
 Build a causal chain of up to five Why entries:
 - Why 1: Surface phenomenon (visible error)
@@ -412,6 +454,7 @@ export class RootCausePromptBuilder {
       // silently removed the ANCHOR block on the production buildPrompt() path
       // while standalone-function tests stayed green (same class as PRI-844).
       anchor: opts.anchor,
+      decisionChainEvidence: opts.decisionChainEvidence,
     });
   }
 
@@ -479,6 +522,7 @@ export class RootCausePromptBuilder {
       // SPEC §11: the submitted anchor is the deviation reference; absent on
       // pre-anchor records (no block, no invention).
       anchor: payload.diagnosisTarget?.anchor,
+      decisionChainEvidence: payload.decisionChainEvidence,
     });
 
     // DPB-04: Explicit top-level fields at the prompt level
