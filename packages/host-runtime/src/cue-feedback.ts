@@ -567,6 +567,53 @@ export function readCueFeedbackStats(input: {
   }
 }
 
+/** A human Inbox disposition is governance, not a semantic correction verdict.
+ * The resolution itself is NOT proof: classifier reasons are arbitrary text.
+ * The Inbox transition captures its actual mid-confidence verdict in the
+ * original queue snapshot. Approval also leaves a dedicated GSA bridge.
+ * Never infer a human disposition from a matching string alone.
+ */
+function openClawInboxProofSql(db: Database.Database): string {
+  const snapshot = "CASE WHEN json_valid(c.recent_assistant_turns_json) THEN c.recent_assistant_turns_json ELSE '{}' END";
+  const bridge = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_signal_admissions'").get()
+    ? ` OR (c.resolution = 'inbox_approved' AND EXISTS (
+        SELECT 1 FROM governance_signal_admissions a
+        WHERE a.logical_observation_key = 'openclaw:confirmation:' || c.id
+          AND a.host_kind = 'openclaw' AND a.signal_kind = 'user_correction'
+          AND a.decision = 'inbox_approved' AND a.rule_version = 'pain_inbox_v1'
+          AND a.root_session_id = c.session_id AND a.rollout_identity = c.session_id
+      ))`
+    : '';
+  return `COALESCE((
+    ((c.status = 'confirmed' AND c.resolution = 'inbox_approved')
+      OR (c.status = 'rejected' AND c.resolution IN ('acknowledged_observation', 'inbox_dismissed')))
+    AND ((json_type(${snapshot}, '$.verdict') = 'object'
+      AND json_type(${snapshot}, '$.verdict.confidence') IN ('real', 'integer')
+      AND json_extract(${snapshot}, '$.verdict.confidence') BETWEEN 0 AND 1
+      AND json_type(${snapshot}, '$.verdict.reason') = 'text')${bridge})
+  ), 0)`;
+}
+
+// Keep the read guard and replay selector on exactly the same proof and scope.
+const OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL = `FROM governance_cue_feedback f
+  JOIN signal_confirmations c
+    ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
+  WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
+    AND c.status IN ('confirmed', 'rejected') AND c.occurrence_id NOT LIKE 'legacy:%'`;
+
+function hasSignalConfirmationTable(db: Database.Database): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_confirmations'").get() !== undefined;
+}
+
+function openClawInboxDirtySourcesSql(inboxProof: string): string {
+  return `(${inboxProof} AND EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
+      THEN f.classifier_sources_json ELSE '{}' END)
+    WHERE value IN ('positive', 'negative')
+      AND key IN ('openclaw-batch:' || f.detection_key, 'openclaw-batch:' || c.occurrence_id)
+  ))`;
+}
+
 export type ReadActiveCueFeedbackStatsResult =
   | { readonly ok: true; readonly counts: CueFeedbackStats['counts']; readonly activeCueIds: Readonly<Record<string, string>>; readonly cues: CueFeedbackStats['cues'] }
   | CueDegradation;
@@ -648,53 +695,6 @@ interface VerdictApplicationInput {
   readonly source: { readonly kind: CueVerdictSourceKind; readonly evidenceRef: string };
   readonly verdict: CueVerdict;
   readonly nowIso: string;
-}
-
-/** A human Inbox disposition is governance, not a semantic correction verdict.
- * The resolution itself is NOT proof: classifier reasons are arbitrary text.
- * The Inbox transition captures its actual mid-confidence verdict in the
- * original queue snapshot. Approval also leaves a dedicated GSA bridge.
- * Never infer a human disposition from a matching string alone.
- */
-function openClawInboxProofSql(db: Database.Database): string {
-  const snapshot = "CASE WHEN json_valid(c.recent_assistant_turns_json) THEN c.recent_assistant_turns_json ELSE '{}' END";
-  const bridge = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_signal_admissions'").get()
-    ? ` OR (c.resolution = 'inbox_approved' AND EXISTS (
-        SELECT 1 FROM governance_signal_admissions a
-        WHERE a.logical_observation_key = 'openclaw:confirmation:' || c.id
-          AND a.host_kind = 'openclaw' AND a.signal_kind = 'user_correction'
-          AND a.decision = 'inbox_approved' AND a.rule_version = 'pain_inbox_v1'
-          AND a.root_session_id = c.session_id AND a.rollout_identity = c.session_id
-      ))`
-    : '';
-  return `COALESCE((
-    ((c.status = 'confirmed' AND c.resolution = 'inbox_approved')
-      OR (c.status = 'rejected' AND c.resolution IN ('acknowledged_observation', 'inbox_dismissed')))
-    AND ((json_type(${snapshot}, '$.verdict') = 'object'
-      AND json_type(${snapshot}, '$.verdict.confidence') IN ('real', 'integer')
-      AND json_extract(${snapshot}, '$.verdict.confidence') BETWEEN 0 AND 1
-      AND json_type(${snapshot}, '$.verdict.reason') = 'text')${bridge})
-  ), 0)`;
-}
-
-// Keep the read guard and replay selector on exactly the same proof and scope.
-const OPENCLAW_SETTLED_FEEDBACK_SCOPE_SQL = `FROM governance_cue_feedback f
-  JOIN signal_confirmations c
-    ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
-  WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
-    AND c.status IN ('confirmed', 'rejected') AND c.occurrence_id NOT LIKE 'legacy:%'`;
-
-function hasSignalConfirmationTable(db: Database.Database): boolean {
-  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'signal_confirmations'").get() !== undefined;
-}
-
-function openClawInboxDirtySourcesSql(inboxProof: string): string {
-  return `(${inboxProof} AND EXISTS (
-    SELECT 1 FROM json_each(CASE WHEN json_valid(f.classifier_sources_json)
-      THEN f.classifier_sources_json ELSE '{}' END)
-    WHERE value IN ('positive', 'negative')
-      AND key IN ('openclaw-batch:' || f.detection_key, 'openclaw-batch:' || c.occurrence_id)
-  ))`;
 }
 
 /**

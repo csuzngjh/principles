@@ -204,6 +204,7 @@ describe('runInternalizationConsumerCycle — outputLanguage reaches adapter.sta
     const message = messages[0] ?? '';
     const systemPrompt = systemPrompts[0] ?? '';
     expect(systemPrompt).toContain('LANGUAGE DIRECTIVE');
+    expect(systemPrompt).toContain('MODEL OUTPUT CONTRACT (V2.2) — omit valid, taskId, generatedAt and sourcePainId (runner-owned):');
     expect(systemPrompt).toContain('English');
     expect(systemPrompt).toContain('(candidates[].badDecision, candidates[].betterDecision, candidates[].rationale, candidates[].strategicPerspective)');
     expect(systemPrompt).not.toContain('Simplified Chinese');
@@ -233,6 +234,7 @@ describe('runInternalizationConsumerCycle — outputLanguage reaches adapter.sta
     expect(messages).toHaveLength(1);
     const systemPrompt = systemPrompts[0] ?? '';
     expect(systemPrompt).toContain('LANGUAGE DIRECTIVE');
+    expect(systemPrompt).toContain('MODEL OUTPUT CONTRACT (V2.2) — omit valid, taskId, generatedAt and sourcePainId (runner-owned):');
     expect(systemPrompt).toContain('Simplified Chinese');
     expect(systemPrompt).toContain('简体中文');
   }, 60_000);

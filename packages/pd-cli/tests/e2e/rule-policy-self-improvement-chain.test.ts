@@ -374,9 +374,10 @@ async function parsePd(argv: readonly string[]): Promise<void> {
  * runs in the real runner.
  */
 function stubRefinerModel(): void {
+  const { trigger, obligation } = chainPolicy(['write_file']);
   const improved = {
     kind: 'revision',
-    policy: chainPolicy(['write_file']),
+    policy: { trigger, obligation },
     changeSummary: 'Narrow the trigger to write_file so edit_file calls no longer fire.',
     evidenceUsed: ['owner-labels'],
     suggestedEnforcement: null,
