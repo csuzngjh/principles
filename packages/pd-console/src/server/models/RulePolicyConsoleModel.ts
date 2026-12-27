@@ -733,7 +733,7 @@ export class RulePolicyConsoleModel {
     consistency: DecisionConsistencyResult;
     record: Pick<ModeStoreDeclarationRecord, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>;
     nextDeclarationRecordedAt: string | null;
-  }): { toolCallId?: number; unavailableReason?: string } {
+  }): { toolCallId?: number; nativeToolCallId?: string; unavailableReason?: string } {
     const { workspaceDir, consistency, record, nextDeclarationRecordedAt } = options;
     if (consistency.status !== 'mismatch' || consistency.mismatchDetail === null) {
       return {};
@@ -750,7 +750,7 @@ export class RulePolicyConsoleModel {
     if (mismatchMs < recordedMs) return {};
     if (nextMs !== null && (!Number.isFinite(nextMs) || mismatchMs >= nextMs)) return {};
     try {
-      const matches: number[] = [];
+      const matches: { rowId: number; nativeId?: string }[] = [];
       let afterCursor: { createdAt: string; id: number } | undefined;
       for (let page = 0; page < MISMATCH_LOOKUP_MAX_PAGES; page += 1) {
         const { rows } = readPolicyReplayTrajectoryRows(workspaceDir, {
@@ -771,7 +771,10 @@ export class RulePolicyConsoleModel {
             break;
           }
           if (rowMs === mismatchMs && row.toolName === tool && row.createdAt === createdAt) {
-            matches.push(row.id);
+            matches.push({
+              rowId: row.id,
+              ...(row.toolUseId !== undefined && row.toolUseId.trim().length > 0 ? { nativeId: row.toolUseId } : {}),
+            });
           }
         }
         if (matches.length > 1 || passedMismatchTime || rows.length < MISMATCH_LOOKUP_PAGE_SIZE) break;
@@ -779,7 +782,14 @@ export class RulePolicyConsoleModel {
         if (last === undefined) break;
         afterCursor = { createdAt: last.createdAt, id: last.id };
       }
-      return matches.length === 1 ? { toolCallId: matches[0] } : {};
+      const match = matches.length === 1 ? matches[0] : undefined;
+      if (match === undefined) return {};
+      // The number identifies a trajectory row for navigation, not the
+      // original physical call ID stored in the rule decision ledger.
+      if (match.nativeId === undefined) {
+        return { toolCallId: match.rowId, unavailableReason: 'native_tool_call_id_missing' };
+      }
+      return { toolCallId: match.rowId, nativeToolCallId: match.nativeId };
     } catch (error: unknown) {
       return { unavailableReason: errorText(error) };
     }
@@ -1257,14 +1267,14 @@ export class RulePolicyConsoleModel {
               });
             }
             const mismatchToolCallId = mismatchLookup.toolCallId;
-            const applicableForMismatch = mismatchToolCallId === undefined
+            const applicableForMismatch = mismatchLookup.nativeToolCallId === undefined
               ? null
               : resolveApplicableRuleForAction({
                   governanceDb: connection,
                   hostKind: record.hostKind,
                   projectWorkspacePath: record.projectWorkspacePath,
                   hostSessionId: record.hostSessionId,
-                  toolCallId: String(mismatchToolCallId),
+                  toolCallId: mismatchLookup.nativeToolCallId,
                 });
             const missedBlockTarget: RulePolicyMissedBlockTarget | null =
               mismatchToolCallId !== undefined && applicableForMismatch !== null
@@ -1654,7 +1664,12 @@ export class RulePolicyConsoleModel {
       if (target.hostKind !== 'openclaw' && target.hostKind !== 'codex' && target.hostKind !== 'workbuddy') {
         return fail(409, 'unsupported_host_kind', `Host kind '${target.hostKind}' is not supported for missed-block labeling.`);
       }
-      const toolCallKey = String(input.toolCallId);
+      // The API receives a local row ID for exact evidence reconstruction.
+      // Rule judgments instead carry the host's native physical call ID.
+      const toolCallKey = target.toolUseId;
+      if (toolCallKey === undefined || toolCallKey.trim().length === 0) {
+        return fail(409, 'native_tool_call_id_missing', 'The original host call ID is unavailable; this action cannot be safely labeled against a specific live rule.');
+      }
       const applicable = resolveApplicableRuleForAction({
         governanceDb: connection,
         hostKind: target.hostKind,

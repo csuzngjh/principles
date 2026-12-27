@@ -10,6 +10,7 @@ import {
   registerModeDeclaration,
   validatePendingDecisionRegistration,
 } from '../src/decision-registration.js';
+import { collectDecisionChainEvidenceForDiagnosis } from '../src/decision-consistency.js';
 import { digestDecisionRegistrationInput } from '../src/decision-delivery/host-decision-attestation.js';
 import { createWorkspace, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
 
@@ -132,6 +133,52 @@ describe('registerModeDeclaration', () => {
     expect(result.status).toBe('registered');
     if (result.status !== 'registered') return;
     expect(result.warnings).toContain('principle_cross_check_unavailable');
+  });
+
+  it('records commit time after cross-check, isolates earlier diagnosis views, and keeps the original timestamp on replay', async () => {
+    const projectRoot = fs.realpathSync.native(workspace.project);
+    const sessionId = 'sess-commit-time';
+    const source = {
+      invocationKey: digestDecisionRegistrationInput(['codex', 'inst-time', sessionId, 'turn-1', 'call-1']),
+      requestDigest: digestDecisionRegistrationInput(VALID_INPUT),
+    };
+    const start = new Date('2026-12-27T00:00:00.000Z');
+    const during = new Date('2026-12-27T00:00:01.000Z');
+    const committed = new Date('2026-12-27T00:00:02.000Z');
+    const later = new Date('2026-12-27T00:00:03.000Z');
+    const input = { connection: workspace.connection, host: 'codex' as const, projectRoot, sessionId, input: VALID_INPUT, source };
+    const evidenceAt = (decisionPointAt: Date) => collectDecisionChainEvidenceForDiagnosis({
+      governanceDb: workspace.connection, workspaceDir: workspace.gov, hostKind: 'codex',
+      projectWorkspacePath: projectRoot, hostSessionId: sessionId,
+      decisionPointAt: decisionPointAt.toISOString(), trajectoryRows: [],
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      expect(evidenceAt(start).decisionEvidenceStatus).toBe('no_declaration');
+      const result = await registerModeDeclaration({
+        ...input,
+        crossCheckOverride: async () => {
+          vi.setSystemTime(during);
+          expect(workspace.modeStore.listForSession('codex', projectRoot, sessionId)).toHaveLength(0);
+          await Promise.resolve();
+          vi.setSystemTime(committed);
+          return { acts: {} };
+        },
+      });
+      expect(result).toMatchObject({ status: 'registered', revision: 1, replayed: false });
+      expect(workspace.modeStore.findBySourceInvocationKey(source.invocationKey)?.record.recordedAt).toBe(committed.toISOString());
+      expect(evidenceAt(start).decisionEvidenceStatus).toBe('no_declaration');
+      expect(evidenceAt(during).decisionEvidenceStatus).toBe('no_declaration');
+      expect(evidenceAt(committed)).toMatchObject({ decisionEvidenceStatus: 'declared', recordedAt: committed.toISOString() });
+      vi.setSystemTime(later);
+      const replay = await registerModeDeclaration({ ...input, crossCheckOverride: async () => ({ acts: {} }) });
+      expect(replay).toMatchObject({ status: 'registered', revision: 1, replayed: true });
+      expect(workspace.modeStore.listForSession('codex', projectRoot, sessionId)).toHaveLength(1);
+      expect(evidenceAt(later)).toMatchObject({ decisionEvidenceStatus: 'declared', recordedAt: committed.toISOString() });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('recovers via bounded read-back returning replayed registered when commit succeeded before error', async () => {

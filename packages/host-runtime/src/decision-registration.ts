@@ -361,7 +361,6 @@ export async function registerModeDeclaration(
   args: RegisterModeDeclarationInput,
 ): Promise<DecisionRegistrationOutcome> {
   const platform = args.platform ?? process.platform;
-  const now = args.now ?? new Date();
   let enteredWrite = false;
   let liveSnapshot: ReturnType<typeof policySnapshot> | null = null;
   let resolvedDeclaration: ModeDeclarationV2 | null = null;
@@ -458,7 +457,10 @@ export async function registerModeDeclaration(
         declaration,
         crossCheck,
         requiredCustomCheckIds: snapshot.required,
-        now,
+        // recordedAt is the durable registration boundary, not when the
+        // asynchronous cross-check started. Historical decision views must
+        // not see a declaration that had not yet been recorded.
+        now: args.now ?? new Date(),
       });
     }).immediate();
 
