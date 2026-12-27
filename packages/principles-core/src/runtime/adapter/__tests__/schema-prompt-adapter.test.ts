@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
 import { Type } from '@sinclair/typebox';
+import { resolveOutputSchema } from '../output-schema-registry.js';
+import { EvaluatorOutputV1Schema } from '../../internalization/evaluator-output.js';
 import { DefaultSchemaPromptAdapter } from '../schema-prompt-adapter.js';
 import { DiagnosticianOutputV2Schema, DiagRouterOutputSchema, type DiagnosticianOutputV2 } from '../../diagnostician-output.js';
 import { buildRecordDiagnosisV1Tool, buildSchemaToolDefinition } from '../tools/diagnostician-tool.js';
@@ -26,6 +28,22 @@ function recommendationVariantProperties(): Record<string, TSchema> {
 
 describe('DefaultSchemaPromptAdapter', () => {
   const adapter = new DefaultSchemaPromptAdapter();
+
+  it('Evaluator model-facing registry omits ledger in both generated JSON and tool schema', () => {
+    const schema = resolveOutputSchema('evaluator-output');
+    expect(schema).toBeDefined();
+    if (!schema) return;
+    expect(JSON.stringify(schema)).not.toContain('requirementLedger');
+    const tool = buildSchemaToolDefinition('evaluator-output', schema, adapter);
+    expect(tool.parameters).not.toHaveProperty('properties.evaluation.properties.requirementLedger');
+    expect(tool.parameters).toHaveProperty('properties.evaluation.properties.priorRequirementStatuses');
+    expect(tool.parameters).toHaveProperty('properties.evaluation.additionalProperties', false);
+    expect(adapter.generateExample(schema)).not.toContain('requirementLedger');
+    expect(adapter.generateConstraints(schema)).not.toContain('requirementLedger');
+    expect(adapter.generateSchemaSummary(schema)).not.toContain('requirementLedger');
+    expect(JSON.stringify(schema)).toContain('priorRequirementStatuses');
+    expect(JSON.stringify(EvaluatorOutputV1Schema)).toContain('requirementLedger');
+  });
 
   describe('generateExample()', () => {
     it('generateExample matches snapshot', () => {

@@ -306,6 +306,14 @@ export const EvaluatorOutputV1Schema = Type.Object({
 });
 
 
+// Only the model-facing schema omits the program-owned ledger. The canonical
+// artifact schema and durable validator below remain unchanged.
+export const EvaluatorModelOutputSchema = Type.Object({
+  ...EvaluatorOutputV1Schema.properties,
+  evaluation: Type.Omit(EvaluatorEvaluationSchema, ['requirementLedger'], { additionalProperties: false }),
+});
+
+
 export interface EvaluatorValidationResult {
   readonly valid: boolean;
   readonly errors: readonly string[];
@@ -564,6 +572,36 @@ interface EvaluatorConvergenceContext {
    * 做机器校验 (存在/完整/不重复/不重编号/statement 原文/status 互洽)。
    */
   readonly expectedRequirements?: readonly EvaluatorExpectedRequirement[];
+}
+
+/** Fresh model output only: assemble the exact historical echo for the final validator.
+ * Missing, malformed or incomplete judgments deliberately remain unassembled.
+ * A model-supplied ledger (e.g. an older provider response) is never overwritten;
+ * the existing validator still checks it against the authoritative context.
+ */
+export function assembleFreshRequirementLedger(
+  output: unknown,
+  expected: readonly EvaluatorExpectedRequirement[] | undefined,
+): void {
+  if (!expected?.length || !isRecord(output) || !isRecord(output.evaluation)) return;
+  const evaluation = output.evaluation;
+  if (Object.hasOwn(evaluation, 'requirementLedger')) return;
+  if (!Array.isArray(evaluation.priorRequirementStatuses)) return;
+  const expectedIds = new Set(expected.map(requirement => requirement.id));
+  if (expectedIds.size !== expected.length) return;
+  const statusById = new Map<string, PriorRequirementStatusEntry['status']>();
+  for (const item of evaluation.priorRequirementStatuses) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !expectedIds.has(item.id)
+      || statusById.has(item.id)
+      || (item.status !== 'resolved' && item.status !== 'still_open' && item.status !== 'regressed')) return;
+    statusById.set(item.id, item.status);
+  }
+  if (statusById.size !== expected.length) return;
+  evaluation.requirementLedger = expected.map(requirement => ({
+    id: requirement.id,
+    statement: requirement.statement,
+    status: statusById.get(requirement.id),
+  }));
 }
 
 export class DefaultEvaluatorValidator implements EvaluatorValidator {

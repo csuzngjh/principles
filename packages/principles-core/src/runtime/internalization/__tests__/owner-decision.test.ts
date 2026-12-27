@@ -45,7 +45,7 @@ import { buildOwnerDecisionReview } from '../owner-decision-review.js';
 import { buildRepairRevisionCauseId, reopenTaskForRevision, resolveRolloutRevisionTarget } from '../revision-reopen.js';
 import { decideInternalizationTransition, transitionInputFromTask } from '../internalization-transition-decision.js';
 import { ownerRetryNeedsHumanReviewTask } from '../owner-retry.js';
-import { DefaultEvaluatorValidator } from '../evaluator-output.js';
+import { assembleFreshRequirementLedger, DefaultEvaluatorValidator } from '../evaluator-output.js';
 import { deriveRequirementLedger } from '../evaluator-prompt-builder.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { MemoryTaskStore } from '../../store/task/memory-task-store.js';
@@ -1536,6 +1536,54 @@ describe('PRI-630 evaluator convergence invariants', () => {
     { id: 'req-1', statement: 'fix timeout handling', status: 'resolved' as const },
     { id: 'req-2', statement: 'add retry backoff', status: 'still_open' as const },
   ];
+
+  it('fresh response assembles the exact canonical ledger without changing model judgments', async () => {
+    const output = {
+      ...baseOutput('needs_revision', ['fix']),
+      evaluation: { ...baseOutput('needs_revision', ['fix']).evaluation, priorRequirementStatuses: [...okStatuses].reverse() },
+    };
+    const modelOnly = structuredClone(output);
+    assembleFreshRequirementLedger(output, EXPECTED);
+    expect(output).toEqual({ ...modelOnly, evaluation: { ...modelOnly.evaluation, requirementLedger: okLedger } });
+    expect((await validator.validate(output, EVAL_ID, undefined, { expectedRequirements: EXPECTED })).valid).toBe(true);
+    expect((await validator.validate(modelOnly, EVAL_ID, undefined, { expectedRequirements: EXPECTED })).valid).toBe(false);
+  });
+
+  it.each([
+    undefined,
+    [],
+    [okStatuses[0]],
+    [okStatuses[0], okStatuses[0], okStatuses[1]],
+    [okStatuses[0], { id: 'req-9', status: 'resolved' }],
+    [okStatuses[0], { id: 'req-2', status: 'done' }],
+  ].map(statuses => ({ statuses })))('fresh incomplete or invalid judgments cannot synthesize a ledger ($statuses)', async ({ statuses }) => {
+    const output = {
+      ...baseOutput('needs_revision', ['fix']),
+      evaluation: { ...baseOutput('needs_revision', ['fix']).evaluation, priorRequirementStatuses: statuses },
+    };
+    assembleFreshRequirementLedger(output, EXPECTED);
+    expect(output.evaluation).not.toHaveProperty('requirementLedger');
+    expect((await validator.validate(output, EVAL_ID, undefined, { expectedRequirements: EXPECTED })).valid).toBe(false);
+  });
+
+  it('first round stays unassembled and supplied contradictory ledger stays rejected', async () => {
+    const first = baseOutput('approved', []);
+    assembleFreshRequirementLedger(first, undefined);
+    expect(first.evaluation).not.toHaveProperty('requirementLedger');
+    expect((await validator.validate(first, EVAL_ID)).valid).toBe(true);
+    const conflicting = {
+      ...baseOutput('needs_revision', ['fix']),
+      evaluation: {
+        ...baseOutput('needs_revision', ['fix']).evaluation,
+        priorRequirementStatuses: okStatuses,
+        requirementLedger: [{ ...okLedger[0]!, statement: 'not the original' }, okLedger[1]!],
+      },
+    };
+    const snapshot = structuredClone(conflicting);
+    assembleFreshRequirementLedger(conflicting, EXPECTED);
+    expect(conflicting).toEqual(snapshot);
+    expect((await validator.validate(conflicting, EVAL_ID, undefined, { expectedRequirements: EXPECTED })).valid).toBe(false);
+  });
 
   it('R2: repair round missing priorRequirementStatuses → rejected', async () => {
     const result = await validator.validate(baseOutput('needs_revision', ['fix']), EVAL_ID, undefined, {

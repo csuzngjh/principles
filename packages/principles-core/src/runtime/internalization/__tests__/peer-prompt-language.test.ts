@@ -62,10 +62,10 @@ describe('EvaluatorPromptBuilder — outputLanguage (PRI-714)', () => {
     // antiPatterns for code review, so assert the directive's own field list
     // string rather than global absence).
     expect(systemPrompt).not.toContain('(title, statement, rationale, applicability, antiPatterns, description)');
-    // PRI-630 guard: the requirementLedger statement echo rule is part of the
+    // PRI-630 guard: the requirementLedger program-owned rule is part of the
     // directive so the language instruction cannot override the convergence
     // contract (statement must be a verbatim echo, never translated).
-    expect(systemPrompt).toContain('requirementLedger[].statement MUST be copied verbatim');
+    expect(systemPrompt).toContain('Do not emit evaluation.requirementLedger');
     // PRI-633: the instruction left the payload for the system channel.
     expect(message).not.toContain('LANGUAGE DIRECTIVE');
   });
@@ -225,9 +225,9 @@ describe('buildLanguageDirective — subject field lists (PRI-714)', () => {
   it('review subject enumerates the evaluator schema with explicit nested paths', () => {
     const directive = buildLanguageDirective('zh-CN', 'review');
     expect(directive).toContain('(evaluation.summary, evaluation.strengths, evaluation.concerns, evaluation.requiredChanges, codeReview.intentConsistency.explanation, codeReview.scopePrecision.explanation, codeReview.traceCoverage.explanation, codeReview.traceCoverage.gaps, adversarialCases[].rationale, painCoverage.explanation, compressionFidelity.explanation, risks)');
-    // The review subject carries the PRI-630 requirementLedger verbatim-echo
+    // The review subject carries the PRI-630 requirementLedger program-owned
     // rule; no other subject does.
-    expect(directive).toContain('requirementLedger[].statement MUST be copied verbatim');
+    expect(directive).toContain('Do not emit evaluation.requirementLedger');
     for (const other of ['principle', 'dreamer', 'philosopher', 'rollout-review', 'implementation'] as const) {
       expect(buildLanguageDirective('zh-CN', other)).not.toContain('requirementLedger');
     }

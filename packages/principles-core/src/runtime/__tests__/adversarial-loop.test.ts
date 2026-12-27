@@ -1416,7 +1416,6 @@ describe('runAdversarialLoop (PRI-428)', () => {
       evaluation: {
         ...makeEvaluatorApproved(taskId, artificerArtifactId).evaluation,
         priorRequirementStatuses: [{ id: 'req-1', status: 'resolved' }],
-        requirementLedger: [{ id: 'req-1', statement: 'fix matcher', status: 'resolved' }],
       },
     });
     h.adapter.queueEvaluator(approvedFactory);
@@ -1438,6 +1437,12 @@ describe('runAdversarialLoop (PRI-428)', () => {
     expect(evaluatorTasks.map((task) => task.taskId)).toEqual([evaluatorCreation.task.taskId]);
     const evaluatorRuns = await h.stateManager.getRunsByTask(evaluatorCreation.task.taskId);
     expect(evaluatorRuns.filter((run) => run.executionStatus === 'succeeded')).toHaveLength(2);
+    expect(JSON.parse(evaluatorRuns.at(-1)?.outputPayload ?? '{}')).toMatchObject({
+      evaluation: {
+        priorRequirementStatuses: [{ id: 'req-1', status: 'resolved' }],
+        requirementLedger: [{ id: 'req-1', statement: 'fix matcher', status: 'resolved' }],
+      },
+    });
 
     const callsBeforeCompletedRecovery = h.adapter.startRunCalls.length;
     const completedRecovery = await runAdversarialLoop({
