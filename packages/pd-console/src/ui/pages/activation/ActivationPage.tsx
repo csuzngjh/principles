@@ -378,6 +378,9 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   };
   const renderWindow = (title: string, window: RuleCodeOwnerReviewData['liveMetrics']['last24Hours']) => <div className="rounded border border-line p-2"><div className="font-medium text-ink">{title}</div><div className="mt-1 grid grid-cols-2 gap-1 md:grid-cols-4"><span>{t('pages.activation.eligibleEvaluations')}: {value(window.eligible)}</span><span>{t('pages.activation.matched')}: {value(window.matched)}</span><span>{t('pages.activation.blocked')}: {value(window.blocked)}</span><span>{t('pages.activation.circuitTrips')}: {window.circuitTrips}</span></div><div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2"><span className="text-ink-2">{t('pages.activation.unhealthySignatures')}: {signatureValue(window)}</span><span className="text-ink-4">{t('pages.activation.unhealthy')}: {value(window.unhealthy)}</span></div><div className="mt-1 text-ink-4">{t('pages.activation.toolDistribution')}: {window.toolDistribution === null ? t('pages.activation.notCollected') : Object.entries(window.toolDistribution).map(([tool, count]) => `${tool} ${count}`).join(', ') || '—'}</div></div>;
   const nonPassedChecks = checkRows.filter(check => check.status !== 'passed');
+  // A live rule has nothing to promote, so only hard failures (not "not evaluated" promotion items)
+  // are shown for it.
+  const liveFailedChecks = checkRows.filter(check => check.status === 'failed');
   const isShadow = record.action === 'code_tool_hook_shadow_activate';
   const canPromote = review.readiness.status === 'ready' || review.readiness.status === 'evidence_insufficient';
   // `policy_shadow_aggregate_only`: the evidence gap check found session history without its detail
@@ -450,6 +453,26 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
           {nonPassedChecks.map(check => (
             <li key={check.id}>
               <span className={check.status === 'failed' ? 'text-amber font-medium' : 'text-ink-3 font-medium'}>
+                {t(`pages.activation.checks.${check.id}`, { defaultValue: check.id })}
+              </span>
+              <span className="text-ink-4"> ({t(`pages.activation.checkStatus.${check.status}`, { defaultValue: check.status })})</span>
+              {check.reasonCode ? <span className="text-ink-3"> · {t(`pages.activation.reasonCodes.${check.reasonCode}`, { defaultValue: check.reasonCode })}</span> : null}
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
+    {/* A running rule still shows its failed safety checks: inapplicable Shadow promotion items are
+        hidden (SPEC R10 §3.2), but a failing check on a live rule is what the Owner most needs to see. */}
+    {!isShadow && record.action === 'code_tool_hook_live_activate' && liveFailedChecks.length > 0 && (
+      <div className="mt-3 rounded-[6px] border-l-2 border-danger bg-surface/60 px-3.5 py-2.5 text-caption" role="status" data-testid="activation-live-safety">
+        <div className="font-medium text-ink" data-testid="activation-check-summary">
+          {t('pages.activation.liveSafetyChecks', { failed: liveFailedChecks.length })}
+        </div>
+        <ul className="mt-1.5 space-y-1 text-ink-2" data-testid="activation-failed-checks">
+          {liveFailedChecks.map(check => (
+            <li key={check.id}>
+              <span className="text-danger font-medium">
                 {t(`pages.activation.checks.${check.id}`, { defaultValue: check.id })}
               </span>
               <span className="text-ink-4"> ({t(`pages.activation.checkStatus.${check.status}`, { defaultValue: check.status })})</span>

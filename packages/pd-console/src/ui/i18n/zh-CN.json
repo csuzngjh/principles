@@ -2102,6 +2102,7 @@
         "unknown": "其他动作"
       },
       "hardSafetyChecks": "上线安全检查",
+      "liveSafetyChecks": "这条正在生效的规则有 {{failed}} 项安全检查未通过：",
       "evidenceCriteriaTitle": "证据差距",
       "evidenceCriteria": {
         "shadow_observed": "影子样本总量",

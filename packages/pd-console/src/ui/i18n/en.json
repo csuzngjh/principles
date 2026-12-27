@@ -2102,6 +2102,7 @@
         "unknown": "Other action"
       },
       "hardSafetyChecks": "Promotion Safety Checks",
+      "liveSafetyChecks": "This running rule has {{failed}} failed safety check(s):",
       "evidenceCriteriaTitle": "Evidence gaps",
       "evidenceCriteria": {
         "shadow_observed": "Shadow samples observed",
