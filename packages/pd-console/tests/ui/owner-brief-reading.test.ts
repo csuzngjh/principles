@@ -9,13 +9,21 @@
  * rejection (Vitest fails the run on one).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { createElement } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { ApprovalSubjectReading } from '../../src/ui/pages/focus/ApprovalSubjectReading.js';
 import type { ApprovalReviewGuard } from '../../src/ui/utils/approval-review.js';
 import type { ApprovalBrief } from '../../src/shared/owner-brief.js';
-import { useApprovalBrief } from '../../src/ui/pages/focus/OwnerBrief.js';
+import { OwnerBrief, useApprovalBrief } from '../../src/ui/pages/focus/OwnerBrief.js';
 
-const api = vi.hoisted(() => ({ fetchApprovalBrief: vi.fn() }));
+const api = vi.hoisted(() => ({ fetchApprovalBrief: vi.fn(), fetchApprovalReview: vi.fn(), fetchOwnerDecisionView: vi.fn(),
+  approveApproval: vi.fn(), rejectApproval: vi.fn(), editApproval: vi.fn(), fetchAllActivations: vi.fn() }));
 vi.mock('../../src/ui/api.js', () => api);
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key:string, options?:{count?:number;defaultValue?:string}) => options?.count === undefined ? (options?.defaultValue ?? key) : `${key}:${options.count}`,
+  i18n: { language:'zh-CN' },
+}) }));
 
 const guard: ApprovalReviewGuard = { artifactState: 'present', artifactDigest: 'digest-1', approvalId: 'apr-1', artifactId: 'art-1', channel: 'prompt' };
 
@@ -82,5 +90,107 @@ describe('useApprovalBrief', () => {
     expect(api.fetchApprovalBrief).not.toHaveBeenCalled();
     expect(result.current.data).toBeNull();
     expect(result.current.unavailable).toBe(false);
+  });
+});
+
+// Synthetic shape mirrors the long deterministic fallback, never saved user text.
+const longEvent = '助手在准备提交前没有先查看现有材料。'.repeat(12);
+const longRisks = Array.from({length:8}, (_,i) => ({text:`风险 ${i+1}：`+'需核对现有行为与适用范围。'.repeat(14),
+  high:i === 3 || i === 5, sources:[`风险出处 ${i+1}`]}));
+const fallback = () => brief({
+  origin:'templated', gate:'read_full', event:{text:longEvent,sources:Array.from({length:10},(_,i)=>`事件出处 ${i+1}`)},
+  claim:{text:'提交前先核对现有材料……',sources:['完整原则原文：提交前核对现有材料，并根据结果决定下一步。']},
+  points:[{text:'补充事件经过',sources:['补充经过的出处']}], risks:longRisks, unknowns:['原始执行结果尚未核对','其他范围尚未核对'],
+});
+function present(data:ApprovalBrief,showEvent=true) {
+  const original = vi.fn(); const setAcknowledged = vi.fn();
+  render(createElement(OwnerBrief,{reader:{data,unavailable:false,acknowledged:false,setAcknowledged},original,showEvent,allowAdvice:true}));
+  return {original,setAcknowledged};
+}
+
+describe('owner brief fallback reading', () => {
+  it('keeps a long original excerpt compact with explicit risks and one disclosure, retaining all material', () => {
+    const b = fallback(); const {original,setAcknowledged} = present(b);
+    const card = screen.getByTestId('owner-brief');
+    const detail = screen.getByTestId('owner-brief-evidence');
+    expect(detail).toHaveProperty('open',false);
+    expect(card.querySelectorAll('details')).toHaveLength(1);
+    expect(card.textContent).toContain('pages.brief.templated');
+    const visible = [...card.children].filter(node => node !== detail).map(node=>node.textContent).join(' ');
+    expect(visible).toContain('pages.brief.recordedRisks:8');
+    expect(visible).toContain('pages.brief.importantRisks:2');
+    expect(visible).toContain('风险 4：');
+    expect(visible).toContain('pages.brief.unconfirmedCount:2');
+    expect(visible).not.toContain(longEvent);
+    expect(visible).not.toContain('风险 8：');
+    expect(visible).not.toContain('事件出处 10');
+    expect(visible).not.toContain('补充事件经过');
+    expect(visible.length).toBeLessThan(800);
+    fireEvent.click(within(detail).getByText('pages.brief.evidenceAndSources'));
+    expect(detail).toHaveProperty('open',true);
+    expect(detail.textContent).toContain(longEvent);
+    for(const line of [b.event,b.claim,...b.points,...b.risks]) {
+      expect(detail.textContent).toContain(line.text);
+      for(const source of line.sources) expect(detail.textContent).toContain(source);
+    }
+    for(const unknown of b.unknowns) expect(detail.textContent).toContain(unknown);
+    expect(detail.textContent).toContain(b.execution);
+    expect(original).not.toHaveBeenCalled();
+    expect(setAcknowledged).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'pages.brief.original'}));
+    expect(original).toHaveBeenCalledTimes(1);
+    expect(setAcknowledged).not.toHaveBeenCalled();
+  });
+  it('preserves generated and acknowledge-risk layouts, including normal sources and advice', () => {
+    const b = brief({ risks:[longRisks[3]!,longRisks[5]!], gate:'acknowledge_risks',recommendation:'defer',reason:'核对后再决定。' });
+    const {setAcknowledged} = present(b);
+    expect(screen.queryByTestId('owner-brief-evidence')).toBeNull();
+    expect(screen.getAllByText('pages.brief.source')).toHaveLength(4);
+    expect(screen.getByTestId('owner-brief').textContent).toContain('核对后再决定。');
+    expect(screen.getByRole('checkbox')).toHaveProperty('checked',false);
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(setAcknowledged).toHaveBeenCalledWith(true);
+  });
+  it('retains the complete excerpt on readers without the focused original-material gate', () => {
+    const b = fallback();
+    render(createElement(OwnerBrief,{reader:{data:b,unavailable:false,acknowledged:false,setAcknowledged:vi.fn()},showEvent:true,allowAdvice:true}));
+    expect(screen.queryByTestId('owner-brief-evidence')).toBeNull();
+    expect(screen.getByTestId('owner-brief').textContent).toContain(longEvent);
+    expect(screen.getByTestId('owner-brief').textContent).toContain('风险 8：');
+  });
+  it('does not introduce incident text on surfaces that intentionally omit the event', () => {
+    present(fallback(),false);
+    expect(screen.getByTestId('owner-brief').textContent).not.toContain('事件出处');
+    expect(screen.getByTestId('owner-brief-evidence').textContent).not.toContain('补充事件经过');
+  });
+  it('retains full-original gate on the actual focused approval reader', async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    api.fetchApprovalBrief.mockResolvedValue({success:true,data:fallback()});
+    api.fetchApprovalReview.mockResolvedValue({success:true,data:{
+      expectedReview:guard,approval:{status:'pending'},material:{availability:'available',statement:'原则原文',
+        exactBody:{kind:'principle',text:'完整原则原文'},targetBehavior:'阅读材料后决定',rationale:'有现有证据',scope:['本工作区'],risks:[]},
+    }});
+    api.fetchOwnerDecisionView.mockResolvedValue({success:true,data:{principleId:'principle-1',
+      incidentSummary:{status:'known',value:[{text:'事件'}]},
+      nonApplicabilityOrUnknown:{status:'known',value:[]},risk:{status:'known',value:{items:[]}},
+      uncertainty:{status:'known',value:[]},decisionSubjects:[{key:'apr-1',channel:'prompt',state:'pending',
+        revisionArtifactId:{status:'known',value:'art-1'},materialGates:[]}],availableActions:[],
+    }});
+    api.fetchAllActivations.mockResolvedValue({success:false});
+    render(createElement(MemoryRouter,null,createElement(ApprovalSubjectReading,{principleId:'principle-1',approvalId:'apr-1',artifactId:'art-1',channel:'prompt',quiet:true})));
+    const details = await screen.findByTestId('owner-brief-evidence');
+    const original = screen.getByTestId('judgment-material');
+    const approve = screen.getByTestId('approve-btn-principle-1');
+    expect(approve).toHaveProperty('disabled',true);
+    fireEvent.click(within(details).getByText('pages.brief.evidenceAndSources'));
+    expect(details).toHaveProperty('open',true);
+    expect(original).toHaveProperty('open',false);
+    expect(approve).toHaveProperty('disabled',true);
+    expect(api.approveApproval).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'pages.brief.original'}));
+    expect(original).toHaveProperty('open',true);
+    expect(original.textContent).toContain('完整原则原文');
+    await waitFor(()=>expect(approve).toHaveProperty('disabled',false));
+    expect(api.approveApproval).not.toHaveBeenCalled();
   });
 });
