@@ -871,5 +871,85 @@ describe('RulePolicyConsoleModel Pass B: exempt prefixes, decision linkage, degr
     expect(declaration?.associatedArtifactId).toBe('art-old');
     expect(declaration?.associatedActivationId).toBe('act-old');
   });
+
+  it('reuses session records and consistency results between sessions and decisionBasisSummary in a single getOverview() call', () => {
+    const dir = workspace();
+    const projectDir = path.join(dir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(path.join(dir, '.state'), { recursive: true });
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1,
+      hostKind: 'codex',
+      mappings: [{ rawToolName: 'Write', canonicalKind: 'write' }],
+      declaredAt: '2026-12-05T00:00:00.000Z',
+    });
+    const now = new Date();
+    const t1 = new Date(now.getTime() - 10 * 60 * 1000);
+    const t2 = new Date(now.getTime() - 5 * 60 * 1000);
+
+    const connection = new SqliteConnection(dir);
+    connection.getDb();
+    const store = new SqliteModeDeclarationStore(connection);
+    for (const [ts, file] of [[t1, 'src/a.ts'], [t2, 'src/b.ts']] as const) {
+      store.declare({
+        hostKind: 'codex',
+        projectWorkspacePath: projectDir,
+        hostSessionId: 'session-cache-reuse',
+        now: ts,
+        crossCheck: { acts: {}, principles: { status: 'checked', entries: [] } },
+        declaration: {
+          version: 2,
+          situation: { class: 'substantial', reason: 'scoped edit' },
+          mode: 'plan',
+          acts: {
+            investigate: { findings: [{ fact: 'f', evidence: 'e', verified: true }], existing: ['x'], affected: ['y'] },
+            scope: { inScope: [file], outOfScope: ['everything else'] },
+          },
+          decisionBasis: { principles: [], rationale: `Only edit ${file}.` },
+        },
+      });
+    }
+    connection.close();
+
+    writeTrajectoryToolCalls(dir, [
+      {
+        hostKind: 'codex',
+        projectDir,
+        sessionId: 'session-cache-reuse',
+        toolName: 'Write',
+        outcome: 'success',
+        params: { file_path: path.join(projectDir, 'src', 'a.ts') },
+        createdAt: new Date(t1.getTime() + 10_000).toISOString(),
+      },
+      {
+        hostKind: 'codex',
+        projectDir,
+        sessionId: 'session-cache-reuse',
+        toolName: 'Write',
+        outcome: 'success',
+        params: { file_path: path.join(projectDir, 'src', 'b.ts') },
+        createdAt: new Date(t2.getTime() + 10_000).toISOString(),
+      },
+    ]);
+
+    const listSpy = vi.spyOn(SqliteModeDeclarationStore.prototype, 'listForSession');
+    const evalSpy = vi.spyOn(
+      RulePolicyConsoleModel as unknown as { evaluateDeclarationConsistencyForRecord: (...args: unknown[]) => unknown },
+      'evaluateDeclarationConsistencyForRecord',
+    );
+    try {
+      const overview = new RulePolicyConsoleModel(dir, owner).getOverview();
+      expect(overview.decisionBasisSummary?.totalDeclarations).toBe(2);
+      expect(overview.decisionBasisSummary?.consistentCount).toBe(2);
+      // One read per session instead of reading twice (sessions + 7-day summary).
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      // One evaluation per declaration instead of evaluating twice (sessions + 7-day summary).
+      expect(evalSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      listSpy.mockRestore();
+      evalSpy.mockRestore();
+    }
+  });
 });
+
 

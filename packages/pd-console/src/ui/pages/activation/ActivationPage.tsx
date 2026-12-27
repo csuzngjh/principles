@@ -47,8 +47,7 @@ import {
 } from "./policy-enforcement.js";
 import { EnforcementStartSelect, isLevelOffered } from "./EnforcementStartSelect.js";
 import { parsePolicyEnforcementOptions } from "./policy-enforcement-options.js";
-import { DecisionBasisSummaryLine, RuleOverview } from "./RuleOverview.js";
-import type { TranslateFn } from "./rule-activity.js";
+import { RuleOverview } from "./RuleOverview.js";
 import { RulePolicyGovernancePanel, useRulePolicyOverview } from "./RulePolicyGovernancePanel.js";
 import { projectEvaluabilityNotice, type EvaluabilityNotice } from "./activation-evaluability-notice.js";
 
@@ -1213,7 +1212,6 @@ function GlobalPausePanel({ state, hasLiveRules, reload }: {
 
 export function ActivationPage() {
   const { t } = useTranslation();
-  const translate: TranslateFn = (key, params) => t(key, params);
   const [searchParams] = useSearchParams();
   // ?activationId= or ?ruleLineageId= deep link (治理焦点 RuleCode 决策卡直达 / 决策链关联规则跳转):
   // once the list has loaded, scroll the linked card into view and pulse a theme-token ring
@@ -1573,11 +1571,6 @@ export function ActivationPage() {
         <SectionTitle id="section-active">
           {t("pages.activation.sectionActive")}
         </SectionTitle>
-        {policyRead.overview?.decisionBasisSummary !== undefined && (
-          <div className="mt-3" data-testid="active-decision-basis-summary">
-            <DecisionBasisSummaryLine summary={policyRead.overview.decisionBasisSummary} t={translate} />
-          </div>
-        )}
 
         {ordinaryActive.length > 0 ? (
           <div className="mt-3 space-y-3.5">

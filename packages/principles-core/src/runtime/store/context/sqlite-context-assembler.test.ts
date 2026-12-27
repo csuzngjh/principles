@@ -2817,4 +2817,52 @@ describe('decisionChainEvidence time-isolation boundary', () => {
       cleanupFixture(f);
     }
   });
+
+  it('fails open and records ambiguityNote when decisionChainEvidenceReader throws on a legacy/corrupt row', async () => {
+    const taskId = 'task_chain_reader_corrupt';
+    const painId = `pain-${taskId}`;
+    const sessionId = 'sess-chain-reader-corrupt';
+    const diagTask = makeDiagnosticianTask({
+      taskId,
+      sourcePainId: painId,
+      sessionIdHint: sessionId,
+      attemptCount: 1,
+    });
+    const f = createFixture(new Map([[taskId, diagTask]]), { withLocator: true });
+    const readForDecisionPoint = vi.fn(() => {
+      throw new Error('record_corrupt: legacy V1 mode declaration');
+    });
+    const assembler = new SqliteContextAssembler(f.taskStore, f.historyQuery, f.runStore, {
+      sourceTraceLocator: f.sourceTraceLocator,
+      sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+      decisionChainEvidenceReader: { readForDecisionPoint },
+    });
+    try {
+      await ensureSourceTask(f, 'task_src_chain_corrupt', { sessionId, sourcePainId: painId });
+      await createRunWithPayloads(f, 'task_src_chain_corrupt', {
+        startedAt: '2026-12-01T10:00:00.000Z',
+        endedAt: '2026-12-01T10:06:00.000Z',
+        inputPayload: JSON.stringify({
+          toolCalls: [{
+            toolName: 'edit_file',
+            status: 'succeeded',
+            requestedAt: '2026-12-01T10:05:00.000Z',
+            completedAt: '2026-12-01T10:05:30.000Z',
+            params: { path: 'config.yaml' },
+            result: 'ok',
+          }],
+        }),
+        outputPayload: '{}',
+      });
+      const payload = await assembler.assemble(taskId);
+      expect(payload.diagnosisTarget.decisionBoundaryAt).toBe('2026-12-01T10:05:00.000Z');
+      expect(readForDecisionPoint).toHaveBeenCalledTimes(1);
+      expect(payload.decisionChainEvidence).toBeUndefined();
+      expect(payload.ambiguityNotes).toContain(
+        'decision_chain_evidence_unavailable: record_corrupt: legacy V1 mode declaration',
+      );
+    } finally {
+      cleanupFixture(f);
+    }
+  });
 });

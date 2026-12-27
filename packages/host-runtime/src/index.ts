@@ -735,6 +735,7 @@ export { createWorkspaceSourceRuleEvidence, createWorkspaceSourceRuleGovernance 
 export {
   evaluateDecisionConsistency,
   collectDecisionChainEvidenceForDiagnosis,
+  resolveAssociatedRuleExemptPrefixes,
   type DerivedPosture,
   type ConsistencyStatus,
   type MismatchReason,

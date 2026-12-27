@@ -21,6 +21,7 @@ import {
   type OwnerPromotionActor,
   type OwnerPromotionResult,
   type PromotionRollbackActivationBinding,
+  type ToolSemanticRegistry,
 } from '@principles/core/runtime';
 import { readLedgerState } from '@principles/core/principle-tree-ledger';
 import {
@@ -34,6 +35,7 @@ import {
   readPolicyChallengerStatuses,
   readPolicyReplayTrajectoryRows,
   reconstructPolicySourceCaseFromRows,
+  resolveAssociatedRuleExemptPrefixes,
   resolveWorkspaceHostToolSemantics,
   declaredPolicyEnforcementHost,
   resolvePolicyEnforcementHost,
@@ -770,43 +772,6 @@ export class RulePolicyConsoleModel {
     }
   }
 
-  private static createArtifactExemptPrefixesResolver(
-    connection: SqliteConnection,
-    unavailable: RulePolicyOverview['unavailable'][number][],
-  ): (artifactId: string) => readonly string[] {
-    const cache = new Map<string, readonly string[]>();
-    const artifactStmt = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?');
-    return (artifactId: string): readonly string[] => {
-      const cached = cache.get(artifactId);
-      if (cached !== undefined) return cached;
-      const prefixes = new Set<string>();
-      try {
-        const row: unknown = artifactStmt.get(artifactId);
-        if (isRecord(row) && typeof row.content_json === 'string') {
-          const parsed: unknown = JSON.parse(row.content_json);
-          const validated = validateRulePolicyArtifactContent(parsed);
-          if (validated.ok) {
-            for (const prefix of validated.content.rulePolicy.extraExemptPrefixes) {
-              prefixes.add(prefix);
-            }
-            const host = rulePolicyCardHostFromArtifact(validated.content);
-            for (const prefix of host.exemptPrefixes) {
-              prefixes.add(prefix);
-            }
-          }
-        }
-      } catch (error: unknown) {
-        pushUnavailableOnce(unavailable, {
-          area: `policy exemptions (${artifactId})`,
-          reason: errorText(error),
-          nextAction: 'Inspect the rule artifact content_json; built-in and host default exemptions remain applied.',
-        });
-      }
-      const resolved = [...prefixes].sort();
-      cache.set(artifactId, resolved);
-      return resolved;
-    };
-  }
 
   private static readLatestLiveDecisionBeforeDeclaration(options: {
     latestLiveDecisionStmt: { readonly get: (...params: unknown[]) => unknown };
@@ -849,6 +814,7 @@ export class RulePolicyConsoleModel {
     record: ModeStoreDeclarationRecord;
     nextDeclarationRecordedAt: string | null;
     associatedRuleExemptPrefixes: readonly string[] | undefined;
+    registry?: ToolSemanticRegistry;
     now: Date;
   }): DecisionConsistencyResult {
     const {
@@ -857,6 +823,7 @@ export class RulePolicyConsoleModel {
       record,
       nextDeclarationRecordedAt,
       associatedRuleExemptPrefixes,
+      registry,
       now,
     } = options;
     return evaluateDecisionConsistency({
@@ -871,6 +838,7 @@ export class RulePolicyConsoleModel {
         crossCheck: record.crossCheck,
       },
       ...(associatedRuleExemptPrefixes === undefined || associatedRuleExemptPrefixes.length === 0 ? {} : { associatedRuleExemptPrefixes }),
+      ...(registry === undefined ? {} : { registry }),
       governanceDb: connection,
       nextDeclarationRecordedAt,
       now,
@@ -880,20 +848,24 @@ export class RulePolicyConsoleModel {
   private static computeDecisionBasisSummary(options: {
     workspaceDir: string;
     connection: SqliteConnection;
-    declarationStore: SqliteModeDeclarationStore;
+    readSessionRecords: (
+      hostKind: string,
+      projectWorkspacePath: string,
+      hostSessionId: string,
+    ) => { ok: true; records: readonly ModeStoreRecord[] } | { ok: false; error: unknown };
+    getSharedRegistry: () => ToolSemanticRegistry | undefined;
+    consistencyByTargetId: Map<string, DecisionConsistencyResult>;
     lookup: PrincipleLookup;
-    latestLiveDecisionStmt: { readonly get: (...params: unknown[]) => unknown };
-    resolveExemptPrefixesForArtifact: (artifactId: string) => readonly string[];
     now: Date;
     unavailable: RulePolicyOverview['unavailable'][number][];
   }): DecisionBasisSummary | null {
     const {
       workspaceDir,
       connection,
-      declarationStore,
+      readSessionRecords,
+      getSharedRegistry,
+      consistencyByTargetId,
       lookup,
-      latestLiveDecisionStmt,
-      resolveExemptPrefixesForArtifact,
       now,
       unavailable,
     } = options;
@@ -927,43 +899,39 @@ export class RulePolicyConsoleModel {
         const projectWorkspacePath = typeof keyRow.project_workspace_path === 'string' ? keyRow.project_workspace_path : '';
         const hostSessionId = typeof keyRow.host_session_id === 'string' ? keyRow.host_session_id : '';
         if (hostKind === '' || projectWorkspacePath === '' || hostSessionId === '') continue;
-        let records: ReturnType<SqliteModeDeclarationStore['listForSession']>;
-        try {
-          records = declarationStore.listForSession(hostKind, projectWorkspacePath, hostSessionId);
-        } catch (error: unknown) {
+        const readResult = readSessionRecords(hostKind, projectWorkspacePath, hostSessionId);
+        if (!readResult.ok) {
           // One unreadable session (for example one that still holds a pre-V2 row) must not take the
           // whole window down. Its declarations are excluded, and the summary says how many were.
           unreadableSessionCount += 1;
           pushUnavailableOnce(unavailable, {
             area: `declarations (${hostKind}:${hostSessionId})`,
-            reason: errorText(error),
+            reason: errorText(readResult.error),
             nextAction: 'Inspect mode declaration storage for this session; its declarations are not part of the 7-day summary.',
           });
           continue;
         }
+        const { records } = readResult;
         for (let index = 0; index < records.length; index += 1) {
           const record = records[index];
           if (record === undefined || record.recordKind !== 'declaration' || record.recordedAt < windowSince) continue;
           totalDeclarations += 1;
-          const nextDeclarationRecordedAt = RulePolicyConsoleModel.findNextDeclarationRecordedAt(records, index);
-          const matchedDecision = RulePolicyConsoleModel.readLatestLiveDecisionBeforeDeclaration({
-            latestLiveDecisionStmt,
-            hostKind,
-            projectWorkspacePath,
-            hostSessionId,
-            recordedAt: record.recordedAt,
-          });
-          const associatedRuleExemptPrefixes = matchedDecision === undefined
-            ? undefined
-            : resolveExemptPrefixesForArtifact(matchedDecision.artifact_id);
-          const consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
-            workspaceDir,
-            connection,
-            record,
-            nextDeclarationRecordedAt,
-            associatedRuleExemptPrefixes,
-            now,
-          });
+          const targetId = `${record.hostKind}:${record.projectWorkspacePath}:${record.hostSessionId}:${record.revision}`;
+          let consistency = consistencyByTargetId.get(targetId);
+          if (consistency === undefined) {
+            const nextDeclarationRecordedAt = RulePolicyConsoleModel.findNextDeclarationRecordedAt(records, index);
+            const associatedRuleExemptPrefixes = resolveAssociatedRuleExemptPrefixes(connection, record);
+            consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
+              workspaceDir,
+              connection,
+              record,
+              nextDeclarationRecordedAt,
+              associatedRuleExemptPrefixes,
+              registry: getSharedRegistry(),
+              now,
+            });
+            consistencyByTargetId.set(targetId, consistency);
+          }
           if (consistency.status === 'trajectory_unavailable') {
             pushUnavailableOnce(unavailable, {
               area: `trajectory (${hostKind}:${hostSessionId})`,
@@ -1066,10 +1034,6 @@ export class RulePolicyConsoleModel {
       }
       const livePolicies = active.filter((policy) => policy.mode === 'live');
       const activationIdByLineage = new Map(livePolicies.map((policy) => [policy.ruleLineageId, policy.activationId]));
-      const resolveExemptPrefixesForArtifact = RulePolicyConsoleModel.createArtifactExemptPrefixesResolver(
-        connection,
-        unavailable,
-      );
       const lineages = livePolicies.map((policy) => ({
         ruleLineageId: policy.ruleLineageId,
         ruleId: policy.ruleId,
@@ -1182,10 +1146,39 @@ export class RulePolicyConsoleModel {
         ORDER BY decided_at DESC, rowid DESC
         LIMIT 1
       `);
+      let cachedToolSemantics: ReturnType<typeof resolveWorkspaceHostToolSemantics> | undefined;
+      const getSharedRegistry = (): ToolSemanticRegistry | undefined => {
+        cachedToolSemantics ??= resolveWorkspaceHostToolSemantics(this.workspaceDir);
+        return cachedToolSemantics.ok ? cachedToolSemantics.registry : undefined;
+      };
+      const sessionRecordsCache = new Map<string, { ok: true; records: readonly ModeStoreRecord[] } | { ok: false; error: unknown }>();
+      const readSessionRecords = (
+        hostKind: string,
+        projectWorkspacePath: string,
+        hostSessionId: string,
+      ): { ok: true; records: readonly ModeStoreRecord[] } | { ok: false; error: unknown } => {
+        const key = `${hostKind}\0${projectWorkspacePath}\0${hostSessionId}`;
+        const cached = sessionRecordsCache.get(key);
+        if (cached !== undefined) return cached;
+        try {
+          const result = { ok: true as const, records: declarationStore.listForSession(hostKind, projectWorkspacePath, hostSessionId) };
+          sessionRecordsCache.set(key, result);
+          return result;
+        } catch (error: unknown) {
+          const result = { ok: false as const, error };
+          sessionRecordsCache.set(key, result);
+          return result;
+        }
+      };
+      const consistencyByTargetId = new Map<string, DecisionConsistencyResult>();
       const sessions = mergedSessions.map((seed) => {
         let declarations: RulePolicyDeclarationView[] = [];
-        try {
-          const records = declarationStore.listForSession(seed.hostKind, seed.projectWorkspacePath, seed.hostSessionId);
+        const readResult = readSessionRecords(seed.hostKind, seed.projectWorkspacePath, seed.hostSessionId);
+        if (!readResult.ok) {
+          const { error } = readResult;
+          unavailable.push({ area: 'declarations', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
+        } else {
+          const { records } = readResult;
           declarations = records.map((record, index): RulePolicyDeclarationView => {
             const targetId = `${record.hostKind}:${record.projectWorkspacePath}:${record.hostSessionId}:${record.revision}`;
             const qualityLabels = qualityLabelsByTarget.get(targetId) ?? [];
@@ -1209,17 +1202,17 @@ export class RulePolicyConsoleModel {
               recordedAt: record.recordedAt,
             });
             const associatedRuleLineageId = matchedDecision?.rule_lineage_id;
-            const associatedRuleExemptPrefixes = matchedDecision === undefined
-              ? undefined
-              : resolveExemptPrefixesForArtifact(matchedDecision.artifact_id);
+            const associatedRuleExemptPrefixes = resolveAssociatedRuleExemptPrefixes(connection, record);
             const consistency = RulePolicyConsoleModel.evaluateDeclarationConsistencyForRecord({
               workspaceDir: this.workspaceDir,
               connection,
               record,
               nextDeclarationRecordedAt,
               associatedRuleExemptPrefixes,
+              registry: getSharedRegistry(),
               now,
             });
+            consistencyByTargetId.set(targetId, consistency);
             if (consistency.status === 'trajectory_unavailable') {
               pushUnavailableOnce(unavailable, {
                 area: `trajectory (${seed.hostKind}:${seed.hostSessionId})`,
@@ -1271,8 +1264,6 @@ export class RulePolicyConsoleModel {
               ...(associatedActivationId === undefined ? {} : { associatedActivationId }),
             };
           });
-        } catch (error: unknown) {
-          unavailable.push({ area: 'declarations', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect mode declaration storage; judgments remain available.' });
         }
         return {
           hostKind: seed.hostKind,
@@ -1288,10 +1279,10 @@ export class RulePolicyConsoleModel {
       const decisionBasisSummary = RulePolicyConsoleModel.computeDecisionBasisSummary({
         workspaceDir: this.workspaceDir,
         connection,
-        declarationStore,
+        readSessionRecords,
+        getSharedRegistry,
+        consistencyByTargetId,
         lookup: principleLookup,
-        latestLiveDecisionStmt,
-        resolveExemptPrefixesForArtifact,
         now,
         unavailable,
       });

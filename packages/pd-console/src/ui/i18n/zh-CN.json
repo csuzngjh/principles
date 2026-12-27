@@ -4247,6 +4247,7 @@
         "viewOverriddenPrinciple": "查看被让渡原则",
         "reviewAssociatedRule": "前往关联规则治理",
         "labelDeviation": "标记偏差",
+        "mismatchNote": "决策链不一致：{{reason}}（{{tool}}）",
         "crossCheckActsTitle": "动作证据核对"
       },
       "decisionBasisSummary": {
