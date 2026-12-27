@@ -180,7 +180,7 @@ it.each([
     cold = await open(temp);
     expect(await cold.getTask(SCRIBE)).toEqual(winnerTask);
     expect(await cold.piArtifactStore.listBySourceTaskId(SCRIBE)).toEqual(winnerArtifacts);
-    const persisted = winnerArtifacts[0];
+    const [persisted] = winnerArtifacts;
     if (!persisted) throw Error('missing durable scribe artifact');
     expect(JSON.parse(persisted.contentJson)).toMatchObject({
       ...output(WINNING_WRITER), taskId: SCRIBE, sourcePhilosopherArtifactId: PHILOSOPHER_ART,
