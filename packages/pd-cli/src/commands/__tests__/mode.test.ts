@@ -1455,6 +1455,9 @@ describe('pd mode declare — V2 decisionBasis and principle cross-check (SPEC v
         principles: { status: 'unavailable', entries: [] },
       },
     });
+    // The degradation is observable (rc-9): stdout is still exactly one JSON object,
+    // and the reason for `unavailable` is reported on stderr instead of vanishing.
+    expect(asJson.stderr.join('\n')).toContain('pd mode declare: principle cross-check unavailable (');
 
     const asText = await run(declareArgs(file));
     expect(asText.exitCode).toBeUndefined();
@@ -1477,6 +1480,7 @@ describe('pd mode declare — V2 decisionBasis and principle cross-check (SPEC v
         principles: { status: 'unavailable', entries: [] },
       },
     });
+    expect(result.stderr.join('\n')).toContain('principle cross-check unavailable (activations corrupt)');
   });
 
   it('rejects missing decisionBasis, short rationale, and V1 version via the real Commander parser without mutating state.db', async () => {

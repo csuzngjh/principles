@@ -315,11 +315,18 @@ when('该会话登记了有效的 verify 后再次发起写调用', async () => 
   // submitted through the real `pd mode declare` Commander parse.
   const modesDir = path.join(world.project, '.principles', 'modes');
   fs.mkdirSync(modesDir, { recursive: true });
+  // ModeDeclarationV2: `decisionBasis` is required (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001
+  // v0.4 §3); this journey is driven by the rule's verify obligation, not by a PD principle,
+  // so the basis is an explicit empty principle list.
   fs.writeFileSync(path.join(modesDir, 'declare-verify.json'), JSON.stringify({
-    version: 1,
+    version: 2,
     situation: { class: 'substantial', reason: 'bdd scenario: editing project source files' },
     mode: 'plan',
     acts: { verify: { checks: [{ what: 'unit tests', how: 'vitest', result: 'pass' }], gaps: [] } },
+    decisionBasis: {
+      principles: [],
+      rationale: 'No PD principle applies; the live rule only requires verify before editing.',
+    },
   }));
   await parsePd([
     'mode', 'declare',
