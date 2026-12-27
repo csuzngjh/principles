@@ -36,6 +36,7 @@ import {
   reconstructPolicySourceCaseFromRows,
   resolveWorkspaceHostToolSemantics,
   declaredPolicyEnforcementHost,
+  resolvePolicyEnforcementHost,
   type DecisionConsistencyResult,
 } from '@principles/host-runtime';
 import {

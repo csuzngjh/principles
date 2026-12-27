@@ -8,7 +8,6 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { SqliteConnection } from '@principles/core/runtime';
 import { SqliteDecisionLedgerStore, SqliteModeDeclarationStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { handleRulePolicyRoute } from '../../src/server/routes/rule-policy.js';
 
@@ -39,8 +38,7 @@ function workspace(): string {
   return dir;
 }
 
-async function invoke(route: string, method: string, body?: unknown, rawBody = false, existingDir?: string): Promise<{ status: number; json: Record<string, unknown> }> {
-  const dir = existingDir ?? workspace();
+async function invoke(route: string, method: string, body?: unknown, rawBody = false, dir = workspace()): Promise<{ status: number; json: Record<string, unknown> }> {
   const server: Server = createServer((req, res) => {
     void handleRulePolicyRoute(req, res, { workspaceDir: dir, subPath: route.split("?")[0]!, ownerActor: null });
   });
