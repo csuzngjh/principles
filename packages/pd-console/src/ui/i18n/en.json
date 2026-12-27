@@ -4261,6 +4261,7 @@
         "viewOverriddenPrinciple": "View overridden principle",
         "reviewAssociatedRule": "Review associated rule",
         "labelDeviation": "Mark as deviation",
+        "mismatchNote": "Decision-chain mismatch: {{reason}} ({{tool}})",
         "crossCheckActsTitle": "Act evidence cross-check"
       },
       "decisionBasisSummary": {

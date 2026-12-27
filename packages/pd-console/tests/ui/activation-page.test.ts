@@ -570,20 +570,16 @@ describe('global pause wire contract', () => {
   });
 });
 
-describe('ActivationPage Pass B contracts: #section-active decisionBasisSummary & ?ruleLineageId=', () => {
+describe('ActivationPage Pass B contracts: single decisionBasisSummary in RuleOverview & ?ruleLineageId=', () => {
   const src = fs.readFileSync(
     new URL('../../src/ui/pages/activation/ActivationPage.tsx', import.meta.url),
     'utf-8',
   );
 
-  it('renders DecisionBasisSummaryLine inside #section-active when overview carries decisionBasisSummary', () => {
-    expect(src).toContain('import { DecisionBasisSummaryLine, RuleOverview } from "./RuleOverview.js"');
-    const activeSectionIdx = src.indexOf('aria-labelledby="section-active"');
-    const summaryIdx = src.indexOf('data-testid="active-decision-basis-summary"', activeSectionIdx);
-    const lineIdx = src.indexOf('<DecisionBasisSummaryLine summary={policyRead.overview.decisionBasisSummary}', summaryIdx);
-    expect(activeSectionIdx).toBeGreaterThan(-1);
-    expect(summaryIdx).toBeGreaterThan(activeSectionIdx);
-    expect(lineIdx).toBeGreaterThan(summaryIdx);
+  it('passes decisionBasisSummary once via RuleOverview without duplicating DecisionBasisSummaryLine in #section-active', () => {
+    expect(src).toContain('<RuleOverview decisionBasisSummary={policyRead.overview?.decisionBasisSummary} />');
+    expect(src).not.toContain('data-testid="active-decision-basis-summary"');
+    expect(src).not.toContain('<DecisionBasisSummaryLine');
   });
 
   it('resolves ?ruleLineageId= via policyRead.overview.lineages to activationId', () => {

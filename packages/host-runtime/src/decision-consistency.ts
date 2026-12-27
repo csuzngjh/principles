@@ -622,7 +622,7 @@ function parseRuleArtifactContent(contentJson: string): RulePolicyArtifactConten
  * decision per lineage (matching `decided_at <= declaration.recordedAt` by
  * parsed timestamp), reading the historical artifact from `pi_artifacts`.
  */
-function resolveAssociatedRuleExemptPrefixes(
+export function resolveAssociatedRuleExemptPrefixes(
   governanceDb: SqliteConnection,
   declaration: Pick<DecisionChainDeclarationInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'recordedAt'>,
 ): string[] {
@@ -637,7 +637,7 @@ function resolveAssociatedRuleExemptPrefixes(
       AND host_session_id = ?
       AND mode = 'live'
     ORDER BY rowid DESC
-    LIMIT 200
+    LIMIT 2000
   `).all(
     declaration.hostKind,
     declaration.projectWorkspacePath,

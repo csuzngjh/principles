@@ -611,7 +611,10 @@ function DeclarationCausalCard({
 
   const mismatchNote = consistency?.mismatchDetail === null || consistency?.mismatchDetail === undefined
     ? undefined
-    : `Decision-chain mismatch: ${consistency.mismatchDetail.reason} (${consistency.mismatchDetail.tool})`;
+    : t("pages.rulePolicy.decisionChain.mismatchNote", {
+        reason: t(`pages.rulePolicy.mismatchReason.${consistency.mismatchDetail.reason}`),
+        tool: consistency.mismatchDetail.tool,
+      });
 
   const ruleTarget = associatedActivationId !== null
     ? `/activation?activationId=${encodeURIComponent(associatedActivationId)}`

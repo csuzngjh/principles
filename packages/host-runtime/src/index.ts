@@ -774,6 +774,7 @@ export {
   resolveApplicableRuleForAction,
   type ApplicableRuleForAction,
   type ChoiceEvidenceStatus,
+  resolveAssociatedRuleExemptPrefixes,
   type DerivedPosture,
   type ConsistencyStatus,
   type MismatchReason,
