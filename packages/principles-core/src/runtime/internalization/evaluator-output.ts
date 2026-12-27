@@ -584,7 +584,7 @@ export function assembleFreshRequirementLedger(
   expected: readonly EvaluatorExpectedRequirement[] | undefined,
 ): void {
   if (!expected?.length || !isRecord(output) || !isRecord(output.evaluation)) return;
-  const evaluation = output.evaluation;
+  const { evaluation } = output;
   if (Object.hasOwn(evaluation, 'requirementLedger')) return;
   if (!Array.isArray(evaluation.priorRequirementStatuses)) return;
   const expectedIds = new Set(expected.map(requirement => requirement.id));

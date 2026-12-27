@@ -1133,14 +1133,15 @@ describe('runRuleHostPipeline — outputLanguage reaches adapter.startRun messag
     expect(philosopher?.systemPrompt).toContain('LANGUAGE DIRECTIVE');
     expect(philosopher?.systemPrompt).toContain('English');
     expect(philosopher?.systemPrompt).toContain('(thesis, principleCandidate.title, principleCandidate.rationale, principleCandidate.scope, risks[])');
-    // Evaluator: review-subject explicit nested paths + PRI-630 ledger echo rule.
+    // Evaluator: review-subject explicit nested paths + program-owned PRI-630 ledger.
     const evaluator = inputs.find((i) => i.outputSchemaRef === 'evaluator-output');
     expect(evaluator).toBeDefined();
     expect(evaluator?.systemPrompt).toContain('LANGUAGE DIRECTIVE');
     expect(evaluator?.systemPrompt).toContain('English');
     expect(evaluator?.systemPrompt).toContain('codeReview.traceCoverage.gaps');
     expect(evaluator?.systemPrompt).toContain('adversarialCases[].rationale');
-    expect(evaluator?.systemPrompt).toContain('requirementLedger[].statement MUST be copied verbatim');
+    expect(evaluator?.systemPrompt).toContain('Do not emit evaluation.requirementLedger; the program retains the original prior requirement statements.');
+    expect(evaluator?.systemPrompt).not.toContain('requirementLedger[].statement MUST be copied verbatim');
     // The explicit en must have fully replaced the zh-CN default everywhere.
     for (const i of inputs) {
       expect(i.systemPrompt ?? '', 'Simplified Chinese leaked into an en-configured pipeline').not.toContain('Simplified Chinese');
