@@ -344,10 +344,28 @@ function trajectoryCommand(params: Record<string, unknown>): string | undefined 
 }
 
 const LEDGER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_DEGRADED_REASON_CHARS = 300;
 
 function normalizePrincipleRefId(value: string): string {
   const trimmed = value.trim();
   return LEDGER_UUID_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
+/** The bounded reason carried by an unreadable ledger availability, when it has one. */
+function unreadableLedgerReason(availability: unknown): string {
+  return typeof availability === 'object' && availability !== null && 'reason' in availability
+    && typeof availability.reason === 'string' && availability.reason.trim() !== ''
+    ? availability.reason
+    : 'unknown error';
+}
+
+/**
+ * A principle lookup failure must not block the declaration, but it must not vanish
+ * either: the reason goes to stderr (stdout keeps carrying exactly one JSON object)
+ * while the result itself says `unavailable` instead of inventing `unknown_id`.
+ */
+function reportPrincipleCrossCheckUnavailable(reason: string): void {
+  console.error(`pd mode declare: principle cross-check unavailable (${reason.replace(/\s+/g, ' ').trim().slice(0, MAX_DEGRADED_REASON_CHARS)})`);
 }
 
 /**
@@ -356,7 +374,8 @@ function normalizePrincipleRefId(value: string): string {
  * (`activations` + `pi_artifacts` via `filterPromptActivations` /
  * `resolvePrincipleFromArtifact`). Runs for ALL 5 modes as a sibling of
  * `computeCrossCheckFromTrajectory`. Never blocks declaration: unreadable or
- * failing storage produces `{ status: 'unavailable', entries: [] }`.
+ * failing storage produces `{ status: 'unavailable', entries: [] }` and the
+ * reason is reported on stderr.
  */
 async function computePrincipleCrossCheck(
   governanceWorkspace: string,
@@ -372,6 +391,7 @@ async function computePrincipleCrossCheck(
     });
     const ledgerResult = readLedgerState(path.join(governanceWorkspace, '.state'), connection);
     if (ledgerResult.availability.status === 'unreadable') {
+      reportPrincipleCrossCheckUnavailable(unreadableLedgerReason(ledgerResult.availability));
       return { status: 'unavailable', entries: [] };
     }
     const ledgerStatusById = new Map<string, string>();
@@ -412,10 +432,10 @@ async function computePrincipleCrossCheck(
       return { principleId: ref.principleId, status: 'unknown_id' };
     });
     return { status: 'checked', entries };
-  } catch (error) {
-    // Surface storage/query failure explicitly as unavailable rather than
-    // misclassifying principles as unknown_id or blocking mode declaration (EP-03).
-    void error;
+  } catch (error: unknown) {
+    // Same contract for a thrown storage/query failure: explicit `unavailable`,
+    // never `unknown_id`, never a blocked declaration — and the reason is logged.
+    reportPrincipleCrossCheckUnavailable(errorMessage(error));
     return { status: 'unavailable', entries: [] };
   } finally {
     connection?.close();
