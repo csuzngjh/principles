@@ -10,7 +10,7 @@
  *
  * 仅 mock 与词库无关的副作用（pain 事件 / 摩擦累积 / 系统日志）。
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -33,10 +33,11 @@ import { SignalCollectorHost } from '../../src/core/signal-collector-host.js';
 import {
   CorrectionCueLearner,
   _resetCorrectionCueCache,
-  _resetCorrectionCueLearnerInstance,
+  _resetCorrectionCueLearnerInstance, recordCueFeedback, readCueFeedbackStats, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
 } from '@principles/host-runtime';
 import { KeywordOptimizationService } from '@principles/host-runtime';
-import { openClawKeywordOptimizationPorts } from '../../src/service/keyword-optimization-service.js';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { createLiveSignalKeywordStore } from '../../src/core/signal-keyword-store.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
 import type { CorrectionObserverResult } from '@principles/core/runtime';
@@ -63,20 +64,35 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
     workspaceDir = makeWorkspace();
     stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
+    const db=new Database(path.join(stateDir,'trajectory.db')); try { applyTrajectorySchemaBase(db); } finally { db.close(); }
   });
+
+  afterEach(()=>fs.rmSync(workspaceDir,{recursive:true,force:true}));
+
+  function recordEvent(key:string, cueId:string, verdict:'positive'|'negative') {
+    return recordCueFeedback({
+      workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,target:{id:CORRECTION_CUE_TARGET_ID,active:true},
+      source:{kind:'classifier',evidenceRef:key},verdict,
+      detection:{detectionKey:key,hostKind:'openclaw',recalled:true,storeRevision:1,attribution:[{cueId,start:0,end:LEARNED_TERM.length}]}
+    });
+  }
+  const feedback = () => readCueFeedbackStats({workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID});
 
   it('llm term stays ambiguous at TP 2 and TP 3 (no direct STRONG promotion)', () => {
     const learner = CorrectionCueLearner.get(stateDir);
     learner.add({ term: LEARNED_TERM, weight: 0.5, source: 'llm' });
 
-    learner.recordTruePositive(LEARNED_TERM);
-    learner.recordTruePositive(LEARNED_TERM);
-
     const liveStore = createLiveSignalKeywordStore({ workspaceDir } as never);
     const tp2 = liveStore.resolve().terms[LEARNED_TERM];
     expect(tp2?.precision).toBe('ambiguous');
-
-    learner.recordTruePositive(LEARNED_TERM); // TP = 3
+    const cueId=tp2?.cueId;
+    if(!cueId)throw new Error('missing cue identity');
+    expect(recordEvent('1',cueId,'positive')).toMatchObject({ok:true,changed:true});
+    expect(recordEvent('2',cueId,'positive')).toMatchObject({ok:true,changed:true});
+    expect(feedback()).toMatchObject({ok:true,stats:{counts:{tp:2}}});
+    expect(recordEvent('3',cueId,'positive')).toMatchObject({ok:true,changed:true});
+    expect(recordEvent('3',cueId,'positive')).toMatchObject({ok:true,changed:false});
+    expect(feedback()).toMatchObject({ok:true,stats:{counts:{tp:3}}});
     const tp3 = liveStore.resolve().terms[LEARNED_TERM];
     expect(tp3?.precision).toBe('ambiguous');
     expect(tp3?.source).toBe('llm_learned');
@@ -84,10 +100,8 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
 
   it('learned term stays ambiguous and an unbound Observer FP hint does not change its counts', async () => {
     const learner = CorrectionCueLearner.get(stateDir);
-    learner.add({ term: LEARNED_TERM, weight: 0.5, source: 'llm' });
-    learner.recordTruePositive(LEARNED_TERM);
-    learner.recordTruePositive(LEARNED_TERM);
-    learner.recordTruePositive(LEARNED_TERM);
+    // Existing historical counts are immutable configuration metadata.
+    learner.add({ term: LEARNED_TERM, weight: 0.5, source: 'llm', truePositiveCount:3, falsePositiveCount:0 });
 
     const liveStore = createLiveSignalKeywordStore({ workspaceDir } as never);
     const storeProvider = () => liveStore.resolve();
@@ -97,7 +111,6 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
       keywordStoreProvider: storeProvider,
       isAutoPainAuthorized: () => true,
       llmClassifier: vi.fn(),
-      cueFeedbackRecorder: vi.fn(),
     });
     host.detectSync(`请${LEARNED_TERM}，不要直接上线`, 'sess-roundtrip', 'user', { captureAuthorized: true, turnIndex: 1 });
     await sleep(20);
@@ -154,8 +167,7 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
 
   it('seed high keywords and owner_promoted semantics unaffected by a learned-term FP', async () => {
     const learner = CorrectionCueLearner.get(stateDir);
-    learner.add({ term: LEARNED_TERM, weight: 0.5, source: 'llm' });
-    for (let i = 0; i < 3; i++) learner.recordTruePositive(LEARNED_TERM);
+    learner.add({ term: LEARNED_TERM, weight: 0.5, source: 'llm', truePositiveCount:3, falsePositiveCount:0 });
     // owner 显式晋升词：weight≥0.7 走 owner_promoted 高精度路径（不受 TP/FP 门槛约束）
     learner.add({ term: OWNER_TERM, weight: 0.9, source: 'user' });
 
@@ -166,10 +178,15 @@ describe('learned keyword gate (PRI-788 G3 reversed, SPEC v0.3 §3.2.3) — real
 
     // 对 learned 词记 FP：seed overlay 与 owner 词的高精度语义不受牵连
     await sleep(20);
-    learner.recordFalsePositive(LEARNED_TERM);
+    const bytes=fs.readFileSync(path.join(stateDir,'correction_keywords.json'),'utf8');
+    const cueId=liveStore.resolve().terms[LEARNED_TERM]?.cueId;
+    if(!cueId)throw new Error('missing cue identity');
+    expect(recordEvent('negative',cueId,'negative')).toMatchObject({ok:true,outcome:'fp'});
+    expect(feedback()).toMatchObject({ok:true,stats:{counts:{tp:0,fp:1}}});
+    expect(fs.readFileSync(path.join(stateDir,'correction_keywords.json'),'utf8')).toBe(bytes);
     await sleep(20);
     expect(liveStore.resolve().terms[LEARNED_TERM]?.precision).toBe('ambiguous');
-    // owner 词 0.9 → FP 权重衰减 ×0.8 = 0.72，仍 ≥ 0.7 → high 保持
+    // Owner static weight and learned static weight are untouched.
     expect(liveStore.resolve().terms[OWNER_TERM]?.precision).toBe('high');
     // seed 高精度短语始终在 overlay 中（resolve 结果含 '这是错的'）
     expect(liveStore.resolve().terms['这是错的']?.precision).toBe('high');

@@ -5,6 +5,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { CorrectionCueLearner, _resetCorrectionCueCache, _resetCorrectionCueLearnerInstance } from '../src/correction-cue-learner.js';
+import { readCueFeedbackStats, recordCueFeedback } from '../src/cue-feedback.js';
 import { KeywordOptimizationService } from '../src/keyword-optimization-service.js';
 
 let workspaceDir: string | undefined;
@@ -32,12 +33,10 @@ describe('Observer aggregate FP evidence boundary (SPEC-PD-ADAPTIVE-CUE-ENGINE-0
     }
 
     const learner = CorrectionCueLearner.get(stateDir);
-    learner.add({ term: 'wrong road', weight: 0.5, source: 'llm' });
+    learner.add({ term: 'wrong road', weight: 0.4, source: 'llm', truePositiveCount: 1, falsePositiveCount: 1 });
     learner.add({ term: 'invented cue', weight: 0.5, source: 'llm' });
     learner.add({ term: 'owner term', weight: 0.9, source: 'user' });
-    // Existing confirmed runtime feedback still has its prior behavior.
-    learner.recordTruePositive('wrong road');
-    learner.recordFalsePositive('wrong road');
+    // Existing historical JSON counters and static weight are not new feedback.
     const tracked = ['wrong road', 'invented cue', 'owner term'];
     const before = tracked.map(term => structuredClone(learner.find(term)));
     expect(before[0]).toMatchObject({ weight: 0.4, truePositiveCount: 1, falsePositiveCount: 1 });
@@ -73,8 +72,21 @@ describe('Observer aggregate FP evidence boundary (SPEC-PD-ADAPTIVE-CUE-ENGINE-0
     const reopened = CorrectionCueLearner.get(stateDir);
     new KeywordOptimizationService(stateDir, workspaceDir).applyResult(result);
     expect(tracked.map(term => reopened.find(term))).toEqual(before);
-    reopened.recordFalsePositive('wrong road');
-    expect(reopened.find('wrong road')?.falsePositiveCount).toBe(2);
-    expect(reopened.find('wrong road')?.weight).toBeCloseTo(0.32);
+    const beforeEvent = fs.readFileSync(filename, 'utf8');
+    const event = {
+      workspaceDir,
+      domain: 'owner_correction',
+      target: { id: 'correction', active: true },
+      source: { kind: 'classifier' as const, evidenceRef: 'marker:real-event-1' },
+      verdict: 'negative' as const,
+      detection: { detectionKey: 'real-event-1', hostKind: 'openclaw', recalled: true, storeRevision: 1, attribution: [{ cueId: 'wrong road', start: 4, end: 14 }] },
+    };
+    expect(recordCueFeedback(event)).toMatchObject({ ok: true, changed: true, outcome: 'fp' });
+    expect(recordCueFeedback(event)).toMatchObject({ ok: true, changed: false });
+    const stats = readCueFeedbackStats({ workspaceDir, domain: 'owner_correction', targetId: 'correction' });
+    expect(stats.ok && stats.stats.counts).toMatchObject({ tp: 0, fp: 1 });
+    expect(stats.ok && stats.stats.cues['wrong road']).toEqual({ tp: 0, fp: 1, exposure: 1 });
+    expect(fs.readFileSync(filename, 'utf8')).toBe(beforeEvent);
+    expect(reopened.find('wrong road')).toEqual(before[0]);
   });
 });

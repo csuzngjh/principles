@@ -4,7 +4,7 @@
  *
  * The host's Stage-1 output carries the §3.1 candidates AND the candidate-only
  * routing: every valid hit is a confirmation candidate (the classifier is
- * called for each), per-word feedback reports the matched terms on the judge's
+ * called for each), event feedback reports the attributed spans on the judge's
  * verdict, and the session STRONG limiter still gates confirmed STRONG
  * emissions. The pre-switch "routing is unchanged" contract is retired by the
  * switch; its history lives in PR #3151 / #3158.
@@ -64,14 +64,13 @@ afterEach(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-type CueFeedback = (terms: readonly string[], wasCorrection: boolean) => void;
+type CueFeedback = (delivery: CueVerdictDelivery) => void;
 
 type QueuedDetection = CueVerdictDelivery['detection'];
 
 function makeHost(
   storeOverride: UnifiedKeywordStore,
   classifier: SignalLlmClassifier | null,
-  feedback?: CueFeedback,
   verdictRecorder?: (delivery: CueVerdictDelivery) => void,
   detectionRecorder?: (recorded: { sessionId: string; userTurnRowid: number; occurrenceId: string; detection: NonNullable<QueuedDetection> }) => void,
 ) {
@@ -87,7 +86,6 @@ function makeHost(
     config,
     isAutoPainAuthorized: () => true,
     llmClassifier: classifier,
-    ...(feedback ? { cueFeedbackRecorder: feedback } : {}),
     ...(verdictRecorder ? { cueVerdictRecorder: verdictRecorder } : {}),
     ...(detectionRecorder ? { cueDetectionRecorder: detectionRecorder } : {}),
   });
@@ -108,13 +106,13 @@ describe('§3.1 candidates ride along; routing is candidate-only post-switch (§
     const { host, recordUserTurn, enqueueSignalConfirmation } = makeHost(store, classifier, feedback);
 
     // 1. Nested high phrase → §6.2.2: it is a candidate now — one confirmation
-    //    call (negative verdict here), per-word feedback reports every matched
+    //    call (negative verdict here), event feedback reports the longest attributed
     //    term, and Stage-1 no longer claims a STRONG correction.
     host.detectSync('Please try again', 'sess-2a', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
     expect(classifier).toHaveBeenCalledTimes(1);
     expect(feedback).toHaveBeenCalledTimes(1);
-    expect(feedback).toHaveBeenCalledWith(['again', 'try again', 'please try again'], false);
+    expect(feedback.mock.calls[0][0]).toMatchObject({ sessionId: 'sess-2a', userTurnRowid: 101, occurrenceId: '1', verdict: 'negative', detection: { attribution: [{ cueId: 'please try again', start: 0, end: 16 }] } });
     expect(recordUserTurn).toHaveBeenLastCalledWith(expect.objectContaining({
       correctionDetected: false,
       correctionCue: 'again, try again, please try again',
@@ -125,17 +123,18 @@ describe('§3.1 candidates ride along; routing is candidate-only post-switch (§
     await settle();
     expect(classifier).toHaveBeenCalledTimes(2);
     expect(feedback).toHaveBeenCalledTimes(2);
-    expect(feedback).toHaveBeenLastCalledWith(['again', 'try again'], false);
+    expect(feedback.mock.calls[1][0]).toMatchObject({ sessionId: 'sess-2a', userTurnRowid: 101, occurrenceId: '2', verdict: 'negative', detection: { attribution: [{ cueId: 'try again', start: 0, end: 9 }, { cueId: 'again', start: 11, end: 16 }] } });
     expect(recordUserTurn).toHaveBeenLastCalledWith(expect.objectContaining({
       correctionDetected: false,
       correctionCue: 'again, try again',
     }));
 
-    // 3. Zero-hit → one discovery call; nothing to feed back, nothing queued.
+    // 3. Zero-hit → one discovery call; one negative verdict with no attributed cue, nothing queued.
     host.detectSync('请帮我修复 PR', 'sess-2a', 'user', { captureAuthorized: true, turnIndex: 3 });
     await settle();
     expect(classifier).toHaveBeenCalledTimes(3);
-    expect(feedback).toHaveBeenCalledTimes(2);
+    expect(feedback).toHaveBeenCalledTimes(3);
+    expect(feedback.mock.calls[2][0]).toMatchObject({ sessionId: 'sess-2a', userTurnRowid: 101, occurrenceId: '3', verdict: 'negative', detection: { recalled: false, attribution: [] } });
     expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
   });
 
@@ -159,13 +158,13 @@ describe('§3.1 candidates ride along; routing is candidate-only post-switch (§
     host.detectSync('the wrong file again', 'sess-2a-b', 'user', { captureAuthorized: true, turnIndex: 2 });
     await settle();
     expect(classifier).toHaveBeenCalledTimes(2);
-    expect(feedback).toHaveBeenLastCalledWith(['again', 'wrong file'], true);
+    expect(feedback.mock.calls[1][0]).toMatchObject({ sessionId: 'sess-2a-b', userTurnRowid: 101, occurrenceId: '2', verdict: 'positive', detection: { attribution: [{ cueId: 'wrong file', start: 4, end: 14 }, { cueId: 'again', start: 15, end: 20 }] } });
   });
 
   it('2B · the realtime verdict reaches the shared feedback path with the facts of the ORIGINAL scan', async () => {
     const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
     const verdicts: CueVerdictDelivery[] = [];
-    const { host } = makeHost(store, classifier, undefined, (delivery) => { verdicts.push(delivery); });
+    const { host } = makeHost(store, classifier, (delivery) => { verdicts.push(delivery); });
 
     host.detectSync('try again. again', 'sess-2b', 'user', { captureAuthorized: true, turnIndex: 7 });
     await settle();
@@ -201,7 +200,7 @@ describe('§3.1 candidates ride along; routing is candidate-only post-switch (§
     ]);
   });
 
-  it('2B · a verdict without a persisted turn row carries no row id (nothing to bind to)', async () => {
+  it('2B · a verdict without a persisted row is not delivered', async () => {
     const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
     const verdicts: CueVerdictDelivery[] = [];
     const wctx = {
@@ -215,15 +214,14 @@ describe('§3.1 candidates ride along; routing is candidate-only post-switch (§
     });
     host.detectSync('again and again', 'sess-2b', 'user', { captureAuthorized: true, turnIndex: 9 });
     await settle();
-    expect(verdicts).toHaveLength(1);
-    expect(verdicts[0]?.userTurnRowid).toBeUndefined();
+    expect(verdicts).toEqual([]);
   });
 
   it('2B · a candidate queued for batch confirmation records the facts of the original scan (no verdict yet)', async () => {
     const verdicts: CueVerdictDelivery[] = [];
     const recorded: Array<{ sessionId: string; userTurnRowid: number; occurrenceId: string; detection: NonNullable<QueuedDetection> }> = [];
     // LLM unavailable: the ambiguous candidate takes the durable batch queue.
-    const { host, enqueueSignalConfirmation } = makeHost(store, null, undefined, (d) => { verdicts.push(d); }, (r) => { recorded.push(r); });
+    const { host, enqueueSignalConfirmation } = makeHost(store, null, (d) => { verdicts.push(d); }, (r) => { recorded.push(r); });
     host.detectSync('try again. again', 'sess-queue', 'user', { captureAuthorized: true, turnIndex: 11 });
     await settle();
     expect(enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
@@ -239,7 +237,7 @@ describe('§3.1 candidates ride along; routing is candidate-only post-switch (§
   it('2B · a batch confirmation verdict travels by the original identity only (facts were recorded at enqueue)', async () => {
     const verdicts: CueVerdictDelivery[] = [];
     const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
-    const { host } = makeHost(store, classifier, undefined, (d) => { verdicts.push(d); });
+    const { host } = makeHost(store, classifier, (d) => { verdicts.push(d); });
     const outcome = await host.confirmPendingSignal({
       sessionId: 'sess-batch', userTurnRowid: 101, occurrenceId: '12', excerpt: 'again and again',
       terms: ['again'], termsVerified: true,
