@@ -30,6 +30,7 @@ vi.mock('../../src/resolve-workspace.js', () => ({
 }));
 
 import { handlePrinciplesEffectiveness } from '../../src/commands/principles-effectiveness.js';
+import { unavailableFollowUp } from '../../../principles-core/src/runtime/rule-policy-follow-up.js';
 import type { PrincipleEffectivenessReport } from '@principles/core/runtime';
 
 const P1 = '11111111-1111-4111-8111-111111111111';
@@ -39,6 +40,7 @@ function reportWithStatus(status: PrincipleEffectivenessReport['status']): Princ
   return {
     schemaVersion: 'pd.principle-effectiveness.v1',
     readOnly: true,
+    followUp: unavailableFollowUp('independent_task_scope_unavailable'),
     status,
     ...(status === 'degraded' ? { reason: 'partial_sources', nextAction: 'read missingEvidence' } : {}),
     ...(status !== 'ok' && status !== 'degraded' ? { reason: status, nextAction: 'fix the source' } : {}),

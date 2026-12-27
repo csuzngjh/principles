@@ -66,6 +66,7 @@
  * belongs to the CLI, not to this read model.)
  */
 import * as fs from 'fs';
+import { readRulePolicyFollowUp, unavailableFollowUp } from './rule-policy-follow-up.js';
 import * as path from 'path';
 import { readLedgerState } from '../principle-tree-ledger.js';
 import { resolvePrincipleFromArtifact } from './activation/prompt-activation-reader-contract.js';
@@ -159,6 +160,7 @@ export interface SameAnchorRecurrenceItem {
 }
 
 export interface PrincipleEffectivenessReport {
+  readonly followUp: ReturnType<typeof readRulePolicyFollowUp>;
   readonly schemaVersion: typeof PRINCIPLE_EFFECTIVENESS_SCHEMA_VERSION;
   readonly readOnly: true;
   readonly status: PrincipleEffectivenessStatus;
@@ -370,6 +372,7 @@ function earlyReport(input: {
   return {
     schemaVersion: PRINCIPLE_EFFECTIVENESS_SCHEMA_VERSION,
     readOnly: true,
+    followUp: unavailableFollowUp(input.reason),
     status: input.status,
     reason: input.reason,
     nextAction: input.nextAction,
@@ -778,6 +781,7 @@ function readPainTimes(trajectoryDb: TrajectoryDb | null, painIds: readonly stri
 // ── report assembly ─────────────────────────────────────────────────────────
 
 function assembleReport(input: {
+  followUp: PrincipleEffectivenessReport['followUp'];
   principleId: string;
   sources: PrincipleEffectivenessReport['sources'];
   activations: ActivationsLane;
@@ -876,6 +880,7 @@ function assembleReport(input: {
   return {
     schemaVersion: PRINCIPLE_EFFECTIVENESS_SCHEMA_VERSION,
     readOnly: true,
+    followUp: input.followUp,
     status,
     ...(status === 'degraded' ? { reason: 'partial_sources' } : {}),
     ...(status === 'degraded'
@@ -1104,6 +1109,7 @@ export async function readPrincipleEffectiveness(workspaceDir: string, principle
 
     try {
       return assembleReport({
+        followUp: readRulePolicyFollowUp(trajectoryDb, stateManager.connection.getDb(), { workspace: workspaceDir, principleId }),
         principleId,
         sources: { ledger, stateDb, trajectoryDb: trajectory },
         activations,

@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { insertOwnerActivationDecisionRow, selectInheritableEnforcementJson } from './owner-activation-decision-row.js';
 import { assertActivationDecisionAuthorized } from './activation-transitions.js';
 import { assertEnforcementExecutable, PolicyEnforcementRefusedError, readArtifactEnforcementConstraint } from './policy-enforcement-binding.js';
-import type { PolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
+import { checkPolicyEnforcementCompatibility, type PolicyEnforcementHost, type PolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
 
 type Authentication = ActivationDecisionRecord['authentication'];
 type CredentialAuthentication = Extract<Authentication, { credentialId: string }>;
@@ -243,6 +243,28 @@ function mapDecision(row: unknown): ActivationDecisionRecord {
     ...(enforcementJson !== null ? { enforcement: parseStoredEnforcement(enforcementJson) } : {}),
     decidedAt: requiredString(row, 'decided_at'),
   };
+}
+
+function retireChallengers(db: ActivationDb, source: { previousPolicy: PolicyIdentity; artifactId: string; exceptId: string }, decision: ActivationDecisionRecord): void {
+  const { previousPolicy, artifactId, exceptId } = source;
+  for (const trial of listActiveChallengerIdentities(db)) {
+    if (trial.activationId === exceptId || trial.trialDigest === null
+      || trial.identity.sourceArtifactId !== artifactId || !samePolicyLineage(previousPolicy, trial.identity)
+      || readChallengerSource(db, trial.identity, trial.startSequence) !== 'retired') continue;
+    // System-initiated lifecycle row, same attribution as the trial's
+    // start: the Owner decided to promote a replacement, not to end
+    // this trial. The link to the Owner decision stays in decision_id
+    // and the note.
+    db.prepare(`
+      INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest,
+        decision, principal_kind, owner_id, policy_version, authentication_method, credential_id, reason_code, note, decided_at)
+      VALUES (?, 'activation', ?, ?, ?, 'supersede', 'system_safety', NULL, 'rule-policy-challenger-trial-v1', 'system', NULL, 'challenger_source_superseded', ?, ?)
+    `).run(`${decision.decisionId}:end-challenger:${trial.activationId}`, trial.activationId, trial.artifactId,
+      trial.trialDigest,
+      `Trial baseline retired by Owner decision ${decision.decisionId}.`, decision.decidedAt);
+    db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
+      .run(decision.decidedAt, trial.activationId);
+  }
 }
 
 export class SqliteActivationSafetyStore {
@@ -556,7 +578,10 @@ export class SqliteActivationSafetyStore {
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* best effort */ } throw error; }
   }
 
-  async recoverToShadow(decision: ActivationDecisionRecord, input: { expectedControlVersion: number; newActivationId: string; idempotencyKey: string }): Promise<{ sourceActivationId: string; shadowActivationId: string; decisionId: string }> {
+  async recoverToShadow(decision: ActivationDecisionRecord, input: { expectedControlVersion: number; newActivationId: string; idempotencyKey: string;
+    repair?: { confirmed: boolean; artifactId: string; artifactDigest: string; hostKind: string;
+      resolveHost: () => (PolicyEnforcementHost & { kind: string }) | null };
+  }): Promise<{ sourceActivationId: string; shadowActivationId: string; decisionId: string }> {
     if (decision.subject.kind !== 'activation' || decision.decision !== 'recover_to_shadow'
       || decision.principal.kind !== 'configured_owner' || !isConsoleOwnerAuthentication(decision.authentication)) {
       throw new Error('recoverToShadow requires authenticated configured_owner recovery decision');
@@ -589,10 +614,46 @@ export class SqliteActivationSafetyStore {
       )) {
         throw new Error('machine_source_rule_evidence_not_current');
       }
-      // The reason code selects the whole transition. `restart_shadow_observation` closes a
-      // still-active shadow activation whose evidence window can no longer be reconstructed
-      // and opens a fresh one; every other recovery keeps requiring one safety-isolated live
-      // activation, and neither path can stand in for the other.
+      const repairLive = decision.reasonCode === 'repair_incompatible_live';
+      let childKey = `recovery:${subject.activationId}:${input.idempotencyKey}`;
+      if (repairLive) {
+        const proof = input.repair;
+        if (!proof || proof.confirmed !== true || proof.artifactId !== subject.artifactId
+          || proof.artifactDigest !== subject.artifactDigest || !decision.enforcement || !explicitEnforcementJson
+          || !isPiArtifactRow(current) || current.validation_status !== 'validated'
+          || computeArtifactDigest(mapPiArtifactRow(current)) !== subject.artifactDigest) {
+          throw new Error('Live repair requires exactly one confirmed current artifact and explicit level');
+        }
+        childKey = JSON.stringify(['repair', subject.activationId, input.idempotencyKey, input.expectedControlVersion, proof.hostKind]);
+        const replay: unknown = db.prepare(`
+          SELECT d.*, a.activation_id AS child FROM activation_decisions d
+          LEFT JOIN activations a ON a.idempotency_key = ? AND a.artifact_id = d.artifact_id
+          WHERE d.idempotency_key = ?
+        `).get(childKey, input.idempotencyKey);
+        if (isRecord(replay)) {
+          if (replay.activation_id !== subject.activationId || replay.artifact_id !== subject.artifactId
+            || replay.artifact_digest !== subject.artifactDigest || replay.owner_id !== principal.ownerId
+            || replay.credential_id !== authentication.credentialId || replay.authentication_method !== authentication.method
+            || replay.operator_id !== (decision.operator?.operatorId ?? null)
+            || replay.reason_code !== decision.reasonCode || replay.decision !== 'recover_to_shadow'
+            || replay.note !== decision.note || replay.enforcement_json !== explicitEnforcementJson
+            || typeof replay.child !== 'string') throw new Error('idempotency_conflict: live repair');
+          return { sourceActivationId: subject.activationId, shadowActivationId: replay.child, decisionId: requiredString(replay, 'decision_id') };
+        }
+        const host = proof.resolveHost();
+        const constraint = readArtifactEnforcementConstraint(db, subject.artifactId);
+        const approval: unknown = db.prepare(`SELECT * FROM activation_decisions
+          WHERE activation_id = ? AND principal_kind = 'configured_owner'
+          ORDER BY decided_at DESC, rowid DESC LIMIT 1`).get(subject.activationId);
+        if (!host || host.kind !== proof.hostKind || !constraint || !isRecord(approval)
+          || approval.decision !== 'promote_live' || approval.artifact_id !== subject.artifactId
+          || approval.artifact_digest !== subject.artifactDigest || approval.owner_id !== principal.ownerId
+          || typeof approval.enforcement_json !== 'string'
+          || checkPolicyEnforcementCompatibility(parseStoredEnforcement(approval.enforcement_json).start, constraint.appliesTo, host).ok
+          || !checkPolicyEnforcementCompatibility(decision.enforcement.start, constraint.appliesTo, host).ok) {
+          throw new Error('Live repair requires exactly one incompatible approved level on the reviewed host');
+        }
+      }
       const restartShadow = decision.reasonCode === 'restart_shadow_observation';
       const source: unknown = db.prepare(
         restartShadow
@@ -600,19 +661,18 @@ export class SqliteActivationSafetyStore {
           : `SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`,
       ).get(subject.activationId, subject.artifactId);
       if (!isRecord(source) || requiredString(source, 'artifact_id') !== subject.artifactId) {
+        if (repairLive) throw new Error('Live repair requires exactly one active Live binding');
         throw new Error(restartShadow
           ? `Shadow observation restart requires exactly one active shadow activation: ${subject.activationId}`
           : `Recovery requires one isolated live activation: ${subject.activationId}`);
       }
       const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(subject.activationId);
-      // A shadow activation is created `eligible` and only promotion changes its control row, so a
-      // restartable source is always `eligible`; a recoverable live one is always `safety_isolated`.
-      // Both messages name the clauses the Console route maps to 409 so a stale review is refreshed.
-      const expectedEnforcement = restartShadow ? 'eligible' : 'safety_isolated';
+      // Only the verified mismatch above permits an eligible Live source.
+      const expectedEnforcement = restartShadow || repairLive ? 'eligible' : 'safety_isolated';
       if (!isRecord(control) || control.enforcement !== expectedEnforcement || control.version !== input.expectedControlVersion) {
         throw new Error(restartShadow
           ? `Shadow observation restart expected version ${input.expectedControlVersion}`
-          : `Recovery expected isolated control version ${input.expectedControlVersion}`);
+          : `Recovery expected version ${input.expectedControlVersion}`);
       }
       assertActivationDecisionAuthorized(decision);
       // SPEC-003 F4 / OD-3: inherit Owner-approved enforcement_json from source activation so
@@ -632,8 +692,12 @@ export class SqliteActivationSafetyStore {
         .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, boundEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
         .run(decision.decidedAt, subject.activationId);
+      if (repairLive && isPiArtifactRow(current)) {
+        const identity = readPolicyIdentity(current.content_json);
+        if (identity) retireChallengers(db, { previousPolicy: identity, artifactId: subject.artifactId, exceptId: subject.activationId }, decision);
+      }
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at) VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)`)
-        .run(input.newActivationId, `recovery:${subject.activationId}:${input.idempotencyKey}`, subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
+        .run(input.newActivationId, childKey, subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
       db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, 'eligible', NULL, 1, ?)`).run(input.newActivationId, decision.decidedAt);
       insertOwnerActivationDecisionRow(db, {
         decisionId: `${decision.decisionId}:shadow`,
@@ -959,24 +1023,7 @@ export class SqliteActivationSafetyStore {
           db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`).run(decision.decidedAt, oldActivationId);
           const previousPolicy = readPolicyIdentity(oldArtifact.contentJson);
           if (previousPolicy !== null && currentArtifact !== null && samePolicyLineage(previousPolicy, readPolicyIdentity(currentArtifact.contentJson))) {
-            for (const trial of listActiveChallengerIdentities(db)) {
-              if (trial.activationId === boundSubject.activationId || trial.trialDigest === null
-                || trial.identity.sourceArtifactId !== oldArtifact.artifactId || !samePolicyLineage(previousPolicy, trial.identity)
-                || readChallengerSource(db, trial.identity, trial.startSequence) !== 'retired') continue;
-              // System-initiated lifecycle row, same attribution as the trial's
-              // start: the Owner decided to promote a replacement, not to end
-              // this trial. The link to the Owner decision stays in decision_id
-              // and the note.
-              db.prepare(`
-                INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest,
-                  decision, principal_kind, owner_id, policy_version, authentication_method, credential_id, reason_code, note, decided_at)
-                VALUES (?, 'activation', ?, ?, ?, 'supersede', 'system_safety', NULL, 'rule-policy-challenger-trial-v1', 'system', NULL, 'challenger_source_superseded', ?, ?)
-              `).run(`${decision.decisionId}:end-challenger:${trial.activationId}`, trial.activationId, trial.artifactId,
-                trial.trialDigest,
-                `Trial baseline retired by Owner decision ${decision.decisionId}.`, decision.decidedAt);
-              db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
-                .run(decision.decidedAt, trial.activationId);
-            }
+            retireChallengers(db, { previousPolicy, artifactId: oldArtifact.artifactId, exceptId: boundSubject.activationId }, decision);
           }
         }
       }

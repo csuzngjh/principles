@@ -8,7 +8,7 @@
  *
  * Covers:
  *   - the `effectiveness` subcommand exists under `principles`
- *   - its option surface is exactly --principle-id, -w/--workspace, --json
+ *   - its option surface is exactly --principle-id, -w/--workspace, --json, --follow-up
  *     (the SPEC's Phase 5 non-goal "no new CLI arguments" is honoured by
  *     reusing option names that already exist on sibling commands)
  *   - --no-json, --dry-run, --confirm and --days are NOT registered
@@ -75,10 +75,10 @@ describe('pd principles effectiveness — registration and flag wiring (CLI gate
     expect(principles.commands.map((c) => c.name())).toEqual(['stats', 'effectiveness', 'list', 'show']);
   });
 
-  it('exposes exactly --principle-id, -w/--workspace and --json — no other option', () => {
+  it('exposes exactly --follow-up, --principle-id, -w/--workspace and --json — no other option', () => {
     const cmd = findEffectiveness(freshProgram());
     const longFlags = cmd?.options.map((o) => o.long).sort();
-    expect(longFlags).toEqual(['--json', '--principle-id', '--workspace']);
+    expect(longFlags).toEqual(['--follow-up', '--json', '--principle-id', '--workspace']);
   });
 
   it('registers -w as the shorthand of --workspace', () => {
