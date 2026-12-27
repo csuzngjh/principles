@@ -565,7 +565,9 @@ describe('RulePolicyConsoleModel Pass B: exempt prefixes, decision linkage, degr
 
     const ledgerSpy = vi.spyOn(principleTreeLedger, 'readLedgerState').mockReturnValueOnce({
       ledger: { trainingStore: {}, tree: { version: 1, nodes: {}, principles: {}, rootIds: [] } } as never,
-      availability: { status: 'unreadable', reason: 'ledger_corrupt_test' } as never,
+      // Shaped as the real `SqliteLedgerAvailability` unreadable variant (`problem`): a mock with a
+      // field the production type never carries would pass here while production loses the reason.
+      availability: { status: 'unreadable', problem: 'ledger_corrupt_test' },
     });
     const trajectorySpy = vi.spyOn(hostRuntime, 'readPolicyReplayTrajectoryRows');
     try {

@@ -611,10 +611,9 @@ export class RulePolicyConsoleModel {
     try {
       const ledgerResult = readLedgerState(path.join(workspaceDir, '.state'), connection);
       if (ledgerResult.availability.status === 'unreadable') {
-        const reason = 'reason' in ledgerResult.availability && typeof ledgerResult.availability.reason === 'string'
-          ? boundedText(ledgerResult.availability.reason)
-          : 'principle_ledger_unreadable';
-        return { available: false, byId, unavailableReason: reason };
+        // The unreadable availability carries `problem`; keep the generic label only for an empty one.
+        const problem = boundedText(ledgerResult.availability.problem);
+        return { available: false, byId, unavailableReason: problem === '' ? 'principle_ledger_unreadable' : problem };
       }
       for (const [id, principle] of Object.entries(ledgerResult.ledger.tree.principles)) {
         const title = typeof principle.text === 'string' ? extractPrincipleTitle(principle.text) : null;
