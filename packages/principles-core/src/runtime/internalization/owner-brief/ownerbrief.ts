@@ -979,24 +979,30 @@ export function validateBriefOutput(out: unknown, input: ValidatorInput, G: Comp
   }
 
   // Check concrete facts against the specific cited rows, never the draft itself.
-  const unsupported = (text: string, source: string) => {
-    const numbers = new Set(source.match(/\d+(?:\.\d+)?(?:天|次|周|个月|年|小时|分钟|秒|%|条)?/g));
-    return (text.match(/\d+(?:\.\d+)?(?:天|次|周|个月|年|小时|分钟|秒|%|条)?/g) ?? []).some(n => !numbers.has(n))
+  // Horizontal typography between a number and its existing recognized unit is
+  // not a fact change; compare identical numeric/unit tokens on both sides.
+  const numericFacts = (text: string) => (text.match(/\d+(?:\.\d+)?(?:[ \t\u00a0\u3000]*(?:天|次|周|个月|年|小时|分钟|秒|%|条))?/g) ?? [])
+    .map(token => token.replace(/[ \t\u00a0\u3000]/g, ''));
+  const unsupported = (text: string, sourceTexts: readonly string[]) => {
+    const source = sourceTexts.join(' ');
+    // Do not construct a number/unit pair across two separate evidence rows.
+    const numbers = new Set(sourceTexts.flatMap(numericFacts));
+    return numericFacts(text).some(n => !numbers.has(n))
       || /应是记录有误|记录有误|已经生效|必须拦截|绝不会/.test(text) && !source.includes(text)
       || /不可申辩|不能申辩/.test(source) && /可以申辩|允许申辩/.test(text);
   };
   o.risks.forEach((risk,i) => {
-    const cited = input.risks.filter(r => risk.from.includes(r.handle)).map(r => r.text).join(' ');
+    const cited = input.risks.filter(r => risk.from.includes(r.handle)).map(r => r.text);
     if (unsupported(risk.text,cited)) E('S19', 'risks[' + i + ']', '风险中的具体判断或数值没有对应出处');
   });
   const sources = [input.principle.statement, input.principle.expectedBehavior, ...input.evidence.map(e => e.text), ...input.risks.map(r => r.text)];
   o.unknowns.forEach((text,i) => {
     const noReview = !f.evaluatorApplies && /没有自动评审|没有评审|不适用自动评审/.test(text);
     if ((!input.principle.nonApplicability && /尚未记录.*不适用|未.*说明.*例外/.test(text) && !/\d/.test(text)) || (!f.evaluatorApplies && claimsReviewPending(text))) return;
-    if (unsupported(text,sources.join(' ')) || (!noReview && !anchorOverlap(text,sources,G).shared)) E('S19', 'unknowns[' + i + ']', '未知项没有对应依据');
+    if (unsupported(text,sources) || (!noReview && !anchorOverlap(text,sources,G).shared)) E('S19', 'unknowns[' + i + ']', '未知项没有对应依据');
   });
   o.points.forEach((point,i) => {
-    if (unsupported(point.text,input.evidence.filter(e => point.evidence.includes(e.handle)).map(e => e.text).join(' '))) E('S19', 'points[' + i + ']', '要点与原文的具体事实不符');
+    if (unsupported(point.text,input.evidence.filter(e => point.evidence.includes(e.handle)).map(e => e.text))) E('S19', 'points[' + i + ']', '要点与原文的具体事实不符');
   });
   // S10 采用后的说法不得与通道事实矛盾
   const afterClean = o.afterAdoption.replace(/不会强制拦截|不强制拦截|不会拦截|不拦截|不会强制/g, '');
