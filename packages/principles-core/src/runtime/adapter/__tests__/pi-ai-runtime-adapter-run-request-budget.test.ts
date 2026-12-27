@@ -53,6 +53,7 @@ vi.mock('../pi-ai-http-transport.js', async (importActual) => {
 });
 
 import { PiAiRuntimeAdapter } from '../pi-ai-runtime-adapter.js';
+import { buildDreamerProtocolInstruction } from '../../internalization/dreamer-prompt-builder.js';
 import { buildRootCauseProtocolInstruction } from '../../diagnostician/rootcause-prompt-builder.js';
 import {
   LearningLabActorActionV1Schema,
@@ -151,8 +152,11 @@ describe('S6 characterization — one request per successful path', () => {
     const raw = { candidates: [{candidateIndex:0, badDecision:'ignored evidence', betterDecision:'verify the evidence', rationale:'avoid speculation', confidence:.8, riskLevel:'low', strategicPerspective:'verification'}], contextRefs:['fixture-ref'] };
     wire.handler = () => sseToolCallResponse('record_dreamer_output', JSON.stringify(raw));
     const { adapter } = makeAdapter({outputPathStrategy:'tool_call_first'});
-    const handle = await adapter.startRun(makeInput({outputSchemaRef:'dreamer-output',agentSpec:{agentId:'dreamer',schemaVersion:'v1'}}));
+    const handle = await adapter.startRun(makeInput({systemPrompt:buildDreamerProtocolInstruction(),outputSchemaRef:'dreamer-output',agentSpec:{agentId:'dreamer',schemaVersion:'v1'}}));
     expect(wire.requests).toHaveLength(1);
+    expect(wire.requests[0]?.body.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      content: expect.stringContaining('MODEL OUTPUT CONTRACT (V2.2) — omit valid, taskId, generatedAt and sourcePainId (runner-owned):'),
+    })]));
     expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(raw);
   });
 
