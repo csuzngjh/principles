@@ -154,3 +154,76 @@ describe('standalone ledger maintenance lifecycle', () => {
     expect(scanLegacyLedgerWriters({rows: () => rows, selfPid:1})).toEqual({ok:true,writerPids:[2,3,4,6]});
   });
 });
+
+import {SqliteConnection} from '../../principles-core/src/runtime/store/sqlite-connection.js';
+import * as schemaUpgrade from '../../principles-core/src/runtime/store/offline-state-schema-upgrade.js';
+
+function multiWorkspaceFixture() {
+  const pdHome=workspace(), workspaces=[workspace(),workspace(),workspace()];
+  const sources=workspaces.map(w => writeOldLedger(w,canonical));
+  for (const w of workspaces) {
+    const c=new SqliteConnection(w);const db=c.getDb();
+    db.exec("UPDATE schema_version SET version='004'; CREATE TABLE migration_fixture(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO migration_fixture VALUES(1,'retained');");
+    c.close();
+  }
+  let enabled=true, failConfirm=false;
+  const ports={
+    async scheduler(op: 'status'|'disable'|'enable') {
+      if(op==='disable') enabled=false;
+      if(op==='enable') enabled=true;
+      return {ok:true,registered:true,enabled};
+    },
+    scan(){return {ok:true,writerPids:[]};},
+    migrate(w:string,mode:'dry-run'|'confirmOffline') {
+      if(failConfirm && mode==='confirmOffline' && w===workspaces[1]) throw new Error('fixture cutover failure');
+      return cutoverOfflinePrincipleLedger(w,mode);
+    },
+  };
+  return {pdHome,workspaces,sources, make:()=>new LegacyLedgerMaintenance(pdHome,workspaces,{...ports,schemaWorkspaces:workspaces}), enabled:()=>enabled, failConfirm:()=>{failConfirm=true;}, recover:()=>{failConfirm=false;}};
+}
+describe('schema-to-ledger standalone multi-workspace migration',()=>{
+  it('discovers existing 004 even with no JSON and no manual repair',()=>{
+    const w=workspace(); const c=new SqliteConnection(w); c.getDb().exec("UPDATE schema_version SET version='004'");c.close();
+    expect(inspectLegacyLedgerUpgrade({workspaceDir:w,manifest:{workspaces:[]},bindings:[]})).toMatchObject({ok:false,pendingWorkspaces:[],workspaces:[w],scopeVerified:true});
+  });
+  it('updates all existing state DBs before JSON cutover; keeps JSON through verified runtime commit',async()=>{
+    const f=multiWorkspaceFixture(), m=f.make(); await m.prepare();
+    await m.stageSchema(f.workspaces,schemaUpgrade);
+    for(const w of f.workspaces) expect(schemaUpgrade.inspectOfflineStateSchema(w)).toBe('current');
+    m.validateBeforeCommit();
+    for(const source of f.sources) expect(fs.readFileSync(source,'utf8')).toBe(canonical);
+    expect(f.enabled()).toBe(false);
+    m.markCommitIntent(); await m.completeAfterCommit();
+    for(const w of f.workspaces) {
+      expect(fs.readdirSync(path.join(w,'.pd')).filter(n=>n.startsWith('state.db.upgrade-004-'))).toEqual([]);
+      const c=new SqliteConnection(w);expect(c.getDb().prepare('SELECT value FROM migration_fixture').get()).toEqual({value:'retained'});c.close();
+    }
+    expect(f.sources.every(source=>!fs.existsSync(source))).toBe(true);expect(f.enabled()).toBe(true);
+  });
+  it('restores all three prior DBs if second schema migration fails and can retry',async()=>{
+    const f=multiWorkspaceFixture(), m=f.make();await m.prepare();
+    await expect(m.stageSchema(f.workspaces,{...schemaUpgrade,upgradeOfflineStateSchema(w:string){
+      if(w===f.workspaces[1])throw new Error('fixture second workspace failure');
+      return schemaUpgrade.upgradeOfflineStateSchema(w);
+    }})).rejects.toThrow('fixture second workspace failure');
+    expect(schemaUpgrade.inspectOfflineStateSchema(f.workspaces[0]!)).toBe('current');
+    expect(f.enabled()).toBe(false);
+    await m.rollbackSchema();await m.restoreScheduler();
+    for(const w of f.workspaces) {
+      expect(schemaUpgrade.inspectOfflineStateSchema(w)).toBe('new004');
+      expect(fs.readdirSync(path.join(w,'.pd')).filter(n=>n.startsWith('state.db.upgrade-004-'))).toEqual([]);
+    }
+    expect(f.sources.every(source=>fs.existsSync(source))).toBe(true);expect(f.enabled()).toBe(true);
+    const retry=f.make();await retry.prepare();await retry.stageSchema(f.workspaces,schemaUpgrade);retry.validateBeforeCommit();retry.markCommitIntent();await retry.completeAfterCommit();
+    expect(f.sources.every(source=>!fs.existsSync(source))).toBe(true);
+  });
+  it('never restores old schema on a postcommit cutover failure; forward retry finishes',async()=>{
+    const f=multiWorkspaceFixture(), m=f.make();await m.prepare();await m.stageSchema(f.workspaces,schemaUpgrade);m.validateBeforeCommit();m.markCommitIntent();f.failConfirm();
+    await expect(m.completeAfterCommit()).rejects.toThrow('fixture cutover failure');
+    expect(m.committed).toBe(true);expect(f.enabled()).toBe(false);
+    for(const w of f.workspaces) expect(schemaUpgrade.inspectOfflineStateSchema(w)).toBe('current');
+    expect(fs.existsSync(f.sources[1]!)).toBe(true);f.recover();
+    const retry=f.make();await retry.prepare();await retry.stageSchema(f.workspaces,schemaUpgrade);retry.validateBeforeCommit();retry.markCommitIntent();await retry.completeAfterCommit();
+    expect(f.sources.every(source=>!fs.existsSync(source))).toBe(true);expect(f.enabled()).toBe(true);
+  });
+});

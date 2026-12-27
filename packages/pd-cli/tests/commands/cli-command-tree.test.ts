@@ -72,8 +72,8 @@ describe('CLI command tree structure', () => {
   it('runtime init rebuild flag describes the incompatible schema-004 baseline repair contract', () => {
     const output = runPdHelp(['runtime', 'init', '--help']);
     expect(output).toContain('--rebuild-preserve-data');
-    expect(output).toContain('incompatible schema-004 state.db');
-    expect(output).toContain('import compatible rows');
+    expect(output).toContain('incompatible schema-004/005 state.db');
+    expect(output.replace(/\s+/g, ' ')).toContain('import compatible rows');
   });
 
   it('pruning subcommand list is read-only: report/explain/orphans, no review/rollback (2026-10-28 legacy pruning removal)', () => {

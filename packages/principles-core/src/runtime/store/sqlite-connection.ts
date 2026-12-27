@@ -2,8 +2,8 @@
  * SQLite connection factory for PD Runtime v2 state store.
  *
  * Clean-Slate schema authority: state.db has ONE baseline DDL. Existing
- * databases at any older baseline fail closed; no historical ALTER TABLE,
- * rename, or backfill path is retained.
+ * databases at any older baseline fail closed in normal runtime opens.
+ * Explicit one-time installer maintenance is separate from this reader.
  */
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
@@ -18,7 +18,7 @@ import { ensureSourceRulePrivateDraftSchema } from './candidate/sqlite-source-ru
 import { ensurePolicyPushbackSendsSchema } from './rule-policy/sqlite-decision-ledger-store.js';
 import { ensurePrincipleLedgerSchema } from './sqlite-principle-ledger-store.js';
 
-export const STATE_DB_SCHEMA_VERSION = '004';
+export const STATE_DB_SCHEMA_VERSION = '005';
 export const STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE = 'state_schema_baseline_incompatible';
 
 const STATE_DB_BASELINE_SCHEMA_SQL = `
@@ -743,13 +743,13 @@ CREATE TRIGGER IF NOT EXISTS tasks_preupgrade_lease_renewal_blocked
       END;
 `;
 
-function normalizeSchemaSql(sql: string): string {
+export function normalizeSchemaSql(sql: string): string {
   return sql.replace(/\s+/g, ' ').replace(/ IF NOT EXISTS/g, '').trim();
 }
 
 let expectedBaselineSql: Map<string, string> | null = null;
 
-function getExpectedStateBaselineSql(): Map<string, string> {
+export function getExpectedStateBaselineSql(): ReadonlyMap<string, string> {
   if (expectedBaselineSql) return expectedBaselineSql;
   const baseline = new Database(':memory:');
   try {

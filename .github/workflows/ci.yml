@@ -330,6 +330,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
@@ -344,6 +345,10 @@ jobs:
 
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
+
+      - name: Guard state schema version against baseline DDL drift
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-state-schema-baseline-version.mjs HEAD^1
 
       - name: Build
         working-directory: packages/principles-core

@@ -35,6 +35,26 @@ import { journalInstallerTransitionDegrading, installerJournalRecord } from './j
 import type { InstallerJournal } from './journal.js';
 import { readCanonicalRuntimeCohort, readPinnedRuntimeCohort, readInstalledRuntimeCohort, cohortsEqual, resolvePluginDataRoot } from '../installers/codex-host-installer.js';
 
+function runtimeInitFailure(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const stdout: unknown = Reflect.get(error, 'stdout');
+    if (typeof stdout === 'string' || Buffer.isBuffer(stdout)) {
+      try {
+        const parsed: unknown = JSON.parse(stdout.toString());
+        if (parsed && typeof parsed === 'object') {
+          const reason: unknown = Reflect.get(parsed, 'reason');
+          if (typeof reason === 'string') {
+            return reason.slice(0, 1000);
+          }
+        }
+      } catch { /* Fall back to the child-process diagnostic. */ }
+    }
+    const stderr: unknown = Reflect.get(error, 'stderr');
+    if ((typeof stderr === 'string' || Buffer.isBuffer(stderr)) && stderr.toString().trim()) return stderr.toString().trim().slice(0,1000);
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export interface InstallDeploymentRunState {
   consoleProcess: ChildProcess | null;
   unconfirmedProbeChildren: ChildProcess[];
@@ -62,7 +82,7 @@ export interface InstallRuntimeDeploymentContext {
   verification: VerificationResult;
   runState: InstallDeploymentRunState;
   killConsoleChild: () => Promise<ChildJoinResult | null>;
-  ledgerMaintenance?: { hosts: readonly string[]; beforeCommit(): Promise<void>; afterCommit(): Promise<void> };
+  ledgerMaintenance?: { hosts: readonly string[]; stageSchema(): Promise<void>; markCommitIntent(): void; beforeCommit(): Promise<void>; afterCommit(): Promise<void> };
 }
 
 export async function executeInstallRuntimeDeployment(context: InstallRuntimeDeploymentContext): Promise<InstallResult> {
@@ -229,6 +249,10 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   // is staged (nothing has been discarded yet; backups still hold the old one).
   journalInstallerTransitionDegrading(journal, journal.lastState, 'staged', 'runtime components installed');
 
+  // The new CLI and Console strictly read 005. Complete all known 004 schema
+  // upgrades under the stopped-writer contract before starting either process.
+  if (context.ledgerMaintenance) await context.ledgerMaintenance.stageSchema();
+
   if (spinner) updateProgress(spinner, stepIndex, 'Verifying pd-console...');
   const consoleVerify = await verifyConsole(options.workspaceDir);
   runState.unconfirmedProbeChildren.push(...consoleVerify.unconfirmedChildren);
@@ -307,8 +331,8 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   if (spinner) updateProgress(spinner, stepIndex, 'Initializing PD databases...');
   try {
     const pdCliEntry = path.join(getInstalledPdCliDir(), 'dist', 'index.js');
-    execFileSync(process.execPath, [pdCliEntry, 'runtime', 'init', '--confirm', '--workspace', options.workspaceDir], {
-      stdio: ['ignore', 'ignore', 'pipe'],
+    execFileSync(process.execPath, [pdCliEntry, 'runtime', 'init', '--confirm', '--json', '--workspace', options.workspaceDir], {
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       timeout: 30000,
       env: { ...process.env, PD_INVOCATION_SOURCE: 'installer' },
@@ -316,7 +340,8 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   } catch (err) {
     // rc-9: surface failure — do not silently swallow.
     // Non-fatal: the runtime-chain probe and runtime hooks will surface DB issues.
-    const initWarn = err instanceof Error ? err.message : String(err);
+    const initWarn = runtimeInitFailure(err);
+    if (context.ledgerMaintenance) throw new Error(`PD runtime initialization failed: ${initWarn}`, {cause: err});
     logger.warn(`pd runtime init failed (non-fatal): ${initWarn}`);
   }
   stepIndex++;
@@ -408,14 +433,14 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   if (codexWorkspaceDir !== undefined && codexWorkspaceRedirected && codexWorkspaceError === undefined) {
     try {
       const pdCliEntry = path.join(getInstalledPdCliDir(), 'dist', 'index.js');
-      execFileSync(process.execPath, [pdCliEntry, 'runtime', 'init', '--confirm', '--workspace', codexWorkspaceDir], {
-        stdio: ['ignore', 'ignore', 'pipe'],
+      execFileSync(process.execPath, [pdCliEntry, 'runtime', 'init', '--confirm', '--json', '--workspace', codexWorkspaceDir], {
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         timeout: 30000,
         env: { ...process.env, PD_INVOCATION_SOURCE: 'installer' },
       });
     } catch (err) {
-      codexWorkspaceError = `pd runtime init failed for redirected Codex workspace ${codexWorkspaceDir}: ${err instanceof Error ? err.message : String(err)}`;
+      codexWorkspaceError = `pd runtime init failed for redirected Codex workspace ${codexWorkspaceDir}: ${runtimeInitFailure(err)}`;
       logger.warn(`Host "codex" workspace initialization failed: ${codexWorkspaceError}`);
     }
   }
@@ -634,6 +659,11 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   // written — the new installation is fully activated (backups not yet
   // discarded, so a crash here still recovers via the backup).
   journalInstallerTransitionDegrading(journal, journal.lastState, 'activated', 'host installers completed; install manifest written');
+
+  // Persist the forward-only intent before the existing irreversible runtime
+  // retention/commit lane. No JSON cutover occurs until journal and identity
+  // are confirmed below.
+  if (context.ledgerMaintenance) context.ledgerMaintenance.markCommitIntent();
 
   // PRI-853 (SPEC §5 retention, §8 cleanup ordering): the just-superseded
   // runtime set is RETAINED as the supported previous release (rollback /

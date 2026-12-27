@@ -251,13 +251,13 @@ function columnNames(db: Database.Database, table: string): string[] {
   return rows.map((row) => row.name);
 }
 
-function isSchema004StateDb(dbPath: string): boolean {
+function isExplicitlyRebuildableStateDb(dbPath: string): boolean {
   if (!fs.existsSync(dbPath)) return false;
   const db = openSqliteDatabase(dbPath, { readonly: true });
   try {
     const versionRow: unknown = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get();
     if (versionRow === null || typeof versionRow !== 'object') return false;
-    return Reflect.get(versionRow, 'version') === '004';
+    return ['004', '005'].includes(String(Reflect.get(versionRow, 'version')));
   } catch {
     return false;
   } finally {
@@ -282,7 +282,7 @@ function hasIncompatibleCurrentBaseline(workspaceDir: string): boolean {
 }
 
 function shouldRebuildStateDb(workspaceDir: string, dbPath: string): boolean {
-  return isSchema004StateDb(dbPath) && hasIncompatibleCurrentBaseline(workspaceDir);
+  return isExplicitlyRebuildableStateDb(dbPath) && hasIncompatibleCurrentBaseline(workspaceDir);
 }
 
 function archiveLegacyStateDb(workspaceDir: string, dbPath: string): { backupPath: string; archivedPath: string } {
@@ -367,7 +367,7 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean, r
   let archivedLegacy: { backupPath: string; archivedPath: string } | null = null;
   if (confirm && rebuildPreserveData && shouldRebuildStateDb(resolvedWorkspace, stateDbPath)) {
     archivedLegacy = archiveLegacyStateDb(resolvedWorkspace, stateDbPath);
-    warnings.push(`state.db: archived incompatible schema-004 database to ${archivedLegacy.archivedPath}`);
+    warnings.push(`state.db: archived incompatible schema-004/005 database to ${archivedLegacy.archivedPath}`);
   }
   if (!confirm) {
     // dry-run: report what would be initialized without touching disk
@@ -431,7 +431,7 @@ export function buildRuntimeInitOutput(workspaceDir: string, confirm: boolean, r
         archivedPath: archivedLegacy.archivedPath,
         ...imported,
       };
-      warnings.push(`state.db: imported ${imported.copiedRows} row(s) across ${imported.copiedTables} table(s) from the archived schema-004 database`);
+      warnings.push(`state.db: imported ${imported.copiedRows} row(s) across ${imported.copiedTables} table(s) from the archived schema-004/005 database`);
     } catch (err) {
       restoreArchivedStateDb(stateDbPath, archivedLegacy.archivedPath);
       const reason = err instanceof Error ? err.message : String(err);

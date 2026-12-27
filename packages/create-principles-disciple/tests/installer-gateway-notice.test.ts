@@ -133,7 +133,7 @@ describe('install() — gateway restart failure rides the success result (PRI-72
     realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
     vi.mocked(fs.lstatSync).mockImplementation((value) => {
       const file = String(value);
-      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? realFs.lstatSync(file) as never : undefined as never;
+      return /(?:principle_training_state\.json|legacy-ledger-maintenance\.json|state\.db)$/.test(file) ? realFs.lstatSync(file) as never : undefined as never;
     });
     savedHome = process.env.HOME;
     savedUserProfile = process.env.USERPROFILE;

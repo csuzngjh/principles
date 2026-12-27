@@ -13,7 +13,7 @@ describe('SqliteConnection readonly clean-slate behavior', () => {
     writable.getDb();
     writable.close();
     const readonly = new SqliteConnection({ workspaceDir: dir, readonly: true });
-    expect(readonly.getSchemaVersion()).toBe('004');
+    expect(readonly.getSchemaVersion()).toBe('005');
     readonly.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -30,7 +30,7 @@ describe('SqliteConnection readonly clean-slate behavior', () => {
     const dir = workspace();
     const writable = new SqliteConnection({ workspaceDir: dir });
     writable.getDb();
-    expect(writable.getSchemaVersion()).toBe('004');
+    expect(writable.getSchemaVersion()).toBe('005');
     writable.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
