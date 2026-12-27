@@ -567,6 +567,25 @@ describe('SqliteModeDeclarationStore', () => {
       expectCorrupt(/declaration content failed validation/);
     });
 
+    it('a row written before the V2 cut (ModeDeclarationV1) is record_corrupt for the whole session, never a declaration (Clean-Slate cut, SPEC v0.4 §3.1)', () => {
+      // This pins the consequence of removing the V1 read path: a session that still holds such a
+      // row has no usable mode state until the session ends, and a V2 declaration appended to the
+      // same session does not repair it. Changing this is an Owner decision (AGENTS.md §2A.2).
+      store.declare(declareInput());
+      allowTamper();
+      const legacy = JSON.stringify({
+        acts: { scope: { inScope: ['src/a.ts'], outOfScope: ['everything else'] } },
+        mode: 'plan',
+        situation: { class: 'substantial', reason: 'written before the V2 cut' },
+        version: 1,
+      });
+      connection.getDb().prepare('UPDATE mode_declarations SET content_json = ?, content_digest = ?').run(legacy, sha256(legacy));
+      const error = storeError(() => store.listForSession('codex', projectDir, 'session-1'));
+      expect(error.code).toBe('record_corrupt');
+      expect(error.message).toMatch(/declaration content failed validation: .*decisionBasis: required field is missing/);
+      expect(error.message).toMatch(/version: must be 2/);
+    });
+
     it('throws when the stored text is not the canonical key-sorted form', () => {
       store.waive(waiveInput());
       allowTamper();

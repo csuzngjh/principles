@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateModeDeclarationV2 } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 const fake = vi.hoisted(() => ({
   stdout: '',
@@ -83,12 +84,17 @@ describe('probeCliModeDeclare', () => {
     expect(result).toEqual({ capabilityId: 'mode_declare', channel: 'cli', ok: true, workspaceMatched: true });
     const [call] = fake.calls;
     expect(call?.args.slice(0, 2)).toEqual(['mode', 'declare']);
-    expect(JSON.parse(call?.declarationAtSpawn ?? 'null')).toMatchObject({
-      version: 2,
-      mode: 'plan',
-      decisionBasis: { principles: [], rationale: 'Synthetic probe declaration: no PD principle grounds it and nothing is recorded.' },
-    });
     const project = call?.args[call.args.indexOf('--project') + 1] ?? '';
+    // The probe must send what `pd mode declare` accepts today. Judge the payload with the real
+    // validator instead of pinning a version literal: a stale literal here let a V1 payload
+    // through, the probe reported mode_declare unreachable and emergency_controls failed on
+    // every readiness evaluation.
+    const outcome = validateModeDeclarationV2(JSON.parse(call?.declarationAtSpawn ?? 'null') as unknown, {
+      projectRoot: project,
+      platform: process.platform,
+      requiredCustomCheckIds: undefined,
+    });
+    expect(outcome.ok ? [] : outcome.errors).toEqual([]);
     expect(project).not.toBe(WORKSPACE);
     expect(existsSync(project)).toBe(false);
   });
