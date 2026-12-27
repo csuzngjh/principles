@@ -312,7 +312,7 @@ describe('install() gateway lock pre-flight', () => {
     // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
     vi.mocked(fs.lstatSync).mockImplementation((value) => {
       const file = String(value);
-      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+      return /(?:principle_training_state\.json|legacy-ledger-maintenance\.json|state\.db)$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
     });
     const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
     const realPath = await vi.importActual<typeof import('node:path')>('node:path');
@@ -369,7 +369,7 @@ describe('install() gateway lock pre-flight', () => {
     // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
     vi.mocked(fs.lstatSync).mockImplementation((value) => {
       const file = String(value);
-      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+      return /(?:principle_training_state\.json|legacy-ledger-maintenance\.json|state\.db)$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
     });
       actualFs.rmSync(npmBundleFixtureDir, { recursive: true, force: true });
     }
@@ -479,6 +479,29 @@ describe('install() gateway lock pre-flight', () => {
     expect(stopOpenClawGateway).toHaveBeenCalledTimes(1);
     expect(restartOpenClawGateway).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(false);
+  });
+
+  it.each([
+    ['unreadable', '{broken'],
+    ['another live installer', JSON.stringify({ enabledBefore: true, committed: false, installerPid: process.ppid })],
+  ])('keeps a stopped Gateway closed when maintenance cannot claim the %s marker', async (_label, content) => {
+    const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const { getPdDir } = await import('../src/mvp-config.js');
+    const pdHome = getPdDir();
+    realFs.mkdirSync(pdHome, { recursive: true });
+    const marker = path.join(pdHome, 'legacy-ledger-maintenance.json');
+    realFs.writeFileSync(marker, content);
+    vi.mocked(checkOpenClawGateway).mockResolvedValue({ isRunning: true, port: 18789, pid: 33584 });
+    vi.mocked(stopOpenClawGateway).mockResolvedValue({ ok: true });
+    vi.mocked(restartOpenClawGateway).mockResolvedValue({ ok: true });
+    try {
+      const result = await install({ ...baseInstallOptions, stopGateway: true }, completeNpmBundlePluginDir(), { quiet: true });
+      expect(result.success).toBe(false);
+      expect(result.reason).toBe('legacy_ledger_maintenance_not_quiescent');
+      expect(stopOpenClawGateway).toHaveBeenCalledTimes(1);
+      expect(restartOpenClawGateway).not.toHaveBeenCalled();
+      expect(realFs.readFileSync(marker,'utf8')).toBe(content);
+    } finally { realFs.unlinkSync(marker); }
   });
 
   // PRI-726 failure isolation: a FAILED install is never wrapped in a
@@ -702,7 +725,7 @@ describe('install() failure-path honesty (CP-6) and workspace creation (CP-9)', 
     // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
     vi.mocked(fs.lstatSync).mockImplementation((value) => {
       const file = String(value);
-      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+      return /(?:principle_training_state\.json|legacy-ledger-maintenance\.json|state\.db)$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
     });
     realExistsSync = (p: string) => actualFs.existsSync(p);
     const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
@@ -743,7 +766,7 @@ describe('install() failure-path honesty (CP-6) and workspace creation (CP-9)', 
     // Legacy source/maintenance marker presence must reflect the real throwaway fixture.
     vi.mocked(fs.lstatSync).mockImplementation((value) => {
       const file = String(value);
-      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
+      return /(?:principle_training_state\.json|legacy-ledger-maintenance\.json|state\.db)$/.test(file) ? actualFs.lstatSync(file) as never : undefined as never;
     });
       actualFs.rmSync(fixtureDir, { recursive: true, force: true });
       fixtureDir = '';

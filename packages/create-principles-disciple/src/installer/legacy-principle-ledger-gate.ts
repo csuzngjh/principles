@@ -131,6 +131,7 @@ export class LegacyLedgerMaintenance {
     this.marker = markerPath(pdHome);
   }
   get committed(): boolean { return this.record?.committed === true || this.record?.forwardOnly === true; }
+  get ownsRecord(): boolean { return this.record !== undefined; }
   get hasSchemaChanges(): boolean { return this.record?.schemaMutationStarted === true; }
   private schema?: StateSchemaMaintenance;
 

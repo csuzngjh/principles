@@ -82,7 +82,7 @@ describe('install() transaction journal integration (ADR-0024 D-2)', () => {
     const realFs = await vi.importActual<typeof fs>('fs');
     vi.mocked(fs.lstatSync).mockImplementation((value) => {
       const file = String(value);
-      return /(?:principle_training_state|legacy-ledger-maintenance)\.json$/.test(file) ? realFs.lstatSync(file) as never : undefined as never;
+      return /(?:principle_training_state\.json|legacy-ledger-maintenance\.json|state\.db)$/.test(file) ? realFs.lstatSync(file) as never : undefined as never;
     });
     // Default: journal appends succeed as a recorded no-op (fs is auto-mocked).
     vi.mocked(appendJournalTransition).mockImplementation(() => undefined);

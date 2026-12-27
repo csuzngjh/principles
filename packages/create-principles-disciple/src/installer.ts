@@ -408,6 +408,9 @@ export async function install(
       try {
         await maintenance.prepare();
       } catch (error) {
+        // A pre-existing, unreadable or concurrently owned maintenance marker
+        // does not prove the old runtime and databases are safe to resume.
+        if (!maintenance.ownsRecord && hasLedgerMaintenanceMarker(getPdDir())) maintenanceRollbackVerified = false;
         pendingResult = buildGatewayRefusalResult(options, { reason: 'legacy_ledger_maintenance_not_quiescent', nextAction: String(error) });
         return pendingResult;
       }
@@ -781,6 +784,7 @@ export async function install(
     if (maintenance && !runState.ledgerRuntimeCommitted && !maintenance.committed && maintenanceRollbackVerified) {
       try { await maintenance.restoreScheduler(); }
       catch (error) {
+        maintenanceRollbackVerified = false;
         if (pendingResult) {
           pendingResult.success = false;
           pendingResult.nextAction = String(error);
