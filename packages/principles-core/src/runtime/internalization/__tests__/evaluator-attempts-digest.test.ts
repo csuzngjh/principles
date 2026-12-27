@@ -87,9 +87,9 @@ describe('evaluator attempts digest (lossy, disclosed, prompt-only)', () => {
     expect(prompt.message.length).toBeLessThan(baseline);
   });
 
-  it('declares the projection in the system prompt and bumps the contract to v15', () => {
+  it('declares the projection in the system prompt and uses the v16 contract', () => {
     const prompt = build(artifactWithLargeAttempts());
-    expect(EVALUATOR_PROMPT_CONTRACT_VERSION).toBe('evaluator-output-v1.prompt.v15');
+    expect(EVALUATOR_PROMPT_CONTRACT_VERSION).toBe('evaluator-output-v1.prompt.v16');
     expect(prompt.systemPrompt).toContain('ATTEMPTS PROJECTION');
     expect(prompt.systemPrompt).toContain('superseded drafts');
     expect(prompt.systemPrompt).toContain('NOT part of the artifact under review');
