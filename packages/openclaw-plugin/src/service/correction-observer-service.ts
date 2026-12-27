@@ -5,6 +5,9 @@ import {
     createConsentLedgerSourceMaterialAuthorization,
     runCorrectionObserverOptimizationCycle,
     resolveObserverConfig,
+    projectSettledVerdictsToCueFeedback,
+    CORRECTION_CUE_DOMAIN_ID,
+    CORRECTION_CUE_TARGET_ID,
 } from '@principles/host-runtime';
 import { openClawKeywordOptimizationPorts } from './keyword-optimization-service.js';
 import { SystemLogger } from '../core/system-logger.js';
@@ -359,6 +362,18 @@ export async function runCorrectionObserverCycle(
         // independent confirmation consumer above alone; only gate optimization.
         const authorization = createConsentLedgerSourceMaterialAuthorization(wctx.workspaceDir);
         const isSourceAuthorized = () => authorization.isHostSourceMaterialAuthorized('openclaw').authorized;
+        // Reuse the existing bounded replay even with no pending confirmations
+        // or an unavailable/disabled model. Its current host is the only
+        // authorized scope; a failed replay must not block ordinary detection.
+        if (isSourceAuthorized()) {
+            const projected = projectSettledVerdictsToCueFeedback({
+                workspaceDir: wctx.workspaceDir,
+                domain: CORRECTION_CUE_DOMAIN_ID,
+                targetId: CORRECTION_CUE_TARGET_ID,
+                openClawOnly: true,
+            });
+            if (!projected.ok) logger?.warn?.('[PD:CorrectionObserver] cue feedback recovery unavailable');
+        }
         await runCorrectionObserverOptimizationCycle({
             workspaceDir: wctx.workspaceDir,
             stateDir: wctx.stateDir,
