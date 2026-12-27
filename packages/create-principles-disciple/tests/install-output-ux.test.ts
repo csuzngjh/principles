@@ -5,6 +5,12 @@ import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import {
   formatHostNoneInstallLines,
+  formatUpgradeHostPreviewLines,
+  formatHostRefreshLines,
+  formatModelProfileLine,
+  formatInstallFailureLines,
+  isVerifiedPartialInstall,
+  humanInstallWorkspaceDirs,
   formatPainAutomationLines,
   toInstallJsonOutput,
 } from '../src/index.js';
@@ -17,6 +23,8 @@ import {
 import type { InstallResult } from '../src/installer.js';
 import type { HostInstallResult } from '@principles/core/host';
 import { setLanguage, t, type Language } from '../src/i18n.js';
+import { banner } from '../src/utils/logger.js';
+import { planUpgradeHosts } from '../src/installer/manifest-and-hosts.js';
 
 const tempDirs: string[] = [];
 
@@ -484,6 +492,98 @@ describe('human install output projections', () => {
     for (const language of ['en', 'zh'] satisfies Language[]) {
       setLanguage(language);
       for (const key of keys) expect(t(key), `${language}:${key}`).not.toBe(key);
+    }
+  });
+});
+
+describe('human installer output — real state, not menu selection', () => {
+  it('has a host-neutral wordmark without emoji or a fixed-width box', () => {
+    expect(banner).toContain('Principles Disciple (PD) - Installer');
+    expect(banner).not.toMatch(/[🦞╔║╝]/u);
+    expect(banner.split('\n')).toHaveLength(1);
+  });
+
+  it('lists all three already detected hosts in the ordinary refresh plan, not all in a fresh request', () => {
+    const detected = [{ hostId: 'openclaw' as const, evidence: 'fixture-oc' },
+      { hostId: 'codex' as const, evidence: 'fixture-cx' }, { hostId: 'workbuddy' as const, evidence: 'fixture-wb' }];
+    expect(planUpgradeHosts('none', [], detected).refreshTargets).toEqual(['openclaw', 'codex', 'workbuddy']);
+    expect(planUpgradeHosts('all', [], []).refreshTargets).toEqual([]);
+    const rows = [{ hostId: 'openclaw' as const, detected: true, workspaceDir: 'C:\\PD\\OpenClaw' },
+      { hostId: 'codex' as const, detected: true, workspaceDir: 'D:\\My Work\\Codex' },
+      { hostId: 'workbuddy' as const, detected: false }];
+    setLanguage('en');
+    expect(formatUpgradeHostPreviewLines(rows)).toMatchInlineSnapshot(`
+      [
+        "Existing PD installation — update the hosts already connected without adding a new one by default.",
+        "Existing host refresh plan (verified again during installation):",
+        "  OpenClaw — PD footprint detected",
+        "    Workspace: C:\\PD\\OpenClaw",
+        "  Codex CLI — PD footprint detected",
+        "    Workspace: D:\\My Work\\Codex",
+        "  WorkBuddy — Recorded in existing installation",
+        "    Host or workspace could not be verified; it will not be guessed.",
+      ]
+    `);
+    setLanguage('zh');
+    expect(formatUpgradeHostPreviewLines(rows)).toMatchInlineSnapshot(`
+      [
+        "检测到现有 PD 安装，默认更新已接入的宿主，不新增宿主。",
+        "现有宿主更新预览（安装时将重新核实）：",
+        "  OpenClaw — 检测到 PD 接入痕迹",
+        "    工作区: C:\\PD\\OpenClaw",
+        "  Codex CLI — 检测到 PD 接入痕迹",
+        "    工作区: D:\\My Work\\Codex",
+        "  WorkBuddy — 现有安装已登记",
+        "    无法核实宿主或工作区，不会猜测路径。",
+      ]
+    `);
+  });
+
+  it('reports actual refresh results and drops the guessed neutral workspace only for routine upgrades', () => {
+    const workspaceDir = tempWorkspace();
+    const actual = tempWorkspace();
+    const hosts: HostInstallResult[] = [
+      { hostId: 'openclaw', success: true, workspaceDir: actual, configAction: 'updated', nextAction: '' },
+      { hostId: 'workbuddy', success: false, configAction: 'skipped', reason: 'fixture pending', nextAction: 'retry fixture' },
+    ];
+    const result = baseInstallResult(workspaceDir, { hostAdapter: 'none', hostRefreshResults: hosts });
+    setLanguage('en');
+    expect(humanInstallWorkspaceDirs(result, workspaceDir, true)).toEqual([actual]);
+    expect(humanInstallWorkspaceDirs(result, workspaceDir, false)).toEqual([workspaceDir, actual]);
+    const output = formatHostRefreshLines(hosts).join('\n');
+    expect(output).toContain('OpenClaw — refreshed');
+    expect(output).toContain('WorkBuddy — not confirmed refreshed');
+    expect(output).toContain('retry fixture');
+    expect(formatHostNoneInstallLines(workspaceDir, hosts).join('\n')).not.toContain('waiting for host binding');
+    expect(toInstallJsonOutput(result, { operatorWorkspaceDir: workspaceDir })).toMatchObject({ hostAdapter: 'none' });
+  });
+
+  it('reports saved rather than requested model config and never modifies the fixture', () => {
+    const configured = tempWorkspace(), empty = tempWorkspace();
+    writeFreshConfig(configured, raw => {
+      (raw.runtimeProfiles as Record<string, unknown>)['pd.default'] = { type: 'pi-ai', provider: 'openai', model: 'fixture-model', apiKeyEnv: 'TEST_KEY' };
+    });
+    writeFreshConfig(empty);
+    const bytes = fs.readFileSync(getConfigYamlPath(configured));
+    setLanguage('en');
+    expect(formatModelProfileLine(configured)).toContain('Default profile fields are present; connection not tested');
+    expect(formatModelProfileLine(empty)).toContain('Default profile is not configured');
+    expect(formatModelProfileLine(tempWorkspace())).toContain('Configuration could not be verified');
+    setLanguage('zh');
+    expect(formatModelProfileLine(configured)).toContain('默认模型配置字段已填写；尚未测试连接');
+    expect(fs.readFileSync(getConfigYamlPath(configured))).toEqual(bytes);
+  });
+
+  it('does not discard the existing rollback detail when a failure also has a reason', () => {
+    const result = baseInstallResult(tempWorkspace(), { success: false, reason: 'fixture reason', error: 'fixture rollback details', nextAction: 'fixture next step' });
+    expect(isVerifiedPartialInstall(result)).toBe(false);
+    expect(isVerifiedPartialInstall(baseInstallResult(tempWorkspace(), { success: false, hostResults: [] }))).toBe(true);
+    for (const lang of ['en', 'zh'] satisfies Language[]) {
+      setLanguage(lang);
+      expect(formatInstallFailureLines(result).join('\n')).toContain('fixture reason');
+      expect(formatInstallFailureLines(result).join('\n')).toContain('fixture rollback details');
+      expect(formatInstallFailureLines(result).join('\n')).toContain('fixture next step');
+      expect(t('not_ready_for_release')).not.toMatch(/seed-customer|种子用户/);
     }
   });
 });
