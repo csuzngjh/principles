@@ -73,6 +73,7 @@ export interface InstallRuntimeDeploymentContext {
   runtimeBackupDir: string | null;
   installManifestHosts: string[];
   hostPlan: UpgradeHostPlan;
+  openClawRefreshBinding?: ReturnType<typeof resolveExistingHostWorkspaceForRefresh>;
   freshInstallRun: boolean;
   legacyBackupMigrationFailures: LegacyBackupMigrationFailure[] | undefined;
   quiet: boolean;
@@ -499,7 +500,9 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     // workspace. Passing this run's target (a neutral `~/pd-workspace` when
     // --host was omitted) silently moved Codex/OpenClaw to a new directory.
     if (refreshTarget === 'codex' || refreshTarget === 'openclaw' || refreshTarget === 'workbuddy') {
-      const existing = resolveExistingHostWorkspaceForRefresh(refreshTarget);
+      const existing = refreshTarget === 'openclaw' && context.openClawRefreshBinding !== undefined
+        ? context.openClawRefreshBinding
+        : resolveExistingHostWorkspaceForRefresh(refreshTarget);
       if (!existing.ok) {
         logger.warn(`Host "${refreshTarget}" refresh skipped: ${existing.reason}. The existing host binding was KEPT unchanged. Next: ${existing.nextAction}`);
         refreshedResults.push({

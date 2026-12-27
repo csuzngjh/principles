@@ -13,7 +13,7 @@ import { detectInstalledHosts } from './installers/index.js';
 import { runWorkbuddyEarlyPreflight } from './installers/workbuddy-host-installer.js';
 import { scanLegacyLedgerWriters, type OpenClawGatewayQuiesce } from './service-host-provisioning.js';
 import { resolveInstallManifestHosts, readPersistedInstallHosts, withDetectedHosts, planUpgradeHosts, readManifestWorkspacesForProvisioning } from './installer/manifest-and-hosts.js';
-import { setActiveHostTarget, installsOpenClaw, installsWorkbuddy } from './installer/host-target.js';
+import { setActiveHostTarget, deploysOpenClawPayload, installsOpenClaw, installsWorkbuddy } from './installer/host-target.js';
 import { SELF_CONTAINED_DEPENDENCY_NEXT_ACTION, SelfContainedDependencyError, missingNpmDistributedComponents, decideInstallPayloadMode, activePayloadMode, setActivePayloadMode, preflightSelfContainedReleaseAsset } from './installer/payload-dependencies.js';
 import { assertUsableWorkspaceDir } from './installer/workspace-paths.js';
 import { terminalProgressSurface, plainProgressSurface, narratedProgress, updateProgress } from './installer/progress.js';
@@ -24,7 +24,7 @@ import { checkBuiltPlugin, describeRestoredStateGaps } from './installer/plugin-
 import { CONSOLE_CHILD_GRACEFUL_EXIT_TIMEOUT_MS, CONSOLE_CHILD_KILL_EXIT_TIMEOUT_MS, terminateAndJoinChild, ConsoleVerifyError } from './installer/console-verification.js';
 import type { ChildJoinResult } from './installer/console-verification.js';
 import { assertOpenClawWorkspaceDeclarationCompatible } from './installer/workspace-declaration.js';
-import { openClawGatewayQuiesceFromObservedStatus, openClawMigrationRequiresGatewayCheck, readHostWorkspaceBinding, legacyLedgerHostDefaultWorkspaces } from './installer/workspace-binding.js';
+import { openClawGatewayQuiesceFromObservedStatus, openClawMigrationRequiresGatewayCheck, resolveExistingHostWorkspaceForRefresh, readHostWorkspaceBinding, legacyLedgerHostDefaultWorkspaces } from './installer/workspace-binding.js';
 import type { InstallResult, LegacyBackupMigrationFailure, InstallRunMode } from './installer/host-orchestration.js';
 import { resolveInstallerPayloadIdentity, beginInstallerJournal, journalInstallerTransition, journalInstallerTransitionDegrading, installerJournalRecord } from './installer/journal.js';
 import type { InstallerJournal, InstallerPayloadIdentity } from './installer/journal.js';
@@ -366,6 +366,7 @@ export async function install(
   // the caller receives (a finally block cannot rewrite an inline return).
   let pendingResult: InstallResult | undefined;
   let maintenanceRollbackVerified = true;
+  let extensionWasAbsent = false;
   // §8.5: legacy backup-migration failures ride the structured InstallResult
   // (--json silences logger.warn; a degrade must never become invisible).
   let legacyBackupMigrationFailures: LegacyBackupMigrationFailure[] | undefined;
@@ -490,6 +491,20 @@ export async function install(
       freshInstallRun ? [] : persistedHostsBeforeRun,
       freshInstallRun ? [] : detectedHostsBeforeRun,
     );
+    // The physical deployment may widen to an existing OpenClaw host, but the
+    // requested target stays unchanged. Never widen after the gateway gate was
+    // skipped: retry with the newly observed host included in preflight.
+    if (hostPlan.refreshTargets.includes('openclaw') && !requiresGatewayCheck) {
+      throw new Error('OpenClaw host coverage changed after preflight. Re-run the installer to refresh its extension after the gateway check.');
+    }
+    // OpenClaw's current payload can itself hold the binding evidence. Read it
+    // before moving that payload to backup; an unverifiable sibling keeps its
+    // old extension and retains the existing refresh-skipped outcome.
+    const openClawRefreshBinding = hostPlan.refreshTargets.includes('openclaw')
+      ? resolveExistingHostWorkspaceForRefresh('openclaw')
+      : undefined;
+    setActiveHostTarget(options.host, hostPlan.refreshTargets.filter((target) =>
+      target !== 'openclaw' || openClawRefreshBinding?.ok === true));
     installManifestHosts = withDetectedHosts(
       resolveInstallManifestHosts(options.host),
       freshInstallRun ? [] : detectedHostsBeforeRun,
@@ -517,9 +532,10 @@ export async function install(
         }));
       }
     }
-    const { backupDir: backupDirFromResult, runtimeBackupDir: runtimeBackupDirFromResult } = backupExistingInstall(options.host);
+    const { backupDir: backupDirFromResult, runtimeBackupDir: runtimeBackupDirFromResult, extensionWasAbsent: extensionWasAbsentFromResult } = backupExistingInstall(options.host, deploysOpenClawPayload());
     backupDir = backupDirFromResult;
     runtimeBackupDir = runtimeBackupDirFromResult ?? null;
+    extensionWasAbsent = extensionWasAbsentFromResult === true;
     stepIndex++;
 
     pendingResult = await executeInstallRuntimeDeployment({
@@ -532,6 +548,7 @@ export async function install(
       runtimeBackupDir,
       installManifestHosts,
       hostPlan,
+      openClawRefreshBinding,
       freshInstallRun,
       legacyBackupMigrationFailures,
       quiet,
@@ -611,7 +628,7 @@ export async function install(
       // failed — restore from the paths the error carries.
       restoreResult = restoreBackup(error.extensionBackupDir ?? backupDir, error.runtimeBackupDir ?? runtimeBackupDir);
     } else {
-      restoreResult = restoreBackup(backupDir, runtimeBackupDir);
+      restoreResult = restoreBackup(backupDir, runtimeBackupDir, extensionWasAbsent && runState.mutationStarted);
     }
 
     const errorMsg = errorMsgRaw;

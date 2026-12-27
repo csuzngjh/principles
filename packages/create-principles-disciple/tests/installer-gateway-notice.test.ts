@@ -157,6 +157,7 @@ describe('install() — gateway restart failure rides the success result (PRI-72
     realFs.writeFileSync(path.join(payloadDir, 'pd-cli', 'dist', 'index.js'), 'export {};\n');
     realFs.writeFileSync(path.join(payloadDir, 'pd-cli', 'dist', 'bundle.js'), 'export {};\n');
     realFs.writeFileSync(path.join(payloadDir, 'plugin', 'openclaw.plugin.json'), PLUGIN_MANIFEST);
+    realFs.writeFileSync(path.join(payloadDir, 'plugin', 'dist', 'bundle.js'), 'export {};\n');
     realFs.writeFileSync(path.join(payloadDir, 'console', 'dist', 'server.js'), 'export {};');
     realFs.mkdirSync(path.join(payloadDir, 'console', 'dist', 'web'), { recursive: true });
     realFs.writeFileSync(path.join(payloadDir, 'console', 'dist', 'web', 'index.html'), '<html></html>');
@@ -299,6 +300,60 @@ describe('install() — gateway restart failure rides the success result (PRI-72
     expect(result.gatewayNotice!.startsWith(t('gateway_restart_failed'))).toBe(true);
     expect(result.gatewayNotice).toContain('spawn openclaw ENOENT');
     expect(restartOpenClawGateway).toHaveBeenCalledTimes(1);
+  });
+
+  it('an update-only install refreshes the existing OpenClaw payload using its pre-backup environment binding', { timeout: 60_000 }, async () => {
+    const oldWorkspace = path.join(pdHome, 'existing-openclaw-ws');
+    const runtime = path.join(pdHome, '.pd', 'runtime');
+    const ext = path.join(pdHome, '.openclaw', 'extensions', 'principles-disciple');
+    const binding = path.join(ext, 'mcp-binding.json');
+    const manifest = path.join(pdHome, '.pd', 'install.json');
+    realFs.mkdirSync(oldWorkspace, { recursive: true });
+    realFs.mkdirSync(path.join(ext, 'dist'), { recursive: true });
+    realFs.writeFileSync(path.join(ext, 'package.json'), JSON.stringify({ name: 'principles-disciple', version: '8.3.1' }));
+    realFs.writeFileSync(path.join(ext, 'dist', 'bundle.js'), 'old bundle');
+    realFs.writeFileSync(path.join(binding), JSON.stringify({
+      schemaVersion: 'pd.mcp-binding.v1', host: 'openclaw', workspaceDir: oldWorkspace,
+      runtimeDir: runtime, serverEntry: path.join(runtime, 'pd-mcp-server', 'dist', 'index.js'),
+      versions: { mcpServer: '0.8.0' },
+    }));
+    realFs.writeFileSync(manifest, JSON.stringify({ layoutVersion: 1, mode: 'canonical', hosts: ['openclaw'], workspaces: [oldWorkspace] }));
+    realFs.writeFileSync(path.join(payloadDir, 'plugin', 'package.json'), JSON.stringify({ name: 'principles-disciple', version: '8.4.0', openclaw: { setupEntry: './dist/bundle.js' } }));
+    realFs.writeFileSync(path.join(payloadDir, 'plugin', 'dist', 'bundle.js'), 'new bundle');
+    vi.stubEnv('OPENCLAW_WORKSPACE', oldWorkspace);
+    const previousExists = vi.mocked(fs.existsSync).getMockImplementation()!;
+    vi.mocked(fs.existsSync).mockImplementation((value) => {
+      const file = String(value);
+      if (file === manifest || file === binding) return realFs.existsSync(file);
+      return previousExists(value);
+    });
+    const previousRead = vi.mocked(fs.readFileSync).getMockImplementation()!;
+    vi.mocked(fs.readFileSync).mockImplementation((value) => {
+      const file = String(value);
+      if (file === manifest || file === binding) return realFs.readFileSync(file, 'utf8');
+      return previousRead(value, {});
+    });
+    // This harness mocks the shared runtime deployment, but make the old host
+    // extension move real so the old binding is unavailable at the late step.
+    vi.mocked(fs.renameSync).mockImplementation((source, destination) => {
+      if (String(source) === ext) {
+        realFs.mkdirSync(path.dirname(String(destination)), { recursive: true });
+        realFs.renameSync(source, destination);
+      }
+    });
+    vi.mocked(restartOpenClawGateway).mockResolvedValue({ ok: true });
+    try {
+      const result = await install({ ...baseInstallOptions, host: 'none', workspaceDir: path.join(pdHome, 'neutral-workspace') }, payloadDir, { quiet: true });
+      expect(result.success, JSON.stringify(result)).toBe(true);
+      expect(result.hostRefreshResults).toEqual(expect.arrayContaining([expect.objectContaining({ hostId: 'openclaw', success: true, configAction: 'updated' })]));
+      expect(realFs.readFileSync(path.join(ext, 'dist', 'bundle.js'), 'utf8')).toBe('new bundle');
+      expect(JSON.parse(realFs.readFileSync(path.join(ext, 'package.json'), 'utf8')).version).toBe('8.4.0');
+      expect(realFs.existsSync(binding)).toBe(false);
+      expect(realFs.existsSync(path.join(pdHome, '.openclaw', 'principles-disciple.json'))).toBe(false);
+      expect(checkOpenClawGateway).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('update commits, gateway restart succeeds → no gatewayNotice (no fake warning)', { timeout: 60_000 }, async () => {

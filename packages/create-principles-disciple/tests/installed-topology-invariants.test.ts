@@ -162,6 +162,7 @@ describe('PRI-920 settled-install topology invariants', () => {
         },
       }),
     );
+    realFs.writeFileSync(realPath.join(fixtureDir, 'plugin', 'dist', 'bundle.js'), 'module.exports = {};\n');
     realFs.writeFileSync(realPath.join(fixtureDir, 'plugin', 'openclaw.plugin.json'), JSON.stringify({ name: 'principles-disciple', activation: { onCapabilities: ['hook'] } }));
     realFs.writeFileSync(realPath.join(fixtureDir, 'pd-cli', 'dist', 'index.js'), 'module.exports = {};\n');
     // PRI-1201: the installed release-manager declares @principles/install-layout
