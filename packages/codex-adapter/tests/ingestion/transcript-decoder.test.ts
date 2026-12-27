@@ -81,12 +81,14 @@ describe('normal + tool + final turn projection (G1 normal-tool-final-turn fixtu
   it('bridges the hook tool_use_id space through the item_completed CommandExecution record', () => {
     const tool = decoded.observations.find((observation) => observation.logicalObservationKey === `codex|rollout-fixture-uuid|${TOOL_USE_ID}`);
     expect(tool).toBeDefined();
-    expect(tool?.transcriptToolCallId).toBe(MODEL_CALL_ID);
+    // The legacy wrapper's model call ID is in a different ID space; the
+    // native result still carries its proven hook identity and exit code.
+    expect(tool?.transcriptToolCallId).toBeUndefined();
     expect(tool?.hostTurnId).toBe(TURN_1);
     if (tool?.toolFacts && typeof tool.toolFacts === 'object') {
       const facts = tool.toolFacts as { exitCode?: number | null; toolName?: string | null };
       expect(facts.exitCode).toBe(0);
-      expect(facts.toolName).toBe('exec');
+      expect(facts.toolName).toBe('Bash');
     }
     // The model-level ids themselves are never observation identity.
     const keys = decoded.observations.map((observation) => observation.logicalObservationKey);
@@ -97,6 +99,38 @@ describe('normal + tool + final turn projection (G1 normal-tool-final-turn fixtu
   it('consumes the whole fixture and reports EOF', () => {
     expect(decoded.stop).toEqual({ kind: 'eof' });
     expect(decoded.nextByteOffset).toBe(Buffer.byteLength(readTranscriptText('transcripts/normal-tool-final-turn.jsonl'), 'utf8'));
+  });
+});
+
+describe('native command identity enrichment', () => {
+  function modelCall(id: string, name: string, turnId?: string) {
+    return { type: 'response_item', payload: {
+      type: 'function_call', call_id: id, name,
+      internal_chat_message_metadata_passthrough: { turn_id: turnId },
+    } };
+  }
+
+  it.each([
+    { name: 'exact native ID', calls: [modelCall('native', 'exec_command', TURN_1)], expected: 'exec_command' },
+    { name: 'exact ID with a non-shell model label', calls: [modelCall('native', 'read_file', TURN_1)], expected: 'read_file' },
+    { name: 'same ID and identical name redelivery', calls: [modelCall('native', 'exec_command', TURN_1), modelCall('native', 'exec_command', TURN_1)], expected: 'exec_command' },
+    { name: 'earlier unrelated call', calls: [modelCall('read-1', 'read_file', TURN_1), modelCall('native', 'exec_command', TURN_1)], expected: 'exec_command' },
+    { name: 'different turn', calls: [modelCall('native', 'exec_command', TURN_2)], expected: null },
+    { name: 'different native ID', calls: [modelCall('other', 'exec_command', TURN_1)], expected: null },
+    { name: 'missing turn', calls: [modelCall('native', 'exec_command')], expected: null },
+    { name: 'conflicting exact ID names', calls: [modelCall('native', 'exec_command', TURN_1), modelCall('native', 'read_file', TURN_1)], expected: null },
+  ])('keeps the native exit fact and only enriches $name', ({ calls, expected }) => {
+    const records = [...calls, { type: 'event_msg', payload: {
+      type: 'item_completed', turn_id: TURN_1,
+      item: { type: 'CommandExecution', id: 'native', exit_code: 7, command: ['echo fixture'] },
+    } }];
+    const decoded = decodeWindow(records.map((record, ordinal) => JSON.stringify({ ...record, ordinal })).join('\n') + '\n');
+    expect(decoded.observations).toHaveLength(1);
+    expect(decoded.observations[0]).toMatchObject({
+      toolUseId: 'native', hostTurnId: TURN_1,
+      transcriptToolCallId: expected === null ? undefined : 'native',
+      toolFacts: { toolName: 'Bash', exitCode: 7 },
+    });
   });
 });
 

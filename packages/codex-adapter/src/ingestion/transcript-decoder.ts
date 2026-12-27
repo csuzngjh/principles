@@ -115,7 +115,8 @@ interface DecodeContext {
   readonly nowIso: string;
   observations: GovernanceObservationInput[];
   meta: { rootSessionId: string | null; cliVersion: string | null; parentRolloutIdentity: string | null; agentIdentity: string | null; agentDepth: number | null };
-  modelCallsByTurn: Map<string, { callId: string | null; name: string | null }[]>;
+  // Model-call enrichment is optional; native completion identity is authoritative.
+  modelCallsByTurn: Map<string, Map<string, string | null>>;
   /**
    * PRI-1179: latest turn identity observed in the window. `response_item`
    * reasoning records carry no turn metadata of their own, so their turn comes
@@ -272,10 +273,14 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
       const turnId = metadataTurnId(payload);
       const callId = own(payload, 'call_id');
       const name = own(payload, 'name');
-      if (turnId !== null) {
-        const queue = context.modelCallsByTurn.get(turnId) ?? [];
-        queue.push({ callId: typeof callId === 'string' ? callId : null, name: typeof name === 'string' ? name : null });
-        context.modelCallsByTurn.set(turnId, queue);
+      if (turnId !== null && typeof callId === 'string' && callId.length > 0
+        && typeof name === 'string' && name.length > 0) {
+        const calls = context.modelCallsByTurn.get(turnId) ?? new Map<string, string | null>();
+        const previous = calls.get(callId);
+        // Repeated identical evidence is fine; conflicting name evidence is
+        // ambiguous, so never use either name to enrich the native completion.
+        calls.set(callId, previous === undefined || previous === name ? name : null);
+        context.modelCallsByTurn.set(turnId, calls);
       }
       return;
     }
@@ -383,11 +388,11 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
           warnBounded(context, `observation_skipped_missing_identity:${ordinal}`);
           return;
         }
-        // FIFO-pair with the model-level call in the same turn for the tool
-        // name / call_id enrichment (execution order; G1 bridge fixture).
-        const queue = context.modelCallsByTurn.get(turnId);
-        const paired = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
-        if (queue !== undefined && queue.length === 0) context.modelCallsByTurn.delete(turnId);
+        // Only the exact recorded native call id can justify model-call
+        // enrichment. Older code-mode wrappers can have a different parent id,
+        // and unrelated tools or parallel completions can interleave in a turn.
+        // Do not borrow a model call merely because it appeared first.
+        const pairedName = context.modelCallsByTurn.get(turnId)?.get(toolUseId) ?? null;
         const exitCode = own(item, 'exit_code');
         const command = own(item, 'command');
         const stdout = own(item, 'stdout');
@@ -400,9 +405,9 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
         recordOrdinal: ordinal,
           recordByteStart,
           toolUseId,
-          transcriptToolCallId: paired?.callId ?? undefined,
+          transcriptToolCallId: pairedName !== null ? toolUseId : undefined,
           toolFacts: {
-            toolName: paired?.name ?? null,
+            toolName: 'Bash', // Native CommandExecution is shell evidence, not a model-tool verdict.
             exitCode: typeof exitCode === 'number' ? exitCode : null,
             command: Array.isArray(command) ? command.filter((part): part is string => typeof part === 'string').slice(0, 8) : null,
             stdout: typeof stdout === 'string' ? stdout : null,
