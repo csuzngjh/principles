@@ -125,7 +125,7 @@ function languageDisplayName(lang: OutputLanguage): string {
  * - 'review'         — evaluator (explicit nested paths incl.
  *                      codeReview.traceCoverage.gaps and
  *                      adversarialCases[].rationale; carries the PRI-630
- *                      requirementLedger verbatim-echo rule)
+ *                      requirementLedger program-owned rule)
  * - 'rollout-review' — rollout reviewer (review.* fields)
  * - 'implementation' — artificer (implementationSummary/risks)
  *
@@ -153,16 +153,11 @@ const SUBJECT_HUMAN_READABLE_FIELDS: Record<LanguageDirectiveSubject, string> = 
 };
 
 /**
- * PRI-630 convergence guard (PRI-714 review): the evaluator's
- * requirementLedger[].statement is a VERBATIM echo of the input
- * previousEvaluation requirements — the validator enforces exact equality
- * (`statement must match the authoritative context verbatim`), so translating
- * or rewording it breaks the repair-round contract. Only statements the
- * evaluator authors THIS round (evaluation.requiredChanges) follow the
- * language directive.
+ * Historical requirement text belongs to the program; the evaluator authors
+ * only fresh judgments and changes, never a translated ledger echo.
  */
 const REQUIREMENT_LEDGER_ECHO_RULE =
-  '- evaluation.requirementLedger[].statement MUST be copied verbatim from the corresponding input.previousEvaluation.requirements statement (PRI-630 historical protocol content). Do NOT translate or reword it. Only statements you author this round (evaluation.requiredChanges) follow the language directive above.';
+  '- Do not emit evaluation.requirementLedger; the program retains the original prior requirement statements. Only statements you author this round (evaluation.requiredChanges) follow the language directive above.';
 
 /** Subject-specific additional rules appended after the shared rules. */
 const SUBJECT_EXTRA_RULES: Partial<Record<LanguageDirectiveSubject, string>> = {

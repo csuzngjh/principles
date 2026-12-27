@@ -72,7 +72,7 @@ export interface EvaluatorPromptBuilderInput {
    * PRI-644 (PRI-700 factor B wiring): verbatim validator rejection reasons
    * from the immediately-preceding attempt, freshness-gated by the runner.
    * Presence = the previous output was rejected by the business validator
-   * (e.g. a repair round missing requirementLedger) — attempt N+1 must not be
+   * (e.g. a repair round missing priorRequirementStatuses) — attempt N+1 must not be
    * a zero-information retry of the same prompt. Undefined on first attempt /
    * when suppressed (payload and system prompt stay byte-identical).
    */
@@ -98,7 +98,7 @@ export interface PreviousEvaluationContext {
 /**
  * PRI-630 P1 评审修复: 跨轮稳定的需求身份。
  *
- * 每轮 evaluator 在输出中 echo `evaluation.requirementLedger`
+ * 每轮 evaluator 逐项核销，程序组装 `evaluation.requirementLedger`
  * ({id, statement, status} 覆盖其输入 requirements 的每一条)。下一轮的
  * 上下文由此构建: still_open/regressed 的条目 **保留原 id 与原 statement**；
  * 本轮 requiredChanges 中与 carried 陈述不同（规范化比较）的条目作为新
@@ -413,7 +413,7 @@ When evaluating whether the dreamer's decision dimensions are covered in the scr
 These criteria apply identically to Stage 1 and Stage 2.
 
 CONVERGENCE CONTRACT (PRI-630 — applies whenever input.previousEvaluation is present):
-1. input.previousEvaluation.requirements lists the PRIOR round's review contract with stable ids (req-1..req-N). You MUST first verify each prior requirement against the CURRENT artifact state (not your memory of it), then emit BOTH evaluation.priorRequirementStatuses ({ id, status } with status "resolved" | "still_open" | "regressed") AND evaluation.requirementLedger ({ id, statement, status } — an ECHO of every input requirement with its id, its statement AS GIVEN IN THE INPUT, and the status you assigned; never renumber or restate the ids).
+1. input.previousEvaluation.requirements lists the PRIOR round's review contract with stable ids (req-1..req-N). You MUST first verify each prior requirement against the CURRENT artifact state (not your memory of it), then emit evaluation.priorRequirementStatuses ({ id, status } with status "resolved" | "still_open" | "regressed") exactly once for every prior id. Never renumber, invent, or omit an id. The program retains the original statements and assembles the durable requirementLedger; do not emit requirementLedger.
 2. requiredChanges in THIS round MUST be built from requirements you marked still_open or regressed, plus — only if genuinely necessary — newly discovered blockers. A newly discovered blocker MUST include: the concrete evidence found in the current artifact, the blocking reason, and why it was not detectable in the previous round. If you cannot state that evidence, the item MUST go to concerns instead of requiredChanges.
 3. Do NOT re-introduce a requirement that the artifact already satisfies. Before listing any required change, check the current artifact content (goldenTraceCases, implementationCode, summaries) for an item that already covers it. Demanding something that is already present is a review defect.
 4. If every prior requirement is resolved, no new evidenced blocker exists, and no Part A dimension fails, you MUST set decision to "approved" — do not invent new open-ended polish requirements.
@@ -463,7 +463,7 @@ CONSTRAINTS:
 - evaluation.requiredChanges MUST be an array of strings; when decision is "needs_revision" it MUST contain at least one item (a revision demand without an actionable change is an invalid verdict)
 - RULEHOST EXPRESSIBILITY: requiredChanges may only demand behavior the rule can express within its stateless single-call evaluate(input) contract — the input fields a rule actually receives. A demand that presupposes NEW input (e.g. persisted confirmation records, an authorization table, cross-call state) can never be satisfied by regenerating the rule: record it in evaluation.concerns instead (with the evidence), and judge scopePrecision on the behavior the contract CAN express.
 - evaluation.priorRequirementStatuses is REQUIRED when input.previousEvaluation is present: an array of { id, status } covering EVERY prior requirement id, where status is one of resolved, still_open, regressed; omit the field entirely on the first round (no prior evaluation)
-- evaluation.requirementLedger is REQUIRED under the same condition: an array of { id, statement, status } echoing EVERY input requirement (same ids and statements as given; status one of resolved, still_open, regressed); omit entirely on the first round
+- Do not emit evaluation.requirementLedger. The program assembles it from the original prior requirements and your validated statuses; no judgment is filled in for you.
 - sourceArtificerArtifactId MUST be copied exactly from input.sourceArtificerArtifactId (non-empty string)
 - sourceTrace.artificerArtifactId MUST be copied exactly from input.sourceArtificerArtifactId
 - sourceTrace.scribeArtifactId is optional — include only if available from artificer artifact
@@ -554,7 +554,7 @@ HOW TO USE IT:
  * deliberately NOT a placement mirror: the artificer bakes that block
  * unconditionally into its protocol string, this one is conditional. Phrased
  * for the evaluator's failure mode (BUSINESS validator rejections such as a
- * repair round missing `requirementLedger` — output captured but rejected,
+ * repair round missing `priorRequirementStatuses` — output captured but rejected,
  * then retried with the identical prompt until max_attempts_exceeded).
  */
 export const EVALUATOR_VALIDATOR_FEEDBACK_ADDENDUM = `
@@ -563,7 +563,7 @@ PRIOR OUTPUT-CONTRACT REJECTIONS (when \`priorValidatorErrors\` is present):
 - Your previous attempt was REJECTED BY THE OUTPUT VALIDATOR before its evaluation was ever recorded — the pipeline never advanced. The \`priorValidatorErrors.errors\` list contains the exact, verbatim rejection reasons.
 - The highest-priority fix is to make your JSON satisfy EVERY listed rejection reason. Re-read each error, map it to the OUTPUT FORMAT and CONSTRAINTS blocks above, and correct the exact fields it names.
 - These errors describe YOUR output's shape and completeness, NOT the implementation plan you are evaluating. Fix the contract violation and do NOT re-judge or change the substance (decision, score, findings) of your previous evaluation unless a listed rejection reason explicitly forces it.
-- When a rejection names a missing field — e.g. \`evaluation.requirementLedger\` or \`evaluation.priorRequirementStatuses\` in a repair round — that field is REQUIRED by the CONVERGENCE CONTRACT: echo EVERY input requirement with its exact id and statement-as-given, plus the status you assigned. Omitting, renumbering, or restating ids is the most common rejection cause.
+- If a repair-round rejection names \`evaluation.requirementLedger\` or \`evaluation.priorRequirementStatuses\`, satisfy the CONVERGENCE CONTRACT by emitting exactly one legal status per original input requirement id. Do not reproduce the ledger or its statement text; the program assembles it after checking complete coverage.
 - After addressing every listed error, re-check the full OUTPUT FORMAT and CONSTRAINTS blocks once more before emitting.
 `;
 
@@ -660,7 +660,8 @@ PRIOR OUTPUT-CONTRACT REJECTIONS (when \`priorValidatorErrors\` is present):
 // policyReview.generationReport.final.test and .replay. The former top-level
 // aliases were copies of the exact same deterministic evidence, not a second
 // independent review. The rule, report contents and evaluator output are unchanged.
-export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v16';
+// v17: repair-round model status judgments only; runtime assembles the exact durable ledger.
+export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v17';
 
 export const EVALUATOR_DESIGN_GATE_ADDENDUM = `
 

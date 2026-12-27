@@ -33,7 +33,7 @@ import type {
   EvaluatorOutputV1,
   EvaluatorValidator,
 } from './evaluator-output.js';
-import { isEvaluatorOutputV2 } from './evaluator-output.js';
+import { assembleFreshRequirementLedger, isEvaluatorOutputV2 } from './evaluator-output.js';
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import type { PIArtifactRecord } from './pi-artifact.js';
@@ -1555,6 +1555,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    */
   protected override postFetchTransform(taskId: string, untrustedOutput: unknown, _context: EvaluatorContext): void {
     super.postFetchTransform(taskId, untrustedOutput, _context);
+    assembleFreshRequirementLedger(untrustedOutput, _context.previousEvaluation?.requirements);
     // Shared lineage echo gate (PRI-541). sourceArtificerArtifactId is
     // nullable (rule-plan candidates with no artificer predecessor): when
     // null there is no authoritative value, so only taskId is enforced.
