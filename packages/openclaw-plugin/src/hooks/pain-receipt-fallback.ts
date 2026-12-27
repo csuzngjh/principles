@@ -47,7 +47,7 @@
  */
 import { resolveOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
 import * as path from 'node:path';
-import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
+import { isDecisionRegistrationControlTool, createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig, isSentinelSessionId } from '@principles/core/runtime';
 import type { TargetTurnEvidenceRead } from '@principles/core/runtime';
 import {
@@ -78,7 +78,7 @@ export function isPainSubmitOpenclawToolName(toolName: string): boolean {
 
 /** Exact gate: only the PD MCP server's materialized `pd_register_decision`. */
 export function isDecisionRegisterOpenclawToolName(toolName: string): boolean {
-  return toolName === OPENCLAW_DECISION_REGISTER_TOOL_NAME;
+  return isDecisionRegistrationControlTool('openclaw', toolName);
 }
 
 export type PainReceiptFallbackResult =

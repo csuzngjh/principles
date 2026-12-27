@@ -2682,7 +2682,7 @@
     {
       "entry": "./runtime/internalization/rule-policy-modes",
       "source": "src/runtime/internalization/rule-policy/rule-policy-modes-entry.ts",
-      "count": 34,
+      "count": 38,
       "symbols": [
         "ChallengerRuleDiff",
         "ChallengerTrialStatus",
@@ -2702,6 +2702,7 @@
         "PrincipleCrossCheckResult",
         "PrincipleCrossCheckStatus",
         "PrincipleReference",
+        "STATE_PRESETS",
         "STRICTNESS_TRIGGER_BUDGETS",
         "ShouldRefineResult",
         "SqliteDecisionLedgerStore",
@@ -2711,10 +2712,13 @@
         "compareChallengerDecisions",
         "computeDeclarationCrossCheck",
         "computePolicyMetrics",
+        "decisionRegistrationSchema",
         "describePolicyChallengerRuleDiff",
         "evaluateChallengerTrial",
+        "inspectModeDeclarationSchemaReadiness",
         "isDeclarationFilePath",
         "isWaiverReasonFilePath",
+        "normalizeDecisionRegistration",
         "shouldRefine",
         "validateModeDeclarationV2",
         "validateWaiverV1"

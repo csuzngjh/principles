@@ -389,23 +389,32 @@ function missingActivityReader(): ReadSessionActivityRows {
   };
 }
 
+/** Parse the host-provided MCP hook name into its actual routing identity.
+ * Codex and WorkBuddy use the `mcp__` envelope; OpenClaw materializes the
+ * server and tool without that envelope. This is transport routing, not a
+ * CanonicalKind classification (the decision ledger is not a file write).
+ */
+export function parseNativeMcpHookToolName(toolName: string, hostKind: 'codex' | 'workbuddy' | 'openclaw'): { serverId: string; toolId: string } | null {
+  if (typeof toolName !== 'string') return null;
+  const prefix = hostKind === 'openclaw' ? '' : 'mcp__';
+  if (!toolName.startsWith(prefix)) return null;
+  const rest = toolName.slice(prefix.length);
+  const separator = rest.indexOf('__');
+  if (separator <= 0 || separator + 2 >= rest.length) return null;
+  return { serverId: rest.slice(0, separator), toolId: rest.slice(separator + 2) };
+}
+
 /**
- * Exact control-call recognition for the native `pd_register_decision` tool across hosts.
- * Rejects bare `pd_register_decision`, foreign MCP servers, substrings, and mismatched host prefixes.
+ * One exact native decision control route for the production gate, persisted
+ * trajectory interpretation and the receiving host's receipt handler. Bare
+ * names, foreign servers and mismatched host prefixes are not PD routing.
+ * This identifies a control call; it grants no registration authority.
  */
 export function isDecisionRegistrationControlTool(hostKind: string | undefined, toolName: string): boolean {
-  if (typeof toolName !== 'string' || toolName.length === 0) return false;
-  switch (hostKind) {
-    case 'codex':
-      return toolName === 'mcp__pd_recall__pd_register_decision'
-        || toolName === 'mcp__pd-recall__pd_register_decision';
-    case 'workbuddy':
-      return toolName === 'mcp__pd-recall__pd_register_decision';
-    case 'openclaw':
-      return toolName === 'pd-recall__pd_register_decision';
-    default:
-      return false;
-  }
+  if (hostKind !== 'codex' && hostKind !== 'workbuddy' && hostKind !== 'openclaw') return false;
+  const parsed = parseNativeMcpHookToolName(toolName, hostKind);
+  return parsed !== null && parsed.toolId === 'pd_register_decision'
+    && (parsed.serverId === 'pd-recall' || (hostKind === 'codex' && parsed.serverId === 'pd_recall'));
 }
 
 function isDecisionToolEnabledLive(workspaceDir: string, hostKind: GovernanceHostKind | undefined): boolean {

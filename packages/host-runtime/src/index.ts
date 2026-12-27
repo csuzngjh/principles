@@ -33,7 +33,7 @@ export {
   computeCrossCheckFromTrajectory,
   computePrincipleCrossCheck,
 } from './decision-cross-check.js';
-export { isDecisionRegistrationControlTool } from './production-policy-gate.js';
+export { isDecisionRegistrationControlTool, parseNativeMcpHookToolName } from './production-policy-gate.js';
 import { channel } from 'node:diagnostics_channel';
 import {
   isHostEvent,

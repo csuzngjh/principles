@@ -38,6 +38,7 @@ import {
   SqliteConnection,
 } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from '@principles/host-runtime/pd-config';
+import { decisionRegistrationSchema } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
   computeCrossCheckFromTrajectory,
   computePrincipleCrossCheck,
@@ -198,13 +199,8 @@ export function assembleDecisionCapability(
     return { ok: true };
   }
 
-  // Obtain the authoritative JSON Schema from `@principles/host-runtime`
-  // without opening any database connection at startup.
-  const { schema } = createDecisionRegistrationCapability(
-    null as unknown as SqliteConnection,
-    host,
-    () => null,
-  );
+  // The same authoritative schema the registration service uses; no startup database connection.
+  const schema = decisionRegistrationSchema;
 
   const commitAttested = async (params: {
     input: unknown;

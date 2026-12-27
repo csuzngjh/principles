@@ -1567,6 +1567,13 @@ describe('collectDecisionChainEvidenceForDiagnosis (time isolation)', () => {
     expect(isDecisionRegistrationControlTool('openclaw', 'pd-recall__pd_register_decision')).toBe(true);
     expect(isDecisionRegistrationControlTool('codex', 'pd_register_decision')).toBe(false);
     expect(isDecisionRegistrationControlTool('codex', 'mcp__evil__pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('codex', 'pd-recall__pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('workbuddy', 'pd-recall__pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('openclaw', 'mcp__pd-recall__pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('openclaw', 'pd_recall__pd_register_decision')).toBe(false);
+    expect(isDecisionRegistrationControlTool('openclaw', 'pd-recall__pd_submit_pain')).toBe(false);
+    expect(isDecisionRegistrationControlTool('codex', 'mcp__pd-recall__pd_register_decision_extra')).toBe(false);
+    expect(isDecisionRegistrationControlTool(undefined, 'mcp__pd-recall__pd_register_decision')).toBe(false);
 
     const actions = extractDeclarationWindowActions({
       rows: [

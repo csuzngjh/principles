@@ -1,4 +1,5 @@
 import type { HostEvent, HostEventContext, HostEventKind } from '@principles/core/host';
+import { isDecisionRegistrationControlTool, parseNativeMcpHookToolName } from '@principles/host-runtime';
 import { CODEX_INGESTION_MIN_VERSION } from '../ingestion/codex-version.js';
 
 // Two contract baselines coexist deliberately (G1 probe report §9): the
@@ -141,11 +142,7 @@ export interface ParsedMcpToolName {
 /** Decompose a Codex MCP tool name into (serverId, toolId); null when the
  * name is not a namespaced MCP tool name. No substring semantics. */
 export function parseCodexMcpToolName(toolName: string): ParsedMcpToolName | null {
-  if (!toolName.startsWith('mcp__')) return null;
-  const rest = toolName.slice('mcp__'.length);
-  const separator = rest.indexOf('__');
-  if (separator <= 0 || separator + 2 >= rest.length) return null;
-  return { serverId: rest.slice(0, separator), toolId: rest.slice(separator + 2) };
+  return parseNativeMcpHookToolName(toolName, 'codex');
 }
 
 /**
@@ -165,6 +162,5 @@ export function isPainSubmitPostToolUseToolName(toolName: string): boolean {
  * and foreign servers are rejected.
  */
 export function isDecisionRegisterCodexToolName(toolName: string): boolean {
-  const parsed = parseCodexMcpToolName(toolName);
-  return parsed !== null && PAIN_SUBMIT_MCP_SERVER_IDS.has(parsed.serverId) && parsed.toolId === 'pd_register_decision';
+  return isDecisionRegistrationControlTool('codex', toolName);
 }

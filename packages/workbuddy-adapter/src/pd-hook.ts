@@ -54,6 +54,10 @@ export interface WorkBuddyPdHookResult { stdout: WorkBuddyHookOutput | null; exi
 
 const MAX_DIAGNOSTIC = 500;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function bound(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, MAX_DIAGNOSTIC);
 }
@@ -753,15 +757,13 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         if (extracted.ok) {
           try {
             const parsedOutput: unknown = JSON.parse(extracted.text);
-            if (typeof parsedOutput === 'object' && parsedOutput !== null && !Array.isArray(parsedOutput)) {
-              payload = parsedOutput as Record<string, unknown>;
-            }
+            if (isRecord(parsedOutput)) payload = parsedOutput;
           } catch {
             // Non-JSON text block; ignore.
           }
         }
-      } else if (typeof output === 'object' && output !== null) {
-        payload = output as Record<string, unknown>;
+      } else if (isRecord(output)) {
+        payload = output;
       }
       const status = payload && Object.hasOwn(payload, 'status') ? payload.status : undefined;
       if (status === 'registered') {

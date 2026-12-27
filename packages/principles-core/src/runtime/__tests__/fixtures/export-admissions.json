@@ -3,6 +3,56 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "normalizeDecisionRegistration",
+      "kind": "value",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-06-27",
+      "consumers": [
+        "packages/host-runtime/src/decision-registration.ts"
+      ],
+      "whyNotInternal": "Shared native registration and pending validation normalize the decoded tool payload into the existing canonical V2 declaration using the same core validation and live check requirements.",
+      "alternativeConsidered": "Copying validation to MCP or each host would duplicate the V2 parser; the older V2 validator alone does not normalize the native wire contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "inspectModeDeclarationSchemaReadiness",
+      "kind": "value",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-06-27",
+      "consumers": [
+        "packages/host-runtime/src/decision-registration.ts"
+      ],
+      "whyNotInternal": "Host-runtime registration and pending validation use the same core-owned read-only schema inspection before attempting a V2 registration; historical V1 rows are not migrated.",
+      "alternativeConsidered": "Repeating SQLite schema and readiness rules across hosts would create divergent upgrade behavior; core owns the mode declarations store."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "decisionRegistrationSchema",
+      "kind": "value",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-06-27",
+      "consumers": [
+        "packages/host-runtime/src/decision-registration.ts",
+        "packages/pd-mcp-server/src/decision-assembly.ts"
+      ],
+      "whyNotInternal": "Native host capability and MCP tool assembly must publish the same core-owned wire schema derived from the cognitive-act contracts; input never determines workspace identity.",
+      "alternativeConsidered": "Duplicating the schema in host-runtime or MCP would make tool discovery and registration validation disagree; use the existing mode-specific public entry."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-modes",
+      "symbol": "STATE_PRESETS",
+      "kind": "value",
+      "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
+      "expiresAt": "2027-06-27",
+      "consumers": [
+        "packages/host-runtime/src/decision-registration.ts",
+        "packages/host-runtime/src/decision-consistency.ts"
+      ],
+      "whyNotInternal": "The shared registration receipt displays the canonical mode label and decision consistency derives coverage from the same core cognitive-act presets.",
+      "alternativeConsidered": "Duplicating presets in host-runtime would drift from validation and cognitive-mode definitions; a separate public subpath for that existing registry is unnecessary."
+    },
+    {
       "entry": "./runtime/sqlite-open",
       "symbol": "./runtime/sqlite-open",
       "kind": "subpath",
@@ -2255,10 +2305,10 @@
       "symbol": "computeDeclarationCrossCheck",
       "kind": "value",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/host-runtime/src/decision-cross-check.ts"
       ],
-      "whyNotInternal": "pd mode declare must compute the persisted evidence cross-check through the same pure core implementation whose property tests define Requirement 18 scoring; duplication in the CLI would create a second scoring authority.",
-      "alternativeConsidered": "Keeping the function core-internal was rejected because pd-cli is a separate package and cannot import core-internal modules without violating package boundaries."
+      "whyNotInternal": "Shared host-runtime registration must compute persisted evidence through the same pure core implementation whose property tests define Requirement 18 scoring; native and CLI paths consume that one scorer.",
+      "alternativeConsidered": "Duplicating the scorer in host-runtime or CLI would create a second scoring authority; private core imports cross package boundaries."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -2267,10 +2317,10 @@
       "symbol": "CredibilityToolCall",
       "kind": "type",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/host-runtime/src/decision-cross-check.ts"
       ],
-      "whyNotInternal": "The CLI trajectory adapter must construct the exact evidence-call input shape consumed by computeDeclarationCrossCheck across the package boundary.",
-      "alternativeConsidered": "A structural local type in pd-cli was rejected because it could drift from the scored evidence contract."
+      "whyNotInternal": "The shared host-runtime trajectory adapter must construct the exact core scoring input shape for computeDeclarationCrossCheck across the package boundary.",
+      "alternativeConsidered": "A local structural type in host-runtime could drift from the canonical scored evidence contract."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -2279,10 +2329,10 @@
       "symbol": "DeclarationCrossCheck",
       "kind": "type",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/host-runtime/src/decision-cross-check.ts"
       ],
-      "whyNotInternal": "The CLI write path and JSON output need the exact cross-check result shape persisted in mode_declarations.cross_check_json.",
-      "alternativeConsidered": "Inferring the type locally was rejected because the stored evidence shape is owned by the core scorer."
+      "whyNotInternal": "The shared host-runtime write path must return the exact cross-check result shape persisted in mode_declarations.cross_check_json.",
+      "alternativeConsidered": "Inferring a parallel local shape could drift from the evidence contract owned by the core scorer."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -2304,11 +2354,11 @@
       "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
       "expiresAt": "2027-12-26",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/decision-cross-check.ts",
         "packages/host-runtime/src/decision-consistency.ts",
         "packages/host-runtime/src/declaration-audit-scan.ts"
       ],
-      "whyNotInternal": "Clean-Slate replacement of ModeDeclarationV1 (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §3): pd mode declare, host-runtime, and pd-console share the canonical V2 declaration contract including decisionBasis.",
+      "whyNotInternal": "Clean-Slate replacement of ModeDeclarationV1 (SPEC-PD-RULE-POLICY-DECISION-CHAIN-001 v0.4 §3): host-runtime registration and evidence readers share the canonical V2 declaration contract including decisionBasis.",
       "alternativeConsidered": "Using unknown or duplicating the interface across consumer packages would lose type safety and drift from the core validator."
     },
     {
@@ -2331,10 +2381,10 @@
       "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
       "expiresAt": "2027-12-26",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts"
+        "packages/host-runtime/src/decision-cross-check.ts"
       ],
-      "whyNotInternal": "Cross-package contract for entries of decisionBasis.principles passed into computePrincipleCrossCheck and rendered by diagnostics and console.",
-      "alternativeConsidered": "Redefining { principleId, overridden } locally in pd-cli and host-runtime would duplicate the core declaration contract."
+      "whyNotInternal": "Cross-package contract for entries of decisionBasis.principles passed into host-runtime computePrincipleCrossCheck.",
+      "alternativeConsidered": "Redefining the principle reference locally in host-runtime would duplicate the core declaration contract."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -2358,13 +2408,13 @@
       "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
       "expiresAt": "2027-12-26",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/decision-cross-check.ts",
         "packages/host-runtime/src/decision-consistency.ts",
         "packages/host-runtime/src/declaration-audit-scan.ts",
         "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
       ],
-      "whyNotInternal": "Return contract of computePrincipleCrossCheck in pd-cli persisted under crossCheck.principles and validated by SqliteModeDeclarationStore readCrossCheck().",
-      "alternativeConsidered": "Keeping the type internal to sqlite-mode-declaration-store.ts would prevent pd-cli from typing its return value against the exact store contract."
+      "whyNotInternal": "Return contract of host-runtime computePrincipleCrossCheck persisted under crossCheck.principles, used in diagnosis and Console and validated by SqliteModeDeclarationStore.",
+      "alternativeConsidered": "Keeping the type private would prevent the shared cross-check writer and readers from typing their evidence against the exact store contract."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",
@@ -2373,11 +2423,11 @@
       "addedIn": "SPEC-PD-RULE-POLICY-DECISION-CHAIN-001",
       "expiresAt": "2027-12-26",
       "consumers": [
-        "packages/pd-cli/src/commands/mode.ts",
+        "packages/host-runtime/src/decision-cross-check.ts",
         "packages/host-runtime/src/declaration-audit-scan.ts"
       ],
-      "whyNotInternal": "Closed status union ('active_in_workspace' | 'inactive_in_workspace' | 'unknown_id') shared by pd-cli principle cross-check writer and store rc-3 validator.",
-      "alternativeConsidered": "Repeating the string union in pd-cli would risk silent mismatch with the core rc-3 read validator."
+      "whyNotInternal": "The canonical closed status union is used by host-runtime principle cross-check writing and evidence reading, and by the core store readback validator.",
+      "alternativeConsidered": "Repeating the union in host-runtime risks silent mismatch with the core readback validator."
     },
     {
       "entry": "./runtime/internalization/rule-policy-modes",

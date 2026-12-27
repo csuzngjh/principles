@@ -1,9 +1,9 @@
 /**
  * Public subpath entry for `@principles/core/runtime/internalization/rule-policy-modes`.
  *
- * The minimum surface `pd mode declare | waive | show` consumes
- * (SPEC-PD-RULE-POLICY-001 v0.4, phase 2). Types are deliberately not exported:
- * the command derives them from these signatures. `extractScopeInScope`,
+ * The narrow surface for mode declaration and its shared registration/evidence
+ * consumers (SPEC-PD-RULE-POLICY-001 and native decision registration). Types
+ * without a cross-package consumer remain internal. `extractScopeInScope`,
  * `summarizeActIds`, `COGNITIVE_ACTS` and the registry version stay core-internal
  * because the store already returns acts and scope on every record.
  */
@@ -34,7 +34,6 @@ export {
 } from '../../store/mode-declaration/sqlite-mode-declaration-store.js';
 export type {
   ModeCrossCheck,
-  ModeDeclarationSchemaReadiness,
   PrincipleCrossCheckResult,
   PrincipleCrossCheckStatus,
 } from '../../store/mode-declaration/sqlite-mode-declaration-store.js';
