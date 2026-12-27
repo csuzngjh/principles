@@ -30,7 +30,7 @@ import { resolveInstallerPayloadIdentity, beginInstallerJournal, journalInstalle
 import type { InstallerJournal, InstallerPayloadIdentity } from './installer/journal.js';
 import { executeInstallRuntimeDeployment } from './installer/install-runtime-deployment.js';
 import type { InstallDeploymentRunState } from './installer/install-runtime-deployment.js';
-import { inspectLegacyLedgerUpgrade, hasLedgerMaintenanceMarker, LegacyLedgerMaintenance, loadPackagedLedgerMigration, type LedgerMaintenancePorts } from './installer/legacy-principle-ledger-gate.js';
+import { inspectLegacyLedgerUpgrade, hasLedgerMaintenanceMarker, LegacyLedgerMaintenance, loadPackagedLedgerMigration, loadPackagedStateSchemaMigration, type LedgerMaintenancePorts } from './installer/legacy-principle-ledger-gate.js';
 
 import { runServiceHostCli } from './service-host-bridge.js';
 
@@ -363,6 +363,7 @@ export async function install(
   // finally block can attach the gateway restart notice to the SAME object
   // the caller receives (a finally block cannot rewrite an inline return).
   let pendingResult: InstallResult | undefined;
+  let maintenanceRollbackVerified = true;
   // §8.5: legacy backup-migration failures ride the structured InstallResult
   // (--json silences logger.warn; a degrade must never become invisible).
   let legacyBackupMigrationFailures: LegacyBackupMigrationFailure[] | undefined;
@@ -401,7 +402,7 @@ export async function install(
       if (!packagedMigration) throw new Error('Packaged ledger migration unavailable.');
       return packagedMigration(workspace, migrationMode);
     },
-  }) : undefined;
+  }, ledgerGate.workspaces) : undefined;
   try {
     if (maintenance) {
       try {
@@ -536,6 +537,15 @@ export async function install(
       killConsoleChild,
       ...(maintenance ? { ledgerMaintenance: {
         hosts: ledgerHosts,
+        async stageSchema() {
+          const schema = await loadPackagedStateSchemaMigration(getPdRuntimeDir());
+          try { await maintenance.stageSchema(ledgerGate.workspaces, schema); }
+          catch (cause) { throw new Error(`State database schema upgrade failed: ${String(cause)}`, {cause}); }
+        },
+        markCommitIntent() {
+          maintenance.markCommitIntent();
+          runState.ledgerRuntimeCommitted = true;
+        },
         async beforeCommit() {
           packagedMigration = await loadPackagedLedgerMigration(getPdRuntimeDir());
           maintenance.validateBeforeCommit();
@@ -549,10 +559,10 @@ export async function install(
     return pendingResult;
   } catch (error) {
     if (spinner) spinner.fail('Install failed');
-    if (runState.ledgerRuntimeCommitted) {
+    if (runState.ledgerRuntimeCommitted || maintenance?.committed) {
       // The old runtime may no longer read the data. Never restore it after
       // the new runtime and one-time data upgrade reached the commit point.
-      pendingResult = { ...buildGatewayRefusalResult(options, { reason: 'legacy_ledger_runtime_committed_retry', nextAction: 'Keep all PD hosts closed and re-run the official installer to finish the one-time upgrade.', error: String(error) }), components, verification, ...(journal ? { journal: installerJournalRecord(journal) } : {}) };
+      pendingResult = { ...buildGatewayRefusalResult(options, { reason: journal?.lastState === 'confirmed' ? 'legacy_ledger_runtime_committed_retry' : 'legacy_ledger_forward_retry_required', nextAction: 'Keep all PD hosts closed and re-run the official installer to finish the one-time upgrade.', error: String(error) }), components, verification, ...(journal ? { journal: installerJournalRecord(journal) } : {}) };
       return pendingResult;
     }
 
@@ -575,7 +585,12 @@ export async function install(
     const probeHadJoinFailure = error instanceof ConsoleVerifyError && error.hadJoinFailure;
     let restoreResult: RestoreBackupResult;
     let restoreDeferred = false;
-    if (childUnconfirmed || probeHadJoinFailure) {
+    let schemaRestoreFailure: string | undefined;
+    if (maintenance?.hasSchemaChanges && !childUnconfirmed && !probeHadJoinFailure) {
+      try { await maintenance.rollbackSchema(); }
+      catch (error) { schemaRestoreFailure = String(error); }
+    }
+    if (childUnconfirmed || probeHadJoinFailure || schemaRestoreFailure !== undefined) {
       // I-4 (SPEC v1.2 §17): an unconfirmed probe child forbids destructive
       // directory operations. Keep everything on disk; surface a machine-
       // readable marker the recovery scan (P0-4) will NOT skip.
@@ -583,7 +598,7 @@ export async function install(
       restoreResult = {
         restored: false,
         partial: true,
-        error: `child (pid=${childJoin && !childJoin.exited ? 'unconfirmed' : 'probe-child'}) not confirmed exited; destructive restore deferred`,
+        error: schemaRestoreFailure ?? `child (pid=${childJoin && !childJoin.exited ? 'unconfirmed' : 'probe-child'}) not confirmed exited; destructive restore deferred`,
       };
     } else if (error instanceof BackupIntegrityError) {
       // P0-3: the backup step itself failed midway and its compensation also
@@ -605,6 +620,7 @@ export async function install(
     // P0-3: a BackupIntegrityError means a tree IS displaced into a backup
     // location even though the local variables are still null — count it.
     const hasBackup = Boolean(backupDir || runtimeBackupDir) || error instanceof BackupIntegrityError;
+    maintenanceRollbackVerified = !restoreDeferred && (!hasBackup || restoreResult.restored);
     // CP-6 (2026-09-05 investigation, E-003/E-014): a FRESH install (no
     // pre-existing install → no backup) that failed mid-deployment used to
     // leave ~/.pd/runtime and the extension copy fully populated while the
@@ -629,6 +645,8 @@ export async function install(
     const freshCleanup = !hasBackup && runState.mutationStarted && !restoreDeferred
       ? cleanUnactivatedFreshInstall()
       : undefined;
+
+    if (freshCleanup?.failed.length) maintenanceRollbackVerified = false;
 
     if (journal) {
       const restoreFailed = hasBackup && !restoreResult.restored;
@@ -734,7 +752,9 @@ export async function install(
       ? restoreResult.restored || !hasBackup
         ? error.nextAction
         : `${error.nextAction} ${rollbackNextAction}`
-      : rollbackNextAction;
+      : errorMsg.startsWith('State database schema upgrade failed:')
+        ? 'State database schema upgrade could not be completed. Keep all PD hosts closed and retry the official installer. Original ledger retained.'
+        : rollbackNextAction;
     const reason = error instanceof SelfContainedDependencyError ? error.reason : rollbackReason;
 
     pendingResult = {
@@ -758,7 +778,7 @@ export async function install(
     // install outcome (success or failure) — never leave the gateway down.
     // rc-9: a restart failure is reported but does not override the install
     // result already computed above.
-    if (maintenance && !runState.ledgerRuntimeCommitted && !maintenance.committed) {
+    if (maintenance && !runState.ledgerRuntimeCommitted && !maintenance.committed && maintenanceRollbackVerified) {
       try { await maintenance.restoreScheduler(); }
       catch (error) {
         if (pendingResult) {
@@ -769,7 +789,7 @@ export async function install(
         logger.error(String(error));
       }
     }
-    if (restartedGateway && (!maintenance || maintenance.completed || (!runState.ledgerRuntimeCommitted && !maintenance.committed))) {
+    if (restartedGateway && (!maintenance || maintenance.completed || (!runState.ledgerRuntimeCommitted && !maintenance.committed && maintenanceRollbackVerified))) {
       if (!quiet) logger.info(t('gateway_restarting'));
       const restartRes = await restartOpenClawGateway();
       if (restartRes.ok) {

@@ -1879,7 +1879,7 @@ describe('P0 T22 · late receipt observation is not execution authority', () => 
     stateManager.connection.getDb().prepare('DROP TABLE IF EXISTS pain_late_receipts').run();
     const original = snapshot();
     expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
-    expect(stateManager.connection.getSchemaVersion()).toBe('004');
+    expect(stateManager.connection.getSchemaVersion()).toBe('005');
     expect(snapshot().filter(row => !row.name.startsWith('pain_late_receipts'))).toEqual(original);
     // Isolated test of the feature's refusal behavior; no production repair.
     stateManager.connection.getDb().prepare('DROP TRIGGER pain_late_receipts_no_update').run();

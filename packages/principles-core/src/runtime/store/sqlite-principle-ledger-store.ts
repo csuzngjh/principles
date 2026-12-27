@@ -1,15 +1,15 @@
 /**
- * Additive `004` SQLite store for formal `principles` and append-only
+ * Additive SQLite store for formal `principles` and append-only
  * `rule_candidate_bindings` in `.pd/state.db` (PLAN-PD-ARCH-SLIMDOWN-001 P4-3b).
  *
  * Pure SQLite operations — zero `fs` / `path` imports.
  *
- * Clean-Slate `004` compatibility:
- * - Does NOT alter `STATE_DB_SCHEMA_VERSION = '004'` or `STATE_DB_BASELINE_SCHEMA_SQL`.
+ * Clean-Slate baseline compatibility:
+ * - Does NOT alter `STATE_DB_SCHEMA_VERSION` or `STATE_DB_BASELINE_SCHEMA_SQL`.
  * - Provisioned on fresh `initSchema()` and lazily on write paths via
  *   `ensurePrincipleLedgerSchema(connection)`.
  * - Read paths check `sqlite_master` first and return `availability: { status: 'empty' }`
- *   on older `004` databases without executing DDL (safe for `readonly: true`).
+ *   on databases without executing DDL (safe for `readonly: true`).
  */
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';

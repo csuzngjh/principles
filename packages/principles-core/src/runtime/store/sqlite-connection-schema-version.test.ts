@@ -56,7 +56,7 @@ describe('schema_version clean-slate baseline', () => {
     const conn = makeConnection();
     conn.getDb();
     expect(conn.getSchemaVersion()).toBe(STATE_DB_SCHEMA_VERSION);
-    expect(STATE_DB_SCHEMA_VERSION).toBe('004');
+    expect(STATE_DB_SCHEMA_VERSION).toBe('005');
     conn.close();
   });
 

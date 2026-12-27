@@ -436,7 +436,7 @@ runtimeCmd
   .option('-w, --workspace <path>', 'Workspace directory')
   .option('--dry-run', 'Show what would be initialized without writing (default)')
   .option('--confirm', 'Actually initialize the databases (required to write)')
-  .option('--rebuild-preserve-data', 'Archive an incompatible schema-004 state.db, rebuild the current baseline, and import compatible rows')
+  .option('--rebuild-preserve-data', 'Archive an incompatible schema-004/005 state.db, rebuild the current baseline, and import compatible rows')
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     const { handleRuntimeInit } = await import('./commands/runtime-init.js');

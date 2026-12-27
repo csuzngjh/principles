@@ -274,7 +274,7 @@ describe('pd runtime init — clean-slate baseline contract', () => {
     const stateDb = new Database(path.join(tmpDir, '.pd', 'state.db'), { readonly: true });
     const trajectoryDb = new Database(path.join(tmpDir, '.state', 'trajectory.db'), { readonly: true });
     try {
-      expect((stateDb.prepare('SELECT version FROM schema_version').get() as { version: string }).version).toBe('004');
+      expect((stateDb.prepare('SELECT version FROM schema_version').get() as { version: string }).version).toBe('005');
       expect((trajectoryDb.prepare('SELECT version FROM schema_version').get() as { version: number }).version).toBe(4);
       expect(stateDb.pragma('integrity_check', { simple: true })).toBe('ok');
       expect(trajectoryDb.pragma('integrity_check', { simple: true })).toBe('ok');

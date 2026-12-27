@@ -32,7 +32,7 @@ describe('pd runtime init schema-004 data-preserving rebuild', () => {
 
       const statePath = resolveStateDbPath(workspace);
       const legacy = new Database(statePath);
-      legacy.exec('DROP TABLE mode_declarations');
+      legacy.exec("UPDATE schema_version SET version='004'; DROP TABLE mode_declarations");
       legacy.close();
 
       const output = buildRuntimeInitOutput(workspace, true, true);
@@ -88,7 +88,7 @@ describe('pd runtime init schema-004 data-preserving rebuild', () => {
     }
   });
 
-  it('does not rebuild a healthy current schema-004 database merely because the flag is present', () => {
+  it('does not rebuild a healthy current schema-005 database merely because the flag is present', () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-runtime-rebuild-healthy-'));
     try {
       const connection = new SqliteConnection({ workspaceDir: workspace, bootstrapIfMissing: true });
@@ -110,7 +110,7 @@ describe('pd runtime init schema-004 data-preserving rebuild', () => {
     }
   });
 
-  it('refuses a non-004 database even with the explicit rebuild flag', () => {
+  it('refuses a unknown-version database even with the explicit rebuild flag', () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-runtime-rebuild-old-version-'));
     try {
       const statePath = resolveStateDbPath(workspace);
@@ -137,7 +137,7 @@ describe('pd runtime init schema-004 data-preserving rebuild', () => {
       connection.close();
       const statePath = resolveStateDbPath(workspace);
       const legacy = new Database(statePath);
-      legacy.exec('DROP TABLE mode_declarations');
+      legacy.exec("UPDATE schema_version SET version='004'; DROP TABLE mode_declarations");
       legacy.close();
 
       const output = buildRuntimeInitOutput(workspace, true, false);

@@ -73,12 +73,12 @@ afterEach(() => {
 });
 
 describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
-  it('keeps state.db baseline version at 004 and provisions additive tables', () => {
+  it('keeps state.db baseline version at 005 and provisions additive tables', () => {
     const ws = makeWorkspace();
     const conn = new SqliteConnection({ workspaceDir: ws });
     try {
       expect(conn.getSchemaVersion()).toBe(STATE_DB_SCHEMA_VERSION);
-      expect(STATE_DB_SCHEMA_VERSION).toBe('004');
+      expect(STATE_DB_SCHEMA_VERSION).toBe('005');
       ensurePrincipleLedgerSchema(conn);
       const state = readSqlitePrincipleLedgerState(conn);
       expect(state.availability).toEqual({ status: 'ok' });
@@ -88,7 +88,7 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
     }
   });
 
-  it('returns empty availability without running DDL when opened readonly on a table-less 004 DB', () => {
+  it('returns empty availability without running DDL when opened readonly on a table-less current DB', () => {
     const ws = makeWorkspace();
     const init = new SqliteConnection({ workspaceDir: ws });
     init.getDb().exec('DROP TABLE IF EXISTS principles; DROP TABLE IF EXISTS rule_candidate_bindings; DROP TABLE IF EXISTS principle_ledger_meta;');
