@@ -14,7 +14,6 @@ import { Value } from '@sinclair/typebox/value';
 import { Check } from 'typebox/value';
 import { resolveOutputSchema } from '../../adapter/output-schema-registry.js';
 import { buildDreamerL2Tools } from '../agent-tool-contract.js';
-import { DreamerPromptBuilder } from '../../internalization/dreamer-prompt-builder.js';
 import { DreamerOutputV1Schema, DreamerModelOutputSchema } from '../../internalization/dreamer-output.js';
 import { DreamerOutputV1Typebox } from '../dreamer-output-typebox.js';
 import { DefaultDreamerValidator } from '../../internalization/dreamer-output.js';
@@ -150,10 +149,14 @@ it('raw model output omits only runner-owned envelope fields at both protocol en
   }).find(tool => tool.name === 'submit_output');
   if (!submit) throw new Error('missing live L2 tool');
   const raw = { candidates: [validCandidate()], contextRefs: ['ref-1'] };
-  const prompt = new DreamerPromptBuilder().buildPrompt({ taskId: TASK_ID, contextHash: 'fixture', contextRefs: ['ref-1'], predecessorOutput: { example: 'synthetic' } });
   expect(schema.required).toEqual(['candidates', 'contextRefs']);
   expect(Reflect.get(submit.parameters,'required')).toEqual(schema.required);
-  expect(prompt.systemPrompt).toContain('omit valid, taskId, generatedAt and sourcePainId (runner-owned)');
+  // The Owner-frozen V2.1 instruction (dreamer-v21-verbatim.test.ts) still asks the model for
+  // valid / taskId / generatedAt, so both entrances must keep accepting that shape as well; the
+  // runner owns those fields either way.
+  const withFrozenEnvelope = { ...raw, valid: true, taskId: TASK_ID, generatedAt: '2026-06-16T00:00:00.000Z' };
+  expect(Value.Check(schema,withFrozenEnvelope)).toBe(true);
+  expect(Check(submit.parameters,withFrozenEnvelope)).toBe(true);
   expect(Value.Check(schema,raw)).toBe(true);
   expect(Check(submit.parameters,raw)).toBe(true);
   expect(Value.Check(DreamerOutputV1Schema,raw)).toBe(false);
