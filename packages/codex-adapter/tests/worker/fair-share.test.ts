@@ -15,6 +15,7 @@ import { createRuntimeStateHandle } from '@principles/core/runtime';
 void vi;
 
 const dirs: string[] = [];
+const codexCursorScope = `${DIAGNOSTICIAN_FAIR_SHARE_SCOPE}:codex`;
 
 afterEach(async () => {
   // Windows may release closed SQLite handles asynchronously — gc delay then
@@ -55,10 +56,13 @@ describe('review round-3: fair-share pick with persisted rotation cursor', () =>
     // Cycle 1 (fresh process equivalent: new handle each cycle = restart).
     const handle1 = await createRuntimeStateHandle({ workspaceDir: root, readonly: false });
     try {
-      const cursorBefore = await handle1.stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE);
-      void cursorBefore;
+      // The host-specific stream starts fresh; neither reading nor writing
+      // its rotation may disturb the host-neutral cursor used by OpenClaw.
+      expect(await handle1.stateManager.getDiagnosticianServiceCursor(codexCursorScope)).toBeNull();
+      expect(await handle1.stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE)).toBeNull();
       await runCodexWorkspaceWorkerCycle({ workspaceDir: root });
-      const cursor1 = await handle1.stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE);
+      const cursor1 = await handle1.stateManager.getDiagnosticianServiceCursor(codexCursorScope);
+      expect(await handle1.stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE)).toBeNull();
       expect(cursor1).not.toBeNull();
       served.push(cursor1!.lastTaskId);
     } finally {
@@ -67,8 +71,10 @@ describe('review round-3: fair-share pick with persisted rotation cursor', () =>
     // Cycle 2 — NEW handle (worker restart): the cursor must survive in state.db.
     const handle2 = await createRuntimeStateHandle({ workspaceDir: root, readonly: false });
     try {
+      expect(await handle2.stateManager.getDiagnosticianServiceCursor(codexCursorScope)).toMatchObject({ lastTaskId: served[0] });
       await runCodexWorkspaceWorkerCycle({ workspaceDir: root });
-      const cursor2 = await handle2.stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE);
+      const cursor2 = await handle2.stateManager.getDiagnosticianServiceCursor(codexCursorScope);
+      expect(await handle2.stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE)).toBeNull();
       expect(cursor2).not.toBeNull();
       served.push(cursor2!.lastTaskId);
       // Rotation: the two cycles served DIFFERENT classes.
