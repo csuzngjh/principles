@@ -3897,6 +3897,12 @@
       },
       "flowTitle": "近 7 天异常行为感知流转状态",
       "flowActiveCount": "{{count}} 条待确认候选",
+      "flowUnknown": "待确认数量未知",
+      "metric": {
+        "empty": "暂无记录",
+        "unavailable": "读取失败",
+        "partial": "≥ {{count}}（部分来源不可读）"
+      },
       "metrics": {
         "totalUserTurns": "去重用户轮次",
         "activeInbox": "当前待确认",
@@ -3916,7 +3922,7 @@
       "stateEnabled": "已开启",
       "stateDisabled": "已暂停",
       "flowDegraded": "流转状态未知",
-      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}",
+      "flowDegradedBody": "部分流转指标读取失败，已标为「读取失败」而不是显示为 0；其余数值为实际读数。原因：{{reason}}",
       "stuckPains": {
         "title": "{{count}} 条痛苦信号卡住未诊断",
         "hint": "这些痛苦信号已被接收，但超过 30 分钟仍未进入诊断。这不是正常排队——请检查 worker 或 recovery 状态。",
@@ -3942,7 +3948,9 @@
       "detection": {
         "title": "识别健康度",
         "queuePending": "{{count}} 条发言排队等待判断",
+        "queueUnknown": "排队数量读取失败",
         "abandoned": "近 7 天放弃 {{count}} 条",
+        "abandonedUnknown": "近 7 天放弃数读取失败",
         "todayStats": "今天：判断 {{invocations}} 次 · 确认纠正 {{confirmed}} 次 · 因额度推迟 {{skipped}} 次"
       }
     },
