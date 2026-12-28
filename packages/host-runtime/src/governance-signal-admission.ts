@@ -50,6 +50,8 @@ import {
   type SignalCollectorOutput,
   type Stage2GateVerdict,
   type UnifiedKeywordStore,
+  SqliteConnection,
+  SqliteReconciliationCursorStore,
 } from '@principles/core/runtime';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
@@ -58,7 +60,7 @@ import {
   hasProductionPainSchema,
 } from './production-pain-evidence.js';
 import type { GovernanceObservationInput, ingestGovernanceObservations } from './governance-observation-store.js';
-import { buildWorkbuddyNativeTriggerKey, findGovernanceObservationsByNativeTrigger, type ObservationDatabaseFactory } from './governance-observation-store.js';
+import { buildWorkbuddyNativeTriggerKey, findGovernanceObservationsByNativeTrigger, parseWorkbuddyNativeTriggerKey, type ObservationDatabaseFactory } from './governance-observation-store.js';
 import {
   applyCueVerdictToRecordedDetection,
   recordCueFeedback,
@@ -2727,40 +2729,215 @@ export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceIn
 }
 
 /**
- * Native trigger identities with a live correction still WAITING for its
- * evidence (§5.1.1). The WorkBuddy catch-up reads them as an additional
- * durable set of host-announced session identities: a missed Stop
- * notification must not lose the correction, and the worker is the bounded
- * scan that covers it. An unreadable store holds nothing that can wait (the
- * same no-op contract as the wake-up scan); a failing query is reported.
+ * The two durable positions of the WorkBuddy catch-up's wait bridge, kept in
+ * the workspace state.db `reconciliation_cursor` table — the scoped cursor the
+ * diagnostician fair-share and the succeeded-transition reconciliation already
+ * use. The WorkBuddy worker runs as a bounded `--once` process, so a position
+ * held in process memory is lost every cycle: it has to live on disk.
  */
-export function listAwaitingEvidenceNativeTriggers(input: {
+export const WORKBUDDY_CATCH_UP_WAITING_SCAN_SCOPE = 'workbuddy-catch-up-waiting-scan';
+export const WORKBUDDY_CATCH_UP_FAIR_SHARE_SCOPE = 'workbuddy-catch-up-fair-share';
+
+/** Waiting trigger keys one cycle may read while looking for sessions it can work. */
+const WORKBUDDY_CATCH_UP_SCAN_KEY_LIMIT = 128;
+/** Keys per page (the store's own hard bound). */
+const WORKBUDDY_CATCH_UP_SCAN_PAGE = 32;
+const WORKBUDDY_CATCH_UP_MAX_LIMIT = 32;
+
+export interface WorkbuddyCatchUpPlan {
+  /** Waiting sessions to read this cycle, in scan order, one per session. */
+  readonly waitingSessions: readonly string[];
+  /** The share of the cycle's budget the waiting queue was given. */
+  readonly waitingBudget: number;
+  /** Trigger keys read this cycle across pages — the cycle's scan cost. */
+  readonly scannedKeys: number;
+}
+
+interface WaitingScanOutcome {
+  readonly sessions: string[];
+  /** The last trigger key of the session served last, or of the last key read when nothing was served. */
+  readonly lastKey: string | null;
+  /** Every key up to the end of the key order was examined: the next pass starts over. */
+  readonly wrap: boolean;
+  readonly scannedKeys: number;
+  /** The position the scan resumed from, exactly as stored. */
+  readonly resumedFrom: string | null;
+}
+
+/**
+ * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1 — the waiting sessions the
+ * WorkBuddy catch-up may read THIS cycle, chosen so that no waiting correction
+ * can be starved by the ones in front of it.
+ *
+ * Waits are paged in native trigger key order after a durable position, so
+ * the window MOVES across cycles instead of always showing the same first
+ * keys: a session behind a page of unworkable keys is reached within
+ * `ceil(keys / 128)` cycles, not never. Narrowing happens before anything is
+ * selected — a session the checkpoint queue already walks, one whose
+ * transcript cannot be located now (`isWorkable`), and later generations of a
+ * session already served are passed without spending budget. The position
+ * lands after the LAST generation of the session served last, so that session
+ * is not offered again before the sessions behind it. One cycle reads at most
+ * 128 keys.
+ *
+ * The budget split keeps the ordinary queue fed: with both kinds of work the
+ * waits take at most half the cycle (all of it when nothing is checkpointed).
+ * A single shared slot cannot be split, so it alternates between the two
+ * queues by a RECORDED turn — never by the clock: the worker interval is
+ * configurable and a time-derived parity can land on one side forever.
+ *
+ * Store conditions follow the same contract as every waiting read: no
+ * trajectory database holds nothing that waits (a no-op); an unopenable one,
+ * or a scan position that cannot be read, is reported — the ordinary queue is
+ * served either way.
+ */
+export function planWorkbuddyCatchUpCycle(input: {
   readonly workspaceDir: string;
-  readonly hostKind: 'workbuddy' | 'codex';
-  readonly limit?: number;
+  /** The cycle's session budget, 1..32. */
+  readonly limit: number;
+  /** Sessions the ordinary checkpoint queue walks this cycle; they are never wait targets. */
+  readonly checkpointSessions: readonly string[];
+  /**
+   * Whether a waiting session's transcript can be located now. A session that
+   * cannot be worked is passed without spending budget.
+   */
+  readonly isWorkable: (sessionId: string) => boolean;
   readonly databaseFactory?: ObservationDatabaseFactory;
-}): { ok: true; nativeTriggerKeys: readonly string[] } | Degradation {
+  readonly now?: Date;
+}): { ok: true; plan: WorkbuddyCatchUpPlan } | Degradation {
+  const noWait: WorkbuddyCatchUpPlan = { waitingSessions: [], waitingBudget: 0, scannedKeys: 0 };
+  const limit = Math.min(Math.max(Math.trunc(input.limit) || 1, 1), WORKBUDDY_CATCH_UP_MAX_LIMIT);
+  const checkpointed = new Set(input.checkpointSessions);
+  const nowIso = (input.now ?? new Date()).toISOString();
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
   if (!('db' in opened)) {
     return isTrajectoryDbMissing(opened)
-      ? { ok: true, nativeTriggerKeys: [] }
+      ? { ok: true, plan: noWait }
       : { ok: false, reason: opened.reason, nextAction: opened.nextAction };
   }
   const { db, close } = opened;
-  try {
-    const rows = db.prepare(`SELECT DISTINCT native_trigger_key FROM governance_signal_admissions
-      WHERE decision = 'awaiting_evidence' AND host_kind = ? AND native_trigger_key IS NOT NULL
-      ORDER BY native_trigger_key LIMIT ?`)
-      .all(input.hostKind, Math.min(Math.max(input.limit ?? 8, 1), 32));
-    const nativeTriggerKeys: string[] = [];
+  const pageFromStart = db.prepare(`SELECT DISTINCT native_trigger_key FROM governance_signal_admissions
+    WHERE decision = 'awaiting_evidence' AND host_kind = 'workbuddy' AND native_trigger_key IS NOT NULL
+    ORDER BY native_trigger_key LIMIT ?`);
+  const pageAfter = db.prepare(`SELECT DISTINCT native_trigger_key FROM governance_signal_admissions
+    WHERE decision = 'awaiting_evidence' AND host_kind = 'workbuddy' AND native_trigger_key IS NOT NULL AND native_trigger_key > ?
+    ORDER BY native_trigger_key LIMIT ?`);
+  const readPage = (afterKey: string | undefined, size: number = WORKBUDDY_CATCH_UP_SCAN_PAGE): string[] => {
+    const rows = afterKey === undefined ? pageFromStart.all(size) : pageAfter.all(afterKey, size);
+    const keys: string[] = [];
     for (const row of rows) {
-      if (isRecord(row) && typeof row.native_trigger_key === 'string') nativeTriggerKeys.push(row.native_trigger_key);
+      if (isRecord(row) && typeof row.native_trigger_key === 'string') keys.push(row.native_trigger_key);
     }
-    return { ok: true, nativeTriggerKeys };
+    return keys;
+  };
+  let state: SqliteConnection | undefined;
+  // Opened only once something waits: a cycle with no waiting correction never
+  // touches the worker state at all.
+  const cursors = (): SqliteReconciliationCursorStore => {
+    state ??= new SqliteConnection({ workspaceDir: input.workspaceDir, bootstrapIfMissing: false });
+    return new SqliteReconciliationCursorStore(state);
+  };
+  const scan = (budget: number): WaitingScanOutcome => {
+    const served: { session: string | null; key: string } = { session: null, key: '' };
+    const resumedFrom = cursors().get(WORKBUDDY_CATCH_UP_WAITING_SCAN_SCOPE)?.lastTaskId || null;
+    let page = readPage(resumedFrom ?? undefined);
+    // The position sat at the end of the key order: resume from the start in
+    // this same cycle rather than spending it on an empty page.
+    if (page.length === 0 && resumedFrom !== null) page = readPage(undefined);
+    const sessions: string[] = [];
+    let scannedKeys = 0;
+    let lastKeyRead: string | null = resumedFrom;
+    // The page ran to the end of the key order with every key examined: the
+    // next pass wraps to the start. A page the budget cut short still has
+    // unexamined keys behind the served session — the position stays there.
+    let wrap = true;
+    while (page.length > 0) {
+      scannedKeys += page.length;
+      lastKeyRead = page[page.length - 1] ?? lastKeyRead;
+      const tailReached = page.length < WORKBUDDY_CATCH_UP_SCAN_PAGE;
+      wrap = tailReached;
+      let stoppedByBudget = false;
+      for (const key of page) {
+        const parsed = parseWorkbuddyNativeTriggerKey(key);
+        if (parsed === null) continue;
+        // A later generation of the session served last: the position must
+        // pass it too, or the same transcript is offered again next cycle.
+        if (served.session === parsed.sessionId) { served.key = key; continue; }
+        if (sessions.length >= budget) { stoppedByBudget = true; break; }
+        if (checkpointed.has(parsed.sessionId) || !input.isWorkable(parsed.sessionId)) continue;
+        sessions.push(parsed.sessionId);
+        served.session = parsed.sessionId;
+        served.key = key;
+      }
+      if (stoppedByBudget) { wrap = false; break; }
+      if (wrap || scannedKeys >= WORKBUDDY_CATCH_UP_SCAN_KEY_LIMIT) break;
+      page = readPage(lastKeyRead ?? undefined);
+    }
+    // A served session's generations may continue past the page it was served
+    // on; follow them so the position clears the whole session.
+    if (!wrap && served.session !== null && served.key === lastKeyRead) {
+      let following = readPage(served.key);
+      while (following.length > 0 && scannedKeys < WORKBUDDY_CATCH_UP_SCAN_KEY_LIMIT) {
+        scannedKeys += following.length;
+        let sameSession = true;
+        for (const key of following) {
+          const parsed = parseWorkbuddyNativeTriggerKey(key);
+          if (parsed === null || parsed.sessionId !== served.session) { sameSession = false; break; }
+          served.key = key;
+        }
+        if (!sameSession || following.length < WORKBUDDY_CATCH_UP_SCAN_PAGE) break;
+        following = readPage(served.key);
+      }
+    }
+    return { sessions, lastKey: served.session !== null ? served.key : lastKeyRead, wrap, scannedKeys, resumedFrom };
+  };
+  try {
+    // Is anything waiting at all? One indexed row; the common "nothing waits"
+    // cycle ends here without opening the worker state.
+    if (readPage(undefined, 1).length === 0) return { ok: true, plan: noWait };
+    // The wait bridge never starves the ordinary queue. A single shared slot
+    // goes to the queue whose turn it is.
+    let turn: string | null = null;
+    let sharedSingleSlot = false;
+    let waitingBudget: number;
+    if (checkpointed.size === 0) waitingBudget = limit;
+    else if (limit > 1) waitingBudget = Math.max(1, Math.floor(limit / 2));
+    else {
+      sharedSingleSlot = true;
+      turn = cursors().get(WORKBUDDY_CATCH_UP_FAIR_SHARE_SCOPE)?.lastTaskId ?? null;
+      waitingBudget = turn === 'checkpoint' ? 0 : 1;
+    }
+    const outcome = waitingBudget > 0 ? scan(waitingBudget) : null;
+    if (outcome !== null) {
+      const position = outcome.wrap ? null : outcome.lastKey;
+      if (position === null) {
+        if (outcome.resumedFrom !== null) cursors().clear(WORKBUDDY_CATCH_UP_WAITING_SCAN_SCOPE);
+      } else if (position !== outcome.resumedFrom) {
+        cursors().set(WORKBUDDY_CATCH_UP_WAITING_SCAN_SCOPE, { lastUpdatedAt: nowIso, lastTaskId: position });
+      }
+    }
+    if (sharedSingleSlot) {
+      // The slot was shared this cycle: record which queue owes the next one.
+      const nextTurn = outcome !== null && outcome.sessions.length > 0 ? 'checkpoint' : 'waiting';
+      if (nextTurn !== turn) cursors().set(WORKBUDDY_CATCH_UP_FAIR_SHARE_SCOPE, { lastUpdatedAt: nowIso, lastTaskId: nextTurn });
+    }
+    return {
+      ok: true,
+      plan: {
+        waitingSessions: outcome?.sessions ?? [],
+        waitingBudget,
+        scannedKeys: outcome?.scannedKeys ?? 0,
+      },
+    };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
-    return { ok: false, reason: `awaiting_evidence_triggers_unreadable:${detail}`, nextAction: 'inspect the workspace trajectory database; waiting corrections stay durable and are re-examined on the next cycle.' };
+    return {
+      ok: false,
+      reason: `waiting_scan_unavailable:${detail}`,
+      nextAction: 'inspect the workspace trajectory database and state.db; waiting corrections stay durable and the scan resumes once its position can be read.',
+    };
   } finally {
     close();
+    try { state?.close(); } catch { /* best-effort */ }
   }
 }

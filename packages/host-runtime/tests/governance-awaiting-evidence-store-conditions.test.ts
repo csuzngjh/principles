@@ -21,9 +21,9 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, getDefaultPdConfig } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { listAwaitingEvidenceNativeTriggers, resumeAwaitingEvidenceAdmissions } from '../src/governance-signal-admission.js';
+import { admitTrustedWorkbuddyLiveCorrection, planWorkbuddyCatchUpCycle, resumeAwaitingEvidenceAdmissions } from '../src/governance-signal-admission.js';
 import { runSourceRevocationSweep } from '../src/source-revocation-sweep.js';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
@@ -44,13 +44,18 @@ function makeWorkspace(): string {
 
 const dbPathOf = (workspace: string): string => resolveTrajectoryDbPath(workspace);
 
+const noWait = { waitingSessions: [], waitingBudget: 0, scannedKeys: 0 };
+const plan = (workspaceDir: string): ReturnType<typeof planWorkbuddyCatchUpCycle> => (
+  planWorkbuddyCatchUpCycle({ workspaceDir, limit: 8, checkpointSessions: [], isWorkable: () => true })
+);
+
 describe('§5.1.1 · the wait readers distinguish "no store" from "a store that cannot be opened"', () => {
   it('a workspace without a trajectory database is a legitimate no-op for both readers', () => {
     const workspace = makeWorkspace();
     expect(resumeAwaitingEvidenceAdmissions({ workspaceDir: workspace, hostKind: 'workbuddy' })).toMatchObject({
       ok: true, examined: 0, unavailable: 'trajectory_db_not_found',
     });
-    expect(listAwaitingEvidenceNativeTriggers({ workspaceDir: workspace, hostKind: 'workbuddy' })).toEqual({ ok: true, nativeTriggerKeys: [] });
+    expect(plan(workspace)).toEqual({ ok: true, plan: noWait });
   });
 
   it('a store that exists but cannot be opened is a FAILURE of the scan — never "nothing is waiting"', () => {
@@ -62,10 +67,35 @@ describe('§5.1.1 · the wait readers distinguish "no store" from "a store that 
     if (resumed.ok) throw new Error('expected a failed scan');
     expect(resumed.reason).toContain('trajectory_database_unavailable');
     expect(resumed.nextAction.length).toBeGreaterThan(0);
-    const listed = listAwaitingEvidenceNativeTriggers({ workspaceDir: workspace, hostKind: 'workbuddy' });
-    if (listed.ok) throw new Error('expected the waiting-target read to fail, not to report an empty list');
-    expect(listed.reason).toContain('trajectory_database_unavailable');
-    expect(listed.nextAction.length).toBeGreaterThan(0);
+    const planned = plan(workspace);
+    if (planned.ok) throw new Error('expected the waiting-target plan to fail, not to report an empty plan');
+    expect(planned.reason).toContain('trajectory_database_unavailable');
+    expect(planned.nextAction.length).toBeGreaterThan(0);
+  });
+
+  it('waits without a readable scan position (no state.db) are a FAILURE of the plan — never "no waiting session"', () => {
+    const workspace = makeWorkspace();
+    const base = new Database(dbPathOf(workspace));
+    applyTrajectorySchemaBase(base);
+    base.close();
+    fs.mkdirSync(path.join(workspace, '.pd'), { recursive: true });
+    // Both flags on, as the live-keyword suites do (quiet, production default OFF).
+    const config = getDefaultPdConfig();
+    if (config.features['host.workbuddy']) config.features['host.workbuddy'].enabled = true;
+    config.features['workbuddy_live_keyword_pain'] = { category: 'quiet', enabled: true };
+    fs.writeFileSync(path.join(workspace, '.pd', 'config.yaml'), JSON.stringify(config));
+    const admitted = admitTrustedWorkbuddyLiveCorrection({
+      workspaceDir: workspace,
+      rawEvent: { hook_event_name: 'UserPromptSubmit', is_internal_continuation: false, session_id: 'a0000000-0000-4000-8000-000000000001', generation_id: 'g01', prompt: '这是错的，停下' },
+    });
+    if (!admitted.ok) throw new Error(`admission degraded: ${admitted.reason} / ${admitted.nextAction}`);
+    // Something waits, and the position that makes the scan fair cannot be
+    // read. An empty plan here would silently restart the scan from the same
+    // first keys on every cycle — the starvation this plan exists to prevent.
+    const planned = plan(workspace);
+    if (planned.ok) throw new Error('expected the plan to fail, not to report an empty plan');
+    expect(planned.reason).toContain('state.db does not exist');
+    expect(planned.nextAction.length).toBeGreaterThan(0);
   });
 });
 
