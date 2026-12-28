@@ -240,6 +240,12 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
     // no governance projection, no warning.
     return;
   }
+  if (type === 'token_usage_record') {
+    // 0.180.0-alpha.5+ (desktop probe 2026-12-28): per-response token accounting
+    // (model, usage totals). Known, carries no conversation evidence. Without
+    // this branch it fills the bounded warning budget on every real batch.
+    return;
+  }
 
   if (type === 'response_item') {
     const payloadType = own(payload, 'type');
