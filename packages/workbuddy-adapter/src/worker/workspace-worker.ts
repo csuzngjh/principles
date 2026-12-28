@@ -50,6 +50,7 @@ import {
   executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
   runStage2CorrectionCycle,
+  resumeAwaitingEvidenceAdmissions,
   runCorrectionObserverOptimizationCycle,
   openGovernanceCorrectionTrajectory,
   updateSignalHealth,
@@ -192,12 +193,18 @@ function finalizeLiveness(
  * pending/retry_wait fair-share cursor stays one implementation for both
  * hosts. The local oldest-first variant this replaces had none of those
  * exclusions.
+ *
+ * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.5: the consuming host is
+ * passed explicitly, so this worker only claims WorkBuddy-originated (or
+ * unattributed) tasks. In a shared workspace another host's task keeps its
+ * own host's worker — a lease won here would be a diagnosis under the wrong
+ * host semantics — and never displaces a WorkBuddy candidate from the window.
  */
 async function pickNextDiagnosticianCandidate(
   stateManager: Awaited<ReturnType<typeof createRuntimeStateHandle>>['stateManager'],
   limit: number,
 ): Promise<TaskRecord | null> {
-  return pickDiagnosticianCandidate(stateManager, limit, new Date().toISOString());
+  return pickDiagnosticianCandidate(stateManager, limit, new Date().toISOString(), 'workbuddy');
 }
 
 /**
@@ -263,6 +270,22 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     ingestionEnabled,
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
+
+  // §5.1.1 — bounded re-evaluation of live corrections still waiting for
+  // their evidence (a Stop hook that did not fire, a missed wake-up). Only
+  // `awaiting_evidence` rows are read; terminal rows are never reopened.
+  // A catch-up that just committed records is an event arrival: the waits are
+  // examined in THIS cycle instead of waiting out the periodic re-check.
+  const awaitingResume = resumeAwaitingEvidenceAdmissions({
+    workspaceDir,
+    hostKind: 'workbuddy',
+    limit: 20,
+    ...(catchUp.ingested > 0 ? { evidenceArrived: true } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+  if (!awaitingResume.ok || awaitingResume.unavailable !== undefined) {
+    logger.warn?.(`[PD:WorkbuddyWorker] Awaiting-evidence resume skipped: ${awaitingResume.ok ? awaitingResume.unavailable : awaitingResume.reason} (rc-9)`);
+  }
 
   // Step 3 — Idempotent reconciliation (always runs; creates no LLM work).
   // `codexConversationIngestionEnabled` gates the CODEX-only promotion
@@ -364,7 +387,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
             await releaseBridge?.();
           }
         } else {
-          const waiting = await handle.stateManager.listTasks({ taskKind: 'diagnostician', status: 'retry_wait', orderBy: 'updated_at_asc', limit: 1 });
+          const waiting = await handle.stateManager.listTasks({ taskKind: 'diagnostician', status: 'retry_wait', orderBy: 'updated_at_asc', limit: 1, diagnosticHostKinds: ['workbuddy', ''] });
           const [oldestWaiting] = waiting;
           if (oldestWaiting !== undefined && !isRetryWaitBackoffElapsed(oldestWaiting.status, oldestWaiting.leaseExpiresAt)) {
             diagnostician = { taskId: oldestWaiting.taskId, status: 'skipped', message: 'retry_wait_pending' };
@@ -406,39 +429,12 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     }
   }
 
-  // Step 6 — ONE bounded downstream consumer cycle via the shared executor,
-  // with the WorkBuddy host declaration (probe-verified tool names: Read /
-  // Write / Edit / Bash are capitalized) persisted for host-neutral consumers.
-  const declared = saveHostToolDeclaration(workspaceDir, {
-    version: HOST_TOOL_DECLARATION_VERSION,
-    hostKind: 'workbuddy',
-    mappings: WORKBUDDY_TOOL_SEMANTIC_MAPPINGS,
-    declaredAt: new Date().toISOString(),
-  });
-  if (!declared.ok) {
-    logger.warn?.(`[PD:WorkbuddyWorker] Failed to persist WorkBuddy tool declaration: ${declared.reason} — host-neutral consumers will not find it (rc-9)`);
-    const reason = `host_tool_declaration_persist_failed:${declared.reason}`;
-    // F9: settle the liveness record on the degraded early return.
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
-    return {
-      ...base,
-      mode: 'degraded',
-      reason,
-      nextAction: 'Repair WorkBuddy host declaration persistence (.pd/host-tool-semantics/workbuddy.json) before running the downstream internalization cycle; the worker retries automatically on the next cycle.',
-      report: { catchUp, reconcile, diagnostician, postProcessing, ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }), downstream: null, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
-    };
-  }
-  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.downstream_cycle).toISOString() });
-  const downstream = await runInternalizationConsumerCycle(workspaceDir, {
-    owner: WORKER_OWNER,
-    logLabel: 'WorkbuddyWorker',
-    logger,
-    emitEvent,
-    toolSemantics: WORKBUDDY_TOOL_SEMANTICS,
-    hostKinds: ['workbuddy'],
-  });
-
-  // Step 7 (SPEC v0.3.1 §2) — Stage-2 correction review, after downstream.
+  // Step 6 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.5) — Stage-2
+  // correction review runs BEFORE the host tool declaration and the
+  // downstream consumer cycle: candidate review shares only the trajectory
+  // store and the source consent, so a failed declaration write, a downstream
+  // model fault or an empty task queue can never starve it. Stages that DO
+  // depend on the declaration stay blocked below until it recovers.
   const stage2Resolution = options.stage2Classifier === undefined
     ? createSignalClassifierForWorkspace(workspaceDir)
     : null;
@@ -460,6 +456,40 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     ...(options.stage2AggregateBudgetMs !== undefined ? { aggregateBudgetMs: options.stage2AggregateBudgetMs } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     onEvent: emitEvent,
+  });
+
+  // Step 7 — ONE bounded downstream consumer cycle via the shared executor,
+  // with the WorkBuddy host declaration (probe-verified tool names: Read /
+  // Write / Edit / Bash are capitalized) persisted for host-neutral consumers.
+  const declared = saveHostToolDeclaration(workspaceDir, {
+    version: HOST_TOOL_DECLARATION_VERSION,
+    hostKind: 'workbuddy',
+    mappings: WORKBUDDY_TOOL_SEMANTIC_MAPPINGS,
+    declaredAt: new Date().toISOString(),
+  });
+  if (!declared.ok) {
+    logger.warn?.(`[PD:WorkbuddyWorker] Failed to persist WorkBuddy tool declaration: ${declared.reason} — host-neutral consumers will not find it (rc-9)`);
+    const reason = `host_tool_declaration_persist_failed:${declared.reason}`;
+    // F9: settle the liveness record on the degraded early return.
+    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
+    return {
+      ...base,
+      mode: 'degraded',
+      reason,
+      nextAction: 'Repair WorkBuddy host declaration persistence (.pd/host-tool-semantics/workbuddy.json) before running the downstream internalization cycle; the worker retries automatically on the next cycle.',
+      // Stage-2 already ran above (it does not depend on the declaration), so
+      // its progress stays visible on this degraded path.
+      report: { catchUp, reconcile, diagnostician, stage2, postProcessing, ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }), downstream: null, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
+    };
+  }
+  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.downstream_cycle).toISOString() });
+  const downstream = await runInternalizationConsumerCycle(workspaceDir, {
+    owner: WORKER_OWNER,
+    logLabel: 'WorkbuddyWorker',
+    logger,
+    emitEvent,
+    toolSemantics: WORKBUDDY_TOOL_SEMANTICS,
+    hostKinds: ['workbuddy'],
   });
 
   // R5: one bounded idle-turn audit per worker cycle, after every
@@ -489,6 +519,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     : postProcessingFailure !== undefined ? postProcessingFailure
     : downstream.skipReason === 'runtime_config_error' || downstream.skipReason === 'cycle_error' || downstream.skipReason === 'config_malformed' ? `downstream:${downstream.skipReason}`
     : !stage2.ok ? `stage2:${stage2.reason ?? 'failed'}`
+    : !awaitingResume.ok ? `awaiting_resume:${awaitingResume.reason ?? 'failed'}`
     : undefined;
   finalizeLiveness(workspaceDir, cycleStartedAt, {
     mode: degradedReason !== undefined ? 'degraded' : 'ready',

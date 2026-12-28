@@ -773,7 +773,7 @@ describe('2C · WorkBuddy live path: A and B terminate identically at the eviden
     };
   }
 
-  it('every frozen term — legacy high or not — is abandoned as observation-only: zero Pain, zero model call, zero pending row, in BOTH columns', () => {
+  it('every frozen term — legacy high or not — WAITS for evidence: zero Pain, zero model call, zero pending row, in BOTH columns', () => {
     let index = 0;
     for (const term of Object.keys(FROZEN_A.terms)) {
       index += 1;
@@ -785,14 +785,15 @@ describe('2C · WorkBuddy live path: A and B terminate identically at the eviden
       const aOutcome = aResult.ok ? aResult.outcomes[0] : undefined;
       const bOutcome = bResult.ok ? bResult.outcomes[0] : undefined;
       // The two columns are IDENTICAL on this host today: the evidence gate
-      // terminates every candidate before any precision distinction matters.
+      // holds every candidate before any precision distinction matters.
       expect(bOutcome).toEqual(aOutcome);
       if (aOutcome !== undefined) {
         if (!('disposition' in aOutcome)) throw new Error('unexpected degraded outcome');
-        // Every candidate must terminate at the evidence gate.
-        expect(aOutcome.disposition).toBe('abandoned');
-        if (aOutcome.disposition === 'abandoned') {
-          expect(aOutcome.reason).toBe('evidence_invalid');
+        // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1 / WB-1: without a
+        // committed observation the candidate enters the RECOVERABLE wait.
+        expect(aOutcome.disposition).toBe('awaiting_evidence');
+        if (aOutcome.disposition === 'awaiting_evidence') {
+          expect(aOutcome.reason).toBe('evidence_not_persisted');
         }
       }
     }
@@ -801,9 +802,9 @@ describe('2C · WorkBuddy live path: A and B terminate identically at the eviden
     expect(count(wbDirB, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
     expect(count(wbDirA, "SELECT COUNT(*) AS n FROM governance_signal_admissions WHERE decision = 'pending_llm_review'")).toBe(0);
     expect(count(wbDirB, "SELECT COUNT(*) AS n FROM governance_signal_admissions WHERE decision = 'pending_llm_review'")).toBe(0);
-    // §6.1 declared gap: no production entry can produce a WorkBuddy pending row,
-    // so the WorkBuddy Stage-2 mechanics are covered only through the shared
-    // (Codex) column. This is the "verified safe skip", not a working path.
+    // The positive continuation (wait → Stop proof → pending → Stage-2 → one
+    // Pain, one task) is covered through the REAL hook entry in
+    // workbuddy-adapter/tests/live-keyword-evidence-wait.test.ts.
   }, 30_000);
 
   it('§6.2.2 switch: the pre-check label is IDENTICAL under both projections — every hit is an ambiguous candidate, none is a direct signal', () => {

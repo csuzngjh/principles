@@ -158,24 +158,24 @@ describe('admitTrustedWorkbuddyLiveCorrection — 共享词库准入契约（AUD
       rawEvent: nativeEvent({ prompt: '方向完全反了，停下', generation_id: 'wb-live-gen-1a' }),
     });
     expect(learned.ok).toBe(true);
-    expect(learned.outcomes?.[0]).toMatchObject({ disposition: 'abandoned' });
+    expect(learned.outcomes?.[0]).toMatchObject({ disposition: 'awaiting_evidence' });
     expect(painCount()).toBe(0);
 
     // 自动纠正没有真实持久化证据 → 判 observation_only，不再伪造 pain_event。
     const event = nativeEvent({ prompt: '这是错的，停下', generation_id: 'wb-live-gen-1b' });
     const first = admitTrustedWorkbuddyLiveCorrection({ workspaceDir, rawEvent: event });
     if (!first.ok) throw new Error(`admission degraded: ${first.reason} / ${first.nextAction}`);
-    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'abandoned' });
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'awaiting_evidence' });
     expect(painCount()).toBe(0);
 
     const replay = admitTrustedWorkbuddyLiveCorrection({ workspaceDir, rawEvent: event });
     expect(replay.ok).toBe(true);
-    expect(replay.outcomes?.[0]).toMatchObject({ disposition: 'abandoned' });
+    expect(replay.outcomes?.[0]).toMatchObject({ disposition: 'awaiting_evidence' });
     expect(painCount()).toBe(0);
-    // Two deliveries of the same generation reuse ONE terminal marker.
+    // Two deliveries of the same generation reuse ONE waiting marker.
     const markers = markerRows();
     expect(markers).toHaveLength(2);
-    expect(markers.every((marker) => marker.decision === 'abandoned')).toBe(true);
+    expect(markers.every((marker) => marker.decision === 'awaiting_evidence')).toBe(true);
     // No fabricated `pain_event:` trace survives in any persisted payload.
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {
@@ -195,7 +195,7 @@ describe('admitTrustedWorkbuddyLiveCorrection — 共享词库准入契约（AUD
       rawEvent: nativeEvent({ prompt: '可能不太对' , generation_id: 'wb-live-gen-2' }),
     });
     expect(result.ok).toBe(true);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'abandoned' });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'awaiting_evidence' });
     expect(painCount()).toBe(0);
   });
 
@@ -206,7 +206,7 @@ describe('admitTrustedWorkbuddyLiveCorrection — 共享词库准入契约（AUD
       rawEvent: nativeEvent({ prompt: '不要自作主张' , generation_id: 'wb-live-gen-3' }),
     });
     expect(result.ok).toBe(true);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'abandoned' });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'awaiting_evidence' });
     expect(painCount()).toBe(0);
   });
 
@@ -258,7 +258,7 @@ describe('admitTrustedWorkbuddyLiveCorrection — 共享词库准入契约（AUD
     // P-5 retired: the reported-speech phrase now reaches the shared guards,
     // downgrades to ambiguous, and is abandoned at the evidence gate.
     expect(result.outcomes).toMatchObject([
-      { disposition: 'abandoned', kind: 'user_correction', reason: 'evidence_invalid' },
+      { disposition: 'awaiting_evidence', kind: 'user_correction', reason: 'evidence_not_persisted' },
     ]);
     expect(painCount()).toBe(0);
   });

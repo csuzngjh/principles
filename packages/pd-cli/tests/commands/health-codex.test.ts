@@ -168,7 +168,7 @@ function greenSetup(): void {
   mockDeriveConsentState.mockReturnValue('granted');
   mockListGovernanceCheckpoints.mockReturnValue({ ok: true, checkpoints: [] });
   mockReadObservationStats.mockReturnValue({ ok: true, stats: { operational: 3, promoted: 1, quarantined: 0, terminalOther: 0, nextExpiryAt: '2026-09-07T00:00:00.000Z', lastObservationAt: '2026-09-06T00:00:00.000Z' } });
-  mockReadAdmissionCounts.mockReturnValue({ ok: true, counts: { admitted: 1, admittedWithoutTask: 0, pendingTails: 0, staleTails: 0, completedTails: 1, lastAdmissionAt: '2026-09-06T00:00:00.000Z' } });
+  mockReadAdmissionCounts.mockReturnValue({ ok: true, counts: { admitted: 1, admittedWithoutTask: 0, pendingTails: 0, staleTails: 0, completedTails: 1, lastAdmissionAt: '2026-09-06T00:00:00.000Z', awaitingEvidence: 0, awaitingEvidenceOldestAt: null, awaitingEvidenceNextCheckAt: null } });
   mockComputeWorkerMode.mockReturnValue({ mode: 'ready' });
   mockLocateTranscript.mockReturnValue({ ok: false, reason: 'not_found' });
   mockGetInstallLayoutPaths.mockReturnValue({ manifest: '/fake/manifest.json' });

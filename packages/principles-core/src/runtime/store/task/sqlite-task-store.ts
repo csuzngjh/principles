@@ -503,9 +503,10 @@ export class SqliteTaskStore implements TaskStore {
       conditions.push(`COALESCE(json_extract(diagnostic_json, '$.recovery.state'), '') NOT IN (${placeholders})`);
       values.push(...filter.excludeRecoveryStates);
     }
-    if (filter?.diagnosticHostKind !== undefined) {
-      conditions.push("COALESCE(json_extract(diagnostic_json, '$.hostKind'), '') = ?");
-      values.push(filter.diagnosticHostKind);
+    if (filter?.diagnosticHostKinds !== undefined && filter.diagnosticHostKinds.length > 0) {
+      const placeholders = filter.diagnosticHostKinds.map(() => '?').join(', ');
+      conditions.push(`COALESCE(json_extract(diagnostic_json, '$.hostKind'), '') IN (${placeholders})`);
+      values.push(...filter.diagnosticHostKinds);
     }
     // PRI-1299: successor lookup narrows candidates inside the same WHERE
     // clause. No COALESCE here: SQL NULL (missing/malformed JSON metadata)

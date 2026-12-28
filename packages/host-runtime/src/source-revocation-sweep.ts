@@ -384,7 +384,10 @@ function classifyAdmissionMarker(row: Record<string, unknown>): MarkerClassifica
   const payloadText = typeof row.task_payload_json === 'string' ? row.task_payload_json : '';
   const decision = typeof row.decision === 'string' ? row.decision : '';
   const reasonColumn = typeof row.reason === 'string' ? row.reason : '';
-  if (decision === 'pending_llm_review') {
+  // §5.1.1: a recoverable wait is terminated by a revocation exactly like a
+  // pending review — the evidence it waits for can no longer be read, and the
+  // terminal row is never reopened when consent is re-granted.
+  if (decision === 'pending_llm_review' || decision === 'awaiting_evidence') {
     return { kind: 'pending', payload: null, payloadText };
   }
   if (payloadText.length === 0) {
@@ -718,8 +721,8 @@ function sweepTrajectoryDb(args: {
           })();
           if (apply) {
             const { changes } = db.prepare(
-              `UPDATE governance_signal_admissions SET decision = 'abandoned', reason = 'source_revoked', task_payload_json = ?, updated_at = ?
-               WHERE id = ? AND decision = 'pending_llm_review' AND task_payload_json IS ?`,
+              `UPDATE governance_signal_admissions SET decision = 'abandoned', reason = 'source_revoked', task_payload_json = ?, wait_next_check_at = NULL, updated_at = ?
+               WHERE id = ? AND decision IN ('pending_llm_review', 'awaiting_evidence') AND task_payload_json IS ?`,
             ).run(revokedPendingTerminalPayload(attempts, nowIso), nowIso, marker.id, classification.payloadText);
             if (changes === 1) counts.pendingReviewsTerminated += 1;
             else failures.push(`admission_${marker.id}: pending termination lost a race — skipped (rerun the sweep)`);

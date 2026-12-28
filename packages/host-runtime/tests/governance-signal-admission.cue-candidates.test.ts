@@ -205,7 +205,7 @@ describe('2A · native WorkBuddy gateway carries the candidate-bearing detection
     expect(result.ok).toBe(true);
     const outcomes = result.ok ? result.outcomes : [];
     expect(outcomes).toHaveLength(1);
-    expect(outcomes[0]).toMatchObject({ disposition: 'abandoned', kind: 'user_correction' });
+    expect(outcomes[0]).toMatchObject({ disposition: 'awaiting_evidence', kind: 'user_correction' });
 
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     try {

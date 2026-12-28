@@ -37,11 +37,23 @@ export interface DiagnosticianCandidateStatePort {
  * arriving. A persistent round-robin cursor alternates service between the two
  * classes — each eligible class is served at least every other cycle, well
  * inside the 3-full-cycle bound. Single-eligible work is always served.
+ *
+ * Source attribution (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.5): a
+ * host-specific consumer passes its own `hostKind` and then only ever claims
+ * tasks whose ORIGINAL `diagnostic_json.hostKind` is that host, plus
+ * unattributed tasks (no host recorded). Another host's task is filtered
+ * inside the store query — before ORDER BY/LIMIT — so it neither gets a lease
+ * it would be diagnosed with the wrong host semantics nor displaces this
+ * host's candidate from the bounded window. Omitting `hostKind` keeps the
+ * host-neutral scan (the OpenClaw auto-run entry that serves any approved
+ * host's task).
  */
+// eslint-disable-next-line @typescript-eslint/max-params -- 4th param is the additive optional consuming-host scope; keeping (stateManager, limit, nowIso) positional preserves the existing exported signature and all call sites
 export async function pickDiagnosticianCandidate(
   stateManager: DiagnosticianCandidateStatePort,
   limit: number,
   nowIso: string,
+  hostKind?: string,
 ): Promise<TaskRecord | null> {
   // PRI-1274 / PRI-1283: waiting tasks and consent-blocked tasks are excluded
   // INSIDE the store query (before ORDER BY + LIMIT). A blocked task must not
@@ -56,6 +68,7 @@ export async function pickDiagnosticianCandidate(
       ...(afterCursor ? { afterCursor } : {}),
       ...(status === 'retry_wait' ? { retryWaitBackoffElapsedAtMs: nowMs } : {}),
       excludeRecoveryStates: DIAGNOSIS_HELD_RECOVERY_STATES,
+      ...(hostKind !== undefined ? { diagnosticHostKinds: [hostKind, ''] } : {}),
     });
     const blocked = (task: TaskRecord) => missingBehaviorProof(task, stateManager.workspaceDir);
     const usable = (task: TaskRecord) => isRetryWaitBackoffElapsed(task.status, task.leaseExpiresAt, nowMs) && !blocked(task);

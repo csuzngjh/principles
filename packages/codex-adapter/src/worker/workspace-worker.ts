@@ -358,7 +358,13 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
         if (targetEvidenceReconcile.flipped > 0 || targetEvidenceReconcile.blocked > 0 || targetEvidenceReconcile.errors.length > 0) {
           emitEvent('CODEX_WORKER_TARGET_EVIDENCE_RECONCILE', JSON.stringify(targetEvidenceReconcile));
         }
-        const candidate = await pickDiagnosticianCandidate(handle.stateManager, options.diagnosticianCandidateLimit ?? DEFAULT_DIAG_CANDIDATE_LIMIT, new Date().toISOString());
+        // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.5: this host worker only
+        // claims Codex-originated (or unattributed) tasks. In a shared
+        // workspace a WorkBuddy/OpenClaw task keeps its own host's worker —
+        // a lease won here would be a diagnosis under the wrong host
+        // semantics. The store filter sits before ORDER BY/LIMIT, so another
+        // host's oldest task never displaces a Codex candidate from the window.
+        const candidate = await pickDiagnosticianCandidate(handle.stateManager, options.diagnosticianCandidateLimit ?? DEFAULT_DIAG_CANDIDATE_LIMIT, new Date().toISOString(), 'codex');
         if (candidate !== null) {
           const stateDir = path.join(workspaceDir, '.state');
           let releaseBridge: (() => Promise<void>) | undefined;
@@ -435,7 +441,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
           // No eligible candidate, but a retry_wait task may still be inside
           // its backoff window — report it so the cycle is observable instead
           // of looking like "nothing pending" (review P1: head-of-line).
-          const waiting = await handle.stateManager.listTasks({ taskKind: 'diagnostician', status: 'retry_wait', orderBy: 'updated_at_asc', limit: 1 });
+          const waiting = await handle.stateManager.listTasks({ taskKind: 'diagnostician', status: 'retry_wait', orderBy: 'updated_at_asc', limit: 1, diagnosticHostKinds: ['codex', ''] });
           const [oldestWaiting] = waiting;
           if (oldestWaiting !== undefined && !isRetryWaitBackoffElapsed(oldestWaiting.status, oldestWaiting.leaseExpiresAt)) {
             diagnostician = { taskId: oldestWaiting.taskId, status: 'skipped', message: 'retry_wait_pending' };
@@ -497,6 +503,34 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   }
 
   // Step 7 — ONE bounded downstream consumer cycle via the shared executor
+  // Step 8 (SPEC v0.3.1 §2, reordered by SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001
+  // §5.5) — bounded Stage-2 correction review. It still runs AFTER the
+  // Diagnostician (so it cannot starve diagnosis), but now BEFORE the host tool
+  // declaration and the downstream consumer cycle: candidate review shares only
+  // the trajectory store and the source consent, so a failed declaration write,
+  // a downstream model fault or an empty task queue can never starve it. ≤2
+  // candidates, ≤60s aggregate, single 60s classification timeout.
+  const stage2Resolution = options.stage2Classifier === undefined
+    ? createSignalClassifierForWorkspace(workspaceDir)
+    : null;
+  const stage2Classifier = options.stage2Classifier !== undefined
+    ? options.stage2Classifier
+    : (stage2Resolution?.ok === true ? stage2Resolution.classifier : null);
+  const stage2ClassifierState = options.stage2Classifier === null
+    ? 'disabled'
+    : stage2Classifier === null
+      ? (stage2Resolution !== null && !stage2Resolution.ok && stage2Resolution.readiness === 'disabled' ? 'disabled' : 'unavailable')
+      : 'used';
+  const stage2 = await runStage2CorrectionCycle({
+    workspaceDir,
+    classifier: stage2Classifier,
+    classifierState: stage2ClassifierState,
+    contextDeferral: {},
+    ...(options.stage2AggregateBudgetMs !== undefined ? { aggregateBudgetMs: options.stage2AggregateBudgetMs } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    onEvent: emitEvent,
+  });
+
   // (same implementation the OpenClaw auto-consumer runs).
   // PRI-634-F R2: persist the Codex tool declaration (workspace provenance
   // for host-neutral consumers) and thread the registry into the cycle so
@@ -521,7 +555,9 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
       mode: 'degraded',
       reason,
       nextAction: 'Repair Codex host declaration persistence (.pd/host-tool-semantics/codex.json) before running the downstream internalization cycle; the worker retries automatically on the next cycle.',
-      report: { catchUp, reconcile, postProcessing: null, diagnostician, downstream: null },
+      // Stage-2 already ran above (it does not depend on the declaration), so
+      // its progress stays visible on this degraded path.
+      report: { catchUp, reconcile, postProcessing, diagnostician, stage2, downstream: null, ...(postProcessingError !== undefined ? { postProcessingError } : {}), ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
     };
   }
   writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.downstream_cycle).toISOString() });
@@ -538,30 +574,6 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     hostKinds: ['codex'],
     // No hostToolCatalog: PD has not declared a Codex tool catalog; a wrong
     // (OpenClaw) catalog would be worse than none (PRI-630 follow-up).
-  });
-
-  // Step 8 (SPEC v0.3.1 §2) — bounded Stage-2 correction review, after downstream:
-  // the Diagnostician has already run, so this step cannot starve it. ≤2
-  // candidates, ≤60s aggregate, single 60s classification timeout.
-  const stage2Resolution = options.stage2Classifier === undefined
-    ? createSignalClassifierForWorkspace(workspaceDir)
-    : null;
-  const stage2Classifier = options.stage2Classifier !== undefined
-    ? options.stage2Classifier
-    : (stage2Resolution?.ok === true ? stage2Resolution.classifier : null);
-  const stage2ClassifierState = options.stage2Classifier === null
-    ? 'disabled'
-    : stage2Classifier === null
-      ? (stage2Resolution !== null && !stage2Resolution.ok && stage2Resolution.readiness === 'disabled' ? 'disabled' : 'unavailable')
-      : 'used';
-  const stage2 = await runStage2CorrectionCycle({
-    workspaceDir,
-    classifier: stage2Classifier,
-    classifierState: stage2ClassifierState,
-    contextDeferral: {},
-    ...(options.stage2AggregateBudgetMs !== undefined ? { aggregateBudgetMs: options.stage2AggregateBudgetMs } : {}),
-    ...(options.now !== undefined ? { now: options.now } : {}),
-    onEvent: emitEvent,
   });
 
   // R5: one bounded idle-turn audit per worker cycle, after every

@@ -48,11 +48,13 @@ export interface TaskStoreFilter {
    */
   excludeRecoveryStates?: readonly string[];
   /**
-   * PRI-1296: match tasks whose root `diagnostic_json.hostKind` equals this
-   * governed host. Applied in the SAME WHERE clause before ORDER BY/LIMIT so
-   * a host-scoped bounded scan only spends its window on its own candidates.
+   * PRI-1296: match tasks whose root `diagnostic_json.hostKind` is one of the
+   * listed governed hosts (a missing/malformed value reads as the empty
+   * string, so `''` selects unattributed tasks). Applied in the SAME WHERE
+   * clause before ORDER BY/LIMIT so a host-scoped bounded scan only spends its
+   * window on its own candidates.
    */
-  diagnosticHostKind?: string;
+  diagnosticHostKinds?: readonly string[];
   /**
    * Exact PI metadata parent task id filter (`$.pi_metadata.parentTaskId`).
    * Missing/null values never match, including when the filter is an empty string.

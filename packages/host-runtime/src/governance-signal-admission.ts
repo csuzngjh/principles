@@ -57,7 +57,8 @@ import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
 } from './production-pain-evidence.js';
-import type { GovernanceObservationInput, ObservationDatabaseFactory, ingestGovernanceObservations } from './governance-observation-store.js';
+import type { GovernanceObservationInput, ingestGovernanceObservations } from './governance-observation-store.js';
+import { buildWorkbuddyNativeTriggerKey, findGovernanceObservationsByNativeTrigger, type ObservationDatabaseFactory } from './governance-observation-store.js';
 import {
   applyCueVerdictToRecordedDetection,
   recordCueFeedback,
@@ -198,6 +199,21 @@ export interface GovernanceCorrectionCandidate {
    * (no `owner_statement` classification, no ownerConfirmation block).
    */
   readonly ownerVerbatimConfirmed?: boolean;
+  /**
+   * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1 / §5.3 (WB-1): the
+   * host-native LIVE trigger identity (see `buildWorkbuddyNativeTriggerKey`).
+   * Set ONLY by a trusted native-event entry after it proved the event is a
+   * real current-user turn. It never proves evidence by itself.
+   */
+  readonly nativeTriggerKey?: string;
+  /**
+   * §5.1.1: the caller proved the native identity but the matching observation
+   * row is not committed yet. With this flag an `observation_only` ingress
+   * result becomes a RECOVERABLE wait (`awaiting_evidence`) instead of the
+   * permanent `abandoned`. Never accepted from a payload: only the trusted
+   * live entry sets it, after validating the native event.
+   */
+  readonly awaitEvidence?: boolean;
 }
 
 export type GovernanceSignalCandidate = GovernanceCorrectionCandidate;
@@ -211,7 +227,25 @@ export type GovernanceAdmissionOutcome =
   | { disposition: 'pending_llm_review'; kind: 'user_correction'; logicalObservationKey: string; duplicate: boolean }
   /** Redelivery of a candidate that already reached a non-admitted terminal state. */
   | { disposition: 'resolved_none' | 'abandoned'; kind: 'user_correction'; logicalObservationKey: string; reason: string | null }
+  /**
+   * §5.1.1 recoverable wait: the native trigger identity is proven but its
+   * behaviour evidence is not committed yet. No Pain, no task, no quota; the
+   * marker is re-evaluated when the evidence lands (`resumeAwaitingEvidenceAdmissions`).
+   */
+  | { disposition: 'awaiting_evidence'; kind: 'user_correction'; logicalObservationKey: string; duplicate: boolean; reason: string | null }
   | Degradation;
+
+/**
+ * §5.1.1: a wait is bounded by the EARLIEST of the source retention window,
+ * the scope validity and 24 hours after first observation. The observation
+ * retention (7 days) is longer, so 24 hours is the binding deadline here.
+ */
+export const AWAITING_EVIDENCE_DEADLINE_MS = 24 * 60 * 60 * 1000;
+/** Bounded re-check cadence for waits that no event woke up (worker scan). */
+export const AWAITING_EVIDENCE_RECHECK_MS = 5 * 60 * 1000;
+export const AWAITING_EVIDENCE_REASON = 'evidence_not_persisted';
+export const AWAITING_EVIDENCE_EXPIRED_REASON = 'evidence_wait_expired';
+export const AWAITING_EVIDENCE_AMBIGUOUS_REASON = 'identity_mapping_ambiguous';
 
 /** Internal control-flow signals thrown inside the admission transaction. */
 class RateLimitedSignal extends Error {
@@ -754,6 +788,31 @@ function ownerExplicitChannel(candidate: GovernanceCorrectionCandidate): 'codex_
 }
 
 
+/**
+ * §5.1.1: a marker written while resolving an `awaiting_evidence` wait UPDATES
+ * that durable row in place (same id, same created_at — the wait history stays
+ * auditable) instead of inserting a second marker for one correction.
+ */
+type MarkerWriteMode = 'insert' | 'convert-awaiting';
+
+function writeCorrectionMarker(args: {
+  db: Database.Database;
+  mode: MarkerWriteMode;
+  insert: { sql: string; values: unknown[] };
+  update: { sql: string; values: unknown[] };
+}): void {
+  if (args.mode === 'insert') {
+    args.db.prepare(args.insert.sql).run(...args.insert.values);
+    return;
+  }
+  const { changes } = args.db.prepare(args.update.sql).run(...args.update.values);
+  // The awaiting row was converted or terminated concurrently; the caller's
+  // convergence probe reports the durable state (rc-7 fresh re-read).
+  if (changes !== 1) throw new Error('awaiting_marker_cas_lost');
+}
+
+const MARKER_IDENTITY_COLUMNS = 'host_kind, logical_observation_key, rollout_identity, root_session_id, native_trigger_key';
+
 function insertTerminalCorrectionMarker(args: {
   db: Database.Database;
   candidate: GovernanceCorrectionCandidate;
@@ -761,13 +820,80 @@ function insertTerminalCorrectionMarker(args: {
   reason: string;
   ruleVersion: number | null;
   nowIso: string;
+  mode?: MarkerWriteMode;
 }): void {
+  writeCorrectionMarker({
+    db: args.db,
+    mode: args.mode ?? 'insert',
+    insert: {
+      sql: `INSERT INTO governance_signal_admissions
+        (${MARKER_IDENTITY_COLUMNS}, signal_kind, decision, canonical_pain_id, diagnostician_task_id, rule_version, reason, task_payload_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'user_correction', 'abandoned', NULL, NULL, ?, ?, ?, ?, ?)`,
+      values: [args.candidate.hostKind, args.candidate.logicalObservationKey, args.candidate.rolloutIdentity, args.candidate.rootSessionId,
+        args.candidate.nativeTriggerKey ?? null,
+        args.ruleVersion, args.reason.slice(0, MAX_REASON_BOUND),
+        pendingTerminalPayload({ decision: 'abandoned', reason: args.reason, attempts: 0, confidence: null, nowIso: args.nowIso }), args.nowIso, args.nowIso],
+    },
+    update: {
+      sql: `UPDATE governance_signal_admissions
+        SET decision = 'abandoned', canonical_pain_id = NULL, diagnostician_task_id = NULL, rule_version = ?, reason = ?, task_payload_json = ?, updated_at = ?
+        WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`,
+      values: [args.ruleVersion, args.reason.slice(0, MAX_REASON_BOUND),
+        pendingTerminalPayload({ decision: 'abandoned', reason: args.reason, attempts: 0, confidence: null, nowIso: args.nowIso }), args.nowIso, args.candidate.logicalObservationKey],
+    },
+  });
+}
+
+/**
+ * §5.1.1: persist the RECOVERABLE wait. Only the necessary source references
+ * survive — native trigger identity, first observation time, reason, attempt
+ * count, next check and deadline. The trigger TEXT is deliberately NOT stored:
+ * re-evaluation reads it from the durable observation once the host proves
+ * the identity mapping (D6: nothing a later stage could mistake for evidence).
+ */
+function insertAwaitingEvidenceMarker(args: {
+  db: Database.Database;
+  candidate: GovernanceCorrectionCandidate;
+  ruleVersion: number | null;
+  nowIso: string;
+}): void {
+  const {nativeTriggerKey} = args.candidate;
+  if (nativeTriggerKey === undefined) throw new Error('awaiting_evidence_requires_native_trigger');
   args.db.prepare(`INSERT INTO governance_signal_admissions
-    (host_kind, logical_observation_key, rollout_identity, root_session_id, signal_kind, decision, canonical_pain_id, diagnostician_task_id, rule_version, reason, task_payload_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 'user_correction', 'abandoned', NULL, NULL, ?, ?, ?, ?, ?)`)
+    (${MARKER_IDENTITY_COLUMNS}, signal_kind, decision, canonical_pain_id, diagnostician_task_id, rule_version, reason, task_payload_json, created_at, updated_at,
+      wait_first_observed_at, wait_attempts, wait_next_check_at, wait_deadline_at)
+    VALUES (?, ?, ?, ?, ?, 'user_correction', 'awaiting_evidence', NULL, NULL, ?, ?, ?, ?, ?,
+      ?, 0, ?, ?)`)
     .run(args.candidate.hostKind, args.candidate.logicalObservationKey, args.candidate.rolloutIdentity, args.candidate.rootSessionId,
-      args.ruleVersion, args.reason.slice(0, MAX_REASON_BOUND),
-      pendingTerminalPayload({ decision: 'abandoned', reason: args.reason, attempts: 0, confidence: null, nowIso: args.nowIso }), args.nowIso, args.nowIso);
+      nativeTriggerKey,
+      args.ruleVersion, AWAITING_EVIDENCE_REASON,
+      JSON.stringify({ kind: 'awaiting_evidence', reason: AWAITING_EVIDENCE_REASON }),
+      args.nowIso, args.nowIso,
+      args.nowIso,
+      new Date(Date.parse(args.nowIso) + AWAITING_EVIDENCE_RECHECK_MS).toISOString(),
+      new Date(Date.parse(args.nowIso) + AWAITING_EVIDENCE_DEADLINE_MS).toISOString());
+}
+
+/**
+ * §5.1.1: the trigger's user record IS committed, but the corrected behaviour
+ * is not (a mid-turn read of the transcript). The wait keeps its row — now on
+ * the canonical observation identity — and its bounded re-check; only the
+ * deadline or a recorded terminal reason may end it. Never a Pain, never a
+ * fabricated observation.
+ */
+function keepAwaitingEvidenceMarker(args: {
+  db: Database.Database;
+  candidate: GovernanceCorrectionCandidate;
+  nowIso: string;
+}): void {
+  const { changes } = args.db.prepare(`UPDATE governance_signal_admissions
+    SET reason = ?, task_payload_json = ?, wait_attempts = wait_attempts + 1, wait_next_check_at = ?, updated_at = ?
+    WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`)
+    .run(AWAITING_EVIDENCE_REASON,
+      JSON.stringify({ kind: 'awaiting_evidence', reason: AWAITING_EVIDENCE_REASON }),
+      new Date(Date.parse(args.nowIso) + AWAITING_EVIDENCE_RECHECK_MS).toISOString(),
+      args.nowIso, args.candidate.logicalObservationKey);
+  if (changes !== 1) throw new Error('awaiting_marker_cas_lost');
 }
 
 /** Insert the pending marker. UNIQUE-violation races are resolved by the caller. */
@@ -777,12 +903,26 @@ function insertPendingCorrectionMarker(args: {
   ruleVersion: number | null;
   payloadJson: string;
   nowIso: string;
+  mode?: MarkerWriteMode;
 }): void {
-  args.db.prepare(`INSERT INTO governance_signal_admissions
-    (host_kind, logical_observation_key, rollout_identity, root_session_id, signal_kind, decision, canonical_pain_id, diagnostician_task_id, rule_version, reason, task_payload_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 'user_correction', 'pending_llm_review', NULL, NULL, ?, ?, ?, ?, ?)`)
-    .run(args.candidate.hostKind, args.candidate.logicalObservationKey, args.candidate.rolloutIdentity, args.candidate.rootSessionId,
-      args.ruleVersion, 'ambiguous correction candidate awaiting Stage 2 review', args.payloadJson, args.nowIso, args.nowIso);
+  writeCorrectionMarker({
+    db: args.db,
+    mode: args.mode ?? 'insert',
+    insert: {
+      sql: `INSERT INTO governance_signal_admissions
+        (${MARKER_IDENTITY_COLUMNS}, signal_kind, decision, canonical_pain_id, diagnostician_task_id, rule_version, reason, task_payload_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'user_correction', 'pending_llm_review', NULL, NULL, ?, ?, ?, ?, ?)`,
+      values: [args.candidate.hostKind, args.candidate.logicalObservationKey, args.candidate.rolloutIdentity, args.candidate.rootSessionId,
+        args.candidate.nativeTriggerKey ?? null,
+        args.ruleVersion, 'ambiguous correction candidate awaiting Stage 2 review', args.payloadJson, args.nowIso, args.nowIso],
+    },
+    update: {
+      sql: `UPDATE governance_signal_admissions
+        SET decision = 'pending_llm_review', rule_version = ?, reason = ?, task_payload_json = ?, updated_at = ?
+        WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`,
+      values: [args.ruleVersion, 'ambiguous correction candidate awaiting Stage 2 review', args.payloadJson, args.nowIso, args.candidate.logicalObservationKey],
+    },
+  });
 }
 
 /**
@@ -900,9 +1040,11 @@ interface AdmitCorrectionArgs {
    */
   presetDetection?: CorrectionDetectionResult;
   onDegradation?: (code: string, message: string) => void;
+  /** Set only by `resumeAwaitingEvidenceAdmissions`: convert the durable wait row in place. */
+  markerMode?: MarkerWriteMode;
 }
 
-function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStore, presetDetection, onDegradation, afterCommit }: AdmitCorrectionArgs): GovernanceAdmissionOutcome {
+function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStore, presetDetection, onDegradation, afterCommit, markerMode }: AdmitCorrectionArgs): GovernanceAdmissionOutcome {
   // SPEC-CODEX-PAIN-CLOSURE-001 CR-07: an EXPLICIT Owner statement
   // (`PD记录痛苦：<text>` in the current Codex message) does not pass through
   // keyword detection at all — the explicit request IS the signal. Ordinary
@@ -937,6 +1079,12 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
     && detection.output.matchedPrecision === 'ambiguous'
     && ambiguousTerms.length > 0;
   if (!isStrongHighPrecision && !isAmbiguousCandidate) {
+    if (markerMode !== undefined) {
+      // Resolving a wait found the shared lexicon no longer matches: the
+      // durable wait row must not linger until its deadline — terminate it
+      // observably (no Pain, no task, no quota).
+      insertTerminalCorrectionMarker({ db, candidate, decision: 'abandoned', reason: 'not_a_signal', ruleVersion: null, nowIso, mode: markerMode });
+    }
     return { disposition: 'not_a_signal', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey };
   }
 
@@ -995,6 +1143,22 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
       ? ingressDecision.reasonCode
       : null;
     if (ingressReason !== null) {
+      // §5.1.1: a PROVEN native identity whose matching behaviour is simply
+      // not committed yet is a recoverable wait, not a terminal refusal. Only
+      // the trusted live entry may say so (`awaitEvidence`), and only an EMPTY
+      // evidence set qualifies — a contradictory or invalid identity still
+      // terminates here, and nothing is retried automatically forever (deadline).
+      // A live trigger waits through a fresh marker; a wait being resolved
+      // (its user record landed, the corrected behaviour did not) keeps its row.
+      if (candidate.awaitEvidence === true && candidate.nativeTriggerKey !== undefined
+          && ingressDecision.action === 'observation_only' && ingressEvidence.length === 0) {
+        if (markerMode === undefined) insertAwaitingEvidenceMarker({ db, candidate, ruleVersion: detection?.ruleVersion ?? null, nowIso });
+        else keepAwaitingEvidenceMarker({ db, candidate, nowIso });
+        return {
+          disposition: 'awaiting_evidence', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey,
+          duplicate: markerMode !== undefined, reason: AWAITING_EVIDENCE_REASON,
+        };
+      }
       try {
         insertTerminalCorrectionMarker({
           db,
@@ -1003,6 +1167,7 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
           reason: ingressReason,
           ruleVersion: detection?.ruleVersion ?? null,
           nowIso,
+          ...(markerMode !== undefined ? { mode: markerMode } : {}),
         });
       } catch (error) {
         const existing = db.prepare('SELECT * FROM governance_signal_admissions WHERE logical_observation_key = ?').get(candidate.logicalObservationKey);
@@ -1046,6 +1211,7 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
           ruleVersion,
         })),
         nowIso,
+        ...(markerMode !== undefined ? { mode: markerMode } : {}),
       });
     } catch (error) {
       // Concurrent redelivery hit UNIQUE: converge on the durable row instead
@@ -1140,21 +1306,40 @@ interface AdmitOneArgs {
   onDegradation?: (code: string, message: string) => void;
   trustedWorkbuddyLive?: boolean;
   presetDetection?: CorrectionDetectionResult;
+  markerMode?: MarkerWriteMode;
 }
 
-function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation, trustedWorkbuddyLive, presetDetection, afterCommit }: AdmitOneArgs): GovernanceAdmissionOutcome {
+function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation, trustedWorkbuddyLive, presetDetection, afterCommit, markerMode }: AdmitOneArgs): GovernanceAdmissionOutcome {
   if (candidate.hostKind !== 'codex' && !(candidate.hostKind === 'workbuddy' && candidate.kind === 'user_correction' && (candidate.explicitOwnerStatement === true || trustedWorkbuddyLive === true))) {
     return { ok: false, reason: 'unsupported_host_kind', nextAction: 'governance signal admission accepts Codex observations or explicit WorkBuddy Owner statements' };
   }
 
-  const marker = db.prepare('SELECT * FROM governance_signal_admissions WHERE logical_observation_key = ?').get(candidate.logicalObservationKey);
-  if (isRecord(marker)) {
+  let marker = db.prepare('SELECT * FROM governance_signal_admissions WHERE logical_observation_key = ?').get(candidate.logicalObservationKey);
+  // WB-1 replay convergence: a live event re-delivered after its wait was
+  // resolved carries the LIVE key while the durable row now carries the
+  // canonical observation key. The native trigger identity is the only
+  // accepted bridge back to that row — never text, adjacency or time.
+  if (!isRecord(marker) && markerMode === undefined && candidate.nativeTriggerKey !== undefined) {
+    marker = db.prepare('SELECT * FROM governance_signal_admissions WHERE native_trigger_key = ? ORDER BY id LIMIT 2').all(candidate.nativeTriggerKey);
+    if (Array.isArray(marker) && marker.length > 1) {
+      return { ok: false, reason: 'native_trigger_marker_ambiguous', nextAction: 'More than one admission marker claims this native trigger identity; inspect governance_signal_admissions. Nothing was admitted or retried.' };
+    }
+    marker = Array.isArray(marker) && marker.length === 1 ? marker[0] : undefined;
+  }
+  // Convert mode: the caller already re-keyed the durable wait row onto this
+  // candidate's identity; the marker writers below convert it in place, so the
+  // state short-circuit must not fire on the still-waiting row.
+  if (isRecord(marker) && markerMode === undefined) {
     // SPEC v0.3 §4.4.3 pending guard: a redelivered candidate whose marker is
     // pending/terminal must return that semantic — never a bogus
     // `already_admitted` with an empty canonical id.
     const decision = rowField(marker, 'decision');
     if (decision === 'pending_llm_review') {
       return { disposition: 'pending_llm_review', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey, duplicate: true };
+    }
+    if (decision === 'awaiting_evidence') {
+      const reason = rowField(marker, 'reason');
+      return { disposition: 'awaiting_evidence', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey, duplicate: true, reason: typeof reason === 'string' ? reason : AWAITING_EVIDENCE_REASON };
     }
     if (decision === 'resolved_none' || decision === 'abandoned') {
       const reason = rowField(marker, 'reason');
@@ -1175,7 +1360,7 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
   }
 
   try {
-    return admitCorrection({ db, candidate, workspaceDir, now, nowIso, ...(keywordStore ? { keywordStore } : {}), ...(presetDetection ? { presetDetection } : {}), ...(onDegradation ? { onDegradation } : {}), ...(afterCommit ? { afterCommit } : {}) });
+    return admitCorrection({ db, candidate, workspaceDir, now, nowIso, ...(keywordStore ? { keywordStore } : {}), ...(presetDetection ? { presetDetection } : {}), ...(onDegradation ? { onDegradation } : {}), ...(afterCommit ? { afterCommit } : {}), ...(markerMode !== undefined ? { markerMode } : {}) });
   } catch (error) {
     // RateLimitedSignal never reaches here — admitCorrection converts it to a
     // rate_limited outcome internally. A store-level failure (e.g. the loser
@@ -2090,6 +2275,59 @@ export function assessWorkbuddyCorrectionCandidate(
   return workbuddyCandidateKindOf(out);
 }
 
+// ─── §5.1.1 recoverable wait: native identity resolution ────────────────────
+
+type CanonicalResolution =
+  | { ok: true; candidate: GovernanceCorrectionCandidate | null; ambiguous: boolean }
+  | Degradation;
+
+/**
+ * Map a native trigger identity to the ONE durable user-turn observation the
+ * host recorded for it. Returns `candidate: null` while nothing is committed
+ * yet (keep waiting) and `ambiguous: true` when more than one record claims
+ * the trigger (two records, one live event — the caller must refuse to map).
+ * Text, adjacency and timestamps never take part: only the trigger column.
+ */
+function resolveCanonicalCandidate(input: {
+  workspaceDir: string;
+  nativeTriggerKey: string;
+  databaseFactory?: ObservationDatabaseFactory;
+}): CanonicalResolution {
+  const found = findGovernanceObservationsByNativeTrigger({
+    workspaceDir: input.workspaceDir,
+    hostKind: 'workbuddy',
+    nativeTriggerKey: input.nativeTriggerKey,
+    ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+  });
+  if (!found.ok) return found;
+  if (found.matches.length > 1) return { ok: true, candidate: null, ambiguous: true };
+  const [match] = found.matches;
+  if (match === undefined) return { ok: true, candidate: null, ambiguous: false };
+  if (match.completeness !== 'complete' || match.visibleText === null) {
+    // The record is committed in its final shape without a provable Owner
+    // utterance: nothing later can enrich it (replay is a duplicate).
+    return { ok: true, candidate: null, ambiguous: false };
+  }
+  return {
+    ok: true,
+    ambiguous: false,
+    candidate: {
+      kind: 'user_correction',
+      hostKind: 'workbuddy',
+      logicalObservationKey: match.logicalKey,
+      rolloutIdentity: match.rolloutIdentity,
+      rootSessionId: match.rootSessionId,
+      hostTurnId: match.hostTurnId,
+      text: match.visibleText,
+      observedAt: match.observedAt,
+      nativeTriggerKey: input.nativeTriggerKey,
+      // The user record proves the identity, not the corrected behaviour: the
+      // ordinary admission path must still be able to WAIT for that evidence.
+      awaitEvidence: true,
+    },
+  };
+}
+
 /**
  * Narrow native event gateway: validate true current user origin and flags.
  * The ordinary generic admission API cannot bypass this WorkBuddy gate.
@@ -2145,7 +2383,27 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
   if (assessment.kind === 'none') {
     return { ok: true, outcomes: [] };
   }
+  // WB-1: the live identity is the NATIVE TRIGGER reference. When the host's
+  // transcript already carries the user record for this very trigger, the
+  // correction reuses that durable observation identity directly; otherwise it
+  // waits (§5.1.1) until the Stop/worker ingestion proves the mapping.
+  const nativeTriggerKey = buildWorkbuddyNativeTriggerKey(sessionId, generationId);
+  const direct = resolveCanonicalCandidate({
+    workspaceDir: input.workspaceDir,
+    nativeTriggerKey,
+    ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+  });
+  if (!direct.ok) return direct;
   const nativeIdentity = JSON.stringify(['workbuddy', sessionId, generationId]);
+  if (direct.candidate !== null) {
+    return admitGovernanceSignalsInternal({
+      workspaceDir: input.workspaceDir,
+      candidates: [direct.candidate],
+      keywordStore: sharedStore,
+      ...(input.now ? { now: input.now } : {}),
+      ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+    }, true, detection);
+  }
   return admitGovernanceSignalsInternal({
     workspaceDir: input.workspaceDir,
     candidates: [{
@@ -2157,9 +2415,265 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
       hostTurnId: nativeIdentity,
       text: prompt,
       observedAt: now.toISOString(),
+      nativeTriggerKey,
+      awaitEvidence: true,
     }],
     keywordStore: sharedStore,
     ...(input.now ? { now: input.now } : {}),
     ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
   }, true, detection);
+}
+
+function waitTerminalPayload(args: { reason: string; row: Record<string, unknown>; nowIso: string; missing: string }): string {
+  return JSON.stringify({
+    decision: 'abandoned',
+    reason: args.reason,
+    confidence: null,
+    attempts: 0,
+    settledAt: args.nowIso,
+    wait: {
+      firstObservedAt: rowField(args.row, 'wait_first_observed_at') ?? null,
+      attempts: rowField(args.row, 'wait_attempts') ?? 0,
+      lastCheckedAt: args.nowIso,
+      missing: args.missing,
+    },
+  });
+}
+
+/** A concurrent resolver converted or terminated the wait first (the scan reports it). */
+class WaitCasLost extends Error {
+  constructor() {
+    super('awaiting_marker_cas_lost');
+    this.name = 'WaitCasLost';
+  }
+}
+
+export interface ResumeAwaitingEvidenceInput {
+  readonly workspaceDir: string;
+  /** Only this host's waits are examined (the row's own host_kind is re-checked). */
+  readonly hostKind: 'workbuddy' | 'codex';
+  /** Stop-hook fast path: only waits whose trigger belongs to one native session prefix. */
+  readonly nativeTriggerPrefix?: string;
+  /**
+   * The caller has JUST committed observations for this host (the worker's
+   * catch-up ingested records): treat it as event arrival — every wait is
+   * examined now, regardless of the periodic re-check backoff.
+   */
+  readonly evidenceArrived?: boolean;
+  readonly limit?: number;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+  readonly keywordStore?: UnifiedKeywordStore;
+  readonly onDegradation?: (code: string, message: string) => void;
+}
+
+export interface ResumeAwaitingEvidenceResult {
+  readonly ok: boolean;
+  readonly examined: number;
+  /** Waits whose evidence landed and now continue as ordinary pending candidates. */
+  readonly converted: number;
+  readonly expired: number;
+  /** Waits that terminated for a recorded reason (ambiguous, revoked, refused, unusable). */
+  readonly terminated: number;
+  readonly stillWaiting: number;
+  readonly reasons: Readonly<Record<string, number>>;
+  /**
+   * The admission store could not be opened (no trajectory database, or a
+   * schema this runtime refuses). Nothing can be waiting there, so the result
+   * is a successful no-op — the store condition itself is reported by the
+   * paths that own it (live admission, worker liveness), never doubled here.
+   */
+  readonly unavailable?: string;
+  readonly reason?: string;
+  readonly nextAction?: string;
+}
+
+type ResumeAccumulator = { -readonly [K in keyof ResumeAwaitingEvidenceResult]: ResumeAwaitingEvidenceResult[K] };
+
+/**
+ * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1 — re-evaluate waits whose
+ * behaviour evidence may have landed.
+ *
+ * For each due `awaiting_evidence` marker: re-read the durable observation by
+ * NATIVE TRIGGER identity (never text), and when exactly one usable record
+ * maps, convert the SAME row in place onto the canonical observation identity
+ * and run the ordinary admission path (ingress → Stage-2 pending). Zero
+ * matches keeps waiting; several matches, a revoked source, an unusable
+ * record or the deadline terminates the wait with a recorded reason. Already
+ * terminal rows (abandoned / resolved_none / dismissed / revoked) are never
+ * reopened — the scan only reads `awaiting_evidence` (ERR-230: the transition
+ * is a conditional write out of the waiting state only).
+ */
+export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceInput): ResumeAwaitingEvidenceResult {
+  const empty = (): ResumeAwaitingEvidenceResult => ({ ok: true, examined: 0, converted: 0, expired: 0, terminated: 0, stillWaiting: 0, reasons: {} });
+  const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
+  // A store that cannot hold admissions can hold nothing that waits: a no-op
+  // for this wake-up. The store condition stays reported by its own paths.
+  if (!('db' in opened)) return { ...empty(), unavailable: opened.reason };
+  const { db, close } = opened;
+  const now = input.now ?? new Date();
+  const nowIso = now.toISOString();
+  const workspaceDir = path.resolve(input.workspaceDir);
+  const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+  const reasonCounts: Record<string, number> = {};
+  const result: ResumeAccumulator = { ok: true, examined: 0, converted: 0, expired: 0, terminated: 0, stillWaiting: 0, reasons: reasonCounts };
+  const countReason = (reason: string): void => { reasonCounts[reason] = (reasonCounts[reason] ?? 0) + 1; };
+  const keywordStore = input.keywordStore ?? resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
+  try {
+    const rows = input.nativeTriggerPrefix === undefined
+      ? db.prepare(`SELECT * FROM governance_signal_admissions WHERE decision = 'awaiting_evidence' AND host_kind = ? ORDER BY wait_next_check_at, id LIMIT ?`).all(input.hostKind, limit * 4)
+      : db.prepare(`SELECT * FROM governance_signal_admissions WHERE decision = 'awaiting_evidence' AND host_kind = ? AND native_trigger_key LIKE ? ESCAPE '\\' ORDER BY wait_next_check_at, id LIMIT ?`).all(input.hostKind, `${input.nativeTriggerPrefix.replace(/[\\%_]/g, '\\$&')}%`, limit * 4);
+    // Nothing waits: a no-op for every caller, whatever else the store lacks.
+    if (rows.length === 0) return result;
+    if (!hasProductionPainSchema(db)) {
+      return { ...result, ok: false, reason: 'trajectory_schema_invalid', nextAction: 'run the supported PD workspace migration before enabling conversation ingestion' };
+    }
+    for (const raw of rows) {
+      if (!isRecord(raw)) continue;
+      const key = rowField(raw, 'logical_observation_key');
+      const nativeTriggerKey = rowField(raw, 'native_trigger_key');
+      if (typeof key !== 'string' || typeof nativeTriggerKey !== 'string') continue;
+      if (result.examined >= limit) break;
+      const nextCheck = Date.parse(String(rowField(raw, 'wait_next_check_at') ?? ''));
+      const deadline = Date.parse(String(rowField(raw, 'wait_deadline_at') ?? ''));
+      // Event arrival goes first (§5.1.1): the session-scoped Stop-hook wake-up
+      // and a catch-up that just ingested records examine their waits
+      // regardless of the re-check backoff. Only the worker's idle general
+      // scan is bounded by `wait_next_check_at`.
+      const due = input.nativeTriggerPrefix !== undefined || input.evidenceArrived === true || !Number.isFinite(nextCheck) || nextCheck <= now.getTime();
+      const expired = Number.isFinite(deadline) && deadline <= now.getTime();
+      if (!due && !expired) continue;
+      result.examined += 1;
+      const attempts = typeof rowField(raw, 'wait_attempts') === 'number' ? (rowField(raw, 'wait_attempts') as number) : 0;
+      const terminate = (reason: string, missing: string, bucket: 'expired' | 'terminated' = 'terminated'): void => {
+        db.prepare(`UPDATE governance_signal_admissions SET decision = 'abandoned', reason = ?, task_payload_json = ?, wait_attempts = ?, wait_next_check_at = NULL, updated_at = ?
+          WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`)
+          .run(reason, waitTerminalPayload({ reason, row: raw, nowIso, missing }), attempts + 1, nowIso, key);
+        result[bucket] += 1;
+        countReason(reason);
+      };
+      // Deadline bounds every wait, including a late correction (§5.1.1).
+      if (expired) {
+        terminate(AWAITING_EVIDENCE_EXPIRED_REASON, 'observation_not_committed_before_deadline', 'expired');
+        continue;
+      }
+      // Latest-consent re-validation mirrors the claim path (one authorization
+      // judgment): a RECORDED non-granted decision is a revocation; an
+      // UNREADABLE ledger fails closed (no conversion, no termination).
+      const consentRead = readConversationIngestionConsent(workspaceDir, 'workbuddy');
+      if (!consentRead.ok) {
+        countReason(`consent_unreadable:${consentRead.reason}`);
+        continue;
+      }
+      if (consentRead.record !== null && consentRead.record.decision !== 'granted') {
+        terminate('source_revoked', 'source_consent_revoked');
+        continue;
+      }
+      const resolved = resolveCanonicalCandidate({ workspaceDir, nativeTriggerKey, ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}) });
+      if (!resolved.ok) {
+        countReason(`resolution_failed:${resolved.reason}`);
+        continue;
+      }
+      if (resolved.ambiguous) {
+        terminate(AWAITING_EVIDENCE_AMBIGUOUS_REASON, 'unique_native_observation');
+        continue;
+      }
+      if (resolved.candidate === null) {
+        // Not committed yet (or committed without a provable Owner utterance
+        // — indistinguishable here from "not yet", so the deadline decides).
+        db.prepare(`UPDATE governance_signal_admissions SET wait_attempts = ?, wait_next_check_at = ?, updated_at = ?
+          WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`)
+          .run(attempts + 1, new Date(now.getTime() + AWAITING_EVIDENCE_RECHECK_MS).toISOString(), nowIso, key);
+        result.stillWaiting += 1;
+        continue;
+      }
+      const canonical = resolved.candidate;
+      let converted = false;
+      let keptWaiting = false;
+      try {
+        db.transaction(() => {
+          // ERR-230: the transition is a conditional write out of the waiting
+          // state only; a concurrent resolver wins and this pass reports it.
+          // A row that already carries the canonical key (an earlier pass found
+          // the user record and kept waiting for the behaviour) needs no re-key.
+          if (key !== canonical.logicalObservationKey) {
+            const { changes } = db.prepare(`UPDATE governance_signal_admissions
+              SET logical_observation_key = ?, rollout_identity = ?, root_session_id = ?, canonical_observation_key = ?, updated_at = ?
+              WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`)
+              .run(canonical.logicalObservationKey, canonical.rolloutIdentity, canonical.rootSessionId, canonical.logicalObservationKey, nowIso, key);
+            if (changes !== 1) throw new WaitCasLost();
+          }
+          const outcome = admitOne({
+            db, workspaceDir, now, nowIso, keywordStore, trustedWorkbuddyLive: true, markerMode: 'convert-awaiting',
+            ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
+            candidate: canonical,
+          });
+          if (!('disposition' in outcome)) throw new Error(outcome.reason);
+          if (outcome.disposition === 'pending_llm_review') converted = true;
+          else if (outcome.disposition === 'awaiting_evidence') keptWaiting = true;
+          else if (outcome.disposition === 'abandoned') countReason(outcome.reason ?? outcome.disposition);
+          else if (outcome.disposition === 'not_a_signal') countReason('not_a_signal');
+          else throw new Error(`unexpected_wait_resolution:${outcome.disposition}`);
+        }).immediate();
+      } catch (error) {
+        if (error instanceof WaitCasLost) {
+          countReason('concurrent_resolution');
+          continue;
+        }
+        // A canonical marker already tracks this very correction (the UNIQUE
+        // key is the observation identity): the wait is redundant, not wrong.
+        if (db.prepare('SELECT 1 FROM governance_signal_admissions WHERE logical_observation_key = ?').get(canonical.logicalObservationKey) !== undefined) {
+          terminate('converged_on_canonical_marker', 'none');
+          continue;
+        }
+        const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+        countReason(`resolution_failed:${detail}`);
+        continue;
+      }
+      if (converted) result.converted += 1;
+      else if (keptWaiting) result.stillWaiting += 1;
+      else result.terminated += 1;
+    }
+    return result;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ...result, ok: false, reason: `awaiting_evidence_resume_failed:${detail}`, nextAction: 'inspect the workspace trajectory database; awaiting markers remain durable and are re-examined on the next cycle.' };
+  } finally {
+    close();
+  }
+}
+
+/**
+ * Native trigger identities with a live correction still WAITING for its
+ * evidence (§5.1.1). The WorkBuddy catch-up reads them as an additional
+ * durable set of host-announced session identities: a missed Stop
+ * notification must not lose the correction, and the worker is the bounded
+ * scan that covers it. An unreadable store holds nothing that can wait (the
+ * same no-op contract as the wake-up scan); a failing query is reported.
+ */
+export function listAwaitingEvidenceNativeTriggers(input: {
+  readonly workspaceDir: string;
+  readonly hostKind: 'workbuddy' | 'codex';
+  readonly limit?: number;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}): { ok: true; nativeTriggerKeys: readonly string[] } | Degradation {
+  const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
+  if (!('db' in opened)) return { ok: true, nativeTriggerKeys: [] };
+  const { db, close } = opened;
+  try {
+    const rows = db.prepare(`SELECT DISTINCT native_trigger_key FROM governance_signal_admissions
+      WHERE decision = 'awaiting_evidence' AND host_kind = ? AND native_trigger_key IS NOT NULL
+      ORDER BY native_trigger_key LIMIT ?`)
+      .all(input.hostKind, Math.min(Math.max(input.limit ?? 8, 1), 32));
+    const nativeTriggerKeys: string[] = [];
+    for (const row of rows) {
+      if (isRecord(row) && typeof row.native_trigger_key === 'string') nativeTriggerKeys.push(row.native_trigger_key);
+    }
+    return { ok: true, nativeTriggerKeys };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `awaiting_evidence_triggers_unreadable:${detail}`, nextAction: 'inspect the workspace trajectory database; waiting corrections stay durable and are re-examined on the next cycle.' };
+  } finally {
+    close();
+  }
 }

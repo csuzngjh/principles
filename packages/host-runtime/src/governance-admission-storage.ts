@@ -52,6 +52,12 @@ const ADMISSION_CREATE_STATEMENTS = [
     task_payload_json TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    native_trigger_key TEXT,
+    canonical_observation_key TEXT,
+    wait_first_observed_at TEXT,
+    wait_attempts INTEGER NOT NULL DEFAULT 0,
+    wait_next_check_at TEXT,
+    wait_deadline_at TEXT,
     UNIQUE(logical_observation_key)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_governance_signal_admissions_missing_task
@@ -69,6 +75,25 @@ const ADMISSION_CREATE_STATEMENTS = [
 export function ensureGovernanceAdmissionSchema(db: Database.Database): void {
   db.transaction(() => {
     for (const statement of ADMISSION_CREATE_STATEMENTS) db.exec(statement);
+    // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1 (recoverable wait before
+    // admission): additive columns on workspaces whose admission table predates
+    // the wait semantics. Idempotent ALTER, same pattern as the tool_calls
+    // columns below; existing rows keep NULL (never waiting, never backfilled).
+    for (const column of ['native_trigger_key TEXT', 'canonical_observation_key TEXT', 'wait_first_observed_at TEXT',
+      'wait_attempts INTEGER NOT NULL DEFAULT 0', 'wait_next_check_at TEXT', 'wait_deadline_at TEXT']) {
+      try {
+        db.exec(`ALTER TABLE governance_signal_admissions ADD COLUMN ${column}`);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!message.includes('duplicate column name')) throw err;
+      }
+    }
+    // §5.1.1 indexes: created AFTER the additive columns so a workspace whose
+    // admission table predates the wait semantics gains the columns first.
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_governance_signal_admissions_native_trigger
+     ON governance_signal_admissions(native_trigger_key) WHERE native_trigger_key IS NOT NULL`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_governance_signal_admissions_awaiting
+     ON governance_signal_admissions(decision, wait_next_check_at)`);
     // SPEC-CODEX-PAIN-CLOSURE-001 CR-01: trajectory evidence writers persist
     // tool_calls; make sure the host tool-use-id join column exists on
     // workspaces whose base schema predates it (idempotent additive ALTER —
@@ -141,6 +166,15 @@ export interface GovernanceAdmissionCounts {
   readonly staleTails: number;
   readonly completedTails: number;
   readonly lastAdmissionAt: string | null;
+  /**
+   * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1: live corrections whose
+   * native identity is proven but whose behaviour evidence is not committed
+   * yet (a RECOVERABLE wait — no Pain, no task, no quota). The two timestamps
+   * are the "how long / when is it looked at again" facts of that wait.
+   */
+  readonly awaitingEvidence: number;
+  readonly awaitingEvidenceOldestAt: string | null;
+  readonly awaitingEvidenceNextCheckAt: string | null;
 }
 
 export type ReadGovernanceAdmissionCountsResult =
@@ -160,7 +194,10 @@ export function readGovernanceAdmissionCounts(args: { workspaceDir: string; data
     const admissions = db.prepare(`SELECT
         SUM(CASE WHEN decision = 'admitted' THEN 1 ELSE 0 END) AS admitted,
         SUM(CASE WHEN decision = 'admitted' AND diagnostician_task_id IS NULL THEN 1 ELSE 0 END) AS admitted_without_task,
-        MAX(CASE WHEN decision = 'admitted' THEN created_at END) AS last_admission
+        MAX(CASE WHEN decision = 'admitted' THEN created_at END) AS last_admission,
+        SUM(CASE WHEN decision = 'awaiting_evidence' THEN 1 ELSE 0 END) AS awaiting_evidence,
+        MIN(CASE WHEN decision = 'awaiting_evidence' THEN wait_first_observed_at END) AS awaiting_oldest,
+        MIN(CASE WHEN decision = 'awaiting_evidence' THEN wait_next_check_at END) AS awaiting_next_check
       FROM governance_signal_admissions`).get();
     if (!isRecord(admissions)) {
       return { ok: false, reason: 'governance_admission_counts_unavailable', nextAction: 'Inspect the governance_signal_admissions table in the workspace trajectory.db.' };
@@ -182,6 +219,9 @@ export function readGovernanceAdmissionCounts(args: { workspaceDir: string; data
         staleTails: numberOr(own(tailRow, 'stale')),
         completedTails: numberOr(own(tailRow, 'completed')),
         lastAdmissionAt: stringOr(own(admissions, 'last_admission')),
+        awaitingEvidence: numberOr(own(admissions, 'awaiting_evidence')),
+        awaitingEvidenceOldestAt: stringOr(own(admissions, 'awaiting_oldest')),
+        awaitingEvidenceNextCheckAt: stringOr(own(admissions, 'awaiting_next_check')),
       },
     };
   } catch (error) {

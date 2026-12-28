@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, SqliteConnection } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, ensureGovernanceDiagnosticianTask, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -428,12 +428,25 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
                     data: { hostKind: 'workbuddy', outcome: outcome.disposition, duplicate: outcome.duplicate },
                   });
                 } catch { /* Evidence-log failure must not block the prompt. */ }
+              } else if (outcome.disposition === 'awaiting_evidence') {
+                // SPEC §5.1.1 / WB-1: the native trigger identity is proven but
+                // the host has not committed this turn's transcript yet. The
+                // correction is NOT lost — it waits (no Pain, no task, no
+                // quota) and the Stop / worker ingestion re-evaluates it once
+                // the user record proves the identity mapping.
+                try {
+                  appendEventLogLine(path.join(resolution.workspaceDir, '.state'), {
+                    ts: new Date().toISOString(),
+                    type: 'workbuddy_keyword_awaiting_evidence',
+                    category: 'detected',
+                    sessionId: event.context.sessionId,
+                    data: { hostKind: 'workbuddy', outcome: outcome.disposition, duplicate: outcome.duplicate, reason: outcome.reason },
+                  });
+                } catch { /* Evidence-log failure must not block the prompt. */ }
               } else if (outcome.disposition === 'abandoned') {
-                // P1 review round 3: an automatic correction needs REAL
-                // persisted behavior evidence. WorkBuddy has no observation
-                // store, so the shared ingress correctly settles as
-                // observation_only — no Pain, no task, no quota, and no
-                // fabricated `pain_event:` trace.
+                // An automatic correction that reaches this branch is
+                // PERMANENTLY invalid (contradictory identity or a refused
+                // ingress) — a merely late observation waits instead (above).
                 autoDiagnostics.push(diagnostic(
                   'skipped',
                   'workbuddy_keyword_observation_only:' + outcome.reason,
@@ -520,17 +533,32 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         now: hookEpoch,
       });
       if (ingestion.status === 'ingested') {
+        // WB-1 / §5.1.1: the turn's records are committed — wake the live
+        // corrections of THIS session that were waiting for their evidence.
+        // Event arrival first; the worker's bounded scan covers a missed Stop.
+        try {
+          const resumed = resumeAwaitingEvidenceAdmissions({
+            workspaceDir: resolution.workspaceDir,
+            hostKind: 'workbuddy',
+            // Every trigger key of this native session shares this prefix.
+            nativeTriggerPrefix: buildWorkbuddyNativeTriggerSessionPrefix(event.context.sessionId),
+            limit: 8,
+          });
+          if (!resumed.ok) autoDiagnostics.push(diagnostic('degraded', 'workbuddy_awaiting_evidence_resume:' + String(resumed.reason), resumed.nextAction ?? 'Inspect the governance workspace trajectory database.'));
+        } catch (resumeError) {
+          autoDiagnostics.push(diagnostic('degraded', 'workbuddy_awaiting_evidence_resume_unexpected:' + errorMessage(resumeError), 'The transcript was ingested; waiting corrections are re-examined by the worker.'));
+        }
         // A successful ingestion that skipped routine records is NOT degraded:
         // `wb_skipped:*` is the decoder's normal "this record is not Owner
         // evidence" channel. Only the remaining warnings describe something
         // that needs investigation, so they keep the degraded status (rc-9:
         // every skip stays observable, but the severity must be honest).
-        return neutralWithDiagnostics(ingestion.warnings.slice(0, 2).map((warning) =>
+        return neutralWithDiagnostics([...autoDiagnostics, ...ingestion.warnings.slice(0, 2).map((warning) =>
           diagnostic(
             warning.startsWith('wb_skipped') ? 'skipped' : 'degraded',
             warning,
             'Inspect the WorkBuddy transcript and the governance trajectory checkpoint; ingestion warnings are bounded and non-blocking.',
-          )));
+          ))]);
       }
       if (ingestion.status === 'skipped') return neutralWithDiagnostics(closeDiagnostics);
       return neutralWithDiagnostics([diagnostic('degraded', ingestion.reason, ingestion.nextAction)]);

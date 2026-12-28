@@ -129,6 +129,10 @@ interface CodexHealthReport {
     staleTails: number;
     completedTails: number;
     lastAdmissionAt: string | null;
+    /** Live corrections waiting for their behaviour evidence (recoverable, bounded). */
+    awaitingEvidence: number;
+    awaitingEvidenceOldestAt: string | null;
+    awaitingEvidenceNextCheckAt: string | null;
   }>;
   diagnosticianTasks: Degradable<{
     pending: number;
@@ -678,6 +682,9 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
   if ('admitted' in report.admissions) {
     line('admissions', `admitted=${String(report.admissions.admitted)} withoutTask=${String(report.admissions.admittedWithoutTask)} tails pending=${String(report.admissions.pendingTails)}/stale=${String(report.admissions.staleTails)}/completed=${String(report.admissions.completedTails)}`);
     line('admissions.lastAdmissionAt', report.admissions.lastAdmissionAt ?? 'n/a');
+    // A wait is a legitimate pending state, not a fault: it is bounded (24h)
+    // and re-checked — report its size and when it is next examined.
+    line('admissions.awaitingEvidence', `${String(report.admissions.awaitingEvidence)} (live corrections whose behaviour evidence is not committed yet; oldest=${report.admissions.awaitingEvidenceOldestAt ?? 'n/a'} nextCheck=${report.admissions.awaitingEvidenceNextCheckAt ?? 'n/a'})`);
   } else {
     line('admissions', `unknown (${report.admissions.reason})`);
   }
