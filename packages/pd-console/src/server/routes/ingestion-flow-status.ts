@@ -436,9 +436,20 @@ export function computeIngestionFlowStatus(
   if (storeMetric !== null && storeMetric.status === 'unavailable') {
     activeInbox = unavailableMetric(asOf, storeMetric.reason ?? 'trajectory_db_unreadable');
   } else if (storeMetric === null && inboxSourceMissing !== null) {
-    // A readable store that lacks an inbox source table: the count over the
-    // remaining source alone is not "confirmed no candidates".
-    activeInbox = unavailableMetric(asOf, `pain_inbox_source_missing:${inboxSourceMissing}`);
+    // A readable store that lacks an inbox source table. The reader skips that
+    // source, so what it returns is exactly the candidates of the sources that
+    // REMAIN: a lower bound on the inbox — never "confirmed no candidates", and
+    // never "nothing known" either (SPEC §7.1: a missing source must not read
+    // as zero, and a readable source must not be thrown away with it).
+    try {
+      const remaining = listPainInboxItems({ workspaceDir, now }).items.length;
+      activeInbox = {
+        value: null, status: 'unavailable', reason: `pain_inbox_source_missing:${inboxSourceMissing}`,
+        asOf, lastVerifiedAt: null, coverageStart: null, knownLowerBound: remaining,
+      };
+    } catch (error) {
+      activeInbox = unavailableMetric(asOf, `pain_inbox_source_missing:${inboxSourceMissing};pain_inbox_unreadable:${failureCode(error)}`);
+    }
   } else {
     try {
       const items = listPainInboxItems({ workspaceDir, now }).items.length;
@@ -488,8 +499,13 @@ export function computeIngestionFlowStatus(
     trajectoryDbReadable: trajectoryDbPresent ? trajectoryDbReadable : false,
     degraded: degradationReasons.length > 0,
     ...(degradationReasons.length > 0 ? { degradationReason: degradationReasons.join(';') } : {}),
-    // null when the inbox could not be read; an empty store has no candidates
-    hasConfirmableCandidates: activeInbox.value !== null ? activeInbox.value > 0 : activeInbox.status === 'empty' ? false : null,
+    // null when the inbox could not be read; an empty store has no candidates;
+    // a lower bound above zero proves candidates even when a source is missing.
+    hasConfirmableCandidates: activeInbox.value !== null
+      ? activeInbox.value > 0
+      : activeInbox.status === 'empty'
+        ? false
+        : activeInbox.knownLowerBound !== null && activeInbox.knownLowerBound > 0 ? true : null,
     metrics,
     perception,
     stuckPains: stuckPainRead.status === 'ok' ? stuckPainRead.items : [],

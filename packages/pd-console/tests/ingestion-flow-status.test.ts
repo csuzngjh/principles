@@ -438,9 +438,49 @@ describe('per-metric honesty (§7.1): one failing source marks only itself', () 
     expect(result.metrics.acknowledgedLast7d).toEqual(notKnown('unavailable', 'table_missing:signal_confirmations', { knownLowerBound: 0, coverageStart: SINCE }));
     // The inbox reads this table too: its own source-missing degradation joins
     // the windowed metrics' reason instead of staying a confirmed zero.
-    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:signal_confirmations'));
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:signal_confirmations', { knownLowerBound: 0 }));
     expect(result.degradationReason).toContain('table_missing:signal_confirmations');
     expect(result.degradationReason).toContain('pain_inbox_source_missing:signal_confirmations');
+  });
+
+  it('an inbox whose SOURCE TABLE is missing keeps the candidates of the source that remains as a lower bound', () => {
+    const fresh = '2026-12-03T10:00:00.000Z';
+    // The OpenClaw source rows are the ones the inbox reader shows in this
+    // fixture (an authorized host is not part of what this case is about).
+    // signal_confirmations is gone; the admissions source still holds two
+    // candidates the Owner could confirm right now.
+    const withoutConfirmations = createWorkspace();
+    let db = openTrajectory(withoutConfirmations);
+    try {
+      db.exec('DROP TABLE signal_confirmations');
+      // An inbox row the reader accepts: a string root session and a live (in-TTL) creation time.
+      const insertCandidate = db.prepare(
+        `INSERT INTO governance_signal_admissions
+         (logical_observation_key, host_kind, root_session_id, signal_kind, decision, created_at, updated_at)
+         VALUES (?, 'openclaw', 's-1', 'correction', 'inbox_candidate', ?, ?)`,
+      );
+      for (const id of ['c1', 'c2']) insertCandidate.run(`admission-${id}`, fresh, fresh);
+    } finally {
+      db.close();
+    }
+    let result = computeIngestionFlowStatus(withoutConfirmations, NOW);
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:signal_confirmations', { knownLowerBound: 2 }));
+    expect(result.hasConfirmableCandidates).toBe(true);
+
+    // The mirror: admissions is gone; the confirmations source holds one.
+    const withoutAdmissions = createWorkspace();
+    db = openTrajectory(withoutAdmissions);
+    try {
+      db.exec('DROP TABLE governance_signal_admissions');
+      db.prepare(`INSERT INTO signal_confirmations
+        (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, resolved_at, resolution)
+        VALUES ('q1', 's1', 1, 'o', 'x', '[]', 'correction', 'pending', 0, ?, NULL, 'inbox_candidate')`).run(fresh);
+    } finally {
+      db.close();
+    }
+    result = computeIngestionFlowStatus(withoutAdmissions, NOW);
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:governance_signal_admissions', { knownLowerBound: 1 }));
+    expect(result.hasConfirmableCandidates).toBe(true);
   });
 
   it('an inbox whose SOURCE TABLE is missing is unknown — the reader skips that source, so "no candidates" would be a guess', () => {
@@ -455,8 +495,9 @@ describe('per-metric honesty (§7.1): one failing source marks only itself', () 
     const result = computeIngestionFlowStatus(workspaceDir, NOW);
     // `listPainInboxItems` silently skips a source whose table is absent, so a
     // count over the remaining source alone is NOT "confirmed no activity"
-    // (SPEC §7.1: a missing source must never read as zero).
-    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:governance_signal_admissions'));
+    // (SPEC §7.1: a missing source must never read as zero). The remaining
+    // source is empty: a lower bound of zero, and still no confirmed "none".
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:governance_signal_admissions', { knownLowerBound: 0 }));
     expect(result.hasConfirmableCandidates).toBeNull();
     expect(result.degraded).toBe(true);
     expect(result.degradationReason).toContain('pain_inbox_source_missing:governance_signal_admissions');
