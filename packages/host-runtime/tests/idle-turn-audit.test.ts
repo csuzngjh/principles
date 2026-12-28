@@ -276,6 +276,79 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
     });
   });
 
+  it('falls back to artifact:<id> for scribe draft and rule artifacts without top-level principleVersion', () => {
+    const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
+    writeInjectionEvent({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 's-scribe',
+      principleIds: ['P_SCRIBE', 'P_RULE'],
+      activationIds: ['act-scribe', 'act-rule'],
+      artifactIds: ['art-scribe', 'art-rule'],
+    });
+    const sdb = new Database(stateDbPath);
+    try {
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json, source_principle_id) VALUES (?, ?, ?)').run(
+        'art-scribe',
+        JSON.stringify({ principleDraft: { text: 'Check preconditions before starting' } }),
+        'P_SCRIBE',
+      );
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json, source_principle_id) VALUES (?, ?, ?)').run(
+        'art-rule',
+        JSON.stringify({ ruleId: 'rule-1', ruleLineageId: 'lin-1' }),
+        'P_RULE',
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        'act-scribe', 'art-scribe', '2026-12-03T09:00:00.000Z', null,
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        'act-rule', 'art-rule', '2026-12-03T09:00:00.000Z', null,
+      );
+    } finally {
+      sdb.close();
+    }
+
+    const scribeRes = verifyPrincipleVisibilityForAudit({
+      workspaceDir,
+      stateDir,
+      hostKind: 'codex',
+      sessionId: 's-scribe',
+      principleId: 'P_SCRIBE',
+      runId: 'run-1',
+      observedAt: '2026-12-03T10:05:00.000Z',
+    });
+    expect(scribeRes).toEqual({
+      verdict: 'PROVEN',
+      deviationAnchor: {
+        principleId: 'P_SCRIBE',
+        principleVersion: 'artifact:art-scribe',
+        activationId: 'act-scribe',
+        artifactId: 'art-scribe',
+        eventId: 'ev-1',
+      },
+    });
+
+    const ruleRes = verifyPrincipleVisibilityForAudit({
+      workspaceDir,
+      stateDir,
+      hostKind: 'codex',
+      sessionId: 's-scribe',
+      principleId: 'P_RULE',
+      runId: 'run-1',
+      observedAt: '2026-12-03T10:05:00.000Z',
+    });
+    expect(ruleRes).toEqual({
+      verdict: 'PROVEN',
+      deviationAnchor: {
+        principleId: 'P_RULE',
+        principleVersion: 'artifact:art-rule',
+        activationId: 'act-rule',
+        artifactId: 'art-rule',
+        eventId: 'ev-1',
+      },
+    });
+  });
+
   it('does not treat schemaVersion as the immutable principleVersion', () => {
     const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
     writeInjectionEvent({

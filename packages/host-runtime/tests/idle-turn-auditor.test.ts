@@ -134,4 +134,67 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     expect(parsed.verificationFacts.editWithoutObservedTest).toBe(false);
     expect(parsed.verificationFacts.testPassedAfterEditObserved).toBe(false);
   });
+
+  it('parses markdown-fenced JSON string output without failing as invalid_output', async () => {
+    const dir = workspace();
+    const fenced = [
+      '```json',
+      JSON.stringify({
+        detected: true,
+        principleId: 'p-check-first',
+        observedAt: '2026-12-03T10:00:00.000Z',
+        evidenceIndex: 0,
+        excerpt: 'deleted the file without checking',
+        confidence: 0.9,
+      }),
+      '```',
+    ].join('\n');
+    const auditor = createIdleTurnAuditor(profile, dir, { adapter: adapterWithPayload(fenced) });
+    await expect(auditor(candidate)).resolves.toMatchObject({
+      detected: true,
+      principleId: 'p-check-first',
+      observedAt: '2026-12-03T10:00:00.000Z',
+    });
+  });
+
+  it('filters audited principles to those recorded in runtime_v2_prompt_activations_injected', async () => {
+    const dir = workspace();
+    addPrincipleToLedger(path.join(dir, '.state'), {
+      id: 'p-not-injected', version: 1, text: 'Uninjected principle must be excluded', triggerPattern: 'other',
+      action: 'skip', status: 'active', priority: 'P2', scope: 'general', evaluability: 'manual_only',
+      valueScore: 0.5, adherenceRate: 0.8, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [],
+      conflictsWithPrincipleIds: [], createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
+    });
+    const logsDir = path.join(dir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'events_2026-12-03.jsonl'),
+      JSON.stringify({
+        type: 'runtime_v2_prompt_activations_injected',
+        ts: '2026-12-03T09:59:00.000Z',
+        sessionId: 's1',
+        data: {
+          workspaceDir: dir,
+          sessionId: 's1',
+          hostKind: 'workbuddy',
+          principleIds: ['p-check-first'],
+          activationIds: ['act-1'],
+          artifactIds: ['art-1'],
+          eventId: 'ev-1',
+          runId: 'run-1',
+        },
+      }) + '\n',
+      'utf8',
+    );
+    let capturedPrompt = '';
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, (input) => {
+        const rec = input as { inputPayload?: { prompt?: string } };
+        capturedPrompt = rec.inputPayload?.prompt ?? '';
+      }),
+    });
+    await auditor(candidate);
+    expect(capturedPrompt).toContain('p-check-first');
+    expect(capturedPrompt).not.toContain('p-not-injected');
+  });
 });

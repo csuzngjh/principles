@@ -23,6 +23,7 @@ import {
 } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
 import { createSignalClassifierForWorkspace, type SignalClassifierProfile } from './signal-classifier.js';
 import type { IdleAuditLlmFinding, IdleAuditSessionCandidate, IdleTurnAuditor } from './idle-turn-audit.js';
 import {
@@ -30,7 +31,7 @@ import {
   type SessionVerificationFacts,
 } from './verification-evidence-facts.js';
 
-const DEFAULT_AUDIT_TIMEOUT_MS = 25_000;
+const DEFAULT_AUDIT_TIMEOUT_MS = 120_000;
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -66,6 +67,88 @@ async function listActivePrinciplesAsync(workspaceDir: string): Promise<{ id: st
   } catch {
     return null;
   }
+}
+
+function listSessionInjectedPrincipleIds(
+  workspaceDir: string,
+  candidate: IdleAuditSessionCandidate,
+): Set<string> | null {
+  const logsRoot = path.resolve(workspaceDir, '.state', 'logs');
+  if (!fs.existsSync(logsRoot)) return null;
+  let files: string[];
+  try {
+    files = fs.readdirSync(logsRoot)
+      .filter((name) => name.startsWith('events_') && name.endsWith('.jsonl'))
+      .sort()
+      .reverse();
+  } catch {
+    return null;
+  }
+  if (files.length === 0) return null;
+  const resolvedWorkspaceKey = canonicalizeWorkspacePath(workspaceDir);
+  const injected = new Set<string>();
+  let foundAnyInjectionEvent = false;
+  for (const name of files) {
+    const filePath = path.resolve(logsRoot, name);
+    if (!filePath.startsWith(logsRoot + path.sep) || path.basename(name) !== name) continue;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of raw.split('\n')) {
+      if (!line.includes('runtime_v2_prompt_activations_injected')) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isRecord(parsed) || parsed.type !== 'runtime_v2_prompt_activations_injected') continue;
+      const { data } = parsed;
+      if (!isRecord(data)) continue;
+      const evWorkspace = typeof data.workspaceDir === 'string' ? data.workspaceDir.trim() : '';
+      const evSession = (typeof data.sessionId === 'string' ? data.sessionId.trim() : '')
+        || (typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '');
+      const evHost = typeof data.hostKind === 'string' ? data.hostKind.trim() : '';
+      if (!evWorkspace || canonicalizeWorkspacePath(evWorkspace) !== resolvedWorkspaceKey) continue;
+      if (evSession !== candidate.sessionId) continue;
+      if (evHost !== candidate.hostKind) continue;
+      if (!Array.isArray(data.principleIds)) continue;
+      foundAnyInjectionEvent = true;
+      for (const pid of data.principleIds) {
+        if (typeof pid === 'string' && pid.trim().length > 0) injected.add(pid.trim());
+      }
+    }
+  }
+  return foundAnyInjectionEvent ? injected : null;
+}
+
+function extractJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (isRecord(raw)) return raw;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  const candidateText = fenceMatch?.[1]?.trim() ?? trimmed;
+  try {
+    const parsed: unknown = JSON.parse(candidateText);
+    if (isRecord(parsed)) return parsed;
+  } catch {
+    // Fall through to brace-bounded extraction
+  }
+  const firstBrace = candidateText.indexOf('{');
+  const lastBrace = candidateText.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed: unknown = JSON.parse(candidateText.slice(firstBrace, lastBrace + 1));
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function buildAuditPrompt(args: {
@@ -112,8 +195,9 @@ function buildAuditPrompt(args: {
   });
 }
 
-function parseFinding(payload: unknown, evidence: readonly EvidenceRow[], principles: readonly { id: string }[]): IdleAuditLlmFinding | null {
-  if (!isRecord(payload) || typeof payload.detected !== 'boolean') return null;
+function parseFinding(rawPayload: unknown, evidence: readonly EvidenceRow[], principles: readonly { id: string }[]): IdleAuditLlmFinding | null {
+  const payload = extractJsonObject(rawPayload);
+  if (payload === null || typeof payload.detected !== 'boolean') return null;
   if (!payload.detected) return { detected: false };
   if (typeof payload.principleId !== 'string' || payload.principleId.trim().length === 0) return null;
   if (typeof payload.observedAt !== 'string' || !Number.isFinite(Date.parse(payload.observedAt))) return null;
@@ -156,8 +240,8 @@ export function createIdleTurnAuditor(
     maxTokens: profile.maxTokens,
     baseUrl: profile.baseUrl,
     workspace: workspaceDir,
-    outputPathStrategy: 'free_form_only',
-    maxRepairAttempts: 0,
+    outputPathStrategy: 'json_mode_first',
+    maxRepairAttempts: 1,
   });
 
   return async (candidate) => {
@@ -165,9 +249,14 @@ export function createIdleTurnAuditor(
       ? collectAuditEvidenceSnapshot(workspaceDir, candidate)
       : null;
     const evidence = candidate.preloadedEvidence ?? snapshot?.displayRows ?? [];
-    const principles = await listActivePrinciplesAsync(workspaceDir);
-    if (!principles) return { detected: false, failure: 'ledger_unavailable' };
+    const activePrinciples = await listActivePrinciplesAsync(workspaceDir);
+    if (!activePrinciples) return { detected: false, failure: 'ledger_unavailable' };
     if (evidence.length === 0) return { detected: false, failure: 'no_evidence' };
+    if (activePrinciples.length === 0) return { detected: false, failure: 'no_active_principles' };
+    const injectedIds = listSessionInjectedPrincipleIds(workspaceDir, candidate);
+    const principles = injectedIds === null
+      ? activePrinciples
+      : activePrinciples.filter((p) => injectedIds.has(p.id));
     if (principles.length === 0) return { detected: false, failure: 'no_active_principles' };
     const verificationFacts = candidate.preloadedVerificationFacts
       ?? (snapshot === null
