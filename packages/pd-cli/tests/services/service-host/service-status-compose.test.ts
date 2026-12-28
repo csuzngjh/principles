@@ -8,7 +8,8 @@
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { printHumanStatus } from '../../../src/commands/service-lifecycle.js';
 import { composeServiceHostStatus } from '../../../src/services/service-host/scheduler/service-status.js';
 import type { SchedulerCommandRunner, SchedulerFileIo } from '../../../src/services/service-host/scheduler/contract.js';
 import { schedulerIdentityFor } from '../../../src/services/service-host/scheduler/contract.js';
@@ -293,5 +294,101 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     const runner = fakeRunner(() => queryReply({ found: true, state: 'Ready' }));
     await composeServiceHostStatus(statusOptions(home, runner, new Map()));
     expect(readFileSync(manifestFile, 'utf8')).toBe(before);
+  });
+});
+
+type ComposedStatus = Extract<Awaited<ReturnType<typeof composeServiceHostStatus>>, { ok: true }>['status'];
+
+function printLines(status: ComposedStatus): string[] {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => {
+    lines.push(line);
+  });
+  try {
+    printHumanStatus(status);
+  } finally {
+    spy.mockRestore();
+  }
+  return lines;
+}
+
+/**
+ * The text output must keep what the contract carries: a degraded cycle says
+ * why, an unservable target says why and how to recover, and every target says
+ * who listed it. "Not sampled" is never printed as "none".
+ */
+describe('pd service status (human) — degraded reasons reach the text reader', () => {
+  it('a degraded executed cycle keeps its reason and next action, and nothing else of the worker report', async () => {
+    const home = tempHome();
+    const served = `${home}${path.sep}ws-served`;
+    mkdirSync(path.join(served, '.pd'), { recursive: true });
+    const pdDir = installSandbox(home, [served]);
+    mkdirSync(path.join(pdDir, 'service'), { recursive: true });
+    writeFileSync(serviceRunStatusPath(pdDir), JSON.stringify({
+      schemaVersion: 'pd.service-run-status.v1',
+      runId: 'run-degraded', outcome: 'completed', dryRun: false, triggerSource: 'scheduler',
+      startedAt: '2026-12-28T03:00:00.000Z', completedAt: '2026-12-28T03:00:05.000Z', durationMs: 5000,
+      managed: {
+        triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok',
+        executions: [{
+          canonicalDir: served, hostKind: 'codex', admission: 'executed', workspaceState: 'degraded',
+          lastProgressAt: null, lastProgressSource: null,
+          execution: {
+            cycleOutcome: 'degraded',
+            reason: 'host_tool_declaration_persist_failed:EACCES',
+            nextAction: 'Fix the permissions on .pd; the next cycle re-runs the declaration.',
+            sensitivePayload: 'must-not-be-copied',
+          },
+        }],
+      },
+      nextAction: 'Managed run complete.',
+    }), 'utf8');
+
+    const result = await composeServiceHostStatus(statusOptions(home, fakeRunner(() => queryReply({ found: true, state: 'Ready' })), new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const row = result.status.lastRun?.managed?.executions[0];
+    expect(row).toMatchObject({
+      workspaceState: 'degraded',
+      cycleOutcome: 'degraded',
+      cycleReason: 'host_tool_declaration_persist_failed:EACCES',
+      cycleNextAction: 'Fix the permissions on .pd; the next cycle re-runs the declaration.',
+    });
+    expect(JSON.stringify(row)).not.toContain('sensitivePayload');
+
+    const text = printLines(result.status).join('\n');
+    expect(text).toContain(`executed: ${served} — degraded — host_tool_declaration_persist_failed:EACCES; next: Fix the permissions on .pd`);
+    expect(text).toContain(`listed by: manifest`);
+  });
+
+  it('an unservable target prints its reason and recovery; a healthy one lists its sources', async () => {
+    const home = tempHome();
+    const gone = `${home}${path.sep}ws-gone`;
+    installSandbox(home, [gone]);
+    const result = await composeServiceHostStatus(statusOptions(home, fakeRunner(() => queryReply({ found: true, state: 'Ready' })), new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const text = printLines(result.status).join('\n');
+    expect(text).toContain(`[unavailable] ${gone} —`);
+    expect(text).toContain('reason: workspace_directory_missing; next: Re-register the workspace');
+    expect(text).toContain('listed by: manifest');
+  });
+
+  it('bindings that could not be sampled are printed as NOT SAMPLED, never as "none"', async () => {
+    const home = tempHome();
+    const pdDir = path.join(home, '.pd');
+    mkdirSync(pdDir, { recursive: true });
+    writeFileSync(path.join(pdDir, 'active.json'), JSON.stringify(activeRecord()), 'utf8');
+    const result = await composeServiceHostStatus(statusOptions(home, fakeRunner(() => queryReply({ found: true, state: 'Ready' })), new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.status.degradedReasons).toContain('manifest:missing');
+    expect(result.status.nextAction).toContain('degraded witnesses');
+    const text = printLines(result.status).join('\n');
+    expect(text).toContain('workspaces:    NOT SAMPLED');
+    expect(text).not.toContain('none (sampled');
   });
 });

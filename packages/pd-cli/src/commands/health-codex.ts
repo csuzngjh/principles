@@ -133,6 +133,11 @@ interface CodexHealthReport {
     awaitingEvidence: number;
     awaitingEvidenceOldestAt: string | null;
     awaitingEvidenceNextCheckAt: string | null;
+    /** The host each wait belongs to — this section is workspace-wide, not Codex-only. */
+    awaitingEvidenceByHost: Readonly<Record<'openclaw' | 'codex' | 'workbuddy', number>>;
+    /** Waits whose deadline passed in the last 7 days: evidence never arrived, no Pain was recorded. */
+    evidenceWaitExpiredLast7d: number;
+    evidenceWaitExpiredLast7dByHost: Readonly<Record<'openclaw' | 'codex' | 'workbuddy', number>>;
   }>;
   diagnosticianTasks: Degradable<{
     pending: number;
@@ -165,6 +170,11 @@ interface CodexHealthReport {
   ready: boolean;
   readyBlockers: string[];
   warnings: string[];
+}
+
+/** `openclaw=0 codex=0 workbuddy=1` — the host split of a workspace-wide count. */
+function byHost(counts: Readonly<Record<'openclaw' | 'codex' | 'workbuddy', number>>): string {
+  return `openclaw=${String(counts.openclaw)} codex=${String(counts.codex)} workbuddy=${String(counts.workbuddy)}`;
 }
 
 function readPackageVersion(packageName: string): string {
@@ -683,8 +693,13 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
     line('admissions', `admitted=${String(report.admissions.admitted)} withoutTask=${String(report.admissions.admittedWithoutTask)} tails pending=${String(report.admissions.pendingTails)}/stale=${String(report.admissions.staleTails)}/completed=${String(report.admissions.completedTails)}`);
     line('admissions.lastAdmissionAt', report.admissions.lastAdmissionAt ?? 'n/a');
     // A wait is a legitimate pending state, not a fault: it is bounded (24h)
-    // and re-checked — report its size and when it is next examined.
-    line('admissions.awaitingEvidence', `${String(report.admissions.awaitingEvidence)} (live corrections whose behaviour evidence is not committed yet; oldest=${report.admissions.awaitingEvidenceOldestAt ?? 'n/a'} nextCheck=${report.admissions.awaitingEvidenceNextCheckAt ?? 'n/a'})`);
+    // and re-checked — report its size, whose it is, and when it is next examined.
+    // This section counts the whole workspace, so the host split keeps a
+    // WorkBuddy wait from reading as a Codex one.
+    line('admissions.awaitingEvidence', `${String(report.admissions.awaitingEvidence)} (live corrections whose behaviour evidence is not committed yet; ${byHost(report.admissions.awaitingEvidenceByHost)}; oldest=${report.admissions.awaitingEvidenceOldestAt ?? 'n/a'} nextCheck=${report.admissions.awaitingEvidenceNextCheckAt ?? 'n/a'})`);
+    // A wait that ran out of its deadline is gone from the number above: say so,
+    // or its disappearance reads as "resolved".
+    line('admissions.evidenceWaitExpiredLast7d', `${String(report.admissions.evidenceWaitExpiredLast7d)} (${byHost(report.admissions.evidenceWaitExpiredLast7dByHost)}; live corrections whose evidence never arrived within 24h — NOT recorded as pain; re-issue the correction in that host)`);
   } else {
     line('admissions', `unknown (${report.admissions.reason})`);
   }

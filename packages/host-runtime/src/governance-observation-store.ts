@@ -205,10 +205,12 @@ export function parseWorkbuddyNativeTriggerKey(key: string): { sessionId: string
 /**
  * The session-scoped prefix shared by every trigger key of ONE native session
  * (the Stop-hook wake-up examines exactly its own session's waits). Derived
- * from the same composition as the key itself, so the two cannot drift.
+ * from the same composition as the key itself, so the two cannot drift. The
+ * trailing `",` closes the session element: without it the prefix of session
+ * `abc` would also match every wait of session `abcd`.
  */
 export function buildWorkbuddyNativeTriggerSessionPrefix(sessionId: string): string {
-  return JSON.stringify(['workbuddy', sessionId.trim().toLowerCase()]).slice(0, -1);
+  return `${JSON.stringify(['workbuddy', sessionId.trim().toLowerCase()]).slice(0, -1)},`;
 }
 
 export interface PromoteGovernanceEvidenceInput {

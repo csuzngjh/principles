@@ -168,7 +168,7 @@ function greenSetup(): void {
   mockDeriveConsentState.mockReturnValue('granted');
   mockListGovernanceCheckpoints.mockReturnValue({ ok: true, checkpoints: [] });
   mockReadObservationStats.mockReturnValue({ ok: true, stats: { operational: 3, promoted: 1, quarantined: 0, terminalOther: 0, nextExpiryAt: '2026-09-07T00:00:00.000Z', lastObservationAt: '2026-09-06T00:00:00.000Z' } });
-  mockReadAdmissionCounts.mockReturnValue({ ok: true, counts: { admitted: 1, admittedWithoutTask: 0, pendingTails: 0, staleTails: 0, completedTails: 1, lastAdmissionAt: '2026-09-06T00:00:00.000Z', awaitingEvidence: 0, awaitingEvidenceOldestAt: null, awaitingEvidenceNextCheckAt: null } });
+  mockReadAdmissionCounts.mockReturnValue({ ok: true, counts: { admitted: 1, admittedWithoutTask: 0, pendingTails: 0, staleTails: 0, completedTails: 1, lastAdmissionAt: '2026-09-06T00:00:00.000Z', awaitingEvidence: 0, awaitingEvidenceOldestAt: null, awaitingEvidenceNextCheckAt: null, awaitingEvidenceByHost: { openclaw: 0, codex: 0, workbuddy: 0 }, evidenceWaitExpiredLast7d: 0, evidenceWaitExpiredLast7dByHost: { openclaw: 0, codex: 0, workbuddy: 0 } } });
   mockComputeWorkerMode.mockReturnValue({ mode: 'ready' });
   mockLocateTranscript.mockReturnValue({ ok: false, reason: 'not_found' });
   mockGetInstallLayoutPaths.mockReturnValue({ manifest: '/fake/manifest.json' });
@@ -363,5 +363,48 @@ describe('pd health --host codex — per-rollout lag', () => {
     expect(report.ready).toBe(false);
     expect(((report.rollouts as { checkpoints: { lagBytes: number | null }[] }).checkpoints[0]?.lagBytes) ?? -1).toBe(502);
     expect((report.readyBlockers as string[]).some((blocker) => blocker.includes('r-1'))).toBe(true);
+  });
+});
+
+/**
+ * The admissions section of this report is workspace-wide: it serves every
+ * host that shares the governance store. A live WorkBuddy correction waiting
+ * for its evidence therefore shows up here too, and must say whose it is —
+ * and a wait that ran out must be reported apart from the ones still waiting,
+ * or its disappearance reads as "resolved".
+ */
+describe('pd health --host codex — waits for late evidence are attributed and their expiry reported', () => {
+  it('the text output names the host of each wait and counts the waits that ran out', async () => {
+    mockReadAdmissionCounts.mockReturnValue({
+      ok: true,
+      counts: {
+        admitted: 1, admittedWithoutTask: 0, pendingTails: 0, staleTails: 0, completedTails: 1, lastAdmissionAt: null,
+        awaitingEvidence: 2, awaitingEvidenceOldestAt: '2026-12-28T08:00:00.000Z', awaitingEvidenceNextCheckAt: '2026-12-28T12:05:00.000Z',
+        awaitingEvidenceByHost: { openclaw: 0, codex: 1, workbuddy: 1 },
+        evidenceWaitExpiredLast7d: 3, evidenceWaitExpiredLast7dByHost: { openclaw: 0, codex: 0, workbuddy: 3 },
+      },
+    });
+    await handleHealthCodex({});
+    const text = mockConsoleLog.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(text).toContain('admissions.awaitingEvidence: 2 (live corrections whose behaviour evidence is not committed yet; openclaw=0 codex=1 workbuddy=1;');
+    expect(text).toContain('admissions.evidenceWaitExpiredLast7d: 3 (openclaw=0 codex=0 workbuddy=3;');
+    expect(text).toContain('NOT recorded as pain');
+  });
+
+  it('the JSON report carries the same host split', async () => {
+    mockReadAdmissionCounts.mockReturnValue({
+      ok: true,
+      counts: {
+        admitted: 0, admittedWithoutTask: 0, pendingTails: 0, staleTails: 0, completedTails: 0, lastAdmissionAt: null,
+        awaitingEvidence: 1, awaitingEvidenceOldestAt: null, awaitingEvidenceNextCheckAt: null,
+        awaitingEvidenceByHost: { openclaw: 0, codex: 0, workbuddy: 1 },
+        evidenceWaitExpiredLast7d: 0, evidenceWaitExpiredLast7dByHost: { openclaw: 0, codex: 0, workbuddy: 0 },
+      },
+    });
+    const report = await runJson();
+    expect(report.admissions).toMatchObject({
+      awaitingEvidenceByHost: { workbuddy: 1 },
+      evidenceWaitExpiredLast7d: 0,
+    });
   });
 });

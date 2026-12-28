@@ -12,6 +12,11 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+// Not part of the package's public surface: the test seeds the real admission
+// schema through the same opener the pipeline uses.
+import { openAdmissionStore } from '../../../host-runtime/src/governance-admission-storage.js';
 import { assessWorkbuddyHostFacts, formatWorkbuddyHostFactLines } from '../../src/commands/health-workbuddy.js';
 
 const PLUGIN_KEY = 'principles-disciple@principles-disciple-market';
@@ -248,3 +253,57 @@ function fSExists(target: string): boolean {
     return false;
   }
 }
+
+/**
+ * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1: a live WorkBuddy
+ * correction can wait for its behaviour evidence. That wait belongs to
+ * WorkBuddy, so it must be visible on the WorkBuddy health surface — and only
+ * WorkBuddy's own rows may be counted there.
+ */
+describe('assessWorkbuddyHostFacts — this host\'s waits for late evidence', () => {
+  const nowMs = Date.now();
+  const iso = (hoursAgo: number): string => new Date(nowMs - hoursAgo * 3600_000).toISOString();
+  const INSERT = 'INSERT INTO governance_signal_admissions (host_kind, logical_observation_key, rollout_identity, root_session_id, signal_kind, decision, reason, created_at, updated_at, wait_first_observed_at, wait_next_check_at) VALUES (?, ?, \'rollout\', \'session\', \'user_correction\', ?, ?, ?, ?, ?, ?)';
+
+  function seedAdmissions(home: string): void {
+    const workspace = governanceDir(home);
+    const dbPath = path.join(workspace, '.state', 'trajectory.db');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const base = new Database(dbPath);
+    applyTrajectorySchemaBase(base);
+    base.close();
+    const opened = openAdmissionStore(workspace);
+    if (!('db' in opened)) throw new Error(`admission store did not open: ${opened.reason}`);
+    try {
+      const insert = opened.db.prepare(INSERT);
+      insert.run('workbuddy', 'k-wb-wait', 'awaiting_evidence', null, iso(2), iso(2), iso(2), iso(3));
+      insert.run('codex', 'k-codex-wait', 'awaiting_evidence', null, iso(4), iso(4), iso(4), iso(1));
+      insert.run('workbuddy', 'k-wb-expired', 'abandoned', 'evidence_wait_expired', iso(30), iso(5), null, null);
+      insert.run('codex', 'k-codex-expired', 'abandoned', 'evidence_wait_expired', iso(30), iso(6), null, null);
+    } finally {
+      opened.close();
+    }
+  }
+
+  it('counts only WorkBuddy waits and only WorkBuddy expiries — another host\'s never appear here', () => {
+    withHome((home) => {
+      seedAdmissions(home);
+      const facts = assessWorkbuddyHostFacts({ homeDir: home, configDirOverride: path.join(home, '.workbuddy') });
+      expect(facts.admissions).toMatchObject({ state: 'ok', awaitingEvidence: 1, evidenceWaitExpiredLast7d: 1 });
+      const text = formatWorkbuddyHostFactLines(facts).join('\n');
+      expect(text).toContain('awaitingEvidence: 1 (live WorkBuddy corrections whose behaviour evidence is not committed yet');
+      expect(text).toContain('evidenceWaitExpiredLast7d: 1');
+      expect(text).toContain('NOT recorded as pain');
+    });
+  });
+
+  it('a workspace without a governance store reports the waits as unknown — never as zero', () => {
+    withHome((home) => {
+      const facts = assessWorkbuddyHostFacts({ homeDir: home, configDirOverride: path.join(home, '.workbuddy') });
+      expect(facts.admissions).toEqual({ state: 'unavailable', reason: 'trajectory_db_not_found' });
+      expect(formatWorkbuddyHostFactLines(facts).join('\n')).toContain('awaitingEvidence: UNKNOWN (trajectory_db_not_found)');
+      // reading the waits must not create the store
+      expect(fSExists(governanceDir(home))).toBe(false);
+    });
+  });
+});

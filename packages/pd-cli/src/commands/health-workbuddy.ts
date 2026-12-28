@@ -37,7 +37,7 @@ import {
   type PdHomePaths,
   type WorkbuddyPluginStateView,
 } from '@principles/install-layout';
-import { loadPdConfigForPlugin } from '@principles/host-runtime';
+import { loadPdConfigForPlugin, readGovernanceAdmissionCounts } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 
 export type WorkbuddyGovernanceState = 'ENABLED' | 'EXPLICITLY_DISABLED' | 'DEFAULT_OFF' | 'UNKNOWN';
@@ -64,6 +64,22 @@ export interface WorkbuddyHostFacts {
     settingsPath: string;
     governanceDir: string;
   };
+  /**
+   * This host's live corrections that are waiting for their behaviour
+   * evidence, and those whose wait ran out (SPEC-PD-MULTI-HOST-GOVERNANCE-
+   * CONSOLE-001 §5.1.1). Only WorkBuddy rows are counted. `unavailable` when
+   * the governance store cannot be read — never a zero.
+   */
+  admissions:
+    | {
+        state: 'ok';
+        awaitingEvidence: number;
+        awaitingEvidenceOldestAt: string | null;
+        awaitingEvidenceNextCheckAt: string | null;
+        /** Waits whose 24h deadline passed in the last 7 days: evidence never arrived, no Pain was recorded. */
+        evidenceWaitExpiredLast7d: number;
+      }
+    | { state: 'unavailable'; reason: string };
 }
 
 function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
@@ -112,6 +128,24 @@ function readJsonHostFile(filePath: string): { ok: true; value: Record<string, u
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * This host's own waits, read from the workspace-wide admission counts. Only
+ * WorkBuddy produces evidence waits today, so the store's oldest / next-check
+ * times (minimum over all waits) are WorkBuddy's whenever its count is > 0.
+ */
+function workbuddyAdmissions(workspaceDir: string): WorkbuddyHostFacts['admissions'] {
+  const counts = readGovernanceAdmissionCounts({ workspaceDir });
+  if (!counts.ok) return { state: 'unavailable', reason: counts.reason };
+  const own = counts.counts.awaitingEvidenceByHost.workbuddy;
+  return {
+    state: 'ok',
+    awaitingEvidence: own,
+    awaitingEvidenceOldestAt: own > 0 ? counts.counts.awaitingEvidenceOldestAt : null,
+    awaitingEvidenceNextCheckAt: own > 0 ? counts.counts.awaitingEvidenceNextCheckAt : null,
+    evidenceWaitExpiredLast7d: counts.counts.evidenceWaitExpiredLast7dByHost.workbuddy,
+  };
 }
 
 export function assessWorkbuddyHostFacts(options: {
@@ -207,6 +241,7 @@ export function assessWorkbuddyHostFacts(options: {
       settingsPath: hostPaths.settingsPath,
       governanceDir,
     },
+    admissions: workbuddyAdmissions(governanceDir),
   };
 }
 
@@ -233,5 +268,13 @@ export function formatWorkbuddyHostFactLines(facts: WorkbuddyHostFacts): string[
   lines.push(`  registryPath: ${facts.paths.registryPath}`);
   lines.push(`  settingsPath: ${facts.paths.settingsPath}`);
   lines.push(`  governanceDir: ${facts.paths.governanceDir}`);
+  if (facts.admissions.state === 'ok') {
+    // A wait is a legitimate pending state (bounded, re-checked); a wait that
+    // ran out is gone from that number, so it is reported apart.
+    lines.push(`  awaitingEvidence: ${String(facts.admissions.awaitingEvidence)} (live WorkBuddy corrections whose behaviour evidence is not committed yet; oldest=${facts.admissions.awaitingEvidenceOldestAt ?? 'n/a'} nextCheck=${facts.admissions.awaitingEvidenceNextCheckAt ?? 'n/a'})`);
+    lines.push(`  evidenceWaitExpiredLast7d: ${String(facts.admissions.evidenceWaitExpiredLast7d)} (live WorkBuddy corrections whose evidence never arrived within 24h — NOT recorded as pain; re-issue the correction in WorkBuddy)`);
+  } else {
+    lines.push(`  awaitingEvidence: UNKNOWN (${facts.admissions.reason})`);
+  }
   return lines;
 }

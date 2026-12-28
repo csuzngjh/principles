@@ -2450,8 +2450,12 @@ class WaitCasLost extends Error {
 
 export interface ResumeAwaitingEvidenceInput {
   readonly workspaceDir: string;
-  /** Only this host's waits are examined (the row's own host_kind is re-checked). */
-  readonly hostKind: 'workbuddy' | 'codex';
+  /**
+   * Only this host's waits are examined. Evidence waits exist for WorkBuddy
+   * alone: the live→transcript identity bridge and the consent re-validation
+   * below are WorkBuddy's, so no other host can be named here.
+   */
+  readonly hostKind: 'workbuddy';
   /** Stop-hook fast path: only waits whose trigger belongs to one native session prefix. */
   readonly nativeTriggerPrefix?: string;
   /**

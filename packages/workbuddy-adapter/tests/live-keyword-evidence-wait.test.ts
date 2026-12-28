@@ -168,11 +168,17 @@ describe('WB-1 · live correction → evidence wait → Stop proof → Stage-2 �
       expect(parseWorkbuddyNativeTriggerKey(malformed), malformed).toBeNull();
     }
     // The Stop-hook wake-up prefix is every trigger key of the session minus
-    // its generation (case- and whitespace-normalised like the key itself).
+    // its generation, WITH the separator that closes the session element
+    // (case- and whitespace-normalised like the key itself).
     const prefix = buildWorkbuddyNativeTriggerSessionPrefix(` ${SESSION_ID.toUpperCase()} `);
     const key = buildWorkbuddyNativeTriggerKey(SESSION_ID, GENERATION_ID);
     expect(key.startsWith(prefix)).toBe(true);
-    expect(`${prefix},${JSON.stringify(GENERATION_ID)}]`).toBe(key);
+    expect(`${prefix}${JSON.stringify(GENERATION_ID)}]`).toBe(key);
+    expect(prefix.endsWith('",')).toBe(true);
+    // The prefix closes the session element: a session whose id merely STARTS
+    // with this one is another session, and its waits are not woken by this Stop.
+    expect(buildWorkbuddyNativeTriggerKey(`${SESSION_ID}-2`, GENERATION_ID).startsWith(prefix)).toBe(false);
+    expect(buildWorkbuddyNativeTriggerSessionPrefix(`${SESSION_ID}-2`)).not.toBe(prefix);
     expect(marker.canonical_pain_id).toBeNull();
     expect(marker.diagnostician_task_id).toBeNull();
     // Necessary source references only — the trigger text is NOT stored (D6):

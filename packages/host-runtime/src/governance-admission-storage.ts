@@ -175,6 +175,47 @@ export interface GovernanceAdmissionCounts {
   readonly awaitingEvidence: number;
   readonly awaitingEvidenceOldestAt: string | null;
   readonly awaitingEvidenceNextCheckAt: string | null;
+  /**
+   * Which host each wait belongs to. A shared workspace serves several hosts,
+   * so a per-host surface must never attribute another host's wait to itself.
+   * The total above stays authoritative; rows of an unknown host are in the
+   * total but in none of these three.
+   */
+  readonly awaitingEvidenceByHost: Readonly<Record<GovernanceAdmissionHostKind, number>>;
+  /**
+   * Waits that ran out of their deadline in the last 7 days (counted from the
+   * time of expiry): the evidence never arrived and the correction was never
+   * recorded as a Pain. Without this number a wait simply leaves
+   * `awaitingEvidence` and the drop reads as "resolved".
+   */
+  readonly evidenceWaitExpiredLast7d: number;
+  readonly evidenceWaitExpiredLast7dByHost: Readonly<Record<GovernanceAdmissionHostKind, number>>;
+}
+
+export type GovernanceAdmissionHostKind = 'openclaw' | 'codex' | 'workbuddy';
+const ADMISSION_HOST_KINDS: readonly GovernanceAdmissionHostKind[] = ['openclaw', 'codex', 'workbuddy'];
+const ADMISSION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+const AWAITING_BY_HOST_SQL = `SELECT host_kind AS host, COUNT(*) AS n
+      FROM governance_signal_admissions WHERE decision = 'awaiting_evidence' GROUP BY host_kind`;
+const EXPIRED_BY_HOST_SQL = `SELECT host_kind AS host, COUNT(*) AS n
+      FROM governance_signal_admissions
+      WHERE decision = 'abandoned' AND reason = 'evidence_wait_expired' AND COALESCE(updated_at, created_at) >= ?
+      GROUP BY host_kind`;
+
+function emptyByHost(): Record<GovernanceAdmissionHostKind, number> {
+  return { openclaw: 0, codex: 0, workbuddy: 0 };
+}
+
+function countByHost(rows: unknown, numberOr: (value: unknown) => number): Record<GovernanceAdmissionHostKind, number> {
+  const counts = emptyByHost();
+  if (!Array.isArray(rows)) return counts;
+  for (const row of rows) {
+    if (isRecord(row) && typeof row.host === 'string' && (ADMISSION_HOST_KINDS as readonly string[]).includes(row.host)) {
+      counts[row.host as GovernanceAdmissionHostKind] += numberOr(row.n);
+    }
+  }
+  return counts;
 }
 
 export type ReadGovernanceAdmissionCountsResult =
@@ -186,11 +227,12 @@ export type ReadGovernanceAdmissionCountsResult =
  * task count and promotion-tail states. Read-only — reconciliation itself
  * stays in `reconcileGovernanceContinuation`.
  */
-export function readGovernanceAdmissionCounts(args: { workspaceDir: string; databaseFactory?: ObservationDatabaseFactory }): ReadGovernanceAdmissionCountsResult {
+export function readGovernanceAdmissionCounts(args: { workspaceDir: string; databaseFactory?: ObservationDatabaseFactory; now?: Date }): ReadGovernanceAdmissionCountsResult {
   const opened = openAdmissionStore(args.workspaceDir, args.databaseFactory);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {
+    const sinceIso = new Date((args.now ?? new Date()).getTime() - ADMISSION_WINDOW_MS).toISOString();
     const admissions = db.prepare(`SELECT
         SUM(CASE WHEN decision = 'admitted' THEN 1 ELSE 0 END) AS admitted,
         SUM(CASE WHEN decision = 'admitted' AND diagnostician_task_id IS NULL THEN 1 ELSE 0 END) AS admitted_without_task,
@@ -210,6 +252,8 @@ export function readGovernanceAdmissionCounts(args: { workspaceDir: string; data
         SUM(CASE WHEN state = 'completed' THEN 1 ELSE 0 END) AS completed
       FROM governance_pending_promotion_tails`).get();
     const tailRow = isRecord(tails) ? tails : {};
+    const awaitingByHost = countByHost(db.prepare(AWAITING_BY_HOST_SQL).all(), numberOr);
+    const expiredByHost = countByHost(db.prepare(EXPIRED_BY_HOST_SQL).all(sinceIso), numberOr);
     return {
       ok: true,
       counts: {
@@ -222,6 +266,9 @@ export function readGovernanceAdmissionCounts(args: { workspaceDir: string; data
         awaitingEvidence: numberOr(own(admissions, 'awaiting_evidence')),
         awaitingEvidenceOldestAt: stringOr(own(admissions, 'awaiting_oldest')),
         awaitingEvidenceNextCheckAt: stringOr(own(admissions, 'awaiting_next_check')),
+        awaitingEvidenceByHost: awaitingByHost,
+        evidenceWaitExpiredLast7d: ADMISSION_HOST_KINDS.reduce((total, kind) => total + expiredByHost[kind], 0),
+        evidenceWaitExpiredLast7dByHost: expiredByHost,
       },
     };
   } catch (error) {

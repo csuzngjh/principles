@@ -151,22 +151,21 @@ export function catchUpWorkbuddyIngestion(options: WorkbuddyCatchUpOptions): Wor
   // not flushed yet is an expected state — not a degradation. These sessions
   // go first: they are few, and their evidence is what the wait is missing.
   const waiting = listAwaitingEvidenceNativeTriggers({ workspaceDir: options.workspaceDir, hostKind: 'workbuddy', limit });
-  if (!waiting.ok) {
-    return {
-      status: 'degraded', reason: waiting.reason, nextAction: waiting.nextAction,
-      examined: 0, ingested: 0, warnings: [],
-    };
-  }
+  // The wait bridge is one more SOURCE of targets, not a precondition of the
+  // catch-up: when it cannot be read, that is reported and the ordinary
+  // checkpointed rollouts are still walked in this cycle.
+  const warnings: string[] = waiting.ok
+    ? []
+    : [`awaiting_evidence_targets_unavailable:${waiting.reason}`];
   const checkpointed = new Set(listed.checkpoints.map((checkpoint) => checkpoint.rolloutIdentity));
   const targets: { rolloutIdentity: string; checkpoint: boolean }[] = [
-    ...waiting.nativeTriggerKeys
+    ...(waiting.ok ? waiting.nativeTriggerKeys : [])
       .map(parseWorkbuddyNativeTriggerKey)
       .flatMap((parsed) => parsed === null || checkpointed.has(parsed.sessionId) ? [] : [{ rolloutIdentity: parsed.sessionId, checkpoint: false }]),
     ...listed.checkpoints.map((checkpoint) => ({ rolloutIdentity: checkpoint.rolloutIdentity, checkpoint: true })),
   ].slice(0, limit);
 
   let ingested = 0;
-  const warnings: string[] = [];
   const nowIso = (options.now ?? new Date()).toISOString();
   // A failed session must not hold the oldest-first prefix forever (P2 review):
   // bump ONLY its retry position so the next cycle can reach the rollouts
