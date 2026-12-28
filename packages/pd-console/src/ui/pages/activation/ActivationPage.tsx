@@ -877,19 +877,26 @@ export function ActivationFactCard({
             没有实际日志 ≠ 零次遵守（AC-12 边界）。 */}
         {record.promptInjection !== undefined && (
           <div
-            className="flex items-start gap-2"
+            className="mt-2 flex items-center gap-2"
             data-testid={`activation-injection-${record.activationId}`}
           >
-            <span className="text-ink-4 font-mono text-eyebrow uppercase">
-              {t("pages.activation.injectionLabel", { defaultValue: "注入状态" })}
-            </span>
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                record.promptInjection.status === "injectable"
+                  ? "bg-gov"
+                  : record.promptInjection.status === "window_excluded" || record.promptInjection.status === "model_dependent"
+                    ? "bg-amber"
+                    : "bg-danger"
+              }`}
+              aria-hidden="true"
+            />
             <span
               className={`text-caption leading-relaxed ${
                 record.promptInjection.status === "injectable"
-                  ? "text-ink-2"
+                  ? "text-ink-3"
                   : record.promptInjection.status === "window_excluded" || record.promptInjection.status === "model_dependent"
-                    ? "text-amber"
-                    : "text-danger"
+                    ? "text-amber font-medium"
+                    : "text-danger font-medium"
               }`}
             >
               {record.promptInjection.status === "injectable" &&
@@ -955,13 +962,17 @@ export function ActivationFactCard({
         {/* PD_PROMPT_CAPACITY_V1 R-B3: 修改为可注入版本——创建新工件版本并进入
             正常审批队列；批准后由替换事务原子换版（旧版本停用、账本一致）。 */}
         {canProposeRevision && (
-          <div className="mt-2" data-testid={`activation-revision-${record.activationId}`}>
+          <div className="mt-2.5" data-testid={`activation-revision-${record.activationId}`}>
             {!showRevisionInput && revisionResult === null && (
               <button
                 type="button"
                 onClick={() => { setShowRevisionInput(true); setRevisionText(""); }}
                 data-testid={`activation-revision-open-${record.activationId}`}
-                className="inline-flex min-h-11 items-center border border-line rounded-[4px] px-4 py-2 text-body hover:border-line-2"
+                className={`inline-flex min-h-9 items-center rounded-[6px] border px-3.5 py-1.5 text-caption font-medium transition-colors ${
+                  record.promptInjection?.status === "oversized" || record.promptInjection?.status === "model_dependent"
+                    ? "border-amber/40 bg-amber/10 text-amber hover:bg-amber/15"
+                    : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink"
+                }`}
               >
                 {t("pages.activation.revisionOpen")}
               </button>
@@ -1235,6 +1246,8 @@ export function ActivationPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [disablingIds, setDisablingIds] = useState<Set<string>>(new Set());
   const [degradedNote, setDegradedNote] = useState<string | null>(null);
+  const [activeFilter, setActiveFilter] = useState<"all" | "attention">("all");
+  const [searchQuery, setSearchQuery] = useState("");
 
   const loadReceipts = useCallback(async (epoch: number) => {
     // PRI-533: per-principle receipt counts for the activation cards.
@@ -1458,6 +1471,27 @@ export function ActivationPage() {
   );
   const receiptCoverageNeedsAttention = receiptCoverage !== null && receiptCoverage.validationStatus !== "valid";
 
+  const recordNeedsAttention = (record: ActivationRecord): boolean => (
+    record.warning !== undefined
+    || record.promptInjection?.status === "oversized"
+    || record.promptInjection?.status === "model_dependent"
+    || projectEvaluabilityNotice(record.evaluability, record.action).kind !== "none"
+  );
+  const needsAttentionRecords = ordinaryActive.filter(recordNeedsAttention);
+  const needsAttentionCount = needsAttentionRecords.length;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const visibleOrdinaryActive = ordinaryActive.filter((record) => {
+    if (activeFilter === "attention" && !recordNeedsAttention(record)) return false;
+    if (!normalizedQuery) return true;
+    const entry = principleFor(record.principleId);
+    const haystack = [
+      record.principleId,
+      record.reviewedPromptPreview ?? "",
+      entry?.learnedPrinciple.status === "known" ? entry.learnedPrinciple.text : "",
+    ].join(" ").toLowerCase();
+    return haystack.includes(normalizedQuery);
+  });
+
   const liveCount = ordinaryActive.length;
   const pendingCount = pendingRuleCode.length;
   const alertCount = safetyAlerts.length;
@@ -1486,8 +1520,23 @@ export function ActivationPage() {
               {t("pages.activation.summaryPending", { count: pendingCount })}
             </a>
           )}
+          {needsAttentionCount > 0 && (
+            <a
+              href="#section-active"
+              onClick={() => setActiveFilter("attention")}
+              className="inline-flex items-center gap-1.5 font-medium text-amber hover:underline"
+              data-testid="activation-summary-attention"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-amber" aria-hidden="true" />
+              {t("pages.activation.summaryNeedsAttention", { count: needsAttentionCount })}
+            </a>
+          )}
           {liveCount > 0 && (
-            <a href="#section-active" className="inline-flex items-center gap-1.5 text-ink-2 hover:text-ink hover:underline">
+            <a
+              href="#section-active"
+              onClick={() => setActiveFilter("all")}
+              className="inline-flex items-center gap-1.5 text-ink-2 hover:text-ink hover:underline"
+            >
               <span className="h-1.5 w-1.5 rounded-full bg-gov" aria-hidden="true" />
               {t("pages.activation.summaryLive", { count: liveCount })}
             </a>
@@ -1568,27 +1617,77 @@ export function ActivationPage() {
 
       {/* 3. Ordinary active activations (prompt / archive / etc.) */}
       <section className="mt-8" aria-labelledby="section-active">
-        <SectionTitle id="section-active">
-          {t("pages.activation.sectionActive")}
-        </SectionTitle>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SectionTitle id="section-active">
+            {t("pages.activation.sectionActive")}
+          </SectionTitle>
+          {ordinaryActive.length >= 4 && (
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={t("pages.activation.searchPlaceholder", { defaultValue: "搜索规矩..." })}
+              aria-label={t("pages.activation.searchPlaceholder", { defaultValue: "搜索规矩..." })}
+              data-testid="activation-search-input"
+              className="w-full sm:w-52 rounded-[8px] border border-line bg-panel px-3 py-1.5 text-caption text-ink placeholder:text-ink-4 focus:border-gov focus:outline-none"
+            />
+          )}
+        </div>
+
+        {ordinaryActive.length > 0 && needsAttentionCount > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="activation-filter-bar">
+            <button
+              type="button"
+              onClick={() => setActiveFilter("all")}
+              data-testid="activation-filter-all"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-caption font-medium transition-colors ${
+                activeFilter === "all"
+                  ? "border-ink bg-ink text-panel"
+                  : "border-line bg-panel text-ink-2 hover:border-line-2 hover:text-ink"
+              }`}
+            >
+              <span>{t("pages.activation.filterAll", { defaultValue: "全部生效" })}</span>
+              <span className="opacity-75">{ordinaryActive.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveFilter("attention")}
+              data-testid="activation-filter-attention"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-caption font-medium transition-colors ${
+                activeFilter === "attention"
+                  ? "border-amber bg-amber/15 text-amber"
+                  : "border-line bg-panel text-ink-2 hover:border-amber/40 hover:text-amber"
+              }`}
+            >
+              <span>{t("pages.activation.filterNeedsAttention", { defaultValue: "需要处理" })}</span>
+              <span>{needsAttentionCount}</span>
+            </button>
+          </div>
+        )}
 
         {ordinaryActive.length > 0 ? (
-          <div className="mt-3 space-y-3.5">
-            {ordinaryActive.map((record) => (
-              <ActivationFactCard
-                pageHandlesPause
-                key={record.activationId}
-                record={record}
-                principle={principleFor(record.principleId)}
-                lifecycleData={lifecycleCache[record.principleId]}
-                receiptCount={receiptCounts !== null && !receiptCountsUntrustworthy ? (Object.hasOwn(receiptCounts, record.principleId) ? receiptCounts[record.principleId] : null) : undefined}
-                onDisable={handleDisable}
-                disabling={disablingIds.has(record.activationId)}
-                onChanged={() => void loadData()}
-                productionRotation={activationsData?.promptInjectionRoute?.productionRotation}
-              />
-            ))}
-          </div>
+          visibleOrdinaryActive.length > 0 ? (
+            <div className="mt-3 space-y-3.5">
+              {visibleOrdinaryActive.map((record) => (
+                <ActivationFactCard
+                  pageHandlesPause
+                  key={record.activationId}
+                  record={record}
+                  principle={principleFor(record.principleId)}
+                  lifecycleData={lifecycleCache[record.principleId]}
+                  receiptCount={receiptCounts !== null && !receiptCountsUntrustworthy ? (Object.hasOwn(receiptCounts, record.principleId) ? receiptCounts[record.principleId] : null) : undefined}
+                  onDisable={handleDisable}
+                  disabling={disablingIds.has(record.activationId)}
+                  onChanged={() => void loadData()}
+                  productionRotation={activationsData?.promptInjectionRoute?.productionRotation}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="mt-4 text-caption text-ink-3" data-testid="activation-filtered-empty">
+              {t("pages.activation.emptyFiltered", { defaultValue: "当前筛选下没有匹配的规矩。" })}
+            </p>
+          )
         ) : (
           <div className="text-ink-3 text-body leading-relaxed py-2">
             <p>{t("pages.activation.emptyActive")}</p>
@@ -1669,8 +1768,8 @@ export function ActivationPage() {
       {/* 5. Technical governance panel (RuleOverview already promoted above) */}
       <RulePolicyGovernancePanel read={policyRead} showOverview={false} />
 
-      <details className="group mt-4 rounded-[8px] border border-line bg-panel/60 px-4 py-3">
-        <summary className="flex cursor-pointer list-none items-center justify-between text-body font-medium text-ink-2 transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+      <details className="group mt-6 rounded-[8px] border border-line/60 bg-panel/40 px-4 py-2.5">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-caption text-ink-3 transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
           <span>{t("pages.activation.diagnostics")}</span>
           <span className="text-caption text-ink-4 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
         </summary>

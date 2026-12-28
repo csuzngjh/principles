@@ -327,3 +327,45 @@ describe('ActivationPage — global pause belongs to the workspace', () => {
     expect(mockFetchAllActivations).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('ActivationPage — beginner-first attention filter & search', () => {
+  it('filters active rules to oversized/warning items via the Needs Attention pill and status bar jump', async () => {
+    renderPage([
+      activationRecord({ activationId: 'act-ok', principleId: 'p-ok', action: 'prompt_activate', reviewedPromptPreview: 'Keep responses concise' }),
+      activationRecord({
+        activationId: 'act-long',
+        principleId: 'p-long',
+        action: 'prompt_activate',
+        reviewedPromptPreview: 'Very long rule that exceeds budget',
+        promptInjection: { activationId: 'act-long', status: 'oversized', inCurrentWindow: false, costChars: 520, budget: 300, budgetScope: 'full_directive_context', route: 'shared_render' },
+      }),
+    ]);
+
+    await screen.findByTestId('activation-card-act-ok');
+    expect(screen.getByTestId('activation-card-act-long')).toBeTruthy();
+    expect(screen.getByTestId('activation-summary-attention')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('activation-filter-attention'));
+    expect(screen.queryByTestId('activation-card-act-ok')).toBeNull();
+    expect(screen.getByTestId('activation-card-act-long')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('activation-filter-all'));
+    expect(screen.getByTestId('activation-card-act-ok')).toBeTruthy();
+  });
+
+  it('shows search input when 4+ active rules exist and filters by principle text', async () => {
+    renderPage([
+      activationRecord({ activationId: 'act-1', principleId: 'p-sqlite-backup', action: 'prompt_activate', reviewedPromptPreview: 'Backup SQLite before update' }),
+      activationRecord({ activationId: 'act-2', principleId: 'p-beta', action: 'prompt_activate', reviewedPromptPreview: 'Throttle X scraping requests' }),
+      activationRecord({ activationId: 'act-3', principleId: 'p-gamma', action: 'prompt_activate', reviewedPromptPreview: 'Verify member list names' }),
+      activationRecord({ activationId: 'act-4', principleId: 'p-delta', action: 'prompt_activate', reviewedPromptPreview: 'Use plain Chinese wording' }),
+    ]);
+
+    const search = await screen.findByTestId('activation-search-input');
+    fireEvent.change(search, { target: { value: 'sqlite' } });
+    expect(screen.getByTestId('activation-card-act-1')).toBeTruthy();
+    expect(screen.queryByTestId('activation-card-act-2')).toBeNull();
+    expect(screen.queryByTestId('activation-card-act-3')).toBeNull();
+    expect(screen.queryByTestId('activation-card-act-4')).toBeNull();
+  });
+});

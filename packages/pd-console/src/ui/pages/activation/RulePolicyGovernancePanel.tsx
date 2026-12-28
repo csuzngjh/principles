@@ -1042,23 +1042,46 @@ export function RulePolicyGovernancePanel({ read, showOverview = true }: { read:
       const id = challenger.activationId;
       const selected = enforcement[id] ?? challenger.currentLive?.enforcement ?? challenger.enforcement;
       const decisionNote = noteFor(id);
-      return <article key={id} className="border border-line bg-panel rounded-[6px] p-4" data-testid={`challenger-${id}`}>
-        <div className="flex justify-between gap-3"><div><div className="font-mono text-caption text-ink-3">{challenger.ruleLineageId}</div><div className="text-body text-ink">{t("pages.rulePolicy.challengerState", { status: challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress", judgments: challenger.trial.applicableJudgments })}</div></div><span className="text-caption text-amber">{t("pages.rulePolicy.notLiveYet")}</span></div>
-        <p className="mt-2 text-caption text-ink-2" data-testid="challenger-label-coverage">
+      return <article key={id} className="rounded-[10px] border border-gov/30 bg-panel p-5 shadow-sm" data-testid={`challenger-${id}`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-body font-medium text-ink">{t("pages.rulePolicy.challengerState", { status: challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress", judgments: challenger.trial.applicableJudgments })}</div>
+            <div className="font-mono text-caption text-ink-4">{challenger.ruleLineageId}</div>
+          </div>
+          <span className="inline-flex items-center rounded-full border border-amber/30 bg-amber/10 px-2.5 py-0.5 text-caption font-medium text-amber">{t("pages.rulePolicy.notLiveYet")}</span>
+        </div>
+
+        <div className="mt-3 rounded-[8px] bg-surface/70 px-3.5 py-2.5 space-y-1 text-caption text-ink-2">
+          <div className="font-medium text-ink">{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</div>
+          <div>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</div>
+          {challenger.changeSummary != null && <p className="pt-0.5 text-ink-2">{t("pages.rulePolicy.ruleDiffChangeSummary", { summary: challenger.changeSummary })}</p>}
+        </div>
+
+        <p className="mt-2.5 text-caption text-ink-3" data-testid="challenger-label-coverage">
           {t("pages.rulePolicy.reviewCoverage", {
             reviewed: challenger.comparison.reviewedLiveBlocks ?? "—", disputed: challenger.comparison.disputedLiveBlocks ?? "—",
             missed: challenger.comparison.missedCorrectBlocks ?? "—", retained: challenger.comparison.retainedFalsePositives ?? "—",
           })}
         </p>
-        <div className="mt-2 grid gap-1 text-caption text-ink-3"><span>{t("pages.rulePolicy.comparisonAgree", { count: challenger.comparison.unchanged, total: challenger.comparison.pairedDecisions })}</span><span>{t("pages.rulePolicy.comparisonDiff", { live: challenger.comparison.fewerBlocks, challenger: challenger.comparison.moreBlocks })}</span>{(challenger.comparison.liveOnly > 0 || challenger.comparison.challengerOnly > 0) && <span className="text-amber">{t("pages.rulePolicy.comparisonSingleSided", { liveOnly: challenger.comparison.liveOnly, challengerOnly: challenger.comparison.challengerOnly })}</span>}{(challenger.comparison.liveOnlySamples?.length ?? 0) > 0 && <span>{t("pages.rulePolicy.singleSidedSamplesLabel")} {challenger.comparison.liveOnlySamples.map((sample) => `${sample.hostSessionId}·${sample.toolCallId}:${sample.conclusion}`).join(", ")}</span>}{(challenger.comparison.challengerOnlySamples?.length ?? 0) > 0 && <span>{t("pages.rulePolicy.singleSidedChallengerSamplesLabel")} {challenger.comparison.challengerOnlySamples.map((sample) => `${sample.hostSessionId}·${sample.toolCallId}:${sample.conclusion}`).join(", ")}</span>}<span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span><span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span></div>
-        {challenger.changeSummary != null && <p className="mt-2 text-caption text-ink-2">{t("pages.rulePolicy.ruleDiffChangeSummary", { summary: challenger.changeSummary })}</p>}
-        {challenger.ruleDiff != null && <details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.ruleDiffTitle")}</summary><div className="mt-2 space-y-1">{Object.entries(challenger.ruleDiff).map(([field, values]) => {
-          const changed = values.current !== values.proposed;
-          return <div key={field} className="grid grid-cols-[10rem_1fr_1fr] gap-2 text-caption"><span className="text-ink-3">{t(`pages.rulePolicy.ruleDiffField.${field}`)}</span><span className="text-ink-3">{values.current}</span><span className={changed ? "text-amber" : "text-ink-3"}>{values.proposed}{changed ? ` · ${t("pages.rulePolicy.ruleDiffChanged")}` : ""}</span></div>;
-        })}</div></details>}
+
+        <details className="mt-2.5">
+          <summary className="cursor-pointer text-caption text-gov hover:underline">{t("pages.rulePolicy.challengerDetailsToggle", { defaultValue: "展开详细对比数据与规则差异" })}</summary>
+          <div className="mt-2 grid gap-1 text-caption text-ink-3">
+            {(challenger.comparison.liveOnly > 0 || challenger.comparison.challengerOnly > 0) && <span className="text-amber">{t("pages.rulePolicy.comparisonSingleSided", { liveOnly: challenger.comparison.liveOnly, challengerOnly: challenger.comparison.challengerOnly })}</span>}
+            {(challenger.comparison.liveOnlySamples?.length ?? 0) > 0 && <span>{t("pages.rulePolicy.singleSidedSamplesLabel")} {challenger.comparison.liveOnlySamples.map((sample) => `${sample.hostSessionId}·${sample.toolCallId}:${sample.conclusion}`).join(", ")}</span>}
+            {(challenger.comparison.challengerOnlySamples?.length ?? 0) > 0 && <span>{t("pages.rulePolicy.singleSidedChallengerSamplesLabel")} {challenger.comparison.challengerOnlySamples.map((sample) => `${sample.hostSessionId}·${sample.toolCallId}:${sample.conclusion}`).join(", ")}</span>}
+            <span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span>
+            <span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span>
+          </div>
+          {challenger.ruleDiff != null && <details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.ruleDiffTitle")}</summary><div className="mt-2 space-y-1">{Object.entries(challenger.ruleDiff).map(([field, values]) => {
+            const changed = values.current !== values.proposed;
+            return <div key={field} className="grid grid-cols-[10rem_1fr_1fr] gap-2 text-caption"><span className="text-ink-3">{t(`pages.rulePolicy.ruleDiffField.${field}`)}</span><span className="text-ink-3">{values.current}</span><span className={changed ? "text-amber" : "text-ink-3"}>{values.proposed}{changed ? ` · ${t("pages.rulePolicy.ruleDiffChanged")}` : ""}</span></div>;
+          })}</div></details>}
+        </details>
+
         <div className="mt-3"><EnforcementPicker prefix={`challenger-enforcement-${id}`} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [id]: value }))} options={challenger.enforcementOptions} /></div>
-        <input className="mt-2 w-full border border-line bg-panel px-2 py-1 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
-        <div className="mt-3 flex gap-2"><Button disabled={busy || decisionNote === "" || !isLevelOffered(challenger.enforcementOptions, selected.start)} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
+        <input className="mt-2.5 w-full rounded-[6px] border border-line bg-panel px-3 py-1.5 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
+        <div className="mt-3 flex flex-wrap gap-2"><Button disabled={busy || decisionNote === "" || !isLevelOffered(challenger.enforcementOptions, selected.start)} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
       </article>;
     })}</div>}
 
