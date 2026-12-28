@@ -200,6 +200,37 @@ describe('RouterPromptBuilder', () => {
     expect(instruction).toContain('customField');
   });
 
+  it('instructs the router to emit lightweight triggerPattern tags for kind "principle" while staying schema-optional for legacy data', () => {
+    const builder = new RouterPromptBuilder();
+    const instruction = builder.buildRouterInstruction();
+    expect(instruction).toContain('triggerPattern');
+    expect(instruction).toContain('tool:<t1,t2> | kw:<k1,k2>');
+    expect(instruction).toContain('read, exec, or write');
+
+    const withTrigger = {
+      schemaVersion: 'diagnostician-output-v2',
+      valid: true,
+      summary: 'Summary',
+      violatedPrinciples: [],
+      recommendations: [{
+        kind: 'principle',
+        recommendationRef: 'principle-1',
+        description: 'Verify external status before asserting state.',
+        triggerPattern: 'tool:web_fetch,api | kw:状态,实时,最新',
+      }],
+    };
+    const withoutTrigger = {
+      ...withTrigger,
+      recommendations: [{
+        kind: 'principle',
+        recommendationRef: 'principle-1',
+        description: 'Legacy principle without triggerPattern.',
+      }],
+    };
+    expect(Value.Check(DiagRouterOutputSchema, withTrigger)).toBe(true);
+    expect(Value.Check(DiagRouterOutputSchema, withoutTrigger)).toBe(true);
+  });
+
   // PRI-891: the "instructs filling violatedPrinciples from A + B" it was a
   // duplicate assertion of the schema-key check above, and the generic-word
   // presence it (contains "principle"/"rule"/"prompt"/...) was removed — the
