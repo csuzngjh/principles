@@ -25,6 +25,7 @@ import {
   buildWorkbuddyNativeTriggerSessionPrefix,
   listGovernanceObservations,
   parseWorkbuddyNativeTriggerKey,
+  readConversationIngestionConsent,
   readGovernanceAdmissionCounts,
   recordConversationIngestionConsent,
   resolveSharedCorrectionKeywordStoreForDetection,
@@ -453,10 +454,22 @@ describe('WB-1 · wait lifecycle bounds', () => {
     const marker = rows(world.workspace, 'SELECT decision, reason FROM governance_signal_admissions')[0]!;
     expect(marker.decision).toBe('abandoned');
     expect(marker.reason).toBe('source_revoked');
-    // Consent returns later: the revoked wait is not re-evaluated.
+    // Consent really returns — a RECORDED grant, while the row is terminal —
+    // and the late evidence is committed under it. The revoked wait must not
+    // be re-evaluated even for an authorized source again.
+    const regranted = recordConversationIngestionConsent(world.workspace, 'workbuddy', {
+      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'wb-2026-11-11', evidenceRef: 'test: Owner granted again',
+    });
+    expect(regranted.ok).toBe(true);
+    writeTurn(world);
+    expect(stopHook(world).status).toBe(0);
+    const consentNow = readConversationIngestionConsent(world.workspace, 'workbuddy');
+    expect(consentNow.ok && consentNow.record?.decision).toBe('granted');
     const resumed = resumeAwaitingEvidenceAdmissions({ workspaceDir: world.workspace, hostKind: 'workbuddy' });
+    expect(resumed.ok).toBe(true);
     expect(resumed.examined).toBe(0);
-    expect(rows(world.workspace, 'SELECT decision FROM governance_signal_admissions')[0]!.decision).toBe('abandoned');
+    expect(resumed.converted).toBe(0);
+    expect(rows(world.workspace, 'SELECT decision, reason FROM governance_signal_admissions')).toEqual([{ decision: 'abandoned', reason: 'source_revoked' }]);
     expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
   });
 
@@ -680,5 +693,87 @@ describe('WB-1 · accurate reading of persisted evidence', () => {
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     expect(listed.observations.filter((row) => row.kind === 'user_turn')).toHaveLength(0);
+  });
+});
+
+/**
+ * Review convergence on PR #3350. Every case below was reproduced against the
+ * code before the fix (red) and is pinned here through the same REAL hook →
+ * REAL store chain as the lifecycle tests above.
+ */
+describe('WB-1 · a wait is resolved on the live entry\'s verdict, never re-judged from a stored preview', () => {
+  // The observation store keeps a 200-character preview of a user turn; the
+  // live hook sees the whole prompt. This correction's keyword sits beyond
+  // the preview, so the transcript proves the IDENTITY and nothing else.
+  // (The early/late arrival orders and the lexicon-revision semantics are
+  // covered by the preview describe above; the cases here are the review
+  // findings that describe does not reach.)
+  const LONG_LEAD = '先把这次改动的背景交代清楚，逐条说明来龙去脉，确保上下文完整。'.repeat(12);
+  const LONG_CORRECTION = `${LONG_LEAD}${CORRECTION}`;
+
+  it('F2 · the wait row carries the live scan as opaque cue identities — never words of the prompt', () => {
+    const world = makeWorld();
+    expect(liveSubmit(world, { prompt: LONG_CORRECTION }).status).toBe(0);
+    const waiting = rows(world.workspace, 'SELECT decision, task_payload_json FROM governance_signal_admissions');
+    expect(waiting).toHaveLength(1);
+    const carried = JSON.parse(String(waiting[0]!.task_payload_json)) as { kind: string; cues: { cueIds: string[]; matches: { cueId: string }[] } };
+    expect(carried.kind).toBe('awaiting_evidence');
+    // The scan survives as HASHED cue identities and offsets only (D6): not
+    // the lead text, not the trigger sentence, not even the matched term.
+    expect(carried.cues.cueIds.length).toBeGreaterThan(0);
+    expect(carried.cues.cueIds.every((id) => /^[0-9a-f]{64}$/.test(id))).toBe(true);
+    expect(String(waiting[0]!.task_payload_json)).not.toContain('背景交代');
+    expect(String(waiting[0]!.task_payload_json)).not.toContain(CORRECTION);
+    expect(String(waiting[0]!.task_payload_json)).not.toContain('这是错的');
+  });
+
+  it('F5 · the cue detection of a resumed wait is recorded after the resume transaction committed', () => {
+    const world = makeWorld();
+    expect(liveSubmit(world).status).toBe(0);
+    writeTurn(world);
+    const stop = stopHook(world);
+    expect(stop.status).toBe(0);
+    expect(stop.stderr).toBe('');
+    const marker = rows(world.workspace, 'SELECT decision, logical_observation_key FROM governance_signal_admissions')[0]!;
+    expect(marker.decision).toBe('pending_llm_review');
+    const key = String(marker.logical_observation_key);
+    // `recordCueFeedback` opens a SECOND connection with its own write lock.
+    // Called inside the resume transaction it can only wait on that lock
+    // until the busy timeout — the detection was never recorded.
+    expect(rows(world.workspace, 'SELECT detection_key, recalled FROM governance_cue_feedback')).toEqual([
+      { detection_key: key, recalled: 1 },
+    ]);
+  });
+
+  it('F3 · a revoked source is not read: the live entry maps no stored body and copies no text', () => {
+    const world = makeWorld();
+    // The turn is committed while consent is granted; then the Owner revokes.
+    writeTurn(world);
+    expect(stopHook(world).status).toBe(0);
+    expect(listObservations(world).some((row) => row.kind === 'user_turn')).toBe(true);
+    const revoked = recordConversationIngestionConsent(world.workspace, 'workbuddy', {
+      decision: 'revoked', decidedVia: 'owner_directive', disclosureVersion: 'wb-2026-11-11', evidenceRef: 'test: Owner revoked',
+    });
+    expect(revoked.ok).toBe(true);
+    // No sweep ran, so the stored body is still there. A live redelivery of
+    // the same trigger must neither read it nor copy it into a new payload:
+    // the correction keeps a trigger-key-only wait.
+    expect(liveSubmit(world).status).toBe(0);
+    const markers = rows(world.workspace, 'SELECT decision, task_payload_json FROM governance_signal_admissions');
+    expect(markers).toHaveLength(1);
+    expect(markers[0]!.decision).toBe('awaiting_evidence');
+    // The wait row holds the trigger key and lexicon facts, never the
+    // stored trigger sentence (D6) — nothing of the revoked source was read.
+    expect(String(markers[0]!.task_payload_json)).not.toContain(CORRECTION);
+    expect(String(markers[0]!.task_payload_json)).not.toContain('应该先确认');
+    // The consent-checked resume then ends that wait as a revoked source.
+    const resumed = resumeAwaitingEvidenceAdmissions({
+      workspaceDir: world.workspace, hostKind: 'workbuddy',
+      nativeTriggerPrefix: buildWorkbuddyNativeTriggerSessionPrefix(SESSION_ID),
+    });
+    expect(resumed.ok).toBe(true);
+    expect(resumed.terminated).toBe(1);
+    expect(rows(world.workspace, 'SELECT decision, reason FROM governance_signal_admissions')).toEqual([{ decision: 'abandoned', reason: 'source_revoked' }]);
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
   });
 });

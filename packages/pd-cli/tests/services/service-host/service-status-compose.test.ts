@@ -219,6 +219,35 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(result.status.degradedReasons.join(' ')).toContain('last_run_status:corrupt');
   });
 
+  it('a managed record with a malformed cycle degrades the last-run witness alone — the rest of the status is still produced', async () => {
+    const home = tempHome();
+    const pdDir = installSandbox(home, []);
+    mkdirSync(path.join(pdDir, 'service'), { recursive: true });
+    // Top-level fields are all well-formed; only the cycle of one execution is.
+    writeFileSync(serviceRunStatusPath(pdDir), JSON.stringify({
+      schemaVersion: 'pd.service-run-status.v1',
+      runId: 'run-43', outcome: 'completed', dryRun: false, triggerSource: 'scheduler',
+      startedAt: '2026-12-28T00:00:00.000Z', completedAt: '2026-12-28T00:00:05.000Z', durationMs: 5000,
+      managed: {
+        triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok',
+        executions: [{ canonicalDir: 'C:\\ws', hostKind: 'codex', admission: 'executed', workspaceState: 'completed', lastProgressAt: null, lastProgressSource: null, execution: null }],
+      },
+      nextAction: 'Managed run complete.',
+    }), 'utf8');
+    const runner = fakeRunner(() => queryReply({ found: true, state: 'Ready' }));
+    // Before the fix the projection dereferenced the null cycle and threw:
+    // one malformed field took down the whole `pd service status`.
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.lastRun).toBeNull();
+    expect(result.status.lastRunRead).toBe('corrupt');
+    expect(result.status.degradedReasons.join(' ')).toContain('last_run_status:corrupt');
+    // Every other witness of the same document is still read.
+    expect(Array.isArray(result.status.workspaces)).toBe(true);
+    expect(result.status.scheduler).toBeDefined();
+  });
+
   it('a valid managed status file feeds lastRun with mode/triggerSource; progress store feeds lastProgressAt', async () => {
     const home = tempHome();
     const pdDir = installSandbox(home, []);
@@ -234,7 +263,7 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
           skipReason: 'no_adapter_supports_workspace:codex|workbuddy',
           skipNextAction: 'Install a host adapter and bind the workspace.',
           workspaceState: 'waiting_for_host_binding', lastProgressAt: null, lastProgressSource: null,
-          execution: { sensitivePayload: 'must-not-be-copied' },
+          execution: { cycleOutcome: 'completed', sensitivePayload: 'must-not-be-copied' },
         }],
       },
       nextAction: 'Managed run complete.',

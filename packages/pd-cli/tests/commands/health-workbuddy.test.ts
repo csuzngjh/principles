@@ -9,6 +9,7 @@
  * not write, create, or start anything.
  */
 import { describe, it, expect } from 'vitest';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -304,6 +305,55 @@ describe('assessWorkbuddyHostFacts — this host\'s waits for late evidence', ()
       expect(formatWorkbuddyHostFactLines(facts).join('\n')).toContain('awaitingEvidence: UNKNOWN (trajectory_db_not_found)');
       // reading the waits must not create the store
       expect(fSExists(governanceDir(home))).toBe(false);
+    });
+  });
+
+  /** Every byte of the governance store, in file-name order: a read-only proof stronger than a name listing. */
+  function storeDigest(home: string): string {
+    const stateDir = path.join(governanceDir(home), '.state');
+    const hash = crypto.createHash('sha256');
+    for (const name of fs.readdirSync(stateDir).sort()) {
+      hash.update(name).update(fs.readFileSync(path.join(stateDir, name)));
+    }
+    return hash.digest('hex');
+  }
+
+  it('F7 · reading the waits never upgrades the store: a pre-wait schema is REPORTED, and stays byte-identical', () => {
+    withHome((home) => {
+      // The admission table exactly as a workspace predating the wait
+      // semantics has it: every baseline column, none of the wait columns.
+      const dbPath = path.join(governanceDir(home), '.state', 'trajectory.db');
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const base = new Database(dbPath);
+      applyTrajectorySchemaBase(base);
+      base.exec('CREATE TABLE governance_signal_admissions (id INTEGER PRIMARY KEY AUTOINCREMENT, host_kind TEXT NOT NULL, logical_observation_key TEXT NOT NULL, rollout_identity TEXT NOT NULL, root_session_id TEXT NOT NULL, signal_kind TEXT NOT NULL, decision TEXT NOT NULL, canonical_pain_id TEXT, diagnostician_task_id TEXT, rule_version INTEGER, reason TEXT, task_payload_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(logical_observation_key))');
+      base.prepare('INSERT INTO governance_signal_admissions (host_kind, logical_observation_key, rollout_identity, root_session_id, signal_kind, decision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run('workbuddy', 'k-pending', 'rollout', 'session', 'user_correction', 'pending_llm_review', iso(2), iso(2));
+      base.close();
+      const before = storeDigest(home);
+
+      const facts = assessWorkbuddyHostFacts({ homeDir: home, configDirOverride: path.join(home, '.workbuddy') });
+      // Before the fix the read went through the schema-converging opener: it
+      // added six columns and two indexes under a check whose contract is
+      // "must not write" — and switched the file's journal mode.
+      expect(storeDigest(home)).toBe(before);
+      expect(facts.admissions.state).toBe('unavailable');
+      expect(facts.admissions).toMatchObject({ state: 'unavailable', reason: expect.stringContaining('wait_first_observed_at') });
+      expect(formatWorkbuddyHostFactLines(facts).join('\n')).toContain('awaitingEvidence: UNKNOWN');
+    });
+  });
+
+  it('F7 · a current store is read from a staged snapshot: counted, and left byte-identical with no sidecar', () => {
+    withHome((home) => {
+      seedAdmissions(home);
+      const before = storeDigest(home);
+      const namesBefore = snapshotTree(home);
+
+      const facts = assessWorkbuddyHostFacts({ homeDir: home, configDirOverride: path.join(home, '.workbuddy') });
+      expect(facts.admissions).toMatchObject({ state: 'ok', awaitingEvidence: 1, evidenceWaitExpiredLast7d: 1 });
+      expect(storeDigest(home)).toBe(before);
+      expect(snapshotTree(home)).toEqual(namesBefore);
+      expect(fs.readdirSync(path.join(governanceDir(home), '.state')).filter((name) => name.startsWith('trajectory.db-'))).toEqual([]);
     });
   });
 });

@@ -31,6 +31,8 @@ interface World {
   readonly port: DiagnosticianCandidateStatePort;
   /** Seeds a pending diagnostician task; creation order IS the updated_at order. */
   seed(taskId: string, host: Host): Promise<void>;
+/** Seeds a task with an arbitrary `diagnostic_json` document (malformed values included). */
+seedRaw(taskId: string, diagnosticJsonText: string): Promise<void>;
   /** A worker of `owner` holds the task (it is no longer a candidate). */
   lease(taskId: string, owner: string): Promise<void>;
   /** The worker died: its lease is expired but not yet recovered. */
@@ -39,6 +41,8 @@ interface World {
   recover(): Promise<void>;
   /** Make an elapsed retry backoff pickable again. */
   elapseBackoff(taskId: string): Promise<void>;
+  /** Put a free task straight into `retry_wait` with an ELAPSED backoff (the fair-share "retry" class). */
+  toRetry(taskId: string): Promise<void>;
   read(taskId: string): Promise<{ status: string; leaseOwner: string | null; hostKind: string }>;
 }
 
@@ -61,6 +65,22 @@ async function seedTask(
   // a distinct millisecond per row keeps "oldest" meaningful.
   await new Promise((resolve) => setTimeout(resolve, 4));
 }
+
+async function seedRawTask(
+  writer: { createTask(record: Omit<TaskRecord, 'createdAt' | 'updatedAt'>): Promise<unknown> },
+  taskId: string,
+  diagnosticJsonText: string,
+): Promise<void> {
+  await writer.createTask({
+    taskId, taskKind: 'diagnostician', status: 'pending', attemptCount: 0, maxAttempts: 3,
+    inputRef: `pain_${taskId}`, diagnosticJson: diagnosticJsonText,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 4));
+}
+
+/** A task the picker's behavior-proof guard BLOCKS: an MCP-assisted report with no proven target. */
+const blockedReport = (host: Host): string =>
+  JSON.stringify({ ...(host === 'none' ? {} : { hostKind: host }), source: 'mcp_agent_assisted' });
 
 async function readTask(
   writer: { getTask(taskId: string): Promise<TaskRecord | null> },
@@ -90,6 +110,7 @@ function sqliteWorld(): { world: World; init: () => Promise<void>; dispose: () =
       world = {
         port,
         seed: (taskId, host) => seedTask(manager, taskId, host),
+        seedRaw: (taskId, diagnosticJsonText) => seedRawTask(manager, taskId, diagnosticJsonText),
         // The production lease authority mints the lease generation the DB
         // trigger demands — a plain UPDATE could never stand in for it.
         lease: async (taskId, owner) => {
@@ -103,6 +124,14 @@ function sqliteWorld(): { world: World; init: () => Promise<void>; dispose: () =
           expect(sweep.errors).toEqual([]);
         },
         elapseBackoff: async (taskId) => {
+          await manager.updateTask(taskId, { leaseExpiresAt: PAST });
+        },
+        toRetry: async (taskId) => {
+          // The production transition authority (a fenced run that asks for a
+          // retry) — `pending → retry_wait` is not a plain update.
+          const owner = 'retry-worker';
+          const lease = await manager.acquireLeaseDetailed({ taskId, owner, runtimeKind: 'test-double' });
+          await manager.markTaskRetryWait(taskId, 'execution_failed', 'test: bounded retry', { taskId, owner, leaseGeneration: lease.leaseGeneration }, lease.runId);
           await manager.updateTask(taskId, { leaseExpiresAt: PAST });
         },
         read: (taskId) => readTask(manager, taskId),
@@ -129,12 +158,14 @@ function memoryWorld(): { world: World; init: () => Promise<void>; dispose: () =
     world: {
       port,
       seed: (taskId, host) => seedTask(store, taskId, host),
+      seedRaw: (taskId, diagnosticJsonText) => seedRawTask(store, taskId, diagnosticJsonText),
       lease: (taskId, owner) => patch(taskId, { status: 'leased', leaseOwner: owner, leaseExpiresAt: FUTURE }),
       crash: (taskId) => patch(taskId, { leaseExpiresAt: PAST }),
       // No lease manager exists over the bare in-memory store: the sweep is
       // modeled by the state it would leave behind (store parity only).
       recover: async () => undefined,
       elapseBackoff: (taskId) => patch(taskId, { status: 'retry_wait', leaseOwner: null, leaseExpiresAt: PAST }),
+      toRetry: (taskId) => patch(taskId, { status: 'retry_wait', leaseOwner: null, leaseExpiresAt: PAST }),
       read: (taskId) => readTask(store, taskId),
     },
     init: async () => undefined,
@@ -182,6 +213,34 @@ for (const { label, make } of worlds) {
       await world.seed('unattributed', 'none');
       await expect(pickDiagnosticianCandidate(world.port, 1, NOW, 'codex')).resolves.toMatchObject({ taskId: 'unattributed' });
       expect((await world.read('wb-only')).status).toBe('pending');
+    });
+
+    it('a malformed host value reads as unattributed in BOTH stores (the filter\u2019s stated contract)', async () => {
+      const { world } = built;
+      // The contract on `diagnosticHostKinds`: "a missing/malformed value
+      // reads as the empty string". A number and a boolean are malformed —
+      // never another host's attribution, and never invisible either.
+      await world.seedRaw('numeric-host', JSON.stringify({ hostKind: 7, source: 'user_correction' }));
+      await world.seedRaw('boolean-host', JSON.stringify({ hostKind: true, source: 'user_correction' }));
+      await world.seed('foreign', 'codex');
+      const unattributed = ['numeric-host', 'boolean-host'];
+      // A document that is not JSON at all cannot be WRITTEN to the SQLite
+      // store (an expression index over diagnostic_json evaluates on insert);
+      // the in-memory store keeps it and reads it as unattributed.
+      const notJson = world.seedRaw('not-json', 'this is not a json document');
+      if (label.includes('Sqlite')) await expect(notJson).rejects.toThrow(/malformed JSON/);
+      else {
+        await notJson;
+        unattributed.push('not-json');
+      }
+      for (let pick = 0; pick < unattributed.length; pick += 1) {
+        const picked = await pickDiagnosticianCandidate(world.port, 1, NOW, 'workbuddy');
+        expect(picked, `pick ${pick}`).not.toBeNull();
+        expect(unattributed, `pick ${pick}`).toContain(picked?.taskId);
+        if (picked !== null) await world.lease(picked.taskId, 'workbuddy-worker');
+      }
+      await expect(pickDiagnosticianCandidate(world.port, 1, NOW, 'workbuddy')).resolves.toBeNull();
+      expect((await world.read('foreign')).status).toBe('pending');
     });
 
     it('a third host\u2019s task is invisible to both consumers and is left untouched', async () => {
@@ -352,5 +411,73 @@ describe('shared SQLite ledger — per-consumer cursor progress', () => {
     await cx.setDiagnosticianServiceCursor('diagnostician-fair-share', { lastUpdatedAt: NOW, lastTaskId: 'retry_wait' });
     expect((await claim(cx))?.taskId).toBe('wb-pending');
     expect((await claim(cx))?.taskId).toBe('cx-due');
+  });
+});
+
+/**
+ * PR #3350 review convergence. The host filter narrowed the QUERY, but the
+ * picker's two persistent cursors were still keyed by status alone, so two
+ * hosts scanning different sets pushed one cursor around. Both cases below
+ * starve a host's executable work on the real cursor authority (SqliteTaskStore)
+ * and pass only once each cursor carries its consuming host.
+ */
+describe('pickDiagnosticianCandidate host scope — cursors are keyed by the consuming host (SqliteTaskStore)', () => {
+  let built: ReturnType<typeof sqliteWorld>;
+  beforeEach(async () => {
+    built = sqliteWorld();
+    await built.init();
+  });
+  afterEach(async () => {
+    await built.dispose();
+  });
+
+  it('the proof-scan page cursor: one host cannot page past every row of another host', async () => {
+    const { world } = built;
+    // Creation order = updated_at order. limit 1: every first page is one
+    // BLOCKED row, so each host must page forward to reach its executable task.
+    await world.seedRaw('wb-blocked', blockedReport('workbuddy'));
+    await world.seed('wb-usable', 'workbuddy');
+    await world.seedRaw('cx-blocked-1', blockedReport('codex'));
+    await world.seedRaw('cx-blocked-2', blockedReport('codex'));
+    await world.seed('cx-usable', 'codex');
+
+    const reached = { codex: null as string | null, workbuddy: null as string | null };
+    for (let round = 0; round < 3 && (reached.codex === null || reached.workbuddy === null); round += 1) {
+      for (const host of ['codex', 'workbuddy'] as const) {
+        const picked = await pickDiagnosticianCandidate(world.port, 1, NOW, host);
+        if (picked !== null) reached[host] = picked.taskId;
+      }
+    }
+    // With a shared cursor Codex parked it behind both its blocked rows, which
+    // lie beyond EVERY WorkBuddy row: WorkBuddy always paged into emptiness
+    // and cleared it, and neither host ever reached its usable task.
+    expect(reached).toEqual({ codex: 'cx-usable', workbuddy: 'wb-usable' });
+  });
+
+  it('the fair-share cursor: a host\u2019s due retry is not starved by another host\u2019s rotation', async () => {
+    const { world } = built;
+    await world.seed('cx-pending', 'codex');
+    await world.seed('wb-pending', 'workbuddy');
+    await world.seed('wb-retry', 'workbuddy');
+    await world.seed('cx-retry', 'codex');
+    for (const id of ['wb-retry', 'cx-retry']) {
+      await world.toRetry(id);
+      expect((await world.read(id)).status, id).toBe('retry_wait');
+    }
+
+    const served = { codex: new Set<string>(), workbuddy: new Set<string>() };
+    for (let round = 0; round < 3; round += 1) {
+      // Codex always cycles first, as it does on the Owner's machine.
+      for (const host of ['codex', 'workbuddy'] as const) {
+        const picked = await pickDiagnosticianCandidate(world.port, 10, NOW, host);
+        if (picked !== null) served[host].add(picked.taskId);
+      }
+    }
+    // With a shared cursor each host read the mark the OTHER one just wrote:
+    // WorkBuddy always saw "retry was just served" and served pending every
+    // round (its due retry never ran), while Codex always saw the opposite and
+    // served only retries (its pending work never ran).
+    expect([...served.workbuddy].sort()).toEqual(['wb-pending', 'wb-retry']);
+    expect([...served.codex].sort()).toEqual(['cx-pending', 'cx-retry']);
   });
 });

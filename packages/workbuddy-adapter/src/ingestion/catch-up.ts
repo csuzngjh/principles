@@ -28,6 +28,21 @@ import { ingestWorkbuddyConversation } from './ingestion.js';
 import { resolveWorkbuddyProjectsRoot, validateWorkbuddyTranscriptPath, workbuddyProjectsRoot } from './transcript-path.js';
 
 const DEFAULT_MAX_ROLLOUTS = 8;
+/**
+ * §5.1.1 wait bridge: how many waiting trigger keys one cycle reads before it
+ * narrows them to workable sessions (the store's own hard bound). Distinct
+ * generations of one session and sessions the checkpoint queue already covers
+ * do not spend the cycle budget.
+ */
+const WAITING_SCAN_LIMIT = 32;
+/** Rotation tick of the wait bridge (the waits' own re-check cadence). */
+const WAIT_ROTATION_MS = 5 * 60 * 1000;
+
+/** One session this cycle may read: a waiting session (`checkpoint: false`) or a checkpointed rollout. */
+interface CatchUpTarget {
+  readonly rolloutIdentity: string;
+  readonly checkpoint: boolean;
+}
 /** Mirrors the locator's main-session file-name contract; refuse odd identities. */
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -149,19 +164,44 @@ export function catchUpWorkbuddyIngestion(options: WorkbuddyCatchUpOptions): Wor
   // EXACT session id is the same deterministic lookup, never a discovery guess.
   // The wait's own deadline bounds the attempt, and a transcript the host has
   // not flushed yet is an expected state — not a degradation. These sessions
-  // go first: they are few, and their evidence is what the wait is missing.
-  const waiting = listAwaitingEvidenceNativeTriggers({ workspaceDir: options.workspaceDir, hostKind: 'workbuddy', limit });
+  // go first, within the share of the cycle below: their evidence is what the
+  // wait is missing.
+  const waiting = listAwaitingEvidenceNativeTriggers({ workspaceDir: options.workspaceDir, hostKind: 'workbuddy', limit: WAITING_SCAN_LIMIT });
   // The wait bridge is one more SOURCE of targets, not a precondition of the
   // catch-up: when it cannot be read, that is reported and the ordinary
   // checkpointed rollouts are still walked in this cycle.
   const warnings: string[] = waiting.ok
     ? []
     : [`awaiting_evidence_targets_unavailable:${waiting.reason}`];
+  // The scan reads WIDER than the cycle budget and narrows BEFORE counting:
+  // generations of one session share one transcript (one target per session),
+  // and a session the queue below already walks needs no wait target. Cut to
+  // the budget first, these used to crowd out a wait that could be worked.
   const checkpointed = new Set(listed.checkpoints.map((checkpoint) => checkpoint.rolloutIdentity));
-  const targets: { rolloutIdentity: string; checkpoint: boolean }[] = [
-    ...(waiting.ok ? waiting.nativeTriggerKeys : [])
-      .map(parseWorkbuddyNativeTriggerKey)
-      .flatMap((parsed) => parsed === null || checkpointed.has(parsed.sessionId) ? [] : [{ rolloutIdentity: parsed.sessionId, checkpoint: false }]),
+  const waitingSessions: string[] = [];
+  for (const key of waiting.ok ? waiting.nativeTriggerKeys : []) {
+    const parsed = parseWorkbuddyNativeTriggerKey(key);
+    if (parsed === null || checkpointed.has(parsed.sessionId) || waitingSessions.includes(parsed.sessionId)) continue;
+    waitingSessions.push(parsed.sessionId);
+  }
+  // The wait bridge never starves the ordinary queue: it takes at most half of
+  // the cycle (all of it when nothing is checkpointed). A single-slot cycle
+  // with both kinds of work alternates by tick, and the starting point rotates
+  // with the same tick so a fixed key order cannot keep the same unready waits
+  // in front of the rest until their deadline.
+  const tick = Math.floor((options.now?.getTime() ?? Date.now()) / WAIT_ROTATION_MS);
+  const waitCount = listed.checkpoints.length === 0
+    ? Math.min(waitingSessions.length, limit)
+    : limit === 1
+      ? (waitingSessions.length > 0 && tick % 2 === 0 ? 1 : 0)
+      : Math.min(waitingSessions.length, Math.max(1, Math.floor(limit / 2)));
+  const offset = waitCount < waitingSessions.length ? tick % waitingSessions.length : 0;
+  const waitTargets: CatchUpTarget[] = Array.from({ length: waitCount }, (_, index) => {
+    const rolloutIdentity = waitingSessions[(index + offset) % waitingSessions.length];
+    return rolloutIdentity === undefined ? [] : { rolloutIdentity, checkpoint: false };
+  }).flat();
+  const targets: CatchUpTarget[] = [
+    ...waitTargets,
     ...listed.checkpoints.map((checkpoint) => ({ rolloutIdentity: checkpoint.rolloutIdentity, checkpoint: true })),
   ].slice(0, limit);
 
@@ -188,10 +228,11 @@ export function catchUpWorkbuddyIngestion(options: WorkbuddyCatchUpOptions): Wor
     }
     const validated = validateWorkbuddyTranscriptPath(located, projectsRoot);
     if (!validated.ok) {
-      if (target.checkpoint) {
-        warnings.push(`${validated.reason}:${target.rolloutIdentity}`);
-        defer(target.rolloutIdentity, validated.reason);
-      }
+      // A located transcript that is REFUSED is a read rejection for either
+      // kind of target and is always reported; only a checkpoint has a retry
+      // position to move.
+      warnings.push(`${validated.reason}:${target.rolloutIdentity}`);
+      if (target.checkpoint) defer(target.rolloutIdentity, validated.reason);
       continue;
     }
     const outcome = ingestWorkbuddyConversation({

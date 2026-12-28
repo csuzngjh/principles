@@ -133,6 +133,39 @@ export interface OpenAdmissionStoreResult {
   close(): void;
 }
 
+/**
+ * The store genuinely does not exist (nothing can be waiting or recorded
+ * there) — distinct from a store that exists but cannot be opened. A reader
+ * that treats "no store" as a legitimate no-op must not extend that to a
+ * locked or schema-refused database.
+ */
+export function isTrajectoryDbMissing(opened: OpenAdmissionStoreResult | Degradation): boolean {
+  return !('db' in opened) && opened.reason === 'trajectory_db_not_found';
+}
+
+/**
+ * No-DDL twin of `openAdmissionStore` for readers whose contract is "must not
+ * write": no schema convergence, no CREATE/ALTER, no WAL change. The
+ * connection is read-only, so a store whose tables or columns this runtime
+ * expects are absent fails the reading query instead of being upgraded under
+ * the reader. WAL safety stays with the caller: a read-only open of a WAL
+ * file can still create workspace sidecars, so a strict reader hands it a
+ * staged snapshot root rather than the workspace original.
+ */
+function openAdmissionStoreReadOnly(workspaceDir: string, factory?: ObservationDatabaseFactory): OpenAdmissionStoreResult | Degradation {
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  if (!fs.existsSync(dbPath)) {
+    return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before reading admission counts' };
+  }
+  try {
+    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), readonly: true });
+    return { db, close: () => safeCloseSqliteDatabase(db) };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `trajectory_database_unavailable:${detail}`, nextAction: 'inspect or repair the selected PD trajectory database' };
+  }
+}
+
 export function openAdmissionStore(workspaceDir: string, factory?: ObservationDatabaseFactory): OpenAdmissionStoreResult | Degradation {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) {
@@ -222,13 +255,28 @@ export type ReadGovernanceAdmissionCountsResult =
   | { ok: true; counts: GovernanceAdmissionCounts }
   | { ok: false; reason: string; nextAction: string };
 
+export interface ReadGovernanceAdmissionCountsArgs {
+  workspaceDir: string;
+  databaseFactory?: ObservationDatabaseFactory;
+  now?: Date;
+  /**
+   * Open the store without any DDL (see `openAdmissionStoreReadOnly`). A
+   * caller whose contract forbids writes uses this with a staged snapshot of
+   * the store; the default keeps the schema-converging open the Codex health
+   * surface has always used.
+   */
+  readonly?: true;
+}
+
 /**
  * Bounded read-only counts for the §15 health surface: admitted-pain-without-
  * task count and promotion-tail states. Read-only — reconciliation itself
  * stays in `reconcileGovernanceContinuation`.
  */
-export function readGovernanceAdmissionCounts(args: { workspaceDir: string; databaseFactory?: ObservationDatabaseFactory; now?: Date }): ReadGovernanceAdmissionCountsResult {
-  const opened = openAdmissionStore(args.workspaceDir, args.databaseFactory);
+export function readGovernanceAdmissionCounts(args: ReadGovernanceAdmissionCountsArgs): ReadGovernanceAdmissionCountsResult {
+  const opened = args.readonly === true
+    ? openAdmissionStoreReadOnly(args.workspaceDir, args.databaseFactory)
+    : openAdmissionStore(args.workspaceDir, args.databaseFactory);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {

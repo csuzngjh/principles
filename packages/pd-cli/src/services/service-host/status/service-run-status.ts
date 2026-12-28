@@ -209,6 +209,28 @@ export type ServiceRunStatusRead =
   | { readonly ok: true; readonly status: ServiceRunStatus }
   | { readonly ok: false; readonly verdict: 'missing' | 'unreadable' | 'corrupt'; readonly detail?: string };
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * `managed.executions[]` must be an array of objects; an execution's cycle,
+ * when present, must be an object whose `cycleOutcome` is a string and whose
+ * optional `reason` / `nextAction` are strings — the only cycle fields the
+ * `pd service status` projection copies (bounded) onto the status surface.
+ */
+function isConformingManagedSection(managed: unknown): boolean {
+  if (!isPlainRecord(managed) || !Array.isArray(managed.executions)) return false;
+  return managed.executions.every((execution: unknown) => {
+    if (!isPlainRecord(execution)) return false;
+    const cycle = execution.execution;
+    if (cycle === undefined) return true; // a skipped workspace has no cycle
+    return isPlainRecord(cycle) && typeof cycle.cycleOutcome === 'string'
+      && (cycle.reason === undefined || typeof cycle.reason === 'string')
+      && (cycle.nextAction === undefined || typeof cycle.nextAction === 'string');
+  });
+}
+
 /**
  * Read the latest persisted run-once status (Phase 3 `pd service status`).
  * The file is UNTRUSTED runtime data (rc-1): missing / unreadable /
@@ -242,6 +264,13 @@ export function readServiceRunStatus(pdHome: string): ServiceRunStatusRead {
     || !Object.hasOwn(doc, 'triggerSource') || (doc.triggerSource !== 'manual' && doc.triggerSource !== 'scheduler' && doc.triggerSource !== 'installer')
   ) {
     return { ok: false, verdict: 'corrupt', detail: 'schema_mismatch' };
+  }
+  // The managed section is validated exactly as far as the status projection
+  // reads it: a non-conforming cycle is a CORRUPT witness (the last run drops
+  // out of the status with a reason) instead of a value the projection would
+  // dereference — one malformed field must not take the whole status down.
+  if (doc.managed !== undefined && !isConformingManagedSection(doc.managed)) {
+    return { ok: false, verdict: 'corrupt', detail: 'managed_section_malformed' };
   }
   return { ok: true, status: parsed as ServiceRunStatus };
 }

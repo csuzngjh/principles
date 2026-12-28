@@ -4,9 +4,16 @@
  *
  * Extracted verbatim from the Codex worker so the Codex worker and OpenClaw's
  * L3 automatic execution pick from ONE implementation instead of two copies.
- * Both cursors live in the existing reconciliation_cursor table. A cursor
- * belongs to the candidate stream it advances: host-specific consumers keep
- * separate progress, while the host-neutral consumer retains its existing keys.
+ * The fair-share cursor keeps living in the existing `reconciliation_cursor`
+ * authority — no new table, no new column, no new parameter. Only the scope KEY
+ * became host-neutral (`diagnostician-fair-share`), which changes one rotation
+ * starting point and no task data (rollback = restore the old key).
+ *
+ * A host-specific consumer reads and writes cursors keyed by ITS host: two
+ * hosts scan different task sets, and one shared cursor per status let each
+ * of them read the position the other had just written (a paged scan parked
+ * past every row of the other host; a fair-share rotation frozen on one
+ * class per host). The host-neutral scan keeps the original keys.
  */
 import { missingBehaviorProof } from './behavior-target-provenance.js';
 import { DIAGNOSIS_HELD_RECOVERY_STATES } from './pain-admission-disposition.js';
@@ -16,6 +23,11 @@ import type { RuntimeStateManager } from './store/runtime-state-manager.js';
 
 /** Host-neutral fair-share cursor scope. */
 export const DIAGNOSTICIAN_FAIR_SHARE_SCOPE = 'diagnostician-fair-share';
+
+/** The cursor scope of one consuming host; the original key when the scan is host-neutral. */
+function cursorScope(base: string, hostKind: string | undefined): string {
+  return hostKind === undefined ? base : `${base}:${hostKind}`;
+}
 
 export interface DiagnosticianCandidateStatePort {
   readonly workspaceDir?: string;
@@ -60,9 +72,8 @@ export async function pickDiagnosticianCandidate(
   // target evidence; only the explicit waiting state is worker-reconciled.
   // Legacy ready rows stay immutable, but must not head-block later work.
   // Scan at most one additional page per class, resuming on later cycles.
-  const cursorScope = (base: string) => hostKind === undefined ? base : `${base}:${hostKind}`;
-  const fairShareScope = cursorScope(DIAGNOSTICIAN_FAIR_SHARE_SCOPE);
   const nowMs = Date.now();
+  const fairShareScope = cursorScope(DIAGNOSTICIAN_FAIR_SHARE_SCOPE, hostKind);
   async function eligible(status: 'pending' | 'retry_wait'): Promise<TaskRecord | undefined> {
     const page = (afterCursor?: { updatedAt: string; taskId: string }) => stateManager.listTasks({
       taskKind: 'diagnostician', status, orderBy: 'updated_at_asc', limit,
@@ -77,7 +88,7 @@ export async function pickDiagnosticianCandidate(
     const match = first.find(usable);
     const end = first.at(-1);
     if (match || !end || first.length < limit || !first.some(blocked)) return match;
-    const scope = cursorScope('diagnostician-proof-scan:' + status);
+    const scope = cursorScope('diagnostician-proof-scan:' + status, hostKind);
     const cursor = await stateManager.getDiagnosticianServiceCursor(scope);
     const next = await page(cursor?.lastUpdatedAt
       ? { updatedAt: cursor.lastUpdatedAt, taskId: cursor.lastTaskId }

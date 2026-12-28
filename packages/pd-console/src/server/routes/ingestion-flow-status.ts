@@ -364,6 +364,7 @@ export function computeIngestionFlowStatus(
   let painEventsLast7d: FlowMetric;
   let signalQueuePending: FlowMetric;
   let signalQueueAbandonedLast7d: FlowMetric;
+  let inboxSourceMissing: string | null = null;
   try {
     // OpenClaw user turns: ONLY count `user_turns` (never `governance_observations`)
     openclawTurns = readCount(windowed('user_turns', 'SELECT COUNT(*) AS n FROM user_turns WHERE created_at >= ?', [sinceIso]));
@@ -407,6 +408,17 @@ export function computeIngestionFlowStatus(
       'SELECT COUNT(*) AS n FROM signal_confirmations WHERE status = \'abandoned\' AND COALESCE(resolved_at, created_at) >= ?',
       [sinceIso],
     ));
+
+    // The inbox reader SKIPS a source whose table is absent instead of failing,
+    // so "every source present" is the inbox metric's own precondition. Which
+    // sources exist is decided here, while the store is open (SPEC §7.1: a
+    // missing source must never read as a confirmed zero).
+    if (db !== null) {
+      const missingSources: string[] = [];
+      if (!tableExists(db, 'governance_signal_admissions')) missingSources.push('governance_signal_admissions');
+      if (!tableExists(db, 'signal_confirmations')) missingSources.push('signal_confirmations');
+      if (missingSources.length > 0) inboxSourceMissing = missingSources.join(',');
+    }
   } finally {
     if (db !== null) {
       try {
@@ -418,11 +430,15 @@ export function computeIngestionFlowStatus(
   }
 
   // The inbox is read from the same store. Its reader reports "no candidates"
-  // both when the store is absent and when it cannot be opened, so the store's
+  // both when a source is absent and when it cannot be opened, so the store's
   // own state decides: nothing recorded, or unknown — never a fabricated zero.
   let activeInbox: FlowMetric;
   if (storeMetric !== null && storeMetric.status === 'unavailable') {
     activeInbox = unavailableMetric(asOf, storeMetric.reason ?? 'trajectory_db_unreadable');
+  } else if (storeMetric === null && inboxSourceMissing !== null) {
+    // A readable store that lacks an inbox source table: the count over the
+    // remaining source alone is not "confirmed no candidates".
+    activeInbox = unavailableMetric(asOf, `pain_inbox_source_missing:${inboxSourceMissing}`);
   } else {
     try {
       const items = listPainInboxItems({ workspaceDir, now }).items.length;

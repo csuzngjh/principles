@@ -75,6 +75,7 @@ import {
   rowField,
   openAdmissionStore,
   ensureGovernanceAdmissionSchema,
+  isTrajectoryDbMissing,
   readGovernanceAdmissionCounts,
   type Degradation,
   type GovernanceSignalKind,
@@ -2441,11 +2442,21 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
   // correction reuses that durable observation identity directly; otherwise it
   // waits (§5.1.1) until the Stop/worker ingestion proves the mapping.
   const nativeTriggerKey = buildWorkbuddyNativeTriggerKey(sessionId, generationId);
-  const direct = resolveCanonicalCandidate({
-    workspaceDir: input.workspaceDir,
-    nativeTriggerKey,
-    ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
-  });
+  // WB-1: the canonical lookup reads a STORED conversation body, so it is
+  // authorized by the same three-state judgment as the claim path and the
+  // wait resume (one authorization judgment). An UNREADABLE ledger or a
+  // RECORDED non-granted decision reads nothing: the correction keeps its
+  // recoverable wait — the trigger key only, no text — for a later
+  // consent-checked pass. A MISSING record is not a revocation.
+  const consentRead = readConversationIngestionConsent(path.resolve(input.workspaceDir), 'workbuddy');
+  const mayReadHistory = consentRead.ok && (consentRead.record === null || consentRead.record.decision === 'granted');
+  const direct: CanonicalResolution = mayReadHistory
+    ? resolveCanonicalCandidate({
+      workspaceDir: input.workspaceDir,
+      nativeTriggerKey,
+      ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
+    })
+    : { ok: true, candidate: null, ambiguous: false };
   if (!direct.ok) return direct;
   const nativeIdentity = JSON.stringify(['workbuddy', sessionId, generationId]);
   if (direct.candidate !== null) {
@@ -2564,9 +2575,15 @@ type ResumeAccumulator = { -readonly [K in keyof ResumeAwaitingEvidenceResult]: 
 export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceInput): ResumeAwaitingEvidenceResult {
   const empty = (): ResumeAwaitingEvidenceResult => ({ ok: true, examined: 0, converted: 0, expired: 0, terminated: 0, stillWaiting: 0, reasons: {} });
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
-  // A store that cannot hold admissions can hold nothing that waits: a no-op
-  // for this wake-up. The store condition stays reported by its own paths.
-  if (!('db' in opened)) return { ...empty(), unavailable: opened.reason };
+  // A workspace without a trajectory database holds nothing that waits: a
+  // no-op for this wake-up (reported through `unavailable`). A store that
+  // exists but cannot be opened is a failure of THIS scan — waits may be due
+  // right now — and is reported as one, never as "nothing is waiting".
+  if (!('db' in opened)) {
+    return isTrajectoryDbMissing(opened)
+      ? { ...empty(), unavailable: opened.reason }
+      : { ...empty(), ok: false, reason: opened.reason, nextAction: opened.nextAction };
+  }
   const { db, close } = opened;
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
@@ -2648,6 +2665,10 @@ export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceIn
       const canonical = resolved.candidate;
       let converted = false;
       let keptWaiting = false;
+      // Cue feedback opens a SECOND connection and takes its own write lock:
+      // it can only run once this transaction has committed, never inside it
+      // (the same contract as the Codex transcript assessment path).
+      const afterCommitWork: (() => void)[] = [];
       try {
         db.transaction(() => {
           // ERR-230: the transition is a conditional write out of the waiting
@@ -2666,6 +2687,7 @@ export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceIn
             db, workspaceDir, now, nowIso, keywordStore, trustedWorkbuddyLive: true, markerMode: 'convert-awaiting',
             ...(originalDetection ? { presetDetection: originalDetection } : {}),
             ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
+            afterCommit: (work) => { afterCommitWork.push(work); },
             candidate: canonical,
           });
           if (!('disposition' in outcome)) throw new Error(outcome.reason);
@@ -2690,6 +2712,7 @@ export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceIn
         countReason(`resolution_failed:${detail}`);
         continue;
       }
+      for (const work of afterCommitWork) work();
       if (converted) result.converted += 1;
       else if (keptWaiting) result.stillWaiting += 1;
       else result.terminated += 1;
@@ -2718,7 +2741,11 @@ export function listAwaitingEvidenceNativeTriggers(input: {
   readonly databaseFactory?: ObservationDatabaseFactory;
 }): { ok: true; nativeTriggerKeys: readonly string[] } | Degradation {
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
-  if (!('db' in opened)) return { ok: true, nativeTriggerKeys: [] };
+  if (!('db' in opened)) {
+    return isTrajectoryDbMissing(opened)
+      ? { ok: true, nativeTriggerKeys: [] }
+      : { ok: false, reason: opened.reason, nextAction: opened.nextAction };
+  }
   const { db, close } = opened;
   try {
     const rows = db.prepare(`SELECT DISTINCT native_trigger_key FROM governance_signal_admissions

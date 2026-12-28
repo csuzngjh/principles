@@ -436,6 +436,29 @@ describe('per-metric honesty (§7.1): one failing source marks only itself', () 
     expect(result.metrics.approvedLast7d).toEqual(known(1));
     expect(result.metrics.dismissedLast7d).toEqual(notKnown('unavailable', 'table_missing:signal_confirmations', { knownLowerBound: 2, coverageStart: SINCE }));
     expect(result.metrics.acknowledgedLast7d).toEqual(notKnown('unavailable', 'table_missing:signal_confirmations', { knownLowerBound: 0, coverageStart: SINCE }));
-    expect(result.degradationReason).toBe('table_missing:signal_confirmations');
+    // The inbox reads this table too: its own source-missing degradation joins
+    // the windowed metrics' reason instead of staying a confirmed zero.
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:signal_confirmations'));
+    expect(result.degradationReason).toContain('table_missing:signal_confirmations');
+    expect(result.degradationReason).toContain('pain_inbox_source_missing:signal_confirmations');
+  });
+
+  it('an inbox whose SOURCE TABLE is missing is unknown — the reader skips that source, so "no candidates" would be a guess', () => {
+    const workspaceDir = createWorkspace();
+    const db = openTrajectory(workspaceDir);
+    try {
+      db.exec('DROP TABLE governance_signal_admissions');
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    // `listPainInboxItems` silently skips a source whose table is absent, so a
+    // count over the remaining source alone is NOT "confirmed no activity"
+    // (SPEC §7.1: a missing source must never read as zero).
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:governance_signal_admissions'));
+    expect(result.hasConfirmableCandidates).toBeNull();
+    expect(result.degraded).toBe(true);
+    expect(result.degradationReason).toContain('pain_inbox_source_missing:governance_signal_admissions');
   });
 });

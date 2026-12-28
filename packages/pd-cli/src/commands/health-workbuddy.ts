@@ -37,6 +37,8 @@ import {
   type PdHomePaths,
   type WorkbuddyPluginStateView,
 } from '@principles/install-layout';
+import { stageWalSnapshot } from '@principles/core/runtime/pain-recall';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { loadPdConfigForPlugin, readGovernanceAdmissionCounts } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 
@@ -134,18 +136,34 @@ function readJsonHostFile(filePath: string): { ok: true; value: Record<string, u
  * This host's own waits, read from the workspace-wide admission counts. Only
  * WorkBuddy produces evidence waits today, so the store's oldest / next-check
  * times (minimum over all waits) are WorkBuddy's whenever its count is > 0.
+ *
+ * Read from a VERIFIED SNAPSHOT of trajectory.db. This assessment's contract is
+ * read-only (its tests prove it by a directory snapshot), and the real store
+ * is a WAL database whose read-only open can still create workspace sidecars:
+ * the workspace original is never opened. It is staged outside the workspace
+ * with the recall read models' snapshot rule and read there without any DDL —
+ * a store whose schema predates these columns is reported, never upgraded by a
+ * health check.
  */
 function workbuddyAdmissions(workspaceDir: string): WorkbuddyHostFacts['admissions'] {
-  const counts = readGovernanceAdmissionCounts({ workspaceDir });
-  if (!counts.ok) return { state: 'unavailable', reason: counts.reason };
-  const own = counts.counts.awaitingEvidenceByHost.workbuddy;
-  return {
-    state: 'ok',
-    awaitingEvidence: own,
-    awaitingEvidenceOldestAt: own > 0 ? counts.counts.awaitingEvidenceOldestAt : null,
-    awaitingEvidenceNextCheckAt: own > 0 ? counts.counts.awaitingEvidenceNextCheckAt : null,
-    evidenceWaitExpiredLast7d: counts.counts.evidenceWaitExpiredLast7dByHost.workbuddy,
-  };
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  if (!fs.existsSync(dbPath)) return { state: 'unavailable', reason: 'trajectory_db_not_found' };
+  const staged = stageWalSnapshot(dbPath, path.relative(workspaceDir, dbPath).split(/[\\/]+/));
+  if (!staged.ok) return { state: 'unavailable', reason: `trajectory_snapshot_unavailable:${staged.reason}` };
+  try {
+    const counts = readGovernanceAdmissionCounts({ workspaceDir: staged.root, readonly: true });
+    if (!counts.ok) return { state: 'unavailable', reason: counts.reason };
+    const own = counts.counts.awaitingEvidenceByHost.workbuddy;
+    return {
+      state: 'ok',
+      awaitingEvidence: own,
+      awaitingEvidenceOldestAt: own > 0 ? counts.counts.awaitingEvidenceOldestAt : null,
+      awaitingEvidenceNextCheckAt: own > 0 ? counts.counts.awaitingEvidenceNextCheckAt : null,
+      evidenceWaitExpiredLast7d: counts.counts.evidenceWaitExpiredLast7dByHost.workbuddy,
+    };
+  } finally {
+    staged.dispose();
+  }
 }
 
 export function assessWorkbuddyHostFacts(options: {
