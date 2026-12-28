@@ -153,6 +153,39 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(wsRow?.effectiveOwner).toBe('legacy');
   });
 
+  it('each listed workspace carries its binding sources and the discovery is stamped as sampled', async () => {
+    const home = tempHome();
+    const ws = `${home}${path.sep}ws-sources`;
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    installSandbox(home, [ws]);
+    const runner = fakeRunner(() => queryReply({ found: true }));
+    const before = Date.now();
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const wsRow = result.status.workspaces.find((w) => w.canonicalDir.toLowerCase() === ws.toLowerCase());
+    expect(wsRow, 'listed workspace from the discovery witness').toBeDefined();
+    expect(wsRow?.sources).toEqual([{ source: 'manifest', path: ws }]);
+    expect(wsRow?.checks).toMatchObject({ directory: 'present', stateDir: 'present' });
+    expect(wsRow).not.toHaveProperty('reason');
+    const sampledAt = Date.parse(result.status.discoverySampledAt ?? '');
+    expect(Number.isNaN(sampledAt)).toBe(false);
+    expect(sampledAt).toBeGreaterThanOrEqual(before);
+  });
+
+  it('without a readable install manifest the workspace list is "not sampled", never "no workspaces"', async () => {
+    const home = tempHome();
+    const pdDir = path.join(home, '.pd');
+    mkdirSync(pdDir, { recursive: true });
+    writeFileSync(path.join(pdDir, 'active.json'), JSON.stringify(activeRecord()), 'utf8');
+    const runner = fakeRunner(() => queryReply({ found: true }));
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.workspaces).toEqual([]);
+    expect(result.status).not.toHaveProperty('discoverySampledAt');
+  });
+
   it('permission denial is NOT "not installed": scheduler.available=false, registered=null, degraded reason recorded', async () => {
     const home = tempHome();
     installSandbox(home, []);

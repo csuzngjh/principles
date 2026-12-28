@@ -6,7 +6,8 @@
  *   registered / enabled / triggerInterval / OS lastRun  ← the OS scheduler
  *   lastRun / lastOutcome / mode / triggerSource          ← <pdHome>/service/run-once-status.json
  *   lastProgressAt                                        ← the cross-run progress store
- *   workspace owner states                                ← a fresh read-only discovery
+ *   workspace owner states + binding sources (hosts,     ← a fresh read-only discovery
+ *     listing sources, on-disk checks, verdict reason)
  *
  * The composition NEVER starts a Worker, NEVER writes business data, and
  * never lets one witness stand in for another (registered ≠ enabled ≠
@@ -55,6 +56,19 @@ export interface ServiceHostStatusWorkspace {
    * reported", not as an empty queue.
    */
   readonly executionObservability?: WorkspaceExecutionObservability;
+  /**
+   * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.1 (discovery must carry its
+   * sources): every binding fact of this target travels with it — who listed
+   * it (the install manifest, or which host's claim and how it was
+   * established), the on-disk checks, and the structured reason / next action
+   * of a non-authorized verdict. A Console must read these to bind a card to a
+   * real target; it must never infer a binding from a directory name, take
+   * "the first" entry, or fall back to another host.
+   */
+  readonly sources: readonly WorkspaceDiscoveryEntry['sources'][number][];
+  readonly checks: WorkspaceDiscoveryEntry['checks'];
+  readonly reason?: string;
+  readonly nextAction?: string;
 }
 
 export interface ServiceHostStatusManagedExecution {
@@ -125,6 +139,12 @@ export interface ServiceHostStatusDocument {
   readonly lastRunReadDetail?: string;
   readonly lastProgressAt: string | null;
   readonly workspaces: readonly ServiceHostStatusWorkspace[];
+  /**
+   * When the workspace bindings above were last sampled (a fresh read-only
+   * discovery). Absent when no install manifest could be read — then the
+   * empty `workspaces` list means "not sampled", never "no workspaces".
+   */
+  readonly discoverySampledAt?: string;
   /** Every degraded/unreadable witness, each with its own reason (never folded away). */
   readonly degradedReasons: readonly string[];
   readonly nextAction: string;
@@ -151,6 +171,10 @@ export function toServiceHostStatusWorkspace(entry: WorkspaceDiscoveryEntry): Se
     effectiveOwner: entry.owner.effectiveOwner,
     hosts: [...entry.hosts],
     hostBindingState: entry.hosts.length > 0 ? 'bound' : 'waiting_for_host_binding',
+    sources: entry.sources.map((source) => ({ ...source })),
+    checks: { ...entry.checks },
+    ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    ...(entry.nextAction !== undefined ? { nextAction: entry.nextAction } : {}),
   };
 }
 
@@ -283,7 +307,9 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
   const activeRelease = readActiveReleaseFacts(identity.activeRecordPath);
   const manifestRead = readManifest(identity);
   let workspaces: ServiceHostStatusWorkspace[] = [];
+  let discoverySampledAt: string | undefined;
   if (manifestRead.manifest !== undefined) {
+    discoverySampledAt = new Date().toISOString();
     const readDiagnostics: BindingReadDiagnostic[] = [];
     const claimOptions = claimOptionsFor(identity, readDiagnostics, options.claimReaders);
     const claims = collectHostWorkspaceClaims(claimOptions);
@@ -354,6 +380,7 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
       ...(lastRunDetail !== undefined ? { lastRunReadDetail: lastRunDetail } : {}),
       lastProgressAt,
       workspaces,
+      ...(discoverySampledAt !== undefined ? { discoverySampledAt } : {}),
       degradedReasons,
       nextAction,
     },
