@@ -1042,10 +1042,12 @@ export function RulePolicyGovernancePanel({ read, showOverview = true }: { read:
       const id = challenger.activationId;
       const selected = enforcement[id] ?? challenger.currentLive?.enforcement ?? challenger.enforcement;
       const decisionNote = noteFor(id);
+      const rawTrialStatus = challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress";
+      const localizedTrialStatus = t(`pages.rulePolicy.trialStatus.${rawTrialStatus}`, { defaultValue: rawTrialStatus });
       return <article key={id} className="rounded-[10px] border border-gov/30 bg-panel p-5 shadow-sm" data-testid={`challenger-${id}`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <div className="text-body font-medium text-ink">{t("pages.rulePolicy.challengerState", { status: challenger.trial.complete ? (challenger.trial.reason ?? "complete") : "in_progress", judgments: challenger.trial.applicableJudgments })}</div>
+            <div className="text-body font-medium text-ink">{t("pages.rulePolicy.challengerState", { status: localizedTrialStatus, judgments: challenger.trial.applicableJudgments })}</div>
             <div className="font-mono text-caption text-ink-4">{challenger.ruleLineageId}</div>
           </div>
           <span className="inline-flex items-center rounded-full border border-amber/30 bg-amber/10 px-2.5 py-0.5 text-caption font-medium text-amber">{t("pages.rulePolicy.notLiveYet")}</span>
@@ -1073,15 +1075,16 @@ export function RulePolicyGovernancePanel({ read, showOverview = true }: { read:
             <span>{t("pages.rulePolicy.currentEnforcement", { value: enforcementText(challenger.currentLive?.enforcement ?? challenger.enforcement) })}</span>
             <span>{challenger.suggestedEnforcement != null && t("pages.rulePolicy.suggestedEnforcement", { value: enforcementText(challenger.suggestedEnforcement) })}</span>
           </div>
-          {challenger.ruleDiff != null && <details className="mt-2"><summary className="cursor-pointer text-caption text-gov">{t("pages.rulePolicy.ruleDiffTitle")}</summary><div className="mt-2 space-y-1">{Object.entries(challenger.ruleDiff).map(([field, values]) => {
+          {challenger.ruleDiff != null && <div className="mt-3"><h4 className="text-caption font-medium text-ink">{t("pages.rulePolicy.ruleDiffTitle")}</h4><div className="mt-2 space-y-1">{Object.entries(challenger.ruleDiff).map(([field, values]) => {
             const changed = values.current !== values.proposed;
             return <div key={field} className="grid grid-cols-[10rem_1fr_1fr] gap-2 text-caption"><span className="text-ink-3">{t(`pages.rulePolicy.ruleDiffField.${field}`)}</span><span className="text-ink-3">{values.current}</span><span className={changed ? "text-amber" : "text-ink-3"}>{values.proposed}{changed ? ` · ${t("pages.rulePolicy.ruleDiffChanged")}` : ""}</span></div>;
-          })}</div></details>}
+          })}</div></div>}
         </details>
 
         <div className="mt-3"><EnforcementPicker prefix={`challenger-enforcement-${id}`} value={selected} onChange={(value) => setEnforcement((current) => ({ ...current, [id]: value }))} options={challenger.enforcementOptions} /></div>
-        <input className="mt-2.5 w-full rounded-[6px] border border-line bg-panel px-3 py-1.5 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
-        <div className="mt-3 flex flex-wrap gap-2"><Button disabled={busy || decisionNote === "" || !isLevelOffered(challenger.enforcementOptions, selected.start)} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
+        <input className="mt-2.5 w-full rounded-[6px] border border-line bg-panel px-3 py-1.5 text-caption" placeholder={t("pages.rulePolicy.notePlaceholder")} aria-describedby={`decision-note-hint-${id}`} value={notes[id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} />
+        <p id={`decision-note-hint-${id}`} className="mt-1 text-[11px] text-ink-4">{t("pages.rulePolicy.noteRequiredHint", { defaultValue: "填写决定理由后，才能点击采用或暂不采用。" })}</p>
+        <div className="mt-3 flex flex-wrap gap-2"><Button disabled={busy || decisionNote === "" || !isLevelOffered(challenger.enforcementOptions, selected.start)} aria-describedby={`decision-note-hint-${id}`} data-testid={`approve-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/approve`, { note: decisionNote, enforcement: selected }, "pages.rulePolicy.challengerApproved")}>{t("pages.rulePolicy.approve")}</Button><Button variant="outline" disabled={busy || decisionNote === ""} aria-describedby={`decision-note-hint-${id}`} data-testid={`reject-${id}`} onClick={() => void mutate(`/challenger/${encodeURIComponent(id)}/reject`, { reason: decisionNote }, "pages.rulePolicy.challengerRejected")}>{t("pages.rulePolicy.reject")}</Button></div>
       </article>;
     })}</div>}
 

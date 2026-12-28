@@ -890,6 +890,7 @@ export function ActivationFactCard({
               }`}
               aria-hidden="true"
             />
+            <span className="sr-only">{t("pages.activation.injectionLabel", { defaultValue: "提醒状态" })}</span>
             <span
               className={`text-caption leading-relaxed ${
                 record.promptInjection.status === "injectable"
@@ -968,7 +969,7 @@ export function ActivationFactCard({
                 type="button"
                 onClick={() => { setShowRevisionInput(true); setRevisionText(""); }}
                 data-testid={`activation-revision-open-${record.activationId}`}
-                className={`inline-flex min-h-9 items-center rounded-[6px] border px-3.5 py-1.5 text-caption font-medium transition-colors ${
+                className={`inline-flex min-h-11 items-center rounded-[6px] border px-3.5 py-1.5 text-caption font-medium transition-colors ${
                   record.promptInjection?.status === "oversized" || record.promptInjection?.status === "model_dependent"
                     ? "border-amber/40 bg-amber/10 text-amber hover:bg-amber/15"
                     : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink"
@@ -1369,6 +1370,14 @@ export function ActivationPage() {
       ? null
       : (policyRead.overview?.lineages.find((lineage) => lineage.ruleLineageId === deepLinkRuleLineageId)?.activationId ?? null));
   useEffect(() => {
+    if (loadingState !== "loaded") return;
+    if (deepLinkActivationId !== null || deepLinkRuleLineageId !== null) {
+      setActiveFilter("all");
+      setSearchQuery("");
+    }
+  }, [deepLinkActivationId, deepLinkRuleLineageId, loadingState]);
+
+  useEffect(() => {
     if (resolvedDeepLinkActivationId === null || loadingState !== "loaded") return;
     const card = document.querySelector(
       `[data-testid=${CSS.escape(`activation-card-${resolvedDeepLinkActivationId}`)}]`,
@@ -1471,25 +1480,35 @@ export function ActivationPage() {
   );
   const receiptCoverageNeedsAttention = receiptCoverage !== null && receiptCoverage.validationStatus !== "valid";
 
+  const ATTENTION_INJECTION_STATUSES = new Set([
+    "oversized",
+    "model_dependent",
+    "resolution_failed",
+    "route_unconfirmed",
+    "window_excluded",
+  ]);
   const recordNeedsAttention = (record: ActivationRecord): boolean => (
     record.warning !== undefined
-    || record.promptInjection?.status === "oversized"
-    || record.promptInjection?.status === "model_dependent"
+    || record.legacyDecisionUnknown === true
+    || ATTENTION_INJECTION_STATUSES.has(record.promptInjection?.status ?? "")
     || projectEvaluabilityNotice(record.evaluability, record.action).kind !== "none"
   );
   const needsAttentionRecords = ordinaryActive.filter(recordNeedsAttention);
   const needsAttentionCount = needsAttentionRecords.length;
+  const effectiveFilter = needsAttentionCount > 0 ? activeFilter : "all";
+  const showSearchInput = ordinaryActive.length >= 4 || searchQuery.length > 0;
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const effectiveQuery = showSearchInput ? normalizedQuery : "";
   const visibleOrdinaryActive = ordinaryActive.filter((record) => {
-    if (activeFilter === "attention" && !recordNeedsAttention(record)) return false;
-    if (!normalizedQuery) return true;
+    if (effectiveFilter === "attention" && !recordNeedsAttention(record)) return false;
+    if (!effectiveQuery) return true;
     const entry = principleFor(record.principleId);
     const haystack = [
       record.principleId,
       record.reviewedPromptPreview ?? "",
       entry?.learnedPrinciple.status === "known" ? entry.learnedPrinciple.text : "",
     ].join(" ").toLowerCase();
-    return haystack.includes(normalizedQuery);
+    return haystack.includes(effectiveQuery);
   });
 
   const liveCount = ordinaryActive.length;
@@ -1621,7 +1640,7 @@ export function ActivationPage() {
           <SectionTitle id="section-active">
             {t("pages.activation.sectionActive")}
           </SectionTitle>
-          {ordinaryActive.length >= 4 && (
+          {showSearchInput && (
             <input
               type="search"
               value={searchQuery}
@@ -1635,13 +1654,19 @@ export function ActivationPage() {
         </div>
 
         {ordinaryActive.length > 0 && needsAttentionCount > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2" data-testid="activation-filter-bar">
+          <div
+            className="mt-3 flex flex-wrap items-center gap-2"
+            role="group"
+            aria-label={t("pages.activation.filterLabel", { defaultValue: "筛选规矩" })}
+            data-testid="activation-filter-bar"
+          >
             <button
               type="button"
               onClick={() => setActiveFilter("all")}
+              aria-pressed={effectiveFilter === "all"}
               data-testid="activation-filter-all"
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-caption font-medium transition-colors ${
-                activeFilter === "all"
+                effectiveFilter === "all"
                   ? "border-ink bg-ink text-panel"
                   : "border-line bg-panel text-ink-2 hover:border-line-2 hover:text-ink"
               }`}
@@ -1652,9 +1677,10 @@ export function ActivationPage() {
             <button
               type="button"
               onClick={() => setActiveFilter("attention")}
+              aria-pressed={effectiveFilter === "attention"}
               data-testid="activation-filter-attention"
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-caption font-medium transition-colors ${
-                activeFilter === "attention"
+                effectiveFilter === "attention"
                   ? "border-amber bg-amber/15 text-amber"
                   : "border-line bg-panel text-ink-2 hover:border-amber/40 hover:text-amber"
               }`}
@@ -1684,9 +1710,17 @@ export function ActivationPage() {
               ))}
             </div>
           ) : (
-            <p className="mt-4 text-caption text-ink-3" data-testid="activation-filtered-empty">
-              {t("pages.activation.emptyFiltered", { defaultValue: "当前筛选下没有匹配的规矩。" })}
-            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-3 text-caption text-ink-3" data-testid="activation-filtered-empty">
+              <p>{t("pages.activation.emptyFiltered", { defaultValue: "当前筛选下没有匹配的规矩。" })}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="activation-reset-filters"
+                onClick={() => { setActiveFilter("all"); setSearchQuery(""); }}
+              >
+                {t("pages.activation.resetFilters", { defaultValue: "清除筛选" })}
+              </Button>
+            </div>
           )
         ) : (
           <div className="text-ink-3 text-body leading-relaxed py-2">

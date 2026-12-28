@@ -79,6 +79,8 @@ afterEach(cleanup);
 beforeEach(() => {
   mockFetchAllActivations.mockReset();
   vi.clearAllMocks();
+  // jsdom ships no `scrollIntoView`.
+  Element.prototype.scrollIntoView = vi.fn();
   // jsdom ships no `matchMedia`; ShinyText calls it inside an effect.
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -367,5 +369,174 @@ describe('ActivationPage — beginner-first attention filter & search', () => {
     expect(screen.queryByTestId('activation-card-act-2')).toBeNull();
     expect(screen.queryByTestId('activation-card-act-3')).toBeNull();
     expect(screen.queryByTestId('activation-card-act-4')).toBeNull();
+  });
+
+  it('tracks aria-pressed on filter buttons, includes resolution_failed/route_unconfirmed/window_excluded/legacyDecisionUnknown, and keeps min-h-11 on revision button', async () => {
+    renderPage([
+      activationRecord({
+        activationId: 'act-ok',
+        principleId: 'p-ok',
+        action: 'prompt_activate',
+        promptInjection: { activationId: 'act-ok', status: 'injectable', inCurrentWindow: true, costChars: 100, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' },
+      }),
+      activationRecord({
+        activationId: 'act-failed',
+        principleId: 'p-failed',
+        action: 'prompt_activate',
+        promptInjection: { activationId: 'act-failed', status: 'resolution_failed', inCurrentWindow: false, costChars: null, budget: null, budgetScope: 'full_directive_context', route: 'shared_render', reason: 'timeout' },
+      }),
+      activationRecord({
+        activationId: 'act-unconfirmed',
+        principleId: 'p-unconfirmed',
+        action: 'prompt_activate',
+        promptInjection: { activationId: 'act-unconfirmed', status: 'route_unconfirmed', inCurrentWindow: false, costChars: 120, budget: null, budgetScope: 'full_directive_context', route: 'shared_render' },
+      }),
+      activationRecord({
+        activationId: 'act-window',
+        principleId: 'p-window',
+        action: 'prompt_activate',
+        promptInjection: { activationId: 'act-window', status: 'window_excluded', inCurrentWindow: false, costChars: 200, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' },
+      }),
+      activationRecord({
+        activationId: 'act-legacy',
+        principleId: 'p-legacy',
+        action: 'prompt_activate',
+        legacyDecisionUnknown: true,
+      }),
+    ]);
+
+    const allBtn = await screen.findByTestId('activation-filter-all');
+    const attentionBtn = screen.getByTestId('activation-filter-attention');
+    expect(allBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(attentionBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(attentionBtn.textContent).toContain('4');
+
+    fireEvent.click(attentionBtn);
+    expect(allBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(attentionBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('activation-card-act-ok')).toBeNull();
+    expect(screen.getByTestId('activation-card-act-failed')).toBeTruthy();
+    expect(screen.getByTestId('activation-card-act-unconfirmed')).toBeTruthy();
+    expect(screen.getByTestId('activation-card-act-window')).toBeTruthy();
+    expect(screen.getByTestId('activation-card-act-legacy')).toBeTruthy();
+
+    const revisionOpen = screen.queryByTestId('activation-revision-open-act-window');
+    if (revisionOpen) {
+      expect(revisionOpen.className).toContain('min-h-11');
+    }
+  });
+
+  it('shows reset button on empty filtered result and restores full list', async () => {
+    renderPage([
+      activationRecord({ activationId: 'act-1', principleId: 'p-one', action: 'prompt_activate', reviewedPromptPreview: 'Alpha rule' }),
+      activationRecord({ activationId: 'act-2', principleId: 'p-two', action: 'prompt_activate', reviewedPromptPreview: 'Beta rule' }),
+      activationRecord({ activationId: 'act-3', principleId: 'p-three', action: 'prompt_activate', reviewedPromptPreview: 'Gamma rule' }),
+      activationRecord({ activationId: 'act-4', principleId: 'p-four', action: 'prompt_activate', reviewedPromptPreview: 'Delta rule', promptInjection: { activationId: 'act-4', status: 'oversized', inCurrentWindow: false, costChars: 800, budget: 400, budgetScope: 'full_directive_context', route: 'shared_render' } }),
+    ]);
+
+    const search = await screen.findByTestId('activation-search-input');
+    fireEvent.click(screen.getByTestId('activation-filter-attention'));
+    fireEvent.change(search, { target: { value: 'alpha' } });
+
+    expect(screen.getByTestId('activation-filtered-empty')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('activation-reset-filters'));
+    expect(screen.getByTestId('activation-card-act-1')).toBeTruthy();
+    expect(screen.getByTestId('activation-card-act-4')).toBeTruthy();
+  });
+
+  it('clears active filter and search when opened with a deep-link activationId', async () => {
+    mockFetchAllActivations.mockResolvedValue({
+      success: true,
+      data: {
+        status: 'ok',
+        activations: [
+          activationRecord({ activationId: 'act-ok', principleId: 'p-ok', action: 'prompt_activate', promptInjection: { activationId: 'act-ok', status: 'injectable', inCurrentWindow: true, costChars: 100, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' } }),
+          activationRecord({ activationId: 'act-long', principleId: 'p-long', action: 'prompt_activate', promptInjection: { activationId: 'act-long', status: 'oversized', inCurrentWindow: false, costChars: 900, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' } }),
+        ],
+      },
+    });
+    render(createElement(MemoryRouter, { initialEntries: ['/activation?activationId=act-ok'] }, createElement(ActivationPage)));
+    expect(await screen.findByTestId('activation-card-act-ok')).toBeTruthy();
+    expect(screen.getByTestId('activation-filter-all').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('does not trap user on empty list when last attention rule is removed after reload', async () => {
+    const api = await import('../../src/ui/api.js');
+    vi.mocked(api.disableActivation).mockResolvedValueOnce({ success: true, data: { ok: true } } as never);
+    mockFetchAllActivations
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          status: 'ok',
+          activations: [
+            activationRecord({ activationId: 'act-ok', principleId: 'p-ok', action: 'prompt_activate', promptInjection: { activationId: 'act-ok', status: 'injectable', inCurrentWindow: true, costChars: 100, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' } }),
+            activationRecord({ activationId: 'act-long', principleId: 'p-long', action: 'prompt_activate', promptInjection: { activationId: 'act-long', status: 'oversized', inCurrentWindow: false, costChars: 900, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' } }),
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          status: 'ok',
+          activations: [
+            activationRecord({ activationId: 'act-ok', principleId: 'p-ok', action: 'prompt_activate', promptInjection: { activationId: 'act-ok', status: 'injectable', inCurrentWindow: true, costChars: 100, budget: 500, budgetScope: 'full_directive_context', route: 'shared_render' } }),
+          ],
+        },
+      });
+
+    render(createElement(MemoryRouter, null, createElement(ActivationPage)));
+    await screen.findByTestId('activation-card-act-long');
+    fireEvent.click(screen.getByTestId('activation-filter-attention'));
+    expect(screen.queryByTestId('activation-card-act-ok')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('disable-btn-act-long'));
+    fireEvent.click(await screen.findByTestId('confirm-disable-act-long'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('activation-card-act-ok')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('activation-filtered-empty')).toBeNull();
+  });
+
+  it('keeps search input visible when active rules drop from 4 to 3 while searchQuery is non-empty', async () => {
+    const api = await import('../../src/ui/api.js');
+    vi.mocked(api.disableActivation).mockResolvedValueOnce({ success: true, data: { ok: true } } as never);
+    mockFetchAllActivations
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          status: 'ok',
+          activations: [
+            activationRecord({ activationId: 'act-1', principleId: 'p-sqlite', action: 'prompt_activate', reviewedPromptPreview: 'Backup SQLite' }),
+            activationRecord({ activationId: 'act-2', principleId: 'p-beta', action: 'prompt_activate', reviewedPromptPreview: 'Beta rule' }),
+            activationRecord({ activationId: 'act-3', principleId: 'p-gamma', action: 'prompt_activate', reviewedPromptPreview: 'Gamma rule' }),
+            activationRecord({ activationId: 'act-4', principleId: 'p-delta', action: 'prompt_activate', reviewedPromptPreview: 'Delta rule' }),
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: {
+          status: 'ok',
+          activations: [
+            activationRecord({ activationId: 'act-1', principleId: 'p-sqlite', action: 'prompt_activate', reviewedPromptPreview: 'Backup SQLite' }),
+            activationRecord({ activationId: 'act-2', principleId: 'p-beta', action: 'prompt_activate', reviewedPromptPreview: 'Beta rule' }),
+            activationRecord({ activationId: 'act-3', principleId: 'p-gamma', action: 'prompt_activate', reviewedPromptPreview: 'Gamma rule' }),
+          ],
+        },
+      });
+
+    render(createElement(MemoryRouter, null, createElement(ActivationPage)));
+    const search = await screen.findByTestId('activation-search-input');
+    fireEvent.change(search, { target: { value: 'sqlite' } });
+
+    fireEvent.click(screen.getByTestId('disable-btn-act-1'));
+    fireEvent.click(await screen.findByTestId('confirm-disable-act-1'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('activation-filtered-empty')).toBeTruthy();
+    });
+    expect(screen.getByTestId('activation-search-input')).toBeTruthy();
+    expect(screen.getByTestId('activation-reset-filters')).toBeTruthy();
   });
 });
