@@ -280,3 +280,77 @@ describe('pickDiagnosticianCandidate host scope — crash recovery (SqliteTaskSt
     await expect(pickDiagnosticianCandidate(world.port, 10, NOW, 'codex')).resolves.toMatchObject({ taskId: 'cx-crashed' });
   });
 });
+
+describe('shared SQLite ledger — per-consumer cursor progress', () => {
+  let dir: string;
+  let cx: RuntimeStateManager;
+  let wb: RuntimeStateManager;
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'pd-cursor-consumers-'));
+    cx = new RuntimeStateManager({ workspaceDir: dir });
+    wb = new RuntimeStateManager({ workspaceDir: dir });
+    await cx.initialize();
+    await wb.initialize();
+  });
+  afterEach(async () => {
+    await wb.close();
+    await cx.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function seed(taskId: string, hostKind: Host, { status, blocked }: { status: 'pending' | 'retry_wait'; blocked?: boolean }) {
+    await cx.createTask({
+      taskId, taskKind: 'diagnostician', status, attemptCount: status === 'retry_wait' ? 1 : 0, maxAttempts: 3,
+      inputRef: 'pain_' + taskId,
+      diagnosticJson: blocked
+        ? JSON.stringify({ hostKind, source: 'mcp_agent_assisted', recovery: { state: 'ready_for_diagnosis' } })
+        : diagnosticJson(hostKind),
+    });
+  }
+
+  async function claim(manager: RuntimeStateManager, host?: 'codex' | 'workbuddy') {
+    const task = await pickDiagnosticianCandidate(manager, 1, NOW, host);
+    if (!task) return null;
+    const lease = await manager.acquireLeaseDetailed({ taskId: task.taskId, owner: host ?? 'openclaw', runtimeKind: 'test-double' });
+    expect(lease.leaseGeneration).toBe(1);
+    // The claim and its run are visible to the other connection.
+    expect(await (manager === cx ? wb : cx).getRun(lease.runId)).toMatchObject({ taskId: task.taskId });
+    return task;
+  }
+
+  it('one retry-only stream cannot starve retries in another stream with both classes eligible', async () => {
+    for (let n = 0; n < 4; n++) {
+      await seed('cx-r' + n, 'codex', { status: 'retry_wait' });
+      await seed('wb-r' + n, 'workbuddy', { status: 'retry_wait' });
+      await seed('wb-p' + n, 'workbuddy', { status: 'pending' });
+    }
+    const selected = [];
+    for (let n = 0; n < 4; n++) {
+      expect((await claim(cx, 'codex'))?.status).toBe('retry_wait');
+      selected.push((await claim(wb, 'workbuddy'))?.status);
+    }
+    expect(selected).toEqual(['retry_wait', 'pending', 'retry_wait', 'pending']);
+  });
+
+  it.each(['pending', 'retry_wait'] as const)('each host reaches its own eligible %s after two blocked pages', async (status) => {
+    // One host's candidates precede all of the other's, so sharing the same
+    // continuation can either skip the first set entirely or reset the second.
+    for (const [prefix, host] of [['A', 'codex'], ['B', 'workbuddy']] as const) {
+      await seed(prefix + '0', host, { status, blocked: true });
+      await seed(prefix + '1', host, { status, blocked: true });
+      await seed(prefix + '2', host, { status });
+    }
+    expect(await claim(cx, 'codex')).toBeNull();
+    expect(await claim(wb, 'workbuddy')).toBeNull();
+    expect((await claim(cx, 'codex'))?.taskId).toBe('A2');
+    expect((await claim(wb, 'workbuddy'))?.taskId).toBe('B2');
+  });
+
+  it('retains the existing neutral rotation and does not limit it to one host', async () => {
+    await seed('cx-due', 'codex', { status: 'retry_wait' });
+    await seed('wb-pending', 'workbuddy', { status: 'pending' });
+    await cx.setDiagnosticianServiceCursor('diagnostician-fair-share', { lastUpdatedAt: NOW, lastTaskId: 'retry_wait' });
+    expect((await claim(cx))?.taskId).toBe('wb-pending');
+    expect((await claim(cx))?.taskId).toBe('cx-due');
+  });
+});

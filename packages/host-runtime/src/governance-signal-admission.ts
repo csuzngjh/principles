@@ -32,7 +32,7 @@
  * non-signals write NOTHING here (SPEC §18 scenario 6).
  */
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import {
   collectSync,
@@ -844,17 +844,70 @@ function insertTerminalCorrectionMarker(args: {
   });
 }
 
-/**
- * §5.1.1: persist the RECOVERABLE wait. Only the necessary source references
- * survive — native trigger identity, first observation time, reason, attempt
- * count, next check and deadline. The trigger TEXT is deliberately NOT stored:
- * re-evaluation reads it from the durable observation once the host proves
- * the identity mapping (D6: nothing a later stage could mistake for evidence).
- */
+// The text of an observation is only a bounded preview, not a second copy of
+// the live input. Save the original keyword identities and offsets, NEVER the
+// collector's evidence/excerpt. A wait is not a semantic verdict.
+type AdmissionDetection = Pick<CorrectionDetectionResult, 'ruleVersion' | 'storeRevision'> & {
+  output: Pick<SignalCollectorOutput, 'matchedPrecision' | 'matchedTerms' | 'candidates'>;
+};
+
+// Some seed-only stores use the literal term as an identity. Even there the
+// wait row holds only an opaque key, never a second copy of the user's words.
+function waitingCueKey(id: string): string {
+  return createHash('sha256').update(id).digest('hex');
+}
+
+function activeWaitingCueIndex(store: UnifiedKeywordStore) {
+  return new Map(Object.entries(store.terms).map(([term, kw]) => {
+    const id = kw.cueId ?? term;
+    return [waitingCueKey(id), { term, id }] as const;
+  }));
+}
+
+function waitingCueFacts(detection: AdmissionDetection, store: UnifiedKeywordStore) {
+  return {
+    storeRevision: detection.storeRevision,
+    cueIds: detection.output.matchedTerms.map(term => waitingCueKey(store.terms[term]?.cueId ?? term)),
+    matches: detection.output.candidates?.find(c => c.targetId === CORRECTION_CUE_TARGET_ID)?.matches
+      .map(({ cueId, start, end }) => ({ cueId: waitingCueKey(cueId), start, end })) ?? [],
+  };
+}
+
+// Never transfer a hit to a new cue with the same spelling. An unrelated
+// dictionary revision does not invalidate the original scan or its attribution.
+function readWaitingDetection(row: Record<string, unknown>, active: ReturnType<typeof activeWaitingCueIndex>): AdmissionDetection | undefined {
+  const payload: unknown = JSON.parse(String(rowField(row, 'task_payload_json')));
+  if (!isRecord(payload) || !Object.hasOwn(payload, 'cues')) return undefined; // existing wait without a scan
+  const { cues } = payload;
+  const ruleVersion = rowField(row, 'rule_version');
+  if (!isRecord(cues) || typeof ruleVersion !== 'number' || !Number.isSafeInteger(ruleVersion)
+      || typeof cues.storeRevision !== 'number' || !Number.isSafeInteger(cues.storeRevision)
+      || !Array.isArray(cues.cueIds) || !cues.cueIds.every((id: unknown) => typeof id === 'string')
+      || !Array.isArray(cues.matches)) throw new Error('invalid_waiting_cue_facts');
+  const matchedTerms = cues.cueIds.flatMap((id: string) => {
+    const cue = active.get(id);
+    return cue ? [cue.term] : [];
+  });
+  const ids = new Set<string>(cues.cueIds);
+  const matches = cues.matches.flatMap((m: unknown) => {
+    if (!isRecord(m) || typeof m.cueId !== 'string' || !ids.has(m.cueId)
+        || typeof m.start !== 'number' || !Number.isSafeInteger(m.start) || m.start < 0
+        || typeof m.end !== 'number' || !Number.isSafeInteger(m.end) || m.end <= m.start)
+      throw new Error('invalid_waiting_cue_match');
+    const cue = active.get(m.cueId);
+    return cue ? [{ cueId: cue.id, start: m.start, end: m.end }] : [];
+  });
+  return { ruleVersion, storeRevision: cues.storeRevision, output: {
+    matchedPrecision: matchedTerms.length ? 'ambiguous' : null, matchedTerms,
+    candidates: [{ targetId: CORRECTION_CUE_TARGET_ID, matches }],
+  } };
+}
+
 function insertAwaitingEvidenceMarker(args: {
   db: Database.Database;
   candidate: GovernanceCorrectionCandidate;
   ruleVersion: number | null;
+  cues?: ReturnType<typeof waitingCueFacts>;
   nowIso: string;
 }): void {
   const {nativeTriggerKey} = args.candidate;
@@ -867,7 +920,7 @@ function insertAwaitingEvidenceMarker(args: {
     .run(args.candidate.hostKind, args.candidate.logicalObservationKey, args.candidate.rolloutIdentity, args.candidate.rootSessionId,
       nativeTriggerKey,
       args.ruleVersion, AWAITING_EVIDENCE_REASON,
-      JSON.stringify({ kind: 'awaiting_evidence', reason: AWAITING_EVIDENCE_REASON }),
+      JSON.stringify({ kind: 'awaiting_evidence', reason: AWAITING_EVIDENCE_REASON, cues: args.cues }),
       args.nowIso, args.nowIso,
       args.nowIso,
       new Date(Date.parse(args.nowIso) + AWAITING_EVIDENCE_RECHECK_MS).toISOString(),
@@ -887,10 +940,9 @@ function keepAwaitingEvidenceMarker(args: {
   nowIso: string;
 }): void {
   const { changes } = args.db.prepare(`UPDATE governance_signal_admissions
-    SET reason = ?, task_payload_json = ?, wait_attempts = wait_attempts + 1, wait_next_check_at = ?, updated_at = ?
+    SET reason = ?, wait_attempts = wait_attempts + 1, wait_next_check_at = ?, updated_at = ?
     WHERE logical_observation_key = ? AND decision = 'awaiting_evidence'`)
     .run(AWAITING_EVIDENCE_REASON,
-      JSON.stringify({ kind: 'awaiting_evidence', reason: AWAITING_EVIDENCE_REASON }),
       new Date(Date.parse(args.nowIso) + AWAITING_EVIDENCE_RECHECK_MS).toISOString(),
       args.nowIso, args.candidate.logicalObservationKey);
   if (changes !== 1) throw new Error('awaiting_marker_cas_lost');
@@ -964,7 +1016,7 @@ export type CueFeedbackNote =
 /** The detection facts of the fixed correction target, exactly as this scan produced them. */
 function cueDetectionFactsFor(
   candidate: GovernanceCorrectionCandidate,
-  detection: CorrectionDetectionResult,
+  detection: AdmissionDetection,
 ): CueDetectionFacts | null {
   const matches = detection.output.candidates?.find((entry) => entry.targetId === CORRECTION_CUE_TARGET_ID)?.matches;
   if (matches === undefined) return null;
@@ -986,7 +1038,7 @@ function cueDetectionFactsFor(
 function recordCueDetectionAtPending(args: {
   workspaceDir: string;
   candidate: GovernanceCorrectionCandidate;
-  detection: CorrectionDetectionResult;
+  detection: AdmissionDetection;
   nowIso: string;
   onDegradation?: (code: string, message: string) => void;
 }): void {
@@ -1038,7 +1090,7 @@ interface AdmitCorrectionArgs {
    * validating the native event (§6.1). Internal only: the public admission API
    * never accepts detection results from a payload.
    */
-  presetDetection?: CorrectionDetectionResult;
+  presetDetection?: AdmissionDetection;
   onDegradation?: (code: string, message: string) => void;
   /** Set only by `resumeAwaitingEvidenceAdmissions`: convert the durable wait row in place. */
   markerMode?: MarkerWriteMode;
@@ -1152,7 +1204,8 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
       // (its user record landed, the corrected behaviour did not) keeps its row.
       if (candidate.awaitEvidence === true && candidate.nativeTriggerKey !== undefined
           && ingressDecision.action === 'observation_only' && ingressEvidence.length === 0) {
-        if (markerMode === undefined) insertAwaitingEvidenceMarker({ db, candidate, ruleVersion: detection?.ruleVersion ?? null, nowIso });
+        if (markerMode === undefined) insertAwaitingEvidenceMarker({ db, candidate, ruleVersion: detection?.ruleVersion ?? null, nowIso,
+          ...(presetDetection && keywordStore ? { cues: waitingCueFacts(presetDetection, keywordStore) } : {}) });
         else keepAwaitingEvidenceMarker({ db, candidate, nowIso });
         return {
           disposition: 'awaiting_evidence', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey,
@@ -1305,7 +1358,7 @@ interface AdmitOneArgs {
   keywordStore?: UnifiedKeywordStore;
   onDegradation?: (code: string, message: string) => void;
   trustedWorkbuddyLive?: boolean;
-  presetDetection?: CorrectionDetectionResult;
+  presetDetection?: AdmissionDetection;
   markerMode?: MarkerWriteMode;
 }
 
@@ -1434,7 +1487,7 @@ export type AdmitGovernanceSignalsResult =
 function admitGovernanceSignalsInternal(
   input: AdmitGovernanceSignalsInput,
   trustedWorkbuddyLive = false,
-  presetDetection?: CorrectionDetectionResult,
+  presetDetection?: AdmissionDetection,
 ): AdmitGovernanceSignalsResult {
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
   if (!('db' in opened)) return opened;
@@ -2523,6 +2576,7 @@ export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceIn
   const result: ResumeAccumulator = { ok: true, examined: 0, converted: 0, expired: 0, terminated: 0, stillWaiting: 0, reasons: reasonCounts };
   const countReason = (reason: string): void => { reasonCounts[reason] = (reasonCounts[reason] ?? 0) + 1; };
   const keywordStore = input.keywordStore ?? resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
+  let activeCues: ReturnType<typeof activeWaitingCueIndex> | undefined;
   try {
     const rows = input.nativeTriggerPrefix === undefined
       ? db.prepare(`SELECT * FROM governance_signal_admissions WHERE decision = 'awaiting_evidence' AND host_kind = ? ORDER BY wait_next_check_at, id LIMIT ?`).all(input.hostKind, limit * 4)
@@ -2607,8 +2661,10 @@ export function resumeAwaitingEvidenceAdmissions(input: ResumeAwaitingEvidenceIn
               .run(canonical.logicalObservationKey, canonical.rolloutIdentity, canonical.rootSessionId, canonical.logicalObservationKey, nowIso, key);
             if (changes !== 1) throw new WaitCasLost();
           }
+          const originalDetection = readWaitingDetection(raw, activeCues ??= activeWaitingCueIndex(keywordStore));
           const outcome = admitOne({
             db, workspaceDir, now, nowIso, keywordStore, trustedWorkbuddyLive: true, markerMode: 'convert-awaiting',
+            ...(originalDetection ? { presetDetection: originalDetection } : {}),
             ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
             candidate: canonical,
           });

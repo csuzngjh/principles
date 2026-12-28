@@ -1858,7 +1858,10 @@ describe('SqliteContextAssembler — promoted evidence window', () => {
     } finally { cleanupFixture(f); }
   });
 
-  it('keeps transcript-shaped tool facts (command/stdout/exitCode)', async () => {
+  it.each([
+    { stdout: 'clean tree', stderr: null },
+    { stdout: null, stderr: null, output: 'clean tree' },
+  ])('keeps transcript-shaped command, output, and exitCode: %j', async (streams) => {
     // The Codex transcript replay writes a different tool-facts shape than the
     // live hook ({command, stdout, stderr, exitCode} vs {params, result}).
     // This is the normal Codex path, so its command/output must survive.
@@ -1871,7 +1874,7 @@ describe('SqliteContextAssembler — promoted evidence window', () => {
           sourceOrder: 2,
           observedAt: '2026-11-11T01:00:01.000Z',
           toolFactsJson: JSON.stringify({
-            facts: { toolName: 'exec', exitCode: 0, command: ['git', 'status'], stdout: 'clean tree', stderr: null },
+            facts: { toolName: 'exec', exitCode: 0, command: ['git', 'status'], ...streams },
           }),
         },
         { kind: 'user_turn', visibleText: 'trigger', sourceOrder: 3, observedAt: '2026-11-11T01:00:02.000Z' },

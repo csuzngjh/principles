@@ -27,12 +27,14 @@ import {
   parseWorkbuddyNativeTriggerKey,
   readGovernanceAdmissionCounts,
   recordConversationIngestionConsent,
+  resolveSharedCorrectionKeywordStoreForDetection,
   resumeAwaitingEvidenceAdmissions,
   runSourceRevocationSweep,
   runStage2CorrectionCycle,
   AWAITING_EVIDENCE_DEADLINE_MS,
   type SignalLlmClassifier,
 } from '@principles/host-runtime';
+import { ingestWorkbuddyConversation } from '../src/ingestion/ingestion.js';
 import { runEntry } from './helpers/hook-runner.js';
 import { cleanupTempDirs, fixturePayload, makeGovernance, makeHome, makeProjectDir, makeStateDb, makeTrajectory } from './helpers/workbench.js';
 import { runWorkbuddyWorkspaceWorkerCycle, type WorkbuddyWorkerCycleResult } from '../src/worker/workspace-worker.js';
@@ -182,7 +184,7 @@ describe('WB-1 · live correction → evidence wait → Stop proof → Stage-2 �
     expect(marker.canonical_pain_id).toBeNull();
     expect(marker.diagnostician_task_id).toBeNull();
     // Necessary source references only — the trigger text is NOT stored (D6):
-    // re-evaluation reads it from the durable observation, never from here.
+    // only derived cue identities/positions supplement the durable observation preview.
     expect(String(marker.task_payload_json)).not.toContain(CORRECTION);
     const deadline = Date.parse(String(marker.wait_deadline_at));
     expect(deadline - Date.parse(String(marker.created_at))).toBe(AWAITING_EVIDENCE_DEADLINE_MS);
@@ -285,6 +287,78 @@ describe('WB-1 · live correction → evidence wait → Stop proof → Stage-2 �
     const markers = rows(world.workspace, 'SELECT decision FROM governance_signal_admissions');
     expect(markers).toHaveLength(1);
     expect(markers[0]!.decision).toBe('pending_llm_review');
+  });
+});
+
+describe('WB-1 · a bounded observation preview must not discard a live correction', () => {
+  const filler = '记录背景'.repeat(61);
+  const tail = 'tail-private-marker';
+  for (const [position, text] of [
+    ['early', CORRECTION + filler + tail],
+    ['late', filler + CORRECTION + tail],
+  ] as const) {
+    it.each(['live-first', 'evidence-first'] as const)(position + ' cue, %s: exactly one pending review without extra source text', order => {
+      const world = makeWorld();
+      if (order === 'live-first') {
+        expect(liveSubmit(world, { prompt: text }).status).toBe(0);
+        const waiting = rows(world.workspace, 'SELECT decision, task_payload_json FROM governance_signal_admissions')[0]!;
+        expect(waiting.decision).toBe('awaiting_evidence');
+        expect(String(waiting.task_payload_json)).not.toContain(filler.slice(0, 8));
+        expect(String(waiting.task_payload_json)).not.toContain('这是错的');
+        expect(String(waiting.task_payload_json)).not.toContain(tail);
+      }
+      writeTurn(world, { userText: text });
+      expect(stopHook(world).status).toBe(0);
+      expect(liveSubmit(world, { prompt: text }).status).toBe(0);
+      expect(stopHook(world).status).toBe(0);
+      const markers = rows(world.workspace, 'SELECT decision, task_payload_json FROM governance_signal_admissions');
+      expect(markers).toHaveLength(1);
+      expect(markers[0]!.decision).toBe('pending_llm_review');
+      expect(JSON.parse(String(markers[0]!.task_payload_json)).trigger.matchedTerms).toContain('这是错的');
+      expect(String(markers[0]!.task_payload_json)).not.toContain(tail);
+      const preview = listObservations(world).find(r => r.kind === 'user_turn')?.visibleText;
+      expect(preview).toContain('___TRUNCATED___');
+      expect(preview).not.toContain(tail);
+      expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
+    });
+  }
+
+  it('long ordinary text creates no wait, no review and no pain', () => {
+    const world = makeWorld();
+    const prompt = filler + tail;
+    expect(liveSubmit(world, { prompt }).status).toBe(0);
+    writeTurn(world, { userText: prompt });
+    expect(stopHook(world).status).toBe(0);
+    expect(rows(world.workspace, 'SELECT * FROM governance_signal_admissions')).toHaveLength(0);
+  });
+
+  it.each([true, false])('lexicon revision changes: only the original still-active cue may resume (replaced=%s)', replaced => {
+    const world = makeWorld();
+    const term = '这是错的';
+    const text = filler + term;
+    expect(liveSubmit(world, { prompt: text }).status).toBe(0);
+    writeTurn(world, { userText: text });
+    const ingestion = ingestWorkbuddyConversation({
+      workspaceDir: world.workspace, home: world.home, rawPayload: world.stop,
+      sessionId: SESSION_ID, ingestionEnabled: true,
+    });
+    expect(ingestion.status).toBe('ingested');
+    const previous = resolveSharedCorrectionKeywordStoreForDetection(world.workspace);
+    const original = previous.terms[term]!;
+    const resolved = resumeAwaitingEvidenceAdmissions({
+      workspaceDir: world.workspace, hostKind: 'workbuddy', evidenceArrived: true,
+      keywordStore: { version: previous.version + 1, terms: {
+        [term]: replaced ? { ...original, cueId: 'different-cue-instance' } : original,
+      } },
+    });
+    if (replaced) {
+      expect(resolved).toMatchObject({ ok: true, converted: 0, terminated: 1 });
+      expect(rows(world.workspace, 'SELECT decision, reason FROM governance_signal_admissions'))
+        .toEqual([{ decision: 'abandoned', reason: 'not_a_signal' }]);
+    } else {
+      expect(resolved).toMatchObject({ ok: true, converted: 1, terminated: 0 });
+      expect(rows(world.workspace, 'SELECT decision FROM governance_signal_admissions')).toEqual(PENDING);
+    }
   });
 });
 

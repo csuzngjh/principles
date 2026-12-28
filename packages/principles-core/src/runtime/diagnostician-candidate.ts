@@ -4,10 +4,9 @@
  *
  * Extracted verbatim from the Codex worker so the Codex worker and OpenClaw's
  * L3 automatic execution pick from ONE implementation instead of two copies.
- * The fair-share cursor keeps living in the existing `reconciliation_cursor`
- * authority — no new table, no new column, no new parameter. Only the scope KEY
- * became host-neutral (`diagnostician-fair-share`), which changes one rotation
- * starting point and no task data (rollback = restore the old key).
+ * Both cursors live in the existing reconciliation_cursor table. A cursor
+ * belongs to the candidate stream it advances: host-specific consumers keep
+ * separate progress, while the host-neutral consumer retains its existing keys.
  */
 import { missingBehaviorProof } from './behavior-target-provenance.js';
 import { DIAGNOSIS_HELD_RECOVERY_STATES } from './pain-admission-disposition.js';
@@ -61,6 +60,8 @@ export async function pickDiagnosticianCandidate(
   // target evidence; only the explicit waiting state is worker-reconciled.
   // Legacy ready rows stay immutable, but must not head-block later work.
   // Scan at most one additional page per class, resuming on later cycles.
+  const cursorScope = (base: string) => hostKind === undefined ? base : `${base}:${hostKind}`;
+  const fairShareScope = cursorScope(DIAGNOSTICIAN_FAIR_SHARE_SCOPE);
   const nowMs = Date.now();
   async function eligible(status: 'pending' | 'retry_wait'): Promise<TaskRecord | undefined> {
     const page = (afterCursor?: { updatedAt: string; taskId: string }) => stateManager.listTasks({
@@ -76,7 +77,7 @@ export async function pickDiagnosticianCandidate(
     const match = first.find(usable);
     const end = first.at(-1);
     if (match || !end || first.length < limit || !first.some(blocked)) return match;
-    const scope = 'diagnostician-proof-scan:' + status;
+    const scope = cursorScope('diagnostician-proof-scan:' + status);
     const cursor = await stateManager.getDiagnosticianServiceCursor(scope);
     const next = await page(cursor?.lastUpdatedAt
       ? { updatedAt: cursor.lastUpdatedAt, taskId: cursor.lastTaskId }
@@ -92,16 +93,16 @@ export async function pickDiagnosticianCandidate(
   const retryTask = await eligible('retry_wait') ?? null;
   if (pendingTask === undefined && retryTask === null) return null;
   if (retryTask === null) {
-    await stateManager.setDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE, { lastUpdatedAt: nowIso, lastTaskId: 'pending' });
+    await stateManager.setDiagnosticianServiceCursor(fairShareScope, { lastUpdatedAt: nowIso, lastTaskId: 'pending' });
     return pendingTask ?? null;
   }
   if (pendingTask === undefined) {
-    await stateManager.setDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE, { lastUpdatedAt: nowIso, lastTaskId: 'retry_wait' });
+    await stateManager.setDiagnosticianServiceCursor(fairShareScope, { lastUpdatedAt: nowIso, lastTaskId: 'retry_wait' });
     return retryTask;
   }
-  const cursor = await stateManager.getDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE);
+  const cursor = await stateManager.getDiagnosticianServiceCursor(fairShareScope);
   const serveRetryFirst = cursor?.lastTaskId !== 'retry_wait';
   const servedClass = serveRetryFirst ? 'retry_wait' : 'pending';
-  await stateManager.setDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE, { lastUpdatedAt: nowIso, lastTaskId: servedClass });
+  await stateManager.setDiagnosticianServiceCursor(fairShareScope, { lastUpdatedAt: nowIso, lastTaskId: servedClass });
   return serveRetryFirst ? retryTask : pendingTask;
 }

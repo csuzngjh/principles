@@ -403,6 +403,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
         const command = own(item, 'command');
         const stdout = own(item, 'stdout');
         const stderr = own(item, 'stderr');
+        const combined = own(item, 'aggregated_output');
         context.observations.push({
           ...observationBase(context, turnId),
           kind: 'tool_call',
@@ -418,6 +419,10 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
             command: Array.isArray(command) ? command.filter((part): part is string => typeof part === 'string').slice(0, 8) : null,
             stdout: typeof stdout === 'string' ? stdout : null,
             stderr: typeof stderr === 'string' ? stderr : null,
+            // A merged native stream has no truthful stdout/stderr attribution.
+            // Keep it once, only when neither explicit stream was supplied.
+            ...(typeof stdout !== 'string' && typeof stderr !== 'string' && typeof combined === 'string'
+              ? { output: combined } : {}),
           },
           source: 'transcript',
           completeness: 'complete',

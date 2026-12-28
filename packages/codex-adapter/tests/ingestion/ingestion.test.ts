@@ -474,12 +474,22 @@ describe('v0.167.0-alpha.4.1 real fixture (2026-11-13 verified envelope extensio
     expect(listed.observations.map(row => row.kind).sort()).toEqual(['assistant_turn','tool_call','user_turn']);
   });
 
-  it('imports the sanitized 0.180.0-alpha.5.1 records: custom tool call + token usage record add no noise and no borrowed identity', () => {
+  it.each([
+    { label: 'native combined output', streams: {}, expected: { stdout: null, stderr: null, output: 'probe' } },
+    { label: 'explicit streams take precedence', streams: { stdout: 'out', stderr: 'err' }, expected: { stdout: 'out', stderr: 'err' } },
+    { label: 'missing output', streams: { aggregated_output: null }, expected: { stdout: null, stderr: null } },
+  ])('imports the sanitized 0.180.0-alpha.5.1 records without borrowed identity: $label', ({ streams, expected }) => {
     // Desktop probe 2026-12-28 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.2).
     // Versus 0.178 the governance item shapes are unchanged; the model-level
     // call became `custom_tool_call name="exec"` and a top-level
     // `token_usage_record` appeared. Both must pass through silently.
     fs.copyFileSync(fs.realpathSync(new URL('transcripts/v0.180.0-alpha.5.1-visible.jsonl', FIXTURES)), transcriptPath);
+    if (Object.keys(streams).length > 0) {
+      const records = fs.readFileSync(transcriptPath, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+      const command = records.find((record) => record.payload?.item?.type === 'CommandExecution');
+      Object.assign(command.payload.item, streams);
+      fs.writeFileSync(transcriptPath, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    }
     remapRecordTimestampsToFreshTime(transcriptPath);
     // The live UserPromptSubmit lands FIRST (before Stop) and has no transcript
     // position yet; the later transcript must enrich that same row with its
@@ -509,6 +519,17 @@ describe('v0.167.0-alpha.4.1 real fixture (2026-11-13 verified envelope extensio
     expect(tool?.toolUseId).toBe('exec-0b21621e-0000-4000-8000-0000000000a4');
     // The model-level `call_<hex>` id is a different id space: nothing is borrowed.
     expect(tool?.transcriptToolCallId).toBeNull();
+    const readFacts = (json: string | null | undefined) => JSON.parse(json ?? 'null')?.facts;
+    const facts = readFacts(tool?.sanitizedToolFactsJson);
+    expect(facts).toMatchObject({ exitCode: 0, ...expected });
+    expect(Object.hasOwn(facts, 'output')).toBe('output' in expected);
+    const replay = ingestCodexConversation(v167StopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(replay).toMatchObject({ status: 'ok', inserted: 0 });
+    const afterReplay = listGovernanceObservations({ workspaceDir, rolloutIdentity: V167_ROLLOUT });
+    if (!afterReplay.ok) throw new Error('list failed after replay');
+    const matching = afterReplay.observations.filter((row) => row.toolUseId === tool?.toolUseId);
+    expect(matching).toHaveLength(1);
+    expect(readFacts(matching[0]?.sanitizedToolFactsJson)).toEqual(facts);
     const checkpoint = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: V167_ROLLOUT });
     expect(checkpoint && 'byteOffset' in checkpoint ? checkpoint.cliVersion : null).toBe('0.180.0-alpha.5.1');
   });
