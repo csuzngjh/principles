@@ -1,5 +1,20 @@
 # @principles/codex-adapter
 
+## 0.19.1
+
+### Patch Changes
+
+- 21b773a: Reconcile Codex command results using the native completion ID rather than unrelated model-call order. Preserve verified shell exit codes and omit unproven model-parent attribution, while leaving unverified outcomes unknown.
+- bc8d52c: Keep registration guidance conditional on tool availability, bind retries to host attestations, retain original receipts and report incomplete evidence without claiming compliance. OpenClaw now registers a single native tool bound to the executing session instead of relying on MCP transport metadata.
+- Updated dependencies [bc8d52c]
+- Updated dependencies [446dcb2]
+- Updated dependencies [d5fead9]
+- Updated dependencies [c978695]
+- Updated dependencies [15789f5]
+- Updated dependencies [b01965e]
+  - @principles/core@14.7.2
+  - @principles/host-runtime@6.8.1
+
 ## 0.19.0
 
 ### Minor Changes

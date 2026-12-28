@@ -1,5 +1,16 @@
 # Changelog
 
+## 14.7.2
+
+### Patch Changes
+
+- bc8d52c: Keep registration guidance conditional on tool availability, bind retries to host attestations, retain original receipts and report incomplete evidence without claiming compliance. OpenClaw now registers a single native tool bound to the executing session instead of relying on MCP transport metadata.
+- 446dcb2: Enable decision registration by default for supported Codex, OpenClaw and WorkBuddy hosts. Preserve explicit empty or subset allowlists and every existing host, metadata consent and registration gate.
+- d5fead9: Reduce repeated diagnostic model lineage: Stage A no longer echoes its task ID; Stage B no longer echoes its task and validated Stage A artifact IDs. The runners restore the authoritative fields before unchanged durable V1 validation and preserve the diagnosis identity and semantic evidence.
+- c978695: Evaluator model replies no longer repeat the task ID, selected Artificer/Scribe lineage, or timestamp that the runner already owns. The durable verdict schema, model judgment, optional upstream trace, replay, and recovery remain unchanged.
+- 15789f5: Give OpenClaw conditional decision-registration guidance for eligible live rules when the current tool list is unknown. Only register consequential choices or required evidence if the tool is actually available, preserve opt-out and metadata consent, and leave other hosts and registration authority unchanged.
+- b01965e: Compare OwnerBrief numeric facts consistently when recognized units have horizontal spacing, preserving actual numeric/unit differences, cited source boundaries and independent semantic checks.
+
 ## 14.7.1
 
 ### Patch Changes

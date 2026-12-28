@@ -1,5 +1,13 @@
 # create-principles-disciple
 
+## 1.161.6
+
+### Patch Changes
+
+- 439b826: Keep original-excerpt approval readings concise with a single evidence disclosure and visible risk counts, without changing original-material review or approval requirements. Keep a clear, always-visible return-to-Today link and reduce excessive reading-page top spacing.
+- 6844fb2: Make the installer terminal welcome reflect the official PD gate mark with a clean plain-text fallback, display the actual installation stage instead of estimated completion in terminal output, and keep routine absent optional copies quiet while preserving actionable runtime-file warnings and diagnostics.
+- 258d15b: Refresh the physical OpenClaw plugin payload alongside its existing host binding during a shared-runtime update, including update-only installs, while preserving the requested host selection and rolling back both payloads together.
+
 ## 1.161.5
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "create-principles-disciple",
-  "version": "1.161.5",
+  "version": "1.161.6",
   "description": "Interactive CLI installer for Principles Disciple (PD)",
   "type": "module",
   "bin": {
