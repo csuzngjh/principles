@@ -1,0 +1,459 @@
+/**
+ * HostChainHealthModel — SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §7.1:
+ * 「在采集健康按宿主提供一条可展开的链路」.
+ *
+ * Assembles the 16-stage per-host pipeline chain from EXISTING authorities —
+ * it owns NO fact of its own (P4): stage facts derive from
+ *  - `pd health --json` ingestion rows (binding/plugin/detection flags — the
+ *    CLI authority, passed through verbatim like IngestionHealthModel),
+ *  - computePrincipleUsage (last user turn / last reply / injections /
+ *    verifiable behavior / approvals),
+ *  - computeIngestionFlowStatus (inbox witness, stuck pains, signal queue),
+ *  - readGovernanceAdmissionCounts (evidence waits, orphan admissions),
+ *  - small bounded count reads on the workspace's own trajectory.db /
+ *    state.db (tool-call order, Stage-2 backlog, pains, tasks, candidates,
+ *    activations) — counts and ids only, never content.
+ *
+ * Breakpoint semantics (§7.1 默认突出第一处断点): a stage blocks when its
+ * source is absent/unreadable or carries an explicit blocking reason (flag
+ * actually off, order unproven, backlog, stuck). `not_found` (readable, zero
+ * rows) and Owner-wait states (a confirmable inbox candidate) are NOT faults
+ * — §5.4: 观察窗口、用户待决不误报为故障.
+ *
+ * Read-only: every store opens readonly; failure of one source marks only
+ * the stages it feeds (§7.1: 单表故障不得使同库其他指标失真).
+ */
+import fs from 'node:fs';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
+import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { readGovernanceAdmissionCounts } from '@principles/host-runtime';
+import {
+  HOST_CHAIN_HOSTS,
+  HOST_CHAIN_STAGE_IDS,
+  type HostChain,
+  type HostChainHealthView,
+  type HostChainHostKind,
+  type HostChainStage,
+  type HostChainStageId,
+  type HostChainStageState,
+} from '../../shared/host-chain-contract.js';
+import type { PrincipleUsageView, SectionFact } from '../../shared/principle-usage-contract.js';
+import { computePrincipleUsage } from './PrincipleUsageConsoleModel.js';
+import { computeIngestionFlowStatus } from '../routes/ingestion-flow-status.js';
+import { IngestionHealthModel, type IngestionHealthResult } from './IngestionHealthModel.js';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function failureCode(error: unknown): string {
+  if (isRecord(error) && typeof error.code === 'string') return error.code;
+  return 'unknown';
+}
+
+function tableExists(db: Database.Database, tableName: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1").get(tableName) !== undefined;
+}
+
+function countOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function isoOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** Shared trajectory read feeding the host-independent stages. */
+interface TrajectoryCounts {
+  readonly toolTotal: number;
+  readonly toolUnordered: number;
+  readonly lastToolAt: string | null;
+  readonly stage2Pending: number;
+  readonly stage2LastAt: string | null;
+  readonly readable: boolean;
+  readonly reason: string;
+}
+
+interface StateDbCounts {
+  readonly tasks: number | null;
+  readonly candidates: number | null;
+  readonly liveActivations: number | null;
+  readonly lastActivationAt: string | null;
+  readonly reason: string | null;
+}
+
+function unreadableTrajectory(reason: string): TrajectoryCounts {
+  return { toolTotal: 0, toolUnordered: 0, lastToolAt: null, stage2Pending: 0, stage2LastAt: null, readable: false, reason };
+}
+
+function readTrajectoryCounts(workspaceDir: string): TrajectoryCounts {
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  if (!fs.existsSync(dbPath)) return unreadableTrajectory('trajectory_db_missing');
+  let db: Database.Database | null = null;
+  try {
+    db = openSqliteDatabase(dbPath, { readonly: true });
+    if (!tableExists(db, 'governance_observations') || !tableExists(db, 'governance_signal_admissions')) {
+      return unreadableTrajectory('trajectory_tables_missing');
+    }
+    const tools: unknown = db
+      .prepare(`SELECT COUNT(*) AS n,
+          SUM(CASE WHEN source_order IS NULL THEN 1 ELSE 0 END) AS unordered,
+          MAX(observed_at) AS last_at
+        FROM governance_observations WHERE kind = 'tool_call' AND retention_class IN ('operational', 'promoted')`)
+      .get();
+    const stage2: unknown = db
+      .prepare(`SELECT COUNT(*) AS n, MAX(COALESCE(updated_at, created_at)) AS last_at
+        FROM governance_signal_admissions WHERE decision = 'pending_llm_review'`)
+      .get();
+    return {
+      toolTotal: isRecord(tools) ? countOf(tools.n) : 0,
+      toolUnordered: isRecord(tools) ? countOf(tools.unordered) : 0,
+      lastToolAt: isRecord(tools) ? isoOrNull(tools.last_at) : null,
+      stage2Pending: isRecord(stage2) ? countOf(stage2.n) : 0,
+      stage2LastAt: isRecord(stage2) ? isoOrNull(stage2.last_at) : null,
+      readable: true,
+      reason: '',
+    };
+  } catch (error) {
+    return unreadableTrajectory(`trajectory_db_unreadable:${failureCode(error)}`);
+  } finally {
+    try { db?.close(); } catch { /* readonly handle — best effort */ }
+  }
+}
+
+/** Per-host formal Pain count (pain_events carries host_kind). */
+function readHostPainCount(workspaceDir: string, host: HostChainHostKind): { count: number; lastAt: string | null; readable: boolean; reason: string } {
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  if (!fs.existsSync(dbPath)) return { count: 0, lastAt: null, readable: false, reason: 'trajectory_db_missing' };
+  let db: Database.Database | null = null;
+  try {
+    db = openSqliteDatabase(dbPath, { readonly: true });
+    if (!tableExists(db, 'pain_events')) return { count: 0, lastAt: null, readable: false, reason: 'trajectory_tables_missing' };
+    const row: unknown = db.prepare('SELECT COUNT(*) AS n, MAX(created_at) AS last_at FROM pain_events WHERE host_kind = ?').get(host);
+    return {
+      count: isRecord(row) ? countOf(row.n) : 0,
+      lastAt: isRecord(row) ? isoOrNull(row.last_at) : null,
+      readable: true,
+      reason: '',
+    };
+  } catch (error) {
+    return { count: 0, lastAt: null, readable: false, reason: `trajectory_db_unreadable:${failureCode(error)}` };
+  } finally {
+    try { db?.close(); } catch { /* readonly handle — best effort */ }
+  }
+}
+
+function readStateDbCounts(workspaceDir: string): StateDbCounts {
+  const dbPath = resolveStateDbPath(workspaceDir);
+  if (!fs.existsSync(dbPath)) return { tasks: null, candidates: null, liveActivations: null, lastActivationAt: null, reason: 'state_db_missing' };
+  let db: Database.Database | null = null;
+  try {
+    db = openSqliteDatabase(dbPath, { readonly: true });
+    const count = (table: string): number | null => {
+      if (!tableExists(db as Database.Database, table)) return null;
+      const row: unknown = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
+      return isRecord(row) ? countOf(row.n) : null;
+    };
+    let liveActivations: number | null = null;
+    let lastActivationAt: string | null = null;
+    if (tableExists(db, 'activations')) {
+      const row: unknown = db.prepare('SELECT COUNT(*) AS n, MAX(activated_at) AS last_at FROM activations WHERE deactivated_at IS NULL').get();
+      liveActivations = isRecord(row) ? countOf(row.n) : null;
+      lastActivationAt = isRecord(row) ? isoOrNull(row.last_at) : null;
+    }
+    return { tasks: count('tasks'), candidates: count('principle_candidates'), liveActivations, lastActivationAt, reason: null };
+  } catch (error) {
+    return { tasks: null, candidates: null, liveActivations: null, lastActivationAt: null, reason: `state_db_unreadable:${failureCode(error)}` };
+  } finally {
+    try { db?.close(); } catch { /* readonly handle — best effort */ }
+  }
+}
+
+function stage(
+  id: HostChainStageId,
+  state: HostChainStageState,
+  args: {
+    lastSuccessAt?: string | null;
+    evidenceRef?: string | null;
+    reasonCode?: string;
+    nextActionCode?: string;
+    unverifiedHint?: string;
+    scope?: 'host' | 'workspace';
+    blocking?: boolean;
+  } = {},
+): HostChainStage {
+  return {
+    id,
+    state,
+    lastSuccessAt: args.lastSuccessAt ?? null,
+    evidenceRef: args.evidenceRef ?? null,
+    ...(args.reasonCode !== undefined ? { reasonCode: args.reasonCode } : {}),
+    ...(args.nextActionCode !== undefined ? { nextActionCode: args.nextActionCode } : {}),
+    ...(args.unverifiedHint !== undefined ? { unverifiedHint: args.unverifiedHint } : {}),
+    scope: args.scope ?? 'host',
+    blocking: args.blocking ?? (state === 'absent' || state === 'unreadable'),
+  };
+}
+
+export interface ComputeHostChainInput {
+  readonly workspaceDir: string;
+  readonly now?: Date;
+  /** Pre-collected CLI ingestion health (the authority); collected here when omitted. */
+  readonly ingestion?: IngestionHealthResult;
+}
+
+interface ChainSources {
+  readonly ingestion: IngestionHealthResult;
+  readonly usage: PrincipleUsageView;
+  readonly flow: ReturnType<typeof computeIngestionFlowStatus>;
+  readonly admission: ReturnType<typeof readGovernanceAdmissionCounts>;
+  readonly trajectory: TrajectoryCounts;
+  readonly stateCounts: StateDbCounts;
+  readonly workspaceDir: string;
+  readonly now: Date;
+}
+
+/** The CLI authority's row for this host: monitored shape or not_wired. */
+function ingestionRow(host: HostChainHostKind, ingestion: IngestionHealthResult): { monitored: Record<string, unknown> | null; notWired: { reason: string; nextAction: string } | null; unknown: boolean } {
+  if (ingestion.status !== 'ok') return { monitored: null, notWired: null, unknown: true };
+  const row: unknown = ingestion.snapshot.ingestion[host];
+  if (!isRecord(row)) return { monitored: null, notWired: null, unknown: true };
+  if (row.status === 'not_wired') {
+    return {
+      monitored: null,
+      notWired: {
+        reason: typeof row.reason === 'string' ? row.reason : 'not_wired',
+        nextAction: typeof row.nextAction === 'string' ? row.nextAction : 'wire_host',
+      },
+      unknown: false,
+    };
+  }
+  return { monitored: row, notWired: null, unknown: false };
+}
+
+function flagOf(row: Record<string, unknown>, key: 'hostFlag' | 'ingestionFlag'): { state: 'ENABLED' | 'DISABLED' | 'UNKNOWN'; source: string } {
+  const flag: unknown = row[key];
+  if (!isRecord(flag)) return { state: 'UNKNOWN', source: 'unknown' };
+  const raw: unknown = flag.state;
+  const source: unknown = flag.source;
+  return {
+    state: raw === 'ENABLED' || raw === 'DISABLED' ? raw : 'UNKNOWN',
+    source: typeof source === 'string' ? source : 'unknown',
+  };
+}
+
+function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostChain {
+  const stages: HostChainStage[] = [];
+  const row = ingestionRow(host, sources.ingestion);
+
+  // ── 1. 绑定 / 2. 插件 — the CLI ingestion authority, verbatim ──
+  if (row.unknown) {
+    stages.push(stage('binding', 'unreadable', { reasonCode: 'health_collection_unknown', nextActionCode: 'run_pd_health', evidenceRef: 'pd-health:unknown' }));
+    stages.push(stage('plugin', 'unreadable', { reasonCode: 'health_collection_unknown', nextActionCode: 'run_pd_health' }));
+  } else if (row.notWired !== null) {
+    stages.push(stage('binding', 'not_found', { reasonCode: `not_wired:${row.notWired.reason}`, nextActionCode: 'wire_host', evidenceRef: 'pd-health:not_wired', blocking: true }));
+    stages.push(stage('plugin', 'not_found', { reasonCode: `not_wired:${row.notWired.reason}`, nextActionCode: row.notWired.nextAction, blocking: true }));
+  } else {
+    const generatedAt = sources.ingestion.status === 'ok' ? sources.ingestion.snapshot.generatedAt : null;
+    stages.push(stage('binding', 'observed', { lastSuccessAt: generatedAt, evidenceRef: 'pd-health:monitored' }));
+    const hostFlag = flagOf(row.monitored as Record<string, unknown>, 'hostFlag');
+    if (hostFlag.state === 'ENABLED') {
+      stages.push(stage('plugin', 'observed', { lastSuccessAt: generatedAt, evidenceRef: `hostFlag:${hostFlag.source}` }));
+    } else if (hostFlag.state === 'DISABLED') {
+      stages.push(stage('plugin', 'observed', { evidenceRef: `hostFlag:${hostFlag.source}`, reasonCode: 'host_flag_disabled', nextActionCode: 'enable_host_integration', blocking: true }));
+    } else {
+      stages.push(stage('plugin', 'unreadable', { reasonCode: 'host_flag_unknown', nextActionCode: 'run_pd_health' }));
+    }
+  }
+
+  // ── 3. 用户消息 / 4. 助手回复 — principle-usage facts ──
+  const {sections} = sources.usage.hosts[host];
+  const turnStage = (id: HostChainStageId, fact: SectionFact<{ at: string }>): void => {
+    if (fact.state === 'observed' && fact.value !== null) {
+      stages.push(stage(id, 'observed', { lastSuccessAt: fact.value.at, evidenceRef: `${fact.source}:last` }));
+    } else if (fact.state === 'not_found' || fact.state === 'not_collected') {
+      stages.push(stage(id, fact.state, { evidenceRef: fact.source, ...(fact.state === 'not_collected' ? { unverifiedHint: 'host_never_collects' } : {}) }));
+    } else {
+      stages.push(stage(id, fact.state, { evidenceRef: fact.source, reasonCode: fact.reasonCode ?? fact.state, nextActionCode: fact.nextActionCode ?? 'check_source' }));
+    }
+  };
+  turnStage('user_messages', sections.lastUserTurn);
+  turnStage('assistant_replies', sections.lastReply);
+
+  // ── 5. 工具与顺序 — tool facts + the M8 缺序 detector ──
+  if (!sources.trajectory.readable) {
+    stages.push(stage('tools_and_order', 'unreadable', { reasonCode: sources.trajectory.reason, nextActionCode: 'check_trajectory_store' }));
+  } else if (sources.trajectory.toolTotal === 0) {
+    stages.push(stage('tools_and_order', 'not_found', { evidenceRef: 'tool_calls:0' }));
+  } else {
+    stages.push(stage('tools_and_order', 'observed', {
+      lastSuccessAt: sources.trajectory.lastToolAt,
+      evidenceRef: `tool_calls:${sources.trajectory.toolTotal}`,
+      ...(sources.trajectory.toolUnordered > 0
+        ? { reasonCode: 'source_order_unproven', nextActionCode: 'await_transcript_convergence', blocking: true, unverifiedHint: `${sources.trajectory.toolUnordered} records without source order` }
+        : {}),
+    }));
+  }
+
+  // ── 6. 识别 — the ACTUAL switches; a queue backlog blocks (M8 分类积压) ──
+  const detection = row.monitored !== null ? flagOf(row.monitored, 'ingestionFlag') : null;
+  if (detection === null || detection.state === 'UNKNOWN') {
+    stages.push(stage('detection', row.notWired !== null ? 'not_found' : 'unreadable', {
+      evidenceRef: row.notWired !== null ? 'pd-health:not_wired' : 'pd-health:unknown',
+      reasonCode: row.notWired !== null ? `not_wired:${row.notWired.reason}` : (detection === null ? 'health_collection_unknown' : 'ingestion_flag_unknown'),
+      nextActionCode: row.notWired !== null ? row.notWired.nextAction : 'run_pd_health',
+      ...(row.notWired === null ? {} : { blocking: true }),
+    }));
+  } else if (detection.state === 'DISABLED') {
+    stages.push(stage('detection', 'observed', { evidenceRef: `ingestionFlag:${detection.source}`, reasonCode: 'ingestion_flag_disabled', nextActionCode: 'enable_ingestion', blocking: true }));
+  } else {
+    const queue = sources.flow.metrics.signalQueuePending;
+    const backlog = queue.state === 'known' && queue.value !== null && queue.value > 0 ? queue.value : 0;
+    stages.push(stage('detection', 'observed', {
+      evidenceRef: `ingestionFlag:${detection.source}`,
+      ...(backlog > 0 ? { reasonCode: 'detection_queue_backlog', nextActionCode: 'run_signal_confirmation_cycle', blocking: true, unverifiedHint: `${backlog} pending confirmations` } : {}),
+    }));
+  }
+
+  // ── 7. 待补证 — per-host split exists (awaitingEvidenceByHost) ──
+  if (!sources.admission.ok) {
+    stages.push(stage('awaiting_evidence', 'unreadable', { reasonCode: sources.admission.reason, nextActionCode: 'check_trajectory_store' }));
+  } else {
+    const waiting = sources.admission.counts.awaitingEvidenceByHost[host] ?? 0;
+    stages.push(stage('awaiting_evidence', 'observed', {
+      lastSuccessAt: waiting > 0 ? sources.admission.counts.awaitingEvidenceOldestAt : null,
+      evidenceRef: `awaits:${waiting}`,
+      ...(waiting > 0 ? { reasonCode: 'evidence_wait', nextActionCode: 'await_stop_commit', blocking: true, unverifiedHint: `next check ${sources.admission.counts.awaitingEvidenceNextCheckAt ?? 'unknown'}` } : {}),
+    }));
+  }
+
+  // ── 8. Stage-2 — pending-review backlog (M8 分类积压) ──
+  if (!sources.trajectory.readable) {
+    stages.push(stage('stage2', 'unreadable', { reasonCode: sources.trajectory.reason, nextActionCode: 'check_trajectory_store' }));
+  } else {
+    stages.push(stage('stage2', 'observed', {
+      lastSuccessAt: sources.trajectory.stage2LastAt,
+      evidenceRef: `pending_llm_review:${sources.trajectory.stage2Pending}`,
+      ...(sources.trajectory.stage2Pending > 0 ? { reasonCode: 'stage2_backlog', nextActionCode: 'run_worker_cycle', blocking: true } : {}),
+    }));
+  }
+
+  // ── 9. 收件箱 — workspace fact; an Owner-wait is NOT a fault (§5.4) ──
+  if (sources.flow.hasConfirmableCandidates === null) {
+    stages.push(stage('inbox', 'unreadable', { reasonCode: 'inbox_unreadable', nextActionCode: 'check_trajectory_store', scope: 'workspace' }));
+  } else {
+    stages.push(stage('inbox', 'observed', {
+      evidenceRef: `confirmable:${sources.flow.hasConfirmableCandidates ? 'yes' : 'no'}`,
+      scope: 'workspace',
+      ...(sources.flow.hasConfirmableCandidates ? { unverifiedHint: 'awaiting_owner_decision', blocking: false } : {}),
+    }));
+  }
+
+  // ── 10. 正式 Pain — per-host count ──
+  const pain = readHostPainCount(sources.workspaceDir, host);
+  if (!pain.readable) {
+    stages.push(stage('formal_pain', 'unreadable', { reasonCode: pain.reason, nextActionCode: 'check_trajectory_store' }));
+  } else if (pain.count === 0) {
+    stages.push(stage('formal_pain', 'not_found', { evidenceRef: 'pain_events:0' }));
+  } else {
+    stages.push(stage('formal_pain', 'observed', { lastSuccessAt: pain.lastAt, evidenceRef: `pain_events:${pain.count}` }));
+  }
+
+  // ── 11. 任务 — workspace fact + the durable stuck/orphan signals ──
+  if (sources.stateCounts.tasks === null) {
+    stages.push(stage('tasks', 'absent', { reasonCode: sources.stateCounts.reason ?? 'state_db_missing', nextActionCode: 'initialize_workspace', scope: 'workspace' }));
+  } else {
+    const stuck = sources.flow.stuckPains.length;
+    const orphans = sources.admission.ok ? sources.admission.counts.admittedWithoutTask : 0;
+    stages.push(stage('tasks', 'observed', {
+      evidenceRef: `tasks:${sources.stateCounts.tasks}`,
+      scope: 'workspace',
+      ...(stuck > 0 || orphans > 0
+        ? {
+            reasonCode: stuck > 0 ? 'stuck_pains' : 'admitted_without_task',
+            nextActionCode: stuck > 0 ? 'run_diagnostician_reconciliation' : 'run_reconcile',
+            blocking: true,
+            unverifiedHint: stuck > 0 ? `${stuck} stuck` : `${orphans} without task`,
+          }
+        : {}),
+    }));
+  }
+
+  // ── 12. 候选 — workspace fact from state.db ──
+  if (sources.stateCounts.candidates === null) {
+    stages.push(stage('candidates', 'absent', { reasonCode: sources.stateCounts.reason ?? 'state_db_missing', nextActionCode: 'initialize_workspace', scope: 'workspace' }));
+  } else {
+    stages.push(stage('candidates', sources.stateCounts.candidates > 0 ? 'observed' : 'not_found', { evidenceRef: `principle_candidates:${sources.stateCounts.candidates}`, scope: 'workspace' }));
+  }
+
+  // ── 13. 批准 — the usage approvals fact (workspace-scoped by contract) ──
+  const {approvals} = sections;
+  if (approvals.state === 'observed' && approvals.value !== null) {
+    stages.push(stage('approvals', 'observed', {
+      evidenceRef: `approvals:pending:${approvals.value.pending},decided:${approvals.value.decided}`,
+      scope: 'workspace',
+      ...(approvals.value.pending > 0 ? { unverifiedHint: 'awaiting_owner_decision' } : {}),
+    }));
+  } else if (approvals.state === 'not_found' || approvals.state === 'not_collected') {
+    stages.push(stage('approvals', approvals.state, { evidenceRef: approvals.source, scope: 'workspace' }));
+  } else {
+    stages.push(stage('approvals', approvals.state, { evidenceRef: approvals.source, reasonCode: approvals.reasonCode ?? approvals.state, nextActionCode: approvals.nextActionCode ?? 'check_source', scope: 'workspace' }));
+  }
+
+  // ── 14. 激活 — workspace fact from state.db ──
+  if (sources.stateCounts.liveActivations === null) {
+    stages.push(stage('activations', 'absent', { reasonCode: sources.stateCounts.reason ?? 'state_db_missing', nextActionCode: 'initialize_workspace', scope: 'workspace' }));
+  } else {
+    stages.push(stage('activations', sources.stateCounts.liveActivations > 0 ? 'observed' : 'not_found', { lastSuccessAt: sources.stateCounts.lastActivationAt, evidenceRef: `activations:${sources.stateCounts.liveActivations}`, scope: 'workspace' }));
+  }
+
+  // ── 15. 实际执行 / 16. 独立行为 — per-host usage facts ──
+  const {injections} = sections;
+  if (injections.state === 'observed' && injections.value !== null) {
+    stages.push(stage('delivery', injections.value.count > 0 ? 'observed' : 'not_found', { evidenceRef: `injections:${injections.value.count}` }));
+  } else if (injections.state === 'not_found' || injections.state === 'not_collected') {
+    stages.push(stage('delivery', injections.state, { evidenceRef: injections.source, ...(injections.state === 'not_collected' ? { unverifiedHint: 'host_never_collects' } : {}) }));
+  } else {
+    stages.push(stage('delivery', injections.state, { evidenceRef: injections.source, reasonCode: injections.reasonCode ?? injections.state, nextActionCode: injections.nextActionCode ?? 'check_source' }));
+  }
+  const behavior = sections.verifiableBehavior;
+  if (behavior.state === 'observed' && behavior.value !== null) {
+    const total = behavior.value.runtimeVerified + behavior.value.episodes + behavior.value.effects + behavior.value.outcomes;
+    stages.push(stage('independent_behavior', total > 0 ? 'observed' : 'not_found', { evidenceRef: `verifiable:${total}` }));
+  } else if (behavior.state === 'not_found' || behavior.state === 'not_collected') {
+    stages.push(stage('independent_behavior', behavior.state, { evidenceRef: behavior.source, ...(behavior.state === 'not_collected' ? { unverifiedHint: 'host_never_collects' } : {}) }));
+  } else {
+    stages.push(stage('independent_behavior', behavior.state, { evidenceRef: behavior.source, reasonCode: behavior.reasonCode ?? behavior.state, nextActionCode: behavior.nextActionCode ?? 'check_source' }));
+  }
+
+  // Contract order by construction; a missing stage is a programming error.
+  const byId = new Map(stages.map((s) => [s.id, s]));
+  const ordered = HOST_CHAIN_STAGE_IDS.map((id) => {
+    const found = byId.get(id);
+    if (found === undefined) throw new Error(`host chain stage missing: ${id}`);
+    return found;
+  });
+  const firstBreakpoint = ordered.findIndex((s) => s.blocking);
+  return { hostKind: host, stages: ordered, firstBreakpoint: firstBreakpoint === -1 ? null : firstBreakpoint };
+}
+
+export async function computeHostChainHealth(input: ComputeHostChainInput): Promise<HostChainHealthView> {
+  const now = input.now ?? new Date();
+  const { workspaceDir } = input;
+  const ingestion = input.ingestion ?? await new IngestionHealthModel(workspaceDir).collect();
+  const sources: ChainSources = {
+    ingestion,
+    usage: computePrincipleUsage(workspaceDir, now),
+    flow: computeIngestionFlowStatus(workspaceDir, now),
+    admission: readGovernanceAdmissionCounts({ workspaceDir, now }),
+    trajectory: readTrajectoryCounts(workspaceDir),
+    stateCounts: readStateDbCounts(workspaceDir),
+    workspaceDir,
+    now,
+  };
+
+  const chains = {} as Record<HostChainHostKind, HostChain>;
+  for (const host of HOST_CHAIN_HOSTS) chains[host] = buildHostChain(host, sources);
+  return { schemaVersion: 'pd.hostChain.v1', generatedAt: now.toISOString(), chains };
+}
