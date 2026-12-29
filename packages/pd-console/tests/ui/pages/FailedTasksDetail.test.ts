@@ -248,8 +248,9 @@ describe('validateFailedTaskDetail (server contract, rc-1/rc-2/rc-4/rc-5)', () =
 
 describe('FailedTasksPage detail wiring (PRI-747 F22)', () => {
   it('Given FailedTasksPage, When parsed, Then rows expand into a lazily fetched detail', () => {
-    // The page consumes the new api wrapper on expand (lazy: not on load)
-    expect(pageSource).toContain('fetchFailedTaskDetail(taskId)');
+    // The page consumes the new api wrapper on expand (lazy: not on load) —
+    // for the row's own task, read in the workspace that holds it
+    expect(pageSource).toContain('fetchFailedTaskDetail(task.taskId)');
     // Toggle button announces expansion state (a11y)
     expect(pageSource).toContain('aria-expanded');
     expect(pageSource).toContain('pages.failedTasks.detailToggle');
@@ -263,7 +264,7 @@ describe('FailedTasksPage detail wiring (PRI-747 F22)', () => {
   it('Given FailedTasksPage, When parsed, Then the detail error path surfaces reason + next action (rc-9)', () => {
     expect(pageSource).toContain('pages.failedTasks.detailError');
     expect(pageSource).toContain('state.nextAction');
-    expect(pageSource).toContain('onRetry(taskId)');
+    expect(pageSource).toContain('onRetry={() => { void requestDetail(task); }}');
   });
 
   it('Given FailedTasksPage, When parsed, Then the run history renders per-attempt reasons', () => {
