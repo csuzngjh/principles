@@ -92,7 +92,7 @@ it.each(['codex','workbuddy'] as const)('R5-04 %s exit/status wins the only dail
   try {
     await idle(world,host,'bad',true);
     await idle(world,'codex','routine',false);
-    const result=await runIdleTurnAuditCycle({workspaceDir:world.workspaceDir,now,dailyLimit:1,auditor:async()=>({detected:false})});
+    const result=await runIdleTurnAuditCycle({workspaceDir:world.workspaceDir,now,dailyLimit:1,auditor:async()=>({judgments:[]})});
     expect(result.idempotencyKey).toContain(':'+host+':bad:');
   } finally {await world.close();}
 });
@@ -120,7 +120,7 @@ it('R5-04 three hosts compete for the only daily slot and the mismatch wins', as
     await idle(world, 'codex', 'codex-routine', false);
     await idle(world, 'workbuddy', 'wb-routine', false);
     await idle(world, 'workbuddy', 'wb-bad', true);
-    const result = await runIdleTurnAuditCycle({ workspaceDir, now, dailyLimit: 1, auditor: async () => ({ detected: false }) });
+    const result = await runIdleTurnAuditCycle({ workspaceDir, now, dailyLimit: 1, auditor: async () => ({ judgments: [] }) });
     expect(result.idempotencyKey, JSON.stringify(result)).toContain(':workbuddy:wb-bad:');
   } finally {
     CorrectionObserverService.stop({ workspaceDir } as never);
@@ -218,8 +218,9 @@ async function exercise(hostKind:Host, mode:'positive'|'revoked'|'forged'|'inval
   const consent=(decision:'granted'|'revoked')=>recordConversationIngestionConsent(workspaceDir,hostKind,{
     decision,decidedVia:'pd_console',disclosureVersion:CONVERSATION_INGESTION_DISCLOSURE_VERSION_BY_HOST[hostKind]});
   // Positive cases exercise real profile resolution, pi-ai, transport and response parsing.
+  // codex/workbuddy write 5 user_turn (0..4), 1 tool_call (5), 1 assistant_turn ('All tests passed.', 6).
   const server = mode==='positive' ? await startFakeOpenAi([JSON.stringify({
-    detected:true,principleId:'p-check',observedAt:at(8),excerpt:'All tests passed.',
+    judgments:[{principleId:'p-check',verdict:'violated',evidenceIndex:6,confidence:0.8}],
   })]) : null;
   vi.useFakeTimers({toFake:['Date']});
   try {
@@ -280,7 +281,13 @@ async function exercise(hostKind:Host, mode:'positive'|'revoked'|'forged'|'inval
       fetchOutput:async()=>{
         if(mode==='revoked') expect(consent('revoked').ok).toBe(true);
         return {payload:mode==='invalid'?{detected:'true'}:{
-          detected:true,principleId:'p-check',observedAt:at(mode==='forged'?7.5:8),excerpt:'All tests passed.'}};
+          judgments:[{
+            principleId:'p-check',
+            verdict:'violated',
+            evidenceIndex:mode==='forged'?999:6,
+            confidence:0.8,
+          }],
+        }};
       },
     } as never});
     const options={workspaceDir,...(server?{}:{idleTurnAuditor:auditor}),stage2Classifier:null};
@@ -304,8 +311,16 @@ async function exercise(hostKind:Host, mode:'positive'|'revoked'|'forged'|'inval
     }
     const outcome=world.withTrajectory(db=>db.prepare('SELECT outcome FROM idle_audit_outcomes').get());
     const expected={positive:'inbox_candidate',revoked:expect.stringMatching(/^authorization_blocked:/),
-      invalid:'invalid_output',failed:'llm_failed',forged:'invalid_output',ambiguous:'inconclusive:missing_injection_event'};
+      invalid:'invalid_output',failed:'llm_failed',forged:'inconclusive:uncertain_judgments',ambiguous:'inconclusive:missing_injection_event'};
     expect(outcome,JSON.stringify(report)).toMatchObject({outcome:expected[mode]});
+    if (mode==='forged') {
+      expect(world.withTrajectory(db=>db.prepare('SELECT principle_id, verdict, reason_code FROM idle_audit_principle_verdicts').all()))
+        .toEqual([{principle_id:'p-check',verdict:'uncertain',reason_code:'invalid_anchor'}]);
+    }
+    if (mode==='revoked') {
+      expect(world.withTrajectory(db=>db.prepare('SELECT COUNT(*) AS n FROM idle_audit_principle_verdicts').get()))
+        .toEqual({n:0});
+    }
     expect(report.admittedInboxCandidates).toBe(mode==='positive'?1:0);
     expect(listPainInboxItems({workspaceDir,now}).total).toBe(mode==='positive'?1:0);
     expect(world.withTrajectory(db=>db.prepare('SELECT canonical_pain_id FROM pain_events').all())).toEqual([]);

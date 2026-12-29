@@ -184,6 +184,50 @@ export type PrincipleVisibilityVerdict =
         | 'verification_error';
     };
 
+export type IdleAuditPrincipleVerdict =
+  | 'followed'
+  | 'violated'
+  | 'not_applicable'
+  | 'uncertain';
+
+export type IdleAuditUncertainReasonCode =
+  | 'display_window_truncated'
+  | 'model_omitted'
+  | 'invalid_anchor'
+  | 'user_row_anchor'
+  | 'invalid_verdict';
+
+export interface IdleAuditPrincipleJudgment {
+  readonly principleId: string;
+  readonly verdict: IdleAuditPrincipleVerdict;
+  readonly reasonCode?: IdleAuditUncertainReasonCode;
+  readonly evidenceIndex?: number;
+  readonly observedAt?: string;
+  readonly runId?: string;
+  readonly turnStartedAt?: string;
+  readonly excerpt?: string;
+  readonly confidence?: number;
+  readonly reasoning?: string;
+}
+
+export interface SessionInjectionEvent {
+  readonly principleIds: readonly string[];
+  readonly activationIds: readonly string[];
+  readonly artifactIds: readonly string[];
+  readonly eventId: string | null;
+  readonly runId: string | null;
+  readonly ts: string | null;
+  readonly selectionPolicy: string | null;
+  readonly arraysValid: boolean;
+}
+
+export interface SessionInjectionContext {
+  readonly hasLogs: boolean;
+  readonly events: readonly SessionInjectionEvent[];
+  readonly injectedPrincipleIds: ReadonlySet<string> | null;
+  readonly routingMode: string;
+}
+
 export interface VerifyPrincipleVisibilityInput {
   readonly workspaceDir: string;
   readonly stateDir?: string;
@@ -195,6 +239,7 @@ export interface VerifyPrincipleVisibilityInput {
   readonly runId?: string;
   readonly turnStartedAt?: string;
   readonly stateDbFactory?: ObservationDatabaseFactory;
+  readonly preloadedInjectionContext?: SessionInjectionContext;
 }
 
 export interface IdleAuditSessionCandidate {
@@ -205,24 +250,38 @@ export interface IdleAuditSessionCandidate {
   readonly lastObservationId: string;
   readonly lastTurnCompletedAt: string;
   readonly turnEndSource: string;
+  readonly candidatePriority?: 0 | 1 | 2;
   /** Optional read-only cache from candidate scoring (winner only); avoids re-reading trajectory.db. */
   readonly preloadedEvidence?: readonly EvidenceRow[];
   /** Optional read-only cache paired with `preloadedEvidence`. */
   readonly preloadedVerificationFacts?: SessionVerificationFacts;
   /** Display/fact window coverage paired with the preloaded evidence snapshot. */
   readonly preloadedEvidenceCoverage?: AuditEvidenceCoverage;
+  readonly preloadedInjectionContext?: SessionInjectionContext;
 }
 
 export interface IdleAuditLlmFinding {
-  readonly detected: boolean;
-  readonly failure?: 'invalid_output' | 'llm_failed' | 'timeout' | 'no_evidence' | 'no_active_principles' | 'missing_injection_event' | 'ledger_unavailable';
-  readonly principleId?: string;
-  readonly observedAt?: string;
-  readonly runId?: string;
-  readonly turnStartedAt?: string;
-  readonly excerpt?: string;
-  readonly confidence?: number;
-  readonly reasoning?: string;
+  readonly judgments?: readonly IdleAuditPrincipleJudgment[];
+  readonly failure?:
+    | 'invalid_output'
+    | 'llm_failed'
+    | 'timeout'
+    | 'no_evidence'
+    | 'no_active_principles'
+    | 'missing_injection_event'
+    | 'ledger_unavailable';
+}
+
+export function isDisplayWindowTruncatedEffective(
+  coverage: AuditEvidenceCoverage | undefined,
+): boolean {
+  return (
+    coverage === undefined ||
+    coverage.displayWindowTruncated === true ||
+    coverage.omittedBetweenFirstGoalAndTail === null ||
+    coverage.omittedBetweenFirstGoalAndTail > 0 ||
+    coverage.firstUserGoal === 'unavailable'
+  );
 }
 
 export type IdleTurnAuditor = (
@@ -277,6 +336,24 @@ const IDLE_AUDIT_SCHEMA_STATEMENTS: readonly string[] = [
     outcome TEXT NOT NULL,
     audited_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS idle_audit_principle_verdicts (
+    idempotency_key TEXT NOT NULL,
+    principle_id TEXT NOT NULL,
+    host_kind TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    routing_mode TEXT NOT NULL DEFAULT 'unknown',
+    candidate_priority INTEGER NOT NULL DEFAULT 0 CHECK (candidate_priority IN (0, 1, 2)),
+    display_window_truncated INTEGER NOT NULL DEFAULT 0 CHECK (display_window_truncated IN (0, 1)),
+    verdict TEXT NOT NULL CHECK (verdict IN ('followed', 'violated', 'not_applicable', 'uncertain')),
+    reason_code TEXT,
+    evidence_observed_at TEXT,
+    confidence REAL CHECK (confidence IS NULL OR (confidence >= 0.0 AND confidence <= 1.0)),
+    visibility_verdict TEXT,
+    audited_at TEXT NOT NULL,
+    PRIMARY KEY (idempotency_key, principle_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_idle_audit_verdicts_audited_at
+    ON idle_audit_principle_verdicts (audited_at)`,
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -450,19 +527,15 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((x): x is string => typeof x === 'string');
 }
 
-function findMatchingInjectionEvent(params: {
+export function readSessionInjectionEvents(params: {
   readonly stateDir: string;
   readonly workspaceDir: string;
   readonly hostKind: IdleAuditHostKind;
   readonly sessionId: string;
-  readonly principleId: string;
-  readonly observedAt: string;
-  readonly runId?: string;
-  readonly turnStartedAt?: string;
-}): { readonly found: MatchedInjectionEvent | null; readonly hasLogs: boolean } {
+}): SessionInjectionContext {
   const logsRoot = path.resolve(params.stateDir, 'logs');
   if (!fs.existsSync(logsRoot)) {
-    return { found: null, hasLogs: false };
+    return { hasLogs: false, events: [], injectedPrincipleIds: null, routingMode: 'unknown' };
   }
   const files = fs
     .readdirSync(logsRoot)
@@ -470,16 +543,11 @@ function findMatchingInjectionEvent(params: {
     .sort()
     .reverse();
 
-  // §7.2: reuse the workspace canonicalizer — absolute path, separator and
-  // Windows case normalization; POSIX keeps its case. Host/session/time/run
-  // checks below remain unchanged.
   const resolvedWorkspaceKey = canonicalizeWorkspacePath(params.workspaceDir);
-  const run = nonEmptyString(params.runId);
-  const start = Date.parse(params.turnStartedAt ?? '');
-  const end = Date.parse(params.observedAt);
-  const missing = { found: null, hasLogs: true };
-  if (!Number.isFinite(end) || (!run && (params.hostKind !== 'workbuddy' || !Number.isFinite(start)))) return missing;
-  let match: MatchedInjectionEvent | null = null;
+  const events: SessionInjectionEvent[] = [];
+  const injectedSet = new Set<string>();
+  let foundAnyPrincipleIdsArray = false;
+  const selectionPolicies = new Set<string>();
 
   for (const name of files) {
     const filePath = path.resolve(logsRoot, name);
@@ -501,28 +569,118 @@ function findMatchingInjectionEvent(params: {
       const evWorkspace = nonEmptyString(data.workspaceDir);
       const evSession = nonEmptyString(data.sessionId) ?? nonEmptyString(parsed.sessionId);
       const evHost = nonEmptyString(data.hostKind);
-      const evRunId = nonEmptyString(data.runId);
-      const evId = nonEmptyString(data.eventId);
-
       if (evWorkspace === null || canonicalizeWorkspacePath(evWorkspace) !== resolvedWorkspaceKey) continue;
       if (evSession !== params.sessionId) continue;
       if (evHost !== params.hostKind) continue;
-      if (run && evRunId !== run) continue;
+
+      const evRunId = nonEmptyString(data.runId);
+      const evId = nonEmptyString(data.eventId);
       const eventTs = nonEmptyString(parsed.ts);
-      const eventMs = Date.parse(eventTs ?? '');
-      if (!Number.isFinite(eventMs) || eventMs > end || (Number.isFinite(start) && eventMs < start)) continue;
-      // A newer selection that dropped the principle must not resurrect an older injection.
-      // Without a stable run id require a unique injection in the WorkBuddy user window.
-      if (match || !evId || !evRunId || evRunId === 'unknown'
-        || !isStringArray(data.principleIds) || !isStringArray(data.activationIds) || !isStringArray(data.artifactIds)
-        || data.activationIds.length !== data.principleIds.length || data.artifactIds.length !== data.principleIds.length
-        || data.principleIds.filter(id => id === params.principleId).length !== 1) return missing;
-      match = {
-        principleIds: data.principleIds, activationIds: data.activationIds, artifactIds: data.artifactIds,
-        eventId: evId, runId: evRunId, ts: eventTs,
-      };
-      if (run) return { found: match, hasLogs: true };
+      const selectionPolicy = nonEmptyString(data.selectionPolicy);
+      if (selectionPolicy !== null) {
+        selectionPolicies.add(selectionPolicy);
+      }
+
+      if (Array.isArray(data.principleIds)) {
+        foundAnyPrincipleIdsArray = true;
+        for (const pid of data.principleIds) {
+          if (typeof pid === 'string' && pid.trim().length > 0) {
+            injectedSet.add(pid.trim());
+          }
+        }
+      }
+
+      const principleIds = isStringArray(data.principleIds) ? data.principleIds : null;
+      const activationIds = isStringArray(data.activationIds) ? data.activationIds : null;
+      const artifactIds = isStringArray(data.artifactIds) ? data.artifactIds : null;
+      const arraysValid = principleIds !== null && activationIds !== null && artifactIds !== null;
+
+      events.push({
+        principleIds: principleIds ?? [],
+        activationIds: activationIds ?? [],
+        artifactIds: artifactIds ?? [],
+        eventId: evId,
+        runId: evRunId,
+        ts: eventTs,
+        selectionPolicy,
+        arraysValid,
+      });
     }
+  }
+
+  let routingMode = 'unknown';
+  if (selectionPolicies.size === 1) {
+    const [only] = selectionPolicies;
+    if (only !== undefined) routingMode = only;
+  } else if (selectionPolicies.size > 1) {
+    routingMode = 'mixed';
+  }
+
+  return {
+    hasLogs: true,
+    events,
+    injectedPrincipleIds: foundAnyPrincipleIdsArray ? injectedSet : null,
+    routingMode,
+  };
+}
+
+function findMatchingInjectionEvent(params: {
+  readonly stateDir: string;
+  readonly workspaceDir: string;
+  readonly hostKind: IdleAuditHostKind;
+  readonly sessionId: string;
+  readonly principleId: string;
+  readonly observedAt: string;
+  readonly runId?: string;
+  readonly turnStartedAt?: string;
+  readonly preloadedInjectionContext?: SessionInjectionContext;
+}): { readonly found: MatchedInjectionEvent | null; readonly hasLogs: boolean } {
+  const ctx =
+    params.preloadedInjectionContext ??
+    readSessionInjectionEvents({
+      stateDir: params.stateDir,
+      workspaceDir: params.workspaceDir,
+      hostKind: params.hostKind,
+      sessionId: params.sessionId,
+    });
+  if (!ctx.hasLogs) {
+    return { found: null, hasLogs: false };
+  }
+
+  const run = nonEmptyString(params.runId);
+  const start = Date.parse(params.turnStartedAt ?? '');
+  const end = Date.parse(params.observedAt);
+  const missing = { found: null, hasLogs: true };
+  if (!Number.isFinite(end) || (!run && (params.hostKind !== 'workbuddy' || !Number.isFinite(start)))) return missing;
+  let match: MatchedInjectionEvent | null = null;
+
+  for (const ev of ctx.events) {
+    if (run && ev.runId !== run) continue;
+    const eventMs = Date.parse(ev.ts ?? '');
+    if (!Number.isFinite(eventMs) || eventMs > end || (Number.isFinite(start) && eventMs < start)) continue;
+    // A newer selection that dropped the principle must not resurrect an older injection.
+    // Without a stable run id require a unique injection in the WorkBuddy user window.
+    if (
+      match ||
+      !ev.eventId ||
+      !ev.runId ||
+      ev.runId === 'unknown' ||
+      !ev.arraysValid ||
+      ev.activationIds.length !== ev.principleIds.length ||
+      ev.artifactIds.length !== ev.principleIds.length ||
+      ev.principleIds.filter((id) => id === params.principleId).length !== 1
+    ) {
+      return missing;
+    }
+    match = {
+      principleIds: ev.principleIds,
+      activationIds: ev.activationIds,
+      artifactIds: ev.artifactIds,
+      eventId: ev.eventId,
+      runId: ev.runId,
+      ts: ev.ts,
+    };
+    if (run) return { found: match, hasLogs: true };
   }
   return { found: match, hasLogs: true };
 }
@@ -575,6 +733,9 @@ export function verifyPrincipleVisibilityForAudit(
     observedAt: input.observedAt,
     ...(input.turnStartedAt ? { turnStartedAt: input.turnStartedAt } : {}),
     ...(input.runId !== undefined ? { runId: input.runId } : {}),
+    ...(input.preloadedInjectionContext !== undefined
+      ? { preloadedInjectionContext: input.preloadedInjectionContext }
+      : {}),
   });
   if (!injection.hasLogs) {
     return { verdict: 'INCONCLUSIVE', reason: 'no_logs' };
@@ -765,11 +926,17 @@ function withPreloadedEvidence(
   candidate: IdleAuditSessionCandidate,
   score: ScoredIdleCandidate,
 ): IdleAuditSessionCandidate {
+  const candidatePriority: 0 | 1 | 2 =
+    score.priority >= 2 ? 2 : score.priority === 1 ? 1 : 0;
   if (score.preloadedEvidence === undefined || score.preloadedVerificationFacts === undefined) {
-    return candidate;
+    return {
+      ...candidate,
+      candidatePriority,
+    };
   }
   return {
     ...candidate,
+    candidatePriority,
     preloadedEvidence: score.preloadedEvidence,
     preloadedVerificationFacts: score.preloadedVerificationFacts,
     ...(score.preloadedEvidenceCoverage ? { preloadedEvidenceCoverage: score.preloadedEvidenceCoverage } : {}),
@@ -1034,9 +1201,30 @@ async function runSingleIdleTurnAuditStep(
     };
   };
 
+  const eventLogStateDir = input.eventLogStateDir ?? path.join(path.resolve(input.workspaceDir), '.state');
+  let injectionContext: SessionInjectionContext;
+  try {
+    injectionContext = readSessionInjectionEvents({
+      stateDir: eventLogStateDir,
+      workspaceDir: input.workspaceDir,
+      hostKind: candidate.hostKind,
+      sessionId: candidate.sessionId,
+    });
+  } catch (err) {
+    const code =
+      isRecord(err) && typeof err.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(err.code)
+        ? `:${err.code}`
+        : '';
+    return finish(`injection_log_read_error${code}`, false);
+  }
+  const candidateWithContext: IdleAuditSessionCandidate = {
+    ...candidate,
+    preloadedInjectionContext: injectionContext,
+  };
+
   let finding: IdleAuditLlmFinding | null;
   try {
-    const raced = await withTimeout(params.auditor(candidate), timeoutMs);
+    const raced = await withTimeout(params.auditor(candidateWithContext), timeoutMs);
     if (raced.timedOut) return finish('timeout');
     finding = raced.value;
   } catch {
@@ -1047,30 +1235,117 @@ async function runSingleIdleTurnAuditStep(
     return finish('inconclusive:' + finding.failure);
   }
   if (finding.failure) return finish(finding.failure, finding.failure === 'timeout');
-  if (finding.detected === false) return finish('no_finding');
-  if (finding.detected !== true || !finding.principleId || !finding.observedAt) return finish('invalid_output', false);
+  if (!Array.isArray(finding.judgments)) return finish('invalid_output', false);
 
-  // W6: Verify real prompt injection + immutable principleVersion + activation lifecycle
-  const visibility = verifyPrincipleVisibilityForAudit({
-    workspaceDir: input.workspaceDir,
-    ...(input.stateDir !== undefined ? { stateDir: input.stateDir } : {}),
-    ...(input.eventLogStateDir !== undefined ? { eventLogStateDir: input.eventLogStateDir } : {}),
-    hostKind: candidate.hostKind,
-    sessionId: candidate.sessionId,
-    principleId: finding.principleId,
-    observedAt: finding.observedAt,
-    ...(finding.turnStartedAt ? { turnStartedAt: finding.turnStartedAt } : {}),
-    ...(finding.runId !== undefined ? { runId: finding.runId } : {}),
-    ...(input.stateDbFactory ? { stateDbFactory: input.stateDbFactory } : {}),
-  });
+  const displayWindowTruncated = isDisplayWindowTruncatedEffective(
+    candidate.preloadedEvidenceCoverage,
+  );
+  const candidatePriority: 0 | 1 | 2 = candidate.candidatePriority ?? 0;
+  const { routingMode } = injectionContext;
 
-  if (visibility.verdict !== 'PROVEN') {
-    return finish('inconclusive:' + visibility.reason);
+  interface NormalizedJudgment {
+    readonly principleId: string;
+    readonly verdict: IdleAuditPrincipleVerdict;
+    readonly reasonCode?: IdleAuditUncertainReasonCode;
+    readonly evidenceIndex?: number;
+    readonly observedAt?: string;
+    readonly runId?: string;
+    readonly turnStartedAt?: string;
+    readonly excerpt?: string;
+    readonly confidence?: number;
+    readonly reasoning?: string;
+    readonly visibilityVerdict?: string;
+    readonly deviationAnchor?: VerifiedDeviationAnchor;
   }
 
-  // Re-check source-material authorization immediately before persisting the
-  // audit result. Consent may have been revoked while the LLM audit was in
-  // flight; the last pre-audit check is not a write-time authorization proof.
+  const clampConfidence = (value: number | undefined): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.min(1, value))
+      : undefined;
+
+  const judgmentRank = (j: NormalizedJudgment): number => {
+    if (j.verdict === 'violated') {
+      if (j.visibilityVerdict === 'PROVEN') return 5;
+      if (j.visibilityVerdict?.startsWith('inconclusive:')) return 4;
+      return 3;
+    }
+    if (j.verdict === 'uncertain') return 3;
+    if (j.verdict === 'followed') return 2;
+    return 1;
+  };
+
+  const compareJudgmentDesc = (a: NormalizedJudgment, b: NormalizedJudgment): number => {
+    const rankDiff = judgmentRank(b) - judgmentRank(a);
+    if (rankDiff !== 0) return rankDiff;
+    const confA = a.confidence ?? -1;
+    const confB = b.confidence ?? -1;
+    if (confA !== confB) return confB - confA;
+    const idxA = a.evidenceIndex ?? -1;
+    const idxB = b.evidenceIndex ?? -1;
+    if (idxA !== idxB) return idxB - idxA;
+    return 0;
+  };
+
+  const mergedByPrinciple = new Map<string, NormalizedJudgment>();
+  for (const j of finding.judgments) {
+    const confidence = clampConfidence(j.confidence);
+    let normalized: NormalizedJudgment;
+    if (j.verdict === 'violated') {
+      if (typeof j.observedAt !== 'string' || !Number.isFinite(Date.parse(j.observedAt))) {
+        normalized = {
+          principleId: j.principleId,
+          verdict: 'uncertain',
+          reasonCode: 'invalid_anchor',
+          ...(j.evidenceIndex !== undefined ? { evidenceIndex: j.evidenceIndex } : {}),
+          ...(confidence !== undefined ? { confidence } : {}),
+        };
+      } else {
+        const visibility = verifyPrincipleVisibilityForAudit({
+          workspaceDir: input.workspaceDir,
+          ...(input.stateDir !== undefined ? { stateDir: input.stateDir } : {}),
+          eventLogStateDir,
+          hostKind: candidate.hostKind,
+          sessionId: candidate.sessionId,
+          principleId: j.principleId,
+          observedAt: j.observedAt,
+          ...(j.turnStartedAt ? { turnStartedAt: j.turnStartedAt } : {}),
+          ...(j.runId !== undefined ? { runId: j.runId } : {}),
+          ...(input.stateDbFactory ? { stateDbFactory: input.stateDbFactory } : {}),
+          preloadedInjectionContext: injectionContext,
+        });
+        normalized = {
+          ...j,
+          ...(confidence !== undefined ? { confidence } : {}),
+          ...(visibility.verdict === 'PROVEN'
+            ? { visibilityVerdict: 'PROVEN', deviationAnchor: visibility.deviationAnchor }
+            : { visibilityVerdict: 'inconclusive:' + visibility.reason }),
+        };
+      }
+    } else if (displayWindowTruncated && j.verdict === 'not_applicable') {
+      normalized = {
+        principleId: j.principleId,
+        verdict: 'uncertain',
+        reasonCode: 'display_window_truncated',
+        ...(confidence !== undefined ? { confidence } : {}),
+      };
+    } else {
+      normalized = {
+        ...j,
+        ...(confidence !== undefined ? { confidence } : {}),
+      };
+    }
+
+    const existing = mergedByPrinciple.get(normalized.principleId);
+    if (!existing || compareJudgmentDesc(normalized, existing) < 0) {
+      mergedByPrinciple.set(normalized.principleId, normalized);
+    }
+  }
+
+  const mergedJudgments = [...mergedByPrinciple.values()];
+
+  // Re-check source-material authorization immediately before persisting any
+  // verdict rows or Pain Inbox candidate. Consent may have been revoked while
+  // the LLM audit was in flight; the pre-audit check is not write-time proof.
   const authorizationAtWrite = readSourceMaterialAuthorization({
     workspaceDir: input.workspaceDir,
     hostKind: candidate.hostKind,
@@ -1079,14 +1354,154 @@ async function runSingleIdleTurnAuditStep(
     return finish('authorization_blocked:' + authorizationAtWrite.reason);
   }
 
-  // Write Inbox-only candidate into governance_signal_admissions (never pain_events)
+  const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const compareViolationTieBreak = (a: NormalizedJudgment, b: NormalizedJudgment): number => {
+    const confA = a.confidence ?? -1;
+    const confB = b.confidence ?? -1;
+    if (confA !== confB) return confB - confA;
+    const idxA = a.evidenceIndex ?? -1;
+    const idxB = b.evidenceIndex ?? -1;
+    if (idxA !== idxB) return idxB - idxA;
+    return compareCodeUnits(a.principleId, b.principleId);
+  };
+
+  const winningProven =
+    mergedJudgments
+      .filter((j) => j.verdict === 'violated' && j.visibilityVerdict === 'PROVEN')
+      .sort(compareViolationTieBreak)[0] ?? null;
+
+  const winningInconclusive =
+    winningProven === null
+      ? mergedJudgments
+          .filter(
+            (j) =>
+              j.verdict === 'violated' &&
+              j.visibilityVerdict?.startsWith('inconclusive:') === true,
+          )
+          .sort(compareViolationTieBreak)[0] ?? null
+      : null;
+
+  const outcome =
+    winningProven !== null
+      ? 'inbox_candidate'
+      : (winningInconclusive?.visibilityVerdict
+          ?? (mergedJudgments.every((j) => j.verdict === 'uncertain')
+            ? 'inconclusive:uncertain_judgments'
+            : 'no_finding'));
+
+  // Persist outcome, zero-text principle verdicts, and optional Inbox-only
+  // candidate atomically inside a single BEGIN IMMEDIATE transaction.
   let writeDb: Database.Database | null = null;
   try {
-    writeDb = openSqliteDatabase(dbPath, {
+    const conn = openSqliteDatabase(dbPath, {
       wal: false,
       ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
     });
-    if (!tableExists(writeDb, 'governance_signal_admissions')) {
+    writeDb = conn;
+    const nowIso = now.toISOString();
+
+    const tx = conn.transaction((): {
+      readonly gsaAbsent: boolean;
+      readonly alreadyPersisted: boolean;
+      readonly admitted: number;
+    } => {
+      ensureIdleAuditSchema(conn);
+      if (winningProven !== null && !tableExists(conn, 'governance_signal_admissions')) {
+        return { gsaAbsent: true, alreadyPersisted: false, admitted: 0 };
+      }
+
+      const outcomeRes = conn
+        .prepare(
+          'INSERT OR IGNORE INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)',
+        )
+        .run(idempotencyKey, outcome, nowIso);
+      if (outcomeRes.changes === 0) {
+        return { gsaAbsent: false, alreadyPersisted: true, admitted: 0 };
+      }
+
+      const insertVerdict = conn.prepare(
+        `INSERT OR IGNORE INTO idle_audit_principle_verdicts (
+           idempotency_key,
+           principle_id,
+           host_kind,
+           session_id,
+           routing_mode,
+           candidate_priority,
+           display_window_truncated,
+           verdict,
+           reason_code,
+           evidence_observed_at,
+           confidence,
+           visibility_verdict,
+           audited_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const j of mergedJudgments) {
+        insertVerdict.run(
+          idempotencyKey,
+          j.principleId,
+          candidate.hostKind,
+          candidate.sessionId,
+          routingMode,
+          candidatePriority,
+          displayWindowTruncated ? 1 : 0,
+          j.verdict,
+          j.verdict === 'uncertain' ? (j.reasonCode ?? null) : null,
+          j.observedAt ?? null,
+          j.confidence ?? null,
+          j.verdict === 'violated' ? (j.visibilityVerdict ?? null) : null,
+          nowIso,
+        );
+      }
+
+      let admitted = 0;
+      if (winningProven !== null) {
+        const payload = {
+          signalKind: 'idle_audit_deviation',
+          excerpt:
+            winningProven.excerpt ??
+            `Suspected deviation from principle ${winningProven.principleId}`,
+          confidence: winningProven.confidence ?? 0.65,
+          reasoning: winningProven.reasoning ?? null,
+          deviationAnchor: winningProven.deviationAnchor,
+          observedAt: winningProven.observedAt,
+          auditedAt: nowIso,
+        };
+        const inserted = conn
+          .prepare(
+            `INSERT OR IGNORE INTO governance_signal_admissions (
+               host_kind,
+               logical_observation_key,
+               rollout_identity,
+               root_session_id,
+               signal_kind,
+               decision,
+               canonical_pain_id,
+               diagnostician_task_id,
+               rule_version,
+               reason,
+               task_payload_json,
+               created_at,
+               updated_at
+             ) VALUES (?, ?, ?, ?, 'idle_audit_deviation', 'inbox_candidate', NULL, NULL, NULL, 'idle_turn_audit_deviation', ?, ?, ?)`,
+          )
+          .run(
+            candidate.hostKind,
+            idempotencyKey,
+            candidate.rolloutIdentity,
+            candidate.sessionId,
+            JSON.stringify(payload),
+            nowIso,
+            nowIso,
+          );
+        admitted = inserted.changes;
+      }
+
+      return { gsaAbsent: false, alreadyPersisted: false, admitted };
+    });
+
+    const txResult = tx.immediate();
+    if (txResult.gsaAbsent) {
       return {
         ok: false,
         auditedSessions: 1,
@@ -1098,54 +1513,29 @@ async function runSingleIdleTurnAuditStep(
         idempotencyKey,
       };
     }
-
-    const nowIso = now.toISOString();
-    const payload = {
-      signalKind: 'idle_audit_deviation',
-      excerpt: finding.excerpt ?? `Suspected deviation from principle ${finding.principleId}`,
-      confidence: typeof finding.confidence === 'number' ? finding.confidence : 0.65,
-      reasoning: finding.reasoning ?? null,
-      deviationAnchor: visibility.deviationAnchor,
-      observedAt: finding.observedAt,
-      auditedAt: nowIso,
-    };
-
-    const inserted = writeDb
-      .prepare(
-        `INSERT OR IGNORE INTO governance_signal_admissions (
-           host_kind,
-           logical_observation_key,
-           rollout_identity,
-           root_session_id,
-           signal_kind,
-           decision,
-           canonical_pain_id,
-           diagnostician_task_id,
-           rule_version,
-           reason,
-           task_payload_json,
-           created_at,
-           updated_at
-         ) VALUES (?, ?, ?, ?, 'idle_audit_deviation', 'inbox_candidate', NULL, NULL, NULL, 'idle_turn_audit_deviation', ?, ?, ?)`,
-      )
-      .run(
-        candidate.hostKind,
+    if (txResult.alreadyPersisted) {
+      return {
+        ok: true,
+        auditedSessions: 0,
+        admittedInboxCandidates: 0,
+        inconclusiveCount: 0,
+        timedOutCount: 0,
+        budgetReserved: true,
+        skippedReason: 'already_audited',
         idempotencyKey,
-        candidate.rolloutIdentity,
-        candidate.sessionId,
-        JSON.stringify(payload),
-        nowIso,
-        nowIso,
-      );
+      };
+    }
 
-    recordIdleAuditOutcome({ db: writeDb, key: idempotencyKey, outcome: 'inbox_candidate', now });
     return {
       ok: true,
       auditedSessions: 1,
-      admittedInboxCandidates: inserted.changes,
-      inconclusiveCount: 0,
+      admittedInboxCandidates: txResult.admitted,
+      inconclusiveCount: outcome.startsWith('inconclusive:') ? 1 : 0,
       timedOutCount: 0,
       budgetReserved: true,
+      ...(outcome !== 'no_finding' && outcome !== 'inbox_candidate'
+        ? { skippedReason: outcome }
+        : {}),
       idempotencyKey,
     };
   } finally {
@@ -1278,6 +1668,42 @@ export interface IdleTurnAuditHostBreakdown {
   readonly pending: number;
 }
 
+export type IdleTurnAuditPriorityTier = 'routine' | 'elevated';
+
+export interface IdleTurnAuditPrincipleMetricRow {
+  readonly principleId: string;
+  readonly routingMode: string;
+  readonly priorityTier: IdleTurnAuditPriorityTier;
+  readonly followed: number;
+  readonly violated: number;
+  readonly violatedProven: number;
+  readonly notApplicable: number;
+  readonly uncertain: number;
+  readonly modelOmitted: number;
+  readonly truncatedUnobserved: number;
+  readonly total: number;
+  readonly untruncatedFollowed: number;
+  readonly untruncatedViolated: number;
+  readonly untruncatedNotApplicable: number;
+  /** Computed over untruncated sessions only (`display_window_truncated = 0`). */
+  readonly visibleApplicabilityRate: number | null;
+  /** Computed over untruncated sessions only (`display_window_truncated = 0`). Do not sum with `effectiveViolationRate`. */
+  readonly observedAdherenceRate: number | null;
+  /** Computed over all sessions (`violatedProven / (followed + violated)`) so proven deviations in truncated sessions are never dropped. */
+  readonly effectiveViolationRate: number | null;
+  /** Computed over all verdicts (`uncertain / total`). */
+  readonly uncertainRate: number | null;
+}
+
+export interface IdleTurnAuditPrincipleVerdictsSummary {
+  readonly totalVerdicts: number;
+  readonly modelOmittedCount: number;
+  /** Computed over untruncated verdicts (`display_window_truncated = 0`) so truncated sessions do not dilute Gate 0B. */
+  readonly modelOmittedRate: number | null;
+  readonly truncatedVerdictCount: number;
+  readonly groups: readonly IdleTurnAuditPrincipleMetricRow[];
+}
+
 export interface IdleTurnAuditEffectivenessReport {
   readonly ok: true;
   readonly windowDays: number;
@@ -1305,6 +1731,21 @@ export interface IdleTurnAuditEffectivenessReport {
     readonly openclaw: IdleTurnAuditHostBreakdown;
     readonly codex: IdleTurnAuditHostBreakdown;
     readonly workbuddy: IdleTurnAuditHostBreakdown;
+  };
+  readonly principleVerdicts: IdleTurnAuditPrincipleVerdictsSummary;
+}
+
+function roundRatio4(numerator: number, denominator: number): number | null {
+  return denominator > 0 ? Math.round((numerator / denominator) * 10000) / 10000 : null;
+}
+
+function emptyPrincipleVerdictsSummary(): IdleTurnAuditPrincipleVerdictsSummary {
+  return {
+    totalVerdicts: 0,
+    modelOmittedCount: 0,
+    modelOmittedRate: null,
+    truncatedVerdictCount: 0,
+    groups: [],
   };
 }
 
@@ -1357,6 +1798,28 @@ export function summarizeIdleTurnAuditEffectiveness(
   };
   let auditedSessionsTotal = 0;
   let budgetUsedInWindow = 0;
+  let totalVerdicts = 0;
+  let modelOmittedCount = 0;
+  let truncatedVerdictCount = 0;
+  const groupMap = new Map<
+    string,
+    {
+      principleId: string;
+      routingMode: string;
+      priorityTier: IdleTurnAuditPriorityTier;
+      followed: number;
+      violated: number;
+      violatedProven: number;
+      notApplicable: number;
+      uncertain: number;
+      modelOmitted: number;
+      truncatedUnobserved: number;
+      total: number;
+      untruncatedFollowed: number;
+      untruncatedViolated: number;
+      untruncatedNotApplicable: number;
+    }
+  >();
 
   const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
   if (!input.databaseFactory && !fs.existsSync(dbPath)) {
@@ -1371,6 +1834,7 @@ export function summarizeIdleTurnAuditEffectiveness(
       inbox,
       ownerAcceptanceRate: null,
       byHost,
+      principleVerdicts: emptyPrincipleVerdictsSummary(),
     };
   }
 
@@ -1461,6 +1925,79 @@ export function summarizeIdleTurnAuditEffectiveness(
         }
       }
     }
+
+    if (tableExists(conn, 'idle_audit_principle_verdicts')) {
+      const rows: unknown = conn
+        .prepare(
+          `SELECT principle_id, routing_mode, candidate_priority, display_window_truncated, verdict, reason_code, visibility_verdict
+           FROM idle_audit_principle_verdicts
+           WHERE audited_at >= ? AND audited_at <= ?`,
+        )
+        .all(windowStartIso, windowEndIso);
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (
+            !isRecord(r) ||
+            typeof r.principle_id !== 'string' ||
+            typeof r.routing_mode !== 'string' ||
+            typeof r.candidate_priority !== 'number' ||
+            typeof r.display_window_truncated !== 'number' ||
+            typeof r.verdict !== 'string'
+          ) {
+            continue;
+          }
+          const priorityTier: IdleTurnAuditPriorityTier =
+            r.candidate_priority === 0 ? 'routine' : 'elevated';
+          const key = `${r.principle_id}\0${r.routing_mode}\0${priorityTier}`;
+          let acc = groupMap.get(key);
+          if (!acc) {
+            acc = {
+              principleId: r.principle_id,
+              routingMode: r.routing_mode,
+              priorityTier,
+              followed: 0,
+              violated: 0,
+              violatedProven: 0,
+              notApplicable: 0,
+              uncertain: 0,
+              modelOmitted: 0,
+              truncatedUnobserved: 0,
+              total: 0,
+              untruncatedFollowed: 0,
+              untruncatedViolated: 0,
+              untruncatedNotApplicable: 0,
+            };
+            groupMap.set(key, acc);
+          }
+
+          totalVerdicts += 1;
+          acc.total += 1;
+          const isTruncated = r.display_window_truncated === 1;
+          if (isTruncated) truncatedVerdictCount += 1;
+
+          if (r.verdict === 'followed') {
+            acc.followed += 1;
+            if (!isTruncated) acc.untruncatedFollowed += 1;
+          } else if (r.verdict === 'violated') {
+            acc.violated += 1;
+            if (r.visibility_verdict === 'PROVEN') acc.violatedProven += 1;
+            if (!isTruncated) acc.untruncatedViolated += 1;
+          } else if (r.verdict === 'not_applicable') {
+            acc.notApplicable += 1;
+            if (!isTruncated) acc.untruncatedNotApplicable += 1;
+          } else if (r.verdict === 'uncertain') {
+            acc.uncertain += 1;
+            if (!isTruncated && r.reason_code === 'model_omitted') {
+              acc.modelOmitted += 1;
+              modelOmittedCount += 1;
+            }
+            if (isTruncated && r.reason_code === 'display_window_truncated') {
+              acc.truncatedUnobserved += 1;
+            }
+          }
+        }
+      }
+    }
   } finally {
     if (db !== null) {
       try {
@@ -1472,10 +2009,43 @@ export function summarizeIdleTurnAuditEffectiveness(
   }
 
   const reviewedCount = inbox.approved + inbox.acknowledged + inbox.dismissed;
-  const ownerAcceptanceRate =
-    reviewedCount > 0
-      ? Math.round(((inbox.approved + inbox.acknowledged) / reviewedCount) * 10000) / 10000
-      : null;
+  const ownerAcceptanceRate = roundRatio4(inbox.approved + inbox.acknowledged, reviewedCount);
+
+  const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const groups: IdleTurnAuditPrincipleMetricRow[] = [...groupMap.values()]
+    .sort((a, b) => {
+      const pid = compareCodeUnits(a.principleId, b.principleId);
+      if (pid !== 0) return pid;
+      const rm = compareCodeUnits(a.routingMode, b.routingMode);
+      if (rm !== 0) return rm;
+      return compareCodeUnits(a.priorityTier, b.priorityTier);
+    })
+    .map((acc) => ({
+      principleId: acc.principleId,
+      routingMode: acc.routingMode,
+      priorityTier: acc.priorityTier,
+      followed: acc.followed,
+      violated: acc.violated,
+      violatedProven: acc.violatedProven,
+      notApplicable: acc.notApplicable,
+      uncertain: acc.uncertain,
+      modelOmitted: acc.modelOmitted,
+      truncatedUnobserved: acc.truncatedUnobserved,
+      total: acc.total,
+      untruncatedFollowed: acc.untruncatedFollowed,
+      untruncatedViolated: acc.untruncatedViolated,
+      untruncatedNotApplicable: acc.untruncatedNotApplicable,
+      visibleApplicabilityRate: roundRatio4(
+        acc.untruncatedFollowed + acc.untruncatedViolated,
+        acc.untruncatedFollowed + acc.untruncatedViolated + acc.untruncatedNotApplicable,
+      ),
+      observedAdherenceRate: roundRatio4(
+        acc.untruncatedFollowed,
+        acc.untruncatedFollowed + acc.untruncatedViolated,
+      ),
+      effectiveViolationRate: roundRatio4(acc.violatedProven, acc.followed + acc.violated),
+      uncertainRate: roundRatio4(acc.uncertain, acc.total),
+    }));
 
   return {
     ok: true,
@@ -1488,5 +2058,12 @@ export function summarizeIdleTurnAuditEffectiveness(
     inbox,
     ownerAcceptanceRate,
     byHost,
+    principleVerdicts: {
+      totalVerdicts,
+      modelOmittedCount,
+      modelOmittedRate: roundRatio4(modelOmittedCount, totalVerdicts - truncatedVerdictCount),
+      truncatedVerdictCount,
+      groups,
+    },
   };
 }

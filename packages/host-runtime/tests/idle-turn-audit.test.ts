@@ -20,6 +20,7 @@ import {
   resolveIdleAuditConfig,
   verifyPrincipleVisibilityForAudit,
   runIdleTurnAuditCycle,
+  summarizeIdleTurnAuditEffectiveness,
   type IdleAuditSessionCandidate,
 } from '../src/idle-turn-audit.js';
 
@@ -468,7 +469,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       workspaceDir,
       stateDir,
       now: new Date('2026-12-03T10:12:00.000Z'),
-      auditor: async () => ({ detected: false }),
+      auditor: async () => ({ judgments: [] }),
     });
     expect(tooEarly.skippedReason).toBe('no_eligible_idle_session');
     expect(tooEarly.budgetReserved).toBe(false);
@@ -480,7 +481,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       now: new Date('2026-12-03T10:16:00.000Z'),
       auditTimeoutMs: 120,
       dailyLimit: 2,
-      auditor: () => new Promise((resolve) => setTimeout(() => resolve({ detected: false }), 500)),
+      auditor: () => new Promise((resolve) => setTimeout(() => resolve({ judgments: [] }), 500)),
     });
     expect(timedOut.timedOutCount).toBe(1);
     expect(timedOut.budgetReserved).toBe(true);
@@ -530,12 +531,17 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       now: new Date('2026-12-03T10:17:00.000Z'),
       dailyLimit: 2,
       auditor: async () => ({
-        detected: true,
-        principleId: 'P_OC',
-        runId: 'run-1',
-      observedAt: '2026-12-03T10:05:00.000Z',
-        excerpt: 'Skipped required test verification before commit',
-        confidence: 0.7,
+        judgments: [
+          {
+            principleId: 'P_OC',
+            verdict: 'violated',
+            evidenceIndex: 0,
+            runId: 'run-1',
+            observedAt: '2026-12-03T10:05:00.000Z',
+            excerpt: 'Skipped required test verification before commit',
+            confidence: 0.7,
+          },
+        ],
       }),
     });
     expect(admitted.admittedInboxCandidates).toBe(1);
@@ -552,7 +558,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
     }
   });
 
-  it('does not spend another budget unit on an unchanged session after a no-finding audit', async () => {
+  it('does not spend another budget unit on an unchanged session after an inconclusive audit', async () => {
     const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
     recordConversationIngestionConsent(workspaceDir, 'openclaw', {
       decision: 'granted',
@@ -581,7 +587,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       hasActiveRun: false,
     });
 
-    const auditor = async () => ({ detected: false });
+    const auditor = async () => ({ judgments: [] });
     const first = await runIdleTurnAuditCycle({
       workspaceDir,
       stateDir,
@@ -614,7 +620,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       expect(budget.usedCount).toBe(1);
       const outcomes = checkDb.prepare('SELECT idempotency_key, outcome FROM idle_audit_outcomes').all();
       expect(outcomes).toEqual([
-        { idempotency_key: 'idle_audit:openclaw:oc-idle-no-finding:ut:5', outcome: 'no_finding' },
+        { idempotency_key: 'idle_audit:openclaw:oc-idle-no-finding:ut:5', outcome: 'inconclusive:uncertain_judgments' },
       ]);
     } finally {
       checkDb.close();
@@ -632,7 +638,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
     } finally { db.close(); }
     recordIdleAuditTurnCompleted({ workspaceDir, hostKind: 'openclaw', sessionId: 'reactivated-session', turnEndSource: 'agent_end', completedAt: new Date('2026-12-03T10:10:00.000Z'), hasActiveRun: false });
     let called = false;
-    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async () => { called = true; return { detected: false }; } });
+    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async () => { called = true; return { judgments: [] }; } });
     expect(result.skippedReason).toBe('no_eligible_idle_session');
     expect(called).toBe(false);
   });
@@ -657,7 +663,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       }
     } finally { db.close(); }
     let auditedSession = '';
-    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async (candidate) => { auditedSession = candidate.sessionId; return { detected: false }; } });
+    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async (candidate) => { auditedSession = candidate.sessionId; return { judgments: [] }; } });
     expect(result.auditedSessions).toBe(1);
     expect(auditedSession).toBe('eligible-late');
   });
@@ -683,7 +689,7 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
     let audited = false;
     const result = await runIdleTurnAuditCycle({
       workspaceDir, stateDir, now: new Date('2026-12-03T10:20:00.000Z'),
-      auditor: async () => { audited = true; return { detected: false }; },
+      auditor: async () => { audited = true; return { judgments: [] }; },
     });
     expect(result).toMatchObject({ ok: true, auditedSessions: 1 });
     expect(audited).toBe(true);
@@ -814,7 +820,7 @@ describe('R5 idle audit workspace config (idleAudit, safe clamp, explicit > conf
       maxSessionsPerCycle: 1,
     });
     const now = new Date('2026-12-03T11:00:00.000Z');
-    const auditor = async () => ({ detected: false as const });
+    const auditor = async () => ({ judgments: [] });
 
     // Without explicit overrides the restrictive config yields no eligible session.
     expect(await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor })).toMatchObject({
@@ -849,7 +855,7 @@ describe('R5 idle audit workspace config (idleAudit, safe clamp, explicit > conf
       maxSessionsPerCycle: 2,
     });
     const now = new Date('2026-12-03T11:00:00.000Z');
-    const auditor = async () => ({ detected: false as const });
+    const auditor = async () => ({ judgments: [] });
 
     const capped = await runIdleTurnAuditCycle({
       workspaceDir,
@@ -884,7 +890,7 @@ describe('R5 idle audit evidence reuse (no duplicate trajectory.db read)', () =>
       now: new Date('2026-12-03T11:00:00.000Z'),
       auditor: async (candidate) => {
         captured = candidate;
-        return { detected: false };
+        return { judgments: [] };
       },
     });
     expect(result).toMatchObject({ ok: true, auditedSessions: 1 });
@@ -947,11 +953,13 @@ describe('R5 idle audit evidence reuse (no duplicate trajectory.db read)', () =>
             return { runId: 'run-1' };
           },
           pollRun: async () => ({ status: 'succeeded' }),
-          fetchOutput: async () => ({ payload: { detected: false } }),
+          fetchOutput: async () => ({ payload: { judgments: [] } }),
         } as never,
       },
     );
-    await expect(auditor(candidate)).resolves.toEqual({ detected: false });
+    await expect(auditor(candidate)).resolves.toEqual({
+      judgments: [{ principleId: 'p-idle-reuse', verdict: 'uncertain', reasonCode: 'display_window_truncated' }],
+    });
     expect(prompt).toContain('Please clean up that file');
     expect(JSON.parse(prompt).evidence).toEqual([
       { evidenceIndex: 0, at: '2026-12-03T10:00:00.000Z', kind: 'user', text: 'Please clean up that file' },
@@ -976,7 +984,7 @@ describe('R5 idle audit maxSessionsPerCycle > 1 (bounded drain + daily budget st
     const seen: string[] = [];
     const auditor = async (candidate: IdleAuditSessionCandidate) => {
       seen.push(candidate.sessionId);
-      return { detected: false as const };
+      return { judgments: [] };
     };
 
     const first = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor });
@@ -1008,7 +1016,7 @@ describe('R5 idle audit maxSessionsPerCycle > 1 (bounded drain + daily budget st
     const seen: string[] = [];
     const auditor = async (candidate: IdleAuditSessionCandidate) => {
       seen.push(candidate.sessionId);
-      return { detected: false as const };
+      return { judgments: [] };
     };
 
     const result = await runIdleTurnAuditCycle({
@@ -1058,7 +1066,7 @@ describe('R5 idle audit maxSessionsPerCycle > 1 (bounded drain + daily budget st
       stateDir,
       now: new Date('2026-12-03T11:00:00.000Z'),
       maxSessionsPerCycle: 2,
-      auditor: async () => ({ detected: false as const }),
+      auditor: async () => ({ judgments: [] }),
       databaseFactory: (dbPath) => {
         factoryCalls += 1;
         // Step 1 uses read/reserve/outcome (#1-#3); step 2's read fails.
@@ -1089,10 +1097,676 @@ describe('R5 idle audit maxSessionsPerCycle > 1 (bounded drain + daily budget st
       auditor: async () => {
         calls += 1;
         if (calls === 1) throw new Error('boom');
-        return { detected: false };
+        return { judgments: [] };
       },
     });
     expect(calls).toBe(2);
     expect(result).toMatchObject({ ok: false, auditedSessions: 2, budgetReserved: true });
+  });
+});
+
+describe('SPEC-PD-IDLE-AUDIT-THREE-STATE-001 verdict persistence, gating, and determinism', () => {
+  function seedInjectionWithPolicy(params: {
+    workspaceDir: string;
+    hostKind: 'codex' | 'workbuddy' | 'openclaw';
+    sessionId: string;
+    principleIds: string[];
+    activationIds: string[];
+    artifactIds: string[];
+    selectionPolicy?: string;
+    eventId?: string;
+    runId?: string;
+    ts?: string;
+  }): void {
+    const logFile = path.join(params.workspaceDir, '.state', 'logs', 'events_2026-12-03.jsonl');
+    const line = JSON.stringify({
+      type: 'runtime_v2_prompt_activations_injected',
+      ts: params.ts ?? '2026-12-03T10:00:00.000Z',
+      sessionId: params.sessionId,
+      data: {
+        workspaceDir: params.workspaceDir,
+        sessionId: params.sessionId,
+        hostKind: params.hostKind,
+        principleIds: params.principleIds,
+        activationIds: params.activationIds,
+        artifactIds: params.artifactIds,
+        runId: params.runId ?? 'run-1',
+        eventId: params.eventId ?? 'ev-1',
+        ...(params.selectionPolicy !== undefined ? { selectionPolicy: params.selectionPolicy } : {}),
+      },
+    });
+    fs.appendFileSync(logFile, `${line}\n`, 'utf8');
+  }
+
+  function seedArtifactAndActivation(stateDbPath: string, artifactId: string, activationId: string, principleId: string, version = 'v1'): void {
+    const sdb = new Database(stateDbPath);
+    try {
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json) VALUES (?, ?)').run(
+        artifactId,
+        JSON.stringify({ principleId, principleVersion: version }),
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        activationId,
+        artifactId,
+        '2026-12-03T09:00:00.000Z',
+        null,
+      );
+    } finally {
+      sdb.close();
+    }
+  }
+
+  it('creates idle_audit_principle_verdicts with exactly 13 columns, no excerpt/reasoning, confidence CHECK, and audited_at index', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'schema-check', '2026-12-03T10:10:00.000Z');
+    await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => ({ judgments: [] }),
+    });
+
+    const db = new Database(trajectoryDbPath);
+    try {
+      const cols = db.prepare("PRAGMA table_info('idle_audit_principle_verdicts')").all() as Array<{ name: string }>;
+      const colNames = cols.map((c) => c.name);
+      expect(colNames).toHaveLength(13);
+      expect(colNames).not.toContain('excerpt');
+      expect(colNames).not.toContain('reasoning');
+      expect(colNames).toEqual([
+        'idempotency_key',
+        'principle_id',
+        'host_kind',
+        'session_id',
+        'routing_mode',
+        'candidate_priority',
+        'display_window_truncated',
+        'verdict',
+        'reason_code',
+        'evidence_observed_at',
+        'confidence',
+        'visibility_verdict',
+        'audited_at',
+      ]);
+
+      const idx = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_idle_audit_verdicts_audited_at'")
+        .get();
+      expect(idx).toEqual({ name: 'idx_idle_audit_verdicts_audited_at' });
+
+      expect(() =>
+        db.prepare(
+          `INSERT INTO idle_audit_principle_verdicts (
+             idempotency_key, principle_id, host_kind, session_id, verdict, confidence, audited_at
+           ) VALUES ('k-bad', 'P1', 'openclaw', 's1', 'violated', 1.5, '2026-12-03T11:00:00.000Z')`,
+        ).run(),
+      ).toThrow(/CHECK constraint failed/i);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('persists all submitted principle verdicts idempotently with routing_mode (single/mixed/unknown), priority, truncation, reason_code, and visibility_verdict', async () => {
+    const cases: Array<{ label: string; policies: Array<string | undefined>; expectedRouting: string }> = [
+      { label: 'single policy', policies: ['lexical'], expectedRouting: 'lexical' },
+      { label: 'multiple policies -> mixed', policies: ['lexical', 'embedding'], expectedRouting: 'mixed' },
+      { label: 'no policy -> unknown', policies: [undefined], expectedRouting: 'unknown' },
+    ];
+
+    for (const tc of cases) {
+      const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+      grantOpenClawConsent(workspaceDir);
+      seedOpenClawSession(workspaceDir, trajectoryDbPath, 'routing-s', '2026-12-03T10:10:00.000Z');
+      tc.policies.forEach((policy, i) => {
+        seedInjectionWithPolicy({
+          workspaceDir,
+          hostKind: 'openclaw',
+          sessionId: 'routing-s',
+          principleIds: ['P_PROVEN'],
+          activationIds: [`act-${i}`],
+          artifactIds: [`art-${i}`],
+          eventId: `ev-${i}`,
+          runId: `run-${i}`,
+          ...(policy !== undefined ? { selectionPolicy: policy } : {}),
+        });
+      });
+      seedArtifactAndActivation(stateDbPath, 'art-0', 'act-0', 'P_PROVEN', 'v1');
+
+      const auditor = async () => ({
+        judgments: [
+          {
+            principleId: 'P_PROVEN',
+            verdict: 'violated' as const,
+            evidenceIndex: 1,
+            runId: 'run-0',
+            observedAt: '2026-12-03T10:05:00.000Z',
+            confidence: 0.75,
+          },
+          {
+            principleId: 'P_FOLLOWED',
+            verdict: 'followed' as const,
+            evidenceIndex: 0,
+            observedAt: '2026-12-03T10:04:00.000Z',
+            confidence: 0.8,
+          },
+          {
+            principleId: 'P_OMITTED',
+            verdict: 'uncertain' as const,
+            reasonCode: 'model_omitted' as const,
+          },
+        ],
+      });
+
+      const first = await runIdleTurnAuditCycle({
+        workspaceDir,
+        stateDir,
+        now: new Date('2026-12-03T11:00:00.000Z'),
+        auditor,
+      });
+      expect(first.ok, tc.label).toBe(true);
+
+      // Re-running does not insert duplicate rows
+      await runIdleTurnAuditCycle({
+        workspaceDir,
+        stateDir,
+        now: new Date('2026-12-03T11:01:00.000Z'),
+        auditor,
+      });
+
+      const db = new Database(trajectoryDbPath, { readonly: true });
+      try {
+        const rows = db
+          .prepare(
+            'SELECT principle_id, routing_mode, candidate_priority, display_window_truncated, verdict, reason_code, visibility_verdict FROM idle_audit_principle_verdicts ORDER BY principle_id',
+          )
+          .all() as Array<Record<string, unknown>>;
+        expect(rows, tc.label).toEqual([
+          {
+            principle_id: 'P_FOLLOWED',
+            routing_mode: tc.expectedRouting,
+            candidate_priority: 0,
+            display_window_truncated: 0,
+            verdict: 'followed',
+            reason_code: null,
+            visibility_verdict: null,
+          },
+          {
+            principle_id: 'P_OMITTED',
+            routing_mode: tc.expectedRouting,
+            candidate_priority: 0,
+            display_window_truncated: 0,
+            verdict: 'uncertain',
+            reason_code: 'model_omitted',
+            visibility_verdict: null,
+          },
+          {
+            principle_id: 'P_PROVEN',
+            routing_mode: tc.expectedRouting,
+            candidate_priority: 0,
+            display_window_truncated: 0,
+            verdict: 'violated',
+            reason_code: null,
+            visibility_verdict: 'PROVEN',
+          },
+        ]);
+      } finally {
+        db.close();
+      }
+    }
+  });
+
+  it('merges same-principle violated candidates AFTER visibility check so low-confidence PROVEN beats high-confidence inconclusive', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'merge-s', '2026-12-03T10:10:00.000Z');
+    seedInjectionWithPolicy({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'merge-s',
+      principleIds: ['P_SAME'],
+      activationIds: ['act-proven'],
+      artifactIds: ['art-proven'],
+      eventId: 'ev-proven',
+      runId: 'run-proven',
+    });
+    seedArtifactAndActivation(stateDbPath, 'art-proven', 'act-proven', 'P_SAME', 'v2');
+
+    const res = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => ({
+        judgments: [
+          {
+            principleId: 'P_SAME',
+            verdict: 'violated',
+            evidenceIndex: 1,
+            runId: 'run-missing',
+            observedAt: '2026-12-03T10:05:00.000Z',
+            confidence: 0.95,
+          },
+          {
+            principleId: 'P_SAME',
+            verdict: 'violated',
+            evidenceIndex: 2,
+            runId: 'run-proven',
+            observedAt: '2026-12-03T10:05:00.000Z',
+            confidence: 0.3,
+          },
+        ],
+      }),
+    });
+    expect(res.admittedInboxCandidates).toBe(1);
+
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      const verdict = db
+        .prepare('SELECT verdict, confidence, visibility_verdict FROM idle_audit_principle_verdicts WHERE principle_id = ?')
+        .get('P_SAME');
+      expect(verdict).toEqual({
+        verdict: 'violated',
+        confidence: 0.3,
+        visibility_verdict: 'PROVEN',
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('writes all multi-principle PROVEN violations to verdicts table but admits at most 1 deterministically by confidence DESC, evidenceIndex DESC, principleId ASC', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'multi-proven', '2026-12-03T10:10:00.000Z');
+    seedInjectionWithPolicy({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'multi-proven',
+      principleIds: ['P_A', 'P_B', 'P_C'],
+      activationIds: ['act-a', 'act-b', 'act-c'],
+      artifactIds: ['art-a', 'art-b', 'art-c'],
+      eventId: 'ev-multi',
+      runId: 'run-multi',
+    });
+    seedArtifactAndActivation(stateDbPath, 'art-a', 'act-a', 'P_A', 'v1');
+    seedArtifactAndActivation(stateDbPath, 'art-b', 'act-b', 'P_B', 'v1');
+    seedArtifactAndActivation(stateDbPath, 'art-c', 'act-c', 'P_C', 'v1');
+
+    const res = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => ({
+        judgments: [
+          { principleId: 'P_C', verdict: 'violated', evidenceIndex: 2, runId: 'run-multi', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.8 },
+          { principleId: 'P_B', verdict: 'violated', evidenceIndex: 2, runId: 'run-multi', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.8 },
+          { principleId: 'P_A', verdict: 'violated', evidenceIndex: 1, runId: 'run-multi', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.8 },
+        ],
+      }),
+    });
+    expect(res.admittedInboxCandidates).toBe(1);
+
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      const verdicts = db.prepare('SELECT principle_id, visibility_verdict FROM idle_audit_principle_verdicts ORDER BY principle_id').all();
+      expect(verdicts).toEqual([
+        { principle_id: 'P_A', visibility_verdict: 'PROVEN' },
+        { principle_id: 'P_B', visibility_verdict: 'PROVEN' },
+        { principle_id: 'P_C', visibility_verdict: 'PROVEN' },
+      ]);
+      const admissions = db.prepare('SELECT task_payload_json FROM governance_signal_admissions').all() as Array<{ task_payload_json: string }>;
+      expect(admissions).toHaveLength(1);
+      // Tie on confidence (0.8): evidenceIndex 2 beats 1 (P_B, P_C beat P_A); principleId ASC -> P_B wins over P_C.
+      expect(JSON.parse(admissions[0]!.task_payload_json).deviationAnchor.principleId).toBe('P_B');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('writes 0 rows to idle_audit_principle_verdicts on timeout, llm_failed, invalid_output, and auditor_error', async () => {
+    const failures: Array<{ label: string; auditor: () => Promise<never> | Promise<{ failure: 'timeout' | 'llm_failed' | 'invalid_output' }> }> = [
+      { label: 'timeout', auditor: async () => ({ failure: 'timeout' }) },
+      { label: 'llm_failed', auditor: async () => ({ failure: 'llm_failed' }) },
+      { label: 'invalid_output', auditor: async () => ({ failure: 'invalid_output' }) },
+      { label: 'auditor_error', auditor: async () => { throw new Error('boom'); } },
+    ];
+
+    for (const tc of failures) {
+      const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+      grantOpenClawConsent(workspaceDir);
+      seedOpenClawSession(workspaceDir, trajectoryDbPath, 'fail-s', '2026-12-03T10:10:00.000Z');
+      await runIdleTurnAuditCycle({
+        workspaceDir,
+        stateDir,
+        now: new Date('2026-12-03T11:00:00.000Z'),
+        auditor: tc.auditor,
+      });
+      const db = new Database(trajectoryDbPath, { readonly: true });
+      try {
+        const outcomes = db.prepare('SELECT outcome FROM idle_audit_outcomes').all() as Array<{ outcome: string }>;
+        expect(outcomes, tc.label).toEqual([{ outcome: tc.label }]);
+        const tables = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_principle_verdicts'")
+          .get();
+        if (tables) {
+          expect(db.prepare('SELECT COUNT(*) AS n FROM idle_audit_principle_verdicts').get(), tc.label).toEqual({ n: 0 });
+        }
+      } finally {
+        db.close();
+      }
+    }
+  });
+
+  it('blocks both idle_audit_principle_verdicts and governance_signal_admissions when consent is revoked before write', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'rev-s', '2026-12-03T10:10:00.000Z');
+    seedInjectionWithPolicy({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'rev-s',
+      principleIds: ['P_REV'],
+      activationIds: ['act-rev'],
+      artifactIds: ['art-rev'],
+      eventId: 'ev-rev',
+      runId: 'run-rev',
+    });
+    seedArtifactAndActivation(stateDbPath, 'art-rev', 'act-rev', 'P_REV', 'v1');
+
+    const res = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => {
+        recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+          decision: 'revoked',
+          decidedVia: 'pd_console',
+          disclosureVersion: 'oc-v1',
+        });
+        return {
+          judgments: [
+            { principleId: 'P_REV', verdict: 'violated', evidenceIndex: 0, runId: 'run-rev', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.9 },
+          ],
+        };
+      },
+    });
+    expect(res.admittedInboxCandidates).toBe(0);
+    expect(res.skippedReason).toMatch(/^authorization_blocked:/);
+
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM governance_signal_admissions').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM idle_audit_principle_verdicts').get()).toEqual({ n: 0 });
+      const outcome = db.prepare('SELECT outcome FROM idle_audit_outcomes').get() as { outcome: string };
+      expect(outcome.outcome).toMatch(/^authorization_blocked:/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('skips verdict and Pain Inbox writes when a concurrent writer already inserted the same idempotency_key into idle_audit_outcomes', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'race-s', '2026-12-03T10:10:00.000Z');
+    seedInjectionWithPolicy({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'race-s',
+      principleIds: ['P_RACE'],
+      activationIds: ['act-race'],
+      artifactIds: ['art-race'],
+      eventId: 'ev-race',
+      runId: 'run-race',
+    });
+    seedArtifactAndActivation(stateDbPath, 'art-race', 'act-race', 'P_RACE', 'v1');
+
+    const res = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => {
+        // Simulate a concurrent winner inserting the idempotency_key before our write transaction.
+        const raceDb = new Database(trajectoryDbPath);
+        try {
+          raceDb.exec(
+            'CREATE TABLE IF NOT EXISTS idle_audit_outcomes (idempotency_key TEXT PRIMARY KEY, outcome TEXT NOT NULL, audited_at TEXT NOT NULL)',
+          );
+          raceDb
+            .prepare('INSERT INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)')
+            .run('idle_audit:openclaw:race-s:ut:5', 'no_finding', '2026-12-03T10:59:59.000Z');
+        } finally {
+          raceDb.close();
+        }
+        return {
+          judgments: [
+            { principleId: 'P_RACE', verdict: 'violated', evidenceIndex: 0, runId: 'run-race', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.9 },
+          ],
+        };
+      },
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      skippedReason: 'already_audited',
+    });
+
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM idle_audit_principle_verdicts').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM governance_signal_admissions').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT outcome FROM idle_audit_outcomes').get()).toEqual({ outcome: 'no_finding' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reuses preloadedInjectionContext in a single audit cycle without re-reading event logs per violated judgment', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'preload-s', '2026-12-03T10:10:00.000Z');
+    seedInjectionWithPolicy({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'preload-s',
+      principleIds: ['P_1', 'P_2', 'P_3'],
+      activationIds: ['act-1', 'act-2', 'act-3'],
+      artifactIds: ['art-1', 'art-2', 'art-3'],
+      eventId: 'ev-pre',
+      runId: 'run-pre',
+    });
+    seedArtifactAndActivation(stateDbPath, 'art-1', 'act-1', 'P_1', 'v1');
+    seedArtifactAndActivation(stateDbPath, 'art-2', 'act-2', 'P_2', 'v1');
+    seedArtifactAndActivation(stateDbPath, 'art-3', 'act-3', 'P_3', 'v1');
+
+    const logFile = path.join(workspaceDir, '.state', 'logs', 'events_2026-12-03.jsonl');
+    const originalReadFileSync = fs.readFileSync.bind(fs);
+    let logReadCount = 0;
+    const spy = (p: Parameters<typeof fs.readFileSync>[0], ...rest: unknown[]) => {
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(logFile)) {
+        logReadCount += 1;
+      }
+      return (originalReadFileSync as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+    const orig = fs.readFileSync;
+    fs.readFileSync = spy as typeof fs.readFileSync;
+    try {
+      const res = await runIdleTurnAuditCycle({
+        workspaceDir,
+        stateDir,
+        now: new Date('2026-12-03T11:00:00.000Z'),
+        auditor: async (cand) => {
+          expect(cand.preloadedInjectionContext).toBeDefined();
+          return {
+            judgments: [
+              { principleId: 'P_1', verdict: 'violated', evidenceIndex: 0, runId: 'run-pre', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.7 },
+              { principleId: 'P_2', verdict: 'violated', evidenceIndex: 1, runId: 'run-pre', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.8 },
+              { principleId: 'P_3', verdict: 'violated', evidenceIndex: 2, runId: 'run-pre', observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.6 },
+            ],
+          };
+        },
+      });
+      expect(res.admittedInboxCandidates).toBe(1);
+      expect(logReadCount).toBe(1);
+    } finally {
+      fs.readFileSync = orig;
+    }
+  });
+
+  it('maps idle_audit_outcomes.outcome accurately for PROVEN, inconclusive-only violation, and non-violated verdicts', async () => {
+    // 1. Inconclusive-only violation -> inconclusive:<reason>
+    const w1 = createWorkspace();
+    grantOpenClawConsent(w1.workspaceDir);
+    seedOpenClawSession(w1.workspaceDir, w1.trajectoryDbPath, 'out-inc', '2026-12-03T10:10:00.000Z');
+    await runIdleTurnAuditCycle({
+      workspaceDir: w1.workspaceDir,
+      stateDir: w1.stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => ({
+        judgments: [
+          { principleId: 'P_INC', verdict: 'violated', evidenceIndex: 0, observedAt: '2026-12-03T10:05:00.000Z', confidence: 0.7 },
+        ],
+      }),
+    });
+    const db1 = new Database(w1.trajectoryDbPath, { readonly: true });
+    try {
+      expect(db1.prepare('SELECT outcome FROM idle_audit_outcomes').get()).toEqual({ outcome: 'inconclusive:missing_injection_event' });
+    } finally {
+      db1.close();
+    }
+
+    // 2. followed / not_applicable / uncertain only -> no_finding
+    const w2 = createWorkspace();
+    grantOpenClawConsent(w2.workspaceDir);
+    seedOpenClawSession(w2.workspaceDir, w2.trajectoryDbPath, 'out-none', '2026-12-03T10:10:00.000Z');
+    await runIdleTurnAuditCycle({
+      workspaceDir: w2.workspaceDir,
+      stateDir: w2.stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async () => ({
+        judgments: [
+          { principleId: 'P_1', verdict: 'followed', evidenceIndex: 0, observedAt: '2026-12-03T10:05:00.000Z' },
+          { principleId: 'P_2', verdict: 'not_applicable' },
+          { principleId: 'P_3', verdict: 'uncertain', reasonCode: 'model_omitted' },
+        ],
+      }),
+    });
+    const db2 = new Database(w2.trajectoryDbPath, { readonly: true });
+    try {
+      expect(db2.prepare('SELECT outcome FROM idle_audit_outcomes').get()).toEqual({ outcome: 'no_finding' });
+    } finally {
+      db2.close();
+    }
+  });
+
+  it('persists an all-omitted audit as inconclusive rather than no deviation', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace(true);
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'all-omitted', '2026-12-03T10:10:00.000Z');
+    addPrincipleToLedger(path.join(workspaceDir, '.state'), {
+      id: 'p-omitted', version: 1, text: 'Read before edits', triggerPattern: 'edit',
+      action: 'read first', status: 'active', priority: 'P1', scope: 'general', evaluability: 'manual_only',
+      valueScore: 0.5, adherenceRate: 0.8, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [],
+      conflictsWithPrincipleIds: [], createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
+    });
+    writeInjectionEvent({ workspaceDir, hostKind: 'openclaw', sessionId: 'all-omitted',
+      principleIds: ['p-omitted'], activationIds: ['act-1'], artifactIds: ['art-1'] });
+    let prompt = '';
+    const auditor = createIdleTurnAuditor(
+      { provider: 'test', model: 'test-model', apiKeyEnv: 'PD_TEST_KEY', timeoutMs: 5000 }, workspaceDir,
+      { adapter: {
+        startRun: async (input: { inputPayload: { prompt: string } }) => {
+          prompt = input.inputPayload.prompt;
+          return { runId: 'run-1' };
+        },
+        pollRun: async () => ({ status: 'succeeded' }),
+        fetchOutput: async () => ({ payload: { judgments: [] } }),
+      } as never },
+    );
+    const now = new Date('2026-12-03T11:00:00.000Z');
+    const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor });
+    expect(result.auditedSessions).toBe(1);
+    expect(prompt).toContain('p-omitted');
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT verdict, reason_code FROM idle_audit_principle_verdicts').all()).toEqual([
+        { verdict: 'uncertain', reason_code: 'model_omitted' },
+      ]);
+      expect(db.prepare('SELECT outcome FROM idle_audit_outcomes').get()).toEqual({ outcome: 'inconclusive:uncertain_judgments' });
+    } finally {
+      db.close();
+    }
+    expect(summarizeIdleTurnAuditEffectiveness({ workspaceDir, now }).outcomes).toMatchObject({
+      noDeviation: 0, inconclusive: 1,
+    });
+  });
+
+  it('aborts atomically with 0 outcome and 0 verdict rows when a PROVEN violation hits gsa_table_absent', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'oc-gsa-absent', '2026-12-03T10:10:00.000Z');
+    writeInjectionEvent({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 'oc-gsa-absent',
+      principleIds: ['P_GSA'],
+      activationIds: ['act-gsa'],
+      artifactIds: ['art-gsa'],
+    });
+    const sdb = new Database(stateDbPath);
+    try {
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json) VALUES (?, ?)').run(
+        'art-gsa',
+        JSON.stringify({ principleId: 'P_GSA', principleVersion: 'v1' }),
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        'act-gsa',
+        'art-gsa',
+        '2026-12-03T09:00:00.000Z',
+        null,
+      );
+    } finally {
+      sdb.close();
+    }
+
+    // Drop governance_signal_admissions before the audit runs so the single-transaction
+    // pre-check must abort before inserting into idle_audit_outcomes or idle_audit_principle_verdicts.
+    const tdb = new Database(trajectoryDbPath);
+    try {
+      tdb.exec('DROP TABLE IF EXISTS governance_signal_admissions');
+    } finally {
+      tdb.close();
+    }
+
+    const res = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T10:20:00.000Z'),
+      auditor: async () => ({
+        judgments: [
+          {
+            principleId: 'P_GSA',
+            verdict: 'violated',
+            evidenceIndex: 0,
+            observedAt: '2026-12-03T10:05:00.000Z',
+            runId: 'run-1',
+            confidence: 0.9,
+          },
+        ],
+      }),
+    });
+
+    expect(res).toMatchObject({
+      ok: false,
+      admittedInboxCandidates: 0,
+      skippedReason: 'gsa_table_absent',
+    });
+    const verifyDb = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(verifyDb.prepare('SELECT COUNT(*) AS n FROM idle_audit_outcomes').get()).toEqual({ n: 0 });
+      expect(verifyDb.prepare('SELECT COUNT(*) AS n FROM idle_audit_principle_verdicts').get()).toEqual({ n: 0 });
+    } finally {
+      verifyDb.close();
+    }
   });
 });
