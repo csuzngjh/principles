@@ -4,6 +4,7 @@
  */
 import type { ApiResponse } from '../types.js';
 import { isPlainRecord, request } from './api-client.js';
+import type { ItemSource } from './utils/console-target.js';
 
 // ── Pain Perception, Flow Status & Pain Inbox APIs (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R1–R3) ──
 
@@ -119,6 +120,12 @@ export interface IngestionFlowStatusData {
 
 export interface PainInboxItemData {
   readonly itemId: string;
+  /**
+   * The workspace this signal is a record of — stamped by the all-hosts read
+   * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.2), so the row's own action
+   * names that workspace. Absent from what one workspace answers on its own.
+   */
+  readonly workspace?: ItemSource | null;
   readonly source: string;
   readonly hostKind: PainInboxHostKind;
   readonly signalKind: string;
@@ -383,7 +390,8 @@ export function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData 
 }
 
 
-function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
+/** One inbox signal — also the per-row validator of the all-hosts inbox read. */
+export function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   if (!isPlainRecord(raw)) return null;
   if (
     typeof raw.id !== 'string' ||
@@ -417,7 +425,8 @@ function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   };
 }
 
-function parsePainInboxList(raw: unknown): PainInboxListData | null {
+/** The inbox of ONE workspace — also the per-workspace validator of the all-hosts inbox read. */
+export function parsePainInboxList(raw: unknown): PainInboxListData | null {
   if (!isPlainRecord(raw) || !Array.isArray(raw.items)) return null;
   const items: PainInboxItemData[] = [];
   for (const entry of raw.items) {

@@ -31,6 +31,21 @@ import {
   type PainInboxHostKind,
 } from '../../api.js';
 import { formatDate } from '../../utils/format-date.js';
+import { parsePainInboxItem, parsePainInboxList, type PainInboxListData } from '../../api-pain-perception.js';
+import type { ItemSource, MergedSource } from '../../utils/console-target.js';
+import { actingAs, useConsoleTargetState } from '../../utils/console-target-store.js';
+import { readScoped } from '../../utils/scope-read.js';
+import { ReadScopeNotice } from '../../components/scope/read-scope-notice.js';
+import { SourceChip } from '../../components/scope/source-chip.js';
+
+/**
+ * The identity of a signal in this tab's own state (busy, pending dismiss,
+ * timers, menus): the record of its workspace. Two workspaces may hold the
+ * same item id; acting on one must never look like acting on the other.
+ */
+function keyOf(item: PainInboxItemData): string {
+  return item.workspace == null ? item.itemId : `${item.workspace.workspaceRef}|${item.itemId}`;
+}
 
 const UNDO_DELAY_MS = 5000;
 const SNOOZE_PRESETS: readonly PainInboxSnoozePreset[] = ['24h', '3d', '7d'];
@@ -67,22 +82,31 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [pendingDismissIds, setPendingDismissIds] = useState<Set<string>>(new Set());
   const [approvedBanner, setApprovedBanner] = useState<ApprovedBanner | null>(null);
+  const { catalog } = useConsoleTargetState();
 
   const dismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const inboxLoadId = useRef(0);
   const inboxLoadPending = useRef(false);
+  // What the inbox read could not see across the scope (all-hosts scope only).
+  const [unread, setUnread] = useState<{ failed: readonly MergedSource<unknown>[]; read: { ok: number; total: number } | null } | null>(null);
   const loadInbox = useCallback(async (showLoading = true) => {
     const loadId = ++inboxLoadId.current;
     inboxLoadPending.current = true;
     if (showLoading) setLoading(true);
-    const inboxRes = await fetchPainInbox(undefined, { includeSnoozed: true });
+    // Across the scope in the all-hosts scope — every signal stamped with the
+    // workspace it is a record of — else the one workspace's own answer.
+    const read = await readScoped<PainInboxListData, PainInboxItemData>(
+      '/api/pain-inbox?includeSnoozed=true', parsePainInboxList,
+      { list: { field: 'items', validateItem: parsePainInboxItem }, one: () => fetchPainInbox(undefined, { includeSnoozed: true }) },
+    );
     if (loadId !== inboxLoadId.current) return;
     inboxLoadPending.current = false;
-    if (!inboxRes.success) {
-      if (showLoading) setError(inboxRes.error);
+    if (read.failure !== null) {
+      if (showLoading) setError(read.failure.message);
     } else {
-      setItems(inboxRes.data.items);
+      setItems(read.rows.map(({ row, source }) => (source === null ? row : { ...row, workspace: source })));
+      setUnread(read.failed.length === 0 ? null : { failed: read.failed, read: read.read });
       setError(null);
     }
     setLoading(false);
@@ -133,13 +157,15 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const hostItems = items.filter((item) => (hostFilter === 'all' || item.hostKind === hostFilter));
   const snoozedCount = hostItems.filter((item) => item.snoozedUntil !== null).length;
   const visibleItems = hostItems.filter((item) =>
-    (item.snoozedUntil !== null) === snoozedView && !pendingDismissIds.has(item.itemId),
+    (item.snoozedUntil !== null) === snoozedView && !pendingDismissIds.has(keyOf(item)),
   );
 
   const handleSnooze = useCallback(async (item: PainInboxItemData, preset?: PainInboxSnoozePreset) => {
     setSnoozeMenuId(null);
-    setBusyIds((prev) => new Set(prev).add(item.itemId));
-    const res = preset ? await snoozePainInboxItem(item.itemId, preset) : await unsnoozePainInboxItem(item.itemId);
+    setBusyIds((prev) => new Set(prev).add(keyOf(item)));
+    const res = preset
+      ? await actingAs(item.workspace ?? null, () => snoozePainInboxItem(item.itemId, preset))
+      : await actingAs(item.workspace ?? null, () => unsnoozePainInboxItem(item.itemId));
     if (!res.success) {
       toast.error(t(res.code === 'inbox_snooze_schema_incompatible'
         ? 'pages.painInbox.snoozeSchemaIncompatible'
@@ -149,7 +175,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
       if (result.disposition === 'already_resolved') {
         toast.info(t('pages.painInbox.snoozeAlreadyResolved'));
       } else {
-        setItems((prev) => prev.map((candidate) => candidate.itemId === item.itemId
+        setItems((prev) => prev.map((candidate) => keyOf(candidate) === keyOf(item)
           ? { ...candidate, snoozedUntil: result.disposition === 'snoozed' ? result.snoozedUntil : null }
           : candidate));
       }
@@ -157,13 +183,13 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
     }
     setBusyIds((prev) => {
       const next = new Set(prev);
-      next.delete(item.itemId);
+      next.delete(keyOf(item));
       return next;
     });
   }, [loadInbox, t]);
 
-  const removeResolvedItem = useCallback((itemId: string) => {
-    setItems((prev) => prev.filter((item) => item.itemId !== itemId));
+  const removeResolvedItem = useCallback((key: string) => {
+    setItems((prev) => prev.filter((item) => keyOf(item) !== key));
     // A list request started before the action resolved may have stale data.
     // Replace it rather than orphaning its foreground loading state.
     if (inboxLoadPending.current) {
@@ -174,11 +200,11 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
 
   const handleApprove = useCallback(async (item: PainInboxItemData, acknowledgeOnly: boolean) => {
     setApprovedBanner(null);
-    setBusyIds((prev) => new Set(prev).add(item.itemId));
-    const res = await approvePainInboxItem(item.itemId, { acknowledgeOnly });
+    setBusyIds((prev) => new Set(prev).add(keyOf(item)));
+    const res = await actingAs(item.workspace ?? null, () => approvePainInboxItem(item.itemId, { acknowledgeOnly }));
     setBusyIds((prev) => {
       const next = new Set(prev);
-      next.delete(item.itemId);
+      next.delete(keyOf(item));
       return next;
     });
     if (!res.success) {
@@ -199,20 +225,20 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
           toast.error(t('pages.painInbox.approvalOutcomeUnknown'));
           return;
         }
-        removeResolvedItem(item.itemId);
+        removeResolvedItem(keyOf(item));
         setApprovedBanner('diagnosis_queued');
         toast.success(t(result.disposition === 'already_approved'
           ? 'pages.painInbox.alreadyApproved'
           : 'pages.painInbox.approvedSuccess'));
         return;
       case 'acknowledged_observation':
-        removeResolvedItem(item.itemId);
+        removeResolvedItem(keyOf(item));
         setApprovedBanner('acknowledged_observation');
         toast.success(t('pages.painInbox.acknowledgedSuccess'));
         return;
       case 'expired':
       case 'source_revoked':
-        removeResolvedItem(item.itemId);
+        removeResolvedItem(keyOf(item));
         toast.info(t(result.disposition === 'expired'
           ? 'pages.painInbox.approvalExpired'
           : 'pages.painInbox.approvalSourceRevoked'));
@@ -226,46 +252,46 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   }, [removeResolvedItem, t]);
 
   const scheduleDismiss = useCallback((item: PainInboxItemData) => {
-    if (dismissTimersRef.current.has(item.itemId)) return;
-    setPendingDismissIds((prev) => new Set(prev).add(item.itemId));
+    if (dismissTimersRef.current.has(keyOf(item))) return;
+    setPendingDismissIds((prev) => new Set(prev).add(keyOf(item)));
 
     const timer = setTimeout(() => {
-      dismissTimersRef.current.delete(item.itemId);
+      dismissTimersRef.current.delete(keyOf(item));
       void (async () => {
-        const res = await dismissPainInboxItem(item.itemId, 'owner_dismissed');
+        const res = await actingAs(item.workspace ?? null, () => dismissPainInboxItem(item.itemId, 'owner_dismissed'));
         if (!res.success) {
           setPendingDismissIds((prev) => {
             const next = new Set(prev);
-            next.delete(item.itemId);
+            next.delete(keyOf(item));
             return next;
           });
           toast.error(t('pages.painInbox.dismissFailed'), { description: res.error });
           return;
         }
-        removeResolvedItem(item.itemId);
+        removeResolvedItem(keyOf(item));
         setPendingDismissIds((prev) => {
           const next = new Set(prev);
-          next.delete(item.itemId);
+          next.delete(keyOf(item));
           return next;
         });
       })();
     }, UNDO_DELAY_MS);
 
-    dismissTimersRef.current.set(item.itemId, timer);
+    dismissTimersRef.current.set(keyOf(item), timer);
 
     toast(t('pages.painInbox.dismissScheduled'), {
       duration: UNDO_DELAY_MS,
       action: {
         label: t('pages.painInbox.undo'),
         onClick: () => {
-          const activeTimer = dismissTimersRef.current.get(item.itemId);
+          const activeTimer = dismissTimersRef.current.get(keyOf(item));
           if (activeTimer) {
             clearTimeout(activeTimer);
-            dismissTimersRef.current.delete(item.itemId);
+            dismissTimersRef.current.delete(keyOf(item));
           }
           setPendingDismissIds((prev) => {
             const next = new Set(prev);
-            next.delete(item.itemId);
+            next.delete(keyOf(item));
             return next;
           });
         },
@@ -275,7 +301,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
 
   const handleBatchDismiss = useCallback(() => {
     for (const item of visibleItems) {
-      if (!busyIds.has(item.itemId)) scheduleDismiss(item);
+      if (!busyIds.has(keyOf(item))) scheduleDismiss(item);
     }
   }, [visibleItems, busyIds, scheduleDismiss]);
 
@@ -300,13 +326,13 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
         setSelectedIndex((prev) => Math.max(0, prev - 1));
       } else if (event.key === 'a') {
         const current = visibleItems[selectedIndex];
-        if (current && !busyIds.has(current.itemId)) {
+        if (current && !busyIds.has(keyOf(current))) {
           event.preventDefault();
           void handleApprove(current, false);
         }
       } else if (event.key === 'd') {
         const current = visibleItems[selectedIndex];
-        if (current && !busyIds.has(current.itemId)) {
+        if (current && !busyIds.has(keyOf(current))) {
           event.preventDefault();
           scheduleDismiss(current);
         }
@@ -410,6 +436,11 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
         </div>
       )}
 
+      {/* What could not be read across the scope, before anything counted over it. */}
+      {unread !== null && (
+        <ReadScopeNotice failed={unread.failed} read={unread.read} onRetry={() => void loadInbox(false)} catalog={catalog} />
+      )}
+
       {/* Loading / Error / Empty / List */}
       {loading && <PageLoading cardCount={3} label={t('common.loading')} />}
 
@@ -422,7 +453,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
         />
       )}
 
-      {!loading && !error && visibleItems.length === 0 && (
+      {!loading && !error && visibleItems.length === 0 && unread === null && (
         <div className="p-6 bg-panel border border-line rounded-[var(--radius-md)] text-center space-y-2">
           <Inbox size={24} className="mx-auto text-ink-3" aria-hidden />
           <h3 className="text-base font-medium text-ink">
@@ -441,15 +472,15 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
           </p>
           {visibleItems.map((item, idx) => {
             const isSelected = idx === selectedIndex;
-            const isBusy = busyIds.has(item.itemId);
-            const isSnoozeMenuOpen = snoozeMenuId === item.itemId;
+            const isBusy = busyIds.has(keyOf(item));
+            const isSnoozeMenuOpen = snoozeMenuId === keyOf(item);
             const isNeutralCorrection =
               item.signalKind === 'mid_confidence_correction' &&
               item.emotionTone !== 'frustrated';
 
             return (
               <article
-                key={item.itemId}
+                key={keyOf(item)}
                 onClick={() => setSelectedIndex(idx)}
                 className={`p-4 bg-panel border rounded-[var(--radius-md)] space-y-3 transition-colors ${
                   isSelected ? 'border-ink' : 'border-line'
@@ -460,6 +491,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
                     <Badge variant="outline">
                       {t(`pages.painInbox.hosts.${item.hostKind}`)}
                     </Badge>
+                    {item.workspace != null && <SourceChip source={item.workspace} />}
                     <Badge variant="secondary">
                       {t(`pages.painInbox.signalKinds.${item.signalKind}`, {
                         defaultValue: item.signalKind,
@@ -547,7 +579,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
                     aria-expanded={snoozedView ? undefined : isSnoozeMenuOpen}
                     onClick={() => snoozedView
                       ? void handleSnooze(item)
-                      : setSnoozeMenuId(isSnoozeMenuOpen ? null : item.itemId)}
+                      : setSnoozeMenuId(isSnoozeMenuOpen ? null : keyOf(item))}
                   >
                     <Clock3 size={14} className="mr-1" aria-hidden />
                     {t(snoozedView ? 'pages.painInbox.unsnooze' : 'pages.painInbox.snooze')}

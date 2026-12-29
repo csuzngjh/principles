@@ -60,7 +60,7 @@ async function countActiveGuards(): Promise<number | null> {
       .filter((entry) => entry.status === 'active').map((entry) => entry.principleId || entry.activationId)).size;
   }
   const read = await readScoped<ActivationsData, ActivationRecordData>('/api/activations', validateActivations,
-    { field: 'activations', validateItem: validateActivationRecord });
+    { list: { field: 'activations', validateItem: validateActivationRecord } });
   if (read.failure !== null || read.partial) return null;
   return new Set(read.rows
     .filter(({ row }) => row.status === 'active')

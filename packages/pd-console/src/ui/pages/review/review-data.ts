@@ -24,9 +24,9 @@ import {
   validateGovernanceExperienceSnapshot,
   validateOwnerDecisionsData,
 } from '../../utils/validators.js';
-import type { ApprovalsGroupedData } from '../../utils/validators.js';
+import type { ApprovalsGroupedData, OwnerDecisionsData } from '../../utils/validators.js';
 import { request } from '../../api-client.js';
-import { readScoped, stampOfTarget } from '../../utils/scope-read.js';
+import { readScoped, type WorkspaceAnswer } from '../../utils/scope-read.js';
 import { sourceFailureText } from '../../components/scope/read-scope-notice.js';
 import { describeApiError } from '../../utils/technical-detail.js';
 import { buildReviewItems, type ReviewItem } from './review-items.js';
@@ -57,44 +57,6 @@ function ownerMessage(raw: string): string {
   return describeApiError(raw).text;
 }
 
-interface Answer<T> {
-  readonly source: ItemSource | null;
-  readonly data: T;
-}
-
-interface Read<T> {
-  readonly answered: readonly Answer<T>[];
-  readonly failed: readonly MergedSource<unknown>[];
-  /** Nothing answered: the read itself failed. */
-  readonly failedWhole: boolean;
-  readonly reason: string;
-}
-
-/** The all-hosts read, or the one workspace's own answer through the route's own fetcher. */
-async function readWorkspace<T>(
-  path: string,
-  one: () => Promise<ApiResponse<T>>,
-  validate: (value: unknown) => T | null,
-): Promise<Read<T>> {
-  const scope = readScopeOf(getConsoleTargetState());
-  if (scope.kind !== 'all') {
-    const response = await one().catch((error: unknown) => ({
-      success: false as const, error: error instanceof Error ? error.message : 'unknown_error',
-    }));
-    const source = scope.kind === 'target' ? stampOfTarget(scope.target) : null;
-    return response.success
-      ? { answered: [{ source, data: response.data }], failed: [], failedWhole: false, reason: '' }
-      : { answered: [], failed: [], failedWhole: true, reason: response.error };
-  }
-  const read = await readScoped<T>(path, validate);
-  return {
-    answered: read.answered,
-    failed: read.failed,
-    failedWhole: read.failure !== null,
-    reason: read.failure?.message ?? '',
-  };
-}
-
 const refOf = (source: ItemSource | null): string => source?.workspaceRef ?? '';
 
 async function readLock(read: () => Promise<ApiResponse<GovernanceExperienceSnapshot>>, t: Translate): Promise<string | null> {
@@ -115,20 +77,25 @@ function readOwnLock(t: Translate): Promise<string | null> {
 
 export async function loadReviewData(options: { t: Translate }): Promise<ReviewLoadResult> {
   const { t } = options;
+  // Across the scope in the all-hosts scope, else the one workspace's own answer through the route's own fetcher.
   const [decisionsRead, approvalsRead] = await Promise.all([
-    readWorkspace('/api/governance/owner-decisions', fetchOwnerDecisions, validateOwnerDecisionsData),
-    readWorkspace('/api/approvals/grouped', fetchApprovalsGrouped, validateApprovalsGrouped),
+    readScoped<OwnerDecisionsData>('/api/governance/owner-decisions', validateOwnerDecisionsData, { one: fetchOwnerDecisions }),
+    readScoped<ApprovalsGroupedData>('/api/approvals/grouped', validateApprovalsGrouped, { one: fetchApprovalsGrouped }),
   ]);
 
   const unavailable: string[] = [];
   const note = (kind: 'decisions' | 'approvals', reason: string): void => {
     unavailable.push(t(`pages.today.sources.${kind}`, { reason }));
   };
-  if (decisionsRead.failedWhole) note('decisions', ownerMessage(decisionsRead.reason));
-  if (approvalsRead.failedWhole) note('approvals', ownerMessage(approvalsRead.reason));
+  // A read that answered nothing at all (all-hosts scope: no workspace answered).
+  if (decisionsRead.failure !== null) note('decisions', ownerMessage(decisionsRead.failure.message));
+  if (approvalsRead.failure !== null) note('approvals', ownerMessage(approvalsRead.failure.message));
   // A workspace that did not answer is named with its reason — never counted as empty.
   for (const failed of decisionsRead.failed) note('decisions', sourceFailureText(failed, t));
   for (const failed of approvalsRead.failed) note('approvals', sourceFailureText(failed, t));
+
+  const decisionsFailedWhole = decisionsRead.failure !== null;
+  const approvalsFailedWhole = approvalsRead.failure !== null;
 
   // Every workspace either read answered for or lost, once, in the catalog's order.
   const stamps = new Map<string, ItemSource>();
@@ -138,7 +105,7 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
   for (const failed of [...decisionsRead.failed, ...approvalsRead.failed]) {
     if (!stamps.has(failed.workspaceRef)) stamps.set(failed.workspaceRef, failed);
   }
-  const own = <T>(answers: readonly Answer<T>[], ref: string): T | null =>
+  const own = <T>(answers: readonly WorkspaceAnswer<T>[], ref: string): T | null =>
     answers.find((answer) => refOf(answer.source) === ref)?.data ?? null;
 
   const items: ReviewItem[] = [];
@@ -165,7 +132,7 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
         && item.approval.record.artifactId === decision.expectedSourceArtifactId)));
   }
 
-  const bothFailed = decisionsRead.failedWhole && approvalsRead.failedWhole;
+  const bothFailed = decisionsFailedWhole && approvalsFailedWhole;
   const failed = [...new Map(
     [...decisionsRead.failed, ...approvalsRead.failed].map((source) => [source.workspaceRef, source]),
   ).values()];
@@ -182,12 +149,12 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
   return {
     items,
     approvalsOf: (source) => own(approvalsRead.answered, refOf(source)),
-    readFailed: decisionsRead.failedWhole || approvalsRead.failedWhole,
+    readFailed: decisionsFailedWhole || approvalsFailedWhole,
     unread: failed.length === 0 ? null : { failed, ok: answeredBoth, total: stamps.size },
     workbenchOnly,
     unavailable,
     statusNotices,
-    fatal: bothFailed ? ownerMessage(decisionsRead.reason) : null,
+    fatal: bothFailed ? ownerMessage(decisionsRead.failure?.message ?? '') : null,
     lockedReason,
     generatedAt: new Date(),
   };

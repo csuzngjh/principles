@@ -21,6 +21,7 @@
  * after they moved is never shown under them.
  */
 import * as React from "react";
+import type { ApiResponse } from "../../types.js";
 import { isPlainRecord, request, type RequestOptions } from "../api-client.js";
 import {
   parseMergedRead,
@@ -140,27 +141,46 @@ const emptyRead = (): ScopedRead<never> & { readonly rows: readonly StampedRow<n
 
 export type ScopedReadResult<T, TItem> = ScopedRead<T> & { readonly rows: readonly StampedRow<TItem>[] };
 
+/** What a scope read needs besides the route: which list to stamp, and how one workspace answers. */
+export interface ScopedReadOptions<T, TItem> {
+  readonly list?: ScopedList<TItem>;
+  readonly one?: () => Promise<ApiResponse<T>>;
+}
+
 /**
  * A merged list read across the workspaces of the current scope, answered as
  * each workspace's own whole answer (`answered`) plus what the merge made of
  * it. With a `list`, the merged rows are validated record by record and
  * returned as `rows`; without one, only the per-workspace answers are.
+ *
+ * `one` is the route's own fetcher — how ONE workspace answers (a
+ * single-workspace instance, the one-target view, a page that views one).
+ * Given it, that scope reads through it, exactly as the page always did.
  */
-export async function readScoped<T, TItem = never>(path: string, validate: (value: unknown) => T | null, list?: ScopedList<TItem>): Promise<ScopedReadResult<T, TItem>> {
+export async function readScoped<T, TItem = never>(
+  path: string,
+  validate: (value: unknown) => T | null,
+  { list, one }: ScopedReadOptions<T, TItem> = {},
+): Promise<ScopedReadResult<T, TItem>> {
   const scope = readScopeOf(getConsoleTargetState());
   // Addressed as the scope was when the read started: one workspace's own
   // answer, or the merged read of the scope — whatever page is shown.
   const address: RequestOptions = scope.kind === "all" ? { scope: "all" } : scope.kind === "target" ? { target: scope.target } : {};
   if (scope.kind !== "all") {
-    const response = await request<T>(path, address, validate);
+    // Through the route's own fetcher the answer is already validated by that
+    // fetcher (and shaped by it); its rows are taken as they came. A plain
+    // request validates each row here.
+    const response = one !== undefined ? await one().catch((error: unknown) => ({ success: false as const, error: error instanceof Error ? error.message : "unknown_error" })) : await request<T>(path, address, validate);
     if (!response.success) return { ...emptyRead(), failure: failureOf(response) };
     const source = scope.kind === "target" ? stampOfTarget(scope.target) : null;
     // The one workspace's rows, stamped like merged ones — or not at all.
     const records = list === undefined ? [] : (response.data as Record<string, unknown>)[list.field];
-    const rows: StampedRow<TItem>[] = Array.isArray(records) ? records.flatMap((raw): StampedRow<TItem>[] => {
-      const row = isPlainRecord(raw) ? (list as ScopedList<TItem>).validateItem(raw) : null;
+    const rows: StampedRow<TItem>[] = !Array.isArray(records) ? [] : records.flatMap((raw): StampedRow<TItem>[] => {
+      if (!isPlainRecord(raw)) return [];
+      // The fetcher's own validator vouches for this row: only its type is narrowed here.
+      const row = one !== undefined ? (raw as TItem) : (list as ScopedList<TItem>).validateItem(raw);
       return row === null ? [] : [{ row, source }];
-    }) : [];
+    });
     return { ...emptyRead(), answered: [{ source, data: response.data }], asOf: new Date().toISOString(), rows };
   }
   const response = await request(path, address, (raw) => parseMergedRead(raw, validate, (part): { readonly rows: readonly StampedRow<unknown>[]; readonly counts: Record<string, unknown> } | null => {
@@ -198,6 +218,8 @@ export interface ScopeReadOptions<T, TItem> extends ScopedList<TItem> {
   readonly path: string;
   /** The route's own response validator — applied to each workspace's whole answer. */
   readonly validate: (value: unknown) => T | null;
+  /** The route's own fetcher: how one workspace answers (`readScoped`). */
+  readonly one?: () => Promise<ApiResponse<T>>;
   /** Re-read when any of these change (filters, paging). */
   readonly deps?: readonly unknown[];
 }
@@ -208,7 +230,7 @@ export interface ScopeReadOptions<T, TItem> extends ScopedList<TItem> {
  * current one.
  */
 export function useScopeRead<T, TItem>(options: ScopeReadOptions<T, TItem>): ScopeReadState<T, TItem> {
-  const { path, field, validate, validateItem, deps = [] } = options;
+  const { path, field, validate, validateItem, one, deps = [] } = options;
   const targetState = useConsoleTargetState();
   const scope = React.useMemo(() => readScopeOf(targetState), [targetState]);
   const key = scopeKey(scope);
@@ -219,7 +241,7 @@ export function useScopeRead<T, TItem>(options: ScopeReadOptions<T, TItem>): Sco
   React.useEffect(() => {
     let live = true;
     const run = async (): Promise<void> => {
-      const result = await readScoped<T, TItem>(path, validate, { field, validateItem });
+      const result = await readScoped<T, TItem>(path, validate, { list: { field, validateItem }, one });
       if (!live) return;
       setState({
         key, attempt, depsKey,
@@ -233,8 +255,8 @@ export function useScopeRead<T, TItem>(options: ScopeReadOptions<T, TItem>): Sco
     return () => {
       live = false;
     };
-    // `scope` is identified by `key`; the validators are module constants.
-  }, [path, field, key, attempt, depsKey, validate, validateItem]);
+    // `scope` is identified by `key`; the validators and fetchers are module constants.
+  }, [path, field, key, attempt, depsKey, validate, validateItem, one]);
 
   const reload = React.useCallback(() => { setAttempt((current) => current + 1); }, []);
   const current = state !== null && state.key === key && state.attempt === attempt && state.depsKey === depsKey ? state.result : null;
