@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -131,6 +131,8 @@ function DebtCard({
   const { t } = useTranslation();
   const [confirmAction, setConfirmAction] = useState<"archive" | "deactivate" | null>(null);
   const [selectedActivationId, setSelectedActivationId] = useState<string | null>(null);
+  /** The write already sent — a ref, because a double click outruns the re-render. */
+  const confirming = useRef(false);
   // A review of this workspace's decision opens this workspace's workbench.
   const workspaceQuery = item.source === null ? "" : `&workspaceRef=${encodeURIComponent(item.source.workspaceRef)}`;
 
@@ -149,13 +151,21 @@ function DebtCard({
   };
 
   const handleConfirm = async () => {
-    if (confirmAction === "archive") {
-      await onArchive(item);
-    } else if (confirmAction === "deactivate" && selectedActivationId) {
-      await onDeactivate(selectedActivationId, item);
+    // Two clicks of one instant are one command (§9.1 重复点击): the disabled
+    // button only guards after a re-render, which a double click outruns.
+    if (confirming.current) return;
+    confirming.current = true;
+    try {
+      if (confirmAction === "archive") {
+        await onArchive(item);
+      } else if (confirmAction === "deactivate" && selectedActivationId) {
+        await onDeactivate(selectedActivationId, item);
+      }
+      setConfirmAction(null);
+      setSelectedActivationId(null);
+    } finally {
+      confirming.current = false;
     }
-    setConfirmAction(null);
-    setSelectedActivationId(null);
   };
 
   // Render natural language reason based on debt type

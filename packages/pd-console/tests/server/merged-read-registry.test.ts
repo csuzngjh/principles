@@ -14,7 +14,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { MERGED_READS, SCOPE_ALL, SCOPE_HEADER } from '../../src/server/merged-read.js';
 import { isTargetDispatchable, TARGET_DISPATCHABLE_PREFIXES } from '../../src/server/console-targets.js';
-import { cleanupConsoleFixtures, createAggregateFixture, send, type AggregateConsoleFixture } from './helpers/aggregate-console-fixture.js';
+import { cleanupConsoleFixtures, createAggregateFixture, initStateDb, send, type AggregateConsoleFixture } from './helpers/aggregate-console-fixture.js';
 
 interface ReadData {
   readonly scope: string;
@@ -35,7 +35,7 @@ describe('merged read registry — every listed read, answered by the real handl
   });
 
   it.each(MERGED_READS.map((spec) => [spec.path, spec] as const))('%s', async (_path, spec) => {
-    f = await createAggregateFixture();
+    f = await createAggregateFixture({ withLedgers: true });
     const { status, body } = await send(f.handler, { method: 'GET', url: spec.path, headers: ALL_HOSTS });
     expect(status, body).toBe(200);
     const data = (JSON.parse(body) as { data: ReadData }).data;
@@ -69,6 +69,25 @@ describe('merged read registry — every listed read, answered by the real handl
     }
   });
 
+  it('a bound workspace that was never initialized has no ledger: it is named, not answered for with an empty list — the other one is read', async () => {
+    f = await createAggregateFixture();
+    await initStateDb(f.alpha);
+    for (const spec of MERGED_READS.filter((entry) => entry.ledger === true)) {
+      const { status, body } = await send(f.handler, { method: 'GET', url: spec.path, headers: ALL_HOSTS });
+      expect(status, `${spec.path}: ${body}`).toBe(200);
+      const data = (JSON.parse(body) as { data: ReadData & { partial: boolean } }).data;
+      expect(data.partial, spec.path).toBe(true);
+      expect(data.read, spec.path).toEqual({ ok: 1, total: 2 });
+      const byRef = new Map(data.sources.map((source) => [source.workspaceRef, source]));
+      expect(byRef.get(f.target(f.alpha).workspaceRef)?.status, spec.path).toBe('ok');
+      expect(byRef.get(f.target(f.beta).workspaceRef), spec.path).toMatchObject({ status: 'unavailable', reason: 'ledger_missing' });
+    }
+    // The pain inbox is not in the ledger: a workspace without one is still asked.
+    const inbox = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(inbox.status, inbox.body).toBe(200);
+    expect((JSON.parse(inbox.body) as { data: ReadData }).data.read).toEqual({ ok: 2, total: 2 });
+  });
+
   it('every listed read is a dispatchable GET mount, and the target list publishes exactly the registry', async () => {
     for (const spec of MERGED_READS) {
       expect(isTargetDispatchable(spec.path, TARGET_DISPATCHABLE_PREFIXES), spec.path).toBe(true);
@@ -87,7 +106,7 @@ describe('merged read registry — every listed read, answered by the real handl
   });
 
   it('a malformed page bound on a paged read is refused with the route\'s own bounds, before any source is read', async () => {
-    f = await createAggregateFixture();
+    f = await createAggregateFixture({ withLedgers: true });
     const refused = await send(f.handler, { method: 'GET', url: '/api/failed-tasks?limit=abc', headers: ALL_HOSTS });
     expect(refused.status).toBe(400);
     expect((JSON.parse(refused.body) as { error: string }).error).toBe('bad_request');

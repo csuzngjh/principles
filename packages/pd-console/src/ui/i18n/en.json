@@ -2265,6 +2265,7 @@
       "pauseSharedWorkspace": "This workspace is shared by {{hosts}}: pausing it stops the rules of all of these hosts at once, not one host's.",
       "sectionWorkspaces": "By workspace",
       "acrossIntro": "Each workspace is listed on its own. Its counts are its own and are not added up across workspaces: the same principle may run in several.",
+      "workspaceUnread": "This workspace’s activations could not be read — nothing is counted for it.",
       "viewWorkspace": "Open this workspace’s full activation status",
       "pendingRules": "Rules awaiting a decision",
       "pendingRulesDescription": "These versions are still being observed and won’t block actions. Only the owner can approve them for use.",
@@ -4411,6 +4412,9 @@
         "invalid": "answer not understood"
       },
       "bindingChanged": "The workspace bindings changed; refresh.",
+      "reasonCode": {
+        "ledger_missing": "not initialized yet — it has no ledger to read"
+      },
       "sourceFailedAlone": "{{name}} cannot be read right now; it may still have something waiting.",
       "requiresTargetTitle": "This page views one workspace",
       "requiresTargetIntro": "What this page shows belongs to one workspace and cannot be merged. Choose which workspace to view.",

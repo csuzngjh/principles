@@ -467,6 +467,25 @@ describe('console server — the all-hosts read scope, wired through the REAL ha
     );
   });
 
+  it('§9.1 — three independent workspaces holding the same pain id: three rows, each reached in its own directory, none merged', async () => {
+    f = await startFixture({ withThird: true });
+    const stamp = { id: 'pain-1', createdAt: '2026-12-29T02:00:00.000Z' };
+    setPainFixture(f.alpha, { items: [stamp] });
+    setPainFixture(f.beta, { items: [stamp] });
+    setPainFixture(f.gamma as string, { items: [stamp] });
+    const { status, body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(status, body).toBe(200);
+    expect(recorder.served).toHaveLength(3);
+    const items = mergedPain(body).merged.items;
+    expect(items).toHaveLength(3);
+    expect(new Map(items.map((item) => [item.workspaceRef, item.id]))).toEqual(new Map([
+      [f.target(f.alpha).workspaceRef, 'pain-1'],
+      [f.target(f.beta).workspaceRef, 'pain-1'],
+      [f.target(f.gamma as string).workspaceRef, 'pain-1'],
+    ]));
+    expect(mergedPain(body).read).toEqual({ ok: 3, total: 3 });
+  });
+
   it('a host filter reads only the targets bound to that host', async () => {
     f = await startFixture();
     setPainFixture(f.alpha, { items: [] });

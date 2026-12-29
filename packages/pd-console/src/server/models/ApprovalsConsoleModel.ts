@@ -39,6 +39,7 @@ import { resolveLedgerPrincipleId } from './principle-id-resolution.js';
 import { createArtifactPrincipleResolutionDeps } from './artifact-principle-resolver.js';
 import { loadPdConfig, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import {
   resolveWorkspaceHostToolSemantics,
   checkPromptArtifactDeliverabilityById,
@@ -217,7 +218,7 @@ export class ApprovalsConsoleModel {
   }
 
   private createReadContext(): { queue: ApprovalQueue; connection: SqliteConnection } {
-    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     const store = new SqliteApprovalQueueStore(connection);
     return { queue: new ApprovalQueue(store), connection };
   }

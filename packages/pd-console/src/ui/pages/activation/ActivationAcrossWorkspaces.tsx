@@ -112,6 +112,8 @@ export function ActivationAcrossWorkspaces() {
   const [failure, setFailure] = useState<ReadFailure | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [disabling, setDisabling] = useState<ReadonlySet<string>>(new Set());
+  /** The writes already sent — a set in a ref, because a double click outruns the re-render. */
+  const inFlight = useRef<Set<string>>(new Set());
   const epoch = useRef(0);
 
   const load = useCallback(async (): Promise<void> => {
@@ -142,6 +144,10 @@ export function ActivationAcrossWorkspaces() {
 
   const handleDisable = useCallback(async (row: Row): Promise<void> => {
     const key = keyOf(row);
+    // Two clicks of one instant are one command (§9.1 重复点击): the disabled
+    // button only guards after a re-render, which a double click outruns.
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
     setDisabling((previous) => new Set(previous).add(key));
     // To the workspace whose record it is — never to the one holding the same id.
     const result = await actingAs(row.source, () => disableActivation(row.row.activationId));
@@ -152,6 +158,7 @@ export function ActivationAcrossWorkspaces() {
       toast.error(t("pages.activation.disableFailed"), { description: result.error, duration: 8000 });
       if (result.nextAction) toast.info(result.nextAction, { duration: 8000 });
     }
+    inFlight.current.delete(key);
     setDisabling((previous) => { const next = new Set(previous); next.delete(key); return next; });
   }, [t]);
 
@@ -196,15 +203,22 @@ export function ActivationAcrossWorkspaces() {
           <SectionTitle id="section-workspaces">{t("pages.activation.sectionWorkspaces")}</SectionTitle>
           {answered.map(({ source, data }) => {
             const ref = source?.workspaceRef ?? "";
+            // The route answers a workspace it could not read with `status: degraded` and the reason.
+            const read = data.status === "ok";
             return (
-              <div key={ref} className="rounded-[8px] border border-line bg-panel/60 px-4 py-3" data-testid="activation-workspace" data-workspace={ref}>
+              <div key={ref} className="rounded-[8px] border border-line bg-panel/60 px-4 py-3" data-testid="activation-workspace" data-workspace={ref} data-read={read ? "true" : "false"}>
                 <div className="flex flex-wrap items-center gap-3">
                   {source !== null && <SourceChip source={source} className="shrink-0" />}
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption tabular-nums text-ink-2">
-                    <span>{t("pages.activation.summaryLive", { count: countOf(ref, ordinaryActive) })}</span>
-                    <span>{t("pages.activation.summaryPending", { count: countOf(ref, pendingRuleCode) })}</span>
-                    <span>{t("pages.activation.summaryAlerts", { count: countOf(ref, safetyAlerts) })}</span>
-                  </div>
+                  {read ? (
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption tabular-nums text-ink-2">
+                      <span>{t("pages.activation.summaryLive", { count: countOf(ref, ordinaryActive) })}</span>
+                      <span>{t("pages.activation.summaryPending", { count: countOf(ref, pendingRuleCode) })}</span>
+                      <span>{t("pages.activation.summaryAlerts", { count: countOf(ref, safetyAlerts) })}</span>
+                    </div>
+                  ) : (
+                    // Not read: no count is printed over what was not read (未知不显示为零).
+                    <span className="text-caption text-amber" data-testid="activation-workspace-unread">{t("pages.activation.workspaceUnread")}</span>
+                  )}
                   <Link to={{ pathname: "/activation", search: `workspaceRef=${encodeURIComponent(ref)}` }}
                     className="ml-auto text-gov text-body underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
                     data-testid="activation-workspace-open">

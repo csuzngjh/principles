@@ -558,6 +558,8 @@ export function FailedTasksPage() {
   // Governance Recovery Actions v1 — confirmed via AlertDialog before POST.
   const [recoverTarget, setRecoverTarget] = useState<FailedTask | null>(null);
   const [recoverLoading, setRecoverLoading] = useState(false);
+  /** The recovery already sent — a ref, because a double click outruns the re-render. */
+  const recoverInFlight = useRef(false);
   // Exhausted targets recover with force: the dialog warns first and the
   // action button becomes 强制恢复 (server refuses force=false for these).
   const recoverExhausted = recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
@@ -638,7 +640,11 @@ export function FailedTasksPage() {
   // Owner-confirmed recovery (SPEC §6.3: explicit confirmation only — this
   // handler runs exclusively from the dialog's action button, never on load).
   const handleRecoverConfirmed = async () => {
-    if (!recoverTarget || recoverLoading) return;
+    if (!recoverTarget) return;
+    // Two clicks of one instant are one command (§9.1 重复点击): the state
+    // guard only holds after a re-render, which a double click outruns.
+    if (recoverInFlight.current) return;
+    recoverInFlight.current = true;
     setRecoverLoading(true);
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
@@ -658,6 +664,7 @@ export function FailedTasksPage() {
     } catch (err) {
       toast.error(`${t("pages.failedTasks.recoverFailed")}: ${err instanceof Error ? err.message : "Network error"}`);
     } finally {
+      recoverInFlight.current = false;
       setRecoverLoading(false);
     }
   };

@@ -6,6 +6,7 @@ import type { DesignGateDecision, DesignGateScope } from '@principles/core/runti
 import { listObservedDesignGateSessions, readDesignGateSpecSnapshot } from '@principles/host-runtime';
 import { readBody } from '../utils/request.js';
 import { sendSuccess, sendError, sendBadRequest, sendMethodNotAllowed } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 export interface DesignGateRouteContext {
   workspaceDir: string;
@@ -58,7 +59,7 @@ export async function handleDesignGateRoute(req: IncomingMessage, res: ServerRes
     if (!text(project) || !text(session)) { sendBadRequest(res, 'Project and native session are required.'); return; }
     let declaration: ReturnType<SqliteDesignGateStore['getLatestDeclaration']>;
     try {
-      const handle = await createRuntimeStateHandle({ workspaceDir: ctx.workspaceDir, readonly: true, bootstrapIfMissing: false });
+      const handle = await createRuntimeStateHandle({ workspaceDir: ctx.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
       try {
         declaration = new SqliteDesignGateStore(handle.stateManager.connection).getLatestDeclaration(project, session);
       } finally { await handle.close(); }

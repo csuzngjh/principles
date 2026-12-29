@@ -14,10 +14,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import { handleRequest, type AppServices } from '../../../src/server/index.js';
+import { closeServices, handleRequest, type AppServices } from '../../../src/server/index.js';
 import { createTargetCatalogManager, type ServedTarget, type TargetCatalogManager } from '../../../src/server/console-targets.js';
 import type { ServiceHostStatusRuntime } from '../../../src/server/routes/service-host.js';
-import { getDefaultPdConfig } from '@principles/core/runtime';
+import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
 import { deriveInstallationId } from '@principles/install-layout';
 
 export const PD_HOME = 'D:\\pd-home-dispatch';
@@ -36,6 +36,12 @@ export function makeConsoleWorkspace(label: string): string {
   fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), yaml.dump(getDefaultPdConfig()), 'utf8');
   createdDirs.push(dir);
   return dir;
+}
+
+/** A real initialized state.db — the workspace's ledger, as `pd runtime init` leaves it. */
+export async function initStateDb(workspaceDir: string): Promise<void> {
+  const handle = await createRuntimeStateHandle({ workspaceDir });
+  await handle.close();
 }
 
 export function boundRow(canonicalDir: string, hosts: string[]): Record<string, unknown> {
@@ -109,6 +115,8 @@ export interface AggregateConsoleFixture {
   readonly primary: string;
   readonly alpha: string;
   readonly beta: string;
+  /** A third bound workspace (workbuddy), when `withThird` was asked for; null otherwise. */
+  readonly gamma: string | null;
   readonly catalog: TargetCatalogManager;
   readonly services: AppServices;
   readonly handler: ReturnType<typeof handleRequest>;
@@ -117,11 +125,21 @@ export interface AggregateConsoleFixture {
   readonly goStale: () => Promise<TargetCatalogManager>;
 }
 
-/** Two bound workspaces — alpha (codex) and beta (openclaw + workbuddy) — plus the startup one. */
-export async function createAggregateFixture(options: { scopeMode?: 'single' | 'aggregate'; withCatalog?: boolean } = { scopeMode: 'aggregate' }): Promise<AggregateConsoleFixture> {
+/**
+ * Two bound workspaces — alpha (codex) and beta (openclaw + workbuddy) — plus the startup one;
+ * `withThird` adds gamma (workbuddy), for the states that need three of them.
+ * `withLedgers` gives each bound workspace a real initialized state.db; without it a workspace has no
+ * ledger (bound, never initialized), which is itself a state under test.
+ */
+export async function createAggregateFixture(options: { scopeMode?: 'single' | 'aggregate'; withCatalog?: boolean; withLedgers?: boolean; withThird?: boolean } = { scopeMode: 'aggregate' }): Promise<AggregateConsoleFixture> {
   const primary = makeConsoleWorkspace('primary');
   const alpha = makeConsoleWorkspace('alpha');
   const beta = makeConsoleWorkspace('beta');
+  const gamma = options.withThird === true ? makeConsoleWorkspace('gamma') : null;
+  const ledgerDirs = [alpha, beta, ...(gamma !== null ? [gamma] : [])];
+  if (options.withLedgers === true) {
+    for (const dir of ledgerDirs) await initStateDb(dir);
+  }
   let failSamples = false;
   const runtime: ServiceHostStatusRuntime = {
     async readStatus() {
@@ -131,7 +149,7 @@ export async function createAggregateFixture(options: { scopeMode?: 'single' | '
         document: {
           schemaVersion: 'pd.service-status.v1',
           installation: { pdHome: PD_HOME, homeDir: 'D:\\Users\\owner', homeSource: 'os.userInfo()', mode: 'production' },
-          workspaces: [boundRow(alpha, ['codex']), boundRow(beta, ['openclaw', 'workbuddy'])],
+          workspaces: [boundRow(alpha, ['codex']), boundRow(beta, ['openclaw', 'workbuddy']), ...(gamma !== null ? [boundRow(gamma, ['workbuddy'])] : [])],
           discoverySampledAt: '2026-12-28T03:00:00.000Z',
         },
       };
@@ -150,6 +168,7 @@ export async function createAggregateFixture(options: { scopeMode?: 'single' | '
     primary,
     alpha,
     beta,
+    gamma,
     catalog,
     services,
     handler: handleRequest(services),
@@ -165,9 +184,13 @@ export async function createAggregateFixture(options: { scopeMode?: 'single' | '
   };
 }
 
-/** Stops every fixture's catalog and removes its directories. Call from `afterEach`. */
+/** Stops every fixture's catalog, closes what the routes kept open, and removes its directories. Call from `afterEach`. */
 export function cleanupConsoleFixtures(): void {
   for (const catalog of runningCatalogs.splice(0)) catalog.stop();
+  // A route that read a real ledger keeps its connection for the next read;
+  // on Windows an open file cannot be removed, so the routes are closed first.
+  // `closeServices` disposes synchronously (it awaits nothing) — this runs in `afterEach` without being awaited.
+  void closeServices();
   for (const dir of createdDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }

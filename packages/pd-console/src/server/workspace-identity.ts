@@ -18,6 +18,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { READ_BUSY_TIMEOUT_MS } from './read-busy-timeout.js';
 
 export interface WorkspaceIdentity {
   readonly dir: string;
@@ -55,7 +56,7 @@ export function readWorkspaceIdentity(workspaceDir: string): WorkspaceIdentity {
 
   let db: Database.Database | null = null;
   try {
-    db = openSqliteDatabase(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     let turns = 0;
     if (tableExists(db, 'user_turns')) {
       turns += readCount(db, 'SELECT COUNT(*) AS n FROM user_turns');

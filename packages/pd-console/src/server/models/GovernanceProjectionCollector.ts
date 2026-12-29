@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type Database from 'better-sqlite3';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '@principles/core/runtime';
 import { Value } from '@sinclair/typebox/value';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import {
   GovernanceFactsSchema,
   SqliteConnection,
@@ -147,7 +148,7 @@ export class GovernanceProjectionCollector {
 
   /** Reads the four projection tables once. Closes its own connection unless one is injected (caller then owns closing). */
   static readTables(workspaceDir: string, injected?: { getDb(): Database.Database }): GovernanceProjectionTables {
-    const own = injected === undefined ? new SqliteConnection({ workspaceDir, readonly: true }) : null;
+    const own = injected === undefined ? new SqliteConnection({ workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS }) : null;
     try {
       const db = (injected ?? own)?.getDb();
       if (db === undefined) throw new Error('readTables: no database handle');

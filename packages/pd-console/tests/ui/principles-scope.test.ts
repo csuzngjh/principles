@@ -236,4 +236,49 @@ describe('the library across workspaces', () => {
     expect(failed[0]?.textContent).toContain('"name":"beta"');
     expect(articles()).toHaveLength(2);
   });
+
+  it('an answer of a filter just left does not land on the new one — the late response is dropped (§9.1 旧响应迟到)', async () => {
+    const pending: { resolve: (value: unknown) => void }[] = [];
+    const calls: Call[] = [];
+    const reply = (body: Record<string, unknown>): unknown => ({ ok: true, status: 200, json: async () => body });
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://127.0.0.1:3100');
+      const call: Call = { url: `${url.pathname}${url.search}`, method: init?.method ?? 'GET', headers: { ...((init?.headers ?? {}) as Record<string, string>) }, body: init?.body };
+      calls.push(call);
+      if (call.url === '/api/principles?filter=all') {
+        // The first filter's answer is held back — it will arrive after the filter was left.
+        return new Promise((resolve) => { pending.push({ resolve }); });
+      }
+      if (call.url === '/api/principles?filter=actionable') {
+        return Promise.resolve(reply(merged([
+          { of: BETA, list: 'principles', data: { principles: [principle('act-1', 'actionable principle')], summary: { candidate: 1, probation: 0, active: 0, deprecated: 0, archived: 0, total: 1 }, categories: { candidate: 1 } } },
+        ])));
+      }
+      if (call.url === '/api/approvals/grouped') {
+        return Promise.resolve(reply(merged([
+          { of: ALPHA, list: 'groups', data: approvals([]) },
+          { of: BETA, list: 'groups', data: approvals([]) },
+        ])));
+      }
+      if (call.url === '/api/principles/owner-decision-library') return Promise.resolve(reply(decisionLibrary()));
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({ error: 'not_in_fixture' }) });
+    }));
+    await act(async () => { mountLibrary(); });
+    await waitFor(() => { expect(calls.some((call) => call.url === '/api/principles?filter=all')).toBe(true); });
+    // Leave the filter while its answer is still on the way.
+    await act(async () => { fireEvent.click(screen.getByRole('group', { name: 'principles.filterModeLabel' }).querySelectorAll('button')[0] as HTMLButtonElement); });
+    await screen.findByText('actionable principle');
+    // The left filter's answer arrives now — on nothing.
+    await act(async () => {
+      for (const { resolve } of pending.splice(0)) {
+        resolve(reply(merged([
+          { of: ALPHA, list: 'principles', data: { principles: [principle('stale-1', 'stale all-filter principle')], summary: { candidate: 1, probation: 0, active: 0, deprecated: 0, archived: 0, total: 1 }, categories: { candidate: 1 } } },
+        ])));
+      }
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(screen.queryByText('stale all-filter principle')).toBeNull();
+    expect(screen.getByText('actionable principle')).toBeTruthy();
+    expect(articles()).toHaveLength(1);
+  });
 });

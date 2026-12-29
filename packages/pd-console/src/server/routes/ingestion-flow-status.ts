@@ -35,6 +35,7 @@ import { resolveTrajectoryDbPath, resolveStateDbPath } from '@principles/core/ru
 import { listPainInboxItems, readPainSubmissionRefusals, readSignalHealth } from '@principles/host-runtime';
 import { buildPainPerceptionView, type PainPerceptionView } from './config.js';
 import { sendMethodNotAllowed, sendSuccess } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 const WINDOW_DAYS = 7;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -243,7 +244,7 @@ function readStuckPains(workspaceDir: string, now: Date): StuckPainRead {
   if (!fs.existsSync(dbPath)) return { status: 'ok', items: [] };
   let db: Database.Database | null = null;
   try {
-    db = openSqliteDatabase(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     if (!tableExists(db, 'tasks')) return { status: 'ok', items: [] };
     const cutoffIso = new Date(now.getTime() - STUCK_PAIN_THRESHOLD_MINUTES * 60 * 1000).toISOString();
     const rows: unknown = db.prepare(
@@ -333,7 +334,7 @@ export function computeIngestionFlowStatus(
     storeMetric = emptyMetric(asOf, 'trajectory_db_missing');
   } else {
     try {
-      db = openSqliteDatabase(dbPath, { readonly: true });
+      db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
       // SQLite defers "not a database" to the first read, so opening is not
       // proof of readability: read the schema once before calling it readable.
       tableExists(db, 'user_turns');

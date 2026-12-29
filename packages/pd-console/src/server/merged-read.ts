@@ -28,6 +28,8 @@
  * refuses the scope header on everything else.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as fs from 'node:fs';
+import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { WORKSPACE_REF_HEADER, type ConsoleTargetCatalog, type ServedTarget } from './console-targets.js';
 
 /** Request header that asks for the all-hosts read scope; its only value is `all`. */
@@ -77,6 +79,15 @@ export interface MergedReadSpec {
    * names where the next page continues.
    */
   readonly paged?: boolean;
+  /**
+   * The read's records live in the workspace's ledger (state.db). A bound
+   * workspace that has no ledger yet was never initialized: it is reported as
+   * `ledger_missing` and not asked, because the route would answer an empty
+   * list in its place — "nothing there" over "nothing has been initialized"
+   * (§9.1 工作区无 Ledger: 未知不显示为零). The other sources are read as usual,
+   * and the workspace is read again as soon as its ledger exists.
+   */
+  readonly ledger?: boolean;
 }
 
 /**
@@ -104,6 +115,7 @@ export const MERGED_READS: readonly MergedReadSpec[] = [
     collections: [{ field: 'groups', id: 'principleId' }],
     sums: [],
     perSource: ['generatedAt', 'note', 'promptInjection'],
+    ledger: true,
   },
   {
     // Sorted by the workspace's own relevance (valueScore), not by time: each
@@ -113,18 +125,21 @@ export const MERGED_READS: readonly MergedReadSpec[] = [
     sums: [],
     sumMaps: ['summary', 'categories'],
     perSource: ['approvalCrossCheckUnavailable', 'revocationCheckUnavailable'],
+    ledger: true,
   },
   {
     path: '/api/governance/queue',
     collections: [{ field: 'stagnationSignals', id: 'principleId' }],
     sums: ['pendingReviewCount', 'behaviorDeviationCount', 'pendingHumanReviewCount', 'evidenceInProgressCount', 'gateBlocksToday'],
     perSource: ['pendingPrincipleIds', 'governanceState', 'stateReasonCode', 'nextActionCode', 'stateReason', 'nextAction', 'inProgressSummary', 'degradedSignals', 'generatedAt', 'note'],
+    ledger: true,
   },
   {
     path: '/api/governance/owner-decisions',
     collections: [{ field: 'items', time: 'createdAt', id: 'reviewKey' }, { field: 'readIssues' }],
     sums: ['total'],
     perSource: ['generatedAt'],
+    ledger: true,
   },
   {
     // Each workspace lists its activations oldest first; that order is kept.
@@ -134,6 +149,7 @@ export const MERGED_READS: readonly MergedReadSpec[] = [
     // The whole-workspace controls (the global pause above all) are that
     // workspace's own — never shown, or flipped, for every host at once.
     perSource: ['status', 'reason', 'nextAction', 'reasonCode', 'promptInjectionRoute', 'enforcement', 'globalPause'],
+    ledger: true,
   },
   {
     path: '/api/failed-tasks',
@@ -141,12 +157,14 @@ export const MERGED_READS: readonly MergedReadSpec[] = [
     sums: ['total'],
     perSource: ['pipeline', 'nextAction'],
     paged: true,
+    ledger: true,
   },
   {
     path: '/api/evidence-chain',
     collections: [{ field: 'records', time: 'observedAt', id: 'id' }],
     sums: [],
     perSource: ['generatedAt', 'degradedReason', 'nextAction', 'note'],
+    ledger: true,
   },
 ];
 
@@ -619,6 +637,19 @@ export async function readAcrossTargets(input: {
         durationMs: 0,
         reason: target.reason ?? `target_${target.discoveryVerdict}`,
         nextAction: target.nextAction ?? 'Fix the binding the target list names, then refresh.',
+      });
+      continue;
+    }
+    // A bound workspace that was never initialized has no ledger: it is named,
+    // not asked — the route would answer an empty list in its place.
+    if (input.spec.ledger === true && !fs.existsSync(resolveStateDbPath(target.canonicalDir))) {
+      settled.push({
+        target,
+        status: 'unavailable',
+        at: now(),
+        durationMs: 0,
+        reason: 'ledger_missing',
+        nextAction: 'This workspace was never initialized. Run pd runtime init for it, then read again.',
       });
       continue;
     }

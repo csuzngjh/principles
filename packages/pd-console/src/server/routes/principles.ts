@@ -13,6 +13,7 @@ import { CORE_PRINCIPLES, OwnerGovernanceViewSchema, deriveOwnerGovernanceView }
 import { Value } from '@sinclair/typebox/value';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { sendSuccess, sendError, sendNotFound, errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 const models = new Map<string, PrinciplesConsoleModel>();
 const trajectoryModels = new Map<string, PrincipleTrajectoryModel>();
@@ -90,7 +91,7 @@ async function getDecidedPrincipleIds(workspaceDir: string): Promise<{
   let closeFn: (() => void) | null = null;
   try {
     const { SqliteConnection } = await import('@principles/core/runtime');
-    const conn = new SqliteConnection({ workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     closeFn = () => conn.close();
     const db = conn.getDb();
 
@@ -159,7 +160,7 @@ async function getDeactivatedPrincipleIds(workspaceDir: string): Promise<{ ids: 
   let closeFn: (() => void) | null = null;
   try {
     const { SqliteConnection } = await import('@principles/core/runtime');
-    const conn = new SqliteConnection({ workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     closeFn = () => conn.close();
     const db = conn.getDb();
     const rows = db.prepare(

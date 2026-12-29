@@ -9,6 +9,8 @@
  * touches. A link that names a workspace opens that workspace's own full page.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -34,6 +36,7 @@ const translate = (key: string, options?: Record<string, unknown>): string => (o
 
 const REF_A = `ws_${'a'.repeat(24)}`;
 const REF_B = `ws_${'b'.repeat(24)}`;
+const REF_C = `ws_${'c'.repeat(24)}`;
 const SAME_ID = 'same-activation';
 const NOW = '2026-12-29T03:00:00.000Z';
 const LIST_PATH = '/api/activations?view=reviewed-prompts';
@@ -47,13 +50,14 @@ function target(workspaceRef: string, name: string, hostKinds: string[]): Consol
 const ALPHA = target(REF_A, 'alpha', ['codex']);
 /** Shared by two hosts: whatever acts on the whole workspace is both hosts' business (§4.3). */
 const BETA = target(REF_B, 'beta', ['openclaw', 'codex']);
+const GAMMA = target(REF_C, 'gamma', ['workbuddy']);
 
-function installCatalog(): ConsoleCatalog {
+function installCatalog(targets: readonly ConsoleTarget[] = [ALPHA, BETA]): ConsoleCatalog {
   const parsed = parseConsoleCatalog({
     aggregationProtocolVersion: 1, status: 'ready', sampledAt: NOW, bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
     dispatchablePrefixes: ['/api/activations', '/api/receipts', '/api/principles', '/api/rule-policy', '/api/lifecycle'],
     allScopeReads: ['/api/activations'],
-    targets: [ALPHA, BETA],
+    targets: [...targets],
   });
   if (parsed === null) throw new Error('fixture catalog does not parse');
   return parsed;
@@ -120,7 +124,7 @@ function mountActivation(at = '/activation'): void {
 const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-testid="activation-row"]')];
 const chipOf = (node: Element): string | null => node.querySelector('[data-testid="source-chip"]')?.getAttribute('title');
 const rowOf = (workspace: string, id = SAME_ID): HTMLElement => rows().find((row) => chipOf(row) === workspace && row.getAttribute('data-activation') === id) as HTMLElement;
-const workspacePanel = (workspace: string): HTMLElement => document.querySelector(`[data-testid="activation-workspace"][data-workspace="${workspace === 'alpha' ? REF_A : REF_B}"]`) as HTMLElement;
+const workspacePanel = (workspace: string): HTMLElement => document.querySelector(`[data-testid="activation-workspace"][data-workspace="${workspace === 'alpha' ? REF_A : workspace === 'beta' ? REF_B : REF_C}"]`) as HTMLElement;
 const scopeOf = (call: Call | undefined): string | undefined => call?.headers[SCOPE_HEADER];
 const addressedTo = (call: Call | undefined): string => call?.headers[WORKSPACE_REF_HEADER] ?? '';
 
@@ -136,8 +140,7 @@ afterEach(() => {
 });
 
 describe('the overview across workspaces', () => {
-  it('the SAME activation id in two workspaces is two rows, each naming its workspace; each workspace keeps its own counts', async () => {
-    const calls = installFetch((call) => (call.url === LIST_PATH ? TWO_WORKSPACES() : undefined));
+  it('the SAME activation id in two workspaces is two rows, each naming its workspace; each workspace keeps its own counts', async () => {    const calls = installFetch((call) => (call.url === LIST_PATH ? TWO_WORKSPACES() : undefined));
     await act(async () => { mountActivation(); });
     await screen.findByText('principle-live-rule');
     expect(rows().map((row) => [chipOf(row), row.getAttribute('data-activation')])).toEqual([['alpha', SAME_ID], ['beta', SAME_ID], ['beta', 'live-rule']]);
@@ -151,6 +154,50 @@ describe('the overview across workspaces', () => {
     expect(workspacePanel('beta').textContent).toContain('pages.activation.summaryLive|{"count":2}');
     expect(screen.getByTestId('activation-across-intro').textContent).toContain('pages.activation.acrossIntro');
     expect(screen.queryByTestId('read-scope-notice')).toBeNull();
+  });
+
+  it('§9.1 — THREE workspaces holding the same activation id: three rows and three panels; disabling one reaches that workspace alone', async () => {
+    applyConsoleCatalog(installCatalog([ALPHA, BETA, GAMMA]));
+    const calls = installFetch((call) => {
+      if (call.url === `/api/activations/${SAME_ID}/disable` && call.method === 'POST') {
+        return { success: true, data: { activationId: SAME_ID, status: 'deactivated' } };
+      }
+      return call.url === LIST_PATH ? merged([
+        { of: ALPHA, data: workspaceData([activation(SAME_ID)]) },
+        { of: BETA, data: workspaceData([activation(SAME_ID)]) },
+        { of: GAMMA, data: workspaceData([activation(SAME_ID)]) },
+      ]) : undefined;
+    });
+    await act(async () => { mountActivation(); });
+    await waitFor(() => { expect(rows()).toHaveLength(3); });
+    expect(rows().map((row) => [chipOf(row), row.getAttribute('data-activation')])).toEqual([['alpha', SAME_ID], ['beta', SAME_ID], ['gamma', SAME_ID]]);
+    expect(document.querySelectorAll('[data-testid="activation-workspace"]')).toHaveLength(3);
+    // The disable goes to gamma — the third workspace holding the id, not the first.
+    await act(async () => { fireEvent.click(within(rowOf('gamma')).getByTestId('activation-row-disable')); });
+    await act(async () => { fireEvent.click(within(rowOf('gamma')).getByTestId('activation-row-confirm')); });
+    const disables = calls.filter((call) => call.url.endsWith('/disable'));
+    expect(disables).toHaveLength(1);
+    expect([addressedTo(disables[0]), disables[0].method]).toEqual([REF_C, 'POST']);
+    await waitFor(() => { expect(rowOf('gamma').getAttribute('data-status')).toBe('deactivated'); });
+    expect(rowOf('alpha').getAttribute('data-status')).toBe('active');
+    expect(rowOf('beta').getAttribute('data-status')).toBe('active');
+  });
+
+  it('§9.1 — confirming a disable twice in the same instant hits the record once — the write is not repeated', async () => {
+    const calls = installFetch((call) => {
+      if (call.url === `/api/activations/${SAME_ID}/disable` && call.method === 'POST') {
+        return { success: true, data: { activationId: SAME_ID, status: 'deactivated' } };
+      }
+      return call.url === LIST_PATH ? merged([{ of: ALPHA, data: workspaceData([activation(SAME_ID)]) }]) : undefined;
+    });
+    await act(async () => { mountActivation(); });
+    await screen.findByText(`prompt of ${SAME_ID}`);
+    await act(async () => { fireEvent.click(within(rowOf('alpha')).getByTestId('activation-row-disable')); });
+    const confirm = within(rowOf('alpha')).getByTestId('activation-row-confirm');
+    await act(async () => { fireEvent.click(confirm); fireEvent.click(confirm); });
+    const disables = calls.filter((call) => call.url.endsWith('/disable'));
+    expect(disables).toHaveLength(1);
+    expect(addressedTo(disables[0])).toBe(REF_A);
   });
 
   it("disabling a row goes to the workspace whose record it is — never to the one holding the same id", async () => {
@@ -227,6 +274,38 @@ describe('the overview across workspaces', () => {
     expect(document.querySelectorAll('[data-testid="activation-workspace"]')).toHaveLength(1);
     expect(chipOf(workspacePanel('alpha'))).toBe('alpha');
     expect(screen.queryByTestId('activation-empty-goto-today')).toBeNull();
+  });
+
+  it('a workspace the route itself could not read (it answered "degraded") is shown unread — no count is printed over it', async () => {
+    installFetch((call) => (call.url === LIST_PATH
+      ? merged([
+        { of: ALPHA, data: workspaceData([activation(SAME_ID)]) },
+        { of: BETA, data: workspaceData([], { status: 'degraded', reason: 'activation read failed: database is locked' }) },
+      ])
+      : undefined));
+    await act(async () => { mountActivation(); });
+    await screen.findByText(`prompt of ${SAME_ID}`);
+    const beta = workspacePanel('beta');
+    expect(beta.getAttribute('data-read')).toBe('false');
+    expect(within(beta).getByTestId('activation-workspace-unread').textContent).toBe('pages.activation.workspaceUnread');
+    expect(within(beta).getByTestId('activation-workspace-degraded').textContent).toContain('database is locked');
+    // Not one count over what was not read; the workspace that answered keeps its own.
+    expect(within(beta).queryByText(/^pages\.activation\.summary/)).toBeNull();
+    expect(within(workspacePanel('alpha')).getByText(/^pages\.activation\.summaryLive/)).toBeTruthy();
+  });
+
+  it('a workspace that was never initialized (no ledger) is named so — not as a binding that cannot be read', async () => {
+    installFetch((call) => (call.url === LIST_PATH
+      ? merged([{ of: ALPHA, data: workspaceData([activation(SAME_ID)]) }], [{ of: BETA, status: 'unavailable', reason: 'ledger_missing' }])
+      : undefined));
+    await act(async () => { mountActivation(); });
+    const notice = await screen.findByTestId('read-scope-notice');
+    const failed = within(notice).getByTestId('source-failed');
+    expect([failed.getAttribute('data-status'), failed.getAttribute('data-reason')]).toEqual(['unavailable', 'ledger_missing']);
+    // The reason's own words stand in the label's place — in both languages, as the Owner reads them.
+    expect(failed.textContent).toMatch(/"reason":"components\.scope\.reasonCode\.ledger_missing/);
+    const words = ['zh-CN', 'en'].map((language) => (JSON.parse(readFileSync(resolve('src/ui/i18n', `${language}.json`), 'utf8')) as { components: { scope: { reasonCode: Record<string, string> } } }).components.scope.reasonCode.ledger_missing);
+    expect(words.every((word) => typeof word === 'string' && word.length > 0)).toBe(true);
   });
 });
 
