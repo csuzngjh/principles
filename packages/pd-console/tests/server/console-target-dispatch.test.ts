@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { BINDING_REVISION_HEADER, WORKSPACE_REF_HEADER } from '../../src/server/console-targets.js';
+import { SqliteConnection } from '@principles/core/runtime';
 import { ADAPTIVE_ACTIVATION_SERVICE_PRESET } from '../../src/server/config/pd-config-store.js';
 import {
   cleanupConsoleFixtures,
@@ -152,6 +153,83 @@ describe('console server — request-level target dispatch', () => {
     // … and nowhere else: the other target and the startup workspace are byte-identical to before.
     expect(configBytes(f.alpha)).toBe(before.get(f.alpha));
     expect(configBytes(f.primary)).toBe(before.get(f.primary));
+  });
+
+  // ── §9.1 line 284 — the same business ID in three workspaces ──────────────
+
+  /** One live activation in the workspace's OWN state.db; `label` only distinguishes the lineage rows. */
+  function seedSameActivation(dir: string, label: string): void {
+    const conn = new SqliteConnection({ workspaceDir: dir, readonly: false });
+    const db = conn.getDb();
+    const now = '2026-12-29T09:00:00.000Z';
+    db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES (?, 'diagnosis', 'completed', ?, ?)").run(`task-${label}`, now, now);
+    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES (?, 'rule', ?, '[]', 'validated', '{}', ?, ?)`).run(`artifact-${label}`, `task-${label}`, now, now);
+    db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at) VALUES ('act-collide', ?, ?, 'code_tool_hook', 'code_tool_hook_live_activate', ?, ?, NULL)`).run(`idem-${label}`, `artifact-${label}`, `impl://rule-${label}`, now);
+    db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-collide', 'eligible', 1, ?)`).run(now);
+    conn.close();
+  }
+
+  /** The persisted deactivation timestamp of `act-collide` in this workspace (null = still live). */
+  function deactivatedAt(dir: string): string | null {
+    const conn = new SqliteConnection({ workspaceDir: dir, readonly: true });
+    try {
+      const row: unknown = conn.getDb().prepare('SELECT deactivated_at FROM activations WHERE activation_id = ?').get('act-collide');
+      if (row === null || typeof row !== 'object' || !Object.hasOwn(row, 'deactivated_at')) return null;
+      const value: unknown = (row as { deactivated_at: unknown }).deactivated_at;
+      return typeof value === 'string' ? value : null;
+    } finally {
+      conn.close();
+    }
+  }
+
+  it('§9.1 — the same activationId in three workspaces: a disable hits ONLY the addressed object, and each tab stays its own object', async () => {
+    f = await startFixture({ withLedgers: true, withThird: true });
+    seedSameActivation(f.alpha, 'alpha');
+    seedSameActivation(f.beta, 'beta');
+    seedSameActivation(f.gamma as string, 'gamma');
+
+    // Tab 1 disables "act-collide" while looking at beta.
+    const beta = f.target(f.beta);
+    const first = await send(f.handler, {
+      method: 'POST',
+      url: '/api/activations/act-collide/disable',
+      body: JSON.stringify({ confirmed: true }),
+      headers: { [WORKSPACE_REF_HEADER]: beta.workspaceRef, [BINDING_REVISION_HEADER]: beta.bindingRevision },
+    });
+    expect(first.status, first.body).toBe(200);
+    expect(deactivatedAt(f.beta)).not.toBeNull();
+    // The same ID in the other two workspaces — in their own ledgers — is untouched.
+    expect(deactivatedAt(f.alpha)).toBeNull();
+    expect(deactivatedAt(f.gamma as string)).toBeNull();
+
+    // A deep-link read addressed to alpha still shows ITS object live.
+    const alphaList = await send(f.handler, { method: 'GET', url: '/api/activations', headers: { [WORKSPACE_REF_HEADER]: f.target(f.alpha).workspaceRef } });
+    expect(alphaList.status, alphaList.body).toBe(200);
+    const alphaRows = (JSON.parse(alphaList.body) as { data: { activations: { activationId: string; status: string }[] } }).data.activations.filter((row) => row.activationId === 'act-collide');
+    expect(alphaRows).toHaveLength(1);
+    expect(alphaRows[0]?.status).toBe('active');
+
+    // Tab 2 runs the SAME action against alpha: a different object, one more hit — gamma's stays live.
+    const alpha = f.target(f.alpha);
+    const second = await send(f.handler, {
+      method: 'POST',
+      url: '/api/activations/act-collide/disable',
+      body: JSON.stringify({ confirmed: true }),
+      headers: { [WORKSPACE_REF_HEADER]: alpha.workspaceRef, [BINDING_REVISION_HEADER]: alpha.bindingRevision },
+    });
+    expect(second.status, second.body).toBe(200);
+    expect(deactivatedAt(f.alpha)).not.toBeNull();
+    expect(deactivatedAt(f.gamma as string)).toBeNull();
+
+    // Re-running against beta converges (already inactive), never a second mutation elsewhere.
+    const repeat = await send(f.handler, {
+      method: 'POST',
+      url: '/api/activations/act-collide/disable',
+      body: JSON.stringify({ confirmed: true }),
+      headers: { [WORKSPACE_REF_HEADER]: beta.workspaceRef, [BINDING_REVISION_HEADER]: beta.bindingRevision },
+    });
+    expect(repeat.status, repeat.body).toBe(409);
+    expect(deactivatedAt(f.gamma as string)).toBeNull();
   });
 
   it('a write without the binding revision, or with a stale one, is refused before the handler — nothing is written anywhere', async () => {
