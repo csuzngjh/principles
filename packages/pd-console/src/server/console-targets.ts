@@ -32,6 +32,7 @@
 import path from 'node:path';
 import type { IncomingMessage } from 'http';
 import {
+  WORKSPACE_REF_PATTERN,
   deriveBindingRevision,
   deriveInstallationId,
   deriveWorkspaceRef,
@@ -300,7 +301,9 @@ export function createTargetCatalogManager(runtime: ServiceHostStatusRuntime, in
             : { ...catalog, status: 'stale', degradedReason: result.reason, nextAction: result.nextAction };
         }
       } catch (error) {
-        const detail = error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160);
+        // Shown to the Owner in the gate: shortened by code points, so a
+        // message ending in a wide character never ends in a broken half.
+        const detail = Array.from(error instanceof Error ? error.message : String(error)).slice(0, 160).join('');
         catalog = { ...catalog, status: catalog.status === 'pending' ? 'unavailable' : 'stale', degradedReason: `service_host_status_failed:${detail}`, nextAction: 'The target list could not be refreshed; retry.' };
       } finally {
         inFlight = null;
@@ -416,6 +419,15 @@ export function resolveRequestTarget(input: {
   if (catalog.status === 'unavailable') {
     return { ok: false, status: 503, error: 'targets_unavailable', message: catalog.degradedReason ?? 'The workspace targets could not be read.', nextAction: catalog.nextAction ?? 'Retry, or run pd service status in a terminal.' };
   }
+  if (!WORKSPACE_REF_PATTERN.test(ref)) {
+    // Not a reference in the shape this installation derives: it names no
+    // target whatever it is — and its text is not repeated back.
+    return {
+      ok: false, status: 404, error: 'target_unknown',
+      message: 'The request names a workspace target in a form this Console does not use.',
+      nextAction: `Send ${WORKSPACE_REF_HEADER} with a workspaceRef that GET /api/console/targets lists.`,
+    };
+  }
   const target = catalog.targets.find((candidate) => candidate.workspaceRef === ref);
   if (target === undefined) {
     return { ok: false, status: 404, error: 'target_unknown', message: `No verified workspace target matches '${ref}'.`, nextAction: 'Refresh the target list; a workspace that is not bound to a host of this installation is not a target.' };
@@ -434,6 +446,8 @@ export function resolveRequestTarget(input: {
     if (catalog.status !== 'ready') {
       return { ok: false, status: 503, error: 'target_binding_unverified', message: 'The binding of this target could not be re-verified; writes wait for a successful refresh.', nextAction: catalog.nextAction ?? 'Retry shortly.' };
     }
+    // A revision of any other shape is simply not the current one: it is
+    // refused below as stale, and never repeated back.
     if (input.request.bindingRevision === null) {
       return { ok: false, status: 428, error: 'binding_revision_required', message: 'A write to a workspace target must carry the binding revision it was prepared against.', nextAction: `Send ${BINDING_REVISION_HEADER}: ${target.bindingRevision} with the request.` };
     }

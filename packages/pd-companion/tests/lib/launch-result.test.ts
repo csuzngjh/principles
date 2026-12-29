@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   tryParseConsoleOpenOutput,
   parsePluginVersion,
+  pageToOpen,
   LaunchResultError,
 } from '../../src/lib/launch-result.js';
 
@@ -16,6 +17,20 @@ describe('tryParseConsoleOpenOutput', () => {
     expect(result?.port).toBe(3100);
     expect(result?.serverPid).toBe(4242);
     expect(result?.reused).toBe(false);
+  });
+
+  it('reads the aggregate entry of a normal install: no workspace named, the instance address and an optional target page', () => {
+    const aggregate = tryParseConsoleOpenOutput(JSON.stringify({
+      status: 'started', url: 'http://127.0.0.1:3100', pageUrl: 'http://127.0.0.1:3100', port: 3100, host: '127.0.0.1',
+      workspaceDir: '', reused: false, browserOpened: false, serverPid: 4242, scopeMode: 'aggregate',
+    }));
+    expect(aggregate).toMatchObject({ status: 'started', workspaceDir: '', pageUrl: 'http://127.0.0.1:3100' });
+    expect(aggregate?.companionDraftStateDbPath).toBeUndefined();
+    const targeted = tryParseConsoleOpenOutput(JSON.stringify({
+      status: 'reused', url: 'http://127.0.0.1:3100', pageUrl: 'http://127.0.0.1:3100/?workspaceRef=ws_abc', port: 3100, host: '127.0.0.1',
+      workspaceDir: 'D:\\ws', reused: true, browserOpened: false, scopeMode: 'aggregate', workspaceRef: 'ws_abc',
+    }));
+    expect(targeted?.pageUrl).toBe('http://127.0.0.1:3100/?workspaceRef=ws_abc');
   });
 
   it('parses a reused result without serverPid', () => {
@@ -60,6 +75,24 @@ describe('tryParseConsoleOpenOutput', () => {
     expect(result?.status).toBe('failed');
     expect(result?.reason).toBe('workspace_missing');
     expect(result?.nextAction).toBe('Pass --workspace <path>');
+  });
+});
+
+describe('pageToOpen — which page the window loads', () => {
+  const base = { status: 'reused' as const, url: 'http://127.0.0.1:3100', port: 3100, host: '127.0.0.1', workspaceDir: '', reused: true, browserOpened: false };
+
+  it('opens the launcher’s deep link when the entry named a workspace target', () => {
+    expect(pageToOpen({ ...base, pageUrl: 'http://127.0.0.1:3100/?workspaceRef=ws_abc' })).toBe('http://127.0.0.1:3100/?workspaceRef=ws_abc');
+  });
+
+  it('opens the instance itself when no target was named', () => {
+    expect(pageToOpen(base)).toBe('http://127.0.0.1:3100');
+    expect(pageToOpen({ ...base, pageUrl: base.url })).toBe('http://127.0.0.1:3100');
+  });
+
+  it('never loads a page address that is not on the instance that answered', () => {
+    expect(pageToOpen({ ...base, pageUrl: 'http://127.0.0.1:31000.example.com/?workspaceRef=ws_abc' })).toBe(base.url);
+    expect(pageToOpen({ ...base, pageUrl: 'https://example.com/' })).toBe(base.url);
   });
 });
 

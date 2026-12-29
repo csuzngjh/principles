@@ -1087,7 +1087,7 @@ export async function main(launch: ConsoleLaunch = {}): Promise<void> {
       return;
     }
     workspace = anchor.canonicalDir;
-    console.log(`[pd-console] No --workspace flag; anchored at verified workspace '${anchor.name}' (${anchor.hostKinds.join(', ')}).`);
+    console.log(`[pd-console] No --workspace flag; anchored at verified workspace '${sanitizeForLog(anchor.name)}' (${anchor.hostKinds.join(', ')}).`);
   }
   if (workspace === null) throw new Error('unreachable: a single-scope instance always resolves a workspace');
   const services = await initServices(workspace, { scopeMode: scope, installationId, ...(targetCatalog !== null ? { targetCatalog } : {}) });

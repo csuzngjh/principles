@@ -1596,7 +1596,10 @@ describe('CLI command wiring — the aggregate entry of a normal install', () =>
     // What the real server prints when no workspace of the installation can be
     // verified (see the console package's `main`): one line, on stderr.
     const consoleDir = path.join(fakeHome, '.openclaw', 'extensions', 'principles-disciple', 'console');
+    // More stderr than the launcher keeps, with the refusal at the very end: what
+    // reaches the caller must be the bounded TAIL, carrying that refusal.
     fs.writeFileSync(path.join(consoleDir, 'dist', 'server.js'), `
+      process.stderr.write('x'.repeat(3000) + '\\n');
       process.stderr.write('[pd-console] No workspace of this installation can be verified: status=unavailable (service_host_status_timeout).\\n');
       process.stderr.write('[pd-console] Refusing to start: console_no_verified_workspace | next: Bind this directory to a host, or manage it on its own with: pd console open --scope single --workspace <dir>\\n');
       process.exit(1);
@@ -1608,6 +1611,15 @@ describe('CLI command wiring — the aggregate entry of a normal install', () =>
     expect(parsed.reason).toBe('console_refused: console_no_verified_workspace');
     expect(parsed.nextAction).toMatch(/^Bind this directory to a host/);
     expect(parsed.message).toMatch(/status=unavailable \(service_host_status_timeout\)/);
+    // The declared bound (1200 characters) holds on the final value; it is the
+    // TAIL that survives — the refusal at the end intact, the overflow dropped
+    // from the front.
+    const message = String(parsed.message);
+    expect(message.length).toBeLessThanOrEqual(1_200);
+    expect(message.endsWith('pd console open --scope single --workspace <dir>')).toBe(true);
+    const keptNoise = message.match(/^x+/)?.[0].length ?? 0;
+    expect(keptNoise).toBeGreaterThan(0);
+    expect(keptNoise).toBeLessThan(3_000);
     // The refused launch left nothing behind: no lock, no pointer.
     expect(fs.existsSync(consoleLaunchLockPath(pdHome))).toBe(false);
     expect(fs.existsSync(consoleInstanceRecordPath(pdHome))).toBe(false);

@@ -40,6 +40,15 @@ function digest(label: string, value: string): string {
   return label + createHash('sha256').update(value).digest('hex').slice(0, 24);
 }
 
+/**
+ * The shape of the two identities a request may carry. Whoever must judge a
+ * reference before trusting it tests against these, so "a reference" means
+ * one thing everywhere it is checked. (The browser bundle keeps a mirror of
+ * the first — it cannot import this module — pinned to it by a test.)
+ */
+export const WORKSPACE_REF_PATTERN = /^ws_[0-9a-f]{24}$/;
+export const BINDING_REVISION_PATTERN = /^bind_[0-9a-f]{24}$/;
+
 /** Separator-normalized, case-folded (Windows) form of a path: one directory is one identity however it is spelled. */
 function pathIdentity(p: string): string {
   const forward = p.replace(/\\/g, '/').replace(/\/+$/, '');

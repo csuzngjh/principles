@@ -19,6 +19,13 @@ export const BINDING_REVISION_HEADER = "x-pd-binding-revision";
 /** The one protocol version this UI speaks; a catalog of another version is not understood, not guessed at. */
 export const SUPPORTED_AGGREGATION_PROTOCOL_VERSION = 1;
 
+/**
+ * The shape of a workspace reference — a mirror of `WORKSPACE_REF_PATTERN`
+ * in `@principles/install-layout`, which derives the references; the browser
+ * bundle cannot import that module. A test pins the two to the same pattern.
+ */
+export const TARGET_REF_PATTERN = /^ws_[0-9a-f]{24}$/;
+
 export type ConsoleScopeMode = "single" | "aggregate";
 
 export type ConsoleCatalogStatus = "pending" | "ready" | "stale" | "unavailable";
@@ -65,7 +72,7 @@ function stringList(value: unknown): readonly string[] | undefined {
 
 function parseTarget(value: unknown): ConsoleTarget | undefined {
   if (!isRecord(value)) return undefined;
-  if (typeof value.workspaceRef !== "string" || !/^ws_[0-9a-f]{24}$/.test(value.workspaceRef)) return undefined;
+  if (typeof value.workspaceRef !== "string" || !TARGET_REF_PATTERN.test(value.workspaceRef)) return undefined;
   if (typeof value.bindingRevision !== "string" || value.bindingRevision.length === 0) return undefined;
   if (typeof value.name !== "string" || value.name.length === 0) return undefined;
   if (typeof value.discoveryVerdict !== "string") return undefined;
@@ -133,7 +140,7 @@ export function parseInstanceScope(value: unknown): ConsoleScopeMode | null {
 /** The workspace a deep link names (`/?workspaceRef=<ref>`); anything but a well-formed ref is no request. */
 export function readRequestedTargetRef(search: string): string | null {
   const requested = new URLSearchParams(search).get("workspaceRef");
-  return requested !== null && /^ws_[0-9a-f]{24}$/.test(requested) ? requested : null;
+  return requested !== null && TARGET_REF_PATTERN.test(requested) ? requested : null;
 }
 
 /** The address that opens one target: the query comes before the hash route, so HashRouter never sees it. */

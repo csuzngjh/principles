@@ -11,7 +11,14 @@ export type ConsoleOpenStatus = 'started' | 'reused' | 'failed' | 'refused';
 
 export interface ConsoleOpenResult {
   status: ConsoleOpenStatus;
+  /** The instance's base address. */
   url: string;
+  /**
+   * What the launcher means the caller to open (SPEC-PD-MULTI-HOST-GOVERNANCE-
+   * CONSOLE-001 §4.0): the base address, or the same with one workspace
+   * target addressed. Absent from launchers that predate the aggregate entry.
+   */
+  pageUrl?: string;
   port: number;
   host: string;
   workspaceDir: string;
@@ -71,7 +78,18 @@ function validateConsoleOpenResult(record: Record<string, unknown>): ConsoleOpen
   if (reason !== undefined) result.reason = reason;
   const nextAction = readString(record, 'nextAction');
   if (nextAction !== undefined) result.nextAction = nextAction;
+  const pageUrl = readString(record, 'pageUrl');
+  if (pageUrl !== undefined) result.pageUrl = pageUrl;
   return result;
+}
+
+/**
+ * The page the window loads: the launcher's deep link when the entry named a
+ * workspace target, else the instance's base address. A page address that is
+ * not on the instance that answered is never loaded, whatever it says.
+ */
+export function pageToOpen(result: ConsoleOpenResult): string {
+  return result.pageUrl !== undefined && result.pageUrl.startsWith(`${result.url}/`) ? result.pageUrl : result.url;
 }
 
 /**

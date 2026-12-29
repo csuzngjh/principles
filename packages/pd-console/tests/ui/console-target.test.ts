@@ -8,7 +8,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  CONSOLE_AGGREGATION_PROTOCOL_VERSION,
+  WORKSPACE_REF_PATTERN,
+  deriveWorkspaceRefOfDirectory,
+} from '@principles/install-layout';
+import {
   BINDING_REVISION_HEADER,
+  SUPPORTED_AGGREGATION_PROTOCOL_VERSION,
+  TARGET_REF_PATTERN,
   decideStartupTarget,
   isTargetDispatchable,
   parseConsoleCatalog,
@@ -21,6 +28,17 @@ import {
   type ConsoleCatalog,
   type ConsoleTarget,
 } from '../../src/ui/utils/console-target.js';
+
+describe('what the browser keeps of the launcher ⇄ console protocol', () => {
+  it('is the reference shape install-layout derives with, and the protocol version it declares', () => {
+    // The browser bundle cannot import install-layout, so it mirrors two
+    // facts; this pins the mirror to the owner of the facts.
+    expect(TARGET_REF_PATTERN.source).toBe(WORKSPACE_REF_PATTERN.source);
+    expect(SUPPORTED_AGGREGATION_PROTOCOL_VERSION).toBe(CONSOLE_AGGREGATION_PROTOCOL_VERSION);
+    const derived = deriveWorkspaceRefOfDirectory(process.cwd());
+    expect(derived).toMatch(TARGET_REF_PATTERN);
+  });
+});
 
 const REF_A = `ws_${'a'.repeat(24)}`;
 const REF_B = `ws_${'b'.repeat(24)}`;

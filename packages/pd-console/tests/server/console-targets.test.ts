@@ -400,6 +400,18 @@ describe('resolveRequestTarget', () => {
     } else expect.fail('an unlisted ref was served');
   });
 
+  it('a reference of the wrong shape is no reference — and whatever was sent is never echoed back', () => {
+    const catalog = readyCatalog();
+    const odd = 'ws_"><script>alert(1)</script>';
+    const result = resolveRequestTarget({ ...baseRequest, request: { workspaceRef: odd, bindingRevision: null }, catalog });
+    if (!result.ok) {
+      expect(result.status).toBe(404);
+      expect(result.error).toBe('target_unknown');
+      expect(JSON.stringify(result)).not.toContain('script');
+      expect(JSON.stringify(result)).not.toContain('ws_">');
+    } else expect.fail('a malformed ref was served');
+  });
+
   it('an unverified Owner leaves every target listed but refused, read and write alike', () => {
     const catalog = buildConsoleTargets(statusDocument({
       installation: { pdHome: PD_HOME, homeDir: 'D:\\Users\\owner', homeSource: 'injected' },

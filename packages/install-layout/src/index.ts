@@ -759,7 +759,9 @@ export {
   type ActiveReleaseVerdict,
 } from './active-release.js';
 export {
+  BINDING_REVISION_PATTERN,
   CONSOLE_AGGREGATION_PROTOCOL_VERSION,
+  WORKSPACE_REF_PATTERN,
   canonicalWorkspacePath,
   consoleInstanceRecordPath,
   consoleLaunchLockPath,
