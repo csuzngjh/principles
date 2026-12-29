@@ -313,7 +313,17 @@ export function buildDiagnosticJson(
     ...(localCliReceipt !== undefined ? { localCliReceipt } : {}),
     ...(typeof data.triggerBoundaryAt === 'string' && Number.isFinite(Date.parse(data.triggerBoundaryAt))
       && typeof data.sessionId === 'string' && data.sessionId.length > 0
-      ? { trigger_boundary_anchor: { sessionId: data.sessionId, triggeredAt: data.triggerBoundaryAt } }
+      ? {
+          trigger_boundary_anchor: {
+            sessionId: data.sessionId,
+            triggeredAt: data.triggerBoundaryAt,
+            ...(typeof data.triggerBoundaryMaxTurnIndex === 'number'
+              && Number.isSafeInteger(data.triggerBoundaryMaxTurnIndex)
+              && data.triggerBoundaryMaxTurnIndex >= 0
+              ? { maxTurnIndex: data.triggerBoundaryMaxTurnIndex }
+              : {}),
+          },
+        }
       : {}),
     ...(data.mcpDeliveryReceipt === undefined ? {} : {
       mcpDeliveryReceipt: data.mcpDeliveryReceipt,

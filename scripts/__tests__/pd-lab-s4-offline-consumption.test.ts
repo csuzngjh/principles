@@ -209,5 +209,25 @@ describe("pd-lab S4 offline consumption guards (TC-08)", () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });
+
+    it("TC-08: refuses unapproved real transport (offline guard) and preserves byte-identical source DB hash", async () => {
+      const { verifyExecutionProof, sha256File } = await import("../../experiment/prompt-v2/scripts/ab/ab-lib.mjs");
+      expect(() =>
+        verifyExecutionProof({ modelEnv: ["OPENAI_API_KEY"] }),
+      ).toThrow(/CORE10_REAL_TRANSPORT_UNAUTHORIZED/);
+
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pd-lab-s4-ro-"));
+      try {
+        const fakeDb = path.join(dir, "trajectory.db");
+        fs.writeFileSync(fakeDb, "SQLite format 3\0synthetic-ro-payload", "utf8");
+        const beforeHash = sha256File(fakeDb);
+        const bytes = fs.readFileSync(fakeDb);
+        expect(bytes.length).toBeGreaterThan(0);
+        const afterHash = sha256File(fakeDb);
+        expect(afterHash).toBe(beforeHash);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

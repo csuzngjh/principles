@@ -106,6 +106,11 @@ export interface PainDetectedData {
    */
   triggerBoundaryAt?: string;
   /**
+   * Dataset v0.2 §4.1: optional native turn index upper bound at t2 acceptance.
+   * Persisted alongside triggeredAt inside `trigger_boundary_anchor`.
+   */
+  triggerBoundaryMaxTurnIndex?: number;
+  /**
    * SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §5.6: the principle a
    * `principle_deviation` deviated from. Persisted into diagnosticJson so the
    * diagnosis names the principle the Owner's rule actually is, instead of

@@ -265,6 +265,17 @@ function createMinimalTrajectorySliceDb(targetDbPath, rows) {
       for (const t of rows.toolCalls) insertTool.run(t.id, t.session_id, t.tool_name, t.outcome, t.duration_ms ?? null, t.exit_code ?? null, t.error_type ?? null, t.error_message ?? null, t.params_json ?? '{}', t.result_preview ?? null, t.created_at, t.project_dir ?? null, t.host_kind ?? null, t.tool_use_id ?? null, t.turn_id ?? null);
       for (const p of rows.painEvents) insertPain.run(p.id, p.session_id, p.source, p.score, p.reason ?? null, p.severity ?? null, p.origin ?? null, p.confidence ?? null, p.text ?? null, p.canonical_pain_id ?? null, p.runtime_task_id ?? null, p.host_kind ?? null, p.created_at);
       for (const o of rows.opportunities) insertOpp.run(o.opportunity_id, o.opportunity_schema_version, o.identity_key ?? null, o.host_kind, o.host_session_id ?? null, o.turn_id ?? null, o.native_tool_call_id ?? null, o.identity_status, o.identity_reason ?? null, o.tool_name, o.pre_received_at, o.pd_action, o.execution_state, o.execution_result, o.tool_call_rowid ?? null, o.correlation_rule_version, o.correlation_status, o.pain_state, o.pain_reference ?? null, o.close_state, o.close_evidence_kind ?? null, o.close_reason ?? null, o.behavior_classification, o.invalid_reason ?? null, o.created_at, o.updated_at);
+      if (rows.environmentSnapshotsSql) {
+        out.exec(rows.environmentSnapshotsSql);
+        if (rows.environmentSnapshots.length > 0) {
+          const cols = Object.keys(rows.environmentSnapshots[0]);
+          const placeholders = cols.map(() => '?').join(', ');
+          const insertEnv = out.prepare(`INSERT OR IGNORE INTO environment_snapshots (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${placeholders})`);
+          for (const e of rows.environmentSnapshots) {
+            insertEnv.run(...cols.map((c) => e[c] ?? null));
+          }
+        }
+      }
     })();
   } finally {
     out.close();
@@ -418,8 +429,23 @@ export function exportEventSlice(params) {
 
     const selectedOppIds = new Set(selectedControls.map((o) => o.opportunity_id));
     const opportunities = allOpportunities.filter((o) => painSessionIds.has(o.host_session_id) || selectedOppIds.has(o.opportunity_id));
+    const exportedOppIds = new Set(opportunities.map((o) => o.opportunity_id));
 
-    rows = { sessions, userTurns, assistantTurns, toolCalls, painEvents, opportunities, controlStats: { totalCandidates: controlCandidates.length, selectedCount: selectedControls.length, rejectedCount: rejectedControls.length, seedVersion, controlRate } };
+    // Export related environment_snapshots (SPEC §4.2) when present in trajectory.db.
+    let environmentSnapshotsSql = null;
+    let environmentSnapshots = [];
+    const envTableRow = trajDb.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='environment_snapshots'").get();
+    if (envTableRow && typeof envTableRow.sql === 'string') {
+      environmentSnapshotsSql = envTableRow.sql;
+      const allEnvRows = trajDb.prepare('SELECT * FROM environment_snapshots').all();
+      environmentSnapshots = allEnvRows.filter((e) => {
+        if (typeof e.opportunity_id === 'string' && exportedOppIds.has(e.opportunity_id)) return true;
+        if (typeof e.session_id === 'string' && includedSessions.has(e.session_id)) return true;
+        return false;
+      });
+    }
+
+    rows = { sessions, userTurns, assistantTurns, toolCalls, painEvents, opportunities, environmentSnapshotsSql, environmentSnapshots, controlStats: { totalCandidates: controlCandidates.length, selectedCount: selectedControls.length, rejectedCount: rejectedControls.length, seedVersion, controlRate } };
 
     // Export referenced blobs from .state/blobs/ for exported turns.
     const blobsDir = path.join(workspaceDir, '.state', 'blobs');
@@ -551,6 +577,7 @@ export function exportEventSlice(params) {
     toolCalls: rows.toolCalls,
     painEvents: rows.painEvents,
     opportunities: rows.opportunities,
+    environmentSnapshots: rows.environmentSnapshots,
     stateTasks: stateSlice.tables.tasks?.rows ?? [],
     stateRuns: stateSlice.tables.runs?.rows ?? [],
     stateArtifacts: stateSlice.tables.pi_artifacts?.rows ?? [],
@@ -647,11 +674,24 @@ export function exportEventSlice(params) {
     // File-byte SHA-256 of dataset.json so admission-probe.mjs D6 & source-groups binding match byte-exact.
     const datasetSha256 = sha256Hex(datasetBytes);
 
+    const uniqueGroupIds = [...new Set(Object.values(groups))].sort();
+    const splits = {};
+    let devGroupCount = 0;
+    let holdoutGroupCount = 0;
+    for (const gid of uniqueGroupIds) {
+      const bucket = uniqueGroupIds.length < 2
+        ? 'dev'
+        : (Number.parseInt(sha256Hex(`split:v1:${gid}`).slice(0, 8), 16) % 5 === 0 ? 'holdout' : 'dev');
+      splits[gid] = bucket;
+      if (bucket === 'holdout') holdoutGroupCount += 1;
+      else devGroupCount += 1;
+    }
     const sourceGroupsDoc = {
       schema: 'pd-lab-source-groups.v1',
       datasetSha256,
       groups,
       rationales,
+      splits,
       digest: sourceGroupsDigest,
     };
     fs.writeFileSync(path.join(stagingDir, 'source-groups.json'), `${JSON.stringify(sourceGroupsDoc, null, 2)}\n`, 'utf8');
@@ -702,7 +742,8 @@ export function exportEventSlice(params) {
       counts: {
         sessions: rows.sessions.length,
         painEvents: rows.painEvents.length,
-        sourceGroups: new Set(Object.values(groups)).size,
+        sourceGroups: uniqueGroupIds.length,
+        environmentSnapshots: rows.environmentSnapshots.length,
         controlSelected: rows.controlStats.selectedCount,
         controlRejected: rows.controlStats.rejectedCount,
         stateTasks: stateDbComponent?.counts.tasks ?? 0,
@@ -713,16 +754,37 @@ export function exportEventSlice(params) {
     };
     fs.writeFileSync(path.join(stagingDir, 'slice-manifest.json'), `${JSON.stringify(sliceManifestDoc, null, 2)}\n`, 'utf8');
 
+    let parentVersion = null;
+    const existingCurrentPath = path.join(outRoot, 'current.json');
+    if (fs.existsSync(existingCurrentPath)) {
+      try {
+        const prevCurrent = JSON.parse(fs.readFileSync(existingCurrentPath, 'utf8'));
+        if (typeof prevCurrent?.activeVersion === 'string' && prevCurrent.activeVersion !== datasetVersion) {
+          parentVersion = prevCurrent.activeVersion;
+        }
+      } catch {
+        parentVersion = null;
+      }
+    }
+    const eventTimestamps = rows.painEvents.map((p) => String(p.created_at)).filter(Boolean).sort();
+    const collectionWindow = eventTimestamps.length > 0
+      ? { earliestAt: eventTimestamps[0], latestAt: eventTimestamps[eventTimestamps.length - 1] }
+      : { earliestAt: null, latestAt: null };
+
     const datasetManifestDoc = {
       schemaVersion: DATASET_MANIFEST_SCHEMA,
       datasetVersion,
+      parentVersion,
       semanticDigest,
       datasetSha256,
+      collectionWindow,
       publishedAt: now.toISOString(),
       d6DecisionId: d6.decisionId,
       expiresAt: d6.expiresAt,
-      sourceGroupCount: new Set(Object.values(groups)).size,
+      sourceGroupCount: uniqueGroupIds.length,
+      splitCounts: { dev: devGroupCount, holdout: holdoutGroupCount },
       painEventCount: rows.painEvents.length,
+      environmentSnapshotCount: rows.environmentSnapshots.length,
       controlSampling: rows.controlStats,
       ledger: ledgerStatus,
     };

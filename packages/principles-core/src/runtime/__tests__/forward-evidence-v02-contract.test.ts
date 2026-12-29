@@ -230,7 +230,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
     });
   });
 
-  it('S1: buildDiagnosticJson persists both trigger_boundary_anchor and localCliReceipt', () => {
+  it('S1: buildDiagnosticJson persists trigger_boundary_anchor (with maxTurnIndex) and localCliReceipt', () => {
     const raw = buildDiagnosticJson(
       {
         painId: 'pain-anchor-1',
@@ -238,6 +238,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
         reason: 'anchor persistence test',
         sessionId: 'sess-anchor-1',
         triggerBoundaryAt: '2026-01-01T00:05:00.000Z',
+        triggerBoundaryMaxTurnIndex: 7,
       },
       '/tmp/ws-anchor',
       { receiptId: 'cli-1', emittedAt: '2026-01-01T00:05:00.000Z' } as never,
@@ -246,11 +247,12 @@ describe('forward evidence v0.2 contracts (S1)', () => {
     expect(parsed.trigger_boundary_anchor).toEqual({
       sessionId: 'sess-anchor-1',
       triggeredAt: '2026-01-01T00:05:00.000Z',
+      maxTurnIndex: 7,
     });
     expect(parsed.localCliReceipt).toEqual({ receiptId: 'cli-1', emittedAt: '2026-01-01T00:05:00.000Z' });
   });
 
-  it('S1: DiagRootCauseRunner.getInvocationInputPayload records truthful agentId and null unknown versions', () => {
+  it('S1: DiagRootCauseRunner.getInvocationInputPayload records truthful agentId, triggerBoundaryAnchor, and null unknown versions', () => {
     const runner = new DiagRootCauseRunner(
       {
         stateManager: {} as never,
@@ -262,7 +264,15 @@ describe('forward evidence v0.2 contracts (S1)', () => {
       },
       { owner: 'test', runtimeKind: 'pi-ai', agentId: 'main' },
     );
-    const ctx = { contextHash: 'h1', contextRefs: ['ref-1'], painPayload: { ambiguityNotes: ['trigger_boundary_excluded:2 turns'] } };
+    const anchor = { sessionId: 'sess-anchor-1', triggeredAt: '2026-01-01T00:05:00.000Z', maxTurnIndex: 7 };
+    const ctx = {
+      contextHash: 'h1',
+      contextRefs: ['ref-1'],
+      painPayload: {
+        ambiguityNotes: ['trigger_boundary_excluded:2 turns'],
+        diagnosisTarget: { triggerBoundaryAnchor: anchor },
+      },
+    };
     const message = JSON.stringify({ sourceRefs: ['ref-1'], context: { sourceRefs: ['ref-2'] }, prompt: 'diagnose' });
     (runner as unknown as { invocations: WeakMap<object, unknown> }).invocations.set(ctx, { message, payload: ctx.painPayload });
     const payloadStr = (runner as unknown as { getInvocationInputPayload(c: unknown): string | undefined }).getInvocationInputPayload(ctx);
@@ -273,6 +283,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
     expect(parsed.agentId).toBe('main');
     expect(parsed.modelVersion).toBeNull();
     expect(parsed.templateVersion).toBeNull();
+    expect(parsed.triggerBoundaryAnchor).toEqual(anchor);
     expect(parsed.requestDigest).toBe(`sha256:${createHash('sha256').update(message, 'utf8').digest('hex')}`);
   });
 

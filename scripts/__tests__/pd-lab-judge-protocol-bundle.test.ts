@@ -12,6 +12,10 @@ const VALIDATOR_SCRIPT = path.resolve(
   import.meta.dirname,
   "../dev/pd-lab/judge-protocol-validate.mjs",
 );
+const BUILD_CARD_SCRIPT = path.resolve(
+  import.meta.dirname,
+  "../dev/pd-lab/build-decision-input.mjs",
+);
 
 const ASSIGNMENT_KEY = "cfg-synth+case-1@v1+opp-1+rep-1+ref-1";
 
@@ -63,7 +67,7 @@ describe("pd-lab judge-protocol-bundle (TC-09)", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("assembles a valid pd-lab-judge-protocol-bundle.v1 and passes judge-protocol-validate.mjs (exit 0)", () => {
+  it("assembles a valid pd-lab-judge-protocol-bundle.v1 and passes judge-protocol-validate.mjs -> build-decision-input.mjs (exit 0)", () => {
     const { bundle, judgments } = assembleJudgeProtocolBundle(makeValidSpec());
     expect(bundle.schema).toBe(JUDGE_PROTOCOL_BUNDLE_SCHEMA);
     expect(bundle.entries).toHaveLength(1);
@@ -80,6 +84,85 @@ describe("pd-lab judge-protocol-bundle (TC-09)", () => {
     );
     expect(proc.status, `stderr: ${proc.stderr}`).toBe(0);
     expect(fs.existsSync(path.join(outDir, "protocol-validation.json"))).toBe(true);
+
+    // Complete TC-09 chain: lab:judge-bundle -> lab:judge-validate -> lab:card
+    const planPath = path.join(tempDir, "plan.json");
+    const judgmentsPath = path.join(tempDir, "judgments.json");
+    const blindmapPath = path.join(tempDir, "blindmap.json");
+    const sourceGroupsPath = path.join(tempDir, "source-groups.json");
+    const cardOutDir = path.join(tempDir, "card-out");
+    fs.writeFileSync(
+      planPath,
+      JSON.stringify({
+        schemaVersion: "pd-lab-plan.v1",
+        benchmarkId: "bench-synth-tc09",
+        benchmarkVersion: "1",
+        endpoint: "X",
+        comparisonDesign: "CHANGE_VS_BASELINE",
+        judgeProtocolRef: judgments[0].judgeProtocolRef,
+        judgeProtocol: { requiredJudgments: 1 },
+        analysisPolicy: { alpha: 0.05 },
+        owners: [{ ownerId: "O1", weight: 1 }],
+        scenarios: [{ scenarioId: "SC1", ownerId: "O1", weight: 1 }],
+        opportunities: [{ caseId: "case-1", caseVersion: "v1", opportunityId: "opp-1", endpoint: "X" }],
+        requiredPaths: ["PIPELINE_REPLAY"],
+        assignments: [
+          {
+            candidateConfigId: "cfg-synth",
+            caseId: "case-1",
+            caseVersion: "v1",
+            opportunityId: "opp-1",
+            repetitionId: "rep-1",
+            referenceId: "ref-1",
+            scenarioId: "SC1",
+            candidateTrajectoryRef: "traj-cand-case-1",
+            referenceTrajectoryRef: "traj-ref-case-1",
+            expectationRef: "exp-case-1",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(judgmentsPath, JSON.stringify(judgments), "utf8");
+    fs.writeFileSync(
+      blindmapPath,
+      JSON.stringify({
+        map: {
+          [judgments[0].judgmentId]: { A: "candidate", B: "reference" },
+        },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      sourceGroupsPath,
+      JSON.stringify({
+        groups: { "case-1": "grp-1" },
+        rationales: {},
+      }),
+      "utf8",
+    );
+    const cardProc = spawnSync(
+      process.execPath,
+      [
+        BUILD_CARD_SCRIPT,
+        "--plan",
+        planPath,
+        "--judgments",
+        judgmentsPath,
+        "--blindmap",
+        blindmapPath,
+        "--source-groups",
+        sourceGroupsPath,
+        "--out-dir",
+        cardOutDir,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(cardProc.status, `card stderr: ${cardProc.stderr}`).toBe(0);
+    const decisionInputPath = path.join(cardOutDir, "decision-input.json");
+    expect(fs.existsSync(decisionInputPath)).toBe(true);
+    const decisionInput = JSON.parse(fs.readFileSync(decisionInputPath, "utf8"));
+    expect(decisionInput.status).toBe("ESTIMABLE");
   });
 
   it("fails judge-protocol-validate.mjs with non-zero exit when comparisonInputDigest is tampered", () => {

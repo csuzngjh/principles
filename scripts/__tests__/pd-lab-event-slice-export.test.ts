@@ -448,4 +448,73 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
       }),
     ).toThrow(/immutable_version_conflict/);
   });
+
+  it("TC-07: exports environment_snapshots, splits, parentVersion, and atomically publishes while a Windows read handle holds the prior version open", () => {
+    const fx = createFixtureWorkspace(tempDir);
+    const trajPath = path.join(fx.workspaceDir, ".state", "trajectory.db");
+    const trajDb = new Database(trajPath);
+    try {
+      trajDb.exec(`
+        CREATE TABLE environment_snapshots (
+          snapshot_id TEXT PRIMARY KEY,
+          opportunity_id TEXT,
+          session_id TEXT,
+          capture_schema_version TEXT NOT NULL,
+          payload_json TEXT NOT NULL
+        );
+      `);
+      trajDb.prepare(
+        "INSERT INTO environment_snapshots (snapshot_id, opportunity_id, session_id, capture_schema_version, payload_json) VALUES (?, ?, ?, ?, ?)",
+      ).run("env_1", "opp_ctrl_1", "sess_control_1", "pd-environment-snapshot.v2", "{}");
+    } finally {
+      trajDb.close();
+    }
+
+    const v1 = exportEventSlice({
+      ...fx,
+      datasetVersion: "v-lock-1",
+      controlRate: 1,
+      ttlDays: 30,
+      now: FIXED_NOW,
+    });
+    expect(v1.ok).toBe(true);
+    const v1Dir = path.join(fx.outRoot, "versions", "v-lock-1");
+    const v1Manifest = JSON.parse(fs.readFileSync(path.join(v1Dir, "dataset-manifest.json"), "utf8"));
+    expect(v1Manifest.parentVersion).toBeNull();
+    expect(v1Manifest.environmentSnapshotCount).toBe(1);
+    expect(v1Manifest.splitCounts).toEqual({ dev: 1, holdout: 0 });
+    expect(v1Manifest.collectionWindow.earliestAt).toBeTruthy();
+
+    const v1Groups = JSON.parse(fs.readFileSync(path.join(v1Dir, "source-groups.json"), "utf8"));
+    expect(Object.values(v1Groups.splits)).toEqual(["dev"]);
+
+    const sliceTraj = new Database(path.join(v1Dir, "trajectory.db"), { readonly: true });
+    try {
+      const envRows = sliceTraj.prepare("SELECT snapshot_id, capture_schema_version FROM environment_snapshots").all() as Array<{ snapshot_id: string; capture_schema_version: string }>;
+      expect(envRows).toEqual([{ snapshot_id: "env_1", capture_schema_version: "pd-environment-snapshot.v2" }]);
+    } finally {
+      sliceTraj.close();
+    }
+
+    // Hold an open read file handle inside v-lock-1 while publishing v-lock-2 (Windows EPERM/EBUSY guard).
+    const readFd = fs.openSync(path.join(v1Dir, "dataset-manifest.json"), "r");
+    try {
+      const v2 = exportEventSlice({
+        ...fx,
+        datasetVersion: "v-lock-2",
+        controlRate: 1,
+        ttlDays: 30,
+        now: FIXED_NOW,
+      });
+      expect(v2.ok).toBe(true);
+      const current = JSON.parse(fs.readFileSync(path.join(fx.outRoot, "current.json"), "utf8"));
+      expect(current.activeVersion).toBe("v-lock-2");
+      const v2Manifest = JSON.parse(
+        fs.readFileSync(path.join(fx.outRoot, "versions", "v-lock-2", "dataset-manifest.json"), "utf8"),
+      );
+      expect(v2Manifest.parentVersion).toBe("v-lock-1");
+    } finally {
+      fs.closeSync(readFd);
+    }
+  });
 });

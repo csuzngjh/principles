@@ -39,7 +39,7 @@ import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
   runDir, plannedArmOrder, materializeWorkspace, childEnv, sha256, sha256File,
   unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation, manifestIdentity, executionIdentity, assertRunIdentity,
-  writeJsonFileSyncAtomic, readJsonFileRetrying,
+  writeJsonFileSyncAtomic, readJsonFileRetrying, computeFourWayDigests,
 } from './ab-lib.mjs';
 // SPEC-PD-LAB-CORE-10 v0.3 §6.2: the canonical budget ledger engine lives in
 // core (same implementation the pd-cli child attaches to); the lab-side
@@ -531,6 +531,23 @@ async function runSampleArm(sample, arm, rep) {
     record.newTaskId = newTaskId;
     if (!resumedTaskId) fs.writeFileSync(taskProof, JSON.stringify({unitDigest,taskId:newTaskId}));
     else record.ingress = prior.ingress;
+
+    // Dataset v0.2 S4 (§5.2): persist per-unit four-way digests right after
+    // context/ingress materialization and BEFORE the model-facing diagnose run.
+    record.fourWayDigests = computeFourWayDigests({
+      rawSource: { snapshot: cfg.snapshot, sampleId: sample.experimentPainId },
+      timePointProjection: {
+        cutoff: sample.timePoint?.cutoff ?? null,
+        derivedConfigSha256: materialized.configSha256,
+        workspaceIsolation: record.workspaceIsolation ?? null,
+      },
+      sharedEvidence: {
+        datasetSha256: cfg.dataset.sha256,
+        sampleId: sample.experimentPainId,
+        ingress: record.ingress ?? null,
+      },
+      finalRequest: { arm, rep, taskId: newTaskId, unitDigest },
+    });
 
     // 2) Diagnosis chain with lease-reaper CAS + one lease_conflict retry.
     // Recovery fix 2026-11-22 (intent ON/OFF pilot): `pain record` runs the

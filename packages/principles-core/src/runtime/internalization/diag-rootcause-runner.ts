@@ -574,6 +574,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         const exclusionReasons = notes.filter((n) => typeof n === 'string' && (n.includes('truncat') || n.includes('excluded') || n.includes('boundary')));
         const requestDigest = `sha256:${createHash('sha256').update(message, 'utf8').digest('hex')}`;
         const agentId = typeof this.resolvedOptions.agentId === 'string' ? this.resolvedOptions.agentId : null;
+        const targetAnchor = (context.painPayload.diagnosisTarget as { triggerBoundaryAnchor?: unknown } | undefined)?.triggerBoundaryAnchor;
         return JSON.stringify({
           ...parsed,
           orderedEvidenceIds,
@@ -581,6 +582,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
           agentId,
           modelVersion: null,
           templateVersion: null,
+          ...(targetAnchor !== undefined ? { triggerBoundaryAnchor: targetAnchor } : {}),
           requestDigest,
         });
       }
