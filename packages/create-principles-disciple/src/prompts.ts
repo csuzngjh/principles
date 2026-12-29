@@ -1,7 +1,12 @@
 import { select, confirm, input } from '@inquirer/prompts';
 import * as path from 'path';
+import { readFileSync } from 'node:fs';
+import * as yaml from 'js-yaml';
+import { isRecord } from './installer/primitives.js';
+import { errnoCode } from './utils/config-file-io.js';
+import { resolveCodexHostWorkspace } from './installer/host-orchestration.js';
 import { detectWorkspace, inspectWorkspaceDir, type WorkspaceInfo } from './utils/env.js';
-import { MVP_CHANNELS, getHomeDir, type MvpChannel, type RuntimeProfileInput, resolveDefaultModelForProvider, isValidHttpBaseUrl } from './mvp-config.js';
+import { MVP_CHANNELS, getHomeDir, getConfigYamlPath, type MvpChannel, type RuntimeProfileInput, resolveDefaultModelForProvider, isValidHttpBaseUrl } from './mvp-config.js';
 import { getInstallLayoutPaths, getWorkbuddyWorkspaceDir } from '@principles/install-layout';
 import { setLanguage, getLanguage, t, type Language } from './i18n.js';
 import { type HostSelection } from './installers/index.js';
@@ -93,13 +98,7 @@ const RUNTIME_PROFILE_PROVIDERS = [
  */
 // Round-5 S3: exported for the interactive-collection regression tests (the
 // prompt flow IS a public surface; the test scripts the @inquirer layer).
-export async function promptRuntimeProfile(defaultConfigure = true): Promise<RuntimeProfileInput | undefined> {
-  const configure = await confirm({
-    message: t('model_profile_prompt'),
-    default: defaultConfigure,
-  });
-  if (!configure) return undefined;
-
+export async function promptRuntimeProfile(): Promise<RuntimeProfileInput | undefined> {
   const providerChoice = await select({
     message: t('model_provider_prompt'),
     choices: [...RUNTIME_PROFILE_PROVIDERS, { name: t('model_provider_skip'), value: '__skip__' as const }],
@@ -155,6 +154,70 @@ export async function promptRuntimeProfile(defaultConfigure = true): Promise<Run
     apiKeyEnv: apiKeyEnv.trim(),
     ...(trimmedBaseUrl ? { baseUrl: trimmedBaseUrl } : {}),
   };
+}
+
+/** Inspect the actual workspace's configured binding; never read credentials or call a model. */
+function profileState(workspaceDir: string): 'configured' | 'absent' | 'needs_console' {
+  try {
+    const parsed: unknown = yaml.load(readFileSync(getConfigYamlPath(workspaceDir), 'utf8'), { schema: yaml.JSON_SCHEMA });
+    if (!isRecord(parsed) || !isRecord(parsed.runtimeProfiles) || !isRecord(parsed.internalAgents)) return 'needs_console';
+    const profiles = parsed.runtimeProfiles;
+    const { defaultRuntime, agents } = parsed.internalAgents;
+    const diagnostic = isRecord(agents) && isRecord(agents.diagnostician) ? agents.diagnostician : undefined;
+    const id = diagnostic?.runtimeProfile ?? defaultRuntime;
+    if (typeof id !== 'string' || !Object.hasOwn(profiles, id)) return 'needs_console';
+    const profile = profiles[id];
+    if (!isRecord(profile) || profile.type !== 'pi-ai'
+      || typeof profile.provider !== 'string' || !profile.provider.trim()
+      || typeof profile.model !== 'string' || !profile.model.trim()
+      || typeof profile.apiKeyEnv !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(profile.apiKeyEnv)
+      || (profile.baseUrl !== undefined && (typeof profile.baseUrl !== 'string' || !isValidHttpBaseUrl(profile.baseUrl)))) return 'needs_console';
+    return 'configured';
+  } catch (error) {
+    return errnoCode(error) === 'ENOENT' ? 'absent' : 'needs_console';
+  }
+}
+
+/** The current installer can write a new project config, or the requested
+ * WorkBuddy governance config. It preserves existing project YAML verbatim;
+ * a redirected Codex workspace is initialized separately. Do not offer an
+ * input that would actually write to a different workspace. */
+async function collectInstallRuntimeProfile(
+  host: HostSelection,
+  workspace: { workspaceDir: string; explicit: boolean },
+  freshInstall: boolean,
+): Promise<RuntimeProfileInput | undefined> {
+  if (host === 'none' && !freshInstall && !workspace.explicit) return undefined;
+  const primary = path.resolve(workspace.workspaceDir);
+  const modelWorkspace = host === 'workbuddy' ? getWorkbuddyWorkspaceDir(getHomeDir(), process.env.WORKBUDDY_CONFIG_DIR) : primary;
+  const targets = new Map<string, boolean>();
+  if (host !== 'codex') targets.set(modelWorkspace, true);
+  if (host === 'codex' || host === 'all') {
+    try {
+      const codexWorkspace = resolveCodexHostWorkspace(workspace);
+      targets.set(codexWorkspace, codexWorkspace === primary);
+    } catch {
+      // The deployed installer reports this as a Codex-only failure. Do not
+      // infer that the project workspace is Codex's target or stop OpenClaw.
+      console.log(`  Codex — ${t('model_profile_unknown')}`);
+    }
+  }
+  let runtimeProfile: RuntimeProfileInput | undefined;
+  for (const [target, canWrite] of targets) {
+    const state = profileState(target);
+    if (state === 'configured') {
+      console.log(`  ${t('model_profile_label')}: ${t('model_profile_preserved')} (${target})`);
+    } else if (state === 'absent' && canWrite) {
+      console.log(`  ${t('model_profile_label')}: ${target}`);
+      runtimeProfile = await promptRuntimeProfile();
+    } else {
+      // The existing config-preservation boundary (or the redirected host
+      // initializer) does not write this profile; send the user to the actual
+      // workspace's supported edit surface instead of wasting their input.
+      console.log(`  ${t('model_profile_label')}: ${t('model_profile_setup_console')} (${target})`);
+    }
+  }
+  return runtimeProfile;
 }
 
 /**
@@ -404,9 +467,7 @@ export async function runPrompts(
   // (caller passes runtimeProfile via cliOptions or leaves it undefined).
   const runtimeProfile = cliOptions.runtimeProfile !== undefined
     ? cliOptions.runtimeProfile
-    : !freshInstall && host === 'none'
-      ? undefined // Routine updates preserve existing model profiles without asking again.
-      : await promptRuntimeProfile(freshInstall);
+    : await collectInstallRuntimeProfile(host, workspaceSelection, freshInstall);
 
   // PRI-1278 Phase 5: on a FRESH install the recommended default is "enable
   // the PD Service Host"; the operator is asked explicitly (default Yes) and
