@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import * as React from 'react';
 import { createElement, type ReactNode } from 'react';
-import { mergedRowsValidator, scopeKey, stampOfTarget, useScopeRead, useTargetReads } from '../../src/ui/utils/scope-read.js';
+import { MemoryRouter } from 'react-router-dom';
+import { request } from '../../src/ui/api-client.js';
+import { mergedRowsValidator, scopeKey, stampOfTarget, useScopeRead, useTargetReads, useWorkspaceStamp } from '../../src/ui/utils/scope-read.js';
 import { RequiresTarget } from '../../src/ui/components/scope/requires-target.js';
 import { ReadScopeNotice } from '../../src/ui/components/scope/read-scope-notice.js';
 import { SourceChip } from '../../src/ui/components/scope/source-chip.js';
@@ -27,6 +29,7 @@ import {
 import {
   applyConsoleCatalog,
   getConsoleTargetState,
+  requestTargetChoice,
   resetConsoleTargetState,
   selectConsoleTarget,
   selectHostKind,
@@ -395,30 +398,77 @@ describe('the scope components', () => {
     return createElement('p', null, 'PAGE');
   }
 
+  /** A page that requests on mount, as most one-workspace pages do. */
+  function RequestingPage({ path }: { path: string }): ReactNode {
+    const [answered, setAnswered] = React.useState(false);
+    React.useEffect(() => { void request(path).then((response) => setAnswered(response.success)); }, [path]);
+    return createElement('p', null, answered ? 'ANSWERED' : 'PAGE');
+  }
+  const inRouter = (entry: string, ...children: ReactNode[]) => createElement(MemoryRouter, { initialEntries: [entry] }, ...children);
+
   it('RequiresTarget views the only readable workspace without asking, and names it to the store only while the page is shown', async () => {
     installCatalog([ALPHA, target(REF_B, { readable: false })]);
-    const { unmount } = render(createElement(RequiresTarget, null, createElement(Page)));
-    expect(screen.getByText('PAGE')).toBeTruthy();
+    const { unmount } = render(inRouter('/', createElement(RequiresTarget, null, createElement(Page))));
+    expect(await screen.findByText('PAGE')).toBeTruthy();
     expect(getConsoleTargetState().impliedTarget?.workspaceRef).toBe(REF_A);
     unmount();
     expect(getConsoleTargetState().impliedTarget).toBeNull();
   });
 
+  it("the page's FIRST request already finds its workspace named — a child's mount effects run before the boundary's own", async () => {
+    installCatalog([ALPHA, target(REF_B, { readable: false })]);
+    const calls = installFetch(() => ({ success: true, data: {} }));
+    render(inRouter('/workbench', createElement(RequiresTarget, null, createElement(RequestingPage, { path: '/api/config/summary' }))));
+    expect(await screen.findByText('ANSWERED')).toBeTruthy();
+    // Sent once, addressed to the workspace the page views — never refused for a missing target.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.headers[WORKSPACE_REF_HEADER]).toBe(REF_A);
+  });
+
   it('with several readable workspaces the Owner picks, and the page then views that one', async () => {
     installCatalog([ALPHA, BETA]);
-    render(createElement(RequiresTarget, null, createElement(Page)));
+    render(inRouter('/', createElement(RequiresTarget, null, createElement(Page))));
     expect(screen.queryByText('PAGE')).toBeNull();
     expect(screen.getAllByTestId('requires-target-option').map((node) => node.querySelector('span')?.textContent)).toEqual(['alpha', 'beta']);
     expect(getConsoleTargetState().impliedTarget).toBeNull();
     await act(async () => { fireEvent.click(screen.getAllByTestId('requires-target-option')[1] as HTMLElement); });
-    expect(screen.getByText('PAGE')).toBeTruthy();
+    expect(await screen.findByText('PAGE')).toBeTruthy();
     expect(getConsoleTargetState().impliedTarget?.workspaceRef).toBe(REF_B);
+  });
+
+  it('a link may name the workspace (`?workspaceRef=`): the page views it without asking', async () => {
+    installCatalog([ALPHA, BETA]);
+    render(inRouter(`/workbench?review=approval%3Aapr-1&workspaceRef=${REF_B}`, createElement(RequiresTarget, null, createElement(Page))));
+    expect(screen.queryByTestId('requires-target-option')).toBeNull();
+    expect(await screen.findByText('PAGE')).toBeTruthy();
+    expect(getConsoleTargetState().impliedTarget?.workspaceRef).toBe(REF_B);
+  });
+
+  it('a link naming a workspace that is not in the scope asks like any other', async () => {
+    installCatalog([ALPHA, BETA]);
+    render(inRouter(`/workbench?workspaceRef=${REF_C}`, createElement(RequiresTarget, null, createElement(Page))));
+    expect(screen.getAllByTestId('requires-target-option')).toHaveLength(2);
+    expect(screen.queryByText('PAGE')).toBeNull();
+  });
+
+  it("while the page is shown its workspace stays named — a host tab or a re-choice that clears the store's note does not leave its requests unaddressed", async () => {
+    installCatalog([ALPHA, BETA]);
+    const calls = installFetch(() => ({ success: true, data: {} }));
+    render(inRouter('/workbench', createElement(RequiresTarget, null, createElement(RequestingPage, { path: '/api/config/summary' }))));
+    await act(async () => { fireEvent.click(screen.getAllByTestId('requires-target-option')[1] as HTMLElement); });
+    expect(await screen.findByText('ANSWERED')).toBeTruthy();
+    // "Switch workspace", then "all hosts" from the chooser: both clear the note.
+    act(() => { requestTargetChoice(); selectHostKind(null); });
+    expect(getConsoleTargetState().impliedTarget?.workspaceRef).toBe(REF_B);
+    expect(screen.getByText('ANSWERED')).toBeTruthy();
+    const later = renderHook(() => useWorkspaceStamp());
+    expect(later.result.current?.workspaceRef).toBe(REF_B);
   });
 
   it('with nothing readable in the scope the page says so instead of showing another workspace', () => {
     installCatalog([ALPHA, BETA]);
     selectHostKind('zcode');
-    render(createElement(RequiresTarget, null, createElement(Page)));
+    render(inRouter('/', createElement(RequiresTarget, null, createElement(Page))));
     expect(screen.getByTestId('requires-target-none').textContent).toBe('components.scope.noWorkspaceToView');
     expect(screen.queryByText('PAGE')).toBeNull();
   });
@@ -426,13 +476,29 @@ describe('the scope components', () => {
   it('in the one-target view and on a single-workspace instance the page renders as it always did', () => {
     installCatalog([ALPHA, BETA]);
     selectConsoleTarget(BETA);
-    const view = render(createElement(RequiresTarget, null, createElement(Page)));
+    const view = render(inRouter('/', createElement(RequiresTarget, null, createElement(Page))));
     expect(screen.getByText('PAGE')).toBeTruthy();
     expect(getConsoleTargetState().impliedTarget).toBeNull();
     view.unmount();
     resetConsoleTargetState();
     setConsoleScopeMode('single');
-    render(createElement(RequiresTarget, null, createElement(Page)));
+    render(inRouter('/', createElement(RequiresTarget, null, createElement(Page))));
     expect(screen.getByText('PAGE')).toBeTruthy();
   });
+
+  it('a page under the boundary reads the workspace it views — addressed to it, not across the scope, while the shell stays in the all-hosts scope', async () => {
+    installCatalog([target(REF_A, { readable: false }), BETA]);
+    const calls = installFetch(() => inbox([]));
+    render(inRouter('/pain', createElement(RequiresTarget, null, createElement(Probe))));
+    expect(await screen.findByText('ROWS 0')).toBeTruthy();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.headers[WORKSPACE_REF_HEADER]).toBe(REF_B);
+    expect(calls[0]?.headers[SCOPE_HEADER]).toBeUndefined();
+    expect(getConsoleTargetState().target).toBeNull();
+  });
+
+  function Probe(): ReactNode {
+    const state = useScopeRead({ path: '/api/pain-inbox', field: 'items', validate: validateInbox, validateItem: validateInboxItem });
+    return createElement('p', null, state.status === 'ready' ? `ROWS ${state.rows.length}` : state.status);
+  }
 });

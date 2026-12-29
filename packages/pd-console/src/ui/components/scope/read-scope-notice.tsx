@@ -14,10 +14,19 @@ import { useTranslation } from "react-i18next";
 import type { MergedSource } from "../../utils/console-target.js";
 import { scopeTargets, type ConsoleCatalog } from "../../utils/console-target.js";
 
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
 const timeOf = (iso: string): string => {
   const parsed = new Date(iso);
   return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 };
+
+/** Why one workspace could not be read, in words that name it — the same words wherever a page lists what it could not see. */
+export function sourceFailureText(source: MergedSource<unknown>, t: Translate): string {
+  const reason = source.status === "ok" ? null : (source.reason ?? "unknown");
+  const label = t(`components.scope.reason.${source.status}`, { defaultValue: reason });
+  return t("components.scope.sourceFailed", { name: source.workspaceName, reason: label });
+}
 
 export function SourceReason({ source }: { source: MergedSource<unknown> }) {
   const { t } = useTranslation();

@@ -32,7 +32,7 @@ import {
   type ConsoleCatalog,
   type ConsoleScopeMode,
   type ConsoleTarget,
-  type ItemSource,
+  type TargetAddress,
 } from "./console-target.js";
 
 export interface ConsoleTargetState {
@@ -131,30 +131,28 @@ export function requestTargetChoice(): void {
  * never answered by another, whatever scope the shell is in.
  */
 export function setImpliedTarget(target: ConsoleTarget | null): void {
-  if (state.impliedTarget?.workspaceRef === target?.workspaceRef) return;
+  const current = state.impliedTarget;
+  if (current?.workspaceRef === target?.workspaceRef && current?.bindingRevision === target?.bindingRevision) return;
   update({ impliedTarget: target });
-}
-
-/** The catalog target a row's stamp names, or null when it is no longer served (it cannot be addressed any more). */
-export function targetOfSource(source: ItemSource | null): ConsoleTarget | null {
-  if (source === null || state.catalog === null) return null;
-  return state.catalog.targets.find((candidate) => candidate.workspaceRef === source.workspaceRef) ?? null;
 }
 
 /**
  * Runs `run` as one workspace: every unaddressed request made inside it is
- * addressed to `target`, and only for as long as it runs. For a flow that
- * reads one item's own evidence through helpers that do not name a workspace
- * themselves; it must not run concurrently with another such flow for
- * another workspace.
+ * addressed to `address` — a row's own source, or the target it came from —
+ * and only for as long as it runs. For a flow that reads one record's own
+ * evidence through helpers that cannot name a workspace themselves. It is
+ * not announced to the shell and does not move a hook's scope; it must not
+ * run concurrently with another such flow for another workspace.
  */
-export async function actingAs<T>(target: ConsoleTarget, run: () => Promise<T>): Promise<T> {
-  const previous = state.impliedTarget;
-  update({ impliedTarget: target });
+let actingAddress: TargetAddress | null = null;
+export async function actingAs<T>(address: TargetAddress | null, run: () => Promise<T>): Promise<T> {
+  if (address === null) return run();
+  const previous = actingAddress;
+  actingAddress = address;
   try {
     return await run();
   } finally {
-    if (state.impliedTarget?.workspaceRef === target.workspaceRef) update({ impliedTarget: previous });
+    if (actingAddress === address) actingAddress = previous;
   }
 }
 
@@ -169,10 +167,13 @@ export type ReadScope =
   | { readonly kind: "all"; readonly hostKind: string | null; readonly targets: readonly ConsoleTarget[] }
   | { readonly kind: "target"; readonly target: ConsoleTarget };
 
-/** What the UI reads across, from the state: one bound workspace, every readable target, or the one picked. */
+/** What the UI reads across, from the state: one bound workspace, every readable target, or the one picked or viewed. */
 export function readScopeOf(current: ConsoleTargetState): ReadScope {
   if (current.scopeMode !== "aggregate") return { kind: "single" };
-  if (current.target !== null && !current.choiceRequested) return { kind: "target", target: current.target };
+  if (current.choiceRequested) return { kind: "all", hostKind: current.hostKind, targets: scopeTargets(current.catalog, current.hostKind) };
+  // A page that views one workspace reads that workspace, whatever scope the shell is in.
+  const one = current.target ?? current.impliedTarget;
+  if (one !== null) return { kind: "target", target: one };
   return { kind: "all", hostKind: current.hostKind, targets: scopeTargets(current.catalog, current.hostKind) };
 }
 
@@ -243,6 +244,9 @@ export function currentRequestAddress(path: string, method: string, across = fal
   const unaddressed: RequestAddress = { path, headers: {} };
   if (state.scopeMode !== "aggregate") return unaddressed;
   if (!isTargetAddressable(path)) return unaddressed;
+  // A flow that runs as one workspace, whatever the scope — even while a
+  // choice is shown, because the record it acts on names its workspace.
+  if (actingAddress !== null) return { path, headers: targetRequestHeaders(actingAddress) };
   // A read across the scope is nobody's page: which workspace a page views
   // does not apply to it.
   if (across) return mergedAddress(path, method);

@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalsGrouped, fetchEvidenceChain, fetchGovernanceExperience, fetchAssistantTurn, fetchPainPerceptionConfig } from '../../api.js';
 import type { EvidenceChainRecordData, AssistantTurnData } from '../../utils/validators/evidence-chain.js';
+import type { ItemSource } from '../../utils/console-target.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 import { isObject } from '../../utils/validators/primitives.js';
 import { readReviewSession, isSessionForToday } from '../review/review-session.js';
@@ -12,6 +13,7 @@ import { fullMaterialsPath, JudgmentContinuation, JudgmentSectionTitle, Judgment
 import { approvalRouteId } from '../review/review-items.js';
 import { readReflectionMaterial } from './reflection-material.js';
 import { noReflectionReason, reflectionChoices, sourceKey, reflectionActions, ownerIdentityLockReasonKey, ownerReady } from './reflection-source.js';
+import { useWorkspaceStamp } from '../../utils/scope-read.js';
 
 export function isReflectionPath({ pathname, search }: { pathname: string; search: string }) {
   return pathname === '/reflection' || (pathname === '/workbench' && new URLSearchParams(search).getAll('from').includes('reflection'));
@@ -19,7 +21,8 @@ export function isReflectionPath({ pathname, search }: { pathname: string; searc
 
 // The URL is never sufficient to enable a decision. It must refer to the
 // subject read on the previous screen, the same source, and the same revision.
-async function loadReflection(location: ReturnType<typeof useLocation>) {
+// `source` is the workspace this page views — the session's route keys name it.
+async function loadReflection(location: ReturnType<typeof useLocation>, source: ItemSource | null) {
   const { search, state, pathname } = location;
   const deciding = pathname === '/workbench';
   const pinned = deciding ? readReflectionReview(search, state) : undefined;
@@ -29,7 +32,7 @@ async function loadReflection(location: ReturnType<typeof useLocation>) {
   const [queue, chain, identity] = await Promise.all([fetchApprovalsGrouped(), fetchEvidenceChain(), fetchGovernanceExperience()]);
   if (!queue.success || !chain.success) return { kind: 'unavailable' } as const;
   const session = readReviewSession();
-  const choices = reflectionChoices(queue.data, chain.data.records, isSessionForToday(session) ? session.skippedIds : []);
+  const choices = reflectionChoices(queue.data, chain.data.records, { ids: isSessionForToday(session) ? session.skippedIds : [], source });
   const selected = pinned?.approvalId ?? (isObject(state) && typeof state.item === 'string' ? state.item : undefined);
   const idx = selected ? choices.findIndex(entry => entry.record.id === selected) : 0;
   const choice = choices[idx];
@@ -132,10 +135,11 @@ function ReflectionReading({ reading, onResolved, onDeferred }: { reading: Extra
   const { t } = useTranslation();
   const location = useLocation();
   const { group, record, target, episode, canDecide, deciding, held, injection } = reading;
+  const source = useWorkspaceStamp();
   // This window can stay open all day. Re-read the binding and permission
   // immediately before writing; the server still guards the exact version.
   async function recheck(action: 'approve' | 'reject') {
-    const latest = await loadReflection(location);
+    const latest = await loadReflection(location, source);
     if (latest.kind !== 'ready' || !latest.deciding || !latest.permitted.includes(action)) return false;
     // An explicit correction can itself be amended or redacted. Compare in
     // memory only; never store its text in history, local storage or a URL.
@@ -189,20 +193,23 @@ export function ReflectionPage() {
   const [deferred, setDeferred] = useState(false);
   const deciding = location.pathname === '/workbench';
   const done = resolved || deferred;
+  const source = useWorkspaceStamp();
+  const sourceRef = source?.workspaceRef ?? null;
+  const sourceRevision = source?.bindingRevision ?? null;
   useEffect(() => {
     let current = true;
     setReading(null);
-    void loadReflection(location).then(value => { if (current) setReading(value); },
+    void loadReflection(location, source).then(value => { if (current) setReading(value); },
       () => { if (current) setReading({ kind: 'unavailable' }); });
     return () => { current = false; };
-  }, [location, retry]);
+  }, [location, retry, sourceRef, sourceRevision]);
   const selectedApproval = readReflectionReview(location.search, location.state)?.approvalId;
   const session = readReviewSession();
   const remainingInSession = isSessionForToday(session) && session.queueIds.some(key =>
-    key !== approvalRouteId(selectedApproval ?? '') && !session.skippedIds.includes(key)
+    key !== approvalRouteId(selectedApproval ?? '', source) && !session.skippedIds.includes(key)
     && !session.decisions.some(record => record.id === key));
   const pendingNext = remainingInSession || (reading?.kind === 'ready' && reading.next !== undefined
-    && (!isSessionForToday(session) || !session.skippedIds.includes(approvalRouteId(reading.next))));
+    && (!isSessionForToday(session) || !session.skippedIds.includes(approvalRouteId(reading.next, source))));
   return <JudgmentSheet label={t(done ? 'pages.judgment.receiptTitle' : deciding ? 'pages.judgment.title' : 'pages.reflection.heading')}
     footer={done ? <JudgmentContinuation next={pendingNext ? '/focus' : undefined} />
       : !deciding && reading && 'previous' in reading ? <>

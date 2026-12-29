@@ -82,7 +82,7 @@ describe('Reflection decisions are bound to a single source and exact action', (
       record, { ...record, id: 'a2', createdAt: '2026-12-11T10:00:00Z' },
       { ...record, channel: 'code_tool_hook', id: 'rule' }, { ...record, id: 'done', status: 'approved' },
     ] }];
-    const choices = reflectionChoices({ groups, generatedAt: record.createdAt } as ApprovalsGroupedData, [], [approvalRouteId('a1')]);
+    const choices = reflectionChoices({ groups, generatedAt: record.createdAt } as ApprovalsGroupedData, [], { ids: [approvalRouteId('a1', null)], source: null });
     expect(choices.map(item => [item.record.id, item.held])).toEqual([['a2', false], ['a1', true]]);
   });
 });

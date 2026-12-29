@@ -42,6 +42,25 @@ export function stampOfTarget(target: ConsoleTarget): ItemSource {
   return { workspaceRef: target.workspaceRef, bindingRevision: target.bindingRevision, workspaceName: target.name, workspaceHostKinds: [...target.hostKinds] };
 }
 
+/**
+ * The workspace the calling page VIEWS — the one it was picked for, or the one
+ * it names itself. Its own records are identified by this stamp, so that the
+ * same record id in another workspace is never taken for them. `null` on a
+ * single-workspace instance and in the all-hosts scope.
+ */
+export function useWorkspaceStamp(): ItemSource | null {
+  const state = useConsoleTargetState();
+  const scope = readScopeOf(state);
+  const target = scope.kind === "target" ? scope.target : null;
+  // The same object for as long as it is the same workspace at the same
+  // revision. `target` is identified by these three; the catalog replaces the
+  // object itself on every sample.
+  return React.useMemo(
+    () => (target === null ? null : stampOfTarget(target)),
+    [target?.workspaceRef, target?.bindingRevision, target?.name],
+  );
+}
+
 /** One workspace's whole answer, and which workspace it is. */
 export interface WorkspaceAnswer<T> {
   readonly source: ItemSource | null;

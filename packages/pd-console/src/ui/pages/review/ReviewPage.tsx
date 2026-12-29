@@ -16,8 +16,10 @@ import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
 import { TechnicalText } from './TechnicalText.js';
 import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
-import { loadReviewData, type ReviewLoadResult } from './review-data.js';
+import { loadReviewData, readReviewLock, type ReviewLoadResult } from './review-data.js';
 import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
+import { actingAs } from '../../utils/console-target-store.js';
+import { SourceChip } from '../../components/scope/source-chip.js';
 import {
   rememberReviewAction,
   writeLastCompletedAt,
@@ -78,7 +80,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setStatus('loading');
     setErrorMessage(null);
     try {
-      const loaded = await loadReviewData({ featureFlags, t });
+      const loaded = await loadReviewData({ t });
       if (loaded.fatal !== null) {
         setErrorMessage(loaded.fatal);
         setStatus('error');
@@ -90,11 +92,30 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
       setErrorMessage(error instanceof Error ? error.message : t('pages.review.loadError'));
       setStatus('error');
     }
-  }, [featureFlags, t]);
+  }, [t]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The card is one record of one workspace: its lock is that workspace's own
+  // (in the all-hosts scope the queue read cannot tell), and so is every
+  // request it makes — the decision lands where the record is, never in a
+  // workspace that happens to hold the same id.
+  const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
+  const item = result !== null ? findReviewItem(result.items, id) : undefined;
+  const itemSource = item?.source ?? null;
+  const lockKey = itemSource === null ? null : `${itemSource.workspaceRef}|${itemSource.bindingRevision}`;
+  const [lock, setLock] = useState<{ key: string; reason: string | null } | null>(null);
+  useEffect(() => {
+    if (lockKey === null || itemSource === null) return;
+    let current = true;
+    void readReviewLock(itemSource, t).then((reason) => { if (current) setLock({ key: lockKey, reason }); });
+    return () => { current = false; };
+  }, [lockKey, t]);
+  const lockedReason = lockKey === null
+    ? (result?.lockedReason ?? null)
+    : lock?.key === lockKey ? lock.reason : t('pages.focus.workbench.permissionsUnknown');
 
   // Loading is a static sentence; after 3s the Owner may move on instead of
   // waiting (REVIEW_SESSION_SPEC §1.7).
@@ -118,8 +139,6 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setBusy(null);
   }, [id]);
 
-  const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
-  const item = result !== null ? findReviewItem(result.items, id) : undefined;
   const progress = (() => {
     const index = queue.findIndex((entry) => entry.id === id);
     return index >= 0 ? { index: index + 1, total: queue.length } : null;
@@ -148,7 +167,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
       if (target.kind === 'decision' && target.decision !== undefined) {
         const decision = target.decision;
         const requiresAcknowledgement = decision.review?.capability.acceptRequirement.kind === 'acknowledge_partial_evidence';
-        const response = await resolveOwnerDecision(decision.taskId, {
+        const response = await actingAs(target.source, () => resolveOwnerDecision(decision.taskId, {
           action: 'accept_current',
           reviewKey: decision.reviewKey,
           expectedRevisionEpoch: decision.expectedRevisionEpoch,
@@ -160,7 +179,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
             ? { acknowledgement: { kind: 'partial_evidence' as const, acknowledged: true as const } }
             : {}),
           ownerInstruction: null,
-        });
+        }));
         if (!response.success) {
           if (response.error === 'stale_owner_decision' || response.error === 'already_resolved') {
             handleAlreadyHandled(target);
@@ -170,7 +189,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           return;
         }
       } else if (target.kind === 'approval' && target.approval !== undefined) {
-        const response = await approveApproval(target.approval.record.id);
+        const approvalId = target.approval.record.id;
+        const response = await actingAs(target.source, () => approveApproval(approvalId));
         if (!response.success) {
           setActionError(describeReviewActionError(response.error, t, 'approve'));
           return;
@@ -192,7 +212,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     try {
       if (target.kind === 'decision' && target.decision !== undefined) {
         const decision = target.decision;
-        const response = await resolveOwnerDecision(decision.taskId, {
+        const response = await actingAs(target.source, () => resolveOwnerDecision(decision.taskId, {
           action: 'reject_current',
           reviewKey: decision.reviewKey,
           expectedRevisionEpoch: decision.expectedRevisionEpoch,
@@ -201,7 +221,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           expectedSourceArtifactHash: decision.expectedSourceArtifactHash,
           expectedEvidenceDigest: decision.expectedEvidenceDigest ?? '',
           ownerInstruction: reasonText,
-        });
+        }));
         if (!response.success) {
           if (response.error === 'stale_owner_decision' || response.error === 'already_resolved') {
             handleAlreadyHandled(target);
@@ -211,7 +231,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           return;
         }
       } else if (target.kind === 'approval' && target.approval !== undefined) {
-        const response = await rejectApproval(target.approval.record.id, reasonText);
+        const approvalId = target.approval.record.id;
+        const response = await actingAs(target.source, () => rejectApproval(approvalId, reasonText));
         if (!response.success) {
           setActionError(describeReviewActionError(response.error, t, 'reject'));
           return;
@@ -313,7 +334,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   // and explicit intent check; keep blocked cards' explanations and exits.
   const approval = item.approval;
   if (approval && featureFlags?.owner_brief_generation?.enabled && !approval.record.approveBlock && !approval.group.principleId.startsWith('unlinked:')) {
-    return <Navigate replace to={'/workbench?review=' + encodeURIComponent('approval:' + approval.record.id)} state={fromToday ? {todayReviewId:id} : null} />;
+    const workspace = item.source === null ? '' : '&workspaceRef=' + encodeURIComponent(item.source.workspaceRef);
+    return <Navigate replace to={'/workbench?review=' + encodeURIComponent('approval:' + approval.record.id) + workspace} state={fromToday ? {todayReviewId:id} : null} />;
   }
   if (approval?.record.channel === 'prompt' && !approval.record.approveBlock
     && (approval.group.revisionReview || approval.group.revisionReviewUnavailable || approval.record.revisionReviewUnavailable)) {
@@ -324,7 +346,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     <ReviewCard
       item={item}
       progress={progress}
-      lockedReason={result.lockedReason}
+      lockedReason={lockedReason}
       feedback={feedback}
       nextAfterDecision={feedback?.nextId ? reviewItemPath(findReviewItem(result.items, feedback.nextId)) : undefined}
       nextState={fromToday && feedback?.nextId ? { todayReviewId: feedback.nextId } : undefined}
@@ -449,7 +471,7 @@ function ReviewCard(props: {
       if (current) setIncidentState({ itemId: item.id, artifactId: recordArtifactId, state });
     };
     setIncidentState({ itemId: item.id, artifactId: recordArtifactId, state: { status: 'loading' } });
-    void fetchOwnerDecisionView(principleId).then((result) => {
+    void actingAs(item.source, () => fetchOwnerDecisionView(principleId)).then((result) => {
       if (!current) return;
       if (!result.success) {
         settle({ status: 'failed' });
@@ -488,6 +510,13 @@ function ReviewCard(props: {
           </span>
         )}
       </header>
+      {item.source !== null && (
+        <div className="mb-4 flex flex-wrap items-center gap-2" data-testid="review-source">
+          {/* Which workspace this record is a record of — always named on a card, it is what a decision lands in. */}
+          <span className="font-mono text-[13px] font-medium text-ink">{item.source.workspaceName}</span>
+          <SourceChip source={item.source} />
+        </div>
+      )}
 
       <article className="review-columns [overflow-wrap:anywhere]" data-testid="review-card" data-review-id={item.id}>
         <div className="min-w-0">

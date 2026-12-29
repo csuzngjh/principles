@@ -1,32 +1,54 @@
 /**
  * One read for both daily surfaces (今天 entry + 审查卡).
  *
- * The queue is assembled from the two reads the console already owns:
- * owner decisions and grouped approvals. Nothing is cached and nothing is
- * written; a new visit reads again (DESIGN_BRIEF D1: one refresh, no polling).
+ * The queue is assembled from the two reads the console already owns — owner
+ * decisions and grouped approvals — and paired workspace by workspace. In the
+ * all-hosts scope each read is the server's merged read: a decision and an
+ * approval are the same fact only inside the workspace that holds both, and a
+ * record id means one record of one workspace, never its namesake elsewhere
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.7 / §4.2). Nothing is
+ * cached and nothing is written; a new visit reads again (DESIGN_BRIEF D1: one
+ * refresh, no polling).
  */
 import {
   fetchApprovalsGrouped,
   fetchGovernanceExperience,
   fetchOwnerDecisions,
 } from '../../api.js';
+import type { ApiResponse } from '../../../types.js';
+import type { GovernanceExperienceSnapshot } from '@principles/core/runtime';
+import type { ItemSource, MergedSource } from '../../utils/console-target.js';
+import { readScopeOf, getConsoleTargetState } from '../../utils/console-target-store.js';
+import {
+  validateApprovalsGrouped,
+  validateGovernanceExperienceSnapshot,
+  validateOwnerDecisionsData,
+} from '../../utils/validators.js';
 import type { ApprovalsGroupedData } from '../../utils/validators.js';
+import { request } from '../../api-client.js';
+import { readScoped, stampOfTarget } from '../../utils/scope-read.js';
+import { sourceFailureText } from '../../components/scope/read-scope-notice.js';
 import { describeApiError } from '../../utils/technical-detail.js';
 import { buildReviewItems, type ReviewItem } from './review-items.js';
 import type { Translate } from './review-narrative.js';
 
 export interface ReviewLoadResult {
+  /** The queue of every workspace of the scope, each item stamped with the workspace it is a record of. */
   items: ReviewItem[];
-  /** Reuse the queue snapshot for the visible Today item, without re-fetching it. */
-  approvals?: ApprovalsGroupedData;
+  /** One workspace's own approvals — what reading a card of that workspace needs. */
+  approvalsOf(source: ItemSource | null): ApprovalsGroupedData | null;
+  /** A whole read answered nothing (all-hosts scope: no workspace answered). */
+  readFailed: boolean;
+  /** Workspaces of the scope that did not answer both reads, with the count of those that did. */
+  unread: { readonly failed: readonly MergedSource<unknown>[]; readonly ok: number; readonly total: number } | null;
   workbenchOnly?: boolean;
-  /** Failed requests or responses that did not pass validation. */
+  /** Failed requests, responses that did not pass validation, and workspaces that did not answer. */
   unavailable: string[];
   /** Incomplete or non-actionable records reported inside a successful response. */
   statusNotices: string[];
   /** Non-null when nothing at all could be read. */
   fatal: string | null;
-  /** Non-null when decisions must stay disabled, with the reason to show. */
+  /** Non-null when decisions must stay disabled, with the reason to show. In the all-hosts scope the lock is one workspace's own: `readReviewLock`. */
   lockedReason: string | null;
   generatedAt: Date;
 }
@@ -35,65 +57,138 @@ function ownerMessage(raw: string): string {
   return describeApiError(raw).text;
 }
 
-export async function loadReviewData(options: {
-  featureFlags?: Record<string, { enabled: boolean } | undefined>;
-  t: Translate;
-}): Promise<ReviewLoadResult> {
-  const { t } = options;
+interface Answer<T> {
+  readonly source: ItemSource | null;
+  readonly data: T;
+}
 
-  const [decisionsResult, approvalsResult, experienceResult] = await Promise.all([
-    fetchOwnerDecisions().catch((error: unknown) => ({
-      success: false as const,
-      error: error instanceof Error ? error.message : 'unknown_error',
-    })),
-    fetchApprovalsGrouped().catch((error: unknown) => ({
-      success: false as const,
-      error: error instanceof Error ? error.message : 'unknown_error',
-    })),
-    fetchGovernanceExperience().catch((error: unknown) => ({
-      success: false as const,
-      error: error instanceof Error ? error.message : 'unknown_error',
-    })),
+interface Read<T> {
+  readonly answered: readonly Answer<T>[];
+  readonly failed: readonly MergedSource<unknown>[];
+  /** Nothing answered: the read itself failed. */
+  readonly failedWhole: boolean;
+  readonly reason: string;
+}
+
+/** The all-hosts read, or the one workspace's own answer through the route's own fetcher. */
+async function readWorkspace<T>(
+  path: string,
+  one: () => Promise<ApiResponse<T>>,
+  validate: (value: unknown) => T | null,
+): Promise<Read<T>> {
+  const scope = readScopeOf(getConsoleTargetState());
+  if (scope.kind !== 'all') {
+    const response = await one().catch((error: unknown) => ({
+      success: false as const, error: error instanceof Error ? error.message : 'unknown_error',
+    }));
+    const source = scope.kind === 'target' ? stampOfTarget(scope.target) : null;
+    return response.success
+      ? { answered: [{ source, data: response.data }], failed: [], failedWhole: false, reason: '' }
+      : { answered: [], failed: [], failedWhole: true, reason: response.error };
+  }
+  const read = await readScoped<T>(path, validate);
+  return {
+    answered: read.answered,
+    failed: read.failed,
+    failedWhole: read.failure !== null,
+    reason: read.failure?.message ?? '',
+  };
+}
+
+const refOf = (source: ItemSource | null): string => source?.workspaceRef ?? '';
+
+async function readLock(read: () => Promise<ApiResponse<GovernanceExperienceSnapshot>>, t: Translate): Promise<string | null> {
+  const result = await read().catch(() => null);
+  if (result === null || !result.success) return t('pages.focus.workbench.permissionsUnknown');
+  return result.data.readiness.ownerIdentityConfiguration === 'configured' ? null : t('pages.review.lockedIdentity');
+}
+
+/** Whether decisions may be made in ONE workspace — the lock of the workspace a card is a record of. */
+export async function readReviewLock(target: ItemSource, t: Translate): Promise<string | null> {
+  return readLock(() => request<GovernanceExperienceSnapshot>('/api/governance/experience', { target }, validateGovernanceExperienceSnapshot), t);
+}
+
+/** The lock of the workspace the caller views — the route's own fetcher, addressed as the page is. */
+function readOwnLock(t: Translate): Promise<string | null> {
+  return readLock(() => fetchGovernanceExperience(), t);
+}
+
+export async function loadReviewData(options: { t: Translate }): Promise<ReviewLoadResult> {
+  const { t } = options;
+  const [decisionsRead, approvalsRead] = await Promise.all([
+    readWorkspace('/api/governance/owner-decisions', fetchOwnerDecisions, validateOwnerDecisionsData),
+    readWorkspace('/api/approvals/grouped', fetchApprovalsGrouped, validateApprovalsGrouped),
   ]);
 
   const unavailable: string[] = [];
-  const decisions = decisionsResult.success ? decisionsResult.data.items : [];
-  if (!decisionsResult.success) {
-    unavailable.push(t('pages.today.sources.decisions', { reason: ownerMessage(decisionsResult.error) }));
-  }
-  if (!approvalsResult.success) {
-    unavailable.push(t('pages.today.sources.approvals', { reason: ownerMessage(approvalsResult.error) }));
-  }
-  const approvals = approvalsResult.success ? approvalsResult.data : undefined;
-  const readIssues = decisionsResult.success ? decisionsResult.data.readIssues : [];
-  const statusNotices: string[] = [];
-  if (readIssues.some(issue => issue.reason === 'readiness_not_actionable')) {
-    // A grouped detail describes only one example. Do not infer the cause or
-    // claim that all omitted rules are waiting for the same thing.
-    statusNotices.push(t('pages.today.rulesNotReviewable'));
-  }
-  if (approvals?.note?.trim() || readIssues.some(issue => issue.reason !== 'readiness_not_actionable')) {
-    statusNotices.push(t('pages.today.partial'));
-  }
-  const items = buildReviewItems(decisions, approvals ?? null);
-  const workbenchOnly = decisions.some(decision => decision.kind === 'rulecode_decision'
-    || (decision.kind === 'activation_approval' && !items.some(item =>
-      item.approval && decision.reviewKey === `apr:${item.approval.record.id}`
-      && item.approval.record.artifactId === decision.expectedSourceArtifactId)));
+  const note = (kind: 'decisions' | 'approvals', reason: string): void => {
+    unavailable.push(t(`pages.today.sources.${kind}`, { reason }));
+  };
+  if (decisionsRead.failedWhole) note('decisions', ownerMessage(decisionsRead.reason));
+  if (approvalsRead.failedWhole) note('approvals', ownerMessage(approvalsRead.reason));
+  // A workspace that did not answer is named with its reason — never counted as empty.
+  for (const failed of decisionsRead.failed) note('decisions', sourceFailureText(failed, t));
+  for (const failed of approvalsRead.failed) note('approvals', sourceFailureText(failed, t));
 
-  const fatal = !decisionsResult.success && !approvalsResult.success
-    ? ownerMessage(decisionsResult.error)
-    : null;
+  // Every workspace either read answered for or lost, once, in the catalog's order.
+  const stamps = new Map<string, ItemSource>();
+  for (const answer of [...decisionsRead.answered, ...approvalsRead.answered]) {
+    if (answer.source !== null && !stamps.has(answer.source.workspaceRef)) stamps.set(answer.source.workspaceRef, answer.source);
+  }
+  for (const failed of [...decisionsRead.failed, ...approvalsRead.failed]) {
+    if (!stamps.has(failed.workspaceRef)) stamps.set(failed.workspaceRef, failed);
+  }
+  const own = <T>(answers: readonly Answer<T>[], ref: string): T | null =>
+    answers.find((answer) => refOf(answer.source) === ref)?.data ?? null;
+
+  const items: ReviewItem[] = [];
+  const statusNotices: string[] = [];
+  let workbenchOnly = false;
+  // `''` is a single-workspace instance (its rows carry no stamp); the rest are the workspaces, in catalog order.
+  for (const ref of ['', ...stamps.keys()]) {
+    const decisions = own(decisionsRead.answered, ref);
+    const approvals = own(approvalsRead.answered, ref);
+    const source = stamps.get(ref) ?? null;
+    const ownItems = buildReviewItems(decisions?.items ?? [], approvals, source);
+    items.push(...ownItems);
+    if (decisions?.readIssues.some(issue => issue.reason === 'readiness_not_actionable')) {
+      // A grouped detail describes only one example. Do not infer the cause or
+      // claim that all omitted rules are waiting for the same thing.
+      statusNotices.push(t('pages.today.rulesNotReviewable'));
+    }
+    if (approvals?.note?.trim() || decisions?.readIssues.some(issue => issue.reason !== 'readiness_not_actionable')) {
+      statusNotices.push(t('pages.today.partial'));
+    }
+    workbenchOnly ||= (decisions?.items ?? []).some(decision => decision.kind === 'rulecode_decision'
+      || (decision.kind === 'activation_approval' && !ownItems.some(item =>
+        item.approval && decision.reviewKey === `apr:${item.approval.record.id}`
+        && item.approval.record.artifactId === decision.expectedSourceArtifactId)));
+  }
+
+  const bothFailed = decisionsRead.failedWhole && approvalsRead.failedWhole;
+  const failed = [...new Map(
+    [...decisionsRead.failed, ...approvalsRead.failed].map((source) => [source.workspaceRef, source]),
+  ).values()];
+  const answeredBoth = [...stamps.keys()].filter((ref) =>
+    own(decisionsRead.answered, ref) !== null && own(approvalsRead.answered, ref) !== null).length;
 
   let lockedReason: string | null = null;
-  if (!experienceResult.success) {
-    lockedReason = t('pages.focus.workbench.permissionsUnknown');
-  } else {
-    const { readiness } = experienceResult.data;
-    if (readiness.ownerIdentityConfiguration !== 'configured') {
-      lockedReason = t('pages.review.lockedIdentity');
-    }
+  // The lock is one workspace's own. In the all-hosts scope there is no one
+  // workspace to ask: the card asks for its own (`readReviewLock`).
+  if (readScopeOf(getConsoleTargetState()).kind !== 'all') {
+    lockedReason = await readOwnLock(t);
   }
 
-  return { items, approvals, workbenchOnly, unavailable, statusNotices, fatal, lockedReason, generatedAt: new Date() };
+  return {
+    items,
+    approvalsOf: (source) => own(approvalsRead.answered, refOf(source)),
+    readFailed: decisionsRead.failedWhole || approvalsRead.failedWhole,
+    unread: failed.length === 0 ? null : { failed, ok: answeredBoth, total: stamps.size },
+    workbenchOnly,
+    unavailable,
+    statusNotices,
+    fatal: bothFailed ? ownerMessage(decisionsRead.reason) : null,
+    lockedReason,
+    generatedAt: new Date(),
+  };
 }

@@ -63,7 +63,7 @@ describe('Daily reflection source contract', () => {
     const data = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (key: string) => data.get(key), setItem: (key: string, v: string) => data.set(key,v) });
     try {
-      const routeKey = approvalRouteId('id-1');
+      const routeKey = approvalRouteId('id-1', null);
       const result = rememberReviewAction('defer', routeKey, [routeKey]);
       expect(result.saved).toBe(true);
       expect(readReviewSession()?.skippedIds).toEqual(['a:id-1']);

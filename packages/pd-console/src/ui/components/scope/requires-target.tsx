@@ -6,68 +6,97 @@
  *
  * - when exactly one workspace of the scope can be read, the page simply
  *   views it: nothing is asked, because there was nothing to pick;
- * - when several can, the Owner picks one here, and the page views it;
+ * - when several can, the Owner picks one here — or a link names it
+ *   (`?workspaceRef=`) — and the page views it;
  * - when none can, that is said.
  *
  * The workspace the page views is named to the store for as long as the page
  * is shown (`impliedTarget`), so its own unaddressed requests reach it — and
- * nothing else's do. In the one-target view, or on a single-workspace
- * instance, the page renders as it always did.
+ * nothing else's do. The page mounts only AFTER the store names the workspace:
+ * a child's mount effects run before this component's own, so a page that
+ * requests on mount would otherwise send its first request unaddressed — and
+ * in the all-hosts scope that request is refused. In the one-target view, or
+ * on a single-workspace instance, the page renders as it always did.
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
+import { useLocation } from "react-router-dom";
 import { useConsoleTargetState, readScopeOf, setImpliedTarget } from "../../utils/console-target-store.js";
 import { Badge } from "../ui/badge.js";
 import type { ConsoleTarget } from "../../utils/console-target.js";
 
+const same = (left: ConsoleTarget | null | undefined, right: ConsoleTarget | null): boolean =>
+  left !== null && left !== undefined && right !== null
+  && left.workspaceRef === right.workspaceRef && left.bindingRevision === right.bindingRevision;
+
 export function RequiresTarget({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const state = useConsoleTargetState();
-  const scope = React.useMemo(() => readScopeOf(state), [state]);
+  // The scope the SHELL is in — without the workspace this page itself names
+  // for it, which would otherwise read back as "one target" right here.
+  const scope = React.useMemo(() => readScopeOf({ ...state, impliedTarget: null }), [state]);
   const [picked, setPicked] = React.useState<ConsoleTarget | null>(null);
+  const named = new URLSearchParams(useLocation().search).get("workspaceRef");
+  // The workspace this page last named to the store. The page itself mounts
+  // only once that is the one being viewed.
+  const [addressed, setAddressed] = React.useState<ConsoleTarget | null>(null);
 
-  const viewing: ConsoleTarget | null = scope.kind === "all"
-    ? (scope.targets.length === 1 ? scope.targets[0] ?? null : picked !== null && scope.targets.some((target) => target.workspaceRef === picked.workspaceRef) ? picked : null)
-    : null;
+  let viewing: ConsoleTarget | null = null;
+  if (scope.kind === "all") {
+    if (scope.targets.length === 1) viewing = scope.targets[0] ?? null;
+    else if (scope.targets.some((target) => same(target, picked))) viewing = picked;
+    else viewing = scope.targets.find((target) => target.workspaceRef === named) ?? null;
+  }
 
+  // Names the viewed workspace to the store — and names it again whenever
+  // anything else cleared it (a host tab, a re-choice): the page is still
+  // shown, so its requests must still reach that workspace. The dependency on
+  // the store's own note is what makes this self-correcting.
+  const notedRef = state.impliedTarget?.workspaceRef ?? null;
+  const notedRevision = state.impliedTarget?.bindingRevision ?? null;
   React.useEffect(() => {
-    if (scope.kind !== "all") return;
-    setImpliedTarget(viewing);
-    return () => setImpliedTarget(null);
-  }, [scope.kind, viewing?.workspaceRef, viewing?.bindingRevision]);
+    setImpliedTarget(scope.kind === "all" ? viewing : null);
+    setAddressed(viewing);
+  }, [scope.kind, viewing?.workspaceRef, viewing?.bindingRevision, notedRef, notedRevision]);
+  React.useEffect(() => () => setImpliedTarget(null), []);
 
-  if (scope.kind !== "all" || viewing !== null) return <>{children}</>;
-
-  if (scope.targets.length === 0) {
+  if (scope.kind !== "all") return <>{children}</>;
+  if (viewing === null) {
+    if (scope.targets.length === 0) {
+      return (
+        <p className="rounded-[var(--radius-sm)] border border-line bg-paper-2/60 px-3 py-2 text-body text-ink-3" role="status" data-testid="requires-target-none">
+          {t("components.scope.noWorkspaceToView")}
+        </p>
+      );
+    }
     return (
-      <p className="rounded-[var(--radius-sm)] border border-line bg-paper-2/60 px-3 py-2 text-body text-ink-3" role="status" data-testid="requires-target-none">
-        {t("components.scope.noWorkspaceToView")}
-      </p>
+      <section className="max-w-xl rounded-[var(--radius-md)] border border-line bg-panel p-4" aria-labelledby="requires-target-title" data-testid="requires-target-choice">
+        <h2 id="requires-target-title" className="text-[14px] font-medium text-ink">
+          {t("components.scope.requiresTargetTitle")}
+        </h2>
+        <p className="mt-1 text-[12px] leading-snug text-ink-3">{t("components.scope.requiresTargetIntro")}</p>
+        <ul className="mt-3 space-y-1.5">
+          {scope.targets.map((target) => (
+            <li key={target.workspaceRef}>
+              <button
+                type="button"
+                onClick={() => setPicked(target)}
+                data-testid="requires-target-option"
+                className="flex w-full flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-line/70 bg-paper px-3 py-2 text-left hover:border-gov focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
+              >
+                <span className="font-mono text-[13px] font-medium text-ink">{target.name}</span>
+                {target.hostKinds.map((host) => (
+                  <Badge key={host} variant="secondary">{t(`components.consoleTarget.hosts.${host}`, { defaultValue: host })}</Badge>
+                ))}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
     );
   }
-  return (
-    <section className="max-w-xl rounded-[var(--radius-md)] border border-line bg-panel p-4" aria-labelledby="requires-target-title" data-testid="requires-target-choice">
-      <h2 id="requires-target-title" className="text-[14px] font-medium text-ink">
-        {t("components.scope.requiresTargetTitle")}
-      </h2>
-      <p className="mt-1 text-[12px] leading-snug text-ink-3">{t("components.scope.requiresTargetIntro")}</p>
-      <ul className="mt-3 space-y-1.5">
-        {scope.targets.map((target) => (
-          <li key={target.workspaceRef}>
-            <button
-              type="button"
-              onClick={() => setPicked(target)}
-              data-testid="requires-target-option"
-              className="flex w-full flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-line/70 bg-paper px-3 py-2 text-left hover:border-gov focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
-            >
-              <span className="font-mono text-[13px] font-medium text-ink">{target.name}</span>
-              {target.hostKinds.map((host) => (
-                <Badge key={host} variant="secondary">{t(`components.consoleTarget.hosts.${host}`, { defaultValue: host })}</Badge>
-              ))}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
+  // One commit behind: the store names the workspace in this component's own
+  // effect, and the page's first request must already find it there.
+  if (!same(addressed, viewing)) return null;
+  return <>{children}</>;
 }
