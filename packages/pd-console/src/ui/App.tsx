@@ -203,7 +203,8 @@ function AuthRoutes() {
                     {/* PRI-641: static segment must be declared before /principles/:id */}
                     <Route path="/principles/core" element={<RequiresTarget><CorePrinciplesPage /></RequiresTarget>} />
                     <Route path="/principles" element={<PrinciplesPage />}>
-                      <Route path="/principles/:id" element={<PrincipleDetailPage />} />
+                      {/* One principle is one workspace's record: the reader views that workspace (the link names it), the catalog stays the scope's. */}
+                      <Route path="/principles/:id" element={<RequiresTarget><PrincipleDetailPage /></RequiresTarget>} />
                     </Route>
                     <Route path="/activation" element={<ActivationPage />} />
                     <Route path="/debt" element={<DebtPage />} />

@@ -30,7 +30,7 @@ import {
   type ItemSource,
   type MergedSource,
 } from "./console-target.js";
-import { getConsoleTargetState, readScopeOf, useConsoleTargetState, type ReadScope } from "./console-target-store.js";
+import { getConsoleTargetState, readScopeOf, useConsoleTargetState, type ConsoleTargetState, type ReadScope } from "./console-target-store.js";
 
 /** A row and the workspace it belongs to — `null` only on a single-workspace instance. */
 export interface StampedRow<TItem> {
@@ -145,6 +145,33 @@ export type ScopedReadResult<T, TItem> = ScopedRead<T> & { readonly rows: readon
 export interface ScopedReadOptions<T, TItem> {
   readonly list?: ScopedList<TItem>;
   readonly one?: () => Promise<ApiResponse<T>>;
+  /**
+   * The read is the SCOPE's, even while a page inside it views one workspace
+   * (a catalog whose reader pane names a workspace): that page's workspace
+   * does not narrow it.
+   */
+  readonly across?: boolean;
+}
+
+/** The scope of a shell state — without the workspace a page inside it views when the read is the scope's own. */
+function scopeForState(current: ConsoleTargetState, across: boolean | undefined): ReadScope {
+  return readScopeOf(across === true ? { ...current, impliedTarget: null } : current);
+}
+
+/** The scope a read covers, as the shell is when it starts. */
+function readScopeForRead(across: boolean | undefined): ReadScope {
+  return scopeForState(getConsoleTargetState(), across);
+}
+
+/**
+ * Identifies the workspaces the shell currently covers, for a page that reads
+ * through `readScoped`/`readTargets` when they change: a page's own effect
+ * depends on this, not on the store's state object (which the catalog
+ * replaces on every sample). `across` as on the reads.
+ */
+export function useReadScopeKey(across?: boolean): string {
+  const targetState = useConsoleTargetState();
+  return scopeKey(scopeForState(targetState, across));
 }
 
 /**
@@ -160,9 +187,9 @@ export interface ScopedReadOptions<T, TItem> {
 export async function readScoped<T, TItem = never>(
   path: string,
   validate: (value: unknown) => T | null,
-  { list, one }: ScopedReadOptions<T, TItem> = {},
+  { list, one, across }: ScopedReadOptions<T, TItem> = {},
 ): Promise<ScopedReadResult<T, TItem>> {
-  const scope = readScopeOf(getConsoleTargetState());
+  const scope = readScopeForRead(across);
   // Addressed as the scope was when the read started: one workspace's own
   // answer, or the merged read of the scope — whatever page is shown.
   const address: RequestOptions = scope.kind === "all" ? { scope: "all" } : scope.kind === "target" ? { target: scope.target } : {};
@@ -222,6 +249,8 @@ export interface ScopeReadOptions<T, TItem> extends ScopedList<TItem> {
   readonly one?: () => Promise<ApiResponse<T>>;
   /** Re-read when any of these change (filters, paging). */
   readonly deps?: readonly unknown[];
+  /** The read is the scope's, even while a page inside it views one workspace (`ScopedReadOptions.across`). */
+  readonly across?: boolean;
 }
 
 /**
@@ -230,10 +259,10 @@ export interface ScopeReadOptions<T, TItem> extends ScopedList<TItem> {
  * current one.
  */
 export function useScopeRead<T, TItem>(options: ScopeReadOptions<T, TItem>): ScopeReadState<T, TItem> {
-  const { path, field, validate, validateItem, one, deps = [] } = options;
+  const { path, field, validate, validateItem, one, deps = [], across } = options;
   const targetState = useConsoleTargetState();
-  const scope = React.useMemo(() => readScopeOf(targetState), [targetState]);
-  const key = scopeKey(scope);
+  // Identified for the effect by the workspaces covered (`key`), not by the state object.
+  const key = scopeKey(scopeForState(targetState, across));
   const [state, setState] = React.useState<{ key: string; attempt: number; depsKey: string; result: Omit<ScopeReadState<T, TItem>, "reload"> } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const depsKey = JSON.stringify(deps);
@@ -241,7 +270,7 @@ export function useScopeRead<T, TItem>(options: ScopeReadOptions<T, TItem>): Sco
   React.useEffect(() => {
     let live = true;
     const run = async (): Promise<void> => {
-      const result = await readScoped<T, TItem>(path, validate, { list: { field, validateItem }, one });
+      const result = await readScoped<T, TItem>(path, validate, { list: { field, validateItem }, one, across });
       if (!live) return;
       setState({
         key, attempt, depsKey,
@@ -256,7 +285,7 @@ export function useScopeRead<T, TItem>(options: ScopeReadOptions<T, TItem>): Sco
       live = false;
     };
     // `scope` is identified by `key`; the validators and fetchers are module constants.
-  }, [path, field, key, attempt, depsKey, validate, validateItem, one]);
+  }, [path, field, key, attempt, depsKey, validate, validateItem, one, across]);
 
   const reload = React.useCallback(() => { setAttempt((current) => current + 1); }, []);
   const current = state !== null && state.key === key && state.attempt === attempt && state.depsKey === depsKey ? state.result : null;
@@ -287,11 +316,29 @@ export const TARGET_READ_TIMEOUT_MS = 3_000;
  * parallel, each within one budget. A workspace that did not answer in time
  * is reported as such — its request is really cancelled — and what is known
  * about the others is returned.
+ *
+ * `one` is the route's own fetcher: for a single-workspace instance or the
+ * one-target view the route is read through it, exactly as the page always did.
  */
-export async function readTargets<T>(path: string, validate: (value: unknown) => T | null, options: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {}): Promise<readonly TargetRead<T>[]> {
-  const scope = readScopeOf(getConsoleTargetState());
+export async function readTargets<T>(
+  path: string,
+  validate: (value: unknown) => T | null,
+  options: { readonly signal?: AbortSignal; readonly timeoutMs?: number; readonly one?: () => Promise<ApiResponse<T>>; readonly across?: boolean } = {},
+): Promise<readonly TargetRead<T>[]> {
+  const scope = readScopeForRead(options.across);
   // One read per workspace of the scope; a single-workspace instance is one unaddressed read.
   const targets: readonly (ConsoleTarget | null)[] = scope.kind === "single" ? [null] : scope.kind === "target" ? [scope.target] : scope.targets;
+  if (scope.kind !== "all" && options.one !== undefined) {
+    const target = scope.kind === "target" ? scope.target : null;
+    try {
+      const response = await options.one();
+      return [response.success
+        ? { target, status: "ok", data: response.data, error: null, nextAction: undefined, at: new Date().toISOString() }
+        : { target, status: "error", data: null, error: response.error, nextAction: response.nextAction, at: new Date().toISOString() }];
+    } catch (error: unknown) {
+      return [{ target, status: "error", data: null, error: error instanceof Error ? error.message : "unknown_error", nextAction: undefined, at: new Date().toISOString() }];
+    }
+  }
   const timeoutMs = options.timeoutMs ?? TARGET_READ_TIMEOUT_MS;
   return Promise.all(targets.map(async (target): Promise<TargetRead<T>> => {
     const controller = new AbortController();
@@ -323,13 +370,17 @@ export interface TargetReadsOptions<T> {
   readonly validate: (value: unknown) => T | null;
   readonly deps?: readonly unknown[];
   readonly timeoutMs?: number;
+  /** The route's own fetcher: how one workspace answers (`readTargets`). */
+  readonly one?: () => Promise<ApiResponse<T>>;
+  /** The read is the scope's, even while a page inside it views one workspace (`ScopedReadOptions.across`). */
+  readonly across?: boolean;
 }
 
 export function useTargetReads<T>(options: TargetReadsOptions<T>): TargetReadsState<T> {
-  const { path, validate, deps = [], timeoutMs = TARGET_READ_TIMEOUT_MS } = options;
+  const { path, validate, deps = [], timeoutMs = TARGET_READ_TIMEOUT_MS, one, across } = options;
   const targetState = useConsoleTargetState();
-  const scope = React.useMemo(() => readScopeOf(targetState), [targetState]);
-  const key = scopeKey(scope);
+  // Identified for the effect by the workspaces covered (`key`), not by the state object.
+  const key = scopeKey(scopeForState(targetState, across));
   const [state, setState] = React.useState<{ key: string; attempt: number; depsKey: string; reads: readonly TargetRead<T>[] } | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const depsKey = JSON.stringify(deps);
@@ -337,14 +388,14 @@ export function useTargetReads<T>(options: TargetReadsOptions<T>): TargetReadsSt
   React.useEffect(() => {
     const controller = new AbortController();
     let live = true;
-    void readTargets<T>(path, validate, { signal: controller.signal, timeoutMs }).then((reads) => {
+    void readTargets<T>(path, validate, { signal: controller.signal, timeoutMs, one, across }).then((reads) => {
       if (live) setState({ key, attempt, depsKey, reads });
     });
     return () => {
       live = false;
       controller.abort();
     };
-  }, [path, key, attempt, depsKey, timeoutMs, validate]);
+  }, [path, key, attempt, depsKey, timeoutMs, validate, one, across]);
 
   const reload = React.useCallback(() => { setAttempt((current) => current + 1); }, []);
   const current = state !== null && state.key === key && state.attempt === attempt && state.depsKey === depsKey ? state.reads : null;
