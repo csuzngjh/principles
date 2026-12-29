@@ -23,7 +23,14 @@ import { isMcpBindingHost } from '@principles/install-layout';
 import { resolvePdCliInvocation } from './diagnostician.js';
 import { sendError, sendJson } from '../utils/response.js';
 
-const STATUS_TIMEOUT_MS = 30_000;
+/**
+ * §7.1 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001): the former 30s serial
+ * wait could block a first screen behind one slow `pd service status` spawn.
+ * The route now honors the §7 single-source budget (3s): a status source that
+ * cannot answer within it is killed and reported degraded with a retry
+ * nextAction — the late answer, if it ever comes, is dropped.
+ */
+const STATUS_TIMEOUT_MS = 3_000;
 const STATUS_SCHEMA_VERSION = 'pd.service-status.v1';
 
 /**
