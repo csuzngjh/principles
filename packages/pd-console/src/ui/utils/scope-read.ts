@@ -175,6 +175,17 @@ export function useReadScopeKey(across?: boolean): string {
 }
 
 /**
+ * The scope the SHELL is in — the workspaces it covers — without the
+ * workspace a page inside it views. A page that is one workspace's own full
+ * view inside the all-hosts scope decides by this, so that the workspace it
+ * itself is viewing never turns it back into the scope's overview.
+ */
+export function useShellScope(): ReadScope {
+  const targetState = useConsoleTargetState();
+  return scopeForState(targetState, true);
+}
+
+/**
  * A merged list read across the workspaces of the current scope, answered as
  * each workspace's own whole answer (`answered`) plus what the merge made of
  * it. With a `list`, the merged rows are validated record by record and
