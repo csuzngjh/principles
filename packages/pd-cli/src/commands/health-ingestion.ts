@@ -596,7 +596,9 @@ export function formatIngestionHealthLines(section: IngestionHealthSection): str
       lines.push(`    nextAction: ${row.nextAction}`);
       continue;
     }
-    const flags = `host=${row.hostFlag.state}/ingestion=${row.ingestionFlag.state}/consent=${row.consent.state}`;
+    const flags = `host=${row.hostFlag.state}/ingestion=${row.ingestionFlag.state}`
+      + (row.liveKeywordFlag !== undefined ? `/liveKeyword=${row.liveKeywordFlag.state}` : '')
+      + `/consent=${row.consent.state}`;
     const checkpoints = 'reason' in row.checkpoints
       ? `checkpoints=degraded(${row.checkpoints.reason})`
       : `checkpoints=${row.checkpoints.total}(offset=${row.checkpoints.checkpointOffset ?? 'n/a'}, lag=${row.checkpoints.lagBytes ?? 'n/a'}B${row.checkpoints.lagUndetectable ? ', lagUndetectable' : ''})`;

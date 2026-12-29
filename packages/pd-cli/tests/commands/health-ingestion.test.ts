@@ -133,6 +133,11 @@ describe('three-host ingestion health contract (ticket ⑦)', () => {
       state: recognition ? 'ENABLED' : 'DISABLED', source: section.workbuddy.ingestionFlag.source,
     });
     expect(section.codex.liveKeywordFlag).toBeUndefined();
+    // The TEXT surface carries the third switch too (cli-6: one glance, all
+    // three facts); codex rows never show a liveKeyword segment.
+    const text = formatIngestionHealthLines(section).join('\n');
+    expect(text).toContain(recognition ? 'liveKeyword=ENABLED' : 'liveKeyword=DISABLED');
+    expect(text.split('codex:')[1]?.split('\n')[0]).not.toContain('liveKeyword');
   });
 
   it('surfaces flag_on_without_grant from the production consent reader (rc-9)', async () => {
