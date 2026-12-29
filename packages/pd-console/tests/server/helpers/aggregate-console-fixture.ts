@@ -8,13 +8,16 @@
  * all-hosts reads against the real route handlers. Tests that replace a
  * route handler do so with `vi.mock` in their own file — nothing here mocks.
  */
-import { vi } from 'vitest';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { closeServices, handleRequest, type AppServices } from '../../../src/server/index.js';
+import { WorkspaceConfigStore } from '../../../src/server/config/WorkspaceConfigStore.js';
+import { WorkspaceService } from '../../../src/server/models/WorkspaceService.js';
+import { getFeedbackMaintainerEmail, getFeedbackChannelConfig } from '../../../src/server/config/pd-config-store.js';
 import { createTargetCatalogManager, type ServedTarget, type TargetCatalogManager } from '../../../src/server/console-targets.js';
 import type { ServiceHostStatusRuntime } from '../../../src/server/routes/service-host.js';
 import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
@@ -57,29 +60,6 @@ export function boundRow(canonicalDir: string, hosts: string[]): Record<string, 
   };
 }
 
-export interface TestResponse extends ServerResponse {
-  body: string;
-  status: number;
-}
-
-export function createMockResponse(): TestResponse {
-  const res = {
-    headersSent: false,
-    status: 0,
-    body: '',
-    setHeader: vi.fn(),
-    writeHead(statusCode: number) {
-      res.status = statusCode;
-      return res;
-    },
-    end(chunk?: unknown) {
-      if (typeof chunk === 'string') res.body += chunk;
-      return res;
-    },
-  } as unknown as TestResponse;
-  return res;
-}
-
 export interface TestRequest {
   method: string;
   url: string;
@@ -87,27 +67,36 @@ export interface TestRequest {
   body?: string;
 }
 
+/** Real request/response objects, no listener or connected socket. */
+class TestResponse extends ServerResponse {
+  private body = '';
+
+  constructor(req: IncomingMessage, private readonly complete: (response: { status: number; body: string }) => void) {
+    super(req);
+  }
+
+  override end(chunk?: unknown): this {
+    if (this.writableEnded) return this;
+    if (typeof chunk === 'string') this.body += chunk;
+    super.end();
+    this.complete({ status: this.statusCode, body: this.body });
+    return this;
+  }
+}
+
 export function send(handler: ReturnType<typeof handleRequest>, options: TestRequest): Promise<{ status: number; body: string }> {
-  const req = {
-    method: options.method,
-    url: options.url,
-    headers: { ...LOOPBACK, ...(options.headers ?? {}) },
-    on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
-      if (event === 'data' && options.body !== undefined) listener(Buffer.from(options.body));
-      if (event === 'end') listener();
-    }),
-    socket: { remoteAddress: '127.0.0.1' },
-  } as unknown as IncomingMessage;
-  const res = createMockResponse();
-  return new Promise((resolve) => {
-    const originalEnd = res.end.bind(res);
-    res.end = ((chunk?: unknown) => {
-      originalEnd(chunk);
-      resolve({ status: res.status, body: res.body });
-      return res;
-    }) as ServerResponse['end'];
-    handler(req, res);
-  });
+  const socket = new Socket();
+  Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
+  const req = new IncomingMessage(socket);
+  req.method = options.method;
+  req.url = options.url;
+  req.headers = { ...LOOPBACK, ...(options.headers ?? {}) };
+  req.httpVersionMajor = 1;
+  req.httpVersionMinor = 1;
+  req.httpVersion = '1.1';
+  if (options.body !== undefined) req.push(Buffer.from(options.body));
+  req.push(null);
+  return new Promise((resolve) => handler(req, new TestResponse(req, resolve)));
 }
 
 export interface AggregateConsoleFixture {
@@ -158,12 +147,18 @@ export async function createAggregateFixture(options: { scopeMode?: 'single' | '
   const catalog = createTargetCatalogManager(runtime, INSTALLATION);
   if (options.withCatalog !== false) await catalog.refresh();
   runningCatalogs.push(catalog);
-  const services = {
+  const configStore = new WorkspaceConfigStore(path.join(primary, 'console-config'));
+  const services: AppServices = {
     workspaceDir: primary,
+    configStore,
+    workspaceService: new WorkspaceService(configStore),
+    feedbackFlags: { openclaw_diagnostician_consumer: { enabled: true } },
+    maintainerEmail: getFeedbackMaintainerEmail(primary),
+    channelConfig: getFeedbackChannelConfig(primary),
     scopeMode: options.scopeMode ?? 'aggregate',
     installationId: INSTALLATION,
     targetCatalog: options.withCatalog === false ? null : catalog,
-  } as unknown as AppServices;
+  };
   return {
     primary,
     alpha,

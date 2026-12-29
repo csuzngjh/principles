@@ -27,7 +27,7 @@
  * Writes are never broadcast: this module answers GET only, and the server
  * refuses the scope header on everything else.
  */
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { ServerResponse, type IncomingMessage } from 'node:http';
 import * as fs from 'node:fs';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { WORKSPACE_REF_HEADER, type ConsoleTargetCatalog, type ServedTarget } from './console-targets.js';
@@ -504,21 +504,19 @@ interface CapturedAnswer {
 }
 
 /**
- * The response a source's handler writes into. Route handlers answer through
- * `sendJson` alone — `writeHead` then `end` — so this is all a capture needs.
- * Once the merged answer has left without it, a late write is dropped.
+ * An actual, unconnected ServerResponse: route handlers use the native
+ * header/status lifecycle, while end captures the JSON instead of sending it.
+ * Once the merged answer has left without it, a late body is dropped.
  */
-class SourceCapture {
-  statusCode = 200;
-  headersSent = false;
-  writableEnded = false;
+class SourceCapture extends ServerResponse {
   private expired = false;
   private readonly chunks: string[] = [];
   private settle: (() => void) | null = null;
   /** Resolves when the source answered, or was given up on. */
   readonly done: Promise<void>;
 
-  constructor() {
+  constructor(req: IncomingMessage) {
+    super(req);
     this.done = new Promise<void>((resolve) => {
       this.settle = resolve;
     });
@@ -530,16 +528,12 @@ class SourceCapture {
     this.settle?.();
   }
 
-  writeHead(statusCode: number): this {
-    this.statusCode = statusCode;
-    this.headersSent = true;
-    return this;
-  }
-
-  end(chunk?: unknown): this {
+  override end(chunk?: unknown): this {
     if (this.expired) return this;
     if (typeof chunk === 'string') this.chunks.push(chunk);
-    this.writableEnded = true;
+    // No socket is assigned. Finish the native response state, without
+    // buffering/transmitting the captured body a second time.
+    super.end();
     this.settle?.();
     return this;
   }
@@ -653,9 +647,9 @@ export async function readAcrossTargets(input: {
       });
       continue;
     }
-    const capture = new SourceCapture();
-    // The capture offers exactly the surface `sendJson` writes through (see the class).
-    input.dispatch(sourceRequest(input.req, target, input.hostKind), capture as unknown as ServerResponse);
+    const request = sourceRequest(input.req, target, input.hostKind);
+    const capture = new SourceCapture(request);
+    input.dispatch(request, capture);
     running.push((async (): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const budget = new Promise<void>((resolve) => {

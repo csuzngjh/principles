@@ -174,6 +174,25 @@ describe('failed tasks across workspaces', () => {
     expect(calls.filter((call) => call.url.startsWith('/api/failed-tasks/') && addressedTo(call) === REF_A)).toHaveLength(0);
   });
 
+  it('force recovery of an exhausted beta task retains its own workspace, revision and force flag', async () => {
+    const calls = installFetch((call) => {
+      if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'POST') return { success: true, data: { taskId: SAME_ID, previousStatus: 'failed', newStatus: 'pending', result: 'requeued', forceApplied: true } };
+      return call.url === LIST_PATH ? merged([
+        { of: ALPHA, data: { tasks: [task(SAME_ID, 'alpha')], total: 1, pipeline: pipeline('healthy') } },
+        { of: BETA, data: { tasks: [{ ...task(SAME_ID, 'beta'), attemptCount: 3, maxAttempts: 3 }], total: 1, pipeline: pipeline('backlogged') } },
+      ]) : undefined;
+    });
+    await act(async () => { mountPage(); });
+    await waitFor(() => { expect(toggleOf(REF_B)).toBeTruthy(); });
+    await act(async () => { fireEvent.click(within(toggleOf(REF_B).closest('.grid') as HTMLElement).getByText('pages.failedTasks.recover')); });
+    const confirm = await screen.findByText('pages.failedTasks.recoverConfirmForceButton');
+    await act(async () => { fireEvent.click(confirm); });
+    await waitFor(() => { expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1); });
+    const post = calls.find((call) => call.method === 'POST');
+    expect(post).toMatchObject({ url: `/api/failed-tasks/${SAME_ID}/recover`, body: JSON.stringify({ force: true }) });
+    expect([addressedTo(post), post?.headers[BINDING_REVISION_HEADER], scopeOf(post)]).toEqual([REF_B, 'bind_bb-v1', undefined]);
+  });
+
   it('a link naming a workspace opens that workspace\'s task of that id', async () => {
     const calls = installFetch((call) => (call.url === LIST_PATH ? TWO_WORKSPACES() : undefined));
     await act(async () => { mountPage(`/failed-tasks?taskId=${SAME_ID}&workspaceRef=${REF_A}`); });
