@@ -344,6 +344,26 @@ export function acquireTrajectoryEvidenceFromDb(
   }
 }
 
+/**
+ * PRI-941 Option A (Owner-approved) — tool-only evidence acquisition for
+ * `pd pain record --host codex` and WorkBuddy.
+ *
+ * Boundary discipline (PRI-940/941 audits): this function reads ONLY the
+ * `tool_calls` failure rows (the already-authorized PRI-624 tool-governance
+ * evidence surface) for the caller-supplied native session. Conversation
+ * tables (`user_turns` / `assistant_turns`) are NEVER queried here — they
+ * remain ingestion-exclusive behind the G2A consent boundary — and rollout
+ * transcript files are never opened. Binding authority stays with the
+ * caller-supplied PRI-743 lineage tuple: no sessions-table check runs, so an
+ * `unavailable` result never carries a binding claim.
+ *
+ * Outcomes:
+ *  - `available`            — ≥1 failure row → real behavior-trace entries;
+ *  - `trajectory_unavailable` — no trajectory.db in this workspace;
+ *  - `evidence_read_failed` — the DB exists but cannot be opened/read;
+ *  - `empty_trajectory`     — DB readable, zero failure rows for the session
+ *                             (detail: `codex_tool_calls_empty`).
+ */
 export function acquireNativeToolFailureEvidence({stateDir,sessionId,workspaceDir,host}: {
   stateDir:string; sessionId:string | undefined; workspaceDir?:string; host?:'workbuddy';
 }): TrajectoryEvidenceAcquisition {
@@ -405,26 +425,6 @@ export function acquireNativeToolFailureEvidence({stateDir,sessionId,workspaceDi
   }
 }
 
-/**
- * PRI-941 Option A (Owner-approved) — Codex-scoped evidence acquisition for
- * `pd pain record --host codex`.
- *
- * Boundary discipline (PRI-940/941 audits): this function reads ONLY the
- * `tool_calls` failure rows (the already-authorized PRI-624 tool-governance
- * evidence surface) for the caller-supplied Codex root session. Conversation
- * tables (`user_turns` / `assistant_turns`) are NEVER queried here — they
- * remain ingestion-exclusive behind the G2A consent boundary — and rollout
- * transcript files are never opened. Binding authority stays with the
- * caller-supplied PRI-743 lineage tuple: no sessions-table check runs, so an
- * `unavailable` result never carries a binding claim.
- *
- * Outcomes:
- *  - `available`            — ≥1 failure row → real behavior-trace entries;
- *  - `trajectory_unavailable` — no trajectory.db in this workspace;
- *  - `evidence_read_failed` — the DB exists but cannot be opened/read;
- *  - `empty_trajectory`     — DB readable, zero failure rows for the session
- *                             (detail: `codex_tool_calls_empty`).
- */
 export function acquireCodexToolFailureEvidenceFromDb(
   stateDir: string,
   sessionId: string | undefined,
