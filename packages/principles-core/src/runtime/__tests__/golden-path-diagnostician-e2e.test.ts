@@ -45,6 +45,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { Value } from '@sinclair/typebox/value';
+import { createHash } from 'node:crypto';
+import { DiagRootCauseRunner } from '../internalization/diag-rootcause-runner.js';
+import { createDiagRunnerHarness } from '../internalization/__tests__/__fixtures__/diag-runner-harness.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import { SqliteHistoryQuery } from '../store/history/sqlite-history-query.js';
 import { SqliteContextAssembler } from '../store/context/sqlite-context-assembler.js';
@@ -177,6 +180,88 @@ function cleanupGoldenFixture(fixture: GoldenFixture): void {
 // ── Tests ────────────────────────────────────────────────────────────────
 
 describe('PRI-357: Golden-path diagnostician E2E (real SQLite, no mock of assembly path)', () => {
+  it('equal historical evidence survives freshly minted CLI pain/task/run IDs and acceptance clocks', async () => {
+    class AuditRunner extends DiagRootCauseRunner {
+      readReceipt(context: Awaited<ReturnType<DiagRootCauseRunner['buildContext']>>) {
+        return this.getInvocationInputPayload(context);
+      }
+    }
+    const capture = async (now: string, suffix: string, evidenceText: string) => {
+      vi.setSystemTime(new Date(now));
+      const history = new Map<string, TrajectoryUserTurn[]>([[GOLDEN_SESSION_ID, [{
+        id: 7, turnIndex: 1, rawExcerpt: evidenceText, correctionDetected: false,
+        correctionCue: null, createdAt: '2026-01-01T00:00:00Z',
+      }]]]);
+      const f = await createGoldenFixture(history, new Map());
+      try {
+        // Same ID construction as the normal parameterized pd pain record.
+        const painId = `manual_${Date.now()}_${suffix}`;
+        const { taskId } = await f.bridge.submitPainSignal({
+          painId, painType: 'tool_failure', source: 'manual', score: 80,
+          reason: 'same historical problem', sessionId: GOLDEN_SESSION_ID,
+          evidence: [{ sourceRef: 'history:turn:7', note: 'same historical evidence' }],
+        });
+        await f.stateManager.runStore.createRun({ runId: `local-run-${suffix}`, taskId,
+          runtimeKind: 'openclaw', executionStatus: 'queued', startedAt: now, attemptNumber: 1 });
+        const stageId = `diag_rootcause-${taskId}`;
+        await f.stateManager.createTask({ taskId: stageId, taskKind: 'diag_rootcause', inputRef: taskId,
+          status: 'pending', attemptCount: 0, maxAttempts: 3 });
+        const h = createDiagRunnerHarness('rootcause');
+        const runner = new AuditRunner({ ...h.deps, stateManager: f.stateManager, contextAssembler: f.assembler }, h.options);
+        const context = await runner.buildContext(stageId);
+        expect(context.painPayload.conversationWindow.map((e) => e.text)).toContain(evidenceText);
+        expect(context.painPayload.sourceRefs).toContain(taskId);
+        expect(context.painPayload.sourceRefs).toContain(`local-run-${suffix}`);
+        expect(context.painPayload.sourceRefs).toContain('history:turn:7');
+        expect(context.painPayload.triggerBoundaryAnchor?.triggeredAt).toBe(now);
+        await runner.invokeRuntime(stageId, context);
+        const request = vi.mocked(h.deps.runtimeAdapter.startRun).mock.calls[0]?.[0];
+        const receiptText = runner.readReceipt(context);
+        expect(receiptText).toBeDefined();
+        const receipt = JSON.parse(receiptText!);
+        expect(receipt.finalRequestDigest).toBe(`sha256:${createHash('sha256').update(JSON.stringify(request), 'utf8').digest('hex')}`);
+        return receipt;
+      } finally { cleanupGoldenFixture(f); }
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const a = await capture('2026-12-28T00:00:00.000Z', 'alpha', 'original historical text');
+      const b = await capture('2026-12-28T00:00:01.000Z', 'beta', 'original historical text');
+      const c = await capture('2026-12-28T00:00:02.000Z', 'gamma', 'changed historical text');
+      expect(a.timePointProjectionDigest).toBe(b.timePointProjectionDigest);
+      expect(a.sharedEvidenceDigest).toBe(b.sharedEvidenceDigest);
+      expect(a.finalRequestDigest).not.toBe(b.finalRequestDigest);
+      expect(a.sharedEvidenceDigest).not.toBe(c.sharedEvidenceDigest);
+    } finally { vi.useRealTimers(); }
+  });
+
+
+  it('stamps the accepted boundary before an asynchronous existing-task read', async () => {
+    const f = await createGoldenFixture(new Map(), new Map());
+    const accepted = '2026-12-28T00:00:00.000Z';
+    const readFinished = '2026-12-28T00:00:01.000Z';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(accepted));
+      const original = f.stateManager.getTask.bind(f.stateManager);
+      vi.spyOn(f.stateManager, 'getTask').mockImplementationOnce(async (id) => {
+        vi.setSystemTime(new Date(readFinished));
+        return original(id);
+      });
+      await f.bridge.onPainDetected({
+        painId: GOLDEN_PAIN_ID, painType: 'tool_failure', source: 'manual',
+        score: 80, reason: 'ordinary historical problem', sessionId: GOLDEN_SESSION_ID,
+        evidence: [{ sourceRef: 'history:turn:7', note: 'historical evidence' }],
+      });
+      const stored = await f.stateManager.getTask(GOLDEN_TASK_ID);
+      expect(stored?.diagnosticJson).toBeDefined();
+      expect(JSON.parse(stored!.diagnosticJson!).trigger_boundary_anchor.triggeredAt).toBe(accepted);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+      cleanupGoldenFixture(f);
+    }
+  });
 
   it('G1: onPainDetected → assemble produces payload with non-empty workspaceDir, conversationWindow, evidence, and no eventSummaries in schema', async () => {
     // ── Seed trajectory turns ──

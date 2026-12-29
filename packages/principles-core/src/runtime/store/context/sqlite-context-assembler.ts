@@ -79,8 +79,9 @@ function readTriggerBoundaryAnchor(
       diag = undefined;
     }
   }
-  const candidate = (isRecord(dt) && isRecord((dt as unknown as Record<string, unknown>).triggerBoundaryAnchor))
-    ? (dt as unknown as Record<string, unknown>).triggerBoundaryAnchor as Record<string, unknown>
+  const record: unknown = dt;
+  const candidate = (isRecord(record) && isRecord(record.triggerBoundaryAnchor))
+    ? record.triggerBoundaryAnchor
     : (diag && isRecord(diag.trigger_boundary_anchor))
       ? diag.trigger_boundary_anchor
       : (diag && isRecord(diag.triggerBoundaryAnchor))
@@ -369,6 +370,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     const historyHasUsableText = conversationEntries.some((entry) => typeof entry.text === 'string' && entry.text.trim().length > 0);
     let usedTrajectoryFallback = false;
     let conversationUserTurnIndices: readonly (number | undefined)[] | undefined;
+    let appliedTriggerBoundaryAnchor: DiagnosticianContextPayload['triggerBoundaryAnchor'];
     let sealedSourceRefs: readonly string[] = [];
     // A trusted MCP session is not authority to substitute other turns for
     // a missing action, even when an independent statement admits diagnosis.
@@ -426,6 +428,7 @@ export class SqliteContextAssembler implements ContextAssembler {
         correction,
         triggerBoundaryAnchor: readTriggerBoundaryAnchor(dt, task),
       });
+      ({ appliedTriggerBoundaryAnchor } = trajectoryResult);
       if (trajectoryResult.entries.length > 0) {
         if (conversationEntries.length > 0) {
           ambiguityNotes.push(
@@ -753,6 +756,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       workspaceDir: dt.workspaceDir,
       sourceRefs: [taskId, ...runIds, ...(sealedSourceRefs.length === 0 ? evidenceSourceRefs : new Set([...evidenceSourceRefs, ...sealedSourceRefs]))],
       diagnosisTarget,
+      ...(appliedTriggerBoundaryAnchor !== undefined ? { triggerBoundaryAnchor: appliedTriggerBoundaryAnchor } : {}),
       conversationWindow: conversationEntries,
       ambiguityNotes: ambiguityNotes.length > 0 ? ambiguityNotes : undefined,
       fullTrace,
@@ -1004,7 +1008,7 @@ export class SqliteContextAssembler implements ContextAssembler {
         readonly maxTurnIndex?: number;
       };
     },
-  ): { entries: HistoryQueryEntry[]; userTurnIndices: (number | undefined)[] } {
+  ): { entries: HistoryQueryEntry[]; userTurnIndices: (number | undefined)[]; appliedTriggerBoundaryAnchor?: DiagnosticianContextPayload['triggerBoundaryAnchor'] } {
     const { targetTurnId } = target ?? {};
     const reader = this.trajectoryTurnReader;
     // Caller guarantees reader is defined; guard for type safety
@@ -1174,6 +1178,11 @@ export class SqliteContextAssembler implements ContextAssembler {
     return {
       entries: tagged.map((item) => item.entry),
       userTurnIndices: tagged.map((item) => item.userTurnIndex),
+      ...(enforceBoundary ? { appliedTriggerBoundaryAnchor: {
+        sessionId,
+        ...(anchorMs !== null && anchor?.triggeredAt !== undefined ? { triggeredAt: anchor.triggeredAt } : {}),
+        ...(anchorMaxTurn !== null ? { maxTurnIndex: anchorMaxTurn } : {}),
+      } } : {}),
     };
   }
 

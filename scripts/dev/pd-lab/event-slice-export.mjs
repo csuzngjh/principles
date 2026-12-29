@@ -140,8 +140,10 @@ function directorySizeBytes(dirPath) {
 function safeRmDir(dirPath, warnings) {
   try {
     if (fs.existsSync(dirPath)) fs.rmSync(dirPath, { recursive: true, force: true });
+    return !fs.existsSync(dirPath);
   } catch (error) {
     warnings.push(`cleanup_failed:${path.basename(dirPath)}:${error instanceof Error ? error.message : String(error)}`);
+    return false;
   }
 }
 
@@ -169,11 +171,15 @@ function loadAndVerifyD6({ d6Path, revocationsPath, ttlDays, now = new Date() })
   } catch (error) {
     throw structuredError('d6_decision_unparseable', 'fix JSON syntax in D6 decision file', { message: String(error) });
   }
-  if (!d6 || typeof d6 !== 'object' || d6.scope !== 'd6' || d6.approved !== true || d6.withdrawn === true || typeof d6.decisionId !== 'string' || d6.decisionId.trim().length === 0) {
+  if (!d6 || typeof d6 !== 'object' || d6.scope !== 'd6' || d6.approved !== true || d6.withdrawn === true || d6.withdrawnAt !== undefined || d6.withdrawalRef !== undefined || typeof d6.decisionId !== 'string' || d6.decisionId.trim().length === 0) {
     throw structuredError('d6_decision_invalid', 'supply an approved, non-withdrawn d6 owner decision record');
   }
   const nowMs = now.getTime();
   const expiresAtMs = d6.expiresAt ? Date.parse(d6.expiresAt) : NaN;
+  const effectiveAtMs = Date.parse(d6.effectiveAt ?? '');
+  if (!Number.isFinite(effectiveAtMs) || effectiveAtMs > nowMs) {
+    throw structuredError('d6_decision_not_effective', 'provide a currently effective D6 authorization');
+  }
   if (Number.isNaN(expiresAtMs) || nowMs >= expiresAtMs) {
     throw structuredError('d6_decision_expired', 'renew D6 authorization before exporting new slices', {
       decisionId: d6.decisionId,
@@ -218,8 +224,7 @@ export function pruneRevokedOrExpiredVersions(outRoot, revocationsPath, now = ne
       warnings.push(`manifest_unreadable:${name}:${String(error)}`);
     }
     if (shouldPrune) {
-      safeRmDir(vDir, warnings);
-      pruned.push({ datasetVersion: name, reason });
+      if (safeRmDir(vDir, warnings)) pruned.push({ datasetVersion: name, reason });
     }
   }
   const currentPath = path.join(outRoot, 'current.json');
@@ -321,9 +326,9 @@ export function exportEventSlice(params) {
     now = new Date(),
   } = params;
 
+  const pruneResult = pruneRevokedOrExpiredVersions(outRoot, revocationsPath, now);
   const d6 = loadAndVerifyD6({ d6Path: d6DecisionPath, revocationsPath, ttlDays, now });
   fs.mkdirSync(outRoot, { recursive: true });
-  const pruneResult = pruneRevokedOrExpiredVersions(outRoot, revocationsPath, now);
   if (d6.revoked) {
     throw structuredError('d6_decision_revoked', 'issue a new D6 authorization; revoked slices were pruned', {
       decisionId: d6.decisionId,
@@ -379,7 +384,7 @@ export function exportEventSlice(params) {
     const painCutoffs = new Map();
     for (const p of painEvents) {
       const prev = painCutoffs.get(p.session_id);
-      if (!prev || String(p.created_at) < prev) painCutoffs.set(p.session_id, String(p.created_at));
+      if (!prev || Date.parse(p.created_at) < Date.parse(prev)) painCutoffs.set(p.session_id, String(p.created_at));
     }
 
     const controlCandidates = allOpportunities.filter((o) => !painSessionIds.has(o.host_session_id));
@@ -400,7 +405,7 @@ export function exportEventSlice(params) {
       const boundary = String(opp.pre_received_at ?? opp.created_at ?? '');
       if (!boundary) continue;
       const prev = controlCutoffs.get(sid);
-      if (!prev || boundary < prev) controlCutoffs.set(sid, boundary);
+      if (!prev || Date.parse(boundary) < Date.parse(prev)) controlCutoffs.set(sid, boundary);
     }
 
     const includedSessions = new Set([...painSessionIds, ...selectedControls.map((o) => o.host_session_id).filter(Boolean)]);
@@ -414,13 +419,13 @@ export function exportEventSlice(params) {
     for (const sid of [...includedSessions].sort()) {
       const cutoff = painCutoffs.get(sid) ?? controlCutoffs.get(sid) ?? null;
       const uRows = cutoff
-        ? trajDb.prepare('SELECT * FROM user_turns WHERE session_id = ? AND created_at <= ? ORDER BY turn_index ASC, id ASC').all(sid, cutoff)
+        ? trajDb.prepare('SELECT * FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
         : trajDb.prepare('SELECT * FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC').all(sid);
       const aRows = cutoff
-        ? trajDb.prepare('SELECT * FROM assistant_turns WHERE session_id = ? AND created_at <= ? ORDER BY id ASC').all(sid, cutoff)
+        ? trajDb.prepare('SELECT * FROM assistant_turns WHERE session_id = ? ORDER BY id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
         : trajDb.prepare('SELECT * FROM assistant_turns WHERE session_id = ? ORDER BY id ASC').all(sid);
       const tRows = cutoff
-        ? trajDb.prepare('SELECT * FROM tool_calls WHERE session_id = ? AND created_at <= ? ORDER BY id ASC').all(sid, cutoff)
+        ? trajDb.prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
         : trajDb.prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id ASC').all(sid);
       userTurns.push(...uRows);
       assistantTurns.push(...aRows);
@@ -552,7 +557,7 @@ export function exportEventSlice(params) {
       sessionToGroup.set(sid, groupId);
     }
     groups[caseId] = groupId;
-    rationales[caseId] = 'mechanical_session_id';
+    rationales[groupId] = 'mechanical_session_id';
     const isPrimary = !primaryByGroup.has(groupId);
     primaryByGroup.add(groupId);
     ledgerEvents.push({
@@ -572,6 +577,7 @@ export function exportEventSlice(params) {
   // conversation turns, state rows, or blobs produces a distinct semanticDigest
   // and never collides with an earlier immutable version directory.
   const contentDigest = sha256Tag(canonicalJson({
+    sessions: rows.sessions,
     userTurns: rows.userTurns,
     assistantTurns: rows.assistantTurns,
     toolCalls: rows.toolCalls,
@@ -614,15 +620,28 @@ export function exportEventSlice(params) {
   const stagingDir = path.join(stagingRoot, `${datasetVersion}.${process.pid}.${Date.now()}`);
   fs.mkdirSync(stagingDir, { recursive: true });
 
+  const checkStagedQuota = () => {
+    if (directorySizeBytes(outRoot) > maxBytes) {
+      throw structuredError('slice_quota_exceeded', 'staged slice exceeds configured quota');
+    }
+    if (typeof fs.statfsSync === 'function') {
+      const stat = fs.statfsSync(outRoot);
+      if (Number(stat.bavail) * Number(stat.bsize) < minFreeBytes) {
+        throw structuredError('insufficient_disk_space', 'staged slice would leave insufficient free space');
+      }
+    }
+  };
   try {
     const sliceDbPath = path.join(stagingDir, 'trajectory.db');
     createMinimalTrajectorySliceDb(sliceDbPath, rows);
+    checkStagedQuota();
     const sliceDbSha256 = sha256Hex(fs.readFileSync(sliceDbPath));
 
     let stateDbComponent = null;
     if (stateSlice.present) {
       const stateSliceDbPath = path.join(stagingDir, 'state.db');
       createMinimalStateSliceDb(stateSliceDbPath, stateSlice);
+      checkStagedQuota();
       stateDbComponent = {
         file: 'state.db',
         sha256: sha256Hex(fs.readFileSync(stateSliceDbPath)),
@@ -641,6 +660,7 @@ export function exportEventSlice(params) {
       const manifestEntries = {};
       for (const entry of blobEntries) {
         fs.writeFileSync(path.join(outBlobsDir, entry.blobRef), entry.bytes);
+        checkStagedQuota();
         manifestEntries[entry.blobRef] = { sha256: entry.sha256, bytes: entry.bytes.length };
       }
       const blobManifestPath = path.join(outBlobsDir, 'manifest.json');
@@ -662,7 +682,10 @@ export function exportEventSlice(params) {
       datasetVersion,
       semanticDigest,
       samples: rows.painEvents.map((p) => ({
-        experimentPainId: `pain_${p.id}`,
+        experimentPainId: `case_pain_${p.id}`,
+        painEvent: { id: p.id, session_id: p.session_id, created_at: p.created_at,
+          host_kind: p.host_kind, source: p.source, score: p.score, reason: p.reason, text: p.text,
+          canonical_pain_id: p.canonical_pain_id },
         caseId: `case_pain_${p.id}`,
         sessionIdDigest: sha256Hex(String(p.session_id ?? '')).slice(0, 16),
         hostKind: p.host_kind ?? 'unknown',
@@ -715,15 +738,20 @@ export function exportEventSlice(params) {
     fs.writeFileSync(path.join(stagingDir, 'reference-cards.json'), `${JSON.stringify(referenceCardsDoc, null, 2)}\n`, 'utf8');
 
     const snapshotManifestDoc = {
-      schemaVersion: SNAPSHOT_MANIFEST_SCHEMA,
-      fidelityMode: blobStoreComponent ? 'DB_AND_BLOBS' : 'DB_ONLY',
-      consistencyState: 'CONSISTENT_WITHIN_WINDOW',
+      schema: SNAPSHOT_MANIFEST_SCHEMA,
+      snapshotId: datasetVersion,
+      capturedAt: now.toISOString(),
+      // A logical slice copies available blobs, but does not prove a D3
+      // full-fidelity cross-database capture. Do not promote it to that mode.
+      fidelityMode: 'DB_ONLY',
+      consistencyStatus: 'CONSISTENCY_UNPROVEN',
       components: {
-        trajectoryDb: { file: 'trajectory.db', sha256: sliceDbSha256 },
-        trajectoryWal: 'ABSENT',
-        ...(stateDbComponent ? { stateDb: stateDbComponent } : {}),
-        ...(blobStoreComponent ? { blobStore: blobStoreComponent } : {}),
+        trajectoryDb: { status: 'CAPTURED', path: 'trajectory.db', sha256: sliceDbSha256, wal: 'ABSENT' },
+        stateDb: stateDbComponent ? { status: 'CAPTURED', path: 'state.db', sha256: stateDbComponent.sha256 }
+          : { status: 'NOT_CAPTURED', reason: 'state_db_absent_at_source' },
+        blobStore: { status: 'NOT_CAPTURED', reason: 'logical_slice_not_full_fidelity_capture' },
       },
+      archivedBlobs: blobStoreComponent,
       d6DecisionId: d6.decisionId,
     };
     fs.writeFileSync(path.join(stagingDir, 'snapshot-manifest.json'), `${JSON.stringify(snapshotManifestDoc, null, 2)}\n`, 'utf8');
@@ -790,15 +818,25 @@ export function exportEventSlice(params) {
     };
     fs.writeFileSync(path.join(stagingDir, 'dataset-manifest.json'), `${JSON.stringify(datasetManifestDoc, null, 2)}\n`, 'utf8');
 
+    checkStagedQuota();
+
     // Immutable version dir: never overwrite an existing directory (Windows-safe).
     // Fail-closed if the same version id already exists with different content.
+    let publishedManifest = datasetManifestDoc;
     if (!fs.existsSync(targetDir)) {
       fs.renameSync(stagingDir, targetDir);
     } else {
       let existingSemanticDigest = null;
       try {
         const existingManifest = JSON.parse(fs.readFileSync(path.join(targetDir, 'dataset-manifest.json'), 'utf8'));
-        existingSemanticDigest = existingManifest?.semanticDigest ?? null;
+        const existingSlice = JSON.parse(fs.readFileSync(path.join(targetDir, 'slice-manifest.json'), 'utf8'));
+        if (existingManifest.datasetSha256 === datasetSha256
+            && sha256Hex(fs.readFileSync(path.join(targetDir, 'dataset.json'))) === datasetSha256
+            && existingSlice.d6Sha256 === d6.d6Sha256
+            && existingManifest.d6DecisionId === d6.decisionId) {
+          existingSemanticDigest = existingManifest.semanticDigest ?? null;
+          publishedManifest = existingManifest;
+        }
       } catch {
         existingSemanticDigest = null;
       }
@@ -818,8 +856,8 @@ export function exportEventSlice(params) {
       datasetSha256,
       manifestSha256: sha256Tag(fs.readFileSync(path.join(targetDir, 'dataset-manifest.json'))),
       d6DecisionId: d6.decisionId,
-      expiresAt: d6.expiresAt,
-      publishedAt: now.toISOString(),
+      expiresAt: publishedManifest.expiresAt,
+      publishedAt: publishedManifest.publishedAt,
     };
     atomicWriteJson(path.join(outRoot, 'current.json'), currentPointer);
 
@@ -836,7 +874,7 @@ export function exportEventSlice(params) {
       stateCounts: stateDbComponent?.counts ?? { tasks: 0, runs: 0, pi_artifacts: 0 },
       blobCount: blobStoreComponent?.count ?? 0,
       ledgerStatus: ledgerStatus.status,
-      expiresAt: d6.expiresAt,
+      expiresAt: publishedManifest.expiresAt,
       prunedCount: pruneResult.pruned.length,
       warnings,
     };

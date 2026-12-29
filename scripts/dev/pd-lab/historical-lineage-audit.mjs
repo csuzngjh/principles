@@ -499,9 +499,6 @@ export function classifyDiagnosticFailure(task, runs = []) {
         if (Array.isArray(rawInput.orderedEvidenceIds)) {
           hasStructuredInputEvidence = true;
         }
-        if (rawInput.degraded === true) {
-          inputShowsTruncation = true;
-        }
         if (Array.isArray(rawInput.exclusionReasons) && rawInput.exclusionReasons.length > 0) {
           inputShowsTruncation = true;
         }
@@ -509,7 +506,12 @@ export function classifyDiagnosticFailure(task, runs = []) {
     }
   }
   const blob = [lastError, ...reasons, JSON.stringify(diag?.lastValidatorErrors ?? [])].join(' ').toLowerCase();
-  if (lastError === 'rate_limit' || blob.includes('rate_limit') || blob.includes('429')) return 'RATE_LIMITED';
+  // Only provider status/category signals establish rate limit. Validator
+  // messages can embed arbitrary evidence identifiers (for example pain_429).
+  const rateLimited = [lastError, ...reasons].some((signal) =>
+    /^(?:rate_limit(?:ed)?|provider_rate_limit)(?:$|[:\s])/i.test(signal)
+    || /(?:\bhttp(?:\/\d(?:\.\d)?)?\s+(?:status\s+)?429\b|\bstatus(?:\s+code)?\s*[:=]?\s*429\b|\b429\s+too many requests\b)/i.test(signal));
+  if (rateLimited) return 'RATE_LIMITED';
   if (blob.includes('input_unrecoverable') || blob.includes('context_assembly_failed') || blob.includes('correction_target_unavailable')) return 'INPUT_UNRECOVERABLE';
   if (blob.includes('evidence_ref_unbound')) {
     if (inputShowsTruncation || blob.includes('truncat')) return 'TRUNCATION_OMISSION';

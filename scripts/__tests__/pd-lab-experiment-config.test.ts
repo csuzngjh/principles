@@ -371,6 +371,24 @@ function derivePrimaryForTest(): string {
 /* ═══════════════════════════ happy paths ═══════════════════════════════ */
 
 describe('PD-Lab T3a experiment-config: valid loads', () => {
+  it('preserves validated Lab scope and expected dataset version through the formal config loader', () => {
+    const fx = buildFixture('dataset-scope');
+    const qualification = { status: 'EXPLORATORY_ONLY', requiredPaths: ['PIPELINE_REPLAY'], qualificationScope: 'PIPELINE_ONLY_EXPLORATORY' };
+    try {
+      const loaded = loadExperimentConfig(fx.writeConfig((raw) => {
+        raw.requiredPaths = ['PIPELINE_REPLAY'];
+        raw.qualification = qualification;
+        raw.dataset = { ...(raw.dataset as Record<string, unknown>), expectedVersion: 'slice-v2' };
+      }));
+      expect(loaded.requiredPaths).toEqual(['PIPELINE_REPLAY']);
+      expect(loaded.qualification).toEqual(qualification);
+      expect(loaded.dataset.expectedVersion).toBe('slice-v2');
+      expect(() => loadExperimentConfig(fx.writeConfig((raw) => { raw.qualification = qualification; }))).toThrow(/qualification/);
+      expect(() => loadExperimentConfig(fx.writeConfig((raw) => { raw.requiredPaths = ['UNKNOWN']; }))).toThrow(/requiredPaths/);
+      expect(() => loadExperimentConfig(fx.writeConfig((raw) => { raw.dataset = { ...(raw.dataset as Record<string, unknown>), expectedVersion: '' }; }))).toThrow(/dataset.expectedVersion/);
+    } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+  });
+
   it('loads a valid new-experiment config and freezes the result', () => {
     const fx = buildFixture('ok');
     const configFile = fx.writeConfig();

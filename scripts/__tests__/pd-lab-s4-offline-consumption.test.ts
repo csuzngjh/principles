@@ -41,6 +41,12 @@ describe("pd-lab S4 offline consumption guards (TC-08)", () => {
       });
     });
 
+    it("rejects absent status, arrays, unknown scopes, and scope/status conflicts", () => {
+      for (const doc of [{}, [], { status: "UNKNOWN" }, { status: "EXPLORATORY_ONLY", qualificationScope: "FULL_THREE_PATH_T6", requiredPaths: ["PIPELINE_REPLAY"] }, { status: "CONFIRMATORY_READY", qualificationScope: "PIPELINE_ONLY_EXPLORATORY", requiredPaths: ["PIPELINE_REPLAY"] }]) {
+        expect(() => assertQualificationScopeMatch(doc, ["PIPELINE_REPLAY"])).toThrow(/QUALIFICATION_SCOPE_MISMATCH/);
+      }
+    });
+
     it("rejects BLOCKED qualification status", () => {
       const qual = {
         status: "BLOCKED",
@@ -177,6 +183,17 @@ describe("pd-lab S4 offline consumption guards (TC-08)", () => {
       const pass2 = fixtures.map((f) => classifyDiagnosticFailure(f.task, f.runs));
       expect(pass1).toEqual(pass2);
       expect(pass1).toEqual(fixtures.map((f) => f.expected));
+    });
+
+    it("distinguishes stored-body degradation and evidence identifiers from actual truncation and rate limit", () => {
+      const task={last_error:"evidence_ref_unbound: pain_429"};
+      const input={ orderedEvidenceIds:["ev-1"], degraded:true };
+      const run={input_payload:JSON.stringify(input)};
+      expect(classifyDiagnosticFailure(task,[run])).toBe("MODEL_FABRICATED");
+      expect(classifyDiagnosticFailure({last_error:"HTTP 429 Too Many Requests"},[run])).toBe("RATE_LIMITED");
+      expect(classifyDiagnosticFailure({last_error:"evidence_ref_unbound: pain_428"},[{
+        input_payload:JSON.stringify({...input, exclusionReasons:["prompt_window_truncated"]}),
+      }])).toBe("TRUNCATION_OMISSION");
     });
 
     it("lab:card (build-decision-input.mjs) rejects PIPELINE_ONLY_EXPLORATORY qualification when plan requires BEHAVIOR_BRANCH", () => {

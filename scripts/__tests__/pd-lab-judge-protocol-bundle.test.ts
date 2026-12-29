@@ -196,6 +196,54 @@ describe("pd-lab judge-protocol-bundle (TC-09)", () => {
     ).toThrow(/judge_response_parse_failed/);
   });
 
+  it("rejects an externally supplied binding that conflicts with the constructed package", () => {
+    const spec = makeValidSpec();
+    const item = spec.items[0];
+    expect(() => assembleJudgeProtocolBundle({ ...spec, items: [{
+      ...item, secretBinding: {
+        packageId: item.blindPackageInput.packageId,
+        displayOrder: "BA", identityMap: { A: "reference", B: "candidate" },
+      },
+    }] })).toThrow(/secret_binding_conflict/);
+    expect(assembleJudgeProtocolBundle(spec).bundle.entries[0].secretBinding.identityMap).toEqual({ A: "candidate", B: "reference" });
+  });
+
+  it("rejects a direct package with a changed frozen comparison question", () => {
+    const spec = makeValidSpec();
+    const original = assembleJudgeProtocolBundle(spec).bundle.entries[0];
+    expect(() => assembleJudgeProtocolBundle({ ...spec, items: [{
+      ...spec.items[0], secretBinding: original.secretBinding,
+      blindPackage: { ...original.blindPackage, comparisonQuestion: "An unrelated question" },
+    }] })).toThrow(/invalid_blind_package/);
+  });
+
+  it("preserves missing and invalid attempt semantics instead of fabricating attempt 1", () => {
+    const spec = makeValidSpec();
+    const { attempt: _attempt, ...noAttempt } = spec.items[0];
+    expect(() => assembleJudgeProtocolBundle({ ...spec, items: [noAttempt] })).toThrow(/protocol_record_invalid/);
+    expect(() => assembleJudgeProtocolBundle({ ...spec, items: [{ ...spec.items[0], attempt: null }] })).toThrow(/protocol_record_invalid/);
+  });
+
+  it("preserves a FAILED attempt with no response as audit-only and rejects missing successful response", () => {
+    const spec = makeValidSpec();
+    const { rawResponse: _rawResponse, ...withoutResponse } = spec.items[0];
+    const result = assembleJudgeProtocolBundle({ ...spec, items: [{ ...withoutResponse, attemptStatus: "FAILED" }] });
+    expect(result.judgments[0]).toMatchObject({ attemptStatus: "FAILED", attempt: 1 });
+    expect(result.judgments[0]).not.toHaveProperty("displayVerdict");
+    expect(() => assembleJudgeProtocolBundle({ ...spec, items: [withoutResponse] })).toThrow(/judge_response_parse_failed/);
+    expect(() => assembleJudgeProtocolBundle({ ...spec, items: [{ ...withoutResponse, attemptStatus: "FAILED", rawResponse: null }] })).toThrow(/judge_response_parse_failed/);
+  });
+
+  it("fails before any output is written if bundle and judgment paths alias", () => {
+    const script=path.resolve(import.meta.dirname, "../dev/pd-lab/judge-protocol-bundle.mjs");
+    const input=path.join(tempDir, "spec.json"), out=path.join(tempDir, "conflict.json");
+    fs.writeFileSync(input, JSON.stringify(makeValidSpec()), "utf8");
+    const proc=spawnSync(process.execPath,[script,"--input",input,"--out",out,"--judgments-out",out],{encoding:"utf8"});
+    expect(proc.status).not.toBe(0);
+    expect(proc.stderr).toContain("output_path_conflict");
+    expect(fs.existsSync(out)).toBe(false);
+  });
+
   it("m15: supports blindPackageInput construction and swap: true with automatic swappedPackageId", () => {
     const spec = makeValidSpec("VERDICT: B_BETTER\nREASON: cleaner verification");
     spec.items[0] = {

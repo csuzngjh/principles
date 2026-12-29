@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   bootstrapConfigContext, loadDataset, experimentRoot, gitHead, armWorktree,
   currentConfig, configArms, validateRunId, preflightChecks,
-  assertQualificationScopeMatch, computeFourWayDigests, assertSharedEvidenceParity, verifyOfflineConsumptionBounds,
+  assertQualificationScopeMatch, verifyOfflineConsumptionBounds,
 } from './ab-lib.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..', '..', '..');
@@ -87,7 +87,8 @@ if (!preflight.ok) {
 }
 const cfg = currentConfig();
 // Dataset v0.2 S4 (§5.1): enforce qualification scope match BEFORE any side effect.
-const qualPath = qualificationOpt ?? cfg.qualification?.file ?? null;
+if (qualificationOpt !== null && cfg.qualification) throw new Error('QUALIFICATION_SCOPE_MISMATCH: specify qualification in config or CLI, not both');
+const qualPath = qualificationOpt;
 if (qualPath) {
   const qualDoc = JSON.parse(fs.readFileSync(path.resolve(qualPath), 'utf8'));
   assertQualificationScopeMatch(qualDoc, cfg.requiredPaths);
@@ -104,27 +105,11 @@ for (let i = 0; i < ids.length; i += per) shards.push(ids.slice(i, i + per));
 const runDirPath = validateRunId(runId); // TECH §4.5 runId checks BEFORE mkdir
 // Dataset v0.2 S4 (§5.2): verify offline consumption bounds and four-way digests.
 verifyOfflineConsumptionBounds({
-  datasetVersion: dataset.datasetVersion ?? cfg.dataset?.version,
+  datasetVersion: dataset.datasetVersion,
   expectedDatasetVersion: cfg.dataset?.expectedVersion,
   workspaceDir: runDirPath,
   productionPaths: [path.join(repoRoot, '.state'), path.join(repoRoot, '.pd')],
 });
-const sharedEvidenceProjection = { datasetSha256: cfg.dataset.sha256, sampleIds: ids };
-const armDigests = Object.fromEntries(
-  arms.map((armId) => [
-    armId,
-    computeFourWayDigests({
-      rawSource: cfg.snapshot,
-      timePointProjection: dataset.samples,
-      sharedEvidence: sharedEvidenceProjection,
-      finalRequest: { runId, armId, parallel: shards.length },
-    }),
-  ]),
-);
-if (arms.length === 2) {
-  assertSharedEvidenceParity(armDigests[arms[0]], armDigests[arms[1]]);
-}
-
 fs.mkdirSync(runDirPath, { recursive: true });
 const gridManifest = {
   runId, parallel: shards.length, arms,
@@ -134,7 +119,7 @@ const gridManifest = {
   preregistrationStatus: cfg.verification.preregistrationStatus,
   preregistrationSha256: cfg.verification.preregistrationSha256,
   datasetSha256: cfg.dataset.sha256,
-  fourWayDigests: armDigests,
+  evidenceDigestSource: "per-unit Stage A adapter request receipt",
   snapshot: { dir: cfg.snapshot.dir, sha256: cfg.snapshot.sha256 },
   simulateFailure: simulateFailureIndex === null ? null : Number(simulateFailureIndex),
   armsHeads: Object.fromEntries(configuredArms.map((armId) => [armId, gitHead(armWorktree(armId))])),
@@ -187,6 +172,7 @@ const children = shards.map((shard, i) => new Promise((resolve) => {
   // with dataset repeatRunPicks and unbounded formation depth (PRI-1284).
   if (reps !== null) childArgs.push('--reps', String(reps));
   if (formationDepth !== null) childArgs.push('--formation-depth', String(formationDepth));
+  if (qualPath !== null || cfg.qualification) childArgs.push('--require-request-digests');
   if (simulateFailureIndex !== null && Number(simulateFailureIndex) === i) {
     // Deliberate failure hook (Gate 0): exit non-zero without side effects.
     resolve({ index: i, code: 42, simulated: true });

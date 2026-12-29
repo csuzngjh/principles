@@ -19,6 +19,7 @@ import {
   buildProtocolRecord,
   validateProtocolRecord,
   checkPackageForLeaks,
+  judgePackageProblem,
 } from './judge-protocol.mjs';
 
 export const JUDGE_PROTOCOL_BUNDLE_SCHEMA = 'pd-lab-judge-protocol-bundle.v1';
@@ -81,10 +82,22 @@ export function assembleJudgeProtocolBundle(spec) {
         });
       }
       blindPackage = built.blindPackage;
-      if (!secretBinding) secretBinding = built.secretBinding;
+      if (secretBinding !== undefined && (
+        secretBinding?.packageId !== built.secretBinding.packageId
+        || secretBinding?.displayOrder !== built.secretBinding.displayOrder
+        || secretBinding?.identityMap?.A !== built.secretBinding.identityMap.A
+        || secretBinding?.identityMap?.B !== built.secretBinding.identityMap.B
+      )) {
+        throw bundleError('secret_binding_conflict', 'use the package builder identity binding', { index: i });
+      }
+      secretBinding = built.secretBinding;
     }
     if (!blindPackage || typeof blindPackage !== 'object') {
       throw bundleError('missing_blind_package', `items[${i}] requires blindPackage or blindPackageInput`, { index: i });
+    }
+    const pkgProblem = judgePackageProblem(blindPackage);
+    if (pkgProblem !== null) {
+      throw bundleError('invalid_blind_package', 'fix the package structure and frozen protocol fields', { index: i, problem: pkgProblem });
     }
     if (!secretBinding || typeof secretBinding !== 'object') {
       throw bundleError('missing_secret_binding', `items[${i}] requires secretBinding`, { index: i });
@@ -113,8 +126,9 @@ export function assembleJudgeProtocolBundle(spec) {
       });
     }
 
-    const parsed = parseJudgeResponse(item.rawResponse);
-    if (!parsed.ok) {
+    const noOutputFailure = item.attemptStatus === 'FAILED' && item.rawResponse === undefined;
+    const parsed = noOutputFailure ? {} : parseJudgeResponse(item.rawResponse);
+    if (!noOutputFailure && !parsed.ok) {
       throw bundleError('judge_response_parse_failed', 'reject malformed judge response; never coerce to TIE', {
         index: i,
         code: parsed.code,
@@ -125,7 +139,7 @@ export function assembleJudgeProtocolBundle(spec) {
     const record = buildProtocolRecord({
       judgmentId: item.judgmentId,
       assignmentKey: item.assignmentKey,
-      attempt: item.attempt ?? 1,
+      attempt: item.attempt,
       ...(item.attemptStatus !== undefined ? { attemptStatus: item.attemptStatus } : {}),
       blindPackage,
       secretBinding,
@@ -176,14 +190,18 @@ if (isDirectCliRun()) {
     const opts = parseArgs(process.argv.slice(2));
     const inputPath = path.resolve(opts.input);
     const outPath = path.resolve(opts.out);
+    const judgmentsPath = opts['judgments-out'] ? path.resolve(opts['judgments-out']) : undefined;
+    const pathKey = (p) => process.platform === 'win32' ? p.toLowerCase() : p;
+    if (judgmentsPath !== undefined && pathKey(judgmentsPath) === pathKey(outPath)) {
+      throw bundleError('output_path_conflict', 'use separate bundle and judgments output paths', {}, 2);
+    }
     const spec = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
     const { bundle, judgments } = assembleJudgeProtocolBundle(spec);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     const tmpOut = `${outPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmpOut, `${JSON.stringify(bundle, null, 2)}\n`, 'utf8');
     fs.renameSync(tmpOut, outPath);
-    if (opts['judgments-out']) {
-      const judgmentsPath = path.resolve(opts['judgments-out']);
+    if (judgmentsPath !== undefined) {
       fs.mkdirSync(path.dirname(judgmentsPath), { recursive: true });
       const tmpJ = `${judgmentsPath}.tmp.${process.pid}.${Date.now()}`;
       fs.writeFileSync(tmpJ, `${JSON.stringify(judgments, null, 2)}\n`, 'utf8');

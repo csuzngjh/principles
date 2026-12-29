@@ -22,10 +22,10 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  */
 
 import { createHash } from 'node:crypto';
-import type { RunHandle } from '../runtime-protocol.js';
+import type { RunHandle, StartRunInput } from '../runtime-protocol.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
 import type { DiagRootCauseOutputV1, DiagRootCauseValidator, IntentRelatedField } from '../diagnostician/diag-rootcause-output.js';
-import type { DiagnosticianContextPayload } from '../context-payload.js';
+import type { DiagnosticianContextPayload, FullTracePayload, FullTracePayloadV2 } from '../context-payload.js';
 import {
   denyAllSourceMaterialAuthorization,
   type SourceMaterialAuthorizationPort,
@@ -89,6 +89,7 @@ interface DiagRootCauseContext {
   readonly contextHash: string;
   readonly contextRefs: string[];
   readonly painPayload: DiagnosticianContextPayload;
+  readonly replayLocalIdentity?: { readonly painId: string; readonly mintedAt: number; readonly sourceRefs: readonly string[] };
   /**
    * SPEC-PD-STRATEGIC-INTENT-ANCHORING-001 v1.2 §6.3: the server-authored
    * strategic basis for THIS task. Resolved from the persisted task input when
@@ -198,6 +199,10 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
   private readonly invocations = new WeakMap<DiagRootCauseContext, {
     message: string;
     payload: DiagnosticianContextPayload;
+    timePointProjectionDigest: string;
+    sharedEvidenceDigest: string;
+    finalRequestDigest: string;
+    truncationWarnings: readonly string[];
   }>();
 
   private renderedPayload(context: DiagRootCauseContext): DiagnosticianContextPayload {
@@ -251,10 +256,20 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     }
 
     const contextHash = BasePeerRunner.hashContextRefs(contextRefs);
+    // The normal pd pain record CLI creates a new manual id per invocation.
+    // Identify its own task/run refs through the actual parent task store,
+    // never by collapsing arbitrary evidence refs or timestamps.
+    const painId = painPayload.diagnosisTarget?.painId;
+    const minted = typeof painId === 'string' ? /^manual_(\d+)_[a-z0-9]+$/u.exec(painId) : null;
+    const replayLocalIdentity = minted && painId && painPayload.taskId === `diagnosis_${painId}`
+      ? { painId, mintedAt: Number(minted[1]), sourceRefs: [painPayload.taskId,
+          ...(await this.stateManager.getRunsByTask(parentTaskId)).map((run) => run.runId)] }
+      : undefined;
     return {
       contextHash,
       contextRefs,
       painPayload,
+      ...(replayLocalIdentity !== undefined ? { replayLocalIdentity } : {}),
       ...(intentSnapshot !== undefined ? { intentSnapshot } : {}),
     };
   }
@@ -525,8 +540,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
           'correction_target_incomplete: restore the complete authorized reply within the diagnosis budget before retrying');
       }
     }
-    this.invocations.set(context, { message, payload: promptInput.context });
-    return this.runtimeAdapter.startRun({
+    const request: StartRunInput = {
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
       taskRef: { taskId },
       inputPayload: message,
@@ -536,7 +550,65 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       // remaining parent budget — Infinity when standalone (unchanged).
       timeoutMs: Math.min(this.resolvedOptions.timeoutMs, this.remainingParentBudgetMs()),
       systemPrompt,
+    };
+    // Hash the exact adapter request, not run identifiers or a configuration
+    // proxy. The shared evidence projection excludes orchestration identity
+    // and protocol/instruction text, but retains the actual rendered facts.
+    const digest = (value: unknown) => `sha256:${createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex')}`;
+    const evidence = (payload: DiagnosticianContextPayload) => {
+      const local = context.replayLocalIdentity;
+      const notes = (input: readonly string[]) => local === undefined ? input : input.map((note) => {
+        // Only generated diagnostic annotations are normalized. Never replace
+        // strings inside actual conversation turns or evidence excerpts.
+        let normalized = note;
+        for (const id of [local.painId, ...local.sourceRefs]) normalized = normalized.replaceAll(id, '<replay-local>');
+        return normalized;
+      });
+      const evidenceTarget = payload.diagnosisTarget;
+      const stableEvidenceRefs = new Set(evidenceTarget?.evidence?.map((item) => item.sourceRef) ?? []);
+      const sourceRefs = local === undefined ? payload.sourceRefs : payload.sourceRefs.filter(
+        (ref) => stableEvidenceRefs.has(ref) || !local.sourceRefs.includes(ref),
+      );
+      const fullTrace = payload.fullTrace ?? null;
+      let traceEvidence: unknown = fullTrace;
+      if (local !== undefined && fullTrace !== null) {
+        const isV2Trace = (trace: FullTracePayload | FullTracePayloadV2): trace is FullTracePayloadV2 => Object.hasOwn(trace, 'sourcePainId');
+        if (isV2Trace(fullTrace)) {
+          if (fullTrace.sourcePainId === local.painId) {
+            const { capturedAt: _capturedAt, ...rest } = fullTrace;
+            traceEvidence = { ...rest, sourcePainId: '<replay-local>', ambiguityNotes: notes(rest.ambiguityNotes) };
+          }
+        } else if (fullTrace.painContext.painId === local.painId) {
+          traceEvidence = { ...fullTrace, painContext: { ...fullTrace.painContext, painId: '<replay-local>' } };
+        }
+      }
+      const anchor = payload.triggerBoundaryAnchor;
+      // CLI replay ingress independently stamps its acceptance wall clock.
+      // Retain actual source-bound earlier time, session and native ordinal.
+      const localAcceptanceTime = local !== undefined && anchor?.triggeredAt !== undefined
+        && Date.parse(anchor.triggeredAt) >= local.mintedAt;
+      const anchorEvidence = localAcceptanceTime
+        ? { sessionId: anchor?.sessionId, maxTurnIndex: anchor?.maxTurnIndex ?? null }
+        : anchor ?? null;
+      return {
+        diagnosisTarget: evidenceTarget && local !== undefined && evidenceTarget.painId === local.painId
+          ? { ...evidenceTarget, painId: '<replay-local>' } : evidenceTarget,
+        conversationWindow: payload.conversationWindow,
+        sourceRefs,
+        ambiguityNotes: notes(payload.ambiguityNotes ?? []),
+        fullTrace: traceEvidence,
+        decisionChainEvidence: payload.decisionChainEvidence ?? null,
+        triggerBoundaryAnchor: anchorEvidence,
+      };
+    };
+    this.invocations.set(context, {
+      message, payload: promptInput.context,
+      timePointProjectionDigest: digest(evidence(context.painPayload)),
+      sharedEvidenceDigest: digest(evidence(promptInput.context)),
+      finalRequestDigest: digest(request),
+      truncationWarnings: promptInput.truncationWarnings ?? [],
     });
+    return this.runtimeAdapter.startRun(request);
   }
 
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
@@ -550,8 +622,9 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     if (!entry) return undefined;
     const { message } = entry;
     try {
-      const parsed = JSON.parse(message) as Record<string, unknown>;
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const parsed: unknown = JSON.parse(message);
+      const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+      if (isRecord(parsed)) {
         const seen = new Set<string>();
         const orderedEvidenceIds: string[] = [];
         const refs = Array.isArray(parsed.sourceRefs) ? parsed.sourceRefs : [];
@@ -561,8 +634,8 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
             orderedEvidenceIds.push(ref);
           }
         }
-        const ctxRefs = parsed.context && typeof parsed.context === 'object' && Array.isArray((parsed.context as Record<string, unknown>).sourceRefs)
-          ? ((parsed.context as Record<string, unknown>).sourceRefs as unknown[])
+        const ctxRefs = isRecord(parsed.context) && Array.isArray(parsed.context.sourceRefs)
+          ? parsed.context.sourceRefs
           : [];
         for (const ref of ctxRefs) {
           if (typeof ref === 'string' && ref.length > 0 && !seen.has(ref)) {
@@ -571,10 +644,10 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
           }
         }
         const notes = Array.isArray(entry.payload.ambiguityNotes) ? entry.payload.ambiguityNotes : [];
-        const exclusionReasons = notes.filter((n) => typeof n === 'string' && (n.includes('truncat') || n.includes('excluded') || n.includes('boundary')));
+        const exclusionReasons = [...new Set([...notes.filter((n) => typeof n === 'string' && (n.includes('truncat') || n.includes('excluded') || n.includes('boundary'))), ...(entry.truncationWarnings ?? [])])];
         const requestDigest = `sha256:${createHash('sha256').update(message, 'utf8').digest('hex')}`;
         const agentId = typeof this.resolvedOptions.agentId === 'string' ? this.resolvedOptions.agentId : null;
-        const targetAnchor = (context.painPayload.diagnosisTarget as { triggerBoundaryAnchor?: unknown } | undefined)?.triggerBoundaryAnchor;
+        const targetAnchor = entry.payload.triggerBoundaryAnchor;
         return JSON.stringify({
           ...parsed,
           orderedEvidenceIds,
@@ -584,6 +657,9 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
           templateVersion: null,
           ...(targetAnchor !== undefined ? { triggerBoundaryAnchor: targetAnchor } : {}),
           requestDigest,
+          timePointProjectionDigest: entry.timePointProjectionDigest,
+          sharedEvidenceDigest: entry.sharedEvidenceDigest,
+          finalRequestDigest: entry.finalRequestDigest,
         });
       }
     } catch {

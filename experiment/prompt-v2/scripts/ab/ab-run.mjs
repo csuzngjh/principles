@@ -39,7 +39,7 @@ import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
   runDir, plannedArmOrder, materializeWorkspace, childEnv, sha256, sha256File,
   unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation, manifestIdentity, executionIdentity, assertRunIdentity,
-  writeJsonFileSyncAtomic, readJsonFileRetrying, computeFourWayDigests,
+  writeJsonFileSyncAtomic, readJsonFileRetrying, computeFourWayDigests, assertSharedEvidenceParity,
 } from './ab-lib.mjs';
 // SPEC-PD-LAB-CORE-10 v0.3 §6.2: the canonical budget ledger engine lives in
 // core (same implementation the pd-cli child attaches to); the lab-side
@@ -61,7 +61,7 @@ function parsePositiveIntFlag(flag, raw) {
 }
 
 function parseArgs(argv) {
-  const out = { samples: null, arms: null, shardId: 'solo', maxFormationLoops: 24, reps: null, formationDepth: null };
+  const out = { samples: null, arms: null, shardId: 'solo', maxFormationLoops: 24, reps: null, formationDepth: null, requireRequestDigests: false };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--run-id') out.runId = argv[++i];
@@ -71,6 +71,7 @@ function parseArgs(argv) {
     else if (a === '--max-formation-loops') out.maxFormationLoops = parsePositiveIntFlag('--max-formation-loops', argv[++i]);
     else if (a === '--reps') out.reps = parsePositiveIntFlag('--reps', argv[++i]);
     else if (a === '--formation-depth') out.formationDepth = parsePositiveIntFlag('--formation-depth', argv[++i]);
+    else if (a === '--require-request-digests') out.requireRequestDigests = true;
     else if (a !== '--config' && !(i > 0 && argv[i - 1] === '--config')) throw new Error(`unknown arg: ${a}`);
   }
   if (!out.runId) throw new Error('--run-id is required');
@@ -363,6 +364,9 @@ function unitIdentity(sample, arm, rep) {
   return { unit, ws, unitDigest, repPath, prior, matches };
 }
 
+// Reused completed records are immutable, even when their counterpart
+// produces its first receipt on a later invocation.
+const reusedCompletedRecords = new WeakSet();
 async function runSampleArm(sample, arm, rep) {
   const { unit, ws, unitDigest, repPath, prior, matches } = unitIdentity(sample, arm, rep);
   if (prior?.unitDigest && !matches) throw new Error('UNIT_IDENTITY_MISMATCH: use a new run id');
@@ -433,7 +437,10 @@ async function runSampleArm(sample, arm, rep) {
           {nextAction:'the unit saw or produced later information — exclude it from the prospective analysis and investigate the snapshot'});
       }
     }
-    if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
+    if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) {
+      reusedCompletedRecords.add(prior);
+      return prior;
+    }
     archivePrior();
     // 1) Ingress (resume reuses the ingressed task — never re-records the pain).
     let newTaskId = resumedTaskId;
@@ -532,23 +539,6 @@ async function runSampleArm(sample, arm, rep) {
     if (!resumedTaskId) fs.writeFileSync(taskProof, JSON.stringify({unitDigest,taskId:newTaskId}));
     else record.ingress = prior.ingress;
 
-    // Dataset v0.2 S4 (§5.2): persist per-unit four-way digests right after
-    // context/ingress materialization and BEFORE the model-facing diagnose run.
-    record.fourWayDigests = computeFourWayDigests({
-      rawSource: { snapshot: cfg.snapshot, sampleId: sample.experimentPainId },
-      timePointProjection: {
-        cutoff: sample.timePoint?.cutoff ?? null,
-        derivedConfigSha256: materialized.configSha256,
-        workspaceIsolation: record.workspaceIsolation ?? null,
-      },
-      sharedEvidence: {
-        datasetSha256: cfg.dataset.sha256,
-        sampleId: sample.experimentPainId,
-        ingress: record.ingress ?? null,
-      },
-      finalRequest: { arm, rep, taskId: newTaskId, unitDigest },
-    });
-
     // 2) Diagnosis chain with lease-reaper CAS + one lease_conflict retry.
     // Recovery fix 2026-11-22 (intent ON/OFF pilot): `pain record` runs the
     // WHOLE diagnosis chain inline (internalization_auto_consumer). When the
@@ -631,6 +621,31 @@ async function runSampleArm(sample, arm, rep) {
         }
       }
     }
+    // Use the Stage A runner's actual persisted invocation receipts. A
+    // missing receipt remains unevaluated, never a fabricated matching digest.
+    const evidenceDb = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
+    try {
+      const fields = evidenceDb.prepare('PRAGMA table_info(runs)').all().map((row) => row.name);
+      const runs = fields.includes('input_payload') ? evidenceDb.prepare(
+        fields.includes('attempt_number')
+          ? 'SELECT run_id, input_payload FROM runs WHERE task_id = ? ORDER BY attempt_number ASC, run_id ASC'
+          : 'SELECT run_id, input_payload FROM runs WHERE task_id = ? ORDER BY run_id ASC',
+      ).all(`diag_rootcause-${newTaskId}`) : [];
+      const validDigest = (v) => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/.test(v);
+      record.requestEvidenceReceipts = runs.flatMap((run) => {
+        let payload;
+        try { payload = JSON.parse(run.input_payload); } catch { return []; }
+        if (!payload || !['timePointProjectionDigest', 'sharedEvidenceDigest', 'finalRequestDigest'].every((key) => validDigest(payload[key]))) return [];
+        return [{ runId: run.run_id, timePointProjectionDigest: payload.timePointProjectionDigest,
+          sharedEvidenceDigest: payload.sharedEvidenceDigest, finalRequestDigest: payload.finalRequestDigest }];
+      });
+      if (record.requestEvidenceReceipts.length > 0 && record.requestEvidenceReceipts.length === runs.length) {
+        const rawSourceDigest = computeFourWayDigests({rawSource: { snapshotSha256: cfg.snapshot.sha256, sample }}).rawSourceDigest;
+        record.fourWayDigests = { rawSourceDigest, ...record.requestEvidenceReceipts.at(-1) };
+      } else {
+        record.requestEvidenceStatus = 'NOT_EVALUATED';
+      }
+    } finally { evidenceDb.close(); }
     log('diagnose-run', { code: diag.code, stdoutTail: diag.stdout.slice(-5000), stderrTail: diag.stderr.slice(-2000) });
     if (diag.code !== 0) {
       // PRI-1222: diagnose exits 1 when intake refused a candidate even though
@@ -875,11 +890,47 @@ async function runSampleArm(sample, arm, rep) {
     if (globalIndex === undefined) throw new Error(`sample ${sample.experimentPainId} not present in the full dataset samples list`);
     for (const rep of repsFor(sample.experimentPainId)) {
       const order = plannedArmOrder(dataset,sample,rep,args.runId,arms);
+      const pair = [];
       for (const arm of order) {
         if (!arms.includes(arm)) continue;
         console.log(`[${new Date().toISOString()}] ${sample.experimentPainId} rep${rep} ${arm} (shard ${args.shardId}) …`);
         const r = await runSampleArm(sample, arm, rep);
+        pair.push(r);
         console.log(`  -> ${r.status}${r.errorCategory ? ' (' + r.errorCategory + ')' : ''}`);
+      }
+      if (pair.length === 2) {
+        const receipts = pair.map((r) => r.requestEvidenceReceipts ?? []);
+        let parity = 'NOT_EVALUATED';
+        if (pair.every((r) => r.fourWayDigests)) {
+          try {
+            assertSharedEvidenceParity(pair[0].fourWayDigests, pair[1].fourWayDigests);
+            if (receipts.some((list) => list.some((r) => r.sharedEvidenceDigest !== list[0].sharedEvidenceDigest))) {
+              throw new Error('SHARED_EVIDENCE_MISMATCH: evidence differed within retry attempts');
+            }
+            parity = 'MATCHED';
+          } catch { parity = 'MISMATCH'; }
+        }
+        const blockedParity = parity === 'MISMATCH'
+          || ((args.requireRequestDigests || cfg.qualification) && parity !== 'MATCHED');
+        manifest.evidenceParity ??= {};
+        manifest.evidenceParity[`${sample.experimentPainId}:${rep}`] = {
+          status: parity,
+          arms: Object.fromEntries(pair.map((r) => [r.arm, r.fourWayDigests ?? null])),
+        };
+        writeJsonFileSyncAtomic(manifestPath, manifest);
+        for (const r of pair) {
+          if (reusedCompletedRecords.has(r)) continue;
+          r.sharedEvidenceParity = parity;
+          if (blockedParity) {
+            r.statusBeforeEvidenceCheck = r.status;
+            r.status = 'failed';
+            r.errorCategory = 'shared_evidence_parity_failed';
+          }
+          fs.writeFileSync(recordPath(sample.experimentPainId, r.arm, rep), JSON.stringify(r, null, 2) + '\n', 'utf8');
+        }
+        if (blockedParity) {
+          throw new Error(`SHARED_EVIDENCE_${parity}: actual adapter receipt unavailable or differs for ${sample.experimentPainId}`);
+        }
       }
     }
   }

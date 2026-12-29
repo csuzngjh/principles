@@ -173,29 +173,42 @@ export function boundInvocationInputPayload(
     && attemptNumber < maxAttempts;
   if (!isOverBudget && !isIntermediateRetry) return rawPayload;
   let orderedEvidenceIds: string[] | undefined;
+  let exclusionReasons: string[] | undefined;
   let triggerBoundaryAnchor: unknown;
   let requestDigest: string | undefined;
+  let timePointProjectionDigest: string | undefined;
+  let sharedEvidenceDigest: string | undefined;
+  let finalRequestDigest: string | undefined;
   try {
-    const parsed = JSON.parse(rawPayload) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(rawPayload);
+    const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!isRecord(parsed)) throw new Error('run input metadata is not an object');
     const {
       orderedEvidenceIds: parsedOrderedEvidenceIds,
+      exclusionReasons: parsedExclusionReasons,
       triggerBoundaryAnchor: parsedTriggerBoundaryAnchor,
       requestDigest: parsedRequestDigest,
+      timePointProjectionDigest: parsedTimePointProjectionDigest,
+      sharedEvidenceDigest: parsedSharedEvidenceDigest,
+      finalRequestDigest: parsedFinalRequestDigest,
     } = parsed;
     if (Array.isArray(parsedOrderedEvidenceIds)) {
       orderedEvidenceIds = parsedOrderedEvidenceIds.filter((id): id is string => typeof id === 'string');
     }
+    if (Array.isArray(parsedExclusionReasons)) exclusionReasons = parsedExclusionReasons.filter((r): r is string => typeof r === 'string');
     if (parsedTriggerBoundaryAnchor !== undefined) {
       triggerBoundaryAnchor = parsedTriggerBoundaryAnchor;
     }
-    if (typeof parsedRequestDigest === 'string' && parsedRequestDigest.length > 0) {
-      requestDigest = parsedRequestDigest;
-    }
+    const isDigest = (v: unknown): v is string => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/u.test(v);
+    if (isDigest(parsedRequestDigest)) requestDigest = parsedRequestDigest;
+    if (isDigest(parsedTimePointProjectionDigest)) timePointProjectionDigest = parsedTimePointProjectionDigest;
+    if (isDigest(parsedSharedEvidenceDigest)) sharedEvidenceDigest = parsedSharedEvidenceDigest;
+    if (isDigest(parsedFinalRequestDigest)) finalRequestDigest = parsedFinalRequestDigest;
   } catch {
     // Non-JSON payload degrades cleanly with digest only.
   }
   const reason = isOverBudget ? 'input_payload_exceeds_256kib' : 'intermediate_retry_body_omitted';
-  return JSON.stringify({
+  const metadata = {
     schemaVersion: 'pd-run-input-degraded.v1',
     degraded: true,
     reason,
@@ -207,9 +220,21 @@ export function boundInvocationInputPayload(
     maxBytes: MAX_RUN_INPUT_PAYLOAD_BYTES,
     degradedRawPayloadDigest,
     ...(requestDigest !== undefined ? { requestDigest } : {}),
+    ...(timePointProjectionDigest !== undefined ? { timePointProjectionDigest } : {}),
+    ...(sharedEvidenceDigest !== undefined ? { sharedEvidenceDigest } : {}),
+    ...(finalRequestDigest !== undefined ? { finalRequestDigest } : {}),
     ...(orderedEvidenceIds !== undefined ? { orderedEvidenceIds } : {}),
+    ...(exclusionReasons !== undefined ? { exclusionReasons } : {}),
     ...(triggerBoundaryAnchor !== undefined ? { triggerBoundaryAnchor } : {}),
-  });
+  };
+  const encoded = JSON.stringify(metadata);
+  if (Buffer.byteLength(encoded, 'utf8') <= MAX_RUN_INPUT_PAYLOAD_BYTES) return encoded;
+  // A pathological evidence-id list or anchor may itself exceed the cap.
+  // Do not silently truncate IDs or claim they are complete.
+  const { orderedEvidenceIds: omittedIds, triggerBoundaryAnchor: omittedAnchor, exclusionReasons: omittedReasons, ...bounded } = metadata;
+  return JSON.stringify({ ...bounded, evidenceMetadataOmitted: true,
+    orderedEvidenceIdsOmitted: omittedIds !== undefined, triggerBoundaryAnchorOmitted: omittedAnchor !== undefined,
+    exclusionReasonsOmitted: omittedReasons !== undefined });
 }
 
 export abstract class BasePeerRunner<TContext extends { contextHash: string }, TOutput, TWait extends 'waiting' = never> {

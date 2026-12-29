@@ -467,6 +467,12 @@ export const DiagnosticianContextPayloadSchema = Type.Object({
   workspaceDir: Type.String({ minLength: 1 }),
   sourceRefs: Type.Array(Type.String({ minLength: 1 })),
   diagnosisTarget: DiagnosisTargetSchema,
+  /** Validated t2 boundary actually applied to the fallback trajectory read; audit-only. */
+  triggerBoundaryAnchor: Type.Optional(Type.Object({
+    sessionId: Type.String({ minLength: 1 }),
+    triggeredAt: Type.Optional(Type.String({ minLength: 1 })),
+    maxTurnIndex: Type.Optional(Type.Integer({ minimum: 0 })),
+  })),
   conversationWindow: Type.Array(HistoryQueryEntrySchema),
   ambiguityNotes: Type.Optional(Type.Array(Type.String())),
   fullTrace: Type.Optional(Type.Union([FullTracePayloadSchema, FullTracePayloadV2SchemaImport, Type.Null()])),

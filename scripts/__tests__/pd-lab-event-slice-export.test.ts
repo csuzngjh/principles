@@ -130,6 +130,7 @@ function createFixtureWorkspace(rootDir: string) {
       decisionId: "d6-test-20261229",
       decidedBy: "owner-test",
       decidedAt: "2026-12-29T00:00:00.000Z",
+      effectiveAt: "2026-12-29T00:00:00.000Z",
       expiresAt: D6_EXPIRES,
     }),
     "utf8",
@@ -146,7 +147,7 @@ function createFixtureWorkspace(rootDir: string) {
   );
 
   const outRoot = path.join(rootDir, "slices");
-  return { workspaceDir, outRoot, d6DecisionPath, revocationsPath };
+  return { workspaceDir, outRoot, d6DecisionPath, revocationsPath, minFreeBytes: 0 };
 }
 
 describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
@@ -296,6 +297,30 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
     ).toThrow(/slice_quota_exceeded/);
   });
 
+  it("checks quota after staged writes, rejects future D6, and prunes expired versions before refusing a new export", () => {
+    const fx = createFixtureWorkspace(tempDir);
+    expect(() => exportEventSlice({ ...fx, maxBytes: 1, now: FIXED_NOW })).toThrow(/slice_quota_exceeded/);
+    expect(fs.existsSync(path.join(fx.outRoot, "current.json"))).toBe(false);
+    expect(fs.readdirSync(path.join(fx.outRoot, ".staging"))).toEqual([]);
+    const d6 = JSON.parse(fs.readFileSync(fx.d6DecisionPath, "utf8"));
+    fs.writeFileSync(fx.d6DecisionPath, JSON.stringify({ ...d6, effectiveAt: "2027-01-01T00:00:00Z" }));
+    expect(() => exportEventSlice({ ...fx, now: FIXED_NOW })).toThrow(/d6_decision_not_effective/);
+    for (const withdrawal of [{ withdrawnAt: "2026-12-29T05:00:00Z" }, { withdrawalRef: "synthetic-revocation" }]) {
+      fs.writeFileSync(fx.d6DecisionPath, JSON.stringify({ ...d6, ...withdrawal }));
+      expect(() => exportEventSlice({ ...fx, now: FIXED_NOW })).toThrow(/d6_decision_invalid/);
+    }
+    fs.writeFileSync(fx.d6DecisionPath, JSON.stringify(d6));
+    const first = exportEventSlice({ ...fx, datasetVersion: "v-replay", now: FIXED_NOW });
+    const replay = exportEventSlice({ ...fx, datasetVersion: "v-replay", now: new Date(FIXED_NOW.getTime() + 1000) });
+    expect(replay.expiresAt).toBe(first.expiresAt);
+    expect(replay.datasetSha256).toBe(first.datasetSha256);
+    expect(replay.semanticDigest).toBe(first.semanticDigest);
+    expect(fs.readdirSync(path.join(fx.outRoot, "versions"))).toEqual(["v-replay"]);
+    expect(() => exportEventSlice({ ...fx, now: new Date("2027-03-02T00:00:00Z") })).toThrow(/d6_decision_expired/);
+    expect(fs.existsSync(path.join(fx.outRoot, "versions", "v-replay"))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(fx.outRoot, "current.json"), "utf8")).activeVersion).toBeNull();
+  });
+
   it("B4/B5/M6/M7: exports state.db + blobs, truncates multi-pain & control sessions, fails closed on version conflict, and binds byte-exact datasetSha256 for lab:probe", () => {
     const fx = createFixtureWorkspace(tempDir);
     const trajPath = path.join(fx.workspaceDir, ".state", "trajectory.db");
@@ -306,6 +331,11 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
     const traj = new Database(trajPath);
     try {
       traj.prepare("UPDATE user_turns SET blob_ref = ? WHERE id = 1").run("turn-blob-1.txt");
+      traj.exec("DELETE FROM pain_events WHERE id > 2");
+      traj.prepare("INSERT INTO sessions VALUES (?, ?, ?)").run("sess_distinct", "2026-12-21T00:00:00Z", "2026-12-21T00:30:00Z");
+      traj.prepare("INSERT INTO pain_events (id,session_id,source,score,reason,host_kind,created_at) VALUES (?,?,?,?,?,?,?)").run(3, "sess_distinct", "manual", 0.8, "independent sample", "openclaw", "2026-12-21T00:05:01.000Z");
+      traj.prepare("INSERT INTO user_turns (id,session_id,turn_index,raw_text,created_at) VALUES (?,?,?,?,?)").run(102, "sess_distinct", 0, "boundary equal", "2026-12-21T00:05:01Z");
+      traj.prepare("INSERT INTO user_turns (id,session_id,turn_index,raw_text,created_at) VALUES (?,?,?,?,?)").run(103, "sess_distinct", 1, "after boundary", "2026-12-21T00:05:01.001Z");
       traj.prepare(
         "INSERT INTO user_turns (id, session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?, ?)",
       ).run(99, "sess_repeat_1", 5, "future-between-pains", "2026-12-20T00:05:10Z");
@@ -369,6 +399,8 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
       expect(uIds).toContain(100);
       expect(uIds).not.toContain(99);
       expect(uIds).not.toContain(101);
+      expect(uIds).toContain(102);
+      expect(uIds).not.toContain(103);
     } finally {
       exportedTraj.close();
     }
@@ -383,55 +415,55 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
     }
     expect(fs.existsSync(path.join(versionDir, "blobs", "turn-blob-1.txt"))).toBe(true);
 
-    const probeD6Path = path.join(tempDir, "probe-d6.json");
-    fs.writeFileSync(
-      probeD6Path,
-      JSON.stringify({
-        kind: "owner-decision",
-        scope: "d6",
-        approved: true,
-        decisionId: "d6-probe-20261229",
-        decidedBy: "owner-test",
-        decidedAt: "2026-12-29T00:00:00.000Z",
-        effectiveAt: "2026-12-29T00:00:00.000Z",
-        expiresAt: D6_EXPIRES,
-        purpose: "phase1_audit",
-        approvalEvidence: "owner-decision-register#test",
-        parameters: {
-          datasetSha256: actualDatasetSha,
-          sampleRange: "all",
-          storageScope: "local_slice",
-          dataSource: "workspace_slice",
-          retentionDays: 30,
-        },
-      }),
-      "utf8",
-    );
-    const probeReportPath = path.join(tempDir, "probe-report.json");
-    const probeRun = spawnSync(
+    const dataset = JSON.parse(datasetBytes.toString("utf8"));
+    expect(dataset.samples.map((sample: { experimentPainId: string }) => sample.experimentPainId)).toEqual(["case_pain_1", "case_pain_2", "case_pain_3"]);
+    expect(sourceGroups.groups.case_pain_1).toBe(sourceGroups.groups.case_pain_2);
+    expect(sourceGroups.groups.case_pain_1).not.toBe(sourceGroups.groups.case_pain_3);
+    const probe = (datasetFile: string, groupsFile: string, reportDir: string) => spawnSync(
       process.execPath,
-      [
-        ADMISSION_PROBE_CLI,
-        "--dataset",
-        path.join(versionDir, "dataset.json"),
-        "--source-groups",
-        path.join(versionDir, "source-groups.json"),
-        "--d6-decision",
-        probeD6Path,
-        "--revocations",
-        fx.revocationsPath,
-        "--purpose",
-        "phase1_audit",
-        "--now",
-        FIXED_NOW.toISOString(),
-        "--out",
-        probeReportPath,
-      ],
+      [ADMISSION_PROBE_CLI, "--fixture", "--dataset", datasetFile,
+        "--snapshot", versionDir, "--verify-source-groups", groupsFile, "--out", reportDir],
       { encoding: "utf8" },
     );
-    const combinedProbeOutput = `${probeRun.stdout}\n${probeRun.stderr}`;
-    expect(combinedProbeOutput).not.toMatch(/datasetSha256 mismatch|does not match the dataset being probed/i);
+    const datasetPath = path.join(versionDir, "dataset.json");
+    const groupsPath = path.join(versionDir, "source-groups.json");
+    const probeReportPath = path.join(tempDir, "probe-report");
+    const probeRun = probe(datasetPath, groupsPath, probeReportPath);
+    expect(probeRun.status, probeRun.stdout + probeRun.stderr).toBe(0);
+    const report = JSON.parse(fs.readFileSync(path.join(probeReportPath, "admission-report.json"), "utf8"));
+    const probeSummary = JSON.parse(probeRun.stdout.trim());
+    expect(report.dataset.sampleCount).toBe(3);
+    expect(probeSummary.invalidPlanCount).toBe(0);
+    expect(probeSummary.sourceGroupCount).toBe(2);
+    expect(probeSummary.fidelityMode).toBe("DB_ONLY");
+    expect(report.probe.fixtureMode).toBe(true);
 
+    const badDataset = path.join(tempDir, "bad-dataset.json");
+    delete dataset.samples[0].painEvent;
+    fs.writeFileSync(badDataset, JSON.stringify(dataset));
+    const badReportPath = path.join(tempDir, "bad-report");
+    const badProbe = probe(badDataset, groupsPath, badReportPath);
+    expect(badProbe.status).not.toBe(0);
+    expect(badProbe.stdout + badProbe.stderr).toContain("dataset_invalid_structure");
+    expect(fs.existsSync(path.join(badReportPath, "admission-report.json"))).toBe(false);
+
+    const badGroups = path.join(tempDir, "bad-groups.json");
+    delete sourceGroups.rationales[sourceGroups.groups.case_pain_1];
+    fs.writeFileSync(badGroups, JSON.stringify(sourceGroups));
+    const invalidGroupProbe = probe(datasetPath, badGroups, path.join(tempDir, "bad-groups-report"));
+    expect(invalidGroupProbe.status, invalidGroupProbe.stdout + invalidGroupProbe.stderr).toBe(3);
+    expect(JSON.parse(invalidGroupProbe.stdout.trim()).invalidPlanCount).toBeGreaterThan(0);
+    expect(JSON.parse(fs.readFileSync(path.join(tempDir, "bad-groups-report", "admission-report.json"), "utf8")).invalidPlan.map((r: { code: string }) => r.code)).toContain("GROUP_WITHOUT_RATIONALE");
+    delete sourceGroups.groups.case_pain_3;
+    fs.writeFileSync(badGroups, JSON.stringify(sourceGroups));
+    const unmappedReport = path.join(tempDir, "unmapped-report");
+    expect(probe(datasetPath, badGroups, unmappedReport).status).toBe(3);
+    expect(JSON.parse(fs.readFileSync(path.join(unmappedReport, "admission-report.json"), "utf8")).invalidPlan.map((r: { code: string }) => r.code)).toContain("CASE_UNMAPPED");
+
+    const sessionMut = new Database(trajPath);
+    sessionMut.prepare("UPDATE sessions SET updated_at=? WHERE session_id=?").run("2026-12-20T00:31:00Z", "sess_repeat_1");
+    sessionMut.close();
+    expect(() => exportEventSlice({ ...fx, datasetVersion: "v-full-check", controlRate: 1, now: FIXED_NOW })).toThrow(/immutable_version_conflict/);
     const trajMut = new Database(trajPath);
     try {
       trajMut.prepare("UPDATE user_turns SET raw_text = ? WHERE id = 1").run("mutated-turn-content");

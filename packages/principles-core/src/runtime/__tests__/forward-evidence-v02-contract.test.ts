@@ -6,18 +6,15 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import {
-  closeObservationOpportunity as publicCloseObservationOpportunity,
-  linkPainToOpportunity as publicLinkPainToOpportunity,
   markTurnCloseObserved,
   recordObservationOpportunity,
 } from '../forward-evidence-public.js';
+import { closeObservationOpportunity, linkPainToOpportunity } from '../forward-evidence.js';
+import * as publicForwardEvidence from '../forward-evidence-public.js';
 import {
-  formatForwardObservationAuthorizationFixture,
   formatForwardObservationAuthorizationWithCloseRules,
 } from '../forward-observation-scope.js';
-import {
-  forwardObservationCloseRuleApproved as publicForwardObservationCloseRuleApproved,
-} from '../forward-observation-scope-public.js';
+import * as publicForwardObservationScope from '../forward-observation-scope-public.js';
 import {
   boundInvocationInputPayload,
   MAX_FULL_INPUT_PAYLOAD_ATTEMPTS,
@@ -27,9 +24,9 @@ import { buildDiagnosticJson } from '../pain-signal-ingress-helpers.js';
 import { DiagRootCauseRunner } from '../internalization/diag-rootcause-runner.js';
 import { SqliteContextAssembler } from '../store/context/sqlite-context-assembler.js';
 import type { TaskRecord } from '../task-status.js';
-import type { TaskStore } from '../store/task-store.js';
-import type { HistoryQuery } from '../store/history-query.js';
-import type { RunStore } from '../store/run-store.js';
+import type { TaskStore } from '../store/task/task-store.js';
+import type { HistoryQuery } from '../store/history/history-query.js';
+import type { RunStore } from '../store/run/run-store.js';
 import type { TrajectoryTurnReader } from '../store/context/trajectory-turn-reader.js';
 
 const forwardFixtureNonce = process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE ?? 'pri1333-v02-fixture-nonce-012345';
@@ -52,10 +49,10 @@ function getOpportunityRow(database: Database.Database, opportunityId: string): 
 }
 
 describe('forward evidence v0.2 contracts (S1)', () => {
-  it('re-exports linkPainToOpportunity, closeObservationOpportunity, and forwardObservationCloseRuleApproved from public barrels', () => {
-    expect(typeof publicLinkPainToOpportunity).toBe('function');
-    expect(typeof publicCloseObservationOpportunity).toBe('function');
-    expect(typeof publicForwardObservationCloseRuleApproved).toBe('function');
+  it('keeps internal-only lifecycle helpers off the frozen public barrels', () => {
+    expect(publicForwardEvidence).not.toHaveProperty('linkPainToOpportunity');
+    expect(publicForwardEvidence).not.toHaveProperty('closeObservationOpportunity');
+    expect(publicForwardObservationScope).not.toHaveProperty('forwardObservationCloseRuleApproved');
   });
 
   it('TC-02: fails closed on missing, empty, or cross-session/cross-host canonical_pain_id and links exact same-host/session match', () => {
@@ -92,15 +89,15 @@ describe('forward evidence v0.2 contracts (S1)', () => {
          VALUES (?, ?, 'user_correction', 90, 'exact match', ?, '2026-01-01T00:00:04.000Z')`,
       ).run('sess-alpha', 'openclaw', 'pain-exact-match');
 
-      expect(publicLinkPainToOpportunity(database, { ...identity, painReference: '' })).toEqual({ status: 'not_linkable' });
-      expect(publicLinkPainToOpportunity(database, { ...identity, painReference: '   ' })).toEqual({ status: 'not_linkable' });
-      expect(publicLinkPainToOpportunity(database, { ...identity, painReference: 'pain-does-not-exist' })).toEqual({ status: 'not_linkable' });
-      expect(publicLinkPainToOpportunity(database, { ...identity, painReference: 'pain-cross-session' })).toEqual({ status: 'not_linkable' });
-      expect(publicLinkPainToOpportunity(database, { ...identity, painReference: 'pain-cross-host' })).toEqual({ status: 'not_linkable' });
+      expect(linkPainToOpportunity(database, { ...identity, painReference: '' })).toEqual({ status: 'not_linkable' });
+      expect(linkPainToOpportunity(database, { ...identity, painReference: '   ' })).toEqual({ status: 'not_linkable' });
+      expect(linkPainToOpportunity(database, { ...identity, painReference: 'pain-does-not-exist' })).toEqual({ status: 'not_linkable' });
+      expect(linkPainToOpportunity(database, { ...identity, painReference: 'pain-cross-session' })).toEqual({ status: 'not_linkable' });
+      expect(linkPainToOpportunity(database, { ...identity, painReference: 'pain-cross-host' })).toEqual({ status: 'not_linkable' });
 
       expect(getOpportunityRow(database, opp.opportunityId).pain_state).not.toBe('pain_linked_exact');
 
-      expect(publicLinkPainToOpportunity(database, {
+      expect(linkPainToOpportunity(database, {
         ...identity,
         painReference: 'pain-exact-match',
         linkedAt: '2026-01-01T00:00:05.000Z',
@@ -163,7 +160,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
       expect(getOpportunityRow(database, opp.opportunityId).close_state).toBe('INDETERMINATE');
       expect(getOpportunityRow(database, opp.opportunityId).close_evidence_kind).toBe('openclaw_stop_candidate');
 
-      const closeResult = publicCloseObservationOpportunity(database, {
+      const closeResult = closeObservationOpportunity(database, {
         ...identity,
         closeEvidenceKind: 'openclaw_stop_candidate',
         closedAt: '2026-01-01T00:00:03.000Z',
@@ -213,7 +210,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
     // Oversized payload (>256 KiB) always degrades even on attempt 1.
     const oversizedPayload = JSON.stringify({
       orderedEvidenceIds: ['ev-big'],
-      requestDigest: 'sha256:orig-req',
+      requestDigest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       blob: 'x'.repeat(MAX_RUN_INPUT_PAYLOAD_BYTES + 1024),
     });
     const oversizedDigest = `sha256:${createHash('sha256').update(oversizedPayload, 'utf8').digest('hex')}`;
@@ -225,7 +222,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
       attemptNumber: 1,
       maxBytes: MAX_RUN_INPUT_PAYLOAD_BYTES,
       degradedRawPayloadDigest: oversizedDigest,
-      requestDigest: 'sha256:orig-req',
+      requestDigest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       orderedEvidenceIds: ['ev-big'],
     });
   });
@@ -234,6 +231,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
     const raw = buildDiagnosticJson(
       {
         painId: 'pain-anchor-1',
+        painType: 'user_frustration',
         source: 'user_correction',
         reason: 'anchor persistence test',
         sessionId: 'sess-anchor-1',
@@ -257,7 +255,7 @@ describe('forward evidence v0.2 contracts (S1)', () => {
       {
         stateManager: {} as never,
         runtimeAdapter: {} as never,
-        eventEmitter: { emitTelemetry() {} } as never,
+        eventEmitter: { emitTelemetry: () => undefined },
         artifactStore: {} as never,
         validator: {} as never,
         contextAssembler: {} as never,
@@ -270,14 +268,16 @@ describe('forward evidence v0.2 contracts (S1)', () => {
       contextRefs: ['ref-1'],
       painPayload: {
         ambiguityNotes: ['trigger_boundary_excluded:2 turns'],
+        triggerBoundaryAnchor: anchor,
         diagnosisTarget: { triggerBoundaryAnchor: anchor },
       },
     };
     const message = JSON.stringify({ sourceRefs: ['ref-1'], context: { sourceRefs: ['ref-2'] }, prompt: 'diagnose' });
-    (runner as unknown as { invocations: WeakMap<object, unknown> }).invocations.set(ctx, { message, payload: ctx.painPayload });
+    (runner as unknown as { invocations: WeakMap<object, unknown> }).invocations.set(ctx, { message, payload: ctx.painPayload, truncationWarnings: [] });
     const payloadStr = (runner as unknown as { getInvocationInputPayload(c: unknown): string | undefined }).getInvocationInputPayload(ctx);
     expect(payloadStr).toBeDefined();
-    const parsed = JSON.parse(payloadStr!) as Record<string, unknown>;
+    if (!payloadStr) throw new Error('invocation payload missing');
+    const parsed = JSON.parse(payloadStr) as Record<string, unknown>;
     expect(parsed.orderedEvidenceIds).toEqual(['ref-1', 'ref-2']);
     expect(parsed.exclusionReasons).toEqual(['trigger_boundary_excluded:2 turns']);
     expect(parsed.agentId).toBe('main');
@@ -398,7 +398,8 @@ describe('forward evidence v0.2 contracts (S1)', () => {
     expect(texts).not.toContain('after-triggered-at-user');
     expect(texts).not.toContain('after-triggered-at-assistant');
 
-    expect(payload.ambiguityNotes.some((note) => note.startsWith('trigger_boundary_excluded:'))).toBe(true);
-    expect(payload.ambiguityNotes.some((note) => note.includes('trigger_boundary_excluded:3'))).toBe(true);
+    expect(payload.triggerBoundaryAnchor).toEqual({ sessionId: 'sess-tc01', triggeredAt: '2026-01-01T00:05:00.000Z', maxTurnIndex: 1 });
+    expect(payload.ambiguityNotes?.some((note) => note.startsWith('trigger_boundary_excluded:'))).toBe(true);
+    expect(payload.ambiguityNotes?.some((note) => note.includes('trigger_boundary_excluded:3'))).toBe(true);
   });
 });

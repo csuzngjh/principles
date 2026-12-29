@@ -1363,6 +1363,8 @@ export function loadDataset() {
     throw new Error(`Dataset at ${file} has no samples.`);
   }
   const cfg = currentConfig();
+  verifyOfflineConsumptionBounds({ datasetVersion: dataset.datasetVersion, expectedDatasetVersion: cfg.dataset.expectedVersion });
+  if (cfg.qualification) assertQualificationScopeMatch(cfg.qualification, cfg.requiredPaths);
   const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
   if (cfg.executionProof || projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
     // v0.3 §6.2: fixture-byte offline lock first; the ONLY alternative is a
@@ -2261,18 +2263,24 @@ function canonicalJsonForDigest(value) {
 }
 
 export function assertQualificationScopeMatch(qualificationDoc, declaredRequiredPaths) {
-  if (!qualificationDoc || typeof qualificationDoc !== 'object') {
+  const knownPaths = ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'];
+  const validPaths = (v) => Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && v.every((p) => knownPaths.includes(p));
+  if (!qualificationDoc || typeof qualificationDoc !== 'object' || Array.isArray(qualificationDoc)) {
     throw new Error('QUALIFICATION_SCOPE_MISMATCH: qualification document is missing or invalid [nextAction: re-run lab:qualify]');
   }
-  if (qualificationDoc.status === 'BLOCKED') {
-    throw new Error(`QUALIFICATION_SCOPE_MISMATCH: qualification status is BLOCKED [nextAction: resolve blockedReasons before running]`);
+  if (!['EXPLORATORY_ONLY', 'CONFIRMATORY_READY'].includes(qualificationDoc.status)) {
+    throw new Error(`QUALIFICATION_SCOPE_MISMATCH: qualification status ${JSON.stringify(qualificationDoc.status ?? null)} is not accepted [nextAction: re-run lab:qualify]`);
   }
-  const qualifiedPaths = Array.isArray(qualificationDoc.requiredPaths)
-    ? qualificationDoc.requiredPaths
-    : ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'];
-  const requestedPaths = Array.isArray(declaredRequiredPaths) && declaredRequiredPaths.length > 0
-    ? declaredRequiredPaths
-    : ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'];
+  const qualifiedPaths = qualificationDoc.requiredPaths;
+  const scope = qualificationDoc.qualificationScope;
+  if (!validPaths(qualifiedPaths)
+      || !(scope === 'FULL_THREE_PATH_T6' && qualifiedPaths.length === knownPaths.length
+        || scope === 'PIPELINE_ONLY_EXPLORATORY' && qualifiedPaths.length === 1
+          && qualifiedPaths[0] === 'PIPELINE_REPLAY' && qualificationDoc.status === 'EXPLORATORY_ONLY')) {
+    throw new Error('QUALIFICATION_SCOPE_MISMATCH: invalid qualification scope or path declaration');
+  }
+  const requestedPaths = declaredRequiredPaths === undefined ? knownPaths : declaredRequiredPaths;
+  if (!validPaths(requestedPaths)) throw new Error('QUALIFICATION_SCOPE_MISMATCH: invalid requiredPaths declaration');
   const missing = requestedPaths.filter((p) => !qualifiedPaths.includes(p));
   if (missing.length > 0) {
     throw new Error(
@@ -2281,7 +2289,7 @@ export function assertQualificationScopeMatch(qualificationDoc, declaredRequired
   }
   return {
     ok: true,
-    qualificationScope: qualificationDoc.qualificationScope ?? 'FULL_THREE_PATH_T6',
+    qualificationScope: qualificationDoc.qualificationScope,
     coveredPaths: [...requestedPaths],
   };
 }
