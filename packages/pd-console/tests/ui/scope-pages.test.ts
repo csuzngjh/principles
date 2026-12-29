@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+/**
+ * 采集健康 and 设置 inside the all-hosts scope
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.6 / §3.1.7 / §3.2 / §4.2):
+ * the REAL pages against a stubbed `fetch`. 采集健康 in the all-hosts scope is
+ * one card per workspace — each workspace's three-host health asked of it
+ * alone — and opens one workspace's full page; 设置 views one workspace, says
+ * which one and which hosts share it, and its workspace reads reach that one.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createElement, type ReactNode } from 'react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
+import { SettingsPage } from '../../src/ui/pages/settings/SettingsPage.js';
+import { RequiresTarget } from '../../src/ui/components/scope/requires-target.js';
+import {
+  BINDING_REVISION_HEADER,
+  parseConsoleCatalog,
+  SCOPE_HEADER,
+  WORKSPACE_REF_HEADER,
+  type ConsoleCatalog,
+  type ConsoleTarget,
+} from '../../src/ui/utils/console-target.js';
+import { applyConsoleCatalog, resetConsoleTargetState, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
+
+vi.mock('react-i18next', async (original) => ({
+  ...(await original<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: translate, i18n: { language: 'zh-CN' } }),
+}));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn() }) }));
+
+const translate = (key: string, options?: Record<string, unknown>): string => (options === undefined ? key : `${key}|${JSON.stringify(options)}`);
+
+const REF_A = `ws_${'a'.repeat(24)}`;
+const REF_B = `ws_${'b'.repeat(24)}`;
+const NOW = '2026-12-29T03:00:00.000Z';
+
+function target(workspaceRef: string, name: string, hostKinds: string[]): ConsoleTarget {
+  return {
+    workspaceRef, bindingRevision: `bind_${workspaceRef.slice(3, 5)}-v1`, hostKinds, name,
+    discoveryVerdict: 'authorized', readable: true, writable: true, conflict: false, reason: null, nextAction: null,
+  };
+}
+const ALPHA = target(REF_A, 'alpha', ['codex']);
+/** Shared by two hosts. */
+const BETA = target(REF_B, 'beta', ['openclaw', 'workbuddy']);
+
+function installCatalog(): ConsoleCatalog {
+  const parsed = parseConsoleCatalog({
+    aggregationProtocolVersion: 1, status: 'ready', sampledAt: NOW, bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
+    dispatchablePrefixes: ['/api/health/ingestion', '/api/config', '/api/principles'],
+    allScopeReads: [],
+    targets: [ALPHA, BETA],
+  });
+  if (parsed === null) throw new Error('fixture catalog does not parse');
+  return parsed;
+}
+
+interface Call { url: string; method: string; headers: Record<string, string>; body: unknown }
+
+function installFetch(answer: (call: Call) => Record<string, unknown> | undefined): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://127.0.0.1:3100');
+    const call: Call = { url: `${url.pathname}${url.search}`, method: init?.method ?? 'GET', headers: { ...((init?.headers ?? {}) as Record<string, string>) }, body: init?.body };
+    calls.push(call);
+    const reply = answer(call) ?? { success: false, error: 'not_in_fixture' };
+    const ok = reply.success === true;
+    return { ok, status: ok ? 200 : 500, json: async () => (ok ? reply : { error: reply.error, message: reply.error }) };
+  }));
+  return calls;
+}
+
+const monitored = (ingestionState: 'ENABLED' | 'DISABLED' | 'UNKNOWN', lastSuccessAt: string | null): Record<string, unknown> => ({
+  status: 'monitored',
+  hostFlag: { state: 'ENABLED', source: 'fixture' },
+  ingestionFlag: { state: ingestionState, source: 'fixture' },
+  consent: { state: 'granted' },
+  checkpoints: {
+    total: 1, incompleteTailCount: 0, lagUndetectable: false, truncated: false,
+    sessions: [{ rolloutIdentity: 'rollout-1', byteOffset: 10, lagBytes: 0, incompleteTail: false, lastDegradationReason: null, updatedAt: NOW }],
+    lastDegradation: null, lastSuccessAt, checkpointOffset: 10, lagBytes: 0,
+  },
+  liveOnly: { sessions: [], truncated: false },
+});
+const notWired = { status: 'not_wired', reason: 'transcript_dir_not_found', nextAction: 'check_the_transcript_directory' };
+const health = (ingestion: Record<string, unknown>): Record<string, unknown> => ({ success: true, data: { status: 'ok', snapshot: { generatedAt: NOW, workspace: 'w', ingestion } } });
+/** Alpha collects on two hosts; beta collects on one and has one not wired. */
+const HEALTH_ALPHA = health({ codex: monitored('ENABLED', '2026-12-29T02:00:00.000Z'), workbuddy: monitored('DISABLED', null), openclaw: notWired });
+const HEALTH_BETA = health({ codex: notWired, workbuddy: monitored('ENABLED', '2026-12-29T02:30:00.000Z'), openclaw: monitored('UNKNOWN', null) });
+
+function LocationProbe(): ReactNode {
+  const location = useLocation();
+  return createElement('output', { 'data-testid': 'location' }, `${location.pathname}${location.search}`);
+}
+
+function mount(at: string, element: ReactNode, path = '/ingestion-status'): void {
+  render(createElement(MemoryRouter, { initialEntries: [at] },
+    createElement(LocationProbe),
+    createElement(Routes, null, createElement(Route, { path, element }))));
+}
+
+const scopeOf = (call: Call | undefined): string | undefined => call?.headers[SCOPE_HEADER];
+const addressedTo = (call: Call | undefined): string => call?.headers[WORKSPACE_REF_HEADER] ?? '';
+const cardOf = (workspaceRef: string): HTMLElement => document.querySelector(`[data-testid="ingestion-workspace"][data-workspace="${workspaceRef}"]`) as HTMLElement;
+
+beforeEach(() => {
+  setConsoleScopeMode('aggregate');
+  applyConsoleCatalog(installCatalog());
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  resetConsoleTargetState();
+});
+
+describe('采集健康 across workspaces', () => {
+  it('one card per workspace, each that workspace\'s own three-host health, asked of it alone', async () => {
+    const calls = installFetch((call) => (call.url === '/api/health/ingestion'
+      ? (addressedTo(call) === REF_A ? HEALTH_ALPHA : addressedTo(call) === REF_B ? HEALTH_BETA : undefined)
+      : undefined));
+    await act(async () => { mount('/ingestion-status', createElement(IngestionStatusPage)); });
+    await waitFor(() => { expect(document.querySelectorAll('[data-testid="ingestion-workspace"]')).toHaveLength(2); });
+    // Asked of each workspace on its own, by name and revision — never across.
+    const reads = calls.filter((call) => call.url === '/api/health/ingestion');
+    expect(reads.map((call) => [addressedTo(call), call.headers[BINDING_REVISION_HEADER], scopeOf(call)])).toEqual([[REF_A, 'bind_aa-v1', undefined], [REF_B, 'bind_bb-v1', undefined]]);
+    // Each card says, per host, how that workspace's ingestion is.
+    expect([...cardOf(REF_A).querySelectorAll('[data-testid^="ingestion-host-"]')].map((node) => [node.getAttribute('data-testid'), node.getAttribute('data-state')]))
+      .toEqual([['ingestion-host-codex', 'ENABLED'], ['ingestion-host-workbuddy', 'DISABLED'], ['ingestion-host-openclaw', 'not_wired']]);
+    expect([...cardOf(REF_B).querySelectorAll('[data-testid^="ingestion-host-"]')].map((node) => [node.getAttribute('data-testid'), node.getAttribute('data-state')]))
+      .toEqual([['ingestion-host-codex', 'not_wired'], ['ingestion-host-workbuddy', 'ENABLED'], ['ingestion-host-openclaw', 'UNKNOWN']]);
+    expect(cardOf(REF_A).querySelector('[data-testid="source-chip"]')?.getAttribute('title')).toBe('alpha');
+    // A way into each workspace's own full page.
+    expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-open').getAttribute('href')).toContain(`workspaceRef=${REF_B}`);
+    expect(screen.queryByTestId('read-scope-notice')).toBeNull();
+  });
+
+  it('a workspace that did not answer in time is named — and its card does not say how its hosts are', async () => {
+    installFetch((call) => (call.url === '/api/health/ingestion' && addressedTo(call) === REF_A ? HEALTH_ALPHA : undefined));
+    await act(async () => { mount('/ingestion-status', createElement(IngestionStatusPage)); });
+    const notice = await screen.findByTestId('read-scope-notice');
+    expect([notice.getAttribute('data-ok'), notice.getAttribute('data-total')]).toEqual(['1', '2']);
+    expect(within(notice).getAllByTestId('source-failed').map((node) => [node.getAttribute('data-status'), node.getAttribute('data-reason')]))
+      .toEqual([['error', 'not_in_fixture']]);
+    // Said as unread, with no host line that could read as a state.
+    expect(cardOf(REF_B).getAttribute('data-status')).toBe('error');
+    expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-unread').textContent).toContain('pages.ingestionStatus.unreachable');
+    expect(cardOf(REF_B).querySelector('[data-testid^="ingestion-host-"]')).toBeNull();
+  });
+
+  it('a link naming a workspace opens that workspace\'s full page: it says which one it views and which hosts share it', async () => {
+    const calls = installFetch((call) => (call.url === '/api/health/ingestion' && addressedTo(call) === REF_B ? HEALTH_BETA : undefined));
+    await act(async () => { mount(`/ingestion-status?workspaceRef=${REF_B}`, createElement(IngestionStatusPage)); });
+    await waitFor(() => { expect(calls.some((call) => call.url === '/api/health/ingestion' && addressedTo(call) === REF_B)).toBe(true); });
+    expect(screen.queryByTestId('ingestion-across-intro')).toBeNull();
+    // The full page's own host cards are this workspace's: workbuddy monitored, codex not wired.
+    await waitFor(() => { expect(screen.getByText('pages.ingestionStatus.host.workbuddy')).toBeTruthy(); });
+    expect(screen.getByText('pages.ingestionStatus.notWired')).toBeTruthy();
+    // Said out loud: the workspace, and every host that shares it.
+    const viewing = screen.getByTestId('requires-target-viewing');
+    expect(viewing.getAttribute('data-workspace')).toBe(REF_B);
+    expect(viewing.textContent).toContain('components.scope.viewingWorkspace|{"name":"beta"}');
+    expect(viewing.textContent).toContain('openclaw');
+    expect(viewing.textContent).toContain('workbuddy');
+    expect(viewing.textContent).not.toContain('codex');
+    // Choosing another leaves this workspace: the link's name goes with it.
+    await act(async () => { fireEvent.click(within(viewing).getByTestId('requires-target-another')); });
+    await waitFor(() => { expect(screen.getByTestId('location').textContent).toBe('/ingestion-status'); });
+    expect(screen.getByTestId('ingestion-across-intro')).toBeTruthy();
+  });
+});
+
+describe('设置 inside the all-hosts scope', () => {
+  it('views the workspace a link names: its workspace settings are read there, installation records stay unaddressed', async () => {
+    const calls = installFetch((call) => (call.url === '/api/workspaces' ? { success: true, data: [{ name: 'one', path: '/one', lastSync: null }] } : undefined));
+    await act(async () => { mount(`/settings?workspaceRef=${REF_A}`, createElement(RequiresTarget, null, createElement(SettingsPage)), '/settings'); });
+    await waitFor(() => { expect(calls.some((call) => call.url === '/api/config/summary' && addressedTo(call) === REF_A)).toBe(true); });
+    // The workspace's own settings: read in that workspace, never across and never in another.
+    expect(calls.filter((call) => call.url.startsWith('/api/config')).every((call) => addressedTo(call) === REF_A && scopeOf(call) === undefined)).toBe(true);
+    expect(calls.filter((call) => addressedTo(call) === REF_B)).toHaveLength(0);
+    // The workspace registry belongs to the installation: addressed to none.
+    const registry = calls.find((call) => call.url === '/api/workspaces');
+    expect([addressedTo(registry), scopeOf(registry)]).toEqual(['', undefined]);
+    expect(screen.getByTestId('requires-target-viewing').textContent).toContain('"name":"alpha"');
+  });
+
+  it('without a named workspace the settings page asks which one — naming every host a shared workspace is bound to', async () => {
+    const calls = installFetch((call) => (call.url === '/api/workspaces' ? { success: true, data: [{ name: 'one', path: '/one', lastSync: null }] } : undefined));
+    await act(async () => { mount('/settings', createElement(RequiresTarget, null, createElement(SettingsPage)), '/settings'); });
+    const choice = await screen.findByTestId('requires-target-choice');
+    const options = within(choice).getAllByTestId('requires-target-option').map((option) => option.textContent ?? '');
+    expect(options).toHaveLength(2);
+    expect(options[0]).toContain('alpha');
+    expect(options[0]).toContain('codex');
+    expect(options[0]).not.toContain('openclaw');
+    expect(options[1]).toContain('beta');
+    expect(options[1]).toContain('openclaw');
+    expect(options[1]).toContain('workbuddy');
+    // Nothing of any workspace was read before the choice.
+    expect(calls).toHaveLength(0);
+  });
+});

@@ -221,7 +221,8 @@ function AuthRoutes() {
                     <Route path="/examiner/studies/:studyId" element={<RequiresTarget><ExaminerStudyPage /></RequiresTarget>} />
                     <Route path="/examiner/studies/:studyId/report" element={<RequiresTarget><ExaminerReportPage /></RequiresTarget>} />
                     <Route path="/control-center" element={<RequiresTarget><ControlCenterPage /></RequiresTarget>} />
-                    <Route path="/settings" element={<SettingsPage />} />
+                    {/* A workspace's settings are that workspace's: in the all-hosts scope the page views one (§3.1.6); installation-level records on it stay the installation's. */}
+                    <Route path="/settings" element={<RequiresTarget><SettingsPage /></RequiresTarget>} />
                     <Route path="/update" element={<UpdatePage />} />
                     <Route path="/report-problem" element={<ReportProblemPage />} />
                     <Route path="/failed-tasks" element={<FailedTasksPage />} />

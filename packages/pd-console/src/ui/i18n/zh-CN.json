@@ -493,6 +493,8 @@
       "description": "查看各工具对话记录的同步进度、延迟与授权状态（仅展示同步状态，不提供对话内容浏览）。",
       "refresh": "刷新",
       "unreachable": "无法读取采集健康（服务未响应或校验失败）。",
+      "viewWorkspace": "查看此工作区的完整采集健康",
+      "acrossIntro": "每个工作区的三宿主采集健康各自读取、分别显示。未在时限内应答的工作区会标出来，不会显示为正常。",
       "nextAction": "下一步",
       "reason": "原因",
       "degraded": "部分数据暂不可用",
@@ -4412,6 +4414,8 @@
       "sourceFailedAlone": "{{name}} 暂不可读；它可能仍有待处理的事项。",
       "requiresTargetTitle": "此页按单个工作区查看",
       "requiresTargetIntro": "这一页的内容属于某一个工作区，无法合并显示。选择要查看的工作区。",
+      "viewingWorkspace": "正在查看「{{name}}」：这一页显示和修改的都只是这个工作区自己的内容。",
+      "chooseAnother": "换一个工作区",
       "noWorkspaceToView": "当前范围没有可读取的工作区。",
       "unboundHost": "没有绑定这个宿主的工作区。"
     },

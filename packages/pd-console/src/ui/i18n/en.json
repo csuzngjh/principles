@@ -493,6 +493,8 @@
       "description": "Read-only status of three-host trajectory ingestion (water marks / lag / consent) — status view, never trajectory browsing.",
       "refresh": "Refresh",
       "unreachable": "Unable to read ingestion health (server unreachable or validation failed).",
+      "viewWorkspace": "Open this workspace’s full ingestion health",
+      "acrossIntro": "Each workspace’s three-host ingestion health is read and shown on its own. A workspace that did not answer in time is named, never shown as healthy.",
       "nextAction": "Next",
       "reason": "Reason",
       "degraded": "Partially unavailable",
@@ -4412,6 +4414,8 @@
       "sourceFailedAlone": "{{name}} cannot be read right now; it may still have something waiting.",
       "requiresTargetTitle": "This page views one workspace",
       "requiresTargetIntro": "What this page shows belongs to one workspace and cannot be merged. Choose which workspace to view.",
+      "viewingWorkspace": "Viewing {{name}} — what this page shows or changes is this workspace's alone.",
+      "chooseAnother": "Choose another workspace",
       "noWorkspaceToView": "No workspace of this scope can be read.",
       "unboundHost": "No workspace is bound to this host."
     },

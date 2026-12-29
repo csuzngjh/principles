@@ -20,7 +20,7 @@
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useConsoleTargetState, readScopeOf, setImpliedTarget } from "../../utils/console-target-store.js";
 import { Badge } from "../ui/badge.js";
 import type { ConsoleTarget } from "../../utils/console-target.js";
@@ -36,7 +36,8 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
   // for it, which would otherwise read back as "one target" right here.
   const scope = React.useMemo(() => readScopeOf({ ...state, impliedTarget: null }), [state]);
   const [picked, setPicked] = React.useState<ConsoleTarget | null>(null);
-  const named = new URLSearchParams(useLocation().search).get("workspaceRef");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const named = searchParams.get("workspaceRef");
   // The workspace this page last named to the store. The page itself mounts
   // only once that is the one being viewed.
   const [addressed, setAddressed] = React.useState<ConsoleTarget | null>(null);
@@ -98,5 +99,32 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
   // One commit behind: the store names the workspace in this component's own
   // effect, and the page's first request must already find it there.
   if (!same(addressed, viewing)) return null;
-  return <>{children}</>;
+  return (
+    <>
+      {/* Said out loud, always: this page is one workspace's — whatever it
+          shows or changes is that workspace's, and a workspace several hosts
+          share is every one of theirs (§3.1.7). */}
+      {scope.targets.length > 1 && (
+        <p className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-ink-3" data-testid="requires-target-viewing" data-workspace={viewing.workspaceRef}>
+          {t("components.scope.viewingWorkspace", { name: viewing.name })}
+          {viewing.hostKinds.map((host) => (
+            <Badge key={host} variant="secondary">{t(`components.consoleTarget.hosts.${host}`, { defaultValue: host })}</Badge>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setPicked(null);
+              // A link's own workspace goes with the choice, or it would be re-entered at once.
+              setSearchParams((previous) => { previous.delete("workspaceRef"); return previous; }, { replace: true });
+            }}
+            data-testid="requires-target-another"
+            className="text-gov underline underline-offset-2 hover:text-gov-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
+          >
+            {t("components.scope.chooseAnother")}
+          </button>
+        </p>
+      )}
+      {children}
+    </>
+  );
 }
