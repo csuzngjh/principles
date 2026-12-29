@@ -196,7 +196,9 @@ describe('what could not be read is named, never counted as empty', () => {
     expect(result.fatal).toBeNull();
     expect(result.unread).toEqual({ failed: [expect.objectContaining({ workspaceRef: REF_B, status: 'timeout' })], ok: 1, total: 2 });
     expect(result.unavailable).toEqual([
-      'pages.today.sources.decisions|components.scope.sourceFailed|beta, components.scope.reason.timeout',
+      // The reason is named by its own words when it has them; the stub cannot
+      // resolve the nested default, so the reasonCode key is what it returns.
+      'pages.today.sources.decisions|components.scope.sourceFailed|beta, components.scope.reasonCode.source_timeout',
     ]);
   });
 

@@ -193,7 +193,8 @@ describe('the evidence chain across workspaces', () => {
     expect(notice.getAttribute('data-ok')).toBe('1');
     expect(notice.getAttribute('data-total')).toBe('2');
     expect(within(notice).getAllByTestId('source-failed').map((node) => [node.getAttribute('data-status'), node.getAttribute('data-reason')])).toEqual([['timeout', 'source_timeout']]);
-    // The workspace and the reason in words, and when the read gave up on it.
-    expect(within(notice).getByTestId('source-failed').textContent).toMatch(/^components\.scope\.sourceFailed\|\{"name":"beta","reason":"components\.scope\.reason\.timeout.*"\} \(\d{2}:\d{2}\)$/);
+    // The workspace and the reason in words (its own words when it has them),
+    // and when the read gave up on it.
+    expect(within(notice).getByTestId('source-failed').textContent).toMatch(/^components\.scope\.sourceFailed\|\{"name":"beta","reason":"components\.scope\.reasonCode\.source_timeout.*"\} \(\d{2}:\d{2}\)$/);
   });
 });

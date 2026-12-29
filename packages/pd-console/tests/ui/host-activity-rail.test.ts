@@ -225,7 +225,8 @@ describe('the rail in the all-hosts scope', () => {
       return screen.getAllByTestId('host-activity-workspace').find((node) => node.getAttribute('data-workspace') === 'alpha') as HTMLElement;
     })();
     // Not "none admitted": not read, and why — on exactly the two lines that need the chain. The other two lines are alpha's own.
-    const lostText = translate('components.scope.sourceFailed', { name: 'alpha', reason: translate('components.scope.reason.timeout', { defaultValue: 'source_timeout' }) });
+    // The label mirrors the notice's chain: the reason's own words, the status's words as their default.
+    const lostText = translate('components.scope.sourceFailed', { name: 'alpha', reason: translate('components.scope.reasonCode.source_timeout', { defaultValue: translate('components.scope.reason.timeout', { defaultValue: 'source_timeout' }) }) });
     await waitFor(() => { expect([...alpha.querySelectorAll('dd')].map((node) => node.textContent)).toEqual([
       'pages.today.rail.interaction|{"count":2}',
       `pages.today.rail.notRead|${JSON.stringify({ reason: lostText })}`,
