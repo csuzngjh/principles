@@ -479,6 +479,38 @@
       "reason": "原因",
       "degraded": "部分数据暂不可用",
       "notWired": "未接入",
+      "chain": {
+        "title": "管道链路",
+        "loading": "正在读取链路…",
+        "unavailable": "链路读取失败。",
+        "workspaceScope": "工作区级事实",
+        "unverified": "未验证",
+        "state": {
+          "observed": "已观察",
+          "not_found": "尚无记录",
+          "not_collected": "不采集",
+          "unreadable": "不可读",
+          "absent": "未初始化"
+        },
+        "stage": {
+          "binding": "绑定",
+          "plugin": "宿主集成",
+          "user_messages": "用户消息",
+          "assistant_replies": "助手回复",
+          "tools_and_order": "工具与顺序",
+          "detection": "识别",
+          "awaiting_evidence": "待补证",
+          "stage2": "Stage-2 复核",
+          "inbox": "收件箱",
+          "formal_pain": "正式 Pain",
+          "tasks": "任务",
+          "candidates": "候选",
+          "approvals": "批准",
+          "activations": "激活",
+          "delivery": "实际执行",
+          "independent_behavior": "独立行为"
+        }
+      },
       "notWiredReason": "OpenClaw 的实时观察尚未接入对话采集：治理事件已在记录，但对话检查点暂不收集。",
       "notWiredNextAction": "无需操作——待后续版本接入后，这一行会自动变为受监控状态。",
       "hostFlag": "宿主开关",

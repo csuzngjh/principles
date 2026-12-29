@@ -479,6 +479,38 @@
       "reason": "Reason",
       "degraded": "Partially unavailable",
       "notWired": "Not wired",
+      "chain": {
+        "title": "Pipeline chain",
+        "loading": "Reading the chain…",
+        "unavailable": "The chain could not be read.",
+        "workspaceScope": "workspace fact",
+        "unverified": "unverified",
+        "state": {
+          "observed": "observed",
+          "not_found": "none yet",
+          "not_collected": "not collected",
+          "unreadable": "unreadable",
+          "absent": "not initialized"
+        },
+        "stage": {
+          "binding": "Binding",
+          "plugin": "Host integration",
+          "user_messages": "User messages",
+          "assistant_replies": "Assistant replies",
+          "tools_and_order": "Tools & order",
+          "detection": "Detection",
+          "awaiting_evidence": "Awaiting evidence",
+          "stage2": "Stage-2 review",
+          "inbox": "Inbox",
+          "formal_pain": "Formal Pain",
+          "tasks": "Tasks",
+          "candidates": "Candidates",
+          "approvals": "Approvals",
+          "activations": "Activations",
+          "delivery": "Delivery",
+          "independent_behavior": "Independent behavior"
+        }
+      },
       "notWiredReason": "OpenClaw live observation is not wired into conversation ingestion yet: governance events are recorded, but conversation checkpoints are not collected for this host.",
       "notWiredNextAction": "No action needed — this row becomes monitored automatically once a future update wires the live connection.",
       "hostFlag": "Host flag",

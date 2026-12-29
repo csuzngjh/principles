@@ -66,6 +66,7 @@ import { handleUpdateTransactionRoute } from './routes/update-transaction.js';
 import { handleConfigRoute } from './routes/config.js';
 import { handlePainInboxRoute } from './routes/pain-inbox.js';
 import { handleIngestionFlowStatusRoute } from './routes/ingestion-flow-status.js';
+import { handleHostChainRoute } from './routes/host-chain.js';
 import { handlePrincipleUsageRoute } from './routes/principle-usage.js';
 import { sendJson, sendNotFound, sendError } from './utils/response.js';
 import { activeReleaseRecordPath, CONSOLE_AGGREGATION_PROTOCOL_VERSION, deriveInstallationId, getInstallLayoutPathsFromPdHome, processOwnerScope } from '@principles/install-layout';
@@ -816,6 +817,16 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       if (routePath === '/api/ingestion/principle-usage') {
         asyncHandler(
           () => Promise.resolve(handlePrincipleUsageRoute(req, res, { workspaceDir: workspaceDir })),
+          REQUEST_TIMEOUT_MS,
+        )(req, res);
+        return;
+      }
+
+      // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §7.1: per-host 16-stage
+      // expandable pipeline chain (first-breakpoint highlight).
+      if (routePath === '/api/ingestion/chain') {
+        asyncHandler(
+          () => handleHostChainRoute(req, res, { workspaceDir: workspaceDir }),
           REQUEST_TIMEOUT_MS,
         )(req, res);
         return;

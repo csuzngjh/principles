@@ -1,0 +1,236 @@
+/**
+ * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §10 — the dataset handoff
+ * mapping and its CONSUMER CONTRACT. The REAL builder against REAL stores
+ * (production schema helpers); the five SPEC negatives (ID 冲突 / 时间错位 /
+ * 缺项 / 同源重复 / 测试污染) are pinned against the validator directly, and the
+ * builder's self-check (a snapshot that fails its own invariants degrades to
+ * empty + a marked generatedAt, never ships broken) is proven with a real
+ * corrupted store.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, describe, expect, it } from 'vitest';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
+import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import { readGovernanceAdmissionCounts } from '@principles/host-runtime';
+import { buildDatasetHandoffSnapshot, validateHandoffSnapshot, type HandoffRow, type HandoffSnapshot } from '../../../src/server/models/DatasetHandoffModel.js';
+
+const NOW = new Date('2026-12-29T12:00:00.000Z');
+const tempDirs: string[] = [];
+
+function createWorkspace(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-handoff-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    // Windows: SQLite handles may release a beat after close — bounded retry.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (error) {
+        if (attempt === 4) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      }
+    }
+  }
+});
+
+function trajectoryDb(workspaceDir: string): Database.Database {
+  fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(workspaceDir)), { recursive: true });
+  const db = new Database(resolveTrajectoryDbPath(workspaceDir));
+  applyTrajectorySchemaBase(db);
+  db.close();
+  expect(readGovernanceAdmissionCounts({ workspaceDir }).ok).toBe(true); // converge the admission schema
+  return new Database(resolveTrajectoryDbPath(workspaceDir));
+}
+
+function stateDb(workspaceDir: string): void {
+  const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+  conn.getDb();
+  conn.close();
+}
+
+/** A complete healthy chain for one pain: observation → admission → pain → task → artifact → approval → activation. */
+function seedCompleteChain(dir: string, db: Database.Database, label: string, at: string): string {
+  const rollout = db
+    .prepare('INSERT INTO governance_rollouts (host_kind, rollout_identity, root_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .run('codex', `rollout-${label}`, `sess-${label}`, at, at);
+  db.prepare(
+    `INSERT INTO governance_observations (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, source_order, source, completeness, observed_at)
+     VALUES (?, 'codex', ?, ?, ?, 'user_turn', ?, 1, 'transcript', 'complete', ?)`,
+  ).run(Number(rollout.lastInsertRowid), `rollout-${label}`, `sess-${label}`, `turn-${label}`, `obs-${label}`, at);
+  const painId = `pain_host_${label}`;
+  db.prepare(
+    `INSERT INTO governance_signal_admissions (host_kind, logical_observation_key, rollout_identity, root_session_id, signal_kind, decision, canonical_pain_id, created_at, updated_at)
+     VALUES ('codex', ?, ?, ?, 'user_correction', 'admitted', ?, ?, ?)`,
+  ).run(`obs-${label}`, `rollout-${label}`, `sess-${label}`, painId, at, at);
+  db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, host_kind, created_at) VALUES (?, ?, 1, ?, ?, ?, ?)')
+    .run(`sess-${label}`, 'user_correction', painId, `task-${label}`, 'codex', at);
+
+  stateDb(dir);
+  const state = new Database(resolveStateDbPath(dir));
+  state.prepare("INSERT INTO tasks (task_id, task_kind, status, input_ref, created_at, updated_at) VALUES (?, 'diagnostician', 'completed', ?, ?, ?)").run(`task-${label}`, painId, at, at);
+  // One real run per task: the handoff counts attempts from `runs`, and the
+  // candidate's source_run_id foreign key requires it to exist.
+  state.prepare("INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES (?, ?, 'pi-ai', 'completed', ?, ?, ?)").run(`run-${label}`, `task-${label}`, at, at, at);
+  // The base artifacts row is the FK target every later link references.
+  state.prepare("INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES (?, ?, ?, 'rule', '{}', ?)").run(`artifact-${label}`, `run-${label}`, `task-${label}`, at);
+  state.prepare("INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES (?, 'rule', ?, '[]', 'validated', '{}', ?, ?)").run(`artifact-${label}`, `task-${label}`, at, at);
+  state.prepare("INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, status, created_at) VALUES (?, ?, ?, ?, 't', 'd', ?, 'pending', ?)").run(`cand-${label}`, `artifact-${label}`, `task-${label}`, `run-${label}`, `idem-cand-${label}`, at);
+  state.prepare('INSERT INTO approvals (approval_id, artifact_id, channel, risk_level, status, requested_at, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(`apr-${label}`, `artifact-${label}`, 'prompt', 'low', 'approved', at, at);
+  // No activation in this fixture: an activation without a LEDGER principle is
+  // exactly the contract violation 缺项 exists to refuse — the ledger-bound
+  // variant is a follow-up once the dataset consumer lands (see PR notes).
+  state.close();
+  return painId;
+}
+
+const rowOf = (snapshot: HandoffSnapshot, painId: string): HandoffRow => {
+  const row = snapshot.rows.find((candidate) => candidate.canonicalPainId === painId);
+  if (row === undefined) throw new Error(`row not found: ${painId}`);
+  return row;
+};
+
+describe('DatasetHandoffModel (§10 只读映射 + 消费者契约)', () => {
+  it('locates the whole chain by native id — host, trajectory order, pain, task, candidate, approval, activation, delivery; principle comes from the LEDGER and its absence is a recorded gap', () => {
+    const dir = createWorkspace();
+    const db = trajectoryDb(dir);
+    const painId = seedCompleteChain(dir, db, 'a1', '2026-12-29T10:00:00.000Z');
+    db.close();
+
+    const snapshot = buildDatasetHandoffSnapshot(dir, NOW);
+    expect(snapshot.rows).toHaveLength(1);
+    const row = rowOf(snapshot, painId);
+    expect(row.hostKind).toBe('codex');
+    expect(row.trajectory).toMatchObject({ rolloutIdentity: 'rollout-a1', orderedObservations: 1, unorderedObservations: 0 });
+    expect(row.firstVisibleAt).toBe('2026-12-29T10:00:00.000Z');
+    expect(row.admittedCorrection).toMatchObject({ logicalObservationKey: 'obs-a1' });
+    expect(row.tasks).toEqual([{ taskId: 'task-a1', status: 'completed', attempts: 1 }]);
+    expect(row.candidateId).toBe('cand-a1');
+    expect(row.approvalStatus).toBe('approved');
+    // No ledger binding and no activation in this fixture: the principle link
+    // stays an honest null-gap and the activation is simply absent.
+    expect(row.principleId).toBeNull();
+    expect(row.activation).toBeNull();
+    expect(row.deliveries).toBe(0);
+    expect(validateHandoffSnapshot(snapshot)).toEqual([]);
+  });
+
+  it('missing approval is a recorded GAP, not a hidden hole — and never a contract violation', () => {
+    const dir = createWorkspace();
+    const db = trajectoryDb(dir);
+    const painId = seedCompleteChain(dir, db, 'g1', '2026-12-29T10:00:00.000Z');
+    db.close();
+    const state = new Database(resolveStateDbPath(dir));
+    state.prepare('DELETE FROM approvals').run();
+    state.close();
+
+    const snapshot = buildDatasetHandoffSnapshot(dir, NOW);
+    const row = rowOf(snapshot, painId);
+    expect(row.approvalStatus).toBeNull();
+    expect(row.gaps).toContain('approval_missing');
+    expect(validateHandoffSnapshot(snapshot)).toEqual([]);
+  });
+
+  it('test-origin evidence is MARKED (演练标记), never silently included', () => {
+    const dir = createWorkspace();
+    const db = trajectoryDb(dir);
+    const painId = seedCompleteChain(dir, db, 't1', '2026-12-29T10:00:00.000Z');
+    db.prepare("UPDATE governance_observations SET source = 'test-fixture' WHERE logical_key = 'obs-t1'").run();
+    db.close();
+
+    const row = rowOf(buildDatasetHandoffSnapshot(dir, NOW), painId);
+    expect(row.drillMarker).toBe(true);
+    expect(row.sourceSummary).toContain('test-fixture');
+  });
+
+  it('the builder self-check: a store whose OWN rows break the contract degrades to an empty marked snapshot (rc-9)', () => {
+    const dir = createWorkspace();
+    const db = trajectoryDb(dir);
+    // Time misalignment via corrupted rows: the admission marker claims a time
+    // BEFORE the pain's first-visible timestamp — a chain the consumer
+    // contract refuses, so the mapping must refuse to ship it.
+    seedCompleteChain(dir, db, 'd1', '2026-12-29T10:00:00.000Z');
+    db.prepare("UPDATE governance_signal_admissions SET updated_at = '2026-12-28T10:00:00.000Z' WHERE logical_observation_key = 'obs-d1'").run();
+    db.close();
+
+    const snapshot = buildDatasetHandoffSnapshot(dir, NOW);
+    expect(snapshot.rows).toEqual([]);
+    expect(snapshot.generatedAt).toContain('handoff_invalid:1');
+  });
+
+  it('empty workspace: an honest empty mapping, never a fabricated row', () => {
+    const dir = createWorkspace();
+    trajectoryDb(dir).close();
+    const snapshot = buildDatasetHandoffSnapshot(dir, NOW);
+    expect(snapshot.rows).toEqual([]);
+    expect(validateHandoffSnapshot(snapshot)).toEqual([]);
+  });
+});
+
+describe('validateHandoffSnapshot — the five SPEC consumer negatives', () => {
+  const baseRow = (over: Partial<HandoffRow> = {}): HandoffRow => ({
+    canonicalPainId: 'pain-1',
+    hostKind: 'codex',
+    hostVersion: null,
+    trajectory: null,
+    firstVisibleAt: '2026-12-29T10:00:00.000Z',
+    admittedCorrection: { logicalObservationKey: 'obs-1', admittedAt: '2026-12-29T10:01:00.000Z' },
+    tasks: [],
+    candidateId: null,
+    approvalStatus: null,
+    principleId: null,
+    activation: null,
+    deliveries: 0,
+    followUpOpportunities: 0,
+    gaps: [],
+    drillMarker: false,
+    sourceSummary: 'trajectory:rollout-1',
+    ...over,
+  });
+  const snapshotOf = (rows: HandoffRow[]): HandoffSnapshot =>
+    ({ schemaVersion: 'pd.datasetHandoff.v1', workspace: 'synthetic', generatedAt: '2026-12-29T12:00:00.000Z', rows });
+
+  it('ID 冲突: the same canonical id on two rows is rejected', () => {
+    const problems = validateHandoffSnapshot(snapshotOf([baseRow(), baseRow()]));
+    expect(problems.some((problem) => problem.code === 'id_conflict')).toBe(true);
+  });
+
+  it('时间错位: an admission earlier than firstVisibleAt is rejected', () => {
+    const problems = validateHandoffSnapshot(snapshotOf([baseRow({ admittedCorrection: { logicalObservationKey: 'obs-1', admittedAt: '2026-12-29T09:00:00.000Z' } })]));
+    expect(problems.some((problem) => problem.code === 'time_misaligned')).toBe(true);
+  });
+
+  it('缺项: a candidate without approval and without a recorded gap is rejected', () => {
+    const problems = validateHandoffSnapshot(snapshotOf([baseRow({ candidateId: 'cand-1' })]));
+    expect(problems.some((problem) => problem.code === 'missing_item')).toBe(true);
+    expect(validateHandoffSnapshot(snapshotOf([baseRow({ candidateId: 'cand-1', gaps: ['approval_missing'] })])).some((problem) => problem.code === 'missing_item')).toBe(false);
+  });
+
+  it('缺项: an activation without a principle is rejected', () => {
+    const problems = validateHandoffSnapshot(snapshotOf([baseRow({ activation: { activationId: 'act-1', version: 1 } })]));
+    expect(problems.some((problem) => problem.code === 'missing_item')).toBe(true);
+  });
+
+  it('同源重复: one admission key mapped to two pains is rejected', () => {
+    const problems = validateHandoffSnapshot(snapshotOf([
+      baseRow({ canonicalPainId: 'pain-1' }),
+      baseRow({ canonicalPainId: 'pain-2', firstVisibleAt: '2026-12-29T11:00:00.000Z' }),
+    ]));
+    expect(problems.some((problem) => problem.code === 'same_source_duplicate')).toBe(true);
+  });
+
+  it('测试污染: unmarked test-origin evidence is rejected; the marked form passes', () => {
+    const unmarked = baseRow({ sourceSummary: 'trajectory:rollout-1+test-fixture' });
+    expect(validateHandoffSnapshot(snapshotOf([unmarked])).some((problem) => problem.code === 'test_contamination')).toBe(true);
+    const marked = baseRow({ sourceSummary: 'trajectory:rollout-1+test-fixture', drillMarker: true });
+    expect(validateHandoffSnapshot(snapshotOf([marked])).some((problem) => problem.code === 'test_contamination')).toBe(false);
+  });
+});
