@@ -1698,7 +1698,7 @@ export function updateFeatureFlag(
   //     inert write the runtime's one predicate refuses anyway — refuse it here
   //     with the reason (the Adaptive entry's precedent, its own error code).
   if (featureName === 'workbuddy_live_keyword_pain' && enabled === true
-      && rawRead.config.features['host.workbuddy']?.enabled !== true) {
+      && computeFeatureFlagsFromConfig(computeEffectivePdConfig(rawRead.config)).flags['host.workbuddy']?.enabled !== true) {
     return {
       ok: false,
       statusCode: 409,

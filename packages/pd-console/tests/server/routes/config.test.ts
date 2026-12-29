@@ -1238,6 +1238,36 @@ describe('PRI-332: GET/PATCH /principles/output-language', () => {
 // ===========================================================================
 
 describe('PATCH /api/config/features/:featureName', () => {
+  it('enables WorkBuddy live recognition in a valid sparse config when host integration is effectively on', async () => {
+    const features = {
+      ...VALID_CONFIG.features,
+      workbuddy_live_keyword_pain: { category: 'quiet', enabled: false },
+    };
+    writeConfig({ ...VALID_CONFIG, features });
+    const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+    const before = store.loadPdConfig(workspaceDir);
+    expect(before.ok).toBe(true);
+    expect(store.computeFlagsFromLoadResult(before).flags['host.workbuddy']?.enabled).toBe(true);
+    const req = createMockRequest('PATCH', {
+      url: '/api/config/features/workbuddy_live_keyword_pain',
+      body: { enabled: true },
+    });
+    const res = createMockResponse();
+    await handleConfigRoute(req, res, { workspaceDir, subPath: '/features/workbuddy_live_keyword_pain' });
+    expect(res.statusCode).toBe(200);
+    expect(okEnvelope<{ feature: string; enabled: boolean }>(res)).toEqual({
+      feature: 'workbuddy_live_keyword_pain', enabled: true,
+    });
+    const saved = yaml.load(fs.readFileSync(configPath, 'utf8'));
+    expect(saved).toEqual({
+      ...VALID_CONFIG,
+      features: { ...features, workbuddy_live_keyword_pain: { category: 'quiet', enabled: true, source: 'owner' } },
+    });
+    const after = store.loadPdConfig(workspaceDir);
+    expect(after.ok).toBe(true);
+    expect(store.computeFlagsFromLoadResult(after).flags['workbuddy_live_keyword_pain']?.enabled).toBe(true);
+  });
+
   it('enables a registered feature flag and persists to config.yaml', async () => {
     // Config with a features section that includes prompt_full_pipeline (disabled)
     writeConfig({

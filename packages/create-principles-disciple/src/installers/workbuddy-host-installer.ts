@@ -543,7 +543,8 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     if (txn.cacheBackupDir !== undefined) {
       try { rmSync(txn.cacheBackupDir, { recursive: true, force: true }); } catch { /* best effort; a locked copy is inert */ }
     }
-    const governanceDefaultsNote = describeGovernanceDefaults(governanceDefaults, p.governanceDir);
+    const pluginState = this.readInstalledPluginState();
+    const governanceDefaultsNote = describeGovernanceDefaults(governanceDefaults, p.governanceDir, pluginState);
     const effectiveNote = 'Registration takes effect in NEW WorkBuddy sessions (or /reload-plugins in a running CLI session).';
     // Round-4 S1: honest pending-config surface — legacy init rows and Owner
     // rows are kept (no silent override); the rebind path is stated, never
@@ -559,13 +560,13 @@ export class WorkBuddyHostInstaller implements HostInstaller {
       configPath: p.settingsPath,
       configAction: registration.settingsAction,
       warnings: installWarnings,
-      pluginState: this.readInstalledPluginState(),
+      pluginState,
       governance: governanceDefaults === null
         ? undefined
         : {
             enabled: !governanceDefaults.hostExplicitOff,
             explicitOptOut: governanceDefaults.hostExplicitOff,
-            // Read back from the config after the migration (OFF by contract),
+            // Read back from the config after the migration,
             // never inferred from the Owner opt-out flag.
             keywordPainEnabled: governanceDefaults.keywordPainEnabled,
             configPath: governanceDefaults.configPath,
@@ -575,7 +576,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
       // main; the "Existing workspaces retain their prior settings" sentence is
       // deliberately dropped — PRI-1064 turns governance ON for those
       // workspaces, so keeping it would state the opposite of what happens.
-      nextAction: `${effectiveNote}${governance.dbInit === 'skipped' ? ` After the install, run "pd runtime init --workspace ${p.governanceDir}" to create the governance databases.` : ''} To disable, edit ${path.join(p.governanceDir, '.pd', 'config.yaml')} — each flag id is ONE flat key (not nested). In the existing "features:" block set host.workbuddy: {enabled: false} to disable all WorkBuddy governance. Automatic Pain detection is unavailable in WorkBuddy; record pain only through the explicit "PD记录痛苦：" prefix.${pendingRebindNote}`,
+      nextAction: `${effectiveNote}${governance.dbInit === 'skipped' ? ` After the install, run "pd runtime init --workspace ${p.governanceDir}" to create the governance databases.` : ''} To disable, edit ${path.join(p.governanceDir, '.pd', 'config.yaml')} — each flag id is ONE flat key (not nested). In the existing "features:" block set host.workbuddy: {enabled: false} to disable all WorkBuddy governance.${governanceDefaultsNote}${pendingRebindNote}`,
     };
   }
 

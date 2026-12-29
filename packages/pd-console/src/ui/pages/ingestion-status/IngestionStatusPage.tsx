@@ -26,6 +26,7 @@ import { fetchIngestionHealth, patchFeatureFlag } from "../../api.js";
 import { PainFlowStatusPanel } from "./PainFlowStatusPanel.js";
 import { PrincipleUsagePanel } from "./PrincipleUsagePanel.js";
 import { formatDate } from "../../utils/format-date.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
 import type {
   IngestionHealthResultData,
   IngestionMonitoredHostData,
@@ -362,22 +363,36 @@ function NotWiredHostCard({ host, row }: { host: HostKey; row: IngestionNotWired
 }
 
 export function IngestionStatusPage() {
+  const { target, choiceRequested } = useConsoleTargetState();
+  if (choiceRequested) return null;
+  // A new verified target is a new page, including the data and controls
+  // below. Never retain a previous workspace's recognition offer.
+  const identity = target === null ? "single" : `${target.workspaceRef}:${target.bindingRevision}`;
+  return <IngestionOfOneWorkspace key={identity} />;
+}
+
+function IngestionOfOneWorkspace() {
   const { t, i18n } = useTranslation();
   const [result, setResult] = useState<IngestionHealthResultData | null>(null);
   const [loading, setLoading] = useState(true);
+  const mounted = React.useRef(false);
 
   // Refresh is FORCED (bypasses the server's 5-minute cache); the initial
   // mount uses the cache. Without this the Refresh button only re-rendered a
   // stale snapshot (PR #2563 review).
   const load = useCallback(async (forceRefresh = false) => {
+    if (!mounted.current) return;
     setLoading(true);
     const response = await fetchIngestionHealth(forceRefresh);
+    if (!mounted.current) return;
     setResult(response.success ? response.data : null);
     setLoading(false);
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     void load();
+    return () => { mounted.current = false; };
   }, [load]);
 
   const hosts: HostKey[] = ['codex', 'workbuddy', 'openclaw'];

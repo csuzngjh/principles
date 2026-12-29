@@ -12,6 +12,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { applyConsoleCatalog, resetConsoleTargetState, selectConsoleTarget, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
+import { parseConsoleCatalog, type ConsoleTarget } from '../../src/ui/utils/console-target.js';
 import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
 
 const holder = vi.hoisted(() => ({ snapshot: null as unknown }));
@@ -81,7 +83,31 @@ const mountPage = async (): Promise<void> => {
   await screen.findByText('WorkBuddy');
 };
 
-afterEach(cleanup);
+function selectFixtureWorkspace(): { alpha: ConsoleTarget; beta: ConsoleTarget } {
+  const target = (letter: string): ConsoleTarget => ({
+    workspaceRef: `ws_${letter.repeat(24)}`, bindingRevision: `bind_${letter}-1`,
+    hostKinds: ['workbuddy'], name: letter, discoveryVerdict: 'authorized',
+    readable: true, writable: true, conflict: false, reason: null, nextAction: null,
+  });
+  const alpha = target('a');
+  const beta = target('b');
+  const catalog = parseConsoleCatalog({
+    aggregationProtocolVersion: 1, status: 'ready', sampledAt: '2026-12-29T08:00:00.000Z',
+    bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
+    dispatchablePrefixes: ['/api/health/ingestion', '/api/config'], allScopeReads: [],
+    targets: [alpha, beta],
+  });
+  if (catalog === null) throw new Error('fixture catalog does not parse');
+  setConsoleScopeMode('aggregate');
+  applyConsoleCatalog(catalog);
+  selectConsoleTarget(alpha);
+  return { alpha, beta };
+}
+
+afterEach(() => {
+  cleanup();
+  resetConsoleTargetState();
+});
 
 describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () => {
   it('appears exactly when conversation ingestion is on and recognition is off; one click writes the flag and refreshes the health', async () => {
@@ -107,6 +133,61 @@ describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () =>
     holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'DISABLED'));
     await mountPage();
     expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
+  });
+
+  it('refreshes the mounted page when a different workspace is selected, not displaying the old recognition offer', async () => {
+    const { alpha, beta } = selectFixtureWorkspace();
+    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    vi.mocked(fetchIngestionHealth).mockClear();
+    vi.mocked(patchFeatureFlag).mockClear();
+    await mountPage();
+    expect(screen.getByTestId('ingestion-workbuddy-enable-live')).toBeTruthy();
+
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    await act(async () => { selectConsoleTarget(beta); });
+    await waitFor(() => expect(vi.mocked(fetchIngestionHealth)).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
+
+    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    await act(async () => { selectConsoleTarget(alpha); });
+    await waitFor(() => expect(vi.mocked(fetchIngestionHealth)).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('ingestion-workbuddy-enable-live')).toBeTruthy();
+    // A refreshed binding for the same workspace also invalidates the old UI.
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    const revised = { ...alpha, bindingRevision: 'bind_a-2' };
+    const catalog = parseConsoleCatalog({
+      aggregationProtocolVersion: 1, status: 'ready', sampledAt: '2026-12-29T08:01:00.000Z',
+      bindingRevision: 'bind_catalog-2', degradedReason: null, nextAction: null,
+      dispatchablePrefixes: ['/api/health/ingestion', '/api/config'], allScopeReads: [],
+      targets: [revised, beta],
+    });
+    if (catalog === null) throw new Error('fixture catalog does not parse');
+    await act(async () => { applyConsoleCatalog(catalog); });
+    await waitFor(() => expect(fetchIngestionHealth).toHaveBeenCalledTimes(4));
+    expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
+    expect(patchFeatureFlag).not.toHaveBeenCalled();
+  });
+
+  it('a completed recognition action in the previous workspace cannot refresh the current workspace', async () => {
+    const { beta } = selectFixtureWorkspace();
+    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    vi.mocked(fetchIngestionHealth).mockClear();
+    vi.mocked(patchFeatureFlag).mockClear();
+    let finish: (value: Awaited<ReturnType<typeof patchFeatureFlag>>) => void = () => undefined;
+    vi.mocked(patchFeatureFlag).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await mountPage();
+    await act(async () => { fireEvent.click(screen.getByTestId('ingestion-workbuddy-enable-live')); });
+    expect(patchFeatureFlag).toHaveBeenCalledTimes(1);
+
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    await act(async () => { selectConsoleTarget(beta); });
+    await waitFor(() => expect(fetchIngestionHealth).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
+
+    await act(async () => { finish({ success: true, data: { feature: 'workbuddy_live_keyword_pain', enabled: true } }); });
+    expect(fetchIngestionHealth).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
+    expect(patchFeatureFlag).toHaveBeenCalledTimes(1);
   });
 
   it('a refusal shows its reason — never a silent nothing (rc-9)', async () => {

@@ -461,6 +461,31 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     expect(flags.workbuddy_live_keyword_pain?.enabled).toBe(false);
   });
 
+  it.each([true, false])('reports preserved live keyword setting accurately when host governance is %s', async (hostEnabled) => {
+    const created = lab();
+    const first = await created.installer.install(installCtx(created));
+    expect(first.success, first.reason).toBe(true);
+    const settings = readJson(settingsPath(created));
+    fs.writeFileSync(settingsPath(created), JSON.stringify({ ...settings, enabledPlugins: { ...(settings.enabledPlugins as Record<string, unknown>), [WORKBUDDY_PLUGIN_KEY]: true } }, null, 2));
+    const configPath = path.join(created.home, '.workbuddy', 'pd-workspace', '.pd', 'config.yaml');
+    const original = getDefaultPdConfig();
+    original.features['host.workbuddy']!.enabled = hostEnabled;
+    original.features.workbuddy_live_keyword_pain!.enabled = true;
+    fs.writeFileSync(configPath, JSON.stringify(original));
+    const bytes = fs.readFileSync(configPath, 'utf8');
+    const result = await created.installer.install(installCtx(created));
+    expect(result.success, result.reason).toBe(true);
+    expect(result.governance).toMatchObject({ enabled: hostEnabled, keywordPainEnabled: true });
+    expect(result.pluginState?.enabled).toBe(true);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(bytes);
+    const expected = hostEnabled ? 'keyword Pain detection is ON' : 'keyword Pain detection is INACTIVE';
+    expect(result.reason).toContain(expected);
+    expect(result.nextAction).toContain(expected);
+    expect(result.nextAction).not.toContain('Automatic Pain detection is unavailable');
+    expect(result.nextAction).toContain('PD记录痛苦：');
+    expect(formatHostStateSummary([result], result.success).join('\n')).toContain(hostEnabled ? 'Automatic keyword Pain ........... ON' : 'Automatic keyword Pain ........... INACTIVE');
+  });
+
   it('is idempotent: reinstall preserves state and reports preserved', async () => {
     const created = lab();
     const first = await created.installer.install(installCtx(created));
@@ -1592,51 +1617,47 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
   });
 });
 
-// 2026-11-05 (Owner decision): WorkBuddy automatic Pain detection is
-// UNSUPPORTED (no persisted observation writer), so install copy must state
-// manual marking instead of reporting a keyword gate.
-describe('describeGovernanceDefaults (WorkBuddy manual marking only)', () => {
-  const MANUAL = 'Automatic Pain detection is not available in WorkBuddy';
+// The installer reports the actual saved flag, not an unverified hook delivery.
+describe('describeGovernanceDefaults (WorkBuddy effective gates)', () => {
+  const enabled = { registered: true, registryReadable: true, enabled: true };
   const PREFIX = 'PD记录痛苦：';
 
-  it('states governance ON and names the explicit marking path', () => {
-    const note = describeGovernanceDefaults({ hostExplicitOff: false, keywordExplicitOff: false, changed: true }, 'C:/ws');
+  it('states governance ON and names the explicit marking path with default keyword OFF', () => {
+    const note = describeGovernanceDefaults({ hostExplicitOff: false, keywordExplicitOff: false, keywordPainEnabled: false, changed: true }, 'C:/ws', enabled);
     expect(note).toContain('enabled by this install');
-    expect(note).toContain(MANUAL);
+    expect(note).toContain('keyword Pain detection is OFF');
     expect(note).toContain(PREFIX);
-    expect(note).not.toContain('keyword Pain detection is ON');
   });
 
-  it('preserves an explicit host opt-out and still names the explicit marking path', () => {
-    const note = describeGovernanceDefaults({ hostExplicitOff: true, keywordExplicitOff: false, changed: false }, 'C:/ws');
+  it('preserves an explicit host opt-out and distinguishes saved ON from active recognition', () => {
+    const note = describeGovernanceDefaults({ hostExplicitOff: true, keywordExplicitOff: false, keywordPainEnabled: true, changed: false }, 'C:/ws', enabled);
     expect(note).toContain('WorkBuddy governance is OFF');
     expect(note).toContain('features.host.workbuddy.enabled=false');
-    expect(note).toContain('keyword Pain detection is OFF');
-    expect(note).toContain(MANUAL);
+    expect(note).toContain('keyword Pain detection is INACTIVE (saved ON');
     expect(note).toContain(PREFIX);
   });
 
-  it('reports the default governance state with install attribution and the plugin-disabled caveat', () => {
-    const note = describeGovernanceDefaults({ hostExplicitOff: false, keywordExplicitOff: false, changed: true }, 'C:/ws');
+  it('reports the plugin-disabled caveat when governance and keyword flags are ON', () => {
+    const note = describeGovernanceDefaults({ hostExplicitOff: false, keywordExplicitOff: false, keywordPainEnabled: true, changed: true }, 'C:/ws', { ...enabled, enabled: false });
     expect(note).toContain('enabled by this install');
     expect(note).toContain('has no effect until the plugin is enabled');
-    expect(note).toContain('four-term keyword Pain detection is OFF');
-    expect(note).not.toContain('keyword Pain detection is ON');
+    expect(note).toContain('keyword Pain detection is INACTIVE (saved ON');
+    expect(note).toContain(PREFIX);
   });
 
   it('names the missing governance config as UNKNOWN rather than claiming a state', () => {
-    expect(describeGovernanceDefaults(null, 'C:/ws')).toContain('UNKNOWN');
+    expect(describeGovernanceDefaults(null, 'C:/ws', enabled)).toContain('UNKNOWN');
   });
 });
 
-// Guard (2026-11-05 Owner decision): every WorkBuddy user-facing surface must
-// say that automatic detection is unavailable and name the explicit prefix.
-// This fails if a future edit restores the old "keyword Pain detection is ON"
-// copy or silently drops the manual-marking instruction.
+// Keep default/offboarding guidance from unconditionally asserting keyword
+// recognition is active. Runtime-dependent summary status is tested above.
+// Every surface must retain the manual-marking instruction.
 describe('WorkBuddy user-facing copy guard', () => {
   const REPO_ROOT = path.resolve(__dirname, '../../..');
   const surfaces = [
-    'packages/create-principles-disciple/src/installers/workbuddy-host-installer.ts',
+    // The reason/nextAction now share the actual governance summary renderer.
+    'packages/create-principles-disciple/src/installers/workbuddy/governance-config.ts',
     // #2349 moved the rendered install summary into install-summary.ts, which
     // is now the surface that must name the manual prefix (index.ts only calls
     // formatHostStateSummary).
@@ -1650,7 +1671,7 @@ describe('WorkBuddy user-facing copy guard', () => {
     'packages/workbuddy-adapter/plugin/.codebuddy-plugin/plugin.json',
   ];
 
-  it('names the explicit PD记录痛苦 prefix and never claims automatic keyword detection', () => {
+  it('names the explicit PD记录痛苦 prefix and never unconditionally claims automatic keyword detection', () => {
     for (const relativePath of surfaces) {
       const text = fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
       expect(text, `${relativePath} must name the explicit prefix`).toContain('PD记录痛苦');
