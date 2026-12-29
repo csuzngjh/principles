@@ -25,6 +25,7 @@ import { RefreshCw, CircleCheck, CircleAlert, CircleDashed } from "lucide-react"
 import { fetchIngestionHealth } from "../../api.js";
 import { PainFlowStatusPanel } from "./PainFlowStatusPanel.js";
 import { PrincipleUsagePanel } from "./PrincipleUsagePanel.js";
+import { HostChainPanel } from "./HostChainPanel.js";
 import { formatDate } from "../../utils/format-date.js";
 import type {
   IngestionHealthResultData,
@@ -286,6 +287,7 @@ function MonitoredHostCard({ host, row }: { host: HostKey; row: IngestionMonitor
       )}
       {consentReason !== null && <AttentionLine label={t('pages.ingestionStatus.reason')} presented={consentReason} />}
       {consentNextAction !== null && <AttentionLine label={t('pages.ingestionStatus.nextAction')} presented={consentNextAction} />}
+      <HostChainPanel host={host} />
       {technical.length > 0 && (
         <TechnicalDetails testId={`ingestion-technical-${host}`}>
           {technical.map((entry, index) => (
