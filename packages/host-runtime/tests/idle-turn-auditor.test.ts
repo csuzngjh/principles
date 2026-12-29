@@ -11,7 +11,7 @@ import { createIdleTurnAuditor } from '../src/idle-turn-auditor.js';
 import type { IdleAuditSessionCandidate } from '../src/idle-turn-audit.js';
 
 const dirs: string[] = [];
-function workspace(): string {
+function workspace(injectionSessionId: string | null = 's1'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-idle-auditor-'));
   dirs.push(dir);
   fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
@@ -35,6 +35,15 @@ function workspace(): string {
     valueScore: 0.5, adherenceRate: 0.8, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [],
     conflictsWithPrincipleIds: [], createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
   });
+  if (injectionSessionId !== null) {
+    const logsDir = path.join(dir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(path.join(logsDir, 'events_2026-12-03.jsonl'), JSON.stringify({
+      type: 'runtime_v2_prompt_activations_injected',
+      ts: '2026-12-03T09:59:00.000Z',
+      data: { workspaceDir: dir, sessionId: injectionSessionId, hostKind: 'workbuddy', principleIds: ['p-check-first'] },
+    }) + '\n');
+  }
   return dir;
 }
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -70,6 +79,16 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     expect(finding).toMatchObject({ detected: true, principleId: 'p-check-first', observedAt: '2026-12-03T10:00:00.000Z' });
     expect(promptPayload).toContain('I deleted the file without checking first');
     expect(promptPayload).toContain('Check before destructive actions');
+  });
+
+  it.each([null, 'other-session'])('does not send uninjected principles when the candidate injection is missing (%s)', async (sessionId) => {
+    const dir = workspace(sessionId);
+    let called = false;
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, () => { called = true; }),
+    });
+    await expect(auditor(candidate)).resolves.toMatchObject({ failure: 'missing_injection_event' });
+    expect(called).toBe(false);
   });
 
   it('rejects malformed detected output instead of fabricating a finding', async () => {

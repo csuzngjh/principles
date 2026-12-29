@@ -254,9 +254,8 @@ export function createIdleTurnAuditor(
     if (evidence.length === 0) return { detected: false, failure: 'no_evidence' };
     if (activePrinciples.length === 0) return { detected: false, failure: 'no_active_principles' };
     const injectedIds = listSessionInjectedPrincipleIds(workspaceDir, candidate);
-    const principles = injectedIds === null
-      ? activePrinciples
-      : activePrinciples.filter((p) => injectedIds.has(p.id));
+    if (injectedIds === null) return { detected: false, failure: 'missing_injection_event' };
+    const principles = activePrinciples.filter((p) => injectedIds.has(p.id));
     if (principles.length === 0) return { detected: false, failure: 'no_active_principles' };
     const verificationFacts = candidate.preloadedVerificationFacts
       ?? (snapshot === null

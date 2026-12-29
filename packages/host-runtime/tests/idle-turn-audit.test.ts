@@ -914,6 +914,10 @@ describe('R5 idle audit evidence reuse (no duplicate trajectory.db read)', () =>
       createdAt: '2026-12-03T10:00:00.000Z',
       updatedAt: '2026-12-03T10:00:00.000Z',
     });
+    writeInjectionEvent({
+      workspaceDir, hostKind: 'workbuddy', sessionId: 'reuse-no-db',
+      principleIds: ['p-idle-reuse'], activationIds: ['act-1'], artifactIds: ['art-1'],
+    });
     // Remove trajectory.db: re-reading it would yield no_evidence instead of calling the adapter.
     fs.rmSync(trajectoryDbPath, { force: true });
     const evidence = [{

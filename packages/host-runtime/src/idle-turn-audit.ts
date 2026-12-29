@@ -215,7 +215,7 @@ export interface IdleAuditSessionCandidate {
 
 export interface IdleAuditLlmFinding {
   readonly detected: boolean;
-  readonly failure?: 'invalid_output' | 'llm_failed' | 'timeout' | 'no_evidence' | 'no_active_principles' | 'ledger_unavailable';
+  readonly failure?: 'invalid_output' | 'llm_failed' | 'timeout' | 'no_evidence' | 'no_active_principles' | 'missing_injection_event' | 'ledger_unavailable';
   readonly principleId?: string;
   readonly observedAt?: string;
   readonly runId?: string;
@@ -1043,7 +1043,7 @@ async function runSingleIdleTurnAuditStep(
     return finish('auditor_error', false);
   }
   if (!finding) return finish('invalid_output', false);
-  if (finding.failure === 'no_evidence' || finding.failure === 'no_active_principles') {
+  if (finding.failure === 'no_evidence' || finding.failure === 'no_active_principles' || finding.failure === 'missing_injection_event') {
     return finish('inconclusive:' + finding.failure);
   }
   if (finding.failure) return finish(finding.failure, finding.failure === 'timeout');
