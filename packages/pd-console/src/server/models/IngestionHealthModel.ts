@@ -147,12 +147,18 @@ function isHostRow(value: unknown): value is IngestionHostRow {
   // used to pass here and then fail the client validator, rendering the page
   // as "unreachable" instead of a structured collection failure (PR #2563
   // review, CodeRabbit finding 4545201393).
-  for (const field of ['hostFlag', 'ingestionFlag'] as const) {
+  for (const field of ['hostFlag', 'ingestionFlag', 'liveKeywordFlag'] as const) {
+    // Older health producers did not include WorkBuddy's independent flag.
+    // Missing means unknown to the UI, not a fabricated disabled state.
+    if (field === 'liveKeywordFlag' && !Object.hasOwn(value, field)) continue;
     const flag = Reflect.get(value, field);
     if (typeof flag !== 'object' || flag === null || Array.isArray(flag)) return false;
     const state = Reflect.get(flag, 'state');
     if (state !== 'ENABLED' && state !== 'DISABLED' && state !== 'UNKNOWN') return false;
     if (typeof Reflect.get(flag, 'source') !== 'string') return false;
+    for (const key of ['reason', 'nextAction'] as const) {
+      if (Object.hasOwn(flag, key) && typeof Reflect.get(flag, key) !== 'string') return false;
+    }
   }
   const consent = Reflect.get(value, 'consent');
   if (typeof consent !== 'object' || consent === null || Array.isArray(consent)

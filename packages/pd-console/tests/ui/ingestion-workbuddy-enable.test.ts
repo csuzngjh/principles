@@ -53,11 +53,12 @@ vi.mock('react-i18next', async () => {
 });
 
 /** A minimal monitored host row whose flags the caller picks. */
-const monitoredRow = (ingestionState: 'ENABLED' | 'DISABLED', hostState: 'ENABLED' | 'DISABLED') => ({
+const monitoredRow = (ingestionState: 'ENABLED' | 'DISABLED', hostState: 'ENABLED' | 'DISABLED', recognitionState?: 'ENABLED' | 'DISABLED' | 'UNKNOWN') => ({
   status: 'monitored',
   hostFlag: { state: hostState, source: 'config.yaml' },
   ingestionFlag: { state: ingestionState, source: 'config.yaml' },
-  consent: { state: 'granted_v3' },
+  ...(recognitionState !== undefined ? { liveKeywordFlag: { state: recognitionState, source: 'user_config' } } : {}),
+  consent: { state: 'granted' },
   checkpoints: {
     total: 0, lastSuccessAt: '2026-12-29T08:00:00.000Z', checkpointOffset: 0, lagBytes: 0,
     lagUndetectable: false, incompleteTailCount: 0, lastDegradation: null, sessions: [], truncated: false,
@@ -111,7 +112,7 @@ afterEach(() => {
 
 describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () => {
   it('appears exactly when conversation ingestion is on and recognition is off; one click writes the flag and refreshes the health', async () => {
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'DISABLED'));
     vi.mocked(fetchIngestionHealth).mockClear();
     vi.mocked(patchFeatureFlag).mockResolvedValue({ success: true, data: { feature: 'workbuddy_live_keyword_pain', enabled: true } });
     await mountPage();
@@ -125,35 +126,47 @@ describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () =>
   });
 
   it('is absent when recognition is already on, and when the host integration is off', async () => {
-    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'ENABLED'));
     await mountPage();
     expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
 
     cleanup();
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'DISABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'DISABLED', 'DISABLED'));
+    await mountPage();
+    expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
+  });
+
+  it.each([
+    monitoredRow('DISABLED', 'ENABLED', 'DISABLED'),
+    monitoredRow('DISABLED', 'ENABLED', 'ENABLED'),
+    monitoredRow('ENABLED', 'ENABLED', 'UNKNOWN'),
+    monitoredRow('ENABLED', 'ENABLED'),
+    { ...monitoredRow('ENABLED', 'ENABLED', 'DISABLED'), consent: { state: 'flag_on_without_grant' } },
+  ])('does not offer a write when recording is off or recognition is unknown/missing', async (row) => {
+    holder.snapshot = snapshotWith(row);
     await mountPage();
     expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
   });
 
   it('refreshes the mounted page when a different workspace is selected, not displaying the old recognition offer', async () => {
     const { alpha, beta } = selectFixtureWorkspace();
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'DISABLED'));
     vi.mocked(fetchIngestionHealth).mockClear();
     vi.mocked(patchFeatureFlag).mockClear();
     await mountPage();
     expect(screen.getByTestId('ingestion-workbuddy-enable-live')).toBeTruthy();
 
-    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'ENABLED'));
     await act(async () => { selectConsoleTarget(beta); });
     await waitFor(() => expect(vi.mocked(fetchIngestionHealth)).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
 
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'DISABLED'));
     await act(async () => { selectConsoleTarget(alpha); });
     await waitFor(() => expect(vi.mocked(fetchIngestionHealth)).toHaveBeenCalledTimes(3));
     expect(screen.getByTestId('ingestion-workbuddy-enable-live')).toBeTruthy();
     // A refreshed binding for the same workspace also invalidates the old UI.
-    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'ENABLED'));
     const revised = { ...alpha, bindingRevision: 'bind_a-2' };
     const catalog = parseConsoleCatalog({
       aggregationProtocolVersion: 1, status: 'ready', sampledAt: '2026-12-29T08:01:00.000Z',
@@ -170,7 +183,7 @@ describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () =>
 
   it('a completed recognition action in the previous workspace cannot refresh the current workspace', async () => {
     const { beta } = selectFixtureWorkspace();
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'DISABLED'));
     vi.mocked(fetchIngestionHealth).mockClear();
     vi.mocked(patchFeatureFlag).mockClear();
     let finish: (value: Awaited<ReturnType<typeof patchFeatureFlag>>) => void = () => undefined;
@@ -179,7 +192,7 @@ describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () =>
     await act(async () => { fireEvent.click(screen.getByTestId('ingestion-workbuddy-enable-live')); });
     expect(patchFeatureFlag).toHaveBeenCalledTimes(1);
 
-    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'ENABLED'));
     await act(async () => { selectConsoleTarget(beta); });
     await waitFor(() => expect(fetchIngestionHealth).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId('ingestion-workbuddy-enable-live')).toBeNull();
@@ -191,7 +204,7 @@ describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () =>
   });
 
   it('a refusal shows its reason — never a silent nothing (rc-9)', async () => {
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'DISABLED'));
     vi.mocked(fetchIngestionHealth).mockClear();
     vi.mocked(patchFeatureFlag).mockResolvedValue({ success: false, error: 'workbuddy_host_disabled', nextAction: 'Enable the WorkBuddy host integration (host.workbuddy) first, then turn on live keyword recognition.' });
     await mountPage();
@@ -203,7 +216,7 @@ describe('采集健康 — WorkBuddy「开启实时识别」(§3.2 / M1)', () =>
   });
 
   it('two clicks of one instant are one command (§9.1)', async () => {
-    holder.snapshot = snapshotWith(monitoredRow('DISABLED', 'ENABLED'));
+    holder.snapshot = snapshotWith(monitoredRow('ENABLED', 'ENABLED', 'DISABLED'));
     let release: (value: { success: boolean; data?: unknown }) => void = () => undefined;
     vi.mocked(patchFeatureFlag).mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     await mountPage();

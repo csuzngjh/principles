@@ -27,8 +27,8 @@ export type FlagOverrideResult = { ok: true; configPath: string; enabled: boolea
 
 /**
  * Pinned mirror of the @principles/core flag-registry default
- * (DEFAULT_FEATURE_FLAGS) for `host.workbuddy` — the flag whose absent-key
- * resolution the read-only `status` projection reports. The runtime import
+ * (DEFAULT_FEATURE_FLAGS) for the WorkBuddy host and keyword gates — the
+ * defaults used by read-only status and existing sparse configurations. The runtime import
  * cannot exist: the packaged installer ships self-contained and
  * @principles/core is NOT in its dependencies (PRI-669 gate, see
  * codex-host-installer.ts). workbuddy-flag-default-parity.test.ts fails when
@@ -36,15 +36,16 @@ export type FlagOverrideResult = { ok: true; configPath: string; enabled: boolea
  * cannot leave the projection stale (review finding F1, 2026-12-23: it still
  * assumed "absent = OFF" after host.workbuddy went default-on).
  *
- * `workbuddy_live_keyword_pain` is deliberately NOT mirrored here: its
- * registry default is ON (2026-12-02), but this installer materializes absent
- * entries as false and preserves explicit ON (WB-1). `keywordPainEnabled`
- * below represents the saved installer gate, not proof of live hook delivery.
+ * The keyword gate is also mirrored: on existing workspaces a missing or
+ * malformed override inherits the runtime default. Only a newly created
+ * configuration materializes the fresh-install keyword default (OFF).
  */
 export const WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS: Readonly<{
   'host.workbuddy': boolean;
+  workbuddy_live_keyword_pain: boolean;
 }> = {
   'host.workbuddy': true,
+  workbuddy_live_keyword_pain: true,
 };
 
 /**
@@ -76,17 +77,17 @@ function explicitFlagEnabled(entry: unknown): boolean | undefined {
  * Both entries are validated and atomically committed in one file write;
  * an already-correct config is left byte-identical (no rewrite).
  *
- * The existing installer defaults keyword detection to OFF if no explicit ON
- * was saved. WB-1 preserves the Owner's explicit ON; the status projection
- * must not describe it as unavailable or overwrite that choice.
+ * Fresh configs keep the installer's keyword default OFF. An existing config
+ * keeps its explicit choice or inherited runtime default; an absent flag must
+ * not be manufactured as an explicit opt-out.
  */
 export function ensureWorkbuddyGovernanceEnabled(
   governanceDir: string,
-  options: { persist?: boolean; atomicReplace?: typeof atomicReplaceTextFile } = {},
+  options: { persist?: boolean; freshConfig?: boolean; atomicReplace?: typeof atomicReplaceTextFile } = {},
 ): FlagOverrideResult & {
   hostExplicitOff: boolean;
   keywordExplicitOff: boolean;
-  /** The keyword gate as it actually reads back after the migration. */
+  /** Effective keyword gate read from the resulting config, including inherited default. */
   keywordPainEnabled: boolean;
   changed: boolean;
   /** Exact content that became live (success OR committed-cleanup failure). */
@@ -131,42 +132,36 @@ export function ensureWorkbuddyGovernanceEnabled(
   const oldHost = raw.features['host.workbuddy'];
   const oldKeyword = raw.features.workbuddy_live_keyword_pain;
   const hostExplicitOff = isRecord(oldHost) && oldHost.enabled === false;
-  const keywordExplicitOff = isRecord(oldKeyword) && oldKeyword.enabled === false;
-  // Read-only mode (`status`): never write, and resolve the host gate the way
-  // the RUNTIME resolves it — an explicit boolean wins, and an absent/malformed
-  // key falls to the registry default (computeEffectiveFlags resolves defaults
-  // at READ time, so an upgraded install whose config lacks the key is ON
-  // since the 2026-12-22 default flip). hostExplicitOff stays an EXPLICIT
-  // `enabled: false` only. The keyword gate keeps its explicit-true-only
-  // projection: installer materializes absent entries OFF and preserves the
-  // Owner's explicit ON (WB-1).
+  const keywordOverride = explicitFlagEnabled(oldKeyword);
+  const keywordExplicitOff = keywordOverride === false;
+  const keywordEffective = keywordOverride ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS.workbuddy_live_keyword_pain;
+  // Read-only status reports the same explicit-or-registry-default values
+  // as the production resolver, without changing any bytes.
   if (!persist) {
     return {
       ok: true, configPath,
       enabled: explicitFlagEnabled(oldHost) ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS['host.workbuddy'],
-      hostExplicitOff, keywordExplicitOff,
-      keywordPainEnabled: explicitFlagEnabled(oldKeyword) === true,
+      hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordEffective,
       changed: false,
     };
   }
-  // The keyword gate: a fresh install still materializes enabled:false
-  // (2026-11-05), but an EXPLICIT enabled:true is the Owner's own choice —
-  // the Console's 「开启实时识别」 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001
-  // §3.2 / M1) — and an upgrade run never clobbers it back. The November
-  // rationale for forcing false (no persisted observation writer) is gone:
-  // WB-1 landed the identity mapping and the awaiting-evidence store.
-  const keywordExplicitOn = isRecord(oldKeyword) && oldKeyword.enabled === true;
+  // Only a configuration proven freshly created by this install receives
+  // the historical installer default OFF. Existing missing/malformed rows
+  // inherit the registry value and remain implicit rather than being written
+  // as new Owner overrides; explicit booleans keep their existing value.
+  const materializeKeyword = options.freshConfig === true || keywordOverride !== undefined;
+  const keywordDesired = keywordOverride ?? (options.freshConfig === true ? false : keywordEffective);
   const alreadyCorrect = isRecord(oldHost) && oldHost.enabled === !hostExplicitOff && oldHost.category === WORKBUDDY_FLAG_CATEGORY
-    && isRecord(oldKeyword) && oldKeyword.enabled === keywordExplicitOn && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY;
+    && (!materializeKeyword || (isRecord(oldKeyword) && oldKeyword.enabled === keywordDesired && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY));
   if (alreadyCorrect) {
-    return { ok: true, configPath, enabled: !hostExplicitOff, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordExplicitOn, changed: false };
+    return { ok: true, configPath, enabled: !hostExplicitOff, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordDesired, changed: false };
   }
 
-  // Line-targeted edits: only the two flag blocks change; every comment,
+  // Line-targeted edits: only the selected flag blocks change; every comment,
   // unknown feature and unrelated byte outside them is verified unchanged.
   const edits: { flagId: string; enabled: boolean }[] = [
     { flagId: 'host.workbuddy', enabled: !hostExplicitOff },
-    { flagId: 'workbuddy_live_keyword_pain', enabled: keywordExplicitOn },
+    ...(materializeKeyword ? [{ flagId: 'workbuddy_live_keyword_pain', enabled: keywordDesired }] : []),
   ];
   let next = rawText;
   for (const edit of edits) {
@@ -177,7 +172,7 @@ export function ensureWorkbuddyGovernanceEnabled(
       configPath,
     });
     if (!outcome.ok) {
-      return { ok: false, reason: outcome.reason, nextAction: outcome.nextAction, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordExplicitOn, changed: false };
+      return { ok: false, reason: outcome.reason, nextAction: outcome.nextAction, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordDesired, changed: false };
     }
     ({ next } = outcome);
   }
@@ -188,7 +183,7 @@ export function ensureWorkbuddyGovernanceEnabled(
   const finalParsed: unknown = yaml.load(next);
   const finalFeatures = isRecord(finalParsed) ? finalParsed.features : undefined;
   const finalKeyword = isRecord(finalFeatures) ? finalFeatures.workbuddy_live_keyword_pain : undefined;
-  const keywordPainEnabled = isRecord(finalKeyword) && finalKeyword.enabled === true;
+  const keywordPainEnabled = explicitFlagEnabled(finalKeyword) ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS.workbuddy_live_keyword_pain;
 
   try {
     atomicReplace(configPath, next);
@@ -295,9 +290,9 @@ export function describeGovernanceDefaults(
     ? ' WorkBuddy governance is OFF — your explicit opt-out (features.host.workbuddy.enabled=false) was preserved'
     : ` WorkBuddy governance is ON${state.changed ? ' (enabled by this install)' : ' (already enabled)'} — this flag only acts through the plugin/hook channel, so it has no effect until the plugin is enabled in WorkBuddy`;
   const keywordStatus = workbuddyKeywordPainStatus(!state.hostExplicitOff, state.keywordPainEnabled, plugin);
-  const suffix = keywordStatus === 'INACTIVE' ? ' (saved ON; governance or plugin is disabled)'
-    : keywordStatus === 'UNVERIFIED' ? ' (saved ON; plugin state could not be verified)'
-    : keywordStatus === 'ON' ? ' (saved ON; live hook delivery has not been verified)'
+  const suffix = keywordStatus === 'INACTIVE' ? ' (effective flag ON; governance or plugin is disabled)'
+    : keywordStatus === 'UNVERIFIED' ? ' (effective flag ON; plugin state could not be verified)'
+    : keywordStatus === 'ON' ? ' (effective flag ON; live hook delivery has not been verified)'
     : state.keywordExplicitOff ? ' (the explicit OFF setting was preserved)' : ' (OFF by install default)';
   const manualIntake = ' Use the explicit prefix "PD记录痛苦：" once governance and the plugin are enabled.';
   return `${hostState}; four-term keyword Pain detection is ${keywordStatus}${suffix}.${manualIntake}`;

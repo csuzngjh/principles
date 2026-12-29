@@ -83,7 +83,7 @@ export async function copyPrinciplesLayer(opts: CopyOptions): Promise<number> {
 export async function generateConfigYamlConfig(
   workspaceDir: string,
   runtimeProfile?: RuntimeProfileInput,
-): Promise<string> {
+): Promise<{ configPath: string; created: boolean }> {
   const configPath = getConfigYamlPath(workspaceDir);
   const configDir = path.dirname(configPath);
   await fse.ensureDir(configDir);
@@ -102,7 +102,7 @@ export async function generateConfigYamlConfig(
       generateConfigYamlContent(runtimeProfile),
       { encoding: 'utf8', flag: 'wx' },
     );
-    return configPath;
+    return { configPath, created: true };
   } catch (err) {
     // rc-2: instanceof Error is the runtime guard; the cast extends the type
     // with the optional `code` property present on Node.js fs errors.
@@ -129,7 +129,7 @@ export async function generateConfigYamlConfig(
         `The runtime profile was not written. To update it, edit .pd/config.yaml or run: pd console open --workspace "${workspaceDir}"`,
       );
     }
-    return configPath;
+    return { configPath, created: false };
   } catch (e) {
     if (e instanceof ExistingConfigVerifyInfraError) {
       // Read failure (EPERM/EBUSY/...) while verifying the existing config:

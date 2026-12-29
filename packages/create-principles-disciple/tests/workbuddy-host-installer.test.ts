@@ -47,6 +47,7 @@ import {
 import { getHostInstallers, isHostTarget, WorkBuddyHostInstaller as WiredInstaller } from '../src/installers/index.js';
 import { atomicReplaceTextFile } from '../src/utils/config-file-io.js';
 import { formatHostStateSummary } from '../src/install-summary.js';
+import { generateConfigYamlConfig } from '../src/installer/workspace-templates.js';
 import { computeEffectiveFlags, computeFeatureFlagsFromConfig, DEFAULT_FEATURE_FLAGS, getDefaultPdConfig } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from '@principles/host-runtime';
 import { withInstallManifestWriteLock } from '@principles/install-layout';
@@ -484,6 +485,75 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     expect(result.nextAction).not.toContain('Automatic Pain detection is unavailable');
     expect(result.nextAction).toContain('PD记录痛苦：');
     expect(formatHostStateSummary([result], result.success).join('\n')).toContain(hostEnabled ? 'Automatic keyword Pain ........... ON' : 'Automatic keyword Pain ........... INACTIVE');
+  });
+
+  it('does not change the production resolver result when reinstalling an existing sparse config', async () => {
+    const existing = lab();
+    const configDir = path.join(existing.home, '.workbuddy', 'pd-workspace');
+    const configPath = path.join(configDir, '.pd', 'config.yaml');
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    const config = getDefaultPdConfig();
+    delete config.features.workbuddy_live_keyword_pain;
+    fs.writeFileSync(configPath, yaml.dump(config));
+    const loadedBefore = loadPdConfigForPlugin(configDir);
+    if (!loadedBefore.ok) throw new Error('fixture config not loader valid');
+    expect(computeFeatureFlagsFromConfig(loadedBefore.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(true);
+    const existingConfig = await generateConfigYamlConfig(configDir);
+    expect(existingConfig.created).toBe(false);
+    const distinctProject = await generateConfigYamlConfig(path.join(existing.home, 'project'));
+    expect(distinctProject.created).toBe(true);
+    const upgrade = await existing.installer.install({ ...installCtx(existing), freshWorkbuddyConfigPath: distinctProject.configPath });
+    expect(upgrade.success, upgrade.reason).toBe(true);
+    const loadedAfter = loadPdConfigForPlugin(configDir);
+    if (!loadedAfter.ok) throw new Error('installed config not loader valid');
+    expect(computeFeatureFlagsFromConfig(loadedAfter.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(true);
+  });
+
+  it('preserves the runtime default for a genuinely existing sparse config but leaves fresh installs OFF', async () => {
+    const existing = lab();
+    const configDir = path.join(existing.home, '.workbuddy', 'pd-workspace');
+    const configPath = path.join(configDir, '.pd', 'config.yaml');
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    const config = getDefaultPdConfig();
+    delete config.features.workbuddy_live_keyword_pain;
+    fs.writeFileSync(configPath, yaml.dump(config));
+    const before = fs.readFileSync(configPath, 'utf8');
+    const loadedBefore = loadPdConfigForPlugin(configDir);
+    if (!loadedBefore.ok) throw new Error('fixture config not loader valid');
+    const runtimeBefore = computeFeatureFlagsFromConfig(loadedBefore.effective).flags.workbuddy_live_keyword_pain?.enabled;
+    expect(runtimeBefore).toBe(true);
+    const statusBefore = ensureWorkbuddyGovernanceEnabled(configDir, { persist: false });
+    expect(statusBefore.ok).toBe(true);
+    expect(statusBefore.keywordPainEnabled).toBe(runtimeBefore);
+    const upgrade = await existing.installer.install(installCtx(existing));
+    expect(upgrade.success, upgrade.reason).toBe(true);
+    expect(upgrade.governance?.keywordPainEnabled).toBe(runtimeBefore);
+    const loadedAfter = loadPdConfigForPlugin(configDir);
+    if (!loadedAfter.ok) throw new Error('installed config not loader valid');
+    expect(computeFeatureFlagsFromConfig(loadedAfter.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(runtimeBefore);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
+
+    const fresh = lab();
+    const freshConfigDir = path.join(fresh.home, '.workbuddy', 'pd-workspace');
+    expect(fs.existsSync(path.join(freshConfigDir, '.pd', 'config.yaml'))).toBe(false);
+    const freshResult = await fresh.installer.install(installCtx(fresh));
+    expect(freshResult.success, freshResult.reason).toBe(true);
+    expect(freshResult.governance?.keywordPainEnabled).toBe(false);
+    const loadedFresh = loadPdConfigForPlugin(freshConfigDir);
+    if (!loadedFresh.ok) throw new Error('fresh config not loader valid');
+    expect(computeFeatureFlagsFromConfig(loadedFresh.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(false);
+  });
+
+  it('keeps fresh keyword OFF when the outer installer created the same governance config before host setup', async () => {
+    const created = lab();
+    const governanceDir = path.join(created.home, '.workbuddy', 'pd-workspace');
+    const config = await generateConfigYamlConfig(governanceDir);
+    expect(config.created).toBe(true);
+    const result = await created.installer.install({ ...installCtx(created), workspaceDir: governanceDir, freshWorkbuddyConfigPath: config.configPath });
+    expect(result.success, result.reason).toBe(true);
+    const loaded = loadPdConfigForPlugin(governanceDir);
+    if (!loaded.ok) throw new Error('fixture config not loader valid');
+    expect(computeFeatureFlagsFromConfig(loaded.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(false);
   });
 
   it('is idempotent: reinstall preserves state and reports preserved', async () => {
@@ -1276,7 +1346,7 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
     return parseYaml(fs.readFileSync(path.join(dir, '.pd', 'config.yaml'), 'utf8')).features as Record<string, { enabled?: boolean }>;
   }
 
-  it('enables the governance gate and leaves keyword auto-detection OFF on a sparse config (failed-install residue no longer keeps governance off)', () => {
+  it('enables the governance gate and preserves the implicit keyword default on an existing sparse config', () => {
     const { dir } = seedGovernance('features: {}\n');
     try {
       const result = ensureWorkbuddyGovernanceEnabled(dir);
@@ -1285,13 +1355,14 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
       expect(result.changed).toBe(true);
       const flags = readFlags(dir);
       expect(flags['host.workbuddy']!.enabled).toBe(true);
-      expect(flags.workbuddy_live_keyword_pain!.enabled).toBe(false);
+      expect(flags.workbuddy_live_keyword_pain).toBeUndefined();
+      expect(result.keywordPainEnabled).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('PRESERVES an explicit host opt-out and keeps keyword auto-detection OFF', () => {
+  it('PRESERVES an explicit host opt-out and leaves the implicit keyword setting unchanged', () => {
     const { dir } = seedGovernance('features:\n  host.workbuddy:\n    enabled: false\n    category: quiet\n');
     try {
       const result = ensureWorkbuddyGovernanceEnabled(dir);
@@ -1299,7 +1370,8 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
       expect(result.hostExplicitOff).toBe(true);
       const flags = readFlags(dir);
       expect(flags['host.workbuddy']!.enabled).toBe(false);
-      expect(flags.workbuddy_live_keyword_pain!.enabled).toBe(false);
+      expect(flags.workbuddy_live_keyword_pain).toBeUndefined();
+      expect(result.keywordPainEnabled).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1360,7 +1432,7 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
         if (!result.ok) return;
         expect(result.enabled).toBe(true);
         expect(result.hostExplicitOff).toBe(false);
-        expect(result.keywordPainEnabled).toBe(false);
+        expect(result.keywordPainEnabled).toBe(true);
         expect(result.changed).toBe(false);
         // Read-only: the config must stay byte-identical.
         expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
@@ -1408,7 +1480,7 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
       }
     });
 
-    it('resolves the keyword gate: explicit true stays ON, absent/malformed falls to its registry default (OFF)', () => {
+    it('resolves the keyword gate: explicit true stays ON, absent/malformed falls to its registry default (ON)', () => {
       const { dir } = seedGovernance('features:\n  workbuddy_live_keyword_pain:\n    enabled: true\n    category: quiet\n');
       try {
         const result = ensureWorkbuddyGovernanceEnabled(dir, { persist: false });
@@ -1481,7 +1553,7 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
     expect(fs.readFileSync(configPath, 'utf8')).toBe(beforeText);
   });
 
-  it('inserts a missing flag in the file own indentation style and changes nothing else', () => {
+  it('inserts a missing flag in a fresh config in the file own indentation style and changes nothing else', () => {
     const beforeText = [
       'version: 1',
       'features:',
@@ -1493,7 +1565,7 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
     ].join('\n');
     const { dir, configPath } = seed(beforeText);
 
-    const result = ensureWorkbuddyGovernanceEnabled(dir);
+    const result = ensureWorkbuddyGovernanceEnabled(dir, { freshConfig: true });
     expect(result.ok).toBe(true);
 
     const afterText = fs.readFileSync(configPath, 'utf8');
@@ -1633,7 +1705,7 @@ describe('describeGovernanceDefaults (WorkBuddy effective gates)', () => {
     const note = describeGovernanceDefaults({ hostExplicitOff: true, keywordExplicitOff: false, keywordPainEnabled: true, changed: false }, 'C:/ws', enabled);
     expect(note).toContain('WorkBuddy governance is OFF');
     expect(note).toContain('features.host.workbuddy.enabled=false');
-    expect(note).toContain('keyword Pain detection is INACTIVE (saved ON');
+    expect(note).toContain('keyword Pain detection is INACTIVE (effective flag ON');
     expect(note).toContain(PREFIX);
   });
 
@@ -1641,7 +1713,7 @@ describe('describeGovernanceDefaults (WorkBuddy effective gates)', () => {
     const note = describeGovernanceDefaults({ hostExplicitOff: false, keywordExplicitOff: false, keywordPainEnabled: true, changed: true }, 'C:/ws', { ...enabled, enabled: false });
     expect(note).toContain('enabled by this install');
     expect(note).toContain('has no effect until the plugin is enabled');
-    expect(note).toContain('keyword Pain detection is INACTIVE (saved ON');
+    expect(note).toContain('keyword Pain detection is INACTIVE (effective flag ON');
     expect(note).toContain(PREFIX);
   });
 

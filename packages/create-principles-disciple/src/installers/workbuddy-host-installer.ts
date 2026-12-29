@@ -47,7 +47,8 @@ import * as path from 'node:path';
 import { getInstallLayoutPaths } from '@principles/install-layout';
 import { atomicReplaceTextFile } from '../utils/config-file-io.js';
 import { checkMcpRegistrationConflict } from './mcp-registration-conflict.js';
-import { getHomeDir } from '../mvp-config.js';
+import { getHomeDir, generateConfigYamlContent } from '../mvp-config.js';
+import { sameWorkspaceTarget } from '../installer/workspace-declaration.js';
 import type { HostPluginStateSummary } from '../install-summary.js';
 // Type-only import from @principles/core — erased at compile time; this
 // package ships self-contained without @principles/core (PRI-625/PRI-669).
@@ -145,6 +146,10 @@ export type {
   WorkbuddyEarlyPreflight,
 } from './workbuddy/preflight-and-registration.js';
 
+/** In-process evidence from the outer installer's exclusive config creation.
+ * It can only affect the same governance file, never a different workspace. */
+type WorkbuddyInstallContext = HostInstallContext & { freshWorkbuddyConfigPath?: string };
+
 export class WorkBuddyHostInstaller implements HostInstaller {
   readonly hostId = 'workbuddy';
 
@@ -229,7 +234,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
 
   // ─── install ──────────────────────────────────────────────────────────────
 
-  async install(ctx: HostInstallContext): Promise<HostInstallResult> {
+  async install(ctx: WorkbuddyInstallContext): Promise<HostInstallResult> {
     const p = this.paths();
     const details = this.detectDetails();
 
@@ -521,7 +526,13 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     //    replaces. The summary line below always states the effective state.
     const governanceConfigExists = existsSync(governanceConfigPath);
     const governanceDefaults = governanceConfigExists
-      ? ensureWorkbuddyGovernanceEnabled(p.governanceDir, { atomicReplace: atomicReplaceConfig })
+      ? ensureWorkbuddyGovernanceEnabled(p.governanceDir, {
+          atomicReplace: atomicReplaceConfig,
+          freshConfig: txn.fileSnapshots.get(governanceConfigPath)?.existed === false
+            || (ctx.freshWorkbuddyConfigPath !== undefined
+              && sameWorkspaceTarget(ctx.freshWorkbuddyConfigPath, governanceConfigPath)
+              && txn.fileSnapshots.get(governanceConfigPath)?.bytes?.equals(Buffer.from(generateConfigYamlContent(), 'utf8')) === true),
+        })
       : null;
     if (governanceDefaults !== null && !governanceDefaults.ok) {
       // B2 row 5: a governance-flag failure compensates EVERYTHING this

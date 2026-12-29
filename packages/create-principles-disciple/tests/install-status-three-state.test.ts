@@ -158,7 +158,7 @@ describe('status — WorkBuddy plugin state is read, not inferred', () => {
     // status projection must agree with the runtime, not with a stale
     // "absent = OFF" registry memory (review finding F1, 2026-12-23).
     expect(lines).toContain('  WorkBuddy governance ............. ON');
-    expect(lines).toContain('  Automatic keyword Pain ........... OFF');
+    expect(lines).toContain('  Automatic keyword Pain ........... ON');
     expect(lines.join('\n')).not.toContain('explicit opt-out');
     // An effectively-ON gate must not render the "to enable:" enable hint.
     expect(lines.join('\n')).not.toContain('to enable:');
