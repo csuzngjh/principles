@@ -1,0 +1,174 @@
+/**
+ * An aggregate Console instance for tests: real temp workspaces, the catalog
+ * fed through its runtime seam (no `pd service status` is spawned), and the
+ * REAL `handleRequest` driven by mock requests.
+ *
+ * `tests/server/console-target-dispatch.test.ts` proves request-level target
+ * dispatch on it; `tests/server/merged-read-registry.test.ts` proves the
+ * all-hosts reads against the real route handlers. Tests that replace a
+ * route handler do so with `vi.mock` in their own file — nothing here mocks.
+ */
+import { vi } from 'vitest';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as yaml from 'js-yaml';
+import { handleRequest, type AppServices } from '../../../src/server/index.js';
+import { createTargetCatalogManager, type ServedTarget, type TargetCatalogManager } from '../../../src/server/console-targets.js';
+import type { ServiceHostStatusRuntime } from '../../../src/server/routes/service-host.js';
+import { getDefaultPdConfig } from '@principles/core/runtime';
+import { deriveInstallationId } from '@principles/install-layout';
+
+export const PD_HOME = 'D:\\pd-home-dispatch';
+export const INSTALLATION = deriveInstallationId(PD_HOME);
+export const LOOPBACK = { host: '127.0.0.1:3100' };
+
+export const sameDir = (a: string, b: string): boolean => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+const createdDirs: string[] = [];
+const runningCatalogs: TargetCatalogManager[] = [];
+
+/** A real workspace directory with a valid PD config, so a write addressed to it can land. */
+export function makeConsoleWorkspace(label: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pd-console-${label}-`));
+  fs.mkdirSync(path.join(dir, '.pd'));
+  fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), yaml.dump(getDefaultPdConfig()), 'utf8');
+  createdDirs.push(dir);
+  return dir;
+}
+
+export function boundRow(canonicalDir: string, hosts: string[]): Record<string, unknown> {
+  return {
+    canonicalDir,
+    discoveryVerdict: 'authorized',
+    ownerState: 'service_host_owned',
+    effectiveOwner: 'service_host',
+    hosts,
+    hostBindingState: 'bound',
+    sources: [{ source: 'claim', host: hosts[0], via: 'host_declaration', path: canonicalDir }],
+    checks: { directory: 'present', stateDir: 'present', realpathResolved: true },
+  };
+}
+
+export interface TestResponse extends ServerResponse {
+  body: string;
+  status: number;
+}
+
+export function createMockResponse(): TestResponse {
+  const res = {
+    headersSent: false,
+    status: 0,
+    body: '',
+    setHeader: vi.fn(),
+    writeHead(statusCode: number) {
+      res.status = statusCode;
+      return res;
+    },
+    end(chunk?: unknown) {
+      if (typeof chunk === 'string') res.body += chunk;
+      return res;
+    },
+  } as unknown as TestResponse;
+  return res;
+}
+
+export interface TestRequest {
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+}
+
+export function send(handler: ReturnType<typeof handleRequest>, options: TestRequest): Promise<{ status: number; body: string }> {
+  const req = {
+    method: options.method,
+    url: options.url,
+    headers: { ...LOOPBACK, ...(options.headers ?? {}) },
+    on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+      if (event === 'data' && options.body !== undefined) listener(Buffer.from(options.body));
+      if (event === 'end') listener();
+    }),
+    socket: { remoteAddress: '127.0.0.1' },
+  } as unknown as IncomingMessage;
+  const res = createMockResponse();
+  return new Promise((resolve) => {
+    const originalEnd = res.end.bind(res);
+    res.end = ((chunk?: unknown) => {
+      originalEnd(chunk);
+      resolve({ status: res.status, body: res.body });
+      return res;
+    }) as ServerResponse['end'];
+    handler(req, res);
+  });
+}
+
+export interface AggregateConsoleFixture {
+  /** The startup workspace: only the entry hint on an aggregate instance. */
+  readonly primary: string;
+  readonly alpha: string;
+  readonly beta: string;
+  readonly catalog: TargetCatalogManager;
+  readonly services: AppServices;
+  readonly handler: ReturnType<typeof handleRequest>;
+  readonly target: (dir: string) => ServedTarget;
+  /** Makes the next Service Host sample fail and waits for it: the catalog goes stale with its targets intact. */
+  readonly goStale: () => Promise<TargetCatalogManager>;
+}
+
+/** Two bound workspaces — alpha (codex) and beta (openclaw + workbuddy) — plus the startup one. */
+export async function createAggregateFixture(options: { scopeMode?: 'single' | 'aggregate'; withCatalog?: boolean } = { scopeMode: 'aggregate' }): Promise<AggregateConsoleFixture> {
+  const primary = makeConsoleWorkspace('primary');
+  const alpha = makeConsoleWorkspace('alpha');
+  const beta = makeConsoleWorkspace('beta');
+  let failSamples = false;
+  const runtime: ServiceHostStatusRuntime = {
+    async readStatus() {
+      if (failSamples) return { ok: false, reason: 'service_host_status_timeout', nextAction: 'Retry.' };
+      return {
+        ok: true,
+        document: {
+          schemaVersion: 'pd.service-status.v1',
+          installation: { pdHome: PD_HOME, homeDir: 'D:\\Users\\owner', homeSource: 'os.userInfo()', mode: 'production' },
+          workspaces: [boundRow(alpha, ['codex']), boundRow(beta, ['openclaw', 'workbuddy'])],
+          discoverySampledAt: '2026-12-28T03:00:00.000Z',
+        },
+      };
+    },
+  };
+  const catalog = createTargetCatalogManager(runtime, INSTALLATION);
+  if (options.withCatalog !== false) await catalog.refresh();
+  runningCatalogs.push(catalog);
+  const services = {
+    workspaceDir: primary,
+    scopeMode: options.scopeMode ?? 'aggregate',
+    installationId: INSTALLATION,
+    targetCatalog: options.withCatalog === false ? null : catalog,
+  } as unknown as AppServices;
+  return {
+    primary,
+    alpha,
+    beta,
+    catalog,
+    services,
+    handler: handleRequest(services),
+    target: (dir) => {
+      const found = catalog.current().targets.find((candidate) => sameDir(candidate.canonicalDir, dir));
+      if (found === undefined) throw new Error(`fixture target missing for ${dir}`);
+      return found;
+    },
+    goStale: async () => {
+      failSamples = true;
+      return catalog.refresh();
+    },
+  };
+}
+
+/** Stops every fixture's catalog and removes its directories. Call from `afterEach`. */
+export function cleanupConsoleFixtures(): void {
+  for (const catalog of runningCatalogs.splice(0)) catalog.stop();
+  for (const dir of createdDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}

@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 /**
  * The browser transport of the multi-host Console
- * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.2): the REAL `request()`
- * against a stubbed `fetch`, proving which requests carry a target and which
- * never do, and that a refusal about the target reaches the shell.
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.7 / §4.2): the REAL
+ * `request()` against a stubbed `fetch`, proving which requests carry a
+ * target, which carry the all-hosts scope, which are refused unsent, and
+ * that a refusal about the target reaches the shell.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { request } from '../../src/ui/api-client.js';
 import {
   BINDING_REVISION_HEADER,
   parseConsoleCatalog,
+  SCOPE_ALL,
+  SCOPE_HEADER,
   WORKSPACE_REF_HEADER,
   type ConsoleCatalog,
   type ConsoleTarget,
@@ -18,9 +21,12 @@ import {
   applyConsoleCatalog,
   clearConsoleTarget,
   onTargetProblem,
+  requestTargetChoice,
   resetConsoleTargetState,
   selectConsoleTarget,
+  selectHostKind,
   setConsoleScopeMode,
+  setImpliedTarget,
 } from '../../src/ui/utils/console-target-store.js';
 
 const REF_A = `ws_${'a'.repeat(24)}`;
@@ -51,6 +57,7 @@ function catalogOf(targets: ConsoleTarget[]): ConsoleCatalog {
     degradedReason: null,
     nextAction: null,
     dispatchablePrefixes: ['/api/config', '/api/pain-inbox'],
+    allScopeReads: ['/api/pain-inbox'],
     targets,
   });
   if (parsed === null) throw new Error('fixture catalog does not parse');
@@ -132,13 +139,110 @@ describe('request() — which requests carry a target', () => {
     for (const call of calls) expect(targetHeadersOf(call), call.url).toEqual({ ref: '', revision: '' });
   });
 
-  it('with no target selected nothing is addressed — the server refuses, and the shell asks', async () => {
+  it('in the all-hosts scope, a merged list read asks for the scope and names no workspace — the server fans out', async () => {
     setConsoleScopeMode('aggregate');
     applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
-    const calls = installFetch(() => refused('target_required'));
-    const result = await request('/api/config/summary');
-    expect(result).toMatchObject({ success: false, code: 'target_required', status: 409 });
+    const calls = installFetch(() => ok({}));
+    await request('/api/pain-inbox');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('/api/pain-inbox');
+    expect(calls[0]?.headers[SCOPE_HEADER]).toBe(SCOPE_ALL);
     expect(targetHeadersOf(calls[0])).toEqual({ ref: '', revision: '' });
+  });
+
+  it('a host tab travels with every merged read as the route\'s own host parameter — once', async () => {
+    setConsoleScopeMode('aggregate');
+    applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
+    selectHostKind('codex');
+    const calls = installFetch(() => ok({}));
+    await request('/api/pain-inbox?includeSnoozed=1');
+    await request('/api/pain-inbox?host=workbuddy');
+    // A non-merged request carries no host filter: the server would not know what to do with it.
+    await request('/api/update/check', { method: 'POST' });
+    expect(calls.map((call) => call.url)).toEqual(['/api/pain-inbox?includeSnoozed=1&host=codex', '/api/pain-inbox?host=workbuddy', '/api/update/check']);
+  });
+
+  it('in the all-hosts scope, anything that is not a merged read must name a workspace — otherwise it is refused HERE, unsent', async () => {
+    setConsoleScopeMode('aggregate');
+    applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
+    const calls = installFetch(() => ok({}));
+    const problems: string[] = [];
+    const unsubscribe = onTargetProblem((code) => problems.push(code));
+    const read = await request('/api/config/summary');
+    const write = await request('/api/pain-inbox/pain-1/snooze', { method: 'PATCH', body: '{}' });
+    const writeOnAListPath = await request('/api/pain-inbox', { method: 'POST', body: '{}' });
+    unsubscribe();
+    expect(calls).toEqual([]);
+    for (const result of [read, write, writeOnAListPath]) {
+      expect(result).toMatchObject({ success: false, code: 'target_required', status: 428 });
+    }
+    // A refusal the shell itself made is not news about the catalog: nothing re-samples for it.
+    expect(problems).toEqual([]);
+  });
+
+  it('while the choice is shown, nothing is addressed at all — not even a merged read', async () => {
+    setConsoleScopeMode('aggregate');
+    applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
+    requestTargetChoice();
+    const calls = installFetch(() => refused('target_required'));
+    const result = await request('/api/pain-inbox');
+    expect(result).toMatchObject({ success: false, code: 'target_required' });
+    expect(calls).toEqual([]);
+  });
+
+  it('a request that names its workspace is addressed to it whatever the scope is — a row\'s own action, a detail read', async () => {
+    setConsoleScopeMode('aggregate');
+    const alpha = target(REF_A);
+    const beta = target(REF_B);
+    applyConsoleCatalog(catalogOf([alpha, beta]));
+    const calls = installFetch(() => ok({}));
+    await request('/api/pain-inbox/pain-1/snooze', { method: 'PATCH', body: '{}', target: alpha });
+    await request('/api/config/summary', { target: { workspaceRef: beta.workspaceRef, bindingRevision: beta.bindingRevision } });
+    // … and the scope does not leak into it: no scope header, no host filter.
+    await request('/api/pain-inbox', { target: alpha });
+    expect(calls.map(targetHeadersOf)).toEqual([
+      { ref: REF_A, revision: 'bind_aa-v1' },
+      { ref: REF_B, revision: 'bind_bb-v1' },
+      { ref: REF_A, revision: 'bind_aa-v1' },
+    ]);
+    expect(calls.every((call) => call.headers[SCOPE_HEADER] === undefined)).toBe(true);
+    // In the one-target view an explicit other target still wins, as a caller's own header always did.
+    selectConsoleTarget(beta);
+    await request('/api/config/summary', { target: alpha });
+    expect(targetHeadersOf(calls[3])).toEqual({ ref: REF_A, revision: 'bind_aa-v1' });
+  });
+
+  it('a page that views one workspace addresses its own unaddressed requests to it — and nothing else\'s', async () => {
+    setConsoleScopeMode('aggregate');
+    applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
+    setImpliedTarget(target(REF_B));
+    const calls = installFetch(() => ok({}));
+    await request('/api/config/summary');
+    expect(targetHeadersOf(calls[0])).toEqual({ ref: REF_B, revision: 'bind_bb-v1' });
+    // A merged read is still a merged read: the page's workspace does not narrow it.
+    await request('/api/pain-inbox');
+    expect(calls[1]?.headers[SCOPE_HEADER]).toBe(SCOPE_ALL);
+    // The page is gone: its workspace no longer addresses anything.
+    setImpliedTarget(null);
+    const refusedHere = await request('/api/config/summary');
+    expect(refusedHere).toMatchObject({ success: false, code: 'target_required' });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('an address is taken when the request STARTS — a scope change afterwards never moves it', async () => {
+    setConsoleScopeMode('aggregate');
+    applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
+    const seen: string[] = [];
+    const calls = installFetch((call) => {
+      seen.push(call.headers[WORKSPACE_REF_HEADER] ?? call.headers[SCOPE_HEADER] ?? '');
+      return ok({});
+    });
+    const first = request('/api/pain-inbox');
+    selectConsoleTarget(target(REF_A));
+    await first;
+    await request('/api/config/summary');
+    expect(seen).toEqual([SCOPE_ALL, REF_A]);
+    expect(calls).toHaveLength(2);
   });
 
   it('the revision a request carries is the one the LAST catalog sample verified', async () => {
@@ -153,15 +257,17 @@ describe('request() — which requests carry a target', () => {
     expect(calls.map((call) => targetHeadersOf(call).revision)).toEqual(['bind_bb-v1', 'bind_bb-v2']);
   });
 
-  it('deselecting the target stops addressing requests at once', async () => {
+  it('deselecting the target stops addressing requests at once — the all-hosts scope that follows names no workspace', async () => {
     setConsoleScopeMode('aggregate');
     applyConsoleCatalog(catalogOf([target(REF_A)]));
     selectConsoleTarget(target(REF_A));
     const calls = installFetch(() => ok({}));
     await request('/api/config/summary');
     clearConsoleTarget();
-    await request('/api/config/summary');
-    expect(calls.map((call) => targetHeadersOf(call).ref)).toEqual([REF_A, '']);
+    const after = await request('/api/config/summary');
+    expect(calls.map((call) => targetHeadersOf(call).ref)).toEqual([REF_A]);
+    // Nothing addresses the second request any more, so it is not sent.
+    expect(after).toMatchObject({ success: false, code: 'target_required' });
   });
 
   it("a caller's own header wins over the selected target", async () => {
@@ -193,6 +299,7 @@ describe('request() — a refusal about the target reaches the shell', () => {
   it('does not report an unrelated refusal, and stops reporting once the shell unsubscribes', async () => {
     setConsoleScopeMode('aggregate');
     applyConsoleCatalog(catalogOf([target(REF_A)]));
+    selectConsoleTarget(target(REF_A));
     const calls = installFetch(() => ({ ok: false, status: 400, body: { error: 'report_not_generated', message: 'no report' } }));
     const handler = vi.fn();
     const unsubscribe = onTargetProblem(handler);

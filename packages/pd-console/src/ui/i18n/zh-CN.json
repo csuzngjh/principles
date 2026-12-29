@@ -4362,6 +4362,34 @@
         "workbuddy": "WorkBuddy"
       }
     },
+    "scope": {
+      "readScopeLabel": "读取范围",
+      "tablistLabel": "选择要读取的宿主范围",
+      "allHosts": "全部宿主",
+      "hostTab": "只看 {{host}}（{{count}} 个工作区）",
+      "workspacesLabel": "工作区：",
+      "connected": "已连接 {{ok}}/{{total}}",
+      "unreadableLabel": "不可读取的工作区",
+      "unreadableTarget": "{{name}} 暂不可读",
+      "staleNote": "工作区绑定未能重新核实；显示的是上次核实过的结果。",
+      "pageViewsOne": "本页按单个工作区查看：{{name}}",
+      "backToAll": "返回全部宿主",
+      "readPartial": "已读取 {{ok}}/{{total}}",
+      "sourceFailed": "{{name}} 暂不可读：{{reason}}",
+      "retry": "重试",
+      "reason": {
+        "unavailable": "绑定不可读",
+        "timeout": "响应超时",
+        "error": "读取失败",
+        "invalid": "返回内容无法识别"
+      },
+      "bindingChanged": "工作区绑定已变化，请刷新。",
+      "sourceFailedAlone": "{{name}} 暂不可读；它可能仍有待处理的事项。",
+      "requiresTargetTitle": "此页按单个工作区查看",
+      "requiresTargetIntro": "这一页的内容属于某一个工作区，无法合并显示。选择要查看的工作区。",
+      "noWorkspaceToView": "当前范围没有可读取的工作区。",
+      "unboundHost": "没有绑定这个宿主的工作区。"
+    },
     "statePanel": {
       "technical": "技术详情",
       "unreachableTitle": "无法连接工作台",
@@ -4414,9 +4442,8 @@
       "collapse": "折叠侧边栏",
       "expand": "展开侧边栏",
       "tools": "工具",
-      "technical": "技术",
       "focus": "今天",
-      "pain": "证据",
+      "pain": "痛苦信号",
       "principles": "原则库",
       "activation": "生效情况",
       "debt": "原则债务",

@@ -4362,6 +4362,34 @@
         "workbuddy": "WorkBuddy"
       }
     },
+    "scope": {
+      "readScopeLabel": "Reading scope",
+      "tablistLabel": "Choose which hosts to read",
+      "allHosts": "All hosts",
+      "hostTab": "Only {{host}} ({{count}} workspaces)",
+      "workspacesLabel": "Workspaces:",
+      "connected": "Connected {{ok}}/{{total}}",
+      "unreadableLabel": "Workspaces that cannot be read",
+      "unreadableTarget": "{{name}} cannot be read right now",
+      "staleNote": "The workspace bindings could not be re-checked; these are the results verified before that.",
+      "pageViewsOne": "This page views one workspace: {{name}}",
+      "backToAll": "Back to all hosts",
+      "readPartial": "Read {{ok}}/{{total}}",
+      "sourceFailed": "{{name}} cannot be read right now: {{reason}}",
+      "retry": "Retry",
+      "reason": {
+        "unavailable": "binding not readable",
+        "timeout": "no answer in time",
+        "error": "read failed",
+        "invalid": "answer not understood"
+      },
+      "bindingChanged": "The workspace bindings changed; refresh.",
+      "sourceFailedAlone": "{{name}} cannot be read right now; it may still have something waiting.",
+      "requiresTargetTitle": "This page views one workspace",
+      "requiresTargetIntro": "What this page shows belongs to one workspace and cannot be merged. Choose which workspace to view.",
+      "noWorkspaceToView": "No workspace of this scope can be read.",
+      "unboundHost": "No workspace is bound to this host."
+    },
     "statePanel": {
       "technical": "Technical details",
       "unreachableTitle": "Cannot reach the console",
@@ -4414,9 +4442,8 @@
       "collapse": "Collapse Sidebar",
       "expand": "Expand Sidebar",
       "tools": "Tools",
-      "technical": "Technical",
       "focus": "Today",
-      "pain": "Evidence",
+      "pain": "Pain signals",
       "principles": "Principle library",
       "activation": "Activation",
       "debt": "Principle Debt",

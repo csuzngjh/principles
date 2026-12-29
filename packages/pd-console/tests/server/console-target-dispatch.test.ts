@@ -1,34 +1,20 @@
-/**
- * Request-level target dispatch, wired through the REAL server handler
- * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0/§4.2).
- *
- * `console-targets.test.ts` pins the resolver's decisions in isolation; this
- * file proves the production wiring: that `handleRequest` resolves the target
- * ONCE, before any route runs, and that the handler it then calls reads and
- * writes the directory of the target it was addressed to — never the
- * startup workspace, never another target's.
- *
- * The workspaces are real directories; the Service Host status is injected
- * through the catalog's runtime seam, so no `pd service status` is spawned.
- */
-import { describe, it, expect, afterEach, vi } from 'vitest';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import type { AppServices } from '../../src/server/index.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
-import { handleRequest, type AppServices } from '../../src/server/index.js';
-import {
-  BINDING_REVISION_HEADER,
-  createTargetCatalogManager,
-  WORKSPACE_REF_HEADER,
-  type ServedTarget,
-  type TargetCatalogManager,
-} from '../../src/server/console-targets.js';
-import type { ServiceHostStatusRuntime } from '../../src/server/routes/service-host.js';
+import { BINDING_REVISION_HEADER, WORKSPACE_REF_HEADER } from '../../src/server/console-targets.js';
 import { ADAPTIVE_ACTIVATION_SERVICE_PRESET } from '../../src/server/config/pd-config-store.js';
-import { getDefaultPdConfig } from '@principles/core/runtime';
-import { deriveInstallationId } from '@principles/install-layout';
+import {
+  cleanupConsoleFixtures,
+  createAggregateFixture,
+  INSTALLATION,
+  sameDir,
+  send,
+  type AggregateConsoleFixture,
+  type TestRequest,
+} from './helpers/aggregate-console-fixture.js';
 
 const { healthWorkspaces } = vi.hoisted(() => ({ healthWorkspaces: [] as string[] }));
 vi.mock('../../src/server/models/HealthCheckModel.js', () => ({
@@ -51,158 +37,32 @@ vi.mock('../../src/server/models/CodexGovernanceHealthModel.js', () => ({
 
 // The feedback channels route is replaced by a recorder: it is the cheapest
 // route that receives the workspace's OWN feedback settings, which is what the
-// "config follows the target" test below is about — not the probe itself.
+// "config follows the target" tests are about — not the probe itself.
 vi.mock('../../src/server/routes/feedback-reports.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/server/routes/feedback-reports.js')>();
   return { ...original, handleFeedbackChannelsRoute: vi.fn() };
 });
 
+// The pain inbox is the merged list read the all-hosts tests send: its handler
+// is replaced by a recorder that answers from a file INSIDE the workspace it
+// was served against — which directory the read reached is the fact under
+// test, not the inbox itself. The real routes are exercised by
+// merged-read-registry.test.ts, which mocks nothing.
+vi.mock('../../src/server/routes/pain-inbox.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/server/routes/pain-inbox.js')>();
+  return { ...original, handlePainInboxRoute: vi.fn() };
+});
+
 import { sendJson } from '../../src/server/utils/response.js';
 import { handleFeedbackChannelsRoute } from '../../src/server/routes/feedback-reports.js';
+import { handlePainInboxRoute } from '../../src/server/routes/pain-inbox.js';
+import { SCOPE_ALL, SCOPE_HEADER, SINGLE_SOURCE_TIMEOUT_MS } from '../../src/server/merged-read.js';
 
-const PD_HOME = 'D:\\pd-home-dispatch';
-const INSTALLATION = deriveInstallationId(PD_HOME);
-const LOOPBACK = { host: '127.0.0.1:3100' };
-
-const sameDir = (a: string, b: string): boolean => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-
-function makeWorkspace(label: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pd-console-dispatch-${label}-`));
-  fs.mkdirSync(path.join(dir, '.pd'));
-  // A valid PD config, so that a write addressed to this workspace CAN land —
-  // the point of the write tests is where it lands, not whether it validates.
-  fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), yaml.dump(getDefaultPdConfig()), 'utf8');
-  createdDirs.push(dir);
-  return dir;
-}
-
-const createdDirs: string[] = [];
-
-function boundRow(canonicalDir: string, hosts: string[]): Record<string, unknown> {
-  return {
-    canonicalDir,
-    discoveryVerdict: 'authorized',
-    ownerState: 'service_host_owned',
-    effectiveOwner: 'service_host',
-    hosts,
-    hostBindingState: 'bound',
-    sources: [{ source: 'claim', host: hosts[0], via: 'host_declaration', path: canonicalDir }],
-    checks: { directory: 'present', stateDir: 'present', realpathResolved: true },
-  };
-}
-
-interface TestResponse extends ServerResponse {
-  body: string;
-  status: number;
-}
-
-function createMockResponse(): TestResponse {
-  const res = {
-    headersSent: false,
-    status: 0,
-    body: '',
-    setHeader: vi.fn(),
-    writeHead(statusCode: number) {
-      res.status = statusCode;
-      return res;
-    },
-    end(chunk?: unknown) {
-      if (typeof chunk === 'string') res.body += chunk;
-      return res;
-    },
-  } as unknown as TestResponse;
-  return res;
-}
-
-interface TestRequest {
-  method: string;
-  url: string;
-  headers?: Record<string, string>;
-  body?: string;
-}
-
-function send(handler: ReturnType<typeof handleRequest>, options: TestRequest): Promise<{ status: number; body: string }> {
-  const req = {
-    method: options.method,
-    url: options.url,
-    headers: { ...LOOPBACK, ...(options.headers ?? {}) },
-    on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
-      if (event === 'data' && options.body !== undefined) listener(Buffer.from(options.body));
-      if (event === 'end') listener();
-    }),
-    socket: { remoteAddress: '127.0.0.1' },
-  } as unknown as IncomingMessage;
-  const res = createMockResponse();
-  return new Promise((resolve) => {
-    const originalEnd = res.end.bind(res);
-    res.end = ((chunk?: unknown) => {
-      originalEnd(chunk);
-      resolve({ status: res.status, body: res.body });
-      return res;
-    }) as ServerResponse['end'];
-    handler(req, res);
-  });
-}
+const startFixture = createAggregateFixture;
+type Fixture = AggregateConsoleFixture;
 
 const errorOf = (body: string): string => (JSON.parse(body) as { error: string }).error;
 
-interface Fixture {
-  readonly primary: string;
-  readonly alpha: string;
-  readonly beta: string;
-  readonly catalog: TargetCatalogManager;
-  readonly services: AppServices;
-  readonly handler: ReturnType<typeof handleRequest>;
-  readonly target: (dir: string) => ServedTarget;
-  /** Makes the next Service Host sample fail and waits for it: the catalog goes stale with its targets intact. */
-  readonly goStale: () => Promise<TargetCatalogManager>;
-}
-
-async function startFixture(options: { scopeMode: 'single' | 'aggregate'; withCatalog?: boolean } = { scopeMode: 'aggregate' }): Promise<Fixture> {
-  const primary = makeWorkspace('primary');
-  const alpha = makeWorkspace('alpha');
-  const beta = makeWorkspace('beta');
-  let failSamples = false;
-  const runtime: ServiceHostStatusRuntime = {
-    async readStatus() {
-      if (failSamples) return { ok: false, reason: 'service_host_status_timeout', nextAction: 'Retry.' };
-      return {
-        ok: true,
-        document: {
-          schemaVersion: 'pd.service-status.v1',
-          installation: { pdHome: PD_HOME, homeDir: 'D:\\Users\\owner', homeSource: 'os.userInfo()', mode: 'production' },
-          workspaces: [boundRow(alpha, ['codex']), boundRow(beta, ['openclaw', 'workbuddy'])],
-          discoverySampledAt: '2026-12-28T03:00:00.000Z',
-        },
-      };
-    },
-  };
-  const catalog = createTargetCatalogManager(runtime, INSTALLATION);
-  if (options.withCatalog !== false) await catalog.refresh();
-  const services = {
-    workspaceDir: primary,
-    scopeMode: options.scopeMode ?? 'aggregate',
-    installationId: INSTALLATION,
-    targetCatalog: options.withCatalog === false ? null : catalog,
-  } as unknown as AppServices;
-  return {
-    primary,
-    alpha,
-    beta,
-    catalog,
-    services,
-    handler: handleRequest(services),
-    target: (dir) => {
-      const found = catalog.current().targets.find((candidate) => sameDir(candidate.canonicalDir, dir));
-      if (found === undefined) throw new Error(`fixture target missing for ${dir}`);
-      return found;
-    },
-    goStale: async () => {
-      failSamples = true;
-      return catalog.refresh();
-    },
-  };
-}
 
 /** The directory a /api/config/summary response was served from (the identity the shell reads). */
 const servedDir = (body: string): string => (JSON.parse(body) as { data: { workspace: { dir: string } } }).data.workspace.dir;
@@ -223,11 +83,7 @@ const ADAPTIVE_WRITE: TestRequest = {
   body: JSON.stringify({ service: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id }),
 };
 
-function cleanup(): void {
-  for (const dir of createdDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}
+const cleanup = cleanupConsoleFixtures;
 
 /** Config bytes of every workspace of the fixture, to tell "written" from "untouched". */
 function snapshotConfigs(f: Fixture): Map<string, string | null> {
@@ -500,5 +356,213 @@ describe('console server — /api/console/targets and the health handshake', () 
     const rebound = await send(f.handler, { method: 'GET', url: '/api/console/targets', headers: { host: 'evil.example:3100' } });
     expect(rebound.status).toBe(403);
     expect(errorOf(rebound.body)).not.toBe('not_found');
+  });
+});
+
+// ── the all-hosts read scope (§3.1.7 / §4.2 / §7) ───────────────────────────
+
+interface PainFixture {
+  readonly items: { id: string; createdAt: string; hostKind?: string }[];
+  readonly snoozedCount?: number;
+  /** The handler takes longer than the all-hosts budget to answer. */
+  readonly slow?: boolean;
+  /** The handler answers with this error status instead of a list. */
+  readonly refuse?: number;
+}
+
+/** What the workspace's own pain handler answers; written into the workspace, read back by the recorder. */
+function setPainFixture(dir: string, fixture: PainFixture): void {
+  fs.writeFileSync(path.join(dir, '.pd', 'pain-fixture.json'), JSON.stringify(fixture), 'utf8');
+}
+
+interface MergedPain {
+  readonly partial: boolean;
+  readonly read: { ok: number; total: number };
+  readonly catalogStatus: string;
+  readonly sources: { workspaceRef: string; status: string; reason?: string; workspaceHostKinds: string[] }[];
+  readonly merged: { items: { id: string; workspaceRef: string; bindingRevision: string; workspaceName: string; workspaceHostKinds: string[] }[]; total: number; snoozedCount: number };
+}
+
+const mergedPain = (body: string): MergedPain => (JSON.parse(body) as { data: MergedPain }).data;
+
+/** The recorder: answers from the fixture of the directory it was served against. */
+function usePainRecorder(): { served: string[]; release: (dir: string) => void } {
+  const served: string[] = [];
+  const releases = new Map<string, () => void>();
+  vi.mocked(handlePainInboxRoute).mockImplementation(async (_req, res, options) => {
+    served.push(options.workspaceDir);
+    const fixture = JSON.parse(fs.readFileSync(path.join(options.workspaceDir, '.pd', 'pain-fixture.json'), 'utf8')) as PainFixture;
+    if (fixture.slow === true) {
+      await new Promise<void>((resolve) => {
+        releases.set(options.workspaceDir, resolve);
+      });
+    }
+    if (fixture.refuse !== undefined) {
+      sendJson(res, fixture.refuse, { success: false, error: 'workspace_unavailable', message: `refused by ${path.basename(options.workspaceDir)}` });
+      return;
+    }
+    sendJson(res, 200, { success: true, data: { ok: true, items: fixture.items, total: fixture.items.length, snoozedCount: fixture.snoozedCount ?? 0 } });
+  });
+  return { served, release: (dir) => { releases.get(dir)?.(); } };
+}
+
+const ALL_HOSTS = { [SCOPE_HEADER]: SCOPE_ALL };
+
+describe('console server — the all-hosts read scope, wired through the REAL handler', () => {
+  let f: Fixture | undefined;
+  let recorder: ReturnType<typeof usePainRecorder>;
+
+  beforeEach(() => {
+    recorder = usePainRecorder();
+  });
+
+  afterEach(() => {
+    f?.catalog.stop();
+    f = undefined;
+    cleanup();
+  });
+
+  it('the target list publishes which reads take the all-hosts scope', async () => {
+    f = await startFixture();
+    const { body } = await send(f.handler, { method: 'GET', url: '/api/console/targets' });
+    expect((JSON.parse(body) as { data: { allScopeReads: string[] } }).data.allScopeReads).toContain('/api/pain-inbox');
+  });
+
+  it('one read reaches every readable target through the real route mount — each answered from ITS directory — and comes back merged and stamped', async () => {
+    f = await startFixture();
+    const alpha = f.target(f.alpha);
+    const beta = f.target(f.beta);
+    setPainFixture(f.alpha, { items: [{ id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }, { id: 'a2', createdAt: '2026-12-20T02:00:00.000Z' }], snoozedCount: 0 });
+    setPainFixture(f.beta, { items: [{ id: 'b1', createdAt: '2026-12-28T02:00:00.000Z' }], snoozedCount: 2 });
+    const { status, body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(status, body).toBe(200);
+    expect(recorder.served.sort()).toEqual([f.alpha, f.beta].sort());
+    expect(recorder.served).not.toContain(f.primary);
+    const data = mergedPain(body);
+    expect(data.merged.items.map((item) => [item.id, item.workspaceRef, item.bindingRevision, item.workspaceHostKinds])).toEqual([
+      ['a1', alpha.workspaceRef, alpha.bindingRevision, ['codex']],
+      ['b1', beta.workspaceRef, beta.bindingRevision, ['openclaw', 'workbuddy']],
+      ['a2', alpha.workspaceRef, alpha.bindingRevision, ['codex']],
+    ]);
+    expect(data.merged.total).toBe(3);
+    expect(data.merged.snoozedCount).toBe(2);
+    expect(data.partial).toBe(false);
+    expect(data.read).toEqual({ ok: 2, total: 2 });
+    expect(body).not.toContain(os.tmpdir());
+    // A plain read is still refused: the scope must be asked for.
+    const plain = await send(f.handler, { method: 'GET', url: '/api/pain-inbox' });
+    expect(plain.status).toBe(428);
+  });
+
+  it('§9.1 — the same pain id in two workspaces stays two rows, each stamped with the workspace it belongs to', async () => {
+    f = await startFixture();
+    setPainFixture(f.alpha, { items: [{ id: 'pain-1', createdAt: '2026-12-29T02:00:00.000Z' }] });
+    setPainFixture(f.beta, { items: [{ id: 'pain-1', createdAt: '2026-12-29T02:00:00.000Z' }] });
+    const { body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    const items = mergedPain(body).merged.items;
+    expect(items).toHaveLength(2);
+    // The refs derive from temp directories, so neither order is fixed: compare as a set.
+    expect(new Map(items.map((item) => [item.workspaceRef, item.id]))).toEqual(
+      new Map([[f.target(f.alpha).workspaceRef, 'pain-1'], [f.target(f.beta).workspaceRef, 'pain-1']]),
+    );
+  });
+
+  it('a host filter reads only the targets bound to that host', async () => {
+    f = await startFixture();
+    setPainFixture(f.alpha, { items: [] });
+    setPainFixture(f.beta, { items: [{ id: 'b1', createdAt: '2026-12-28T02:00:00.000Z' }] });
+    const { status, body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox?host=workbuddy', headers: ALL_HOSTS });
+    expect(status, body).toBe(200);
+    expect(recorder.served).toEqual([f.beta]);
+    expect(mergedPain(body).read).toEqual({ ok: 1, total: 1 });
+    const unbound = await send(f.handler, { method: 'GET', url: '/api/pain-inbox?host=zcode', headers: ALL_HOSTS });
+    expect(unbound.status).toBe(404);
+    expect(errorOf(unbound.body)).toBe('scope_host_unbound');
+    expect(recorder.served).toEqual([f.beta]);
+  });
+
+  it('a workspace that refuses is reported with its own words; the other workspace\'s rows still show and the read says it is partial', async () => {
+    f = await startFixture();
+    setPainFixture(f.alpha, { items: [{ id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }] });
+    setPainFixture(f.beta, { refuse: 500 });
+    const { status, body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(status).toBe(200);
+    const data = mergedPain(body);
+    expect(data.partial).toBe(true);
+    expect(data.read).toEqual({ ok: 1, total: 2 });
+    expect(data.merged.items.map((item) => item.id)).toEqual(['a1']);
+    expect(data.sources.map((source) => [source.status, source.reason])).toEqual([['ok', undefined], ['error', 'source_error:workspace_unavailable']]);
+    // Nothing answered at all: unavailable, not "no pain".
+    setPainFixture(f.alpha, { refuse: 503 });
+    const none = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(none.status).toBe(503);
+    expect(errorOf(none.body)).toBe('targets_unavailable');
+  });
+
+  it('a source slower than the budget is given up on within it — named, partial — and its late answer changes nothing', async () => {
+    f = await startFixture();
+    setPainFixture(f.alpha, { items: [{ id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }] });
+    setPainFixture(f.beta, { items: [{ id: 'late', createdAt: '2026-12-29T02:00:00.000Z' }], slow: true });
+    const startedAt = Date.now();
+    const { status, body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    const elapsed = Date.now() - startedAt;
+    expect(status).toBe(200);
+    expect(elapsed).toBeGreaterThanOrEqual(SINGLE_SOURCE_TIMEOUT_MS - 200);
+    expect(elapsed).toBeLessThan(SINGLE_SOURCE_TIMEOUT_MS + 5_000);
+    const data = mergedPain(body);
+    expect(data.sources.map((source) => source.status)).toEqual(['ok', 'timeout']);
+    expect(data.merged.items.map((item) => item.id)).toEqual(['a1']);
+    // The slow handler finishes now: its write is dropped, and nothing is thrown afterwards.
+    recorder.release(f.beta);
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    expect(recorder.served.sort()).toEqual([f.alpha, f.beta].sort());
+  }, 20_000);
+
+  it('reads keep working on a stale catalog and say so; an unavailable catalog answers nothing', async () => {
+    f = await startFixture();
+    setPainFixture(f.alpha, { items: [] });
+    setPainFixture(f.beta, { items: [] });
+    await f.goStale();
+    const stale = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(stale.status).toBe(200);
+    expect(mergedPain(stale.body).catalogStatus).toBe('stale');
+    const staleFixture = f;
+    f = await startFixture({ withCatalog: false });
+    const none = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(none.status).toBe(503);
+    expect(errorOf(none.body)).toBe('targets_unavailable');
+    expect(recorder.served.sort()).toEqual([staleFixture.alpha, staleFixture.beta].sort());
+  });
+
+  it('the scope header never reaches a write, a single-record route, or a single-workspace instance', async () => {
+    f = await startFixture();
+    const beta = f.target(f.beta);
+    setPainFixture(f.alpha, { items: [] });
+    setPainFixture(f.beta, { items: [] });
+    const write = await send(f.handler, { method: 'POST', url: '/api/pain-inbox/p1/approve', headers: { ...ALL_HOSTS, [WORKSPACE_REF_HEADER]: beta.workspaceRef, [BINDING_REVISION_HEADER]: beta.bindingRevision }, body: '{}' });
+    expect(write.status).toBe(400);
+    expect(errorOf(write.body)).toBe('scope_ambiguous');
+    const broadcast = await send(f.handler, { method: 'POST', url: '/api/pain-inbox/p1/approve', headers: ALL_HOSTS, body: '{}' });
+    expect(broadcast.status).toBe(405);
+    expect(errorOf(broadcast.body)).toBe('scope_all_read_only');
+    const single = await send(f.handler, { method: 'GET', url: '/api/pain-inbox/p1', headers: ALL_HOSTS });
+    expect(single.status).toBe(400);
+    expect(errorOf(single.body)).toBe('scope_all_not_mergeable');
+    const machine = await send(f.handler, { method: 'GET', url: '/api/update/check', headers: ALL_HOSTS });
+    expect(machine.status).toBe(400);
+    expect(errorOf(machine.body)).toBe('scope_all_not_mergeable');
+    const odd = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: { [SCOPE_HEADER]: 'everything' } });
+    expect(odd.status).toBe(400);
+    expect(errorOf(odd.body)).toBe('scope_unknown');
+    expect(recorder.served).toEqual([]);
+  });
+
+  it('a single-workspace instance has no all-hosts scope', async () => {
+    f = await startFixture({ scopeMode: 'single', withCatalog: false });
+    setPainFixture(f.primary, { items: [] });
+    const { status, body } = await send(f.handler, { method: 'GET', url: '/api/pain-inbox', headers: ALL_HOSTS });
+    expect(status).toBe(403);
+    expect(errorOf(body)).toBe('target_scope_mismatch');
+    expect(recorder.served).toEqual([]);
   });
 });

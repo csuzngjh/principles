@@ -1,33 +1,60 @@
 /**
- * Which Console target the UI is addressing right now
- * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.2).
+ * Which workspaces the UI is reading right now
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.1 / §3.1.7 / §4.2).
  *
- * One module-level state, read by the transport (`api-client.ts` attaches the
- * target to every dispatchable request) and by the shell (the gate decides
- * whether a target is selected; the sidebar shows which). It is browser
- * memory only — a derived view of the server's catalog, never a second
- * record of it: the address bar (`?workspaceRef=`) is what survives a reload.
+ * One module-level state, read by the transport (`api-client.ts` addresses
+ * every dispatchable request from it) and by the shell (the gate decides the
+ * landing scope; the sidebar shows and switches it). It is browser memory
+ * only — a derived view of the server's catalog, never a second record of it:
+ * the address bar (`?workspaceRef=` for one target, `?host=` for the
+ * all-hosts scope narrowed to a host) is what survives a reload.
+ *
+ * Three scopes, and what a request carries in each:
+ *
+ * - `single`: a single-workspace instance addresses nothing, as it always did;
+ * - `target`: the one-target view (a deep link or an explicit pick) addresses
+ *   every dispatchable request with that target and its verified revision;
+ * - `all`: the all-hosts READ scope. A merged list read (the server's own
+ *   registry, published on the catalog) asks for the scope; anything else
+ *   must name one target itself — a row's own action does (it is stamped with
+ *   its workspace), a page that views one workspace does through
+ *   `impliedTarget`; otherwise the request is refused HERE, before it is
+ *   sent, because the server would refuse it too: one workspace's answer is
+ *   never shown under an "all hosts" title.
  */
 import { useSyncExternalStore } from "react";
 import {
+  isAllScopeRead,
   isTargetDispatchable,
   retainSelectedTarget,
+  scopeTargets,
   targetRequestHeaders,
   type ConsoleCatalog,
   type ConsoleScopeMode,
   type ConsoleTarget,
+  type TargetAddress,
 } from "./console-target.js";
 
 export interface ConsoleTargetState {
   /** `unknown` until `/api/health` answered; a single-workspace instance addresses nothing. */
   readonly scopeMode: ConsoleScopeMode | "unknown";
   readonly catalog: ConsoleCatalog | null;
+  /** The one-target view: a deep link or an explicit pick. Null in the all-hosts scope. */
   readonly target: ConsoleTarget | null;
-  /** The Owner asked to choose again from inside the app; the gate shows the choice until a target is picked. */
+  /** The Owner asked to choose again from inside the app; the gate shows the choice until a scope is picked. */
   readonly choiceRequested: boolean;
+  /** The host tab of the all-hosts scope; null reads every host. */
+  readonly hostKind: string | null;
+  /**
+   * The one workspace a page views while the shell reads all hosts (see
+   * `RequiresTarget`). It addresses that page's requests and nothing else's.
+   */
+  readonly impliedTarget: ConsoleTarget | null;
 }
 
-const INITIAL_STATE: ConsoleTargetState = { scopeMode: "unknown", catalog: null, target: null, choiceRequested: false };
+const INITIAL_STATE: ConsoleTargetState = {
+  scopeMode: "unknown", catalog: null, target: null, choiceRequested: false, hostKind: null, impliedTarget: null,
+};
 
 let state: ConsoleTargetState = INITIAL_STATE;
 const listeners = new Set<() => void>();
@@ -53,7 +80,7 @@ export function subscribeConsoleTarget(listener: () => void): () => void {
   };
 }
 
-/** The selected-target state as React sees it. */
+/** The scope state as React sees it. */
 export function useConsoleTargetState(): ConsoleTargetState {
   return useSyncExternalStore(subscribeConsoleTarget, getConsoleTargetState, getConsoleTargetState);
 }
@@ -69,15 +96,24 @@ export function setConsoleScopeMode(scopeMode: ConsoleScopeMode | "unknown"): vo
  * is deselected, and the gate asks again.
  */
 export function applyConsoleCatalog(catalog: ConsoleCatalog): void {
-  update({ catalog, target: retainSelectedTarget(state.target, catalog) });
+  update({
+    catalog,
+    target: retainSelectedTarget(state.target, catalog),
+    impliedTarget: retainSelectedTarget(state.impliedTarget, catalog),
+  });
 }
 
 export function selectConsoleTarget(target: ConsoleTarget): void {
-  update({ target, choiceRequested: false });
+  update({ target, choiceRequested: false, impliedTarget: null });
 }
 
 export function clearConsoleTarget(): void {
   update({ target: null });
+}
+
+/** The all-hosts scope, narrowed to one host or reading every host (§3.1.1). */
+export function selectHostKind(hostKind: string | null): void {
+  update({ target: null, hostKind, choiceRequested: false, impliedTarget: null });
 }
 
 /**
@@ -85,7 +121,17 @@ export function clearConsoleTarget(): void {
  * and the gate shows the choice — whatever the address bar still names.
  */
 export function requestTargetChoice(): void {
-  update({ target: null, choiceRequested: true });
+  update({ target: null, impliedTarget: null, choiceRequested: true });
+}
+
+/**
+ * A page that views ONE workspace names it here for as long as it is shown.
+ * Only that page's unaddressed requests use it; a row's own action never
+ * needs it, because the row already names its workspace.
+ */
+export function setImpliedTarget(target: ConsoleTarget | null): void {
+  if (state.impliedTarget?.workspaceRef === target?.workspaceRef) return;
+  update({ impliedTarget: target });
 }
 
 /** Back to "nothing known" — before a new probe, and between tests. */
@@ -94,25 +140,86 @@ export function resetConsoleTargetState(): void {
   emit();
 }
 
-/**
- * Whether a request for this path is one the server dispatches by target.
- * Only such a request can be refused for its target, so only such a refusal
- * is the shell's business (never the catalog's own reads, which would
- * otherwise re-trigger themselves).
- */
+export type ReadScope =
+  | { readonly kind: "single" }
+  | { readonly kind: "all"; readonly hostKind: string | null; readonly targets: readonly ConsoleTarget[] }
+  | { readonly kind: "target"; readonly target: ConsoleTarget };
+
+/** What the UI reads across, from the state: one bound workspace, every readable target, or the one picked. */
+export function readScopeOf(current: ConsoleTargetState): ReadScope {
+  if (current.scopeMode !== "aggregate") return { kind: "single" };
+  if (current.target !== null && !current.choiceRequested) return { kind: "target", target: current.target };
+  return { kind: "all", hostKind: current.hostKind, targets: scopeTargets(current.catalog, current.hostKind) };
+}
+
+export function useReadScope(): ReadScope {
+  const current = useConsoleTargetState();
+  return readScopeOf(current);
+}
+
+/** The host kinds bound in a catalog — which host tabs exist — in their fixed order. */
+export function boundHostKinds(catalog: ConsoleCatalog | null): string[] {
+  const known = ["openclaw", "codex", "workbuddy"];
+  const bound = new Set((catalog?.targets ?? []).flatMap((target) => [...target.hostKinds]));
+  return [...known.filter((host) => bound.has(host)), ...[...bound].filter((host) => !known.includes(host)).sort()];
+}
+
+/** Whether a request for this path is one the server dispatches by target. Only such a request can be refused for its target. */
 export function isTargetAddressable(path: string): boolean {
   const { scopeMode, catalog } = state;
   return scopeMode === "aggregate" && catalog !== null && isTargetDispatchable(path, catalog.dispatchablePrefixes);
 }
 
+export interface RequestAddress {
+  readonly path: string;
+  readonly headers: Record<string, string>;
+}
+
+/** Why nothing can address a request: no workspace is named, and the scope does not cover it. */
+export interface Unaddressable {
+  readonly refused: { readonly code: "target_required"; readonly message: string; readonly nextAction: string };
+}
+
+function withHost(path: string, hostKind: string): string {
+  const url = new URL(`http://console.invalid${path}`);
+  if (!url.searchParams.has("host")) url.searchParams.set("host", hostKind);
+  return `${url.pathname}${url.search}`;
+}
+
 /**
- * The headers that address the selected target for this request, or none:
- * a single-workspace instance, an undispatchable (installation-level) mount,
- * or no target selected yet.
+ * How the current scope addresses a request: the path to send and the headers
+ * to send it with — or why it cannot. Evaluated when the request starts, so
+ * a later scope change never moves a request already in flight.
  */
+export function currentRequestAddress(path: string, method: string): RequestAddress | Unaddressable {
+  const unaddressed: RequestAddress = { path, headers: {} };
+  if (state.scopeMode !== "aggregate") return unaddressed;
+  if (!isTargetAddressable(path)) return unaddressed;
+  if (state.target !== null && !state.choiceRequested) {
+    return { path, headers: targetRequestHeaders(state.target) };
+  }
+  if (!state.choiceRequested && state.catalog !== null && isAllScopeRead(path, state.catalog.allScopeReads) && (method === "GET" || method === "HEAD")) {
+    return {
+      path: state.hostKind === null ? path : withHost(path, state.hostKind),
+      headers: { "x-pd-scope": "all" },
+    };
+  }
+  if (!state.choiceRequested && state.impliedTarget !== null) {
+    return { path, headers: targetRequestHeaders(state.impliedTarget) };
+  }
+  return {
+    refused: {
+      code: "target_required",
+      message: "This request answers for one workspace at a time; the all-hosts scope does not cover it.",
+      nextAction: "Name the workspace on the request (a row's own source, or the page's target), or read all hosts.",
+    },
+  };
+}
+
+/** The headers that address the selected target for this request, or none. Kept for callers that only need the headers of a selected target. */
 export function currentTargetHeaders(path: string): Record<string, string> {
-  const { target } = state;
-  return isTargetAddressable(path) && target !== null ? targetRequestHeaders(target) : {};
+  const address = currentRequestAddress(path, "GET");
+  return "headers" in address ? address.headers : {};
 }
 
 /**
@@ -124,9 +231,20 @@ export function notifyTargetProblem(code: string): void {
   for (const handler of problemHandlers) handler(code);
 }
 
+/**
+ * The Owner asked for a fresh sample of the bindings by hand (a catalog that
+ * could not be re-verified). Reaches the same single-flight re-sample the
+ * gate runs for a target problem — one owner for "sample now".
+ */
+export function requestCatalogResample(): void {
+  for (const handler of problemHandlers) handler('catalog_refresh_requested');
+}
+
 export function onTargetProblem(handler: (code: string) => void): () => void {
   problemHandlers.add(handler);
   return () => {
     problemHandlers.delete(handler);
   };
 }
+
+export type { TargetAddress };

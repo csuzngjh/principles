@@ -6,6 +6,7 @@ import { ThemeProvider } from "./components/theme-provider.js";
 import { UpdateProvider } from "./contexts/UpdateContext.js";
 import { AppSidebar, MobileNav } from "./components/layout/app-sidebar.js";
 import { ConsoleTargetGate } from "./components/layout/console-target-gate.js";
+import { RequiresTarget } from "./components/scope/requires-target.js";
 import { SplashScreen } from "./components/auth/splash-screen.js";
 import { ErrorBoundary } from "./components/error-boundary.js";
 import { fetchConfigSummary, fetchWorkspaces } from "./api.js";
@@ -188,17 +189,19 @@ function AuthRoutes() {
                 <ErrorBoundary>
                   <Routes>
                     <Route path="/" element={<Navigate to="/focus" replace />} />
-                    <Route path="/welcome" element={<WelcomePage workspaceId={currentWorkspaceId} />} />
+                    <Route path="/welcome" element={<RequiresTarget><WelcomePage workspaceId={currentWorkspaceId} /></RequiresTarget>} />
                     {/* B2: /focus is the daily "今天" entry. The full
                         workbench keeps every existing capability at
                         /workbench (deep-link contracts preserved). */}
                     <Route path="/focus" element={<TodayPage featureFlags={featureFlags ?? undefined} />} />
                     <Route path="/review/:id" element={<ReviewPage featureFlags={featureFlags ?? undefined} />} />
-                    <Route path="/reflection" element={<ReflectionPage key={location.key} />} />
-                    <Route path="/workbench" element={<FocusPage featureFlags={featureFlags ?? undefined} />} />
+                    {/* A page whose content is one workspace's own views that one
+                        workspace inside the all-hosts scope (§3.1.7). */}
+                    <Route path="/reflection" element={<RequiresTarget><ReflectionPage key={location.key} /></RequiresTarget>} />
+                    <Route path="/workbench" element={<RequiresTarget><FocusPage featureFlags={featureFlags ?? undefined} /></RequiresTarget>} />
                     <Route path="/pain" element={<PainPage />} />
                     {/* PRI-641: static segment must be declared before /principles/:id */}
-                    <Route path="/principles/core" element={<CorePrinciplesPage />} />
+                    <Route path="/principles/core" element={<RequiresTarget><CorePrinciplesPage /></RequiresTarget>} />
                     <Route path="/principles" element={<PrinciplesPage />}>
                       <Route path="/principles/:id" element={<PrincipleDetailPage />} />
                     </Route>
@@ -212,16 +215,16 @@ function AuthRoutes() {
                         server, not by hiding the page. v0.10.1: the single
                         v0.9 page became a four-page Owner journey
                         (evaluation → configure → study → report). */}
-                    <Route path="/examiner" element={<ExaminerPage />} />
-                    <Route path="/examiner/configure" element={<ExaminerConfigurePage />} />
-                    <Route path="/examiner/studies/:studyId" element={<ExaminerStudyPage />} />
-                    <Route path="/examiner/studies/:studyId/report" element={<ExaminerReportPage />} />
-                    <Route path="/control-center" element={<ControlCenterPage />} />
+                    <Route path="/examiner" element={<RequiresTarget><ExaminerPage /></RequiresTarget>} />
+                    <Route path="/examiner/configure" element={<RequiresTarget><ExaminerConfigurePage /></RequiresTarget>} />
+                    <Route path="/examiner/studies/:studyId" element={<RequiresTarget><ExaminerStudyPage /></RequiresTarget>} />
+                    <Route path="/examiner/studies/:studyId/report" element={<RequiresTarget><ExaminerReportPage /></RequiresTarget>} />
+                    <Route path="/control-center" element={<RequiresTarget><ControlCenterPage /></RequiresTarget>} />
                     <Route path="/settings" element={<SettingsPage />} />
                     <Route path="/update" element={<UpdatePage />} />
                     <Route path="/report-problem" element={<ReportProblemPage />} />
                     <Route path="/failed-tasks" element={<FailedTasksPage />} />
-                    <Route path="/intent" element={<IntentPage />} />
+                    <Route path="/intent" element={<RequiresTarget><IntentPage /></RequiresTarget>} />
                     {IS_DEV && (
                       <Route path="/design-system" element={<DesignSystemPage />} />
                     )}
