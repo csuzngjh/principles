@@ -46,7 +46,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { extract as extractTar } from 'tar';
+import { extractSync as extractTar } from 'tar';
 import {
   gateBuildPublicationInternal,
   gateRestampPayload,
@@ -142,7 +142,6 @@ function extractAsset(archivePath: string, destination: string): void {
     file: archivePath,
     preservePaths: false,
     strict: true,
-    sync: true,
     onentry: (entry) => {
       expect(path.isAbsolute(entry.path)).toBe(false);
       expect(entry.path.split('/')).not.toContain('..');

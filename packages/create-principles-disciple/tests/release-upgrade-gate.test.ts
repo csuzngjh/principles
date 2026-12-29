@@ -45,7 +45,7 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { extract as extractTar } from 'tar';
+import { extractSync as extractTar } from 'tar';
 import { buildReleasePublication, gzipReleaseArchive, type PublicationFile } from '../src/update/release-metadata-publisher.js';
 import { buildSignedRoot, FAR_EXPIRY, makeTrustMaterial } from './helpers/trust-material.js';
 import { resolvePreviousReleaseVersion } from './helpers/n1-baseline.js';
@@ -257,7 +257,6 @@ function extractAsset(archivePath: string, destination: string): void {
     file: archivePath,
     preservePaths: false,
     strict: true,
-    sync: true,
     onentry: (entry) => {
       expect(path.isAbsolute(entry.path)).toBe(false);
       expect(entry.path.split('/')).not.toContain('..');
