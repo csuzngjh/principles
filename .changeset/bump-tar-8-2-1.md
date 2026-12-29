@@ -2,4 +2,4 @@
 "create-principles-disciple": patch
 ---
 
-tar range bump to ^8.2.1 (resolved 7.5.22 -> 8.2.1) in packages/create-principles-disciple (installer runtime dependency for archive extraction). Dependency major-range bump with no code change in this PR; only the installer manifest range, the root lockfile (nested resolution 8.2.1), and this declaration changed. CI smoke/install checks re-prove the extraction surface against 8.2.1.
+tar major bump 7.5.22 -> 8.2.1 in packages/create-principles-disciple (installer runtime dependency for archive extraction). tar 8 removed the `sync` extract option in favor of the dedicated `extractSync` function: the three release tests that extracted archives migrated to `extractSync` (same synchronous-completion semantics they relied on; no assertion weakened). The vestigial `@types/tar@7` stub devDep is dropped (tar ships its own type definitions since v7+; npm flagged the stub as unnecessary). Locks resynced across all tiers (root, installer-nested, release-locks) so every manifest/lock pair validates under npm ci.
