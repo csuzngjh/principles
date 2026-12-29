@@ -6,7 +6,7 @@ import { isRecord } from './installer/primitives.js';
 import { errnoCode } from './utils/config-file-io.js';
 import { resolveCodexHostWorkspace } from './installer/host-orchestration.js';
 import { detectWorkspace, inspectWorkspaceDir, type WorkspaceInfo } from './utils/env.js';
-import { MVP_CHANNELS, getHomeDir, getConfigYamlPath, type MvpChannel, type RuntimeProfileInput, resolveDefaultModelForProvider, isValidHttpBaseUrl } from './mvp-config.js';
+import { MVP_CHANNELS, getHomeDir, getConfigYamlPath, validateExistingConfigYamlForPreserve, type MvpChannel, type RuntimeProfileInput, resolveDefaultModelForProvider, isValidHttpBaseUrl } from './mvp-config.js';
 import { getInstallLayoutPaths, getWorkbuddyWorkspaceDir } from '@principles/install-layout';
 import { setLanguage, getLanguage, t, type Language } from './i18n.js';
 import { type HostSelection } from './installers/index.js';
@@ -157,7 +157,7 @@ export async function promptRuntimeProfile(): Promise<RuntimeProfileInput | unde
 }
 
 /** Inspect the actual workspace's configured binding; never read credentials or call a model. */
-function profileState(workspaceDir: string): 'configured' | 'absent' | 'needs_console' {
+function profileState(workspaceDir: string): 'configured' | 'absent' | 'canonical_blank' | 'needs_console' {
   try {
     const parsed: unknown = yaml.load(readFileSync(getConfigYamlPath(workspaceDir), 'utf8'), { schema: yaml.JSON_SCHEMA });
     if (!isRecord(parsed) || !isRecord(parsed.runtimeProfiles) || !isRecord(parsed.internalAgents)) return 'needs_console';
@@ -167,6 +167,16 @@ function profileState(workspaceDir: string): 'configured' | 'absent' | 'needs_co
     const id = diagnostic?.runtimeProfile ?? defaultRuntime;
     if (typeof id !== 'string' || !Object.hasOwn(profiles, id)) return 'needs_console';
     const profile = profiles[id];
+    // WorkBuddy's existing governance writer can fill this precise scaffold.
+    // A custom/partially filled profile or override belongs to the Owner.
+    if (id === 'pd.default' && defaultRuntime === id && Object.keys(profiles).length === 1
+      && isRecord(profile) && Object.keys(profile).length === 4 && profile.type === 'pi-ai'
+      && profile.provider === '' && profile.model === '' && profile.apiKeyEnv === ''
+      && isRecord(agents) && Object.values(agents).every(binding => isRecord(binding)
+        && typeof binding.enabled === 'boolean' && (binding.runtimeProfile === undefined || binding.runtimeProfile === id))) {
+      validateExistingConfigYamlForPreserve(workspaceDir);
+      return 'canonical_blank';
+    }
     if (!isRecord(profile) || profile.type !== 'pi-ai'
       || typeof profile.provider !== 'string' || !profile.provider.trim()
       || typeof profile.model !== 'string' || !profile.model.trim()
@@ -207,7 +217,7 @@ async function collectInstallRuntimeProfile(
     const state = profileState(target);
     if (state === 'configured') {
       console.log(`  ${t('model_profile_label')}: ${t('model_profile_preserved')} (${target})`);
-    } else if (state === 'absent' && canWrite) {
+    } else if (canWrite && (state === 'absent' || (host === 'workbuddy' && state === 'canonical_blank'))) {
       console.log(`  ${t('model_profile_label')}: ${target}`);
       runtimeProfile = await promptRuntimeProfile();
     } else {

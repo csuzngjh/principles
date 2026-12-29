@@ -8,6 +8,8 @@
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { generateConfigYamlContent } from '../src/mvp-config.js';
+import { applyWorkbuddyGovernanceRuntimeProfile } from '../src/installers/workbuddy/governance-config.js';
+import * as yaml from 'js-yaml';
 import { setLanguage } from '../src/i18n.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -205,6 +207,49 @@ describe('installer user journeys', () => {
       const upgrade = await runPrompts({ language: 'en', host: 'workbuddy', workspaceDir: project, mode: 'smart', freshInstall: false });
       expect(upgrade?.runtimeProfile).toBeUndefined();
       expect(selectMock).not.toHaveBeenCalled();
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it('offers one choice for existing canonical blank WorkBuddy config and its real writer applies it', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-workbuddy-blank-'));
+    try {
+      vi.stubEnv('HOME', home); vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('WORKBUDDY_CONFIG_DIR', path.join(home, '.workbuddy'));
+      const project = path.join(home, 'project');
+      const governance = path.join(home, '.workbuddy', 'pd-workspace');
+      const configPath = path.join(governance, '.pd', 'config.yaml');
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      const blank = generateConfigYamlContent();
+      fs.writeFileSync(configPath, blank);
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      selectMock.mockResolvedValueOnce('deepseek');
+      inputMock.mockResolvedValueOnce('TEST_MODEL_KEY').mockResolvedValueOnce('');
+      confirmMock.mockResolvedValueOnce(true);
+      const args = { language: 'en', host: 'workbuddy', workspaceDir: project, mode: 'smart', freshInstall: false } as const;
+      const opts = await runPrompts(args);
+      expect(opts?.runtimeProfile).toMatchObject({ provider: 'deepseek', apiKeyEnv: 'TEST_MODEL_KEY' });
+      expect(selectMock).toHaveBeenCalledTimes(1);
+      expect(confirmMock).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(configPath, 'utf8')).toBe(blank); // prompt itself is read-only
+      if (!opts?.runtimeProfile) throw new Error('confirmed profile missing');
+      const applied = applyWorkbuddyGovernanceRuntimeProfile(governance, opts.runtimeProfile);
+      expect(applied.ok).toBe(true);
+      expect(yaml.load(fs.readFileSync(configPath, 'utf8'))).toMatchObject({
+        runtimeProfiles: { 'pd.default': { type: 'pi-ai', provider: 'deepseek', apiKeyEnv: 'TEST_MODEL_KEY' } },
+        internalAgents: { defaultRuntime: 'pd.default' },
+      });
+      expect(fs.existsSync(project)).toBe(false);
+      // Custom, partially filled, and malformed configurations stay untouched.
+      const validCustom = generateConfigYamlContent({ provider: 'openai', model: 'gpt-5', apiKeyEnv: 'TEST_CUSTOM_KEY' }).replaceAll('pd.default', 'custom');
+      for (const original of [blank.replace(/provider: ['"]{2}/, 'provider: deepseek'), blank.replace('pd.default:', 'custom:'), validCustom, 'runtimeProfiles: [bad']) {
+        expect(original).not.toBe(blank);
+        fs.writeFileSync(configPath, original);
+        selectMock.mockClear(); confirmMock.mockResolvedValueOnce(true);
+        const preserved = await runPrompts(args);
+        expect(preserved?.runtimeProfile).toBeUndefined();
+        expect(selectMock).not.toHaveBeenCalled();
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(original);
+      }
     } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 
