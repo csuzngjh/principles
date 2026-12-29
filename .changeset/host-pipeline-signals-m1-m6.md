@@ -1,5 +1,6 @@
 ---
 '@principles/host-runtime': patch
+'@principles/workbuddy-adapter': patch
 'create-principles-disciple': patch
 ---
 
