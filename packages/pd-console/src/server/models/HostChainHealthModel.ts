@@ -150,9 +150,10 @@ function readStateDbCounts(workspaceDir: string): StateDbCounts {
   let db: Database.Database | null = null;
   try {
     db = openSqliteDatabase(dbPath, { readonly: true });
+    const handle: Database.Database = db;
     const count = (table: string): number | null => {
-      if (!tableExists(db as Database.Database, table)) return null;
-      const row: unknown = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
+      if (!tableExists(handle, table)) return null;
+      const row: unknown = handle.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get();
       return isRecord(row) ? countOf(row.n) : null;
     };
     let liveActivations: number | null = null;
@@ -309,7 +310,7 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
     stages.push(stage('detection', 'observed', { evidenceRef: `ingestionFlag:${detection.source}`, reasonCode: 'ingestion_flag_disabled', nextActionCode: 'enable_ingestion', blocking: true }));
   } else {
     const queue = sources.flow.metrics.signalQueuePending;
-    const backlog = queue.state === 'known' && queue.value !== null && queue.value > 0 ? queue.value : 0;
+    const backlog = queue.status === 'known' && queue.value !== null && queue.value > 0 ? queue.value : 0;
     stages.push(stage('detection', 'observed', {
       evidenceRef: `ingestionFlag:${detection.source}`,
       ...(backlog > 0 ? { reasonCode: 'detection_queue_backlog', nextActionCode: 'run_signal_confirmation_cycle', blocking: true, unverifiedHint: `${backlog} pending confirmations` } : {}),
