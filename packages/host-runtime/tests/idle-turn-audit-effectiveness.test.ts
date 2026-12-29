@@ -41,6 +41,13 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
     expect(report.budgetUsedInWindow).toBe(0);
     expect(report.inbox.totalAdmitted).toBe(0);
     expect(report.ownerAcceptanceRate).toBeNull();
+    expect(report.principleVerdicts).toEqual({
+      totalVerdicts: 0,
+      modelOmittedCount: 0,
+      modelOmittedRate: null,
+      truncatedVerdictCount: 0,
+      groups: [],
+    });
   });
 
   it('aggregates outcomes, budget usage, multi-host Pain Inbox dispositions, and acceptance rate within the window', () => {
@@ -139,5 +146,106 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
     expect(report.byHost.codex).toEqual({ admitted: 3, approved: 1, acknowledged: 0, dismissed: 1, pending: 0 });
     expect(report.byHost.openclaw).toEqual({ admitted: 1, approved: 0, acknowledged: 1, dismissed: 0, pending: 0 });
     expect(report.byHost.workbuddy).toEqual({ admitted: 1, approved: 0, acknowledged: 0, dismissed: 0, pending: 1 });
+  });
+
+  it('groups principleVerdicts accurately, keeps truncated sessions from inflating applicability/adherence, and computes Gate 0B modelOmitted metrics to 4 decimals', () => {
+    const workspaceDir = createTempWorkspace();
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    try {
+      ensureIdleAuditSchema(db);
+      const insert = db.prepare(
+        `INSERT INTO idle_audit_principle_verdicts (
+           idempotency_key, principle_id, host_kind, session_id, routing_mode,
+           candidate_priority, display_window_truncated, verdict, reason_code,
+           evidence_observed_at, confidence, visibility_verdict, audited_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const inWindow = '2026-12-17T10:00:00.000Z';
+      // Group 1: (P1, lexical, routine [candidate_priority=0])
+      // Untruncated: followed, violated (PROVEN), not_applicable
+      insert.run('k1', 'P1', 'codex', 's1', 'lexical', 0, 0, 'followed', null, inWindow, 0.8, null, inWindow);
+      insert.run('k2', 'P1', 'codex', 's2', 'lexical', 0, 0, 'violated', null, inWindow, 0.9, 'PROVEN', inWindow);
+      insert.run('k3', 'P1', 'codex', 's3', 'lexical', 0, 0, 'not_applicable', null, null, 0.5, null, inWindow);
+      // Truncated sessions MUST NOT inflate visibleApplicabilityRate or observedAdherenceRate
+      insert.run('k4', 'P1', 'codex', 's4', 'lexical', 0, 1, 'followed', null, inWindow, 0.7, null, inWindow);
+      insert.run('k5', 'P1', 'codex', 's5', 'lexical', 0, 1, 'uncertain', 'display_window_truncated', null, null, null, inWindow);
+      // Model omitted (Gate 0B)
+      insert.run('k6', 'P1', 'codex', 's6', 'lexical', 0, 0, 'uncertain', 'model_omitted', null, null, null, inWindow);
+      // Violated but inconclusive (counts in followed+violated denominator for effectiveViolationRate, not numerator)
+      insert.run('k7', 'P1', 'codex', 's7', 'lexical', 0, 0, 'violated', null, inWindow, 0.6, 'inconclusive:no_logs', inWindow);
+
+      // Group 2: (P1, lexical, elevated [candidate_priority=1 and 2 merged into elevated])
+      insert.run('k8', 'P1', 'workbuddy', 's8', 'lexical', 1, 0, 'followed', null, inWindow, 0.8, null, inWindow);
+      insert.run('k9', 'P1', 'workbuddy', 's9', 'lexical', 2, 0, 'followed', null, inWindow, 0.8, null, inWindow);
+
+      // Outside window row must be ignored
+      insert.run('k_old', 'P1', 'codex', 's_old', 'lexical', 0, 0, 'uncertain', 'model_omitted', null, null, null, '2026-11-01T00:00:00.000Z');
+    } finally {
+      db.close();
+    }
+
+    const report = summarizeIdleTurnAuditEffectiveness({
+      workspaceDir,
+      windowDays: 7,
+      now: new Date('2026-12-18T12:00:00.000Z'),
+    });
+
+    // Total = 9 (7 untruncated, 2 truncated); Gate 0B modelOmittedRate uses untruncated verdicts (1/7 = 0.1429)
+    expect(report.principleVerdicts.totalVerdicts).toBe(9);
+    expect(report.principleVerdicts.modelOmittedCount).toBe(1);
+    expect(report.principleVerdicts.modelOmittedRate).toBe(0.1429);
+    expect(report.principleVerdicts.truncatedVerdictCount).toBe(2);
+    expect(report.principleVerdicts.groups).toHaveLength(2);
+
+    const [elevated, routine] = report.principleVerdicts.groups;
+    expect(elevated).toEqual({
+      principleId: 'P1',
+      routingMode: 'lexical',
+      priorityTier: 'elevated',
+      followed: 2,
+      violated: 0,
+      violatedProven: 0,
+      notApplicable: 0,
+      uncertain: 0,
+      modelOmitted: 0,
+      truncatedUnobserved: 0,
+      total: 2,
+      untruncatedFollowed: 2,
+      untruncatedViolated: 0,
+      untruncatedNotApplicable: 0,
+      visibleApplicabilityRate: 1,
+      observedAdherenceRate: 1,
+      effectiveViolationRate: 0,
+      uncertainRate: 0,
+    });
+    // Routine group:
+    // followed=2 (1 untruncated, 1 truncated), violated=2 (1 PROVEN, 1 inconclusive, both untruncated),
+    // notApplicable=1 (untruncated), uncertain=2 (1 model_omitted, 1 truncated_unobserved)
+    // visibleApplicabilityRate = (1 + 2) / (1 + 2 + 1) = 3/4 = 0.75
+    // observedAdherenceRate = 1 / (1 + 2) = 1/3 = 0.3333
+    // effectiveViolationRate = 1 / (2 + 2) = 0.25
+    // uncertainRate = 2 / 7 = 0.2857
+    expect(routine).toEqual({
+      principleId: 'P1',
+      routingMode: 'lexical',
+      priorityTier: 'routine',
+      followed: 2,
+      violated: 2,
+      violatedProven: 1,
+      notApplicable: 1,
+      uncertain: 2,
+      modelOmitted: 1,
+      truncatedUnobserved: 1,
+      total: 7,
+      untruncatedFollowed: 1,
+      untruncatedViolated: 2,
+      untruncatedNotApplicable: 1,
+      visibleApplicabilityRate: 0.75,
+      observedAdherenceRate: 0.3333,
+      effectiveViolationRate: 0.25,
+      uncertainRate: 0.2857,
+    });
   });
 });

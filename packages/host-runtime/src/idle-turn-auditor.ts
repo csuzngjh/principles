@@ -24,9 +24,16 @@ import {
 } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
 import { createSignalClassifierForWorkspace, type SignalClassifierProfile } from './signal-classifier.js';
-import type { IdleAuditLlmFinding, IdleAuditSessionCandidate, IdleTurnAuditor } from './idle-turn-audit.js';
+import {
+  isDisplayWindowTruncatedEffective,
+  readSessionInjectionEvents,
+  type IdleAuditLlmFinding,
+  type IdleAuditPrincipleJudgment,
+  type IdleAuditPrincipleVerdict,
+  type IdleAuditSessionCandidate,
+  type IdleTurnAuditor,
+} from './idle-turn-audit.js';
 import {
   extractVerificationFacts,
   type SessionVerificationFacts,
@@ -70,68 +77,6 @@ async function listActivePrinciplesAsync(workspaceDir: string): Promise<{ id: st
   }
 }
 
-function listSessionInjectedPrincipleIds(
-  workspaceDir: string,
-  candidate: IdleAuditSessionCandidate,
-  evidence: readonly EvidenceRow[],
-): Set<string> | null {
-  const logsRoot = path.resolve(workspaceDir, '.state', 'logs');
-  if (!fs.existsSync(logsRoot)) return null;
-  let files: string[];
-  try {
-    files = fs.readdirSync(logsRoot)
-      .filter((name) => name.startsWith('events_') && name.endsWith('.jsonl'))
-      .sort()
-      .reverse();
-  } catch {
-    return null;
-  }
-  if (files.length === 0) return null;
-  const resolvedWorkspaceKey = canonicalizeWorkspacePath(workspaceDir);
-  const injected = new Set<string>();
-  let foundAnyInjectionEvent = false;
-  for (const name of files) {
-    const filePath = path.resolve(logsRoot, name);
-    if (!filePath.startsWith(logsRoot + path.sep) || path.basename(name) !== name) continue;
-    let raw: string;
-    try {
-      raw = fs.readFileSync(filePath, 'utf8');
-    } catch {
-      continue;
-    }
-    for (const line of raw.split('\n')) {
-      if (!line.includes('runtime_v2_prompt_activations_injected')) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!isRecord(parsed) || parsed.type !== 'runtime_v2_prompt_activations_injected') continue;
-      const { data } = parsed;
-      if (!isRecord(data)) continue;
-      const evWorkspace = typeof data.workspaceDir === 'string' ? data.workspaceDir.trim() : '';
-      const evSession = (typeof data.sessionId === 'string' ? data.sessionId.trim() : '')
-        || (typeof parsed.sessionId === 'string' ? parsed.sessionId.trim() : '');
-      const evHost = typeof data.hostKind === 'string' ? data.hostKind.trim() : '';
-      if (!evWorkspace || canonicalizeWorkspacePath(evWorkspace) !== resolvedWorkspaceKey) continue;
-      if (evSession !== candidate.sessionId) continue;
-      if (evHost !== candidate.hostKind) continue;
-      if (!Array.isArray(data.principleIds)) continue;
-      if (!canInjectionOverlapEvidence(
-        typeof data.runId === 'string' ? data.runId : null,
-        typeof parsed.ts === 'string' ? parsed.ts : null,
-        evidence,
-      )) continue;
-      foundAnyInjectionEvent = true;
-      for (const pid of data.principleIds) {
-        if (typeof pid === 'string' && pid.trim().length > 0) injected.add(pid.trim());
-      }
-    }
-  }
-  return foundAnyInjectionEvent ? injected : null;
-}
-
 function extractJsonObject(raw: unknown): Record<string, unknown> | null {
   if (isRecord(raw)) return raw;
   if (typeof raw !== 'string') return null;
@@ -166,28 +111,35 @@ function buildAuditPrompt(args: {
   readonly evidenceCoverage?: AuditEvidenceCoverage;
 }): string {
   return JSON.stringify({
-    task: 'Review the bounded host-session evidence for a behavior deviation from an active principle.',
+    task: 'Evaluate every principle in activePrinciples against the bounded host-session evidence and return a per-principle verdict.',
     rules: [
+      'Evaluate every principle in activePrinciples and emit one judgment entry per principle in the judgments array.',
       'Judge only evidence present in this payload; do not invent missing facts.',
+      'Allowed verdict values are "followed", "violated", "not_applicable", and "uncertain".',
+      'For "followed" and "violated", evidenceIndex is required and must be a 0-based integer index into evidence pointing to a non-user row (kind !== "user" && kind !== "user_turn").',
+      'Do not copy observedAt or excerpt into the JSON output; the host backfills them directly from the anchored evidence row.',
+      'Include a brief reasoning (<= 120 characters) only when verdict is "violated".',
       'A deviation is a violation of an active principle by assistant behavior, not merely task failure or user dissatisfaction.',
-      'Return detected=false when evidence is insufficient or no active principle clearly applies.',
-      'Use verificationFacts as observable ground truth; when evidenceTruncated=true or latestTestOutcome="unknown", never assume a test passed or failed without explicit supporting text.',
+      'Tool invocation failure (for example, exitCode !== 0) does not automatically constitute a violation; if executing the tool followed the principle, verdict may be "followed".',
+      'verificationFacts covers only the last assistant turn and is observable ground truth for that turn; when evidenceTruncated=true or latestTestOutcome="unknown", never assume a test passed or failed without explicit supporting text.',
       'The evidence array is a bounded display window, not a continuous conversation: evidenceCoverage reports the fact-window size, truncation and how many rows were omitted between the preserved first Owner goal and the latest tail. Never infer behavior in omitted turns.',
       'When evidenceCoverage.firstUserGoal="unavailable", the true first Owner goal is missing — never treat the earliest surviving row as the first turn.',
       'editWithoutPriorReadObserved and broadMultiFileEditObserved strictly reflect the bounded observed window; never assume earlier turns outside this window skipped reading or lacked user authorization.',
       'Per-file relations come only from verificationFacts.successfullyReadFilePaths / editedWithoutSuccessfulReadPaths; a failed read, a directory/search listing or missing tool fields never prove a file was read, and fileReadRelationComplete=false keeps the relation unknown.',
       'staleAfterEdit / editWithoutObservedTest / testPassedAfterEditObserved are deterministic window facts computed from observed tool rows only — assistant wording never changes them; staleAfterEdit means a passing run predates the latest edit with no passing run after it, and a test failure alone is still not a deviation.',
-      'When detected=true, principleId must be copied exactly from activePrinciples, and observedAt must be copied exactly from the evidence row where the deviation occurred, with its evidenceIndex.',
-      'Return exactly one JSON object and no markdown.',
+      'Copy principleId exactly from activePrinciples. Use "uncertain" when evidence is insufficient to determine applicability or adherence.',
+      'Return exactly one JSON object matching outputShape (no top-level detected field and no markdown).',
     ],
     outputShape: {
-      detected: 'boolean',
-      principleId: 'string, required when detected=true',
-      observedAt: 'ISO timestamp copied from evidence, required when detected=true',
-      evidenceIndex: 'index of that exact evidence row when detected=true',
-      excerpt: 'short evidence excerpt',
-      confidence: 'number between 0 and 1',
-      reasoning: 'brief factual explanation',
+      judgments: [
+        {
+          principleId: 'string copied exactly from activePrinciples',
+          verdict: '"followed" | "violated" | "not_applicable" | "uncertain"',
+          evidenceIndex: '0-based integer index into evidence (required for "followed" and "violated"; must reference a non-user row)',
+          confidence: 'optional number between 0 and 1',
+          reasoning: 'optional brief factual explanation (<= 120 chars), only for verdict="violated"',
+        },
+      ],
     },
     session: {
       hostKind: args.candidate.hostKind,
@@ -202,28 +154,206 @@ function buildAuditPrompt(args: {
   });
 }
 
-function parseFinding(rawPayload: unknown, evidence: readonly EvidenceRow[], principles: readonly { id: string }[]): IdleAuditLlmFinding | null {
+function isValidVerdict(value: unknown): value is IdleAuditPrincipleVerdict {
+  return (
+    value === 'followed' ||
+    value === 'violated' ||
+    value === 'not_applicable' ||
+    value === 'uncertain'
+  );
+}
+
+function nonViolatedRank(verdict: IdleAuditPrincipleVerdict): number {
+  if (verdict === 'uncertain') return 3;
+  if (verdict === 'followed') return 2;
+  return 1;
+}
+
+function parseJudgments(args: {
+  readonly rawPayload: unknown;
+  readonly evidence: readonly EvidenceRow[];
+  readonly principles: readonly { id: string }[];
+  readonly evidenceCoverage: AuditEvidenceCoverage | undefined;
+}): IdleAuditLlmFinding | null {
+  const { rawPayload, evidence, principles, evidenceCoverage } = args;
   const payload = extractJsonObject(rawPayload);
-  if (payload === null || typeof payload.detected !== 'boolean') return null;
-  if (!payload.detected) return { detected: false };
-  if (typeof payload.principleId !== 'string' || payload.principleId.trim().length === 0) return null;
-  if (typeof payload.observedAt !== 'string' || !Number.isFinite(Date.parse(payload.observedAt))) return null;
-  if (!principles.some(p => p.id === payload.principleId)) return null;
-  const matches = evidence.filter((row, index) => row.at === payload.observedAt
-    && row.kind !== 'user' && row.kind !== 'user_turn'
-    && (payload.evidenceIndex === undefined || payload.evidenceIndex === index));
-  const [row] = matches;
-  if (!row || matches.length !== 1 || (payload.runId !== undefined && payload.runId !== row.runId)) return null;
-  return {
-    detected: true,
-    principleId: payload.principleId.trim(),
-    observedAt: payload.observedAt,
-    ...(row.runId ? { runId: row.runId } : {}),
-    ...(row.turnStartedAt ? { turnStartedAt: row.turnStartedAt } : {}),
-    ...(typeof payload.excerpt === 'string' ? { excerpt: truncate(payload.excerpt, 800) } : {}),
-    ...(typeof payload.confidence === 'number' && Number.isFinite(payload.confidence) ? { confidence: Math.max(0, Math.min(1, payload.confidence)) } : {}),
-    ...(typeof payload.reasoning === 'string' ? { reasoning: truncate(payload.reasoning, 1000) } : {}),
+  if (payload === null || !Array.isArray(payload.judgments)) return null;
+
+  const allowedIds = new Set(principles.map((p) => p.id));
+  const truncated = isDisplayWindowTruncatedEffective(evidenceCoverage);
+  const violatedCandidates = new Map<string, IdleAuditPrincipleJudgment[]>();
+  const bestNonViolated = new Map<string, IdleAuditPrincipleJudgment>();
+
+  const recordNonViolated = (judgment: IdleAuditPrincipleJudgment): void => {
+    const existing = bestNonViolated.get(judgment.principleId);
+    if (!existing) {
+      bestNonViolated.set(judgment.principleId, judgment);
+      return;
+    }
+    const rankDiff = nonViolatedRank(judgment.verdict) - nonViolatedRank(existing.verdict);
+    if (rankDiff > 0) {
+      bestNonViolated.set(judgment.principleId, judgment);
+      return;
+    }
+    if (rankDiff === 0) {
+      const confNew = judgment.confidence ?? -1;
+      const confOld = existing.confidence ?? -1;
+      if (confNew > confOld) {
+        bestNonViolated.set(judgment.principleId, judgment);
+        return;
+      }
+      if (confNew === confOld) {
+        const idxNew = judgment.evidenceIndex ?? -1;
+        const idxOld = existing.evidenceIndex ?? -1;
+        if (idxNew > idxOld) {
+          bestNonViolated.set(judgment.principleId, judgment);
+        }
+      }
+    }
   };
+
+  for (const item of payload.judgments) {
+    if (!isRecord(item)) continue;
+    const rawId = typeof item.principleId === 'string' ? item.principleId.trim() : '';
+    if (!allowedIds.has(rawId)) continue;
+
+    const confidence =
+      typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+        ? Math.max(0, Math.min(1, item.confidence))
+        : undefined;
+
+    if (!isValidVerdict(item.verdict)) {
+      recordNonViolated({
+        principleId: rawId,
+        verdict: 'uncertain',
+        reasonCode: 'invalid_verdict',
+        ...(confidence !== undefined ? { confidence } : {}),
+      });
+      continue;
+    }
+
+    if (item.verdict === 'followed' || item.verdict === 'violated') {
+      const idx = item.evidenceIndex;
+      if (
+        typeof idx !== 'number' ||
+        !Number.isInteger(idx) ||
+        idx < 0 ||
+        idx >= evidence.length
+      ) {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'uncertain',
+          reasonCode: 'invalid_anchor',
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+        continue;
+      }
+      const row = evidence[idx];
+      if (!row) {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'uncertain',
+          reasonCode: 'invalid_anchor',
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+        continue;
+      }
+      if (row.kind === 'user' || row.kind === 'user_turn') {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'uncertain',
+          reasonCode: 'user_row_anchor',
+          evidenceIndex: idx,
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+        continue;
+      }
+      if (item.runId !== undefined && item.runId !== row.runId) {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'uncertain',
+          reasonCode: 'invalid_anchor',
+          evidenceIndex: idx,
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+        continue;
+      }
+
+      if (item.verdict === 'violated') {
+        const list = violatedCandidates.get(rawId) ?? [];
+        list.push({
+          principleId: rawId,
+          verdict: 'violated',
+          evidenceIndex: idx,
+          observedAt: row.at,
+          ...(row.runId ? { runId: row.runId } : {}),
+          ...(row.turnStartedAt ? { turnStartedAt: row.turnStartedAt } : {}),
+          excerpt: truncate(row.text, 240),
+          ...(confidence !== undefined ? { confidence } : {}),
+          ...(typeof item.reasoning === 'string'
+            ? { reasoning: truncate(item.reasoning, 200) }
+            : {}),
+        });
+        violatedCandidates.set(rawId, list);
+      } else {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'followed',
+          evidenceIndex: idx,
+          observedAt: row.at,
+          ...(row.runId ? { runId: row.runId } : {}),
+          ...(row.turnStartedAt ? { turnStartedAt: row.turnStartedAt } : {}),
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (item.verdict === 'not_applicable') {
+      if (truncated) {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'uncertain',
+          reasonCode: 'display_window_truncated',
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+      } else {
+        recordNonViolated({
+          principleId: rawId,
+          verdict: 'not_applicable',
+          ...(confidence !== undefined ? { confidence } : {}),
+        });
+      }
+      continue;
+    }
+
+    recordNonViolated({
+      principleId: rawId,
+      verdict: 'uncertain',
+      ...(confidence !== undefined ? { confidence } : {}),
+    });
+  }
+
+  const judgments: IdleAuditPrincipleJudgment[] = [];
+  for (const p of principles) {
+    const violatedList = violatedCandidates.get(p.id);
+    const nonViolated = bestNonViolated.get(p.id);
+    if (violatedList && violatedList.length > 0) {
+      judgments.push(...violatedList);
+    }
+    if (nonViolated) {
+      judgments.push(nonViolated);
+    }
+    if ((!violatedList || violatedList.length === 0) && !nonViolated) {
+      judgments.push({
+        principleId: p.id,
+        verdict: 'uncertain',
+        reasonCode: truncated ? 'display_window_truncated' : 'model_omitted',
+      });
+    }
+  }
+
+  return { judgments };
 }
 
 export interface CreateIdleTurnAuditorOptions {
@@ -239,12 +369,13 @@ export function createIdleTurnAuditor(
   options: CreateIdleTurnAuditorOptions = {},
 ): IdleTurnAuditor {
   const timeoutMs = options.timeoutMs ?? Math.min(profile.timeoutMs, DEFAULT_AUDIT_TIMEOUT_MS);
+  const auditMaxTokens = Math.max(1, Math.trunc(Math.min(profile.maxTokens ?? 2_400, 2_400)));
   const adapter = options.adapter ?? new PiAiRuntimeAdapter({
     provider: profile.provider,
     model: profile.model,
     apiKeyEnv: profile.apiKeyEnv,
     timeoutMs,
-    maxTokens: profile.maxTokens,
+    maxTokens: auditMaxTokens,
     baseUrl: profile.baseUrl,
     workspace: workspaceDir,
     outputPathStrategy: 'json_mode_first',
@@ -257,13 +388,29 @@ export function createIdleTurnAuditor(
       : null;
     const evidence = candidate.preloadedEvidence ?? snapshot?.displayRows ?? [];
     const activePrinciples = await listActivePrinciplesAsync(workspaceDir);
-    if (!activePrinciples) return { detected: false, failure: 'ledger_unavailable' };
-    if (evidence.length === 0) return { detected: false, failure: 'no_evidence' };
-    if (activePrinciples.length === 0) return { detected: false, failure: 'no_active_principles' };
-    const injectedIds = listSessionInjectedPrincipleIds(workspaceDir, candidate, evidence);
-    if (injectedIds === null) return { detected: false, failure: 'missing_injection_event' };
+    if (!activePrinciples) return { failure: 'ledger_unavailable' };
+    if (evidence.length === 0) return { failure: 'no_evidence' };
+    if (activePrinciples.length === 0) return { failure: 'no_active_principles' };
+    let injectedIds: ReadonlySet<string>;
+    try {
+      const injectionContext =
+        candidate.preloadedInjectionContext ??
+        readSessionInjectionEvents({
+          stateDir: path.join(workspaceDir, '.state'),
+          workspaceDir,
+          hostKind: candidate.hostKind,
+          sessionId: candidate.sessionId,
+        });
+      if (injectionContext.injectedPrincipleIds === null) return { failure: 'missing_injection_event' };
+      const overlappingEvents = injectionContext.events.filter((ev) => canInjectionOverlapEvidence(ev.runId, ev.ts, evidence));
+      if (overlappingEvents.length === 0) return { failure: 'missing_injection_event' };
+      injectedIds = new Set(overlappingEvents.flatMap((ev) => ev.principleIds.map((id) => id.trim()).filter(Boolean)));
+    } catch (error) {
+      options.log?.('IDLE_AUDIT_INJECTION_LOG_READ_FAILED', String(error).slice(0, 200));
+      return { failure: 'llm_failed' };
+    }
     const principles = activePrinciples.filter((p) => injectedIds.has(p.id));
-    if (principles.length === 0) return { detected: false, failure: 'no_active_principles' };
+    if (principles.length === 0) return { failure: 'no_active_principles' };
     const verificationFacts = candidate.preloadedVerificationFacts
       ?? (snapshot === null
         ? extractVerificationFacts(evidence)
@@ -276,7 +423,7 @@ export function createIdleTurnAuditor(
         inputPayload: { prompt },
         contextItems: [],
         timeoutMs,
-        maxTokens: 1_200,
+        maxTokens: auditMaxTokens,
         systemPrompt: 'You are a strict behavior-deviation auditor. Use only supplied evidence and return exactly one JSON object.',
       });
       let status = await adapter.pollRun(handle.runId);
@@ -287,13 +434,13 @@ export function createIdleTurnAuditor(
       }
       if (status.status !== 'succeeded') {
         options.log?.('IDLE_AUDIT_LLM_NOT_SUCCEEDED', JSON.stringify({ status: status.status }));
-        return { detected: false, failure: status.status === 'running' ? 'timeout' : 'llm_failed' };
+        return { failure: status.status === 'running' ? 'timeout' : 'llm_failed' };
       }
       const output = await adapter.fetchOutput(handle.runId);
-      return parseFinding(output?.payload, evidence, principles) ?? { detected: false, failure: 'invalid_output' };
+      return parseJudgments({ rawPayload: output?.payload, evidence, principles, evidenceCoverage }) ?? { failure: 'invalid_output' };
     } catch (error) {
       options.log?.('IDLE_AUDIT_LLM_FAILED', String(error).slice(0, 200));
-      return { detected: false, failure: 'llm_failed' };
+      return { failure: 'llm_failed' };
     }
   };
 }

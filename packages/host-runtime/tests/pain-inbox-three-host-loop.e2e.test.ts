@@ -250,7 +250,17 @@ it('an idle audit reaches the same Inbox only with persisted activation and inje
     const completedAt = new Date('2026-12-04T10:10:00.000Z');
     expect(recordIdleAuditTurnCompleted({ workspaceDir, hostKind, sessionId, turnEndSource: 'agent_end', completedAt, hasActiveRun: false }).ok).toBe(true);
     const auditor = vi.fn(async () => ({
-      detected: true as const, runId: 'golden-run', principleId: 'P_GOLDEN_IDLE', observedAt: observed, confidence: 0.72, excerpt: 'Verification omitted',
+      judgments: [
+        {
+          principleId: 'P_GOLDEN_IDLE',
+          verdict: 'violated' as const,
+          evidenceIndex: 0,
+          runId: 'golden-run',
+          observedAt: observed,
+          confidence: 0.72,
+          excerpt: 'Verification omitted',
+        },
+      ],
     }));
     const stateDir = path.join(workspaceDir, '.state');
     expect(await runIdleTurnAuditCycle({ workspaceDir, now: completedAt, auditor })).toMatchObject({ skippedReason: 'no_eligible_idle_session' });
