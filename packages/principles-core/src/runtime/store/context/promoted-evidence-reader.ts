@@ -93,7 +93,7 @@ function safeJson(value: unknown): string {
  * document was sanitized at the persistence boundary; it is still untrusted
  * runtime data here, so every field is validated before use (rc-1/rc-2).
  */
-function describeToolFacts(json: string | null): { toolName?: string; summary?: string } {
+function describeToolFacts(json: string | null, isCodex: boolean): { toolName?: string; summary?: string } {
   if (json === null || json.length === 0) return {};
   let parsed: unknown;
   try {
@@ -107,7 +107,7 @@ function describeToolFacts(json: string | null): { toolName?: string; summary?: 
   const toolName = boundedString(facts.toolName, TOOL_NAME_MAX_CHARS);
   const parts: string[] = [];
   // Two producers write this column: the live hook uses {params, result}, the
-  // transcript replay uses {command, stdout, stderr, exitCode}. Both are
+  // transcript replay uses {command, stdout/stderr or combined output, exitCode}. Both are
   // persisted shapes of the same evidence, so both must reach the window —
   // reading only the live shape dropped the command/output of every
   // transcript-sourced tool row (the normal Codex path).
@@ -123,7 +123,9 @@ function describeToolFacts(json: string | null): { toolName?: string; summary?: 
   if (typeof facts.result === 'string' && facts.result.trim().length > 0) {
     parts.push(`result=${facts.result.trim()}`);
   } else {
-    const output = [facts.stdout, facts.stderr]
+    const streams = !isCodex || typeof facts.stdout === 'string' || typeof facts.stderr === 'string'
+      ? [facts.stdout, facts.stderr] : [facts.output];
+    const output = streams
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       .map((value) => value.trim());
     if (output.length > 0) parts.push(`result=${output.join('\n')}`);
@@ -149,7 +151,7 @@ function toEntry(row: unknown): HistoryQueryEntry | null {
   const text = nonEmptyString(field(row, 'visible_text'));
   if (role === 'tool') {
     const rawFacts = field(row, 'sanitized_tool_facts_json');
-    const facts = describeToolFacts(typeof rawFacts === 'string' ? rawFacts : null);
+    const facts = describeToolFacts(typeof rawFacts === 'string' ? rawFacts : null, field(row, 'host_kind') === 'codex');
     if (text === undefined && facts.toolName === undefined && facts.summary === undefined) return null;
     return {
       ts: observedAt,
@@ -205,9 +207,9 @@ export function readPromotedEvidenceWindow(input: {
       (host) => (input.authorizedHostKinds === undefined || input.authorizedHostKinds.includes(host) ? host : null),
     );
     const rows: unknown[] = db.prepare(`
-      SELECT id, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
+      SELECT id, host_kind, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
       FROM (
-        SELECT id, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
+        SELECT id, host_kind, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
         FROM governance_observations
         WHERE retention_class = 'promoted' AND promotion_ref = ?
           AND (host_kind = ? OR host_kind = ? OR host_kind = ?)

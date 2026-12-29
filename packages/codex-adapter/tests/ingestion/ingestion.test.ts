@@ -473,6 +473,66 @@ describe('v0.167.0-alpha.4.1 real fixture (2026-11-13 verified envelope extensio
     if (!listed.ok) throw new Error('list failed');
     expect(listed.observations.map(row => row.kind).sort()).toEqual(['assistant_turn','tool_call','user_turn']);
   });
+
+  it.each([
+    { label: 'native combined output', streams: {}, expected: { stdout: null, stderr: null, output: 'probe' } },
+    { label: 'explicit streams take precedence', streams: { stdout: 'out', stderr: 'err' }, expected: { stdout: 'out', stderr: 'err' } },
+    { label: 'missing output', streams: { aggregated_output: null }, expected: { stdout: null, stderr: null } },
+  ])('imports the sanitized 0.180.0-alpha.5.1 records without borrowed identity: $label', ({ streams, expected }) => {
+    // Desktop probe 2026-12-28 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.2).
+    // Versus 0.178 the governance item shapes are unchanged; the model-level
+    // call became `custom_tool_call name="exec"` and a top-level
+    // `token_usage_record` appeared. Both must pass through silently.
+    fs.copyFileSync(fs.realpathSync(new URL('transcripts/v0.180.0-alpha.5.1-visible.jsonl', FIXTURES)), transcriptPath);
+    if (Object.keys(streams).length > 0) {
+      const records = fs.readFileSync(transcriptPath, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line));
+      const command = records.find((record) => record.payload?.item?.type === 'CommandExecution');
+      Object.assign(command.payload.item, streams);
+      fs.writeFileSync(transcriptPath, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    }
+    remapRecordTimestampsToFreshTime(transcriptPath);
+    // The live UserPromptSubmit lands FIRST (before Stop) and has no transcript
+    // position yet; the later transcript must enrich that same row with its
+    // order instead of adding a second message for one utterance.
+    const live = ingestCodexConversation(
+      userPromptPayload({ session_id: V167_SESSION, turn_id: V167_TURN, prompt: 'probe user' }),
+      'before_prompt_build',
+      { workspaceDir, env: { CODEX_HOME: codexHome } },
+    );
+    expect(live.status).toBe('ok');
+    const result = ingestCodexConversation(v167StopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') throw new Error(result.reason);
+    // The bounded warning budget stays free for real anomalies.
+    expect(result.warnings).toEqual([]);
+    expect(result.inserted).toBe(2);
+    expect(result.enriched).toBe(1);
+    const listed = listGovernanceObservations({ workspaceDir, rolloutIdentity: V167_ROLLOUT });
+    if (!listed.ok) throw new Error('list failed');
+    expect(listed.observations.map(row => row.kind).sort()).toEqual(['assistant_turn','tool_call','user_turn']);
+    const user = listed.observations.find((row) => row.kind === 'user_turn');
+    expect(user?.hostTurnId).toBe(V167_TURN);
+    expect(user?.sourceOrder).not.toBeNull();        // converged: the transcript supplied the order
+    expect(user?.transcriptRecordKey).toBe(`codex|${V167_ROLLOUT}|2`);
+    const tool = listed.observations.find((row) => row.kind === 'tool_call');
+    // The native `exec-<uuid>` id IS the hook `tool_use_id` id space (G1 bridge).
+    expect(tool?.toolUseId).toBe('exec-0b21621e-0000-4000-8000-0000000000a4');
+    // The model-level `call_<hex>` id is a different id space: nothing is borrowed.
+    expect(tool?.transcriptToolCallId).toBeNull();
+    const readFacts = (json: string | null | undefined) => JSON.parse(json ?? 'null')?.facts;
+    const facts = readFacts(tool?.sanitizedToolFactsJson);
+    expect(facts).toMatchObject({ exitCode: 0, ...expected });
+    expect(Object.hasOwn(facts, 'output')).toBe('output' in expected);
+    const replay = ingestCodexConversation(v167StopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(replay).toMatchObject({ status: 'ok', inserted: 0 });
+    const afterReplay = listGovernanceObservations({ workspaceDir, rolloutIdentity: V167_ROLLOUT });
+    if (!afterReplay.ok) throw new Error('list failed after replay');
+    const matching = afterReplay.observations.filter((row) => row.toolUseId === tool?.toolUseId);
+    expect(matching).toHaveLength(1);
+    expect(readFacts(matching[0]?.sanitizedToolFactsJson)).toEqual(facts);
+    const checkpoint = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: V167_ROLLOUT });
+    expect(checkpoint && 'byteOffset' in checkpoint ? checkpoint.cliVersion : null).toBe('0.180.0-alpha.5.1');
+  });
   it('ingests the real 0.167.0-alpha.4.1 transcript through the unchanged production path', () => {
     // Pin `now` inside the 7-day retention window of the fixture's fixed
     // 2026-11-11 capture timestamps: at a later wall-clock `now`, pruneRetention

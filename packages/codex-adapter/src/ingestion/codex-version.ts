@@ -51,13 +51,29 @@ function compareSemver(a: Semver, b: Semver): number {
   return a.patch - b.patch;
 }
 
+/**
+ * Desktop builds ABOVE the contiguous baseline. Each entry was verified on a
+ * real device rollout before being listed — never a range guess:
+ *
+ * - `0.178.0-alpha.5`, `0.179.0-alpha.5.1` — Windows desktop probe, 2026-12-21.
+ * - `0.180.0-alpha.5`, `0.180.0-alpha.5.1` — Windows desktop probe, 2026-12-28
+ *   (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.2). The governance channels
+ *   are byte-shape identical to 0.178.0-alpha.5: `event_msg item_completed`
+ *   `UserMessage` (`client_id,content,id,type`), `AgentMessage`
+ *   (`content,id,phase,type`) and `CommandExecution` (`exec-<uuid>` ids = the
+ *   hook `tool_use_id` space). What changed is model-level only: shell calls
+ *   arrive as `custom_tool_call name="exec"` (was `function_call
+ *   exec_command`) and a new top-level `token_usage_record` appears; neither
+ *   carries governance evidence and the decoder handles both. Sanitized
+ *   capture: tests/fixtures/g1-contract/transcripts/v0.180.0-alpha.5.1-visible.jsonl.
+ */
+const PROBED_DESKTOP_BUILDS = ['0.178.0-alpha.5', '0.179.0-alpha.5.1', '0.180.0-alpha.5', '0.180.0-alpha.5.1'] as const;
+
 export function classifyCodexVersion(cliVersion: string | null | undefined): CodexVersionClassification {
   if (typeof cliVersion !== 'string' || cliVersion.trim().length === 0) {
     return { status: 'unknown', reason: 'codex_version_unverified' };
   }
-  // Windows desktop probe, 2026-12-21. Only these exact builds were observed
-  // above the contiguous baseline. See v0.178.0-alpha.5-visible.jsonl.
-  if (cliVersion === '0.178.0-alpha.5' || cliVersion === '0.179.0-alpha.5.1') return { status: 'supported' };
+  if ((PROBED_DESKTOP_BUILDS as readonly string[]).includes(cliVersion)) return { status: 'supported' };
   const version = parseSemver(cliVersion);
   const min = parseSemver(CODEX_INGESTION_MIN_VERSION);
   const verified = parseSemver(CODEX_INGESTION_VERIFIED_VERSION);

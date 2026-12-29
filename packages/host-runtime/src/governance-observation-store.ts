@@ -42,7 +42,8 @@ export const GOVERNANCE_PENDING_TAIL_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 // and the checkpoint upsert is MAX-monotonic (concurrent Stop × worker
 // catch-up must never drag a committed water mark backwards). No v3 DDL is
 // rewritten; existing stores bump the version row on next open.
-const GOVERNANCE_OBSERVATION_SCHEMA_VERSION = 4;
+// Schema v5 (WB-1): additive `native_trigger_key` — see V5_ADDED_COLUMNS.
+const GOVERNANCE_OBSERVATION_SCHEMA_VERSION = 5;
 const MAX_TEXT_BOUND = 200; // matches MAX_EVIDENCE_VALUE_CHARS; guards stored identity fields
 const MAX_JSON_COLUMN = 8_000;
 
@@ -93,6 +94,15 @@ export interface GovernanceObservationInput {
   readonly toolUseId?: string;
   /** Transcript model-level call id (call_*) — different id space than toolUseId. */
   readonly transcriptToolCallId?: string;
+  /**
+   * WB-1 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.3): the host-native LIVE
+   * trigger identity that announced this user turn (built only by
+   * `buildWorkbuddyNativeTriggerKey`). A transcript user turn carries it when the
+   * host's own record proves it is the same event the live hook saw — never by
+   * text, adjacency or timestamps. It is the ONLY bridge between the live
+   * admission marker and the durable observation identity.
+   */
+  readonly nativeTriggerKey?: string;
 
   readonly visibleText?: string;
   readonly toolFacts?: unknown;
@@ -156,6 +166,7 @@ export interface GovernanceObservationRecord {
   readonly phase: string | null;
   readonly toolUseId: string | null;
   readonly transcriptToolCallId: string | null;
+  readonly nativeTriggerKey: string | null;
   readonly visibleText: string | null;
   readonly sanitizedToolFactsJson: string | null;
   readonly source: GovernanceObservationSource;
@@ -163,6 +174,43 @@ export interface GovernanceObservationRecord {
   readonly retentionClass: GovernanceRetentionClass;
   readonly observedAt: string;
   readonly promotionRef: string | null;
+}
+
+/**
+ * The ONE composition of the WorkBuddy live trigger identity. The live hook
+ * path (`admitTrustedWorkbuddyLiveCorrection`) and the transcript decoder both
+ * call it, so the two id spaces can only ever meet through this exact string.
+ * Both ids are lowercased: the transcript locator canonicalises the session
+ * uuid to lowercase while the native hook payload may carry either case.
+ */
+export function buildWorkbuddyNativeTriggerKey(sessionId: string, generationId: string): string {
+  return JSON.stringify(['workbuddy', sessionId.trim().toLowerCase(), generationId.trim().toLowerCase()]);
+}
+
+/**
+ * Inverse of {@link buildWorkbuddyNativeTriggerKey} for a key read back from
+ * storage: the host-announced session / generation ids, or null for any other
+ * shape. Nothing is inferred — a malformed key is simply not a trigger.
+ */
+export function parseWorkbuddyNativeTriggerKey(key: string): { sessionId: string; generationId: string } | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(key); } catch { return null; }
+  if (!Array.isArray(parsed) || parsed.length !== 3 || parsed[0] !== 'workbuddy') return null;
+  const sessionId: unknown = parsed[1];
+  const generationId: unknown = parsed[2];
+  if (typeof sessionId !== 'string' || typeof generationId !== 'string' || sessionId.length === 0 || generationId.length === 0) return null;
+  return { sessionId, generationId };
+}
+
+/**
+ * The session-scoped prefix shared by every trigger key of ONE native session
+ * (the Stop-hook wake-up examines exactly its own session's waits). Derived
+ * from the same composition as the key itself, so the two cannot drift. The
+ * trailing `",` closes the session element: without it the prefix of session
+ * `abc` would also match every wait of session `abcd`.
+ */
+export function buildWorkbuddyNativeTriggerSessionPrefix(sessionId: string): string {
+  return `${JSON.stringify(['workbuddy', sessionId.trim().toLowerCase()]).slice(0, -1)},`;
 }
 
 export interface PromoteGovernanceEvidenceInput {
@@ -274,6 +322,7 @@ const CREATE_STATEMENTS = [
     phase TEXT,
     tool_use_id TEXT,
     transcript_tool_call_id TEXT,
+    native_trigger_key TEXT,
     visible_text TEXT,
     sanitized_tool_facts_json TEXT,
     source TEXT NOT NULL,
@@ -338,10 +387,15 @@ const V3_ADDED_COLUMNS = [
   { table: 'governance_observations', name: 'quarantine_gap', type: 'TEXT' },
 ];
 
+/** Column additions in v5 (WB-1: host-native live trigger identity on transcript user turns). */
+const V5_ADDED_COLUMNS = [
+  { table: 'governance_observations', name: 'native_trigger_key', type: 'TEXT' },
+];
+
 function ensureGovernanceObservationSchema(db: Database.Database): void {
   db.transaction(() => {
     for (const statement of CREATE_STATEMENTS) db.exec(statement);
-    for (const column of [...V2_ADDED_COLUMNS, ...V3_ADDED_COLUMNS]) {
+    for (const column of [...V2_ADDED_COLUMNS, ...V3_ADDED_COLUMNS, ...V5_ADDED_COLUMNS]) {
       try {
         db.exec(`ALTER TABLE ${column.table} ADD COLUMN ${column.name} ${column.type}`);
       } catch (error: unknown) {
@@ -349,6 +403,11 @@ function ensureGovernanceObservationSchema(db: Database.Database): void {
         if (!message.includes('duplicate column name')) throw error;
       }
     }
+    // v5 index: created AFTER the additive columns so a store whose table
+    // predates `native_trigger_key` gains the column first (creating the index
+    // before the ALTER fails the whole open on an existing workspace).
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_governance_observations_native_trigger
+     ON governance_observations(host_kind, native_trigger_key) WHERE native_trigger_key IS NOT NULL`);
     const row = db.prepare('SELECT version FROM governance_observation_schema_version LIMIT 1').get();
     const current = isRecord(row) ? own(row, 'version') : undefined;
     if (typeof current !== 'number') {
@@ -427,6 +486,67 @@ function rowField(row: unknown, key: string): unknown {
   return isRecord(row) ? own(row, key) : undefined;
 }
 
+/** One row mapper for every `governance_observations` reader (list, native-trigger lookup). */
+function mapObservationRow(row: unknown): GovernanceObservationRecord {
+  return {
+    id: Number(rowField(row, 'id')),
+    rolloutIdentity: String(rowField(row, 'rollout_identity')),
+    rootSessionId: String(rowField(row, 'root_session_id')),
+    hostTurnId: String(rowField(row, 'host_turn_id')),
+    kind: rowField(row, 'kind') as GovernanceObservationKind,
+    logicalKey: String(rowField(row, 'logical_key')),
+    transcriptRecordKey: typeof rowField(row, 'transcript_record_key') === 'string' ? (rowField(row, 'transcript_record_key') as string) : null,
+    sourceOrder: typeof rowField(row, 'source_order') === 'number' ? (rowField(row, 'source_order') as number) : null,
+    sourceOrdinal: typeof rowField(row, 'source_ordinal') === 'number' ? (rowField(row, 'source_ordinal') as number) : null,
+    assistantItemId: typeof rowField(row, 'assistant_item_id') === 'string' ? (rowField(row, 'assistant_item_id') as string) : null,
+    phase: typeof rowField(row, 'phase') === 'string' ? (rowField(row, 'phase') as string) : null,
+    toolUseId: typeof rowField(row, 'tool_use_id') === 'string' ? (rowField(row, 'tool_use_id') as string) : null,
+    transcriptToolCallId: typeof rowField(row, 'transcript_tool_call_id') === 'string' ? (rowField(row, 'transcript_tool_call_id') as string) : null,
+    nativeTriggerKey: typeof rowField(row, 'native_trigger_key') === 'string' ? (rowField(row, 'native_trigger_key') as string) : null,
+    visibleText: typeof rowField(row, 'visible_text') === 'string' ? (rowField(row, 'visible_text') as string) : null,
+    sanitizedToolFactsJson: typeof rowField(row, 'sanitized_tool_facts_json') === 'string' ? (rowField(row, 'sanitized_tool_facts_json') as string) : null,
+    source: rowField(row, 'source') as GovernanceObservationSource,
+    completeness: rowField(row, 'completeness') as GovernanceObservationCompleteness,
+    retentionClass: rowField(row, 'retention_class') as GovernanceRetentionClass,
+    observedAt: String(rowField(row, 'observed_at')),
+    promotionRef: typeof rowField(row, 'promotion_ref') === 'string' ? (rowField(row, 'promotion_ref') as string) : null,
+  };
+}
+
+export type FindObservationByNativeTriggerResult =
+  | { ok: true; matches: readonly GovernanceObservationRecord[] }
+  | { ok: false; reason: string; nextAction: string };
+
+/**
+ * Resolve the durable observations that a live trigger identity maps to.
+ * `LIMIT 3` keeps ambiguity explicit: the caller MUST refuse to map when more
+ * than one user turn claims the same native trigger (two records, one live
+ * event — never pick one).
+ */
+export function findGovernanceObservationsByNativeTrigger(input: {
+  readonly workspaceDir: string;
+  readonly hostKind: GovernanceObservationHostKind;
+  readonly nativeTriggerKey: string;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}): FindObservationByNativeTriggerResult {
+  const opened = openStore(input.workspaceDir, input.databaseFactory);
+  if (!('db' in opened)) return opened;
+  const { db, close } = opened;
+  try {
+    const rows = db.prepare(`SELECT * FROM governance_observations
+      WHERE host_kind = ? AND native_trigger_key = ? AND kind = 'user_turn'
+        AND retention_class IN ('operational', 'promoted')
+      ORDER BY id LIMIT 3`)
+      .all(input.hostKind, input.nativeTriggerKey);
+    return { ok: true, matches: rows.map((row) => mapObservationRow(row)) };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `native_trigger_lookup_failed:${detail}`, nextAction: 'inspect the workspace trajectory database; the awaiting marker stays durable and unconverted.' };
+  } finally {
+    close();
+  }
+}
+
 function upsertRollout(db: Database.Database, input: GovernanceRolloutDescriptor, now: string): number {
   const existing = db.prepare('SELECT id FROM governance_rollouts WHERE host_kind = ? AND rollout_identity = ?').get(input.hostKind, input.rolloutIdentity);
   const existingId = rowField(existing, 'id');
@@ -499,12 +619,13 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     const sanitizedText = input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null;
     const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
     db.prepare(`INSERT INTO governance_observations
-      (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, transcript_record_key, source_order, source_ordinal, assistant_item_id, phase, tool_use_id, transcript_tool_call_id, visible_text, sanitized_tool_facts_json, source, completeness, retention_class, observed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'operational', ?)`)
+      (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, transcript_record_key, source_order, source_ordinal, assistant_item_id, phase, tool_use_id, transcript_tool_call_id, native_trigger_key, visible_text, sanitized_tool_facts_json, source, completeness, retention_class, observed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'operational', ?)`)
       .run(rolloutRowId, input.hostKind, input.rolloutIdentity, input.rootSessionId, input.hostTurnId, input.kind, input.logicalObservationKey,
         input.transcriptRecordKey ?? null, input.recordByteStart ?? null, input.recordOrdinal ?? null,
         boundedString(input.assistantItemId, MAX_TEXT_BOUND), boundedString(input.phase, MAX_TEXT_BOUND) ?? null,
         boundedString(input.toolUseId, MAX_TEXT_BOUND), boundedString(input.transcriptToolCallId, MAX_TEXT_BOUND),
+        boundedString(input.nativeTriggerKey, MAX_TEXT_BOUND),
         sanitizedText, facts, input.source, input.completeness, input.observedAt);
     return { disposition: 'inserted' };
   }
@@ -563,6 +684,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   fill('phase', boundedString(input.phase, MAX_TEXT_BOUND));
   fill('tool_use_id', boundedString(input.toolUseId, MAX_TEXT_BOUND));
   fill('transcript_tool_call_id', boundedString(input.transcriptToolCallId, MAX_TEXT_BOUND));
+  fill('native_trigger_key', boundedString(input.nativeTriggerKey, MAX_TEXT_BOUND));
   // A terminal retention class (expired / quarantined) must not regain a body
   // through replay enrichment — the same P2-review rule the tool-facts path
   // below already enforces. Without this guard an expired row whose text was
@@ -1241,29 +1363,7 @@ export function listGovernanceObservations(input: ListGovernanceObservationsInpu
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
     const limit = Math.min(Math.max(input.limit ?? 500, 1), 2000);
     const rows = db.prepare(`SELECT * FROM governance_observations${where} ORDER BY id LIMIT ?`).all(...values, limit);
-    const observations = rows.map((row) => ({
-      id: Number(rowField(row, 'id')),
-      rolloutIdentity: String(rowField(row, 'rollout_identity')),
-      rootSessionId: String(rowField(row, 'root_session_id')),
-      hostTurnId: String(rowField(row, 'host_turn_id')),
-      kind: rowField(row, 'kind') as GovernanceObservationKind,
-      logicalKey: String(rowField(row, 'logical_key')),
-      transcriptRecordKey: typeof rowField(row, 'transcript_record_key') === 'string' ? (rowField(row, 'transcript_record_key') as string) : null,
-      sourceOrder: typeof rowField(row, 'source_order') === 'number' ? (rowField(row, 'source_order') as number) : null,
-      sourceOrdinal: typeof rowField(row, 'source_ordinal') === 'number' ? (rowField(row, 'source_ordinal') as number) : null,
-      assistantItemId: typeof rowField(row, 'assistant_item_id') === 'string' ? (rowField(row, 'assistant_item_id') as string) : null,
-      phase: typeof rowField(row, 'phase') === 'string' ? (rowField(row, 'phase') as string) : null,
-      toolUseId: typeof rowField(row, 'tool_use_id') === 'string' ? (rowField(row, 'tool_use_id') as string) : null,
-      transcriptToolCallId: typeof rowField(row, 'transcript_tool_call_id') === 'string' ? (rowField(row, 'transcript_tool_call_id') as string) : null,
-      visibleText: typeof rowField(row, 'visible_text') === 'string' ? (rowField(row, 'visible_text') as string) : null,
-      sanitizedToolFactsJson: typeof rowField(row, 'sanitized_tool_facts_json') === 'string' ? (rowField(row, 'sanitized_tool_facts_json') as string) : null,
-      source: rowField(row, 'source') as GovernanceObservationSource,
-      completeness: rowField(row, 'completeness') as GovernanceObservationCompleteness,
-      retentionClass: rowField(row, 'retention_class') as GovernanceRetentionClass,
-      observedAt: String(rowField(row, 'observed_at')),
-      promotionRef: typeof rowField(row, 'promotion_ref') === 'string' ? (rowField(row, 'promotion_ref') as string) : null,
-    }));
-    return { ok: true, observations };
+    return { ok: true, observations: rows.map((row) => mapObservationRow(row)) };
   } finally {
     close();
   }

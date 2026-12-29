@@ -377,7 +377,7 @@ export async function reconcileWaitingTargetEvidenceTasks(
     taskKind: 'diagnostician',
     statuses: ['pending', 'retry_wait'],
     recoveryState: 'waiting_for_target_evidence',
-    ...(input.hostKind !== undefined ? { diagnosticHostKind: input.hostKind } : {}),
+    ...(input.hostKind !== undefined ? { diagnosticHostKinds: [input.hostKind] } : {}),
     orderBy: 'updated_at_asc',
     ...(resumeAfter !== undefined ? { afterCursor: resumeAfter } : {}),
     limit,
@@ -394,7 +394,7 @@ export async function reconcileWaitingTargetEvidenceTasks(
       taskKind: 'diagnostician',
       statuses: ['pending', 'retry_wait'],
       recoveryState: 'waiting_for_target_evidence',
-      ...(input.hostKind !== undefined ? { diagnosticHostKind: input.hostKind } : {}),
+      ...(input.hostKind !== undefined ? { diagnosticHostKinds: [input.hostKind] } : {}),
       orderBy: 'updated_at_asc',
       limit,
     });

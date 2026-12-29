@@ -23,11 +23,17 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { deferGovernanceCheckpoint, listGovernanceCheckpoints, readConversationIngestionConsent } from '@principles/host-runtime';
+import { deferGovernanceCheckpoint, listGovernanceCheckpoints, planWorkbuddyCatchUpCycle, readConversationIngestionConsent } from '@principles/host-runtime';
 import { ingestWorkbuddyConversation } from './ingestion.js';
 import { resolveWorkbuddyProjectsRoot, validateWorkbuddyTranscriptPath, workbuddyProjectsRoot } from './transcript-path.js';
 
 const DEFAULT_MAX_ROLLOUTS = 8;
+
+/** One session this cycle may read: a waiting session (`checkpoint: false`) or a checkpointed rollout. */
+interface CatchUpTarget {
+  readonly rolloutIdentity: string;
+  readonly checkpoint: boolean;
+}
 /** Mirrors the locator's main-session file-name contract; refuse odd identities. */
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -141,10 +147,44 @@ export function catchUpWorkbuddyIngestion(options: WorkbuddyCatchUpOptions): Wor
   }
   const projectsRoot = projectsRootResolution.root;
   const limit = Math.max(1, Math.min(options.maxRollouts ?? DEFAULT_MAX_ROLLOUTS, 32));
-  const checkpoints = listed.checkpoints.slice(0, limit);
+
+  // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1: a live correction that is
+  // still WAITING for its evidence has no checkpoint yet — its Stop hook may
+  // never have fired. That session identity was announced by the authenticated
+  // live hook and is durable in the wait row, so locating its transcript by
+  // EXACT session id is the same deterministic lookup, never a discovery guess.
+  // The wait's own deadline bounds the attempt, and a transcript the host has
+  // not flushed yet is an expected state — not a degradation.
+  //
+  // WHICH waiting sessions this cycle may read is the plan's decision (paged
+  // after a durable position, fair across cycles and restarts, sharing the
+  // budget with the ordinary queue); whether a transcript can be located is
+  // this module's — asked once per session and reused when the target is read.
+  const located = new Map<string, string | null>();
+  const locate = (rolloutIdentity: string): string | null => {
+    if (!located.has(rolloutIdentity)) {
+      located.set(rolloutIdentity, locateWorkbuddyTranscriptBySessionIdentity(projectsRoot, rolloutIdentity));
+    }
+    return located.get(rolloutIdentity) ?? null;
+  };
+  // The wait bridge is one more SOURCE of targets, not a precondition of the
+  // catch-up: when it cannot be planned, that is reported and the ordinary
+  // checkpointed rollouts are still walked in this cycle.
+  const warnings: string[] = [];
+  const plan = planWorkbuddyCatchUpCycle({
+    workspaceDir: options.workspaceDir,
+    limit,
+    checkpointSessions: listed.checkpoints.map((checkpoint) => checkpoint.rolloutIdentity),
+    isWorkable: (rolloutIdentity) => locate(rolloutIdentity) !== null,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+  if (!plan.ok) warnings.push(`awaiting_evidence_targets_unavailable:${plan.reason}`);
+  const targets: CatchUpTarget[] = [
+    ...(plan.ok ? plan.plan.waitingSessions.map((rolloutIdentity) => ({ rolloutIdentity, checkpoint: false })) : []),
+    ...listed.checkpoints.map((checkpoint) => ({ rolloutIdentity: checkpoint.rolloutIdentity, checkpoint: true })),
+  ].slice(0, limit);
 
   let ingested = 0;
-  const warnings: string[] = [];
   const nowIso = (options.now ?? new Date()).toISOString();
   // A failed session must not hold the oldest-first prefix forever (P2 review):
   // bump ONLY its retry position so the next cycle can reach the rollouts
@@ -156,31 +196,36 @@ export function catchUpWorkbuddyIngestion(options: WorkbuddyCatchUpOptions): Wor
     const deferred = deferGovernanceCheckpoint({ workspaceDir: options.workspaceDir, hostKind: 'workbuddy', rolloutIdentity, reason, now: nowIso });
     if (!deferred.ok) warnings.push(`checkpoint_defer_failed:${rolloutIdentity}:${deferred.reason}`);
   };
-  for (const checkpoint of checkpoints) {
-    const located = locateWorkbuddyTranscriptBySessionIdentity(projectsRoot, checkpoint.rolloutIdentity);
-    if (located === null) {
-      warnings.push(`transcript_unavailable:${checkpoint.rolloutIdentity}`);
-      defer(checkpoint.rolloutIdentity, 'transcript_unavailable');
+  for (const target of targets) {
+    const targetPath = locate(target.rolloutIdentity);
+    if (targetPath === null) {
+      if (target.checkpoint) {
+        warnings.push(`transcript_unavailable:${target.rolloutIdentity}`);
+        defer(target.rolloutIdentity, 'transcript_unavailable');
+      }
       continue;
     }
-    const validated = validateWorkbuddyTranscriptPath(located, projectsRoot);
+    const validated = validateWorkbuddyTranscriptPath(targetPath, projectsRoot);
     if (!validated.ok) {
-      warnings.push(`${validated.reason}:${checkpoint.rolloutIdentity}`);
-      defer(checkpoint.rolloutIdentity, validated.reason);
+      // A located transcript that is REFUSED is a read rejection for either
+      // kind of target and is always reported; only a checkpoint has a retry
+      // position to move.
+      warnings.push(`${validated.reason}:${target.rolloutIdentity}`);
+      if (target.checkpoint) defer(target.rolloutIdentity, validated.reason);
       continue;
     }
     const outcome = ingestWorkbuddyConversation({
       workspaceDir: options.workspaceDir,
       rawPayload: { transcript_path: validated.canonicalPath },
-      sessionId: checkpoint.rolloutIdentity,
+      sessionId: target.rolloutIdentity,
       ingestionEnabled: true,
       ...(options.now !== undefined ? { now: options.now } : {}),
       ...(options.home !== undefined ? { home: options.home } : {}),
     });
     if (outcome.status === 'ingested') ingested += outcome.inserted;
     else if (outcome.status === 'degraded') {
-      warnings.push(`${outcome.reason}:${checkpoint.rolloutIdentity}`);
-      defer(checkpoint.rolloutIdentity, outcome.reason);
+      warnings.push(`${outcome.reason}:${target.rolloutIdentity}`);
+      if (target.checkpoint) defer(target.rolloutIdentity, outcome.reason);
     }
     // 'skipped' = consent revoked/absent: intentional, never a warning.
   }
@@ -188,8 +233,8 @@ export function catchUpWorkbuddyIngestion(options: WorkbuddyCatchUpOptions): Wor
     return {
       status: 'degraded', reason: 'catch_up_degraded',
       nextAction: 'Inspect the WorkBuddy transcript store and the governance trajectory checkpoints; the worker retries on the next cycle.',
-      examined: checkpoints.length, ingested, warnings,
+      examined: targets.length, ingested, warnings,
     };
   }
-  return { status: 'ok', examined: checkpoints.length, ingested, warnings };
+  return { status: 'ok', examined: targets.length, ingested, warnings };
 }

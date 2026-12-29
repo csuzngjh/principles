@@ -41,6 +41,7 @@
  */
 import {
   CONVERSATION_INGESTION_MAX_BATCH_RECORDS,
+  buildWorkbuddyNativeTriggerKey,
   planJsonlWindow,
   type GovernanceObservationInput,
   type TranscriptDecodeStop,
@@ -241,6 +242,62 @@ function hasCompactionMarker(providerData: Record<string, unknown> | null): bool
   return own(providerData, 'isCompacted') === true || nonEmptyString(own(providerData, 'compactType')) !== null;
 }
 
+/** A host flag that arrives as either a JSON boolean or its string spelling. */
+function flagTrue(value: unknown): boolean {
+  return value === true || value === 'true';
+}
+
+const BAGGAGE_MAX_BYTES = 4_096;
+
+/**
+ * WB-1 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.3): resolve the host-native
+ * LIVE trigger identity of a user record.
+ *
+ * Real WorkBuddy Desktop 5.13 transcripts (2026-12-28 sample) carry, on every
+ * record, `_meta.baggage` with `codebuddy.session_id` (== the record's
+ * sessionId == the live hook `session_id`) and
+ * `codebuddy.conversation_request_id` (== `providerData.conversationRequestId`
+ * == the live hook `generation_id`). Only a record the host itself marks as a
+ * NEW user request (`providerData.startsNewUserRequest`) may bridge to a live
+ * correction: a follow-up injected under the same request
+ * (`startsNewUserRequest: false`), a compaction record, or a record whose
+ * baggage session contradicts the locator are never a live turn. Nothing here
+ * reads the utterance text.
+ */
+function nativeTriggerKeyOf(context: DecodeContext, record: Record<string, unknown>): string | null {
+  const providerData = providerDataOf(record);
+  if (providerData === null || !flagTrue(own(providerData, 'startsNewUserRequest'))) return null;
+  const meta = own(record, '_meta');
+  const baggage = isRecord(meta) ? own(meta, 'baggage') : undefined;
+  if (typeof baggage !== 'string' || baggage.length === 0 || baggage.length > BAGGAGE_MAX_BYTES) {
+    warnAggregated(context, 'wb_native_trigger_unproven');
+    return null;
+  }
+  const values = new Map<string, string>();
+  for (const pair of baggage.split(',')) {
+    const separator = pair.indexOf('=');
+    if (separator > 0) values.set(pair.slice(0, separator).trim(), pair.slice(separator + 1).trim());
+  }
+  const sessionId = values.get('codebuddy.session_id');
+  const generationId = values.get('codebuddy.conversation_request_id');
+  if (sessionId === undefined || generationId === undefined) {
+    warnAggregated(context, 'wb_native_trigger_unproven');
+    return null;
+  }
+  // Lineage consistency (rc-6): the trigger session must be THIS rollout, and
+  // the two host spellings of the request id must agree.
+  if (sessionId.toLowerCase() !== context.sessionIdentity) {
+    warnAggregated(context, 'wb_native_trigger_session_mismatch');
+    return null;
+  }
+  const providerRequestId = nonEmptyString(own(providerData, 'conversationRequestId'));
+  if (providerRequestId !== null && providerRequestId.toLowerCase() !== generationId.toLowerCase()) {
+    warnAggregated(context, 'wb_native_trigger_request_mismatch');
+    return null;
+  }
+  return buildWorkbuddyNativeTriggerKey(sessionId, generationId);
+}
+
 interface ProjectedRecord {
   readonly record: Record<string, unknown>;
   /** Validated non-empty by decodeLine before projection (flat envelope contract). */
@@ -342,10 +399,19 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
       warnAggregated(context, 'wb_skipped:compaction_summary');
       return;
     }
+    if (role === 'user' && providerData !== null && flagTrue(own(providerData, 'isCompacted'))) {
+      // A compaction record is host-authored in every spelling: real Desktop
+      // 5.13 samples carry `isCompacted: true` with `isSummary: false` and a
+      // body of 9–13 concatenated <user_query> blocks (2026-12-28). Checking
+      // only `isSummary` used to file those as Owner turns.
+      warnAggregated(context, 'wb_skipped:compaction_record');
+      return;
+    }
     const joined = joinContentText(own(raw, 'content'));
     // Only user turns carry the host-context wrapper; assistant turns keep the
     // existing verbatim projection (no wrapper observed in forensic samples).
     const text = role === 'user' ? projectUserText(context, joined) : joined;
+    const nativeTriggerKey = role === 'user' ? nativeTriggerKeyOf(context, raw) : null;
     context.observations.push({
       ...observationBase(context, record),
       kind: role === 'user' ? 'user_turn' : 'assistant_turn',
@@ -355,6 +421,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
       recordByteStart: record.recordByteStart,
       ...(role === 'assistant' ? { assistantItemId: record.id } : {}),
       ...(role === 'assistant' ? { toolFacts: { model: providerData !== null ? nonEmptyString(own(providerData, 'model')) : null } } : {}),
+      ...(nativeTriggerKey !== null ? { nativeTriggerKey } : {}),
       ...(text !== null ? { visibleText: text } : {}),
       source: 'transcript',
       completeness: text !== null ? 'complete' : 'partial',

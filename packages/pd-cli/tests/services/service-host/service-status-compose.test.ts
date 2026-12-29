@@ -8,7 +8,8 @@
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { printHumanStatus } from '../../../src/commands/service-lifecycle.js';
 import { composeServiceHostStatus } from '../../../src/services/service-host/scheduler/service-status.js';
 import type { SchedulerCommandRunner, SchedulerFileIo } from '../../../src/services/service-host/scheduler/contract.js';
 import { schedulerIdentityFor } from '../../../src/services/service-host/scheduler/contract.js';
@@ -153,6 +154,39 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(wsRow?.effectiveOwner).toBe('legacy');
   });
 
+  it('each listed workspace carries its binding sources and the discovery is stamped as sampled', async () => {
+    const home = tempHome();
+    const ws = `${home}${path.sep}ws-sources`;
+    mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    installSandbox(home, [ws]);
+    const runner = fakeRunner(() => queryReply({ found: true }));
+    const before = Date.now();
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const wsRow = result.status.workspaces.find((w) => w.canonicalDir.toLowerCase() === ws.toLowerCase());
+    expect(wsRow, 'listed workspace from the discovery witness').toBeDefined();
+    expect(wsRow?.sources).toEqual([{ source: 'manifest', path: ws }]);
+    expect(wsRow?.checks).toMatchObject({ directory: 'present', stateDir: 'present' });
+    expect(wsRow).not.toHaveProperty('reason');
+    const sampledAt = Date.parse(result.status.discoverySampledAt ?? '');
+    expect(Number.isNaN(sampledAt)).toBe(false);
+    expect(sampledAt).toBeGreaterThanOrEqual(before);
+  });
+
+  it('without a readable install manifest the workspace list is "not sampled", never "no workspaces"', async () => {
+    const home = tempHome();
+    const pdDir = path.join(home, '.pd');
+    mkdirSync(pdDir, { recursive: true });
+    writeFileSync(path.join(pdDir, 'active.json'), JSON.stringify(activeRecord()), 'utf8');
+    const runner = fakeRunner(() => queryReply({ found: true }));
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.workspaces).toEqual([]);
+    expect(result.status).not.toHaveProperty('discoverySampledAt');
+  });
+
   it('permission denial is NOT "not installed": scheduler.available=false, registered=null, degraded reason recorded', async () => {
     const home = tempHome();
     installSandbox(home, []);
@@ -185,6 +219,35 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     expect(result.status.degradedReasons.join(' ')).toContain('last_run_status:corrupt');
   });
 
+  it('a managed record with a malformed cycle degrades the last-run witness alone — the rest of the status is still produced', async () => {
+    const home = tempHome();
+    const pdDir = installSandbox(home, []);
+    mkdirSync(path.join(pdDir, 'service'), { recursive: true });
+    // Top-level fields are all well-formed; only the cycle of one execution is.
+    writeFileSync(serviceRunStatusPath(pdDir), JSON.stringify({
+      schemaVersion: 'pd.service-run-status.v1',
+      runId: 'run-43', outcome: 'completed', dryRun: false, triggerSource: 'scheduler',
+      startedAt: '2026-12-28T00:00:00.000Z', completedAt: '2026-12-28T00:00:05.000Z', durationMs: 5000,
+      managed: {
+        triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok',
+        executions: [{ canonicalDir: 'C:\\ws', hostKind: 'codex', admission: 'executed', workspaceState: 'completed', lastProgressAt: null, lastProgressSource: null, execution: null }],
+      },
+      nextAction: 'Managed run complete.',
+    }), 'utf8');
+    const runner = fakeRunner(() => queryReply({ found: true, state: 'Ready' }));
+    // Before the fix the projection dereferenced the null cycle and threw:
+    // one malformed field took down the whole `pd service status`.
+    const result = await composeServiceHostStatus(statusOptions(home, runner, new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.lastRun).toBeNull();
+    expect(result.status.lastRunRead).toBe('corrupt');
+    expect(result.status.degradedReasons.join(' ')).toContain('last_run_status:corrupt');
+    // Every other witness of the same document is still read.
+    expect(Array.isArray(result.status.workspaces)).toBe(true);
+    expect(result.status.scheduler).toBeDefined();
+  });
+
   it('a valid managed status file feeds lastRun with mode/triggerSource; progress store feeds lastProgressAt', async () => {
     const home = tempHome();
     const pdDir = installSandbox(home, []);
@@ -200,7 +263,7 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
           skipReason: 'no_adapter_supports_workspace:codex|workbuddy',
           skipNextAction: 'Install a host adapter and bind the workspace.',
           workspaceState: 'waiting_for_host_binding', lastProgressAt: null, lastProgressSource: null,
-          execution: { sensitivePayload: 'must-not-be-copied' },
+          execution: { cycleOutcome: 'completed', sensitivePayload: 'must-not-be-copied' },
         }],
       },
       nextAction: 'Managed run complete.',
@@ -260,5 +323,101 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
     const runner = fakeRunner(() => queryReply({ found: true, state: 'Ready' }));
     await composeServiceHostStatus(statusOptions(home, runner, new Map()));
     expect(readFileSync(manifestFile, 'utf8')).toBe(before);
+  });
+});
+
+type ComposedStatus = Extract<Awaited<ReturnType<typeof composeServiceHostStatus>>, { ok: true }>['status'];
+
+function printLines(status: ComposedStatus): string[] {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => {
+    lines.push(line);
+  });
+  try {
+    printHumanStatus(status);
+  } finally {
+    spy.mockRestore();
+  }
+  return lines;
+}
+
+/**
+ * The text output must keep what the contract carries: a degraded cycle says
+ * why, an unservable target says why and how to recover, and every target says
+ * who listed it. "Not sampled" is never printed as "none".
+ */
+describe('pd service status (human) — degraded reasons reach the text reader', () => {
+  it('a degraded executed cycle keeps its reason and next action, and nothing else of the worker report', async () => {
+    const home = tempHome();
+    const served = `${home}${path.sep}ws-served`;
+    mkdirSync(path.join(served, '.pd'), { recursive: true });
+    const pdDir = installSandbox(home, [served]);
+    mkdirSync(path.join(pdDir, 'service'), { recursive: true });
+    writeFileSync(serviceRunStatusPath(pdDir), JSON.stringify({
+      schemaVersion: 'pd.service-run-status.v1',
+      runId: 'run-degraded', outcome: 'completed', dryRun: false, triggerSource: 'scheduler',
+      startedAt: '2026-12-28T03:00:00.000Z', completedAt: '2026-12-28T03:00:05.000Z', durationMs: 5000,
+      managed: {
+        triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok',
+        executions: [{
+          canonicalDir: served, hostKind: 'codex', admission: 'executed', workspaceState: 'degraded',
+          lastProgressAt: null, lastProgressSource: null,
+          execution: {
+            cycleOutcome: 'degraded',
+            reason: 'host_tool_declaration_persist_failed:EACCES',
+            nextAction: 'Fix the permissions on .pd; the next cycle re-runs the declaration.',
+            sensitivePayload: 'must-not-be-copied',
+          },
+        }],
+      },
+      nextAction: 'Managed run complete.',
+    }), 'utf8');
+
+    const result = await composeServiceHostStatus(statusOptions(home, fakeRunner(() => queryReply({ found: true, state: 'Ready' })), new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const row = result.status.lastRun?.managed?.executions[0];
+    expect(row).toMatchObject({
+      workspaceState: 'degraded',
+      cycleOutcome: 'degraded',
+      cycleReason: 'host_tool_declaration_persist_failed:EACCES',
+      cycleNextAction: 'Fix the permissions on .pd; the next cycle re-runs the declaration.',
+    });
+    expect(JSON.stringify(row)).not.toContain('sensitivePayload');
+
+    const text = printLines(result.status).join('\n');
+    expect(text).toContain(`executed: ${served} — degraded — host_tool_declaration_persist_failed:EACCES; next: Fix the permissions on .pd`);
+    expect(text).toContain(`listed by: manifest`);
+  });
+
+  it('an unservable target prints its reason and recovery; a healthy one lists its sources', async () => {
+    const home = tempHome();
+    const gone = `${home}${path.sep}ws-gone`;
+    installSandbox(home, [gone]);
+    const result = await composeServiceHostStatus(statusOptions(home, fakeRunner(() => queryReply({ found: true, state: 'Ready' })), new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const text = printLines(result.status).join('\n');
+    expect(text).toContain(`[unavailable] ${gone} —`);
+    expect(text).toContain('reason: workspace_directory_missing; next: Re-register the workspace');
+    expect(text).toContain('listed by: manifest');
+  });
+
+  it('bindings that could not be sampled are printed as NOT SAMPLED, never as "none"', async () => {
+    const home = tempHome();
+    const pdDir = path.join(home, '.pd');
+    mkdirSync(pdDir, { recursive: true });
+    writeFileSync(path.join(pdDir, 'active.json'), JSON.stringify(activeRecord()), 'utf8');
+    const result = await composeServiceHostStatus(statusOptions(home, fakeRunner(() => queryReply({ found: true, state: 'Ready' })), new Map()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.status.degradedReasons).toContain('manifest:missing');
+    expect(result.status.nextAction).toContain('degraded witnesses');
+    const text = printLines(result.status).join('\n');
+    expect(text).toContain('workspaces:    NOT SAMPLED');
+    expect(text).not.toContain('none (sampled');
   });
 });

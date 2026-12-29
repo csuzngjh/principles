@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   SERVICE_RUN_STATUS_SCHEMA_VERSION,
   readActiveReleaseFacts,
+  readServiceRunStatus,
   serviceRunStatusPath,
   writeServiceRunStatus,
   type ServiceRunStatus,
@@ -209,6 +210,58 @@ describe('readActiveReleaseFacts (authoritative schema)', () => {
     const target = path.join(home, 'active.json');
     writeFileSync(target, JSON.stringify(validRecord({ sourceCommit: 'b'.repeat(40) })), 'utf8');
     expect(readActiveReleaseFacts(target).valid).toBe(true);
+  });
+});
+
+describe('readServiceRunStatus — a managed record is validated as far as the status projection reads it', () => {
+  const EXECUTED = {
+    canonicalDir: 'C:\\ws', hostKind: 'codex', admission: 'executed', workspaceState: 'completed',
+    lastProgressAt: null, lastProgressSource: null,
+  };
+  /** A completed managed run with one executed workspace; `execution` is the field under test. */
+  function managedRecord(execution: unknown, executions: unknown = [{ ...EXECUTED, execution }]): Record<string, unknown> {
+    return {
+      schemaVersion: SERVICE_RUN_STATUS_SCHEMA_VERSION,
+      runId: 'run-7', outcome: 'completed', dryRun: false, triggerSource: 'scheduler',
+      startedAt: '2026-12-28T00:00:00.000Z', completedAt: '2026-12-28T00:00:05.000Z', durationMs: 5000,
+      managed: { triggerSource: 'scheduler', perWorkspaceTimeoutMs: 2700000, progressCarryVerdict: 'ok', executions },
+      nextAction: 'Managed run complete.',
+    };
+  }
+  const write = (record: Record<string, unknown>): string => {
+    const home = tempHome();
+    mkdirSync(path.join(home, 'service'), { recursive: true });
+    writeFileSync(serviceRunStatusPath(home), JSON.stringify(record), 'utf8');
+    return home;
+  };
+
+  it('a well-formed cycle is read', () => {
+    expect(readServiceRunStatus(write(managedRecord({ cycleOutcome: 'degraded', reason: 'classifier unavailable', nextAction: 'Inspect the workspace.' }))))
+      .toMatchObject({ ok: true, status: { runId: 'run-7' } });
+  });
+
+  // Before the fix only four top-level fields were checked and the whole
+  // document was asserted to the type: the status projection then
+  // dereferenced these values and a malformed one threw away the ENTIRE
+  // `pd service status` (and the Console status route) instead of degrading
+  // the last-run witness alone.
+  it.each([
+    ['execution is null', null],
+    ['the cycle outcome is missing', { sensitivePayload: 'not-a-cycle' }],
+    ['the cycle outcome is not a string', { cycleOutcome: 7 }],
+    ['the cycle reason is not a string', { cycleOutcome: 'degraded', reason: 42 }],
+    ['the cycle next action is not a string', { cycleOutcome: 'degraded', nextAction: {} }],
+  ])('%s → corrupt', (_label, execution) => {
+    const read = readServiceRunStatus(write(managedRecord(execution)));
+    expect(read.ok).toBe(false);
+    expect(read).toMatchObject({ ok: false, verdict: 'corrupt' });
+  });
+
+  it('executions that are not an array of objects → corrupt', () => {
+    for (const executions of [{}, 'none', [null], ['C:\\ws']]) {
+      const read = readServiceRunStatus(write(managedRecord({ cycleOutcome: 'completed' }, executions)));
+      expect(read, JSON.stringify(executions)).toMatchObject({ ok: false, verdict: 'corrupt' });
+    }
   });
 });
 

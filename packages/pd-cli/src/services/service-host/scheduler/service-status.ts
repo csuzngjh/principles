@@ -6,7 +6,8 @@
  *   registered / enabled / triggerInterval / OS lastRun  ← the OS scheduler
  *   lastRun / lastOutcome / mode / triggerSource          ← <pdHome>/service/run-once-status.json
  *   lastProgressAt                                        ← the cross-run progress store
- *   workspace owner states                                ← a fresh read-only discovery
+ *   workspace owner states + binding sources (hosts,     ← a fresh read-only discovery
+ *     listing sources, on-disk checks, verdict reason)
  *
  * The composition NEVER starts a Worker, NEVER writes business data, and
  * never lets one witness stand in for another (registered ≠ enabled ≠
@@ -55,6 +56,19 @@ export interface ServiceHostStatusWorkspace {
    * reported", not as an empty queue.
    */
   readonly executionObservability?: WorkspaceExecutionObservability;
+  /**
+   * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.1 (discovery must carry its
+   * sources): every binding fact of this target travels with it — who listed
+   * it (the install manifest, or which host's claim and how it was
+   * established), the on-disk checks, and the structured reason / next action
+   * of a non-authorized verdict. A Console must read these to bind a card to a
+   * real target; it must never infer a binding from a directory name, take
+   * "the first" entry, or fall back to another host.
+   */
+  readonly sources: readonly WorkspaceDiscoveryEntry['sources'][number][];
+  readonly checks: WorkspaceDiscoveryEntry['checks'];
+  readonly reason?: string;
+  readonly nextAction?: string;
 }
 
 export interface ServiceHostStatusManagedExecution {
@@ -64,6 +78,14 @@ export interface ServiceHostStatusManagedExecution {
   readonly skipReason?: string;
   readonly skipNextAction?: string;
   readonly workspaceState: string;
+  /**
+   * Why an executed cycle ended as it did: a degraded or failed cycle keeps
+   * its reason and next action here. Bounded strings only — never the worker
+   * report itself (which can carry workspace-local payload).
+   */
+  readonly cycleOutcome?: string;
+  readonly cycleReason?: string;
+  readonly cycleNextAction?: string;
   readonly lastProgressAt: string | null;
   readonly lastProgressSource: string | null;
 }
@@ -125,6 +147,12 @@ export interface ServiceHostStatusDocument {
   readonly lastRunReadDetail?: string;
   readonly lastProgressAt: string | null;
   readonly workspaces: readonly ServiceHostStatusWorkspace[];
+  /**
+   * When the workspace bindings above were last sampled (a fresh read-only
+   * discovery). Absent when no install manifest could be read — then the
+   * empty `workspaces` list means "not sampled", never "no workspaces".
+   */
+  readonly discoverySampledAt?: string;
   /** Every degraded/unreadable witness, each with its own reason (never folded away). */
   readonly degradedReasons: readonly string[];
   readonly nextAction: string;
@@ -151,6 +179,10 @@ export function toServiceHostStatusWorkspace(entry: WorkspaceDiscoveryEntry): Se
     effectiveOwner: entry.owner.effectiveOwner,
     hosts: [...entry.hosts],
     hostBindingState: entry.hosts.length > 0 ? 'bound' : 'waiting_for_host_binding',
+    sources: entry.sources.map((source) => ({ ...source })),
+    checks: { ...entry.checks },
+    ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    ...(entry.nextAction !== undefined ? { nextAction: entry.nextAction } : {}),
   };
 }
 
@@ -247,6 +279,14 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
                   ...(execution.skipReason !== undefined ? { skipReason: execution.skipReason } : {}),
                   ...(execution.skipNextAction !== undefined ? { skipNextAction: execution.skipNextAction } : {}),
                   workspaceState: execution.workspaceState,
+                  // WHY the cycle ended as it did: a degraded or failed cycle
+                  // keeps its reason and next action on the status surface.
+                  // Bounded strings only — never the worker report itself.
+                  ...(execution.execution !== undefined ? {
+                    cycleOutcome: execution.execution.cycleOutcome,
+                    ...(execution.execution.reason !== undefined ? { cycleReason: bounded(execution.execution.reason, 240) } : {}),
+                    ...(execution.execution.nextAction !== undefined ? { cycleNextAction: bounded(execution.execution.nextAction, 240) } : {}),
+                  } : {}),
                   lastProgressAt: execution.lastProgressAt,
                   lastProgressSource: execution.lastProgressSource,
                 })),
@@ -283,7 +323,9 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
   const activeRelease = readActiveReleaseFacts(identity.activeRecordPath);
   const manifestRead = readManifest(identity);
   let workspaces: ServiceHostStatusWorkspace[] = [];
+  let discoverySampledAt: string | undefined;
   if (manifestRead.manifest !== undefined) {
+    discoverySampledAt = new Date().toISOString();
     const readDiagnostics: BindingReadDiagnostic[] = [];
     const claimOptions = claimOptionsFor(identity, readDiagnostics, options.claimReaders);
     const claims = collectHostWorkspaceClaims(claimOptions);
@@ -306,7 +348,10 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
     if (discoveryIncompleteRoots(hostRootReports(identity, defaultListDir)).length > 0) {
       degradedReasons.push('discovery:host_roots_incomplete');
     }
-  } else if (manifestRead.verdict !== 'missing') {
+  } else {
+    // No readable manifest means the bindings were NOT sampled. That is a
+    // degraded witness (the install layout could not be read), never a
+    // consistent status with an empty workspace list.
     degradedReasons.push(`manifest:${manifestRead.verdict}`);
   }
 
@@ -322,6 +367,10 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
     nextAction = 'The registration exists but its ENABLED state is unreadable (see degradedReasons). Automatic triggers may or may not be armed — fix the degraded witness before drawing a healthy conclusion.';
   } else if (lifecycle.ok && lifecycle.facts.enabled === false) {
     nextAction = 'The scheduler registration is installed but DISABLED — future automatic triggers are off by choice. Run pd service enable to arm them; nothing else is required.';
+  } else if (degradedReasons.length > 0) {
+    // A degraded witness outranks "no run yet": waiting for the first trigger
+    // is normal, an unreadable manifest or store is not.
+    nextAction = `Status composed with degraded witnesses (${degradedReasons.join('; ')}). Each clause above reflects its own witness — fix the degraded sources for a fully healthy view.`;
   } else if (lastRunVerdict === 'missing') {
     nextAction = 'The scheduler is registered but no run-once has completed yet. Wait for the next trigger (or run pd service run-once --json manually) and re-check.';
   } else if (lastRun !== null && (lastRun.outcome === 'failed' || lastRun.outcome === 'refused')) {
@@ -329,8 +378,6 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
     // point the operator at the run record's own recovery action before the
     // generic degraded/healthy wording.
     nextAction = `Latest run-once outcome is ${lastRun.outcome}: ${lastRun.nextAction}`;
-  } else if (degradedReasons.length > 0) {
-    nextAction = `Status composed with degraded witnesses (${degradedReasons.join('; ')}). Each clause above reflects its own witness — fix the degraded sources for a fully healthy view.`;
   } else {
     nextAction = 'Service Host status is consistent: the scheduler is registered and enabled, and the latest run-once outcome is recorded above. registered/enabled/last-run/progress are independent facts — verify each against its own witness, not the others.';
   }
@@ -354,6 +401,7 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
       ...(lastRunDetail !== undefined ? { lastRunReadDetail: lastRunDetail } : {}),
       lastProgressAt,
       workspaces,
+      ...(discoverySampledAt !== undefined ? { discoverySampledAt } : {}),
       degradedReasons,
       nextAction,
     },

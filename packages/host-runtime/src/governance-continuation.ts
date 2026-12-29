@@ -20,6 +20,7 @@ import {
   type PainProvenance,
 } from '@principles/core/runtime';
 import { promoteGovernanceEvidence, type ObservationDatabaseFactory } from './governance-observation-store.js';
+import type Database from 'better-sqlite3';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
 import { createHostIntentDocReader } from './intent-doc-reader.js';
@@ -150,6 +151,19 @@ export type EnsureGovernanceTaskResult =
   | Degradation;
 
 /**
+ * The turn id of a canonical WorkBuddy transcript observation, read from the
+ * observation row itself. Falls back to the key when no row is found (the
+ * caller's lineage check below then fails closed).
+ */
+function observedWorkbuddyTurnId(db: Database.Database, logicalObservationKey: string): string {
+  const turnId = rowField(
+    db.prepare("SELECT host_turn_id FROM governance_observations WHERE logical_key = ? AND host_kind = 'workbuddy'").get(logicalObservationKey),
+    'host_turn_id',
+  );
+  return typeof turnId === 'string' && turnId.length > 0 ? turnId : logicalObservationKey;
+}
+
+/**
  * Ensure exactly one pending Diagnostician task exists for an admitted
  * canonical pain (SPEC §13). Idempotent across hook retries, reconciliation,
  * and crash restarts: deterministic task id + task-store PK + marker link.
@@ -252,9 +266,17 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
     // its payload carries the evidence entries that make this a `submit`.
     const rolloutIdentity = rowField(marker, 'rollout_identity');
     const markerKey = input.logicalObservationKey;
+    // WB-1 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.3): an automatic
+    // WorkBuddy correction is keyed on the canonical transcript observation
+    // (`wb|<session>|<record.id>`), so the turn id is the AUTHORITY stored on
+    // that row — never a segment guessed from the key string. The explicit
+    // Owner channel keeps its live-tuple key (`[...]|user`) and the previous
+    // derivation (no observation row exists for it; evidence stays empty).
     const hostTurnId = payloadParsed.hostKind === 'codex'
       ? (markerKey.split('|')[2] ?? markerKey)
-      : (markerKey.lastIndexOf('|') > 0 ? markerKey.slice(0, markerKey.lastIndexOf('|')) : markerKey);
+      : markerKey.startsWith('wb|')
+        ? observedWorkbuddyTurnId(db, markerKey)
+        : (markerKey.lastIndexOf('|') > 0 ? markerKey.slice(0, markerKey.lastIndexOf('|')) : markerKey);
     // P1 review round 3: never trust the payload's evidence list — re-derive it
     // from trajectory.db with the full lineage tuple. A marker that references a
     // non-existent observation (or a WorkBuddy automatic correction) evaluates

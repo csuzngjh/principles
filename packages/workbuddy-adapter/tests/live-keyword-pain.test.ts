@@ -47,7 +47,13 @@ function invoke(ws: ReturnType<typeof setup>, overrides: Record<string, unknown>
   return runEntry(ws.home, JSON.stringify({ ...ws.payload, ...overrides }), 'UserPromptSubmit');
 }
 describe('P0 WorkBuddy live keyword Pain (P1 review round 3: no fabricated evidence)', () => {
-  it('has no persisted behavior evidence → observation_only (no Pain, no task, no quota)', () => {
+  it('has no persisted behavior evidence → recoverable WAIT (no Pain, no task, no quota)', () => {
+    // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1 / WB-1: a proven native
+    // trigger whose evidence is not committed yet is no longer terminally
+    // abandoned — it waits for the Stop/worker ingestion to prove the mapping.
+    // The safety contract is unchanged: no Pain, no task, no quota, no
+    // fabricated trace. (See live-keyword-evidence-wait.test.ts for the
+    // positive continuation once the evidence lands.)
     const ws = setup();
     const r = invoke(ws, { transcript_path: path.join(ws.home, 'must-not-open.jsonl') });
     expect(r.status).toBe(0);
@@ -55,7 +61,7 @@ describe('P0 WorkBuddy live keyword Pain (P1 review round 3: no fabricated evide
     expect(rows(ws.workspace, 'SELECT canonical_pain_id FROM pain_events')).toHaveLength(0);
     const markers = rows(ws.workspace, 'SELECT decision, reason, task_payload_json, diagnostician_task_id FROM governance_signal_admissions');
     expect(markers).toHaveLength(1);
-    expect(markers[0]).toMatchObject({ decision: 'abandoned' });
+    expect(markers[0]).toMatchObject({ decision: 'awaiting_evidence', reason: 'evidence_not_persisted' });
     expect(String(markers[0]!.reason).length).toBeGreaterThan(0);
     expect(markers[0]!.diagnostician_task_id).toBeNull();
     // No `pain_event:` pseudo-trace may be persisted anywhere.
@@ -119,7 +125,7 @@ describe('P0 WorkBuddy live keyword Pain (P1 review round 3: no fabricated evide
   });
 
   // SPEC P-5 退役后的正向路径：句中出现 high 精度纠正词不再被句首预过滤静默丢弃。
-  // 落点仍是 abandoned/evidence_invalid——这是证据闸门的结果，不是检测没工作。
+  // 落点是 awaiting_evidence——证据闸门判定"证据尚未落库"，进入可恢复等待。
   it('mid-sentence high-precision correction reaches the evidence gate through the real hook', () => {
     const ws = setup();
     const r = invoke(ws, { prompt: '我早说了，这是错的', generation_id: 'native-positive-1' });
@@ -127,7 +133,7 @@ describe('P0 WorkBuddy live keyword Pain (P1 review round 3: no fabricated evide
     expect(r.stdout).toBe('');
     const markers = rows(ws.workspace, 'SELECT decision, reason FROM governance_signal_admissions');
     expect(markers).toHaveLength(1);
-    expect(markers[0]).toMatchObject({ decision: 'abandoned', reason: 'evidence_invalid' });
+    expect(markers[0]).toMatchObject({ decision: 'awaiting_evidence', reason: 'evidence_not_persisted' });
     // Pain 与 Diagnostician Task 增量均为 0：证据闸门拒绝，不是检测未命中。
     expect(rows(ws.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
     const statePath = path.join(ws.workspace, '.pd', 'state.db');
@@ -211,9 +217,9 @@ describe('P0 WorkBuddy live keyword Pain (P1 review round 3: no fabricated evide
     // 转述（词不在句首）→ 仍为零 Pain；P-5 退役后该句到达共享守卫，降级 ambiguous → abandoned。
     expect(invoke(ws, { prompt: '他说方向完全反了', generation_id: 'native-learned-3' }).status).toBe(0);
     expect(rows(ws.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
-    // P0 seed 四词仍被识别，但同样没有持久化证据 → observation_only。
+    // P0 seed 四词仍被识别，但同样没有持久化证据 → 进入可恢复等待（零 Pain）。
     expect(invoke(ws, { generation_id: 'native-learned-4' }).status).toBe(0);
     expect(rows(ws.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
-    expect(rows(ws.workspace, "SELECT decision FROM governance_signal_admissions WHERE decision='abandoned'")).toHaveLength(4);
+    expect(rows(ws.workspace, "SELECT decision FROM governance_signal_admissions WHERE decision='awaiting_evidence'")).toHaveLength(4);
   });
 });

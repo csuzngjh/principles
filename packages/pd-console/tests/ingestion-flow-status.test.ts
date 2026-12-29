@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { computeIngestionFlowStatus } from '../src/server/routes/ingestion-flow-status.js';
+import { computeIngestionFlowStatus, type FlowMetric } from '../src/server/routes/ingestion-flow-status.js';
 import { recordPainSubmissionRefusal } from '@principles/host-runtime';
 
 const tempDirs: string[] = [];
@@ -17,6 +17,46 @@ function createWorkspace(): string {
   return dir;
 }
 
+/**
+ * The two host tables the base schema does not create. Real workspaces have
+ * them with these columns whichever host they serve (verified read-only on the
+ * OpenClaw, Codex and WorkBuddy stores of this machine), so a fixture that
+ * lacks them models a broken store, not a single-host one.
+ */
+function createHostTables(db: Database.Database): void {
+  db.exec('CREATE TABLE IF NOT EXISTS governance_observations (id INTEGER PRIMARY KEY AUTOINCREMENT, host_kind TEXT NOT NULL, kind TEXT NOT NULL, retention_class TEXT NOT NULL, observed_at TEXT NOT NULL)');
+  db.exec('CREATE TABLE IF NOT EXISTS governance_signal_admissions (id INTEGER PRIMARY KEY AUTOINCREMENT, logical_observation_key TEXT NOT NULL, host_kind TEXT NOT NULL, root_session_id TEXT, signal_kind TEXT, decision TEXT NOT NULL, reason TEXT, task_payload_json TEXT, created_at TEXT NOT NULL, updated_at TEXT)');
+}
+
+/** Opens (creating if needed) the workspace trajectory store shaped like a real one. */
+function openTrajectory(workspaceDir: string): Database.Database {
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  applyTrajectorySchemaBase(db);
+  createHostTables(db);
+  return db;
+}
+
+const INSERT_ADMISSION = 'INSERT INTO governance_signal_admissions (logical_observation_key, host_kind, signal_kind, decision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)';
+let admissionSeq = 0;
+function insertAdmission(db: Database.Database, decision: string, createdAt: string): void {
+  admissionSeq += 1;
+  db.prepare(INSERT_ADMISSION).run(`admission-${admissionSeq}`, 'codex', 'correction', decision, createdAt, createdAt);
+}
+
+const NOW = new Date('2026-12-03T12:00:00.000Z');
+const AS_OF = NOW.toISOString();
+const SINCE = new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+function known(value: number, coverageStart: string | null = SINCE): FlowMetric {
+  return { value, status: 'known', reason: null, asOf: AS_OF, lastVerifiedAt: AS_OF, coverageStart, knownLowerBound: null };
+}
+
+function notKnown(status: 'empty' | 'unavailable', reason: string, extra: Partial<FlowMetric> = {}): FlowMetric {
+  return { value: null, status, reason, asOf: AS_OF, lastVerifiedAt: null, coverageStart: null, knownLowerBound: null, ...extra };
+}
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -24,44 +64,32 @@ afterEach(() => {
 });
 
 describe('computeIngestionFlowStatus (R3)', () => {
-  it('returns honest empty state when trajectory.db does not exist', () => {
+  it('a workspace without a trajectory store has recorded nothing: empty, apart from 0 and from a failed read', () => {
     const workspaceDir = createWorkspace();
-    const now = new Date('2026-12-03T12:00:00.000Z');
 
-    const result = computeIngestionFlowStatus(workspaceDir, now);
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
     expect(result.trajectoryDbPresent).toBe(false);
+    expect(result.degraded).toBe(false);
     expect(result.hasConfirmableCandidates).toBe(false);
-    expect(result.counts.totalUserTurns).toBe(0);
-    expect(result.counts.userTurnsByHost).toEqual({ openclaw: 0, codex: 0, workbuddy: 0 });
-    expect(result.counts.activeInboxCount).toBe(0);
+    const empty = notKnown('empty', 'trajectory_db_missing');
+    expect(result.metrics.userTurns).toEqual({ openclaw: empty, codex: empty, workbuddy: empty });
+    expect(result.metrics.totalUserTurns).toEqual(empty);
+    // the inbox reads the same (absent) store: nothing recorded, so no candidates
+    expect(result.metrics.activeInbox).toEqual(empty);
     expect(result.perception.hosts.workbuddy.consentDecision).toBe('not_present');
   });
 
   it('deduplicates OpenClaw user turns against governance_observations and excludes purged rows', () => {
     const workspaceDir = createWorkspace();
-    const dbPath = resolveTrajectoryDbPath(workspaceDir);
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const db = new Database(dbPath);
+    const db = openTrajectory(workspaceDir);
     try {
-      applyTrajectorySchemaBase(db);
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS governance_observations (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          host_kind TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          retention_class TEXT NOT NULL,
-          observed_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS governance_signal_admissions (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          decision TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          updated_at TEXT
-        );
-      `);
-
       const recent = '2026-12-02T10:00:00.000Z';
       const stale = '2026-11-20T10:00:00.000Z';
+      const insertConfirmation = db.prepare(
+        `INSERT INTO signal_confirmations
+         (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, resolved_at, resolution)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
 
       // OpenClaw user_turns: 2 recent, 1 stale
       db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)').run('s1', 1, recent);
@@ -91,47 +119,50 @@ describe('computeIngestionFlowStatus (R3)', () => {
         .run('workbuddy', 'user_turn', 'operational', stale);
 
       // W3 OpenClaw approval bridged to GSA + signal_confirmations: must count ONCE (from GSA)
-      db.prepare('INSERT INTO governance_signal_admissions (decision, created_at, updated_at) VALUES (?, ?, ?)')
-        .run('inbox_approved', recent, recent);
-      db.prepare(
-        `INSERT INTO signal_confirmations
-         (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, resolved_at, resolution)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run('sc-1', 's1', 1, 'occ-1', 'x', '[]', 'user_frustration', 'confirmed', 1, recent, recent, 'inbox_approved');
+      insertAdmission(db, 'inbox_approved', recent);
+      insertConfirmation.run('sc-1', 's1', 1, 'occ-1', 'x', '[]', 'user_frustration', 'confirmed', 1, recent, recent, 'inbox_approved');
       // OpenClaw acknowledged observation (only in signal_confirmations)
-      db.prepare(
-        `INSERT INTO signal_confirmations
-         (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, resolved_at, resolution)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run('sc-2', 's1', 2, 'occ-2', 'y', '[]', 'user_frustration', 'confirmed', 1, recent, recent, 'acknowledged_observation');
+      insertConfirmation.run('sc-2', 's1', 2, 'occ-2', 'y', '[]', 'user_frustration', 'confirmed', 1, recent, recent, 'acknowledged_observation');
     } finally {
       db.close();
     }
 
-    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
     expect(result.trajectoryDbPresent).toBe(true);
-    expect(result.counts.userTurnsByHost).toEqual({
-      openclaw: 2,
-      codex: 2,
-      workbuddy: 1,
-    });
-    expect(result.counts.totalUserTurns).toBe(5);
-    expect(result.counts.approvedLast7d).toBe(1);
-    expect(result.counts.acknowledgedLast7d).toBe(1);
     expect(result.trajectoryDbReadable).toBe(true);
+    expect(result.degraded).toBe(false);
+    expect(result.metrics.userTurns.openclaw).toEqual(known(2));
+    expect(result.metrics.userTurns.codex).toEqual(known(2));
+    expect(result.metrics.userTurns.workbuddy).toEqual(known(1));
+    expect(result.metrics.totalUserTurns).toEqual(known(5));
+    expect(result.metrics.approvedLast7d).toEqual(known(1));
+    expect(result.metrics.acknowledgedLast7d).toEqual(known(1));
+    // a known value carries the window it covers and the time it was verified
+    expect(result.metrics.userTurns.openclaw).toMatchObject({ coverageStart: SINCE, lastVerifiedAt: AS_OF });
   });
 
-  it('reports unreadable trajectory.db as degraded instead of a healthy zero-count state', () => {
+  it('reports an unreadable trajectory.db as unavailable metrics instead of a healthy zero-count state', () => {
     const workspaceDir = createWorkspace();
     const dbPath = resolveTrajectoryDbPath(workspaceDir);
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     fs.writeFileSync(dbPath, 'not a sqlite database');
 
-    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
     expect(result.trajectoryDbPresent).toBe(true);
     expect(result.trajectoryDbReadable).toBe(false);
     expect(result.degraded).toBe(true);
     expect(result.degradationReason).toContain('trajectory_db_unreadable');
+    for (const metric of [
+      result.metrics.userTurns.openclaw, result.metrics.userTurns.codex, result.metrics.userTurns.workbuddy,
+      result.metrics.totalUserTurns, result.metrics.approvedLast7d, result.metrics.painEventsLast7d,
+      result.metrics.signalQueuePending,
+    ]) {
+      expect(metric).toMatchObject({ value: null, status: 'unavailable' });
+      expect(metric.reason).toContain('trajectory_db_unreadable');
+    }
+    // the inbox reads the same store: unknown too, never "no candidates"
+    expect(result.metrics.activeInbox).toMatchObject({ value: null, status: 'unavailable' });
+    expect(result.hasConfirmableCandidates).toBeNull();
   });
 
   // Incident 2026-12-15: a pain admitted but never diagnosed sat invisible in
@@ -215,6 +246,28 @@ describe('computeIngestionFlowStatus (R3)', () => {
     expect(result.degraded).toBe(true);
     expect(result.degradationReason).toContain('state_db_unreadable');
   });
+
+  it('an inbox that cannot be read is unknown — never "no candidates" — while the other metrics keep their values', () => {
+    const workspaceDir = createWorkspace();
+    const recent = '2026-12-02T10:00:00.000Z';
+    const db = openTrajectory(workspaceDir);
+    try {
+      // an admissions table the inbox reader cannot project (schema drift)
+      db.exec('DROP TABLE governance_signal_admissions');
+      db.exec('CREATE TABLE governance_signal_admissions (id INTEGER PRIMARY KEY, decision TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT)');
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)').run('s1', 1, recent);
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    expect(result.metrics.activeInbox).toMatchObject({ value: null, status: 'unavailable' });
+    expect(result.metrics.activeInbox.reason).toContain('pain_inbox_unreadable:');
+    expect(result.hasConfirmableCandidates).toBeNull();
+    expect(result.metrics.userTurns.openclaw).toEqual(known(1));
+    expect(result.degradationReason).toBe('pain_inbox_unreadable:SQLITE_ERROR');
+  });
+
   it('surfaces refused pain submissions from the durable witness (PRI-1347)', () => {
     const workspaceDir = createWorkspace();
     recordPainSubmissionRefusal(workspaceDir, {
@@ -229,7 +282,7 @@ describe('computeIngestionFlowStatus (R3)', () => {
       reasonCode: 'receipt_envelope_unparseable',
       sessionId: 's1',
     });
-    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
     expect(result.submissionRefusals).not.toBeNull();
     expect(result.submissionRefusals?.total).toBe(2);
     expect(result.submissionRefusals?.recent[0]).toMatchObject({
@@ -246,23 +299,20 @@ describe('computeIngestionFlowStatus (R3)', () => {
     const workspaceDir = createWorkspace();
     // a DIRECTORY at the witness path makes readFileSync fail → unreadable
     fs.mkdirSync(path.join(workspaceDir, '.state', 'pain-submission-refusals.jsonl'), { recursive: true });
-    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
     expect(result.submissionRefusals).toBeNull();
   });
 
   it('no refusal witness file means a truthful zero, not null', () => {
     const workspaceDir = createWorkspace();
-    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
     expect(result.submissionRefusals).toEqual({ total: 0, recent: [] });
   });
 
   it('surfaces signal queue depth and 7-day abandoned count with the consumer-exact filter', () => {
     const workspaceDir = createWorkspace();
-    const dbPath = resolveTrajectoryDbPath(workspaceDir);
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const db = new Database(dbPath);
+    const db = openTrajectory(workspaceDir);
     try {
-      applyTrajectorySchemaBase(db);
       const recent = '2026-12-02T10:00:00.000Z';
       const stale = '2026-11-20T10:00:00.000Z';
       const insert = db.prepare(`INSERT INTO signal_confirmations
@@ -279,9 +329,9 @@ describe('computeIngestionFlowStatus (R3)', () => {
     } finally {
       db.close();
     }
-    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
-    expect(result.signalQueuePending).toBe(2);
-    expect(result.signalQueueAbandonedLast7d).toBe(1);
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    expect(result.metrics.signalQueuePending).toEqual(known(2, null));
+    expect(result.metrics.signalQueueAbandonedLast7d).toEqual(known(1));
   });
 
   it('surfaces signal health counters, and null when the health file is absent', () => {
@@ -304,11 +354,152 @@ describe('computeIngestionFlowStatus (R3)', () => {
       }),
       'utf8',
     );
-    const result = computeIngestionFlowStatus(withHealth, new Date('2026-12-03T12:00:00.000Z'));
+    const result = computeIngestionFlowStatus(withHealth, NOW);
     expect(result.signalHealth).toEqual({ stage2Invocations: 7, stage2Confirmed: 3, stage2DiscoverySkipped: 2 });
 
     const withoutHealth = createWorkspace();
-    const empty = computeIngestionFlowStatus(withoutHealth, new Date('2026-12-03T12:00:00.000Z'));
+    const empty = computeIngestionFlowStatus(withoutHealth, NOW);
     expect(empty.signalHealth).toBeNull();
+  });
+});
+
+// SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §7.1: a partial failure must not
+// fall back to zero, and one broken table must not distort the other metrics
+// of the same database.
+describe('per-metric honesty (§7.1): one failing source marks only itself', () => {
+  const recent = '2026-12-02T10:00:00.000Z';
+  const insertObservation = (db: Database.Database, host: string): void => {
+    db.prepare('INSERT INTO governance_observations (host_kind, kind, retention_class, observed_at) VALUES (?, ?, ?, ?)')
+      .run(host, 'user_turn', 'operational', recent);
+  };
+
+  it('a missing table is unknown for its own metric; every other metric keeps its value and the total reports its lower bound', () => {
+    const workspaceDir = createWorkspace();
+    const db = openTrajectory(workspaceDir);
+    try {
+      db.exec('DROP TABLE user_turns');
+      insertObservation(db, 'codex');
+      insertObservation(db, 'codex');
+      insertObservation(db, 'workbuddy');
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    expect(result.metrics.userTurns.openclaw).toEqual(notKnown('unavailable', 'table_missing:user_turns'));
+    expect(result.metrics.userTurns.codex).toEqual(known(2));
+    expect(result.metrics.userTurns.workbuddy).toEqual(known(1));
+    // the total is NOT 3 and NOT 0: it is unknown, proven to be at least 3
+    expect(result.metrics.totalUserTurns).toEqual(notKnown('unavailable', 'table_missing:user_turns', { knownLowerBound: 3, coverageStart: SINCE }));
+    expect(result.metrics.painEventsLast7d).toEqual(known(0));
+    expect(result.metrics.activeInbox).toEqual(known(0, null));
+    expect(result.degraded).toBe(true);
+    expect(result.degradationReason).toBe('table_missing:user_turns');
+  });
+
+  it('a query that fails on one table leaves the other tables of the same database untouched', () => {
+    const workspaceDir = createWorkspace();
+    const db = openTrajectory(workspaceDir);
+    try {
+      // an observations table whose shape the query does not fit (schema drift)
+      db.exec('DROP TABLE governance_observations');
+      db.exec('CREATE TABLE governance_observations (id INTEGER PRIMARY KEY, host_kind TEXT, kind TEXT, observed_at TEXT)');
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)').run('s1', 1, recent);
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)').run('s1', 2, recent);
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    expect(result.metrics.userTurns.openclaw).toEqual(known(2));
+    expect(result.metrics.userTurns.codex).toMatchObject({ value: null, status: 'unavailable' });
+    expect(result.metrics.userTurns.codex.reason).toContain('read_failed:governance_observations:');
+    expect(result.metrics.userTurns.workbuddy).toEqual(result.metrics.userTurns.codex);
+    expect(result.metrics.totalUserTurns).toMatchObject({ value: null, status: 'unavailable', knownLowerBound: 2 });
+    expect(result.degradationReason).toContain('read_failed:governance_observations:');
+    expect(result.degradationReason).not.toContain('user_turns');
+  });
+
+  it('a metric summed over two tables reports the readable part as a lower bound when the other table is missing', () => {
+    const workspaceDir = createWorkspace();
+    const db = openTrajectory(workspaceDir);
+    try {
+      db.exec('DROP TABLE signal_confirmations');
+      insertAdmission(db, 'inbox_approved', recent);
+      insertAdmission(db, 'inbox_dismissed', recent);
+      insertAdmission(db, 'inbox_dismissed', recent);
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    expect(result.metrics.approvedLast7d).toEqual(known(1));
+    expect(result.metrics.dismissedLast7d).toEqual(notKnown('unavailable', 'table_missing:signal_confirmations', { knownLowerBound: 2, coverageStart: SINCE }));
+    expect(result.metrics.acknowledgedLast7d).toEqual(notKnown('unavailable', 'table_missing:signal_confirmations', { knownLowerBound: 0, coverageStart: SINCE }));
+    // The inbox reads this table too: its own source-missing degradation joins
+    // the windowed metrics' reason instead of staying a confirmed zero.
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:signal_confirmations', { knownLowerBound: 0 }));
+    expect(result.degradationReason).toContain('table_missing:signal_confirmations');
+    expect(result.degradationReason).toContain('pain_inbox_source_missing:signal_confirmations');
+  });
+
+  it('an inbox whose SOURCE TABLE is missing keeps the candidates of the source that remains as a lower bound', () => {
+    const fresh = '2026-12-03T10:00:00.000Z';
+    // The OpenClaw source rows are the ones the inbox reader shows in this
+    // fixture (an authorized host is not part of what this case is about).
+    // signal_confirmations is gone; the admissions source still holds two
+    // candidates the Owner could confirm right now.
+    const withoutConfirmations = createWorkspace();
+    let db = openTrajectory(withoutConfirmations);
+    try {
+      db.exec('DROP TABLE signal_confirmations');
+      // An inbox row the reader accepts: a string root session and a live (in-TTL) creation time.
+      const insertCandidate = db.prepare(
+        `INSERT INTO governance_signal_admissions
+         (logical_observation_key, host_kind, root_session_id, signal_kind, decision, created_at, updated_at)
+         VALUES (?, 'openclaw', 's-1', 'correction', 'inbox_candidate', ?, ?)`,
+      );
+      for (const id of ['c1', 'c2']) insertCandidate.run(`admission-${id}`, fresh, fresh);
+    } finally {
+      db.close();
+    }
+    let result = computeIngestionFlowStatus(withoutConfirmations, NOW);
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:signal_confirmations', { knownLowerBound: 2 }));
+    expect(result.hasConfirmableCandidates).toBe(true);
+
+    // The mirror: admissions is gone; the confirmations source holds one.
+    const withoutAdmissions = createWorkspace();
+    db = openTrajectory(withoutAdmissions);
+    try {
+      db.exec('DROP TABLE governance_signal_admissions');
+      db.prepare(`INSERT INTO signal_confirmations
+        (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, resolved_at, resolution)
+        VALUES ('q1', 's1', 1, 'o', 'x', '[]', 'correction', 'pending', 0, ?, NULL, 'inbox_candidate')`).run(fresh);
+    } finally {
+      db.close();
+    }
+    result = computeIngestionFlowStatus(withoutAdmissions, NOW);
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:governance_signal_admissions', { knownLowerBound: 1 }));
+    expect(result.hasConfirmableCandidates).toBe(true);
+  });
+
+  it('an inbox whose SOURCE TABLE is missing is unknown — the reader skips that source, so "no candidates" would be a guess', () => {
+    const workspaceDir = createWorkspace();
+    const db = openTrajectory(workspaceDir);
+    try {
+      db.exec('DROP TABLE governance_signal_admissions');
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, NOW);
+    // `listPainInboxItems` silently skips a source whose table is absent, so a
+    // count over the remaining source alone is NOT "confirmed no activity"
+    // (SPEC §7.1: a missing source must never read as zero). The remaining
+    // source is empty: a lower bound of zero, and still no confirmed "none".
+    expect(result.metrics.activeInbox).toEqual(notKnown('unavailable', 'pain_inbox_source_missing:governance_signal_admissions', { knownLowerBound: 0 }));
+    expect(result.hasConfirmableCandidates).toBeNull();
+    expect(result.degraded).toBe(true);
+    expect(result.degradationReason).toContain('pain_inbox_source_missing:governance_signal_admissions');
   });
 });

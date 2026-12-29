@@ -384,7 +384,10 @@ function classifyAdmissionMarker(row: Record<string, unknown>): MarkerClassifica
   const payloadText = typeof row.task_payload_json === 'string' ? row.task_payload_json : '';
   const decision = typeof row.decision === 'string' ? row.decision : '';
   const reasonColumn = typeof row.reason === 'string' ? row.reason : '';
-  if (decision === 'pending_llm_review') {
+  // §5.1.1: a recoverable wait is terminated by a revocation exactly like a
+  // pending review — the evidence it waits for can no longer be read, and the
+  // terminal row is never reopened when consent is re-granted.
+  if (decision === 'pending_llm_review' || decision === 'awaiting_evidence') {
     return { kind: 'pending', payload: null, payloadText };
   }
   if (payloadText.length === 0) {
@@ -704,9 +707,14 @@ function sweepTrajectoryDb(args: {
           continue;
         }
         if (classification.kind === 'pending') {
-          // Directive A3: terminate the pending review — the row becomes
-          // unclaimable and the nested trigger/task_payload copies are
-          // dropped by the D6 minimal terminal payload.
+          // Directive A3: terminate the pending review (and a §5.1.1 evidence
+          // wait, which the same CAS selects) — the row becomes unclaimable
+          // and the nested trigger/task_payload copies are dropped by the D6
+          // minimal terminal payload. Only baseline columns are written: the
+          // sweep opens the store WITHOUT schema convergence, so it must stay
+          // executable on a workspace whose admission table predates the wait
+          // columns — otherwise the first pending row would fail the whole
+          // step and leave the remaining bodies uncleaned.
           const attempts = (() => {
             try {
               const parsed: unknown = JSON.parse(classification.payloadText);
@@ -719,7 +727,7 @@ function sweepTrajectoryDb(args: {
           if (apply) {
             const { changes } = db.prepare(
               `UPDATE governance_signal_admissions SET decision = 'abandoned', reason = 'source_revoked', task_payload_json = ?, updated_at = ?
-               WHERE id = ? AND decision = 'pending_llm_review' AND task_payload_json IS ?`,
+               WHERE id = ? AND decision IN ('pending_llm_review', 'awaiting_evidence') AND task_payload_json IS ?`,
             ).run(revokedPendingTerminalPayload(attempts, nowIso), nowIso, marker.id, classification.payloadText);
             if (changes === 1) counts.pendingReviewsTerminated += 1;
             else failures.push(`admission_${marker.id}: pending termination lost a race — skipped (rerun the sweep)`);

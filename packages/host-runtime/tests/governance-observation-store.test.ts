@@ -641,14 +641,14 @@ describe('transcript source order (PR #1455 review P1 regression)', () => {
 });
 
 describe('schema v4 (PRI-1171): host widening + MAX-monotonic checkpoint', () => {
-  it('bumps a legacy v3 version row to 4 on open, idempotently, without rewriting stored rows', () => {
+  it('bumps a legacy v3 version row to the current version (5) on open, idempotently, without rewriting stored rows', () => {
     expect(ingest({
       observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'keep me' })],
     })).toMatchObject({ ok: true, inserted: 1 });
     const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
     const db = new Database(dbPath);
     try {
-      expect(db.prepare('SELECT version FROM governance_observation_schema_version').get()).toMatchObject({ version: 4 });
+      expect(db.prepare('SELECT version FROM governance_observation_schema_version').get()).toMatchObject({ version: 5 });
       // Simulate a store last opened by a pre-v4 build, then reopen via the store API.
       db.prepare('UPDATE governance_observation_schema_version SET version = 3').run();
     } finally {
@@ -659,7 +659,7 @@ describe('schema v4 (PRI-1171): host widening + MAX-monotonic checkpoint', () =>
     })).toMatchObject({ ok: true });
     const db2 = new Database(dbPath);
     try {
-      expect(db2.prepare('SELECT version FROM governance_observation_schema_version').get()).toMatchObject({ version: 4 });
+      expect(db2.prepare('SELECT version FROM governance_observation_schema_version').get()).toMatchObject({ version: 5 });
     } finally {
       db2.close();
     }

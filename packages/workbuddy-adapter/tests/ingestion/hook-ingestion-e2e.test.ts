@@ -13,7 +13,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterAll, describe, expect, it } from 'vitest';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import {
   listGovernanceObservations,
   readGovernanceCheckpoint,
@@ -74,7 +76,17 @@ function makeFixture(options: FixtureOptions): Fixture {
   fs.writeFileSync(configPath, JSON.stringify(parsed));
 
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
+  // An INITIALIZED workspace store — the documented precondition of the
+  // governance features (`pd runtime init`; `openAdmissionStore` refuses an
+  // unversioned file): the versioned trajectory baseline. A bare empty file
+  // would leave the admission store unopenable, and the Stop hook's wait
+  // wake-up then reports that store condition instead of staying silent.
+  const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try {
+    applyTrajectorySchemaBase(trajectory);
+  } finally {
+    trajectory.close();
+  }
 
   if (options.consent !== undefined) {
     const recorded = recordConversationIngestionConsent(workspaceDir, 'workbuddy', {

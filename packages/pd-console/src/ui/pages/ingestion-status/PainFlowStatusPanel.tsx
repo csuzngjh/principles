@@ -27,6 +27,7 @@ import {
   grantPainPerceptionConsent,
   revokePainPerceptionConsent,
   type IngestionFlowStatusData,
+  type FlowMetricData,
   type PainPerceptionHostData,
   type PainInboxHostKind,
 } from '../../api.js';
@@ -195,8 +196,21 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
 
   if (!data) return null;
 
-  const { perception, counts } = data;
+  const { perception, metrics } = data;
   const globalAutoEnabled = perception.flags.automatic_pain_submission;
+  // A metric shows its number, "nothing recorded" or "unreadable" (with the
+  // readable part as a lower bound) — an unread value is never rendered as 0.
+  const metricText = (metric: FlowMetricData): string => {
+    if (metric.value !== null) return String(metric.value);
+    if (metric.status === 'empty') return t('pages.painPerception.metric.empty');
+    if (metric.knownLowerBound !== null) {
+      return t('pages.painPerception.metric.partial', { count: metric.knownLowerBound });
+    }
+    return t('pages.painPerception.metric.unavailable');
+  };
+  const metricTitle = (metric: FlowMetricData): string | undefined => metric.reason ?? undefined;
+  const queuePending = metrics.signalQueuePending;
+  const queueAbandoned = metrics.signalQueueAbandonedLast7d;
 
   return (
     <section className="space-y-4">
@@ -312,15 +326,21 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
 
       {/* Detection health strip (PRI-1347): the standing answer to "is the
           system still hearing me" — queue depth, abandonments, today's counts. */}
-      {(data.signalHealth !== null || data.signalQueuePending !== null) && (
+      {(data.signalHealth !== null
+        || queuePending.value !== null || queueAbandoned.value !== null
+        || queuePending.status === 'unavailable' || queueAbandoned.status === 'unavailable') && (
         <div className="p-3 bg-panel border border-line rounded-[var(--radius-md)] flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-3">
           <span className="font-semibold text-ink">{t('pages.painPerception.detection.title')}</span>
-          {data.signalQueuePending !== null && data.signalQueuePending > 0 && (
-            <span className="text-amber">{t('pages.painPerception.detection.queuePending', { count: data.signalQueuePending })}</span>
-          )}
-          {data.signalQueueAbandonedLast7d !== null && data.signalQueueAbandonedLast7d > 0 && (
-            <span className="text-amber">{t('pages.painPerception.detection.abandoned', { count: data.signalQueueAbandonedLast7d })}</span>
-          )}
+          {queuePending.status === 'unavailable' ? (
+            <span className="text-amber" title={metricTitle(queuePending)}>{t('pages.painPerception.detection.queueUnknown')}</span>
+          ) : queuePending.value !== null && queuePending.value > 0 ? (
+            <span className="text-amber">{t('pages.painPerception.detection.queuePending', { count: queuePending.value })}</span>
+          ) : null}
+          {queueAbandoned.status === 'unavailable' ? (
+            <span className="text-amber" title={metricTitle(queueAbandoned)}>{t('pages.painPerception.detection.abandonedUnknown')}</span>
+          ) : queueAbandoned.value !== null && queueAbandoned.value > 0 ? (
+            <span className="text-amber">{t('pages.painPerception.detection.abandoned', { count: queueAbandoned.value })}</span>
+          ) : null}
           {data.signalHealth !== null && (
             <span>
               {t('pages.painPerception.detection.todayStats', {
@@ -382,7 +402,9 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
                   </div>
                   <div>
                     <dt className="text-ink-3">{t('pages.painPerception.dim.turns7d')}</dt>
-                    <dd className="text-ink font-mono">{counts.userTurnsByHost[hostKey]}</dd>
+                    <dd className="text-ink font-mono" title={metricTitle(metrics.userTurns[hostKey])}>
+                      {metricText(metrics.userTurns[hostKey])}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-ink-3">
@@ -529,9 +551,11 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
             <span className="text-xs text-ink-3">
               {data.degraded
                 ? t('pages.painPerception.flowDegraded')
-                : data.hasConfirmableCandidates
-                  ? t('pages.painPerception.flowActiveCount', { count: counts.activeInboxCount })
-                  : t('pages.painInbox.emptyTitle')}
+                : data.hasConfirmableCandidates === null
+                  ? t('pages.painPerception.flowUnknown')
+                  : data.hasConfirmableCandidates
+                    ? t('pages.painPerception.flowActiveCount', { count: metrics.activeInbox.value ?? 0 })
+                    : t('pages.painInbox.emptyTitle')}
             </span>
           </button>
 
@@ -547,47 +571,47 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
               <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.totalUserTurns')}</div>
-                  <div className="text-base font-mono font-semibold text-ink mt-1">
-                    {counts.totalUserTurns}
+                  <div className="text-base font-mono font-semibold text-ink mt-1" title={metricTitle(metrics.totalUserTurns)}>
+                    {metricText(metrics.totalUserTurns)}
                   </div>
                 </div>
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.activeInbox')}</div>
-                  <div className="text-base font-mono font-semibold text-ink mt-1">
-                    {counts.activeInboxCount}
+                  <div className="text-base font-mono font-semibold text-ink mt-1" title={metricTitle(metrics.activeInbox)}>
+                    {metricText(metrics.activeInbox)}
                   </div>
                 </div>
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.approved7d')}</div>
-                  <div className="text-base font-mono font-semibold text-ink mt-1">
-                    {counts.approvedLast7d}
+                  <div className="text-base font-mono font-semibold text-ink mt-1" title={metricTitle(metrics.approvedLast7d)}>
+                    {metricText(metrics.approvedLast7d)}
                   </div>
                 </div>
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.acknowledged7d')}</div>
-                  <div className="text-base font-mono font-semibold text-ink mt-1">
-                    {counts.acknowledgedLast7d}
+                  <div className="text-base font-mono font-semibold text-ink mt-1" title={metricTitle(metrics.acknowledgedLast7d)}>
+                    {metricText(metrics.acknowledgedLast7d)}
                   </div>
                 </div>
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.dismissed7d')}</div>
-                  <div className="text-base font-mono font-semibold text-ink mt-1">
-                    {counts.dismissedLast7d}
+                  <div className="text-base font-mono font-semibold text-ink mt-1" title={metricTitle(metrics.dismissedLast7d)}>
+                    {metricText(metrics.dismissedLast7d)}
                   </div>
                 </div>
                 <div className="p-2 bg-surface rounded-[var(--radius-sm)]">
                   <div className="text-ink-3">{t('pages.painPerception.metrics.painEvents7d')}</div>
-                  <div className="text-base font-mono font-semibold text-ink mt-1">
-                    {counts.painEventsLast7d}
+                  <div className="text-base font-mono font-semibold text-ink mt-1" title={metricTitle(metrics.painEventsLast7d)}>
+                    {metricText(metrics.painEventsLast7d)}
                   </div>
                 </div>
               </div>
 
               <p className="text-xs text-ink-3">
                 {t('pages.painPerception.dedupNote', {
-                  openclaw: counts.userTurnsByHost.openclaw,
-                  codex: counts.userTurnsByHost.codex,
-                  workbuddy: counts.userTurnsByHost.workbuddy,
+                  openclaw: metricText(metrics.userTurns.openclaw),
+                  codex: metricText(metrics.userTurns.codex),
+                  workbuddy: metricText(metrics.userTurns.workbuddy),
                 })}
               </p>
             </div>

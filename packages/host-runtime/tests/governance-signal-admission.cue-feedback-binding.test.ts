@@ -275,8 +275,9 @@ describe('2B · WorkBuddy trusted entry uses ONE detection and ignores self-repo
     expect(result.ok && result.outcomes).toHaveLength(1);
     const marker = withTrajectory((db) => db.prepare('SELECT decision, reason FROM governance_signal_admissions').all()) as Array<{ decision: string; reason: string | null }>;
     expect(marker).toHaveLength(1);
-    expect(marker[0]?.decision).toBe('abandoned');
-    expect(['observation_only', 'evidence_invalid']).toContain(marker[0]?.reason);
+    // §5.1.1: no committed observation yet → the recoverable wait, not a verdict.
+    expect(marker[0]?.decision).toBe('awaiting_evidence');
+    expect(marker[0]?.reason).toBe('evidence_not_persisted');
     // No persisted native record ⇒ no Stage-2 verdict ⇒ nothing to learn from (safe skip).
     expect(stats().ok && stats().stats.counts).toMatchObject({ tp: 0, fp: 0, unknown: 0 });
   });

@@ -503,9 +503,15 @@ export class SqliteTaskStore implements TaskStore {
       conditions.push(`COALESCE(json_extract(diagnostic_json, '$.recovery.state'), '') NOT IN (${placeholders})`);
       values.push(...filter.excludeRecoveryStates);
     }
-    if (filter?.diagnosticHostKind !== undefined) {
-      conditions.push("COALESCE(json_extract(diagnostic_json, '$.hostKind'), '') = ?");
-      values.push(filter.diagnosticHostKind);
+    if (filter?.diagnosticHostKinds !== undefined && filter.diagnosticHostKinds.length > 0) {
+      const placeholders = filter.diagnosticHostKinds.map(() => '?').join(', ');
+      // PRI-1296: a MISSING or NON-TEXT host value (number, boolean, object)
+      // reads as the empty string — exactly what the in-memory store's reader
+      // does. A bare `json_extract` returns such a value as itself, so it was
+      // never equal to '' and the row vanished from a host's bounded window.
+      // The `json_valid` guard keeps the shape of the neighbouring filters.
+      conditions.push(`COALESCE(CASE WHEN json_valid(diagnostic_json) THEN (CASE WHEN json_type(diagnostic_json, '$.hostKind') = 'text' THEN json_extract(diagnostic_json, '$.hostKind') END) END, '') IN (${placeholders})`);
+      values.push(...filter.diagnosticHostKinds);
     }
     // PRI-1299: successor lookup narrows candidates inside the same WHERE
     // clause. No COALESCE here: SQL NULL (missing/malformed JSON metadata)

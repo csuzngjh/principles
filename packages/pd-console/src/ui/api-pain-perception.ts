@@ -38,21 +38,41 @@ export interface PainPerceptionData {
   };
 }
 
-export interface IngestionFlowCountsData {
+export type FlowMetricStatusData = 'known' | 'empty' | 'unavailable';
+
+/**
+ * One metric of one source (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §7.1).
+ * A known value is a non-negative integer; unknown, unavailable or
+ * nothing-recorded is `null` with a status and a reason — never 0.
+ */
+export interface FlowMetricData {
+  readonly value: number | null;
+  readonly status: FlowMetricStatusData;
+  readonly reason: string | null;
+  readonly asOf: string;
+  readonly lastVerifiedAt: string | null;
+  readonly coverageStart: string | null;
+  /** Sum of the readable parts when a total has unreadable parts; else null. */
+  readonly knownLowerBound: number | null;
+}
+
+export interface IngestionFlowMetricsData {
   readonly windowDays: number;
   readonly sinceIso: string;
-  readonly totalUserTurns: number;
-  readonly userTurnsByHost: {
-    readonly openclaw: number;
-    readonly codex: number;
-    readonly workbuddy: number;
+  readonly userTurns: {
+    readonly openclaw: FlowMetricData;
+    readonly codex: FlowMetricData;
+    readonly workbuddy: FlowMetricData;
   };
-  readonly activeInboxCount: number;
-  readonly approvedLast7d: number;
-  readonly dismissedLast7d: number;
-  readonly acknowledgedLast7d: number;
-  readonly sourceRevokedLast7d: number;
-  readonly painEventsLast7d: number;
+  readonly totalUserTurns: FlowMetricData;
+  readonly activeInbox: FlowMetricData;
+  readonly approvedLast7d: FlowMetricData;
+  readonly dismissedLast7d: FlowMetricData;
+  readonly acknowledgedLast7d: FlowMetricData;
+  readonly sourceRevokedLast7d: FlowMetricData;
+  readonly painEventsLast7d: FlowMetricData;
+  readonly signalQueuePending: FlowMetricData;
+  readonly signalQueueAbandonedLast7d: FlowMetricData;
 }
 
 export interface StuckPainItemData {
@@ -88,14 +108,13 @@ export interface IngestionFlowStatusData {
   readonly trajectoryDbReadable: boolean;
   readonly degraded: boolean;
   readonly degradationReason?: string;
-  readonly hasConfirmableCandidates: boolean;
-  readonly counts: IngestionFlowCountsData;
+  /** True / false when the inbox was read (or has recorded nothing); null when it could not be. */
+  readonly hasConfirmableCandidates: boolean | null;
+  readonly metrics: IngestionFlowMetricsData;
   readonly perception: PainPerceptionData;
   readonly stuckPains: StuckPainItemData[];
   readonly submissionRefusals: SubmissionRefusalsData | null;
   readonly signalHealth: SignalHealthData | null;
-  readonly signalQueuePending: number | null;
-  readonly signalQueueAbandonedLast7d: number | null;
 }
 
 export interface PainInboxItemData {
@@ -274,8 +293,62 @@ function parseSignalHealth(raw: unknown): SignalHealthData | null {
   };
 }
 
-function parseNullableCount(raw: unknown): number | null {
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+function isCount(raw: unknown): raw is number {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0;
+}
+
+function parseFlowMetric(raw: unknown): FlowMetricData | null {
+  if (
+    !isPlainRecord(raw) ||
+    (raw.value !== null && !isCount(raw.value)) ||
+    (raw.status !== 'known' && raw.status !== 'empty' && raw.status !== 'unavailable') ||
+    (raw.reason !== null && typeof raw.reason !== 'string') ||
+    typeof raw.asOf !== 'string' ||
+    (raw.lastVerifiedAt !== null && typeof raw.lastVerifiedAt !== 'string') ||
+    (raw.coverageStart !== null && typeof raw.coverageStart !== 'string') ||
+    (raw.knownLowerBound !== null && !isCount(raw.knownLowerBound))
+  ) {
+    return null;
+  }
+  // a known metric IS its value; anything else must not carry one
+  if (raw.status === 'known' ? raw.value === null : raw.value !== null) return null;
+  return {
+    value: raw.value,
+    status: raw.status,
+    reason: raw.reason,
+    asOf: raw.asOf,
+    lastVerifiedAt: raw.lastVerifiedAt,
+    coverageStart: raw.coverageStart,
+    knownLowerBound: raw.knownLowerBound,
+  };
+}
+
+const FLOW_METRIC_KEYS = [
+  'totalUserTurns', 'activeInbox', 'approvedLast7d', 'dismissedLast7d', 'acknowledgedLast7d',
+  'sourceRevokedLast7d', 'painEventsLast7d', 'signalQueuePending', 'signalQueueAbandonedLast7d',
+] as const;
+
+function parseFlowMetrics(raw: unknown): IngestionFlowMetricsData | null {
+  if (!isPlainRecord(raw) || typeof raw.windowDays !== 'number' || typeof raw.sinceIso !== 'string') return null;
+  if (!isPlainRecord(raw.userTurns)) return null;
+  const userTurns = {
+    openclaw: parseFlowMetric(raw.userTurns.openclaw),
+    codex: parseFlowMetric(raw.userTurns.codex),
+    workbuddy: parseFlowMetric(raw.userTurns.workbuddy),
+  };
+  if (userTurns.openclaw === null || userTurns.codex === null || userTurns.workbuddy === null) return null;
+  const singles: Partial<Record<(typeof FLOW_METRIC_KEYS)[number], FlowMetricData>> = {};
+  for (const key of FLOW_METRIC_KEYS) {
+    const metric = parseFlowMetric(raw[key]);
+    if (metric === null) return null;
+    singles[key] = metric;
+  }
+  return {
+    windowDays: raw.windowDays,
+    sinceIso: raw.sinceIso,
+    userTurns: { openclaw: userTurns.openclaw, codex: userTurns.codex, workbuddy: userTurns.workbuddy },
+    ...singles,
+  } as IngestionFlowMetricsData;
 }
 
 function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
@@ -286,30 +359,13 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
     typeof raw.trajectoryDbReadable !== 'boolean' ||
     typeof raw.degraded !== 'boolean' ||
     (raw.degradationReason !== undefined && typeof raw.degradationReason !== 'string') ||
-    typeof raw.hasConfirmableCandidates !== 'boolean'
+    (raw.hasConfirmableCandidates !== null && typeof raw.hasConfirmableCandidates !== 'boolean')
   ) {
     return null;
   }
   const perception = parsePainPerception(raw.perception);
-  if (!perception || !isPlainRecord(raw.counts)) return null;
-  const c = raw.counts;
-  if (
-    typeof c.windowDays !== 'number' ||
-    typeof c.sinceIso !== 'string' ||
-    typeof c.totalUserTurns !== 'number' ||
-    !isPlainRecord(c.userTurnsByHost) ||
-    typeof c.userTurnsByHost.openclaw !== 'number' ||
-    typeof c.userTurnsByHost.codex !== 'number' ||
-    typeof c.userTurnsByHost.workbuddy !== 'number' ||
-    typeof c.activeInboxCount !== 'number' ||
-    typeof c.approvedLast7d !== 'number' ||
-    typeof c.dismissedLast7d !== 'number' ||
-    typeof c.acknowledgedLast7d !== 'number' ||
-    typeof c.sourceRevokedLast7d !== 'number' ||
-    typeof c.painEventsLast7d !== 'number'
-  ) {
-    return null;
-  }
+  const metrics = parseFlowMetrics(raw.metrics);
+  if (!perception || !metrics) return null;
   return {
     generatedAt: raw.generatedAt,
     trajectoryDbPresent: raw.trajectoryDbPresent,
@@ -317,28 +373,11 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
     degraded: raw.degraded,
     ...(typeof raw.degradationReason === 'string' ? { degradationReason: raw.degradationReason } : {}),
     hasConfirmableCandidates: raw.hasConfirmableCandidates,
-    counts: {
-      windowDays: c.windowDays,
-      sinceIso: c.sinceIso,
-      totalUserTurns: c.totalUserTurns,
-      userTurnsByHost: {
-        openclaw: c.userTurnsByHost.openclaw,
-        codex: c.userTurnsByHost.codex,
-        workbuddy: c.userTurnsByHost.workbuddy,
-      },
-      activeInboxCount: c.activeInboxCount,
-      approvedLast7d: c.approvedLast7d,
-      dismissedLast7d: c.dismissedLast7d,
-      acknowledgedLast7d: c.acknowledgedLast7d,
-      sourceRevokedLast7d: c.sourceRevokedLast7d,
-      painEventsLast7d: c.painEventsLast7d,
-    },
+    metrics,
     perception,
     stuckPains: parseStuckPains(raw.stuckPains),
     submissionRefusals: parseSubmissionRefusals(raw.submissionRefusals),
     signalHealth: parseSignalHealth(raw.signalHealth),
-    signalQueuePending: parseNullableCount(raw.signalQueuePending),
-    signalQueueAbandonedLast7d: parseNullableCount(raw.signalQueueAbandonedLast7d),
   };
 }
 

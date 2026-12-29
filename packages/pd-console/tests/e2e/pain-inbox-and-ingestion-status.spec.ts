@@ -12,6 +12,8 @@ import { closeServices, handleRequest, initServices } from '../../src/server/ind
 
 const packageDir = fileURLToPath(new URL('../../', import.meta.url));
 const flowUrl = '/api/ingestion/flow-status';
+/** One known flow metric: a real count, read at request time. */
+const knownMetric = (value: number) => expect.objectContaining({ value, status: 'known' });
 const inboxUrl = '/api/pain-inbox';
 const perceptionUrl = '/api/config/pain-perception';
 
@@ -130,7 +132,10 @@ test('opens Inbox by default and persists confirm, dismiss and acknowledgement i
   await expect(page.getByRole('heading', { name: 'No confirmable candidates yet' })).toBeVisible();
   expect(await data(await page.request.get(url + inboxUrl))).toMatchObject({ items: [], total: 0 });
   expect(await data(await page.request.get(url + flowUrl))).toMatchObject({
-    counts: { approvedLast7d: 1, acknowledgedLast7d: 1, dismissedLast7d: 1, painEventsLast7d: 1 },
+    metrics: {
+      approvedLast7d: knownMetric(1), acknowledgedLast7d: knownMetric(1),
+      dismissedLast7d: knownMetric(1), painEventsLast7d: knownMetric(1),
+    },
   });
 
   const trajectory = new Database(join(workspace, '.state', 'trajectory.db'), { readonly: true, fileMustExist: true });
@@ -164,7 +169,12 @@ test('renders the real seven-day totals without duplicate, old or expired observ
   );
   expect(await data(await page.request.get(consoleFixture.url + flowUrl))).toMatchObject({
     degraded: false, trajectoryDbReadable: true,
-    counts: { windowDays: 7, totalUserTurns: 5, activeInboxCount: 3, userTurnsByHost: { openclaw: 3, codex: 1, workbuddy: 1 } },
+    metrics: {
+      windowDays: 7,
+      totalUserTurns: knownMetric(5),
+      activeInbox: knownMetric(3),
+      userTurns: { openclaw: knownMetric(3), codex: knownMetric(1), workbuddy: knownMetric(1) },
+    },
   });
 });
 
@@ -176,9 +186,16 @@ test.describe('unreadable trajectory database', () => {
     const summary = page.getByRole('button', { name: /7-Day Pain Perception Flow/ });
     await expect(summary).toContainText('flow state unknown');
     await summary.click();
-    await expect(page.getByText(/Zeroes below are not proof of a healthy empty state/)).toContainText('trajectory_db_unreadable');
+    await expect(page.getByText(/shown as unreadable instead of 0/)).toContainText('trajectory_db_unreadable');
+    // an unread metric is rendered as unreadable — never as a 0 that looks like a healthy empty state
+    await expect(page.getByText('Deduplicated Turns', { exact: true }).locator('..')).toHaveText(/Deduplicated Turns\s*unreadable/);
     expect(await data(await page.request.get(consoleFixture.url + flowUrl))).toMatchObject({
-      degraded: true, trajectoryDbPresent: true, trajectoryDbReadable: false, degradationReason: 'trajectory_db_unreadable',
+      degraded: true,
+      trajectoryDbPresent: true,
+      trajectoryDbReadable: false,
+      degradationReason: expect.stringContaining('trajectory_db_unreadable'),
+      hasConfirmableCandidates: null,
+      metrics: { totalUserTurns: expect.objectContaining({ value: null, status: 'unavailable' }) },
     });
   });
 });

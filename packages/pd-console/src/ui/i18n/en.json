@@ -3897,6 +3897,12 @@
       },
       "flowTitle": "7-Day Pain Perception Flow",
       "flowActiveCount": "{{count}} pending candidate(s)",
+      "flowUnknown": "pending count unknown",
+      "metric": {
+        "empty": "nothing recorded",
+        "unavailable": "unreadable",
+        "partial": "≥ {{count}} (some sources unreadable)"
+      },
       "metrics": {
         "totalUserTurns": "Deduplicated Turns",
         "activeInbox": "Active Inbox",
@@ -3916,7 +3922,7 @@
       "stateEnabled": "Enabled",
       "stateDisabled": "Disabled",
       "flowDegraded": "flow state unknown",
-      "flowDegradedBody": "Some flow metrics are unavailable because the local evidence store could not be read. Zeroes below are not proof of a healthy empty state. Reason: {{reason}}",
+      "flowDegradedBody": "Some flow metrics could not be read and are shown as unreadable instead of 0; the other numbers are real readings. Reason: {{reason}}",
       "stuckPains": {
         "title": "{{count}} pain signal(s) stuck undiagnosed",
         "hint": "These pains were admitted but have not entered diagnosis for over 30 minutes. This is not normal queueing — check the worker or recovery state.",
@@ -3942,7 +3948,9 @@
       "detection": {
         "title": "Detection health",
         "queuePending": "{{count}} message(s) queued for classification",
+        "queueUnknown": "queue depth unreadable",
         "abandoned": "{{count}} abandoned in the last 7 days",
+        "abandonedUnknown": "abandonments unreadable",
         "todayStats": "Today: {{invocations}} classified · {{confirmed}} confirmed · {{skipped}} deferred by budget"
       }
     },

@@ -169,8 +169,9 @@ export class MemoryTaskStore implements TaskStore {
       const excluded = new Set<string>(filter.excludeRecoveryStates);
       results = results.filter((t) => !excluded.has(readRecoveryStateFromDiagnosticJson(t.diagnosticJson) ?? ''));
     }
-    if (filter?.diagnosticHostKind !== undefined) {
-      results = results.filter((t) => readDiagnosticHostKind(t.diagnosticJson) === filter.diagnosticHostKind);
+    if (filter?.diagnosticHostKinds !== undefined && filter.diagnosticHostKinds.length > 0) {
+      const hosts = new Set<string>(filter.diagnosticHostKinds);
+      results = results.filter((t) => hosts.has(readDiagnosticHostKind(t.diagnosticJson) ?? ''));
     }
     // PRI-1299 parity with SqliteTaskStore: exact scalar equality. Missing
     // metadata reads as undefined/SQL NULL and never matches — not even an

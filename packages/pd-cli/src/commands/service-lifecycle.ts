@@ -231,7 +231,12 @@ function printHumanObservability(ws: ServiceHostStatusWorkspace): void {
   );
 }
 
-function printHumanStatus(status: ServiceHostStatusDocument): void {
+/**
+ * Human rendering of the status contract. Every degraded clause keeps its
+ * reason and next action here as it does in `--json`: a text reader must be
+ * able to tell "unreadable" from "none" exactly as a Console can.
+ */
+export function printHumanStatus(status: ServiceHostStatusDocument): void {
   const s = status.scheduler;
   console.log(`pd service status (${status.platform}) — generated ${status.generatedAt}`);
   console.log(`  pdHome:        ${status.installation.pdHome}`);
@@ -257,6 +262,12 @@ function printHumanStatus(status: ServiceHostStatusDocument): void {
       const executed = executions.filter((execution) => execution.admission === 'executed').length;
       const skipped = executions.filter((execution) => execution.admission === 'skipped');
       console.log(`  lastAdmission: executed=${executed} skipped=${skipped.length}${status.lastRun.managed.emptyReason !== undefined ? ` empty=${status.lastRun.managed.emptyReason}` : ''}`);
+      for (const execution of executions.filter((candidate) => candidate.admission === 'executed').slice(0, 3)) {
+        // a degraded / failed cycle says why and what to do next
+        const why = execution.cycleReason !== undefined ? ` — ${execution.cycleReason}` : execution.workspaceState === 'completed' ? '' : ` — ${execution.cycleOutcome ?? 'no reason recorded'}`;
+        console.log(`    executed: ${execution.canonicalDir} — ${execution.workspaceState}${why}${execution.cycleNextAction !== undefined ? `; next: ${execution.cycleNextAction}` : ''}`);
+      }
+      if (executed > 3) console.log(`    executed: ... ${executed - 3} more (see --json)`);
       for (const execution of skipped.slice(0, 3)) {
         console.log(`    skipped: ${execution.canonicalDir} — ${execution.skipReason ?? 'no_reason'}; next: ${execution.skipNextAction ?? 'none recorded'}`);
       }
@@ -267,13 +278,20 @@ function printHumanStatus(status: ServiceHostStatusDocument): void {
   }
   console.log(`  lastProgressAt: ${status.lastProgressAt ?? 'none yet'}`);
   if (status.workspaces.length > 0) {
-    console.log(`  workspaces:`);
+    console.log(`  workspaces:    (bindings sampled ${status.discoverySampledAt ?? 'at an unrecorded time'})`);
     for (const ws of status.workspaces) {
-      console.log(`    [${ws.discoveryVerdict}] ${ws.canonicalDir} — owner=${ws.ownerState} (effectiveOwner=${ws.effectiveOwner}); hosts: ${ws.hosts.join(', ') || 'none'}; binding=${ws.hostBindingState}`);
+      const sources = ws.sources.map((source) => (source.source === 'claim' ? `${source.host ?? 'unknown-host'} claim` : 'manifest')).join(' + ');
+      console.log(`    [${ws.discoveryVerdict}] ${ws.canonicalDir} — owner=${ws.ownerState} (effectiveOwner=${ws.effectiveOwner}); hosts: ${ws.hosts.join(', ') || 'none'}; binding=${ws.hostBindingState}; listed by: ${sources}`);
+      if (ws.discoveryVerdict !== 'authorized') {
+        // a target that cannot be served says why and how to recover
+        console.log(`      reason: ${ws.reason ?? 'none recorded'}; next: ${ws.nextAction ?? 'none recorded'}`);
+      }
       printHumanObservability(ws);
     }
+  } else if (status.discoverySampledAt === undefined) {
+    console.log('  workspaces:    NOT SAMPLED — the install manifest could not be read (see degraded); this is not "no workspaces"');
   } else {
-    console.log(`  workspaces:    none discovered`);
+    console.log(`  workspaces:    none (sampled ${status.discoverySampledAt})`);
   }
   if (status.degradedReasons.length > 0) {
     console.log(`  degraded:      ${status.degradedReasons.join('; ')}`);

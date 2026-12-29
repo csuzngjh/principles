@@ -531,11 +531,18 @@ describe('G-3: pd-cli reference face (R6: read-model subpath only, zero capabili
     expect(offenders.map((s) => s.relPath), 'capability subpath leaked into pd-cli').toEqual([]);
   });
 
-  it('pd-cli src references the read-model subpath ONLY from the command shell (single import)', () => {
+  it('pd-cli src references the read-model subpath ONLY from the command shell (single import each)', () => {
     const referring = sources.filter((s) => s.source.includes('@principles/core/runtime/pain-recall'));
-    expect(referring.map((s) => s.relPath)).toEqual(['commands/pain-recall.ts']);
-    const occurrences = referring[0]?.source.match(/@principles\/core\/runtime\/pain-recall/g) ?? [];
-    expect(occurrences).toHaveLength(1);
+    // The invariant is the COMMAND SHELL as the only referencing layer. The
+    // health command reads the WorkBuddy admission waits through the recall
+    // read model's VERIFIED WAL snapshot (its own read-only contract forbids
+    // touching the workspace store directly) — a command-layer consumer, not
+    // a leak of the read model into a service.
+    expect(referring.map((s) => s.relPath)).toEqual(['commands/health-workbuddy.ts', 'commands/pain-recall.ts']);
+    for (const referrer of referring) {
+      const occurrences = referrer.source.match(/@principles\/core\/runtime\/pain-recall/g) ?? [];
+      expect(occurrences, referrer.relPath).toHaveLength(1);
+    }
   });
 
   it('the old service path is gone everywhere in pd-cli src (no dual implementation)', () => {

@@ -1,10 +1,11 @@
 /**
- * Pain Perception Flow Status Route — SPEC-PD-PAIN-DETECTION-UPGRADE-001 R3.
+ * Pain Perception Flow Status Route — SPEC-PD-PAIN-DETECTION-UPGRADE-001 R3,
+ * per-metric honesty per SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §7.1.
  *
  * GET /api/ingestion/flow-status
  *
- * Returns honest, host-deduplicated 7-day Pain perception flow metrics alongside
- * the 3-host 6-dimensional `PainPerceptionView` health snapshot:
+ * Returns host-deduplicated 7-day Pain perception flow metrics alongside the
+ * 3-host 6-dimensional `PainPerceptionView` health snapshot:
  *
  * - OpenClaw `user_turn` counts come ONLY from `user_turns` (never from
  *   `governance_observations`, avoiding double counting when OpenClaw mirrors
@@ -16,8 +17,13 @@
  *   (`decision = 'inbox_approved'`), which covers all three hosts via W3's
  *   OpenClaw GSA admission marker bridge without double counting
  *   `signal_confirmations`.
- * - Empty state is honest (`hasConfirmableCandidates: false`, never claiming
- *   hosts are running smoothly).
+ *
+ * Every metric is read on its own (§7.1): a missing table, a failing query or
+ * an unreadable store marks ONLY the metrics it backs, with `null` and a
+ * reason — never 0. One broken table must not distort the others, and a sum
+ * with unreadable parts reports its proven lower bound instead of a total.
+ * A workspace without a trajectory store has recorded nothing: that is the
+ * `empty` state, shown apart from both a number and a failed read.
  */
 
 import fs from 'node:fs';
@@ -33,23 +39,51 @@ import { sendMethodNotAllowed, sendSuccess } from '../utils/response.js';
 const WINDOW_DAYS = 7;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-export interface HostUserTurnCounts {
-  readonly openclaw: number;
-  readonly codex: number;
-  readonly workbuddy: number;
+/**
+ * - `known`   — the value was read; it is a non-negative integer.
+ * - `empty`   — the store does not exist, so nothing was ever recorded.
+ * - `unavailable` — the value could not be read (see `reason`); it is unknown.
+ */
+export type FlowMetricStatus = 'known' | 'empty' | 'unavailable';
+
+export interface FlowMetric {
+  /** A non-negative integer when `status` is `known`; otherwise null. */
+  readonly value: number | null;
+  readonly status: FlowMetricStatus;
+  /** Why the value is not known; null when it is. */
+  readonly reason: string | null;
+  /** When this metric was computed. */
+  readonly asOf: string;
+  /**
+   * When the value was last verified. This view keeps no history across
+   * requests, so it equals `asOf` for a known value and is null otherwise —
+   * an unread value is never stamped with an earlier success.
+   */
+  readonly lastVerifiedAt: string | null;
+  /** Start of the window a windowed count covers; null for a point-in-time count or an unread one. */
+  readonly coverageStart: string | null;
+  /** For a sum with unreadable parts: the sum of the readable parts (a proven lower bound); else null. */
+  readonly knownLowerBound: number | null;
 }
 
-export interface IngestionFlowCounts {
+export interface IngestionFlowMetrics {
   readonly windowDays: number;
   readonly sinceIso: string;
-  readonly totalUserTurns: number;
-  readonly userTurnsByHost: HostUserTurnCounts;
-  readonly activeInboxCount: number;
-  readonly approvedLast7d: number;
-  readonly dismissedLast7d: number;
-  readonly acknowledgedLast7d: number;
-  readonly sourceRevokedLast7d: number;
-  readonly painEventsLast7d: number;
+  readonly userTurns: {
+    readonly openclaw: FlowMetric;
+    readonly codex: FlowMetric;
+    readonly workbuddy: FlowMetric;
+  };
+  readonly totalUserTurns: FlowMetric;
+  readonly activeInbox: FlowMetric;
+  readonly approvedLast7d: FlowMetric;
+  readonly dismissedLast7d: FlowMetric;
+  readonly acknowledgedLast7d: FlowMetric;
+  readonly sourceRevokedLast7d: FlowMetric;
+  readonly painEventsLast7d: FlowMetric;
+  /** Depth of the confirmation queue right now. */
+  readonly signalQueuePending: FlowMetric;
+  readonly signalQueueAbandonedLast7d: FlowMetric;
 }
 
 export interface IngestionFlowStatusView {
@@ -58,8 +92,9 @@ export interface IngestionFlowStatusView {
   readonly trajectoryDbReadable: boolean;
   readonly degraded: boolean;
   readonly degradationReason?: string;
-  readonly hasConfirmableCandidates: boolean;
-  readonly counts: IngestionFlowCounts;
+  /** True / false when the inbox was read; null when it could not be. */
+  readonly hasConfirmableCandidates: boolean | null;
+  readonly metrics: IngestionFlowMetrics;
   readonly perception: PainPerceptionView;
   readonly stuckPains: readonly StuckPainItem[];
   /**
@@ -77,16 +112,13 @@ export interface IngestionFlowStatusView {
   /**
    * Signal-detection health (PRI-1347): the owner-visible answer to "is the
    * system still hearing me". `signalHealth` is null when the health file is
-   * absent or unreadable; queue counts are null when the trajectory store is
-   * unreadable — never silently zero.
+   * absent or unreadable — never silently zero.
    */
   readonly signalHealth: {
     readonly stage2Invocations: number;
     readonly stage2Confirmed: number;
     readonly stage2DiscoverySkipped: number;
   } | null;
-  readonly signalQueuePending: number | null;
-  readonly signalQueueAbandonedLast7d: number | null;
 }
 
 /** One refused-submission witness record on the Owner surface. Metadata-only
@@ -126,12 +158,46 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readCount(db: Database.Database, sql: string, params: readonly unknown[]): number {
-  const row: unknown = db.prepare(sql).get(...params);
-  if (isRecord(row) && typeof row.n === 'number' && Number.isFinite(row.n)) {
-    return row.n;
-  }
-  return 0;
+/** Bounded, content-free code for a reason string (rc-8): never a message body. */
+function failureCode(error: unknown): string {
+  if (isRecord(error) && typeof error.code === 'string') return error.code.slice(0, 40);
+  return 'error';
+}
+
+function knownMetric(value: number, asOf: string, coverageStart: string | null): FlowMetric {
+  return {
+    value, status: 'known', reason: null, asOf, lastVerifiedAt: asOf, coverageStart, knownLowerBound: null,
+  };
+}
+
+function emptyMetric(asOf: string, reason: string): FlowMetric {
+  return { value: null, status: 'empty', reason, asOf, lastVerifiedAt: null, coverageStart: null, knownLowerBound: null };
+}
+
+function unavailableMetric(asOf: string, reason: string): FlowMetric {
+  return { value: null, status: 'unavailable', reason, asOf, lastVerifiedAt: null, coverageStart: null, knownLowerBound: null };
+}
+
+/**
+ * Sum of parts that were each read on their own. All known → a known total.
+ * Otherwise the total is unknown: the readable parts prove a lower bound
+ * (when there is at least one) and the unreadable ones name themselves.
+ */
+function sumMetrics(asOf: string, coverageStart: string | null, parts: readonly FlowMetric[]): FlowMetric {
+  const known = parts.filter((part) => part.status === 'known' && part.value !== null);
+  const lowerBound = known.reduce((total, part) => total + (part.value ?? 0), 0);
+  if (known.length === parts.length) return knownMetric(lowerBound, asOf, coverageStart);
+  const reasons = [...new Set(parts.flatMap((part) => (part.reason !== null ? [part.reason] : [])))].join(';');
+  if (known.length === 0 && parts.every((part) => part.status === 'empty')) return emptyMetric(asOf, reasons);
+  return {
+    value: null,
+    status: 'unavailable',
+    reason: reasons,
+    asOf,
+    lastVerifiedAt: null,
+    coverageStart: known.length > 0 ? coverageStart : null,
+    knownLowerBound: known.length > 0 ? lowerBound : null,
+  };
 }
 
 function tableExists(db: Database.Database, tableName: string): boolean {
@@ -139,6 +205,29 @@ function tableExists(db: Database.Database, tableName: string): boolean {
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
     .get(tableName);
   return row !== undefined;
+}
+
+/** One count read from one table. Every dynamic value is a bound parameter. */
+interface CountRead {
+  readonly table: string;
+  readonly sql: string;
+  readonly params: readonly unknown[];
+  /** Window start for a windowed count; null for a point-in-time count. */
+  readonly coverageStart: string | null;
+}
+
+/** One count from one table. Nothing that happens here touches another metric. */
+function readTableCount(db: Database.Database, read: CountRead, asOf: string): FlowMetric {
+  try {
+    if (!tableExists(db, read.table)) return unavailableMetric(asOf, `table_missing:${read.table}`);
+    const row: unknown = db.prepare(read.sql).get(...read.params);
+    if (!isRecord(row) || typeof row.n !== 'number' || !Number.isInteger(row.n) || row.n < 0) {
+      return unavailableMetric(asOf, `unexpected_result_shape:${read.table}`);
+    }
+    return knownMetric(row.n, asOf, read.coverageStart);
+  } catch (error) {
+    return unavailableMetric(asOf, `read_failed:${read.table}:${failureCode(error)}`);
+  }
 }
 
 type StuckPainRead =
@@ -205,186 +294,170 @@ function readStuckPains(workspaceDir: string, now: Date): StuckPainRead {
   }
 }
 
+// Each statement reads ONE table; every dynamic value is a bound parameter.
+const OBSERVATION_USER_TURNS = `
+  SELECT COUNT(*) AS n
+  FROM governance_observations
+  WHERE host_kind = ?
+    AND kind = 'user_turn'
+    AND retention_class IN ('operational', 'promoted')
+    AND observed_at >= ?`;
+const ADMISSIONS_OF_DECISION = `
+  SELECT COUNT(*) AS n
+  FROM governance_signal_admissions
+  WHERE decision = ?
+    AND COALESCE(updated_at, created_at) >= ?`;
+const CONFIRMATIONS_RESOLVED_AS = `
+  SELECT COUNT(*) AS n
+  FROM signal_confirmations
+  WHERE resolution = ?
+    AND COALESCE(resolved_at, created_at) >= ?`;
 
 export function computeIngestionFlowStatus(
   workspaceDir: string,
   now: Date = new Date(),
 ): IngestionFlowStatusView {
-  const generatedAt = now.toISOString();
+  const asOf = now.toISOString();
   const sinceIso = new Date(now.getTime() - WINDOW_DAYS * MS_PER_DAY).toISOString();
   const perception = buildPainPerceptionView(workspaceDir);
-  let activeInboxCount = 0;
-  let inboxReadError: string | undefined;
-  try {
-    activeInboxCount = listPainInboxItems({ workspaceDir, now }).items.length;
-  } catch {
-    inboxReadError = 'pain_inbox_unreadable';
-  }
 
-  let openclawTurns = 0;
-  let codexTurns = 0;
-  let workbuddyTurns = 0;
-  let approvedLast7d = 0;
-  let dismissedLast7d = 0;
-  let acknowledgedLast7d = 0;
-  let sourceRevokedLast7d = 0;
-  let painEventsLast7d = 0;
-  let signalQueuePending: number | null = null;
-  let signalQueueAbandonedLast7d: number | null = null;
-  let trajectoryDbReadable = false;
-  let degradationReason: string | undefined = inboxReadError;
-
+  // ── trajectory store: one shared open, then independent reads ──
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   const trajectoryDbPresent = fs.existsSync(dbPath);
-
-  if (trajectoryDbPresent) {
-    let db: Database.Database | null = null;
+  let trajectoryDbReadable = false;
+  let db: Database.Database | null = null;
+  // The state every trajectory-backed metric starts from when there is no
+  // readable store: "nothing recorded" for a missing file, "unreadable" otherwise.
+  let storeMetric: FlowMetric | null = null;
+  if (!trajectoryDbPresent) {
+    storeMetric = emptyMetric(asOf, 'trajectory_db_missing');
+  } else {
     try {
       db = openSqliteDatabase(dbPath, { readonly: true });
+      // SQLite defers "not a database" to the first read, so opening is not
+      // proof of readability: read the schema once before calling it readable.
+      tableExists(db, 'user_turns');
       trajectoryDbReadable = true;
+    } catch (error) {
+      storeMetric = unavailableMetric(asOf, `trajectory_db_unreadable:${failureCode(error)}`);
+      try {
+        db?.close();
+      } catch {
+        // ignore close errors
+      }
+      db = null;
+    }
+  }
+  const readCount = (read: CountRead): FlowMetric => {
+    if (db === null || storeMetric !== null) return storeMetric ?? unavailableMetric(asOf, 'trajectory_db_unreadable');
+    return readTableCount(db, read, asOf);
+  };
+  const windowed = (table: string, sql: string, params: readonly unknown[]): CountRead => ({ table, sql, params, coverageStart: sinceIso });
 
-      // OpenClaw user turns: ONLY count `user_turns` (never `governance_observations`)
-      if (tableExists(db, 'user_turns')) {
-        openclawTurns = readCount(
-          db,
-          'SELECT COUNT(*) AS n FROM user_turns WHERE created_at >= ?',
-          [sinceIso],
-        );
-      }
+  let openclawTurns: FlowMetric;
+  let codexTurns: FlowMetric;
+  let workbuddyTurns: FlowMetric;
+  let approvedLast7d: FlowMetric;
+  let dismissedLast7d: FlowMetric;
+  let acknowledgedLast7d: FlowMetric;
+  let sourceRevokedLast7d: FlowMetric;
+  let painEventsLast7d: FlowMetric;
+  let signalQueuePending: FlowMetric;
+  let signalQueueAbandonedLast7d: FlowMetric;
+  let inboxSourceMissing: string | null = null;
+  try {
+    // OpenClaw user turns: ONLY count `user_turns` (never `governance_observations`)
+    openclawTurns = readCount(windowed('user_turns', 'SELECT COUNT(*) AS n FROM user_turns WHERE created_at >= ?', [sinceIso]));
+    codexTurns = readCount(windowed('governance_observations', OBSERVATION_USER_TURNS, ['codex', sinceIso]));
+    workbuddyTurns = readCount(windowed('governance_observations', OBSERVATION_USER_TURNS, ['workbuddy', sinceIso]));
 
-      // Codex & WorkBuddy user turns: ONLY count active `governance_observations`
-      if (tableExists(db, 'governance_observations')) {
-        codexTurns = readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM governance_observations
-           WHERE host_kind = 'codex'
-             AND kind = 'user_turn'
-             AND retention_class IN ('operational', 'promoted')
-             AND observed_at >= ?`,
-          [sinceIso],
-        );
-        workbuddyTurns = readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM governance_observations
-           WHERE host_kind = 'workbuddy'
-             AND kind = 'user_turn'
-             AND retention_class IN ('operational', 'promoted')
-             AND observed_at >= ?`,
-          [sinceIso],
-        );
-      }
+    // W3: Approved candidates across all 3 hosts converge on GSA (`inbox_approved`).
+    approvedLast7d = readCount(windowed('governance_signal_admissions', ADMISSIONS_OF_DECISION, ['inbox_approved', sinceIso]));
+    // Dismissed / acknowledged / revoked on Codex & WorkBuddy live on GSA; the
+    // OpenClaw ones live on `signal_confirmations` without creating GSA
+    // markers, so the two never overlap.
+    dismissedLast7d = sumMetrics(asOf, sinceIso, [
+      readCount(windowed('governance_signal_admissions', ADMISSIONS_OF_DECISION, ['inbox_dismissed', sinceIso])),
+      readCount(windowed('signal_confirmations', CONFIRMATIONS_RESOLVED_AS, ['inbox_dismissed', sinceIso])),
+    ]);
+    acknowledgedLast7d = sumMetrics(asOf, sinceIso, [
+      readCount(windowed('governance_signal_admissions', ADMISSIONS_OF_DECISION, ['acknowledged_observation', sinceIso])),
+      readCount(windowed('signal_confirmations', CONFIRMATIONS_RESOLVED_AS, ['acknowledged_observation', sinceIso])),
+    ]);
+    sourceRevokedLast7d = sumMetrics(asOf, sinceIso, [
+      readCount(windowed('governance_signal_admissions', ADMISSIONS_OF_DECISION, ['source_revoked', sinceIso])),
+      readCount(windowed('signal_confirmations', CONFIRMATIONS_RESOLVED_AS, ['source_revoked', sinceIso])),
+    ]);
+    painEventsLast7d = readCount(windowed('pain_events', 'SELECT COUNT(*) AS n FROM pain_events WHERE created_at >= ?', [sinceIso]));
 
-      // W3: Approved candidates across all 3 hosts converge on GSA (`inbox_approved`).
-      // Dismissed / acknowledged / revoked on Codex & WorkBuddy live on GSA.
-      if (tableExists(db, 'governance_signal_admissions')) {
-        approvedLast7d = readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM governance_signal_admissions
-           WHERE decision = 'inbox_approved'
-             AND COALESCE(updated_at, created_at) >= ?`,
-          [sinceIso],
-        );
-        dismissedLast7d += readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM governance_signal_admissions
-           WHERE decision = 'inbox_dismissed'
-             AND COALESCE(updated_at, created_at) >= ?`,
-          [sinceIso],
-        );
-        acknowledgedLast7d += readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM governance_signal_admissions
-           WHERE decision = 'acknowledged_observation'
-             AND COALESCE(updated_at, created_at) >= ?`,
-          [sinceIso],
-        );
-        sourceRevokedLast7d += readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM governance_signal_admissions
-           WHERE decision = 'source_revoked'
-             AND COALESCE(updated_at, created_at) >= ?`,
-          [sinceIso],
-        );
-      }
+    // PRI-1347 signal-detection health: the confirmation queue is the durable
+    // buffer that replaced silent drops. Same exclusion filter as the consumer
+    // (listPendingSignalConfirmations) so the count never disagrees with what
+    // the observer would actually pull.
+    signalQueuePending = readCount({
+      table: 'signal_confirmations',
+      sql: `SELECT COUNT(*) AS n
+       FROM signal_confirmations
+       WHERE status = 'pending'
+         AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))`,
+      params: [],
+      coverageStart: null,
+    });
+    signalQueueAbandonedLast7d = readCount(windowed(
+      'signal_confirmations',
+      'SELECT COUNT(*) AS n FROM signal_confirmations WHERE status = \'abandoned\' AND COALESCE(resolved_at, created_at) >= ?',
+      [sinceIso],
+    ));
 
-      // OpenClaw dismiss / acknowledge / revoke live on `signal_confirmations`
-      // without creating GSA markers, so summing here has zero overlap with GSA.
-      if (tableExists(db, 'signal_confirmations')) {
-        dismissedLast7d += readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM signal_confirmations
-           WHERE resolution = 'inbox_dismissed'
-             AND COALESCE(resolved_at, created_at) >= ?`,
-          [sinceIso],
-        );
-        acknowledgedLast7d += readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM signal_confirmations
-           WHERE resolution = 'acknowledged_observation'
-             AND COALESCE(resolved_at, created_at) >= ?`,
-          [sinceIso],
-        );
-        sourceRevokedLast7d += readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM signal_confirmations
-           WHERE resolution = 'source_revoked'
-             AND COALESCE(resolved_at, created_at) >= ?`,
-          [sinceIso],
-        );
+    // The inbox reader SKIPS a source whose table is absent instead of failing,
+    // so "every source present" is the inbox metric's own precondition. Which
+    // sources exist is decided here, while the store is open (SPEC §7.1: a
+    // missing source must never read as a confirmed zero).
+    if (db !== null) {
+      const missingSources: string[] = [];
+      if (!tableExists(db, 'governance_signal_admissions')) missingSources.push('governance_signal_admissions');
+      if (!tableExists(db, 'signal_confirmations')) missingSources.push('signal_confirmations');
+      if (missingSources.length > 0) inboxSourceMissing = missingSources.join(',');
+    }
+  } finally {
+    if (db !== null) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
       }
+    }
+  }
 
-      if (tableExists(db, 'pain_events')) {
-        painEventsLast7d = readCount(
-          db,
-          'SELECT COUNT(*) AS n FROM pain_events WHERE created_at >= ?',
-          [sinceIso],
-        );
-      }
-
-      // PRI-1347 signal-detection health: the confirmation queue is the
-      // durable buffer that replaced silent drops. Its depth answers "is
-      // Owner speech waiting unheard", its abandoned tail answers "did the
-      // system give up on anything" — the two numbers behind the hard rule.
-      // Same exclusion filter as the consumer (listPendingSignalConfirmations)
-      // so the count never disagrees with what the observer would actually pull.
-      if (tableExists(db, 'signal_confirmations')) {
-        signalQueuePending = readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM signal_confirmations
-           WHERE status = 'pending'
-             AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))`,
-          [],
-        );
-        signalQueueAbandonedLast7d = readCount(
-          db,
-          `SELECT COUNT(*) AS n
-           FROM signal_confirmations
-           WHERE status = 'abandoned'
-             AND COALESCE(resolved_at, created_at) >= ?`,
-          [sinceIso],
-        );
-      }
-    } catch {
-      trajectoryDbReadable = false;
-      degradationReason = 'trajectory_db_unreadable';
-    } finally {
-      if (db !== null) {
-        try {
-          db.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+  // The inbox is read from the same store. Its reader reports "no candidates"
+  // both when a source is absent and when it cannot be opened, so the store's
+  // own state decides: nothing recorded, or unknown — never a fabricated zero.
+  let activeInbox: FlowMetric;
+  if (storeMetric !== null && storeMetric.status === 'unavailable') {
+    activeInbox = unavailableMetric(asOf, storeMetric.reason ?? 'trajectory_db_unreadable');
+  } else if (storeMetric === null && inboxSourceMissing !== null) {
+    // A readable store that lacks an inbox source table. The reader skips that
+    // source, so what it returns is exactly the candidates of the sources that
+    // REMAIN: a lower bound on the inbox — never "confirmed no candidates", and
+    // never "nothing known" either (SPEC §7.1: a missing source must not read
+    // as zero, and a readable source must not be thrown away with it).
+    try {
+      const remaining = listPainInboxItems({ workspaceDir, now }).items.length;
+      activeInbox = {
+        value: null, status: 'unavailable', reason: `pain_inbox_source_missing:${inboxSourceMissing}`,
+        asOf, lastVerifiedAt: null, coverageStart: null, knownLowerBound: remaining,
+      };
+    } catch (error) {
+      activeInbox = unavailableMetric(asOf, `pain_inbox_source_missing:${inboxSourceMissing};pain_inbox_unreadable:${failureCode(error)}`);
+    }
+  } else {
+    try {
+      const items = listPainInboxItems({ workspaceDir, now }).items.length;
+      activeInbox = storeMetric !== null
+        ? emptyMetric(asOf, storeMetric.reason ?? 'trajectory_db_missing')
+        : knownMetric(items, asOf, null);
+    } catch (error) {
+      activeInbox = unavailableMetric(asOf, `pain_inbox_unreadable:${failureCode(error)}`);
     }
   }
 
@@ -393,36 +466,47 @@ export function computeIngestionFlowStatus(
   // files — a failure degrades their own field to null, never the response.
   const refusalRead = readPainSubmissionRefusals(workspaceDir);
   const health = readSignalHealth(join(workspaceDir, '.state'));
+
+  const totalUserTurns = sumMetrics(asOf, sinceIso, [openclawTurns, codexTurns, workbuddyTurns]);
+  const metrics: IngestionFlowMetrics = {
+    windowDays: WINDOW_DAYS,
+    sinceIso,
+    userTurns: { openclaw: openclawTurns, codex: codexTurns, workbuddy: workbuddyTurns },
+    totalUserTurns,
+    activeInbox,
+    approvedLast7d,
+    dismissedLast7d,
+    acknowledgedLast7d,
+    sourceRevokedLast7d,
+    painEventsLast7d,
+    signalQueuePending,
+    signalQueueAbandonedLast7d,
+  };
+
+  // The total is derived from the per-host metrics and would only repeat
+  // their reasons, so it does not add its own.
+  const unreadableReasons = [
+    ...new Set([
+      openclawTurns, codexTurns, workbuddyTurns, activeInbox, approvedLast7d, dismissedLast7d,
+      acknowledgedLast7d, sourceRevokedLast7d, painEventsLast7d, signalQueuePending, signalQueueAbandonedLast7d,
+    ].flatMap((metric) => (metric.status === 'unavailable' && metric.reason !== null ? [metric.reason] : []))),
+  ];
+  const stuckUnreadable = stuckPainRead.status === 'unreadable';
+  const degradationReasons = [...unreadableReasons, ...(stuckUnreadable ? ['state_db_unreadable'] : [])];
   return {
-    generatedAt,
+    generatedAt: asOf,
     trajectoryDbPresent,
     trajectoryDbReadable: trajectoryDbPresent ? trajectoryDbReadable : false,
-    degraded: degradationReason !== undefined || stuckPainRead.status === 'unreadable',
-    ...(degradationReason !== undefined || stuckPainRead.status === 'unreadable'
-      ? {
-        degradationReason: [
-          ...(degradationReason !== undefined ? [degradationReason] : []),
-          ...(stuckPainRead.status === 'unreadable' ? ['state_db_unreadable'] : []),
-        ].join(';'),
-      }
-      : {}),
-    hasConfirmableCandidates: activeInboxCount > 0,
-    counts: {
-      windowDays: WINDOW_DAYS,
-      sinceIso,
-      totalUserTurns: openclawTurns + codexTurns + workbuddyTurns,
-      userTurnsByHost: {
-        openclaw: openclawTurns,
-        codex: codexTurns,
-        workbuddy: workbuddyTurns,
-      },
-      activeInboxCount,
-      approvedLast7d,
-      dismissedLast7d,
-      acknowledgedLast7d,
-      sourceRevokedLast7d,
-      painEventsLast7d,
-    },
+    degraded: degradationReasons.length > 0,
+    ...(degradationReasons.length > 0 ? { degradationReason: degradationReasons.join(';') } : {}),
+    // null when the inbox could not be read; an empty store has no candidates;
+    // a lower bound above zero proves candidates even when a source is missing.
+    hasConfirmableCandidates: activeInbox.value !== null
+      ? activeInbox.value > 0
+      : activeInbox.status === 'empty'
+        ? false
+        : activeInbox.knownLowerBound !== null && activeInbox.knownLowerBound > 0 ? true : null,
+    metrics,
     perception,
     stuckPains: stuckPainRead.status === 'ok' ? stuckPainRead.items : [],
     submissionRefusals: refusalRead.status === 'ok'
@@ -443,8 +527,6 @@ export function computeIngestionFlowStatus(
         stage2DiscoverySkipped: health.stage2DiscoverySkipped,
       }
       : null,
-    signalQueuePending,
-    signalQueueAbandonedLast7d,
   };
 }
 
