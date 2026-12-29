@@ -2416,6 +2416,7 @@
       },
       "toast": {
         "draftCreated": "草稿已本地保存",
+        "draftCreatedInWorkspace": "草稿已保存到工作区 {{workspace}}",
         "draftDeleted": "草稿已删除",
         "markdownCopied": "Markdown 已复制到剪贴板",
         "emailCopied": "邮件文本已复制到剪贴板",
@@ -4337,6 +4338,30 @@
     }
   },
   "components": {
+    "consoleTarget": {
+      "probing": "正在确认这个控制台可以服务哪些工作区…",
+      "failedTitle": "无法读取工作区清单",
+      "retry": "重试",
+      "chooseTitle": "选择要管理的工作区",
+      "chooseIntro": "这个控制台服务同一安装下的多个工作区。选一个进入；之后可以在左侧随时切换。",
+      "switchIntro": "选择要切换到的工作区。",
+      "deepLinkUnknown": "链接指向的工作区已不在当前可服务的清单里。请重新选取。",
+      "deepLinkUnreadable": "链接指向的工作区「{{name}}」现在不可读取。请重新选取。",
+      "noneReadable": "当前没有可读取的工作区。下面列出了发现到的目录和各自不可读的原因。",
+      "staleNote": "清单可能是过期的：上一次重新核实失败，显示的是此前核实过的结果。",
+      "unavailableNote": "工作区清单暂不可用。",
+      "listLabel": "工作区",
+      "enterTarget": "进入工作区 {{name}}",
+      "unreadable": "不可读取",
+      "refresh": "刷新清单",
+      "switchTarget": "切换工作区",
+      "hostsLabel": "宿主：{{hosts}}",
+      "hosts": {
+        "openclaw": "OpenClaw",
+        "codex": "Codex",
+        "workbuddy": "WorkBuddy"
+      }
+    },
     "statePanel": {
       "technical": "技术详情",
       "unreachableTitle": "无法连接工作台",

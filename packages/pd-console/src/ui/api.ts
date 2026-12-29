@@ -289,6 +289,7 @@ async function editApproval(
 async function createFeedbackReport(
   input: unknown,
   diagnostics: unknown,
+  headers?: Record<string, string>,
 ): Promise<ApiResponse<FeedbackReportData>> {
   // Ensure diagnostics is always present in the serialized body — when
   // undefined, JSON.stringify drops the field entirely, leaving the server
@@ -298,6 +299,7 @@ async function createFeedbackReport(
   // the server's collectDiagnostics records `unavailableReason` for each field.
   return request<FeedbackReportData>('/api/feedback/reports', {
     method: 'POST',
+    headers,
     body: JSON.stringify({ input, diagnostics: diagnostics ?? {} }),
   }, validateFeedbackReport);
 }
@@ -354,8 +356,8 @@ async function markFeedbackReportSent(
 
 // ── Config / Control Center API (PRI-303, PRI-309) ───────────────────────────
 
-async function fetchConfigSummary(): Promise<ApiResponse<ConfigSummaryData>> {
-  return request<ConfigSummaryData>('/api/config/summary', undefined, validateConfigSummary);
+async function fetchConfigSummary(headers?: Record<string, string>): Promise<ApiResponse<ConfigSummaryData>> {
+  return request<ConfigSummaryData>('/api/config/summary', { headers }, validateConfigSummary);
 }
 
 async function fetchConfigCatalog(): Promise<ApiResponse<ConfigCatalogData>> {

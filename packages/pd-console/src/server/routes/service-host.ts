@@ -57,8 +57,12 @@ function isOneOf<T extends string>(value: unknown, allowed: readonly T[]): value
  * Location of the first field the Console cannot verify, or null when every
  * binding row can be trusted as written. Absence is never read as a value:
  * an unstamped non-empty list is refused rather than shown as current.
+ *
+ * Exported for the target catalog (SPEC §4.1/§4.2): a workspace becomes a
+ * Console target only through a document this function accepted — one
+ * verification, two readers.
  */
-function findStatusViolation(document: unknown): string | null {
+export function findStatusViolation(document: unknown): string | null {
   if (!isRecord(document)) return '$';
   if (document.schemaVersion !== STATUS_SCHEMA_VERSION) return 'schemaVersion';
   if (!Array.isArray(document.workspaces)) return 'workspaces';

@@ -4,6 +4,8 @@
  */
 import type { ApiResponse } from '../types.js';
 import { validateErrorResponse, validateHeaders } from './utils/validators.js';
+import { TARGET_PROBLEM_CODES } from './utils/console-target.js';
+import { currentTargetHeaders, isTargetAddressable, notifyTargetProblem } from './utils/console-target-store.js';
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -43,7 +45,13 @@ export async function request<T = unknown>(
   options?: RequestInit,
   validate?: (value: unknown) => T | null,
 ): Promise<ApiResponse<T>> {
+  // Which workspace this request is for. An aggregate Console answers a
+  // business request only for the target it names (SPEC-PD-MULTI-HOST-
+  // GOVERNANCE-CONSOLE-001 §4.2); a single-workspace instance addresses
+  // nothing, exactly as before. A caller's own header always wins.
+  const targetHeaders = currentTargetHeaders(path);
   const headers: Record<string, string> = {
+    ...(Object.keys(targetHeaders).length > 0 ? targetHeaders : {}),
     "Content-Type": "application/json",
   };
 
@@ -85,6 +93,11 @@ export async function request<T = unknown>(
         }
       } catch {
         // ignore parse errors
+      }
+      // A refusal about the target is also the shell's business: it re-samples
+      // the catalog so the next request is prepared against what is true now.
+      if (errorCode !== undefined && TARGET_PROBLEM_CODES.has(errorCode) && isTargetAddressable(path)) {
+        notifyTargetProblem(errorCode);
       }
       return { success: false, error: errorMessage, code: errorCode, reason, nextAction, status: response.status };
     }

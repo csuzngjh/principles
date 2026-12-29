@@ -2,6 +2,7 @@
 import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { resolveApplyFullTimeoutMs, resolveCheckTimeoutMs } from './update-timeout.js';
 import {
@@ -27,7 +28,17 @@ import {
 import { handleFailedTasksRoute, disposeFailedTasksModels } from './routes/failed-tasks.js';
 import { handlePipelineHealthRoute, disposePipelineHealthModels } from './routes/pipeline-health.js';
 import { handleDiagnosticianRoute } from './routes/diagnostician.js';
-import { handleServiceHostRoute } from './routes/service-host.js';
+import { handleServiceHostRoute, createCliServiceHostStatusRuntime } from './routes/service-host.js';
+import { handleConsoleTargetsRoute } from './routes/console-targets.js';
+import {
+  chooseAggregateAnchor,
+  consoleInstanceId,
+  createTargetCatalogManager,
+  readTargetRequest,
+  resolveRequestTarget,
+  type ConsoleScopeMode,
+  type TargetCatalogManager,
+} from './console-targets.js';
 import { handleApprovalsRoute, disposeApprovalsModels } from './routes/approvals.js';
 import { handleHealthRoute, handleIngestionHealthRoute, disposeHealthModels } from './routes/health.js';
 import { handlePrinciplesRoute, handleCorePrinciplesRoute, disposePrinciplesModels } from './routes/principles.js';
@@ -57,7 +68,7 @@ import { handlePainInboxRoute } from './routes/pain-inbox.js';
 import { handleIngestionFlowStatusRoute } from './routes/ingestion-flow-status.js';
 import { handlePrincipleUsageRoute } from './routes/principle-usage.js';
 import { sendJson, sendNotFound, sendError } from './utils/response.js';
-import { activeReleaseRecordPath, getInstallLayoutPathsFromPdHome } from '@principles/install-layout';
+import { activeReleaseRecordPath, CONSOLE_AGGREGATION_PROTOCOL_VERSION, deriveInstallationId, getInstallLayoutPathsFromPdHome, processOwnerScope } from '@principles/install-layout';
 import {
   consoleIdentityUrl,
   decideReleaseHandoverWatch,
@@ -96,12 +107,62 @@ function computeWebRoot(dir: string): string {
 }
 const WEB_ROOT = computeWebRoot(__dirname);
 
+/** The version of THIS console build — the package the running code was shipped in. */
+const CONSOLE_BUILD_VERSION: string = (() => {
+  try {
+    // dist/server/index.js → package root; dev (src/server) resolves the same file.
+    const manifest: unknown = createRequire(import.meta.url)('../../package.json');
+    const version = typeof manifest === 'object' && manifest !== null ? Reflect.get(manifest, 'version') : undefined;
+    return typeof version === 'string' ? version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+})();
+
+/**
+ * Identity of THIS console process across its whole lifetime (SPEC §4.0): the
+ * launcher uses it to tell "the instance I probed" from "another process that
+ * took the port since", and never to confuse a rebuilt process with a reused
+ * one. Computed once — a value derived per request would change under the
+ * launcher.
+ */
+const CONSOLE_INSTANCE_ID: string = consoleInstanceId();
+
+/**
+ * The OS account this process runs as, read once at boot. It is an instance
+ * fact like the pid: a value sampled per request could differ within one
+ * process lifetime for no reason the launcher could act on.
+ */
+const CONSOLE_OWNER_SCOPE: string = processOwnerScope();
+
+/** How often an aggregate instance re-samples its targets (SPEC §4.1: bounded, derived, never per request). */
+const TARGET_CATALOG_REFRESH_INTERVAL_MS = 30_000;
+
 // ── CLI arg parsing ──────────────────────────────────────────────────────────────────────
 
 interface ServerOptions {
-  workspace: string;
+  /**
+   * The workspace the instance is anchored at. `null` in one case only: an
+   * aggregate instance that was opened without a workspace names none here,
+   * and `main()` anchors it at a verified target before anything is served.
+   */
+  workspace: string | null;
   port: number;
   host: string;
+  /**
+   * `single` (default): the instance serves its bound workspace only — the
+   * behavior every isolated, dev and test instance keeps. `aggregate`: it also
+   * serves every governance workspace this installation bound to a host,
+   * addressed per request by opaque target (SPEC §4.0/§4.2).
+   */
+  scope: ConsoleScopeMode;
+}
+
+function parseScope(value: string | undefined): ConsoleScopeMode {
+  if (value === 'aggregate') return 'aggregate';
+  if (value === undefined || value === 'single') return 'single';
+  console.error('Invalid --scope: ' + value + '. Must be single or aggregate.');
+  process.exit(1);
 }
 
 function resolveWorkspaceDir(argv: string[]): string {
@@ -144,13 +205,36 @@ function resolveWorkspaceDir(argv: string[]): string {
   return process.cwd();
 }
 
+/**
+ * The workspace named on the command line, or none. A blank value is no
+ * value: a launcher that has no workspace to name passes no flag at all, and
+ * `--workspace ""` must never mean "the working directory".
+ */
+function resolveExplicitWorkspace(argv: string[]): string | null {
+  const args = argv.slice(2);
+
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--workspace' && i + 1 < args.length) {
+      const next = args[i + 1];
+      if (next === undefined || next.trim().length === 0) return null;
+      const explicitWorkspace = path.resolve(next);
+      if (!fs.existsSync(explicitWorkspace)) {
+        console.error('Workspace directory does not exist: ' + explicitWorkspace);
+        process.exit(1);
+      }
+      return explicitWorkspace;
+    }
+  }
+  return null;
+}
+
 function parseArgs(argv: string[], mode: 'production' | 'experiment' = 'production'): ServerOptions {
   const args = argv.slice(2);
-  let workspace = resolveWorkspaceDir(argv);
   // PRI-872 §3: production keeps 3100; an experiment instance defaults to
   // 13100 so a bare dev start cannot grab the production port. --port wins.
   let port = defaultConsolePort(mode);
   let host = '127.0.0.1';
+  let scope: ConsoleScopeMode = 'single';
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--port' && i + 1 < args.length) {
@@ -170,10 +254,22 @@ function parseArgs(argv: string[], mode: 'production' | 'experiment' = 'producti
         host = next;
         i++;
       }
+    } else if (args[i] === '--scope' && i + 1 < args.length) {
+      scope = parseScope(args[i + 1]);
+      i++;
     }
   }
 
-  return { workspace, port, host };
+  // The aggregate scope is how the installation's entry opens its Console,
+  // and that entry often names no workspace at all: the instance then takes
+  // the first workspace it can verify as its anchor (see `main()`). It must
+  // NOT fall back to a registered directory or to the working directory —
+  // the anchor receives writes (the update history) and so has to be a
+  // workspace this installation actually bound. Every other start keeps the
+  // resolution it always had: explicit, then the registered, then the cwd.
+  const workspace = scope === 'aggregate' ? resolveExplicitWorkspace(argv) : resolveWorkspaceDir(argv);
+
+  return { workspace, port, host, scope };
 }
 
 /**
@@ -326,39 +422,73 @@ function asyncHandler(fn: AsyncRouteHandler, timeoutMs: number = REQUEST_TIMEOUT
 
 // ── Application services ─────────────────────────────────────────────────
 
-interface AppServices {
+/**
+ * What every route reads from a workspace's own PD config. Resolved per
+ * request in the aggregate scope, so that an addressed target's flags and
+ * feedback settings govern its requests — never the startup workspace's.
+ */
+interface WorkspaceContext {
+  feedbackFlags: Record<string, { enabled: boolean }>;
+  maintainerEmail: string;
+  channelConfig: FeedbackChannelConfig;
+}
+
+interface AppServices extends WorkspaceContext {
   /** Optional isolated reader for a bounded, local preview. Decisions always use the workspace store. */
   readBrief?: Parameters<typeof handleApprovalsRoute>[5];
   workspaceDir: string;
   configStore: WorkspaceConfigStore;
   workspaceService: WorkspaceService;
-  feedbackFlags: Record<string, { enabled: boolean }>;
-  maintainerEmail: string;
-  feedbackChannelConfig: FeedbackChannelConfig;
+  /** `single` unless the launcher asked for the aggregate scope (SPEC §4.0). */
+  scopeMode: ConsoleScopeMode;
+  /** The installation this process belongs to, derived from its PD home. */
+  installationId: string;
+  /** Present in aggregate scope: the verified targets requests may be dispatched to. */
+  targetCatalog: TargetCatalogManager | null;
 }
 
-export async function initServices(workspaceDir: string): Promise<AppServices> {
-  const configStore = new WorkspaceConfigStore();
-  const workspaceService = new WorkspaceService(configStore);
+export interface InitServicesOptions {
+  readonly scopeMode?: ConsoleScopeMode;
+  /** How the installation id is derived; the default reads this process's PD home. */
+  readonly installationId?: string;
+  /**
+   * The target list an aggregate instance serves. `main()` creates it before
+   * the workspace is even known (the anchor comes out of its first sample)
+   * and hands it here; when absent, the aggregate creates its own.
+   */
+  readonly targetCatalog?: TargetCatalogManager;
+}
 
+function readWorkspaceContext(workspaceDir: string): WorkspaceContext {
   const configResult = loadPdConfig(workspaceDir);
   const pdFlags = computeFlagsFromLoadResult(configResult);
   // SPEC v0.8 §9.4 (L3): OpenClaw auto-execution flag, reported as a
   // configuration fact on the backlog page. Default on; the console never
   // executes it (L3 runs inside the OpenClaw service).
   const openclawDiagnosticianConsumerEnabled = pdFlags.flags.openclaw_diagnostician_consumer?.enabled ?? true;
-  const feedbackFlags: Record<string, { enabled: boolean }> = {
-    openclaw_diagnostician_consumer: { enabled: openclawDiagnosticianConsumerEnabled },
-  };
   if (!configResult.ok) {
     console.warn('[pd-console] PD config loading failed (using defaults):', configResult.errors.map(e => e.reason).join('; '));
   }
+  return {
+    feedbackFlags: {
+      openclaw_diagnostician_consumer: { enabled: openclawDiagnosticianConsumerEnabled },
+    },
+    // Read feedback.maintainer_email from .pd/config.yaml. Falls back to a
+    // placeholder (maintainer@example.com) when absent; UI/email channel honours
+    // that default at the channel-level (not here). Used to build mailto: URLs in
+    // feedback reports so the owner can open a pre-filled email directly.
+    maintainerEmail: getFeedbackMaintainerEmail(workspaceDir),
+    // Read the feedback submit-channel parameters (ingest_url / ingest_token /
+    // github_repo / github_proxy). Presence of a key enables its channel.
+    channelConfig: getFeedbackChannelConfig(workspaceDir),
+  };
+}
 
-  // Read feedback.maintainer_email from .pd/config.yaml. Falls back to a
-  // placeholder (maintainer@example.com) when absent; UI/email channel honours
-  // that default at the channel-level (not here). Used to build mailto: URLs in
-  // feedback reports so the owner can open a pre-filled email directly.
-  const maintainerEmail = getFeedbackMaintainerEmail(workspaceDir);
+export async function initServices(workspaceDir: string, options: InitServicesOptions = {}): Promise<AppServices> {
+  const configStore = new WorkspaceConfigStore();
+  const workspaceService = new WorkspaceService(configStore);
+  const scopeMode = options.scopeMode ?? 'single';
+  const context = readWorkspaceContext(workspaceDir);
 
   // PRI-853 (SPEC §12.1): an update carried by the detached bootstrap executor
   // may reach a terminal state after its initiating Console died — derive the
@@ -370,17 +500,17 @@ export async function initServices(workspaceDir: string): Promise<AppServices> {
     console.warn('[pd-console] update history reconciliation skipped:', error instanceof Error ? error.message : error);
   }
 
-  // Read the feedback submit-channel parameters (ingest_url / ingest_token /
-  // github_repo / github_proxy). Presence of a key enables its channel.
-  const feedbackChannelConfig = getFeedbackChannelConfig(workspaceDir);
-
+  const installationId = options.installationId ?? deriveInstallationId(getPdHome().pdHome);
   return {
     workspaceDir,
     configStore,
     workspaceService,
-    feedbackFlags,
-    maintainerEmail,
-    feedbackChannelConfig,
+    ...context,
+    scopeMode,
+    installationId,
+    targetCatalog: scopeMode === 'aggregate'
+      ? options.targetCatalog ?? createTargetCatalogManager(createCliServiceHostStatusRuntime(), installationId)
+      : null,
   };
 }
 
@@ -450,13 +580,53 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // both spellings reach the exact same handler branch by construction.
       const routePath = urlPath.startsWith('/api/v1/') ? `/api/${urlPath.slice('/api/v1/'.length)}` : urlPath;
 
+      // The Console's own target list (SPEC §4.0/§4.1): instance-level, so it
+      // is answered here and is itself never dispatched to a target.
+      if (routePath === '/api/console/targets' || routePath === '/api/console/targets/refresh') {
+        const catalog = services.targetCatalog;
+        if (catalog === null) {
+          sendError(res, 404, 'not_found', 'This Console instance serves one workspace; it has no target list.');
+          return;
+        }
+        asyncHandler(() => handleConsoleTargetsRoute(req, res, { subPath: routePath.slice('/api/console'.length), catalog }))(req, res);
+        return;
+      }
+
+      // Request-level target dispatch (SPEC §4.2): which directory every route
+      // below is served against. Resolved ONCE, here, from the verified
+      // catalog — before any handler runs, so every refusal happens before any
+      // mutation. Without a target it is the primary workspace, which is
+      // exactly the single-workspace behavior; the process-global workspace is
+      // never changed.
+      const targetResolution = resolveRequestTarget({
+        request: readTargetRequest(req),
+        routePath,
+        mutating: req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE',
+        scopeMode: services.scopeMode,
+        primaryWorkspaceDir: services.workspaceDir,
+        catalog: services.targetCatalog?.current(),
+      });
+      if (!targetResolution.ok) {
+        sendError(res, targetResolution.status, targetResolution.error, targetResolution.message, {
+          nextAction: targetResolution.nextAction,
+          ...(targetResolution.details ?? {}),
+        });
+        return;
+      }
+      const { workspaceDir } = targetResolution;
+      // The workspace that answers also supplies the config its routes read.
+      // In the aggregate scope that is the addressed target's, read here per
+      // request — the startup workspace's flags and feedback settings must
+      // not leak into another target's answer.
+      const context: WorkspaceContext = services.scopeMode === 'aggregate' ? readWorkspaceContext(workspaceDir) : services;
+
       // GET /api/feedback/submit/channels — submit-ladder probe
       if (routePath === '/api/feedback/submit/channels') {
         asyncHandler(() => handleFeedbackChannelsRoute(req, res, {
-          workspaceDir: services.workspaceDir,
-          channelConfig: services.feedbackChannelConfig,
-          featureFlags: services.feedbackFlags,
-          maintainerEmail: services.maintainerEmail,
+          workspaceDir,
+          channelConfig: context.channelConfig,
+          featureFlags: context.feedbackFlags,
+          maintainerEmail: context.maintainerEmail,
         }))(req, res);
         return;
       }
@@ -465,7 +635,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // POST /api/feedback/reports/:id/submit
       if (routePath === '/api/feedback/reports' || routePath.startsWith('/api/feedback/reports/')) {
         const subPath = routePath.slice('/api/feedback/reports'.length);
-        asyncHandler(() => handleFeedbackReportsRoute(req, res, { workspaceDir: services.workspaceDir, subPath, featureFlags: services.feedbackFlags, maintainerEmail: services.maintainerEmail, channelConfig: services.feedbackChannelConfig }))(req, res);
+        asyncHandler(() => handleFeedbackReportsRoute(req, res, { workspaceDir, subPath, featureFlags: context.feedbackFlags, maintainerEmail: context.maintainerEmail, channelConfig: context.channelConfig }))(req, res);
         return;
       }
 
@@ -474,7 +644,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // diagnosis in-process; see routes/diagnostician.ts.
       if (routePath === '/api/diagnostician' || routePath.startsWith('/api/diagnostician/')) {
         const subPath = routePath.slice('/api/diagnostician'.length);
-        asyncHandler(() => handleDiagnosticianRoute(req, res, { workspaceDir: services.workspaceDir, subPath, featureFlags: services.feedbackFlags }))(req, res);
+        asyncHandler(() => handleDiagnosticianRoute(req, res, { workspaceDir, subPath, featureFlags: context.feedbackFlags }))(req, res);
         return;
       }
 
@@ -492,27 +662,27 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // pipeline metrics (queue/latency/reliability/provider) derived from
       // state.db. Registered before the failed-tasks mount (different prefix).
       if (routePath === '/api/pipeline-health') {
-        asyncHandler(() => handlePipelineHealthRoute(req, res, { workspaceDir: services.workspaceDir, featureFlags: services.feedbackFlags }))(req, res);
+        asyncHandler(() => handlePipelineHealthRoute(req, res, { workspaceDir, featureFlags: context.feedbackFlags }))(req, res);
         return;
       }
 
       // Task 9: GET /api/failed-tasks, /api/failed-tasks/:id
       if (routePath === '/api/failed-tasks' || routePath.startsWith('/api/failed-tasks/')) {
         const subPath = routePath.slice('/api/failed-tasks'.length);
-        asyncHandler(() => handleFailedTasksRoute(req, res, { workspaceDir: services.workspaceDir, subPath, featureFlags: services.feedbackFlags }))(req, res);
+        asyncHandler(() => handleFailedTasksRoute(req, res, { workspaceDir, subPath, featureFlags: context.feedbackFlags }))(req, res);
         return;
       }
 
       // PRI-533: GET /api/receipts/counts, /api/receipts/principles/:id
       if (routePath === '/api/receipts' || routePath.startsWith('/api/receipts/')) {
         const subPath = routePath.slice('/api/receipts'.length);
-        asyncHandler(() => handleReceiptsRoute(req, res, services.workspaceDir, subPath))(req, res);
+        asyncHandler(() => handleReceiptsRoute(req, res, workspaceDir, subPath))(req, res);
         return;
       }
 
       // GET /api/approvals/grouped (MUST be before approvals catch-all)
       if (routePath === '/api/approvals/grouped') {
-        asyncHandler(() => handleApprovalsGroupedRoute(req, res, services.workspaceDir))(req, res);
+        asyncHandler(() => handleApprovalsGroupedRoute(req, res, workspaceDir))(req, res);
         return;
       }
 
@@ -524,7 +694,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const approvalsIdentity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
         const approvalsOwner = approvalsIdentity.ownerId !== null && approvalsIdentity.credentialId !== null
           ? { ownerId: approvalsIdentity.ownerId, credentialId: approvalsIdentity.credentialId } : null;
-        asyncHandler(() => handleApprovalsRoute(req, res, services.workspaceDir, subPath, approvalsOwner, services.readBrief))(req, res);
+        asyncHandler(() => handleApprovalsRoute(req, res, workspaceDir, subPath, approvalsOwner, services.readBrief))(req, res);
         return;
       }
 
@@ -544,21 +714,21 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       if (routePath === '/api/principles' || routePath.startsWith('/api/principles/')) {
         const subPath = routePath.slice('/api/principles'.length);
         if (subPath === '/owner-decision-inbox') {
-          asyncHandler(() => handleOwnerDecisionInboxRoute({ req, res, workspaceDir: services.workspaceDir, featureFlags: services.feedbackFlags, now: () => new Date().toISOString() }))(req, res);
+          asyncHandler(() => handleOwnerDecisionInboxRoute({ req, res, workspaceDir, featureFlags: context.feedbackFlags, now: () => new Date().toISOString() }))(req, res);
           return;
         }
         if (subPath === '/owner-decision-library') {
-          asyncHandler(() => handleOwnerDecisionLibraryRoute({ req, res, workspaceDir: services.workspaceDir, featureFlags: services.feedbackFlags, now: () => new Date().toISOString() }))(req, res);
+          asyncHandler(() => handleOwnerDecisionLibraryRoute({ req, res, workspaceDir, featureFlags: context.feedbackFlags, now: () => new Date().toISOString() }))(req, res);
           return;
         }
         const ownerDecisionHandled = parseOwnerDecisionViewSubPath(subPath) !== null;
         if (ownerDecisionHandled) {
           asyncHandler(async () => {
-            await handleOwnerDecisionViewRoute({ req, res, workspaceDir: services.workspaceDir, featureFlags: services.feedbackFlags, now: () => new Date().toISOString(), subPath });
+            await handleOwnerDecisionViewRoute({ req, res, workspaceDir, featureFlags: context.feedbackFlags, now: () => new Date().toISOString(), subPath });
           })(req, res);
           return;
         }
-        asyncHandler(() => handlePrinciplesRoute({ req, res, workspaceDir: services.workspaceDir, subPath, featureFlags: services.feedbackFlags }))(req, res);
+        asyncHandler(() => handlePrinciplesRoute({ req, res, workspaceDir, subPath, featureFlags: context.feedbackFlags }))(req, res);
         return;
       }
 
@@ -574,13 +744,13 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // Exact match BEFORE the /api/update/history branch and the update
       // catch-all; keep arrives as ?keep=<int>, default 5.
       if (routePath === '/api/update/history/prune') {
-        asyncHandler(() => handleUpdateHistoryPruneRoute(req, res, services.workspaceDir))(req, res);
+        asyncHandler(() => handleUpdateHistoryPruneRoute(req, res, workspaceDir))(req, res);
         return;
       }
 
       // GET /api/update/history (MUST be before update catch-all)
       if (routePath === '/api/update/history') {
-        asyncHandler(() => handleUpdateHistoryRoute(req, res, services.workspaceDir, ''))(req, res);
+        asyncHandler(() => handleUpdateHistoryRoute(req, res, workspaceDir, ''))(req, res);
         return;
       }
 
@@ -606,7 +776,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
           : isCheck ? UPDATE_CHECK_TIMEOUT_MS
           : undefined;
         asyncHandler(
-          () => handleUpdateRoute(req, res, services.workspaceDir, subPath),
+          () => handleUpdateRoute(req, res, workspaceDir, subPath),
           timeout,
         )(req, res);
         return;
@@ -617,7 +787,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       if (routePath === '/api/config' || routePath.startsWith('/api/config/')) {
         const subPath = routePath.slice('/api/config'.length);
         asyncHandler(
-          () => handleConfigRoute(req, res, { workspaceDir: services.workspaceDir, subPath }),
+          () => handleConfigRoute(req, res, { workspaceDir, subPath }),
           subPath === '/connection-test' ? CONNECTION_PROBE_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
         )(req, res);
         return;
@@ -627,7 +797,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       if (routePath === '/api/pain-inbox' || routePath.startsWith('/api/pain-inbox/')) {
         const subPath = routePath.slice('/api/pain-inbox'.length);
         asyncHandler(
-          () => handlePainInboxRoute(req, res, { workspaceDir: services.workspaceDir, subPath }),
+          () => handlePainInboxRoute(req, res, { workspaceDir, subPath }),
           REQUEST_TIMEOUT_MS,
         )(req, res);
         return;
@@ -636,7 +806,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R3: Pain perception 7d flow status
       if (routePath === '/api/ingestion/flow-status') {
         asyncHandler(
-          () => Promise.resolve(handleIngestionFlowStatusRoute(req, res, { workspaceDir: services.workspaceDir })),
+          () => Promise.resolve(handleIngestionFlowStatusRoute(req, res, { workspaceDir: workspaceDir })),
           REQUEST_TIMEOUT_MS,
         )(req, res);
         return;
@@ -645,7 +815,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // PRI-1371 (Pain B2): per-host principle usage + collection breakpoints
       if (routePath === '/api/ingestion/principle-usage') {
         asyncHandler(
-          () => Promise.resolve(handlePrincipleUsageRoute(req, res, { workspaceDir: services.workspaceDir })),
+          () => Promise.resolve(handlePrincipleUsageRoute(req, res, { workspaceDir: workspaceDir })),
           REQUEST_TIMEOUT_MS,
         )(req, res);
         return;
@@ -654,7 +824,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // CR8: GET /api/lifecycle/principles/:principleId
       if (routePath.startsWith('/api/lifecycle')) {
         const subPath = routePath.slice('/api/lifecycle'.length);
-        asyncHandler(() => handleLifecycleRoute(req, res, services.workspaceDir, subPath))(req, res);
+        asyncHandler(() => handleLifecycleRoute(req, res, workspaceDir, subPath))(req, res);
         return;
       }
 
@@ -662,7 +832,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // scope — the route answers 503 when the lab tooling is not present).
       if (routePath === '/api/examiner' || routePath.startsWith('/api/examiner/')) {
         const subPath = routePath.slice('/api/examiner'.length);
-        asyncHandler(() => handleExaminerRoute(req, res, services.workspaceDir, subPath))(req, res);
+        asyncHandler(() => handleExaminerRoute(req, res, workspaceDir, subPath))(req, res);
         return;
       }
 
@@ -673,7 +843,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const ownerActor = identity.ownerId && identity.credentialId
           ? { principal: { kind: 'configured_owner' as const, ownerId: identity.ownerId }, authentication: { method: 'local_owner_session' as const, credentialId: identity.credentialId } }
           : null;
-        asyncHandler(() => handleRulePolicyRoute(req, res, { workspaceDir: services.workspaceDir, subPath, ownerActor }))(req, res);
+        asyncHandler(() => handleRulePolicyRoute(req, res, { workspaceDir, subPath, ownerActor }))(req, res);
         return;
       }
 
@@ -687,7 +857,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const ownerActor = identity.ownerId && identity.credentialId
           ? { principal: { kind: 'configured_owner' as const, ownerId: identity.ownerId }, authentication: { method: 'local_owner_session' as const, credentialId: identity.credentialId } }
           : null;
-        asyncHandler(() => handleActivationsRoute(req, res, services.workspaceDir, subPath, {
+        asyncHandler(() => handleActivationsRoute(req, res, workspaceDir, subPath, {
           ownerActor,
           breakGlassActor: { principal: { kind: 'break_glass', reason: 'local_no_auth_emergency' }, authentication: { method: 'local_break_glass' } },
         }))(req, res);
@@ -704,8 +874,8 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // PRI-585: GET /api/governance/experience (flag-gated read-only snapshot)
       if (routePath === '/api/governance/experience') {
         asyncHandler(() => handleGovernanceExperienceRoute(req, res, {
-          workspaceDir: services.workspaceDir,
-          featureFlags: services.feedbackFlags,
+          workspaceDir,
+          featureFlags: context.feedbackFlags,
           ownerConfig: resolveOwnerConfigSnapshot(resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir())),
         }))(req, res);
         return;
@@ -713,14 +883,14 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
 
       // CR8: GET /api/governance/queue
       if (routePath === '/api/governance/queue') {
-        asyncHandler(() => handleGovernanceRoute(req, res, services.workspaceDir))(req, res);
+        asyncHandler(() => handleGovernanceRoute(req, res, workspaceDir))(req, res);
         return;
       }
 
       if (routePath === '/api/governance/rule-candidate-bindings' || routePath.startsWith('/api/governance/rule-candidate-bindings/')) {
         const { ownerId, credentialId } = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
         asyncHandler(() => handleRuleCandidateBindingsRoute(req, res, {
-          workspaceDir: services.workspaceDir,
+          workspaceDir,
           subPath: routePath.slice('/api/governance/rule-candidate-bindings'.length),
           ownerIdentity: ownerId !== null && credentialId !== null
             ? { ownerId, credentialId } : null,
@@ -737,7 +907,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const { ownerId, credentialId } = odIdentity;
         const authEnabledForOwner = ownerId !== null && credentialId !== null;
         asyncHandler(() => handleOwnerDecisionsRoute(req, res, {
-          workspaceDir: services.workspaceDir,
+          workspaceDir,
           subPath,
           ownerIdentity: authEnabledForOwner
             ? { ownerId, credentialId }
@@ -750,7 +920,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const identity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
         const { ownerId, credentialId } = identity;
         asyncHandler(() => handleDesignGateRoute(req, res, {
-          workspaceDir: services.workspaceDir,
+          workspaceDir,
           subPath: routePath.slice('/api/governance/design-gate'.length),
           ownerIdentity: ownerId !== null && credentialId !== null
             ? { ownerId, credentialId } : null,
@@ -761,14 +931,14 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // PRI-466/477: GET/POST/PUT /api/intent (+ /init, /content sub-paths)
       if (routePath === '/api/intent' || routePath.startsWith('/api/intent/')) {
         const subPath = routePath === '/api/intent' ? '' : routePath.slice('/api/intent'.length);
-        asyncHandler(() => handleIntentRoute(req, res, { workspaceDir: services.workspaceDir, subPath }))(req, res);
+        asyncHandler(() => handleIntentRoute(req, res, { workspaceDir, subPath }))(req, res);
         return;
       }
 
       // PRI-470: IntentDecisionRecord (POST/GET /api/intent-decisions, /:id, /summary)
       if (routePath === '/api/intent-decisions' || routePath.startsWith('/api/intent-decisions/')) {
         const subPath = routePath.slice('/api/intent-decisions'.length);
-        asyncHandler(() => handleIntentDecisionsRoute(req, res, services.workspaceDir, subPath))(req, res);
+        asyncHandler(() => handleIntentDecisionsRoute(req, res, workspaceDir, subPath))(req, res);
         return;
       }
 
@@ -776,14 +946,14 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // (spec 2026-06-30-new-user-onboarding-design.md §6.3 改动 5)
       if (routePath === '/api/onboarding' || routePath.startsWith('/api/onboarding/')) {
         const subPath = routePath === '/api/onboarding' ? '' : routePath.slice('/api/onboarding'.length);
-        asyncHandler(() => handleOnboardingRoute(req, res, { workspaceDir: services.workspaceDir, subPath }))(req, res);
+        asyncHandler(() => handleOnboardingRoute(req, res, { workspaceDir, subPath }))(req, res);
         return;
       }
 
       // PRI-331: GET /api/evidence-chain
       // P1-2: GET /api/evidence-chain/assistant-turn?id=&session= (verbatim turn)
       if (routePath === '/api/evidence-chain' || routePath === '/api/evidence-chain/assistant-turn') {
-        asyncHandler(() => handleEvidenceChainRoute(req, res, services.workspaceDir))(req, res);
+        asyncHandler(() => handleEvidenceChainRoute(req, res, workspaceDir))(req, res);
         return;
       }
 
@@ -796,7 +966,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const { ownerId, credentialId } = eoIdentity;
         const authEnabledForOwner = ownerId !== null && credentialId !== null;
         asyncHandler(() => handleEvidenceOutcomesRoute(req, res, {
-          workspaceDir: services.workspaceDir,
+          workspaceDir,
           ownerIdentity: authEnabledForOwner
             ? { ownerId, credentialId }
             : null,
@@ -804,12 +974,23 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         return;
       }
 
-      // GET /api/health
-      if (routePath === '/api/health') {
+      // GET /api/health. The `instance` block is the first half of the
+      // aggregation protocol (SPEC §4.0): WHICH installation, protocol and
+      // scope answered — a path only on a single-workspace instance.
+      if (routePath === '/api/health' || routePath === '/api/health/workspace') {
         asyncHandler(() => handleHealthRoute(req, res, {
-          workspaceDir: services.workspaceDir,
+          workspaceDir,
           authenticationMode: 'no_auth',
           webIndexExists: fs.existsSync(path.join(WEB_ROOT, 'index.html')),
+          instanceIdentity: {
+            installationId: services.installationId,
+            instanceId: CONSOLE_INSTANCE_ID,
+            consoleVersion: CONSOLE_BUILD_VERSION,
+            scopeMode: services.scopeMode,
+            aggregationProtocolVersion: CONSOLE_AGGREGATION_PROTOCOL_VERSION,
+            ownerScope: CONSOLE_OWNER_SCOPE,
+            bindingRevision: services.targetCatalog?.current().bindingRevision ?? null,
+          },
         }))(req, res);
         return;
       }
@@ -821,7 +1002,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // would render "unable to determine" while the CLI is still working.
       if (routePath === '/api/health/ingestion') {
         asyncHandler(() => handleIngestionHealthRoute(req, res, {
-          workspaceDir: services.workspaceDir,
+          workspaceDir,
         }), 45_000)(req, res);
         return;
       }
@@ -871,7 +1052,7 @@ export async function main(launch: ConsoleLaunch = {}): Promise<void> {
   }
 
   const argv = launch.argv === undefined ? process.argv : [...launch.argv];
-  const { workspace, port, host } = parseArgs(argv, pdHome.mode);
+  const { workspace: namedWorkspace, port, host, scope } = parseArgs(argv, pdHome.mode);
   warnAboutLegacyAuthArgs(argv);
 
   if (pdHome.mode === 'experiment') {
@@ -887,7 +1068,37 @@ export async function main(launch: ConsoleLaunch = {}): Promise<void> {
   // application-level credential, so it must never be reachable off-machine.
   assertLoopbackBind(host);
 
-  const services = await initServices(workspace);
+  const installationId = deriveInstallationId(pdHome.pdHome);
+  // The catalog is created before the workspace is known: an aggregate
+  // instance that names no workspace takes its anchor from the first sample.
+  const targetCatalog = scope === 'aggregate' ? createTargetCatalogManager(createCliServiceHostStatusRuntime(), installationId) : null;
+  let workspace = namedWorkspace;
+  if (workspace === null && targetCatalog !== null) {
+    const anchor = chooseAggregateAnchor(await targetCatalog.refresh());
+    if (anchor === null) {
+      // Loud, and in a shape the launcher can relay (SPEC §4.0: an unusable
+      // entry is a structured failure, never a Console serving some directory).
+      const catalog = targetCatalog.current();
+      targetCatalog.stop();
+      console.error(`[pd-console] No workspace of this installation can be verified: status=${catalog.status}${catalog.degradedReason !== null ? ` (${catalog.degradedReason})` : ''}.`);
+      if (catalog.nextAction !== null) console.error(`[pd-console] ${catalog.nextAction}`);
+      console.error('[pd-console] Refusing to start: console_no_verified_workspace | next: Bind this directory to a host (npx create-principles-disciple inside the workspace), or manage it on its own with: pd console open --scope single --workspace <dir>');
+      process.exit(1);
+      return;
+    }
+    workspace = anchor.canonicalDir;
+    console.log(`[pd-console] No --workspace flag; anchored at verified workspace '${sanitizeForLog(anchor.name)}' (${anchor.hostKinds.join(', ')}).`);
+  }
+  if (workspace === null) throw new Error('unreachable: a single-scope instance always resolves a workspace');
+  const services = await initServices(workspace, { scopeMode: scope, installationId, ...(targetCatalog !== null ? { targetCatalog } : {}) });
+  // Aggregate scope keeps its target list current in the background (SPEC
+  // §4.1): the first sample starts now and no request ever waits on the CLI
+  // unless it explicitly asks for a refresh.
+  services.targetCatalog?.start(TARGET_CATALOG_REFRESH_INTERVAL_MS);
+  const stopServices = async (): Promise<void> => {
+    services.targetCatalog?.stop();
+    await closeServices();
+  };
 
   // Backups live in the canonical <PD_HOME>/.pd/backups root and the Console
   // only ever reads/uses that location. Relocating legacy backup directories
@@ -911,7 +1122,7 @@ export async function main(launch: ConsoleLaunch = {}): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     console.log(`[pd-console] Received ${signal}, shutting down...`);
     await new Promise<void>((resolve) => { server.close(() => resolve()); });
-    await closeServices();
+    await stopServices();
     process.exit(0);
   };
 
@@ -957,6 +1168,9 @@ export async function main(launch: ConsoleLaunch = {}): Promise<void> {
     onListening: () => {
       console.log('[pd-console] Listening on http://' + host + ':' + port);
       console.log('[pd-console] Workspace: ' + workspace);
+      if (services.scopeMode === 'aggregate') {
+        console.log(`[pd-console] Scope: aggregate (protocol v${CONSOLE_AGGREGATION_PROTOCOL_VERSION}) — every governance workspace of this installation is served by target.`);
+      }
       console.log('[pd-console] Auth: none (local OS session)');
       // rc-9: a console that will NOT hand itself over says so and why — the
       // alternative is an update that quietly ends on "restart required".
@@ -992,7 +1206,7 @@ export async function main(launch: ConsoleLaunch = {}): Promise<void> {
             // A successor that was just stopped may still be letting go of the port.
             resumeAccepting: () => listener.relisten(HANDOVER_RELISTEN_RETRY_MS),
             exit: (code) => {
-              void closeServices().finally(() => process.exit(code));
+              void stopServices().finally(() => process.exit(code));
             },
           });
         },

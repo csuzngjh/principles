@@ -1405,6 +1405,7 @@ consoleCmd
   .option('-p, --port <port>', 'Preferred port (default 3100; auto-falls back to next free port)')
   .option('--host <host>', 'Loopback host (default 127.0.0.1; non-loopback refused)')
   .option('--no-browser', 'Do not open the system browser on success')
+  .option('--scope <scope>', 'single (one workspace, exact-match reuse) or aggregate (every workspace of this installation; the default of a normal install)')
   .option('--json', 'Output JSON status (suppresses browser open)', false)
   .action(async (opts) => {
     const { handleConsoleOpen } = await import('./commands/console.js');
@@ -1413,6 +1414,7 @@ consoleCmd
       port: opts.port,
       host: opts.host,
       noBrowser: opts.browser === false,
+      scope: opts.scope,
       json: opts.json,
     });
   });

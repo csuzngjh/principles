@@ -31,6 +31,7 @@ import { getInstallLayoutPaths, type InstallManifestWarning } from '@principles/
 import {
   tryParseConsoleOpenOutput,
   parsePluginVersion,
+  pageToOpen,
   LaunchResultError,
   type ConsoleOpenResult,
 } from '../lib/launch-result.js';
@@ -634,7 +635,10 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
       mode: after.kind === 'running' ? after.mode : 'unknown',
       ownsProcess: supervisor.ownsProcess(),
     });
-    void mainWindow?.loadURL(parsed.url).catch((err: unknown) => log('window_load_failed', { message: err instanceof Error ? err.message : String(err) }));
+    // The workspace target the entry named (a configured workspace, or a host
+    // app's explicit one) opens as that target's page — not as the instance's
+    // base address, where the Owner would have to choose it again.
+    void mainWindow?.loadURL(pageToOpen(parsed)).catch((err: unknown) => log('window_load_failed', { message: err instanceof Error ? err.message : String(err) }));
     startPolling(parsed);
   } else if (parsed.status === 'reused') {
     // PRI-1012 P1: an external/old Console reused on the same port is NOT the
@@ -658,7 +662,10 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
       releaseId: serverStartedRelease?.releaseId,
       generation: serverStartedRelease?.generation,
     });
-    void mainWindow?.loadURL(parsed.url).catch((err: unknown) => log('window_load_failed', { message: err instanceof Error ? err.message : String(err) }));
+    // The workspace target the entry named (a configured workspace, or a host
+    // app's explicit one) opens as that target's page — not as the instance's
+    // base address, where the Owner would have to choose it again.
+    void mainWindow?.loadURL(pageToOpen(parsed)).catch((err: unknown) => log('window_load_failed', { message: err instanceof Error ? err.message : String(err) }));
     startPolling(parsed);
   } else {
     pendingTargetRelease = undefined;

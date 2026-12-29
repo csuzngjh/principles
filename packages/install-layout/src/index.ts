@@ -758,6 +758,23 @@ export {
   type ActiveReleaseRecord,
   type ActiveReleaseVerdict,
 } from './active-release.js';
+export {
+  BINDING_REVISION_PATTERN,
+  CONSOLE_AGGREGATION_PROTOCOL_VERSION,
+  WORKSPACE_REF_PATTERN,
+  canonicalWorkspacePath,
+  consoleInstanceRecordPath,
+  consoleLaunchLockPath,
+  deriveInstallationId,
+  deriveWorkspaceRef,
+  deriveWorkspaceRefOfDirectory,
+  deriveBindingRevision,
+  deriveOwnerScope,
+  processOwnerScope,
+  type BindingRevisionInput,
+  type OwnerScopeIdentity,
+  type WorkspacePathIdentityDeps,
+} from './console-identity.js';
 
 /**
  * Codex host-persistent binding location. The versioned payload directory is

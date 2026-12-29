@@ -264,7 +264,7 @@ describe('buildFeedbackDiagnostics', () => {
     const diag = buildFeedbackDiagnostics(config, lifecycle, health);
 
     expect(diag.canary.status).toBe('unavailable');
-    expect(diag.canary.unavailableReason).toContain('/api/health fetch failed');
+    expect(diag.canary.unavailableReason).toContain('/api/health/workspace fetch failed');
     expect(diag.canary.unavailableReason).toContain('network timeout');
   });
 
@@ -276,7 +276,7 @@ describe('buildFeedbackDiagnostics', () => {
     const diag = buildFeedbackDiagnostics(config, lifecycle, health);
 
     expect(diag.canary.status).toBe('unavailable');
-    expect(diag.canary.unavailableReason).toContain('/api/health fetch failed: HTTP 500');
+    expect(diag.canary.unavailableReason).toContain('/api/health/workspace fetch failed: HTTP 500');
   });
 
   it('maps config summary features array to featureFlags', () => {
@@ -428,9 +428,9 @@ describe('buildFeedbackDiagnostics', () => {
 
     const diag = buildFeedbackDiagnostics(config, lifecycle, health);
 
-    expect(diag.versions.unavailableReason).toContain('/api/health fetch failed');
+    expect(diag.versions.unavailableReason).toContain('/api/health/workspace fetch failed');
     expect(diag.versions.unavailableReason).toContain('health timeout');
-    expect(diag.platform.unavailableReason).toContain('/api/health fetch failed');
+    expect(diag.platform.unavailableReason).toContain('/api/health/workspace fetch failed');
   });
 
   // ── P1-5: recentEvents fallback to /api/health checks ───────────────────

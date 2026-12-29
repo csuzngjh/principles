@@ -20,6 +20,7 @@ import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as childProcess from 'child_process';
+import { CONSOLE_AGGREGATION_PROTOCOL_VERSION, deriveWorkspaceRefOfDirectory } from '@principles/install-layout';
 
 // ─── Public types ────────────────────────────────────────────────────────────
 
@@ -61,6 +62,16 @@ export interface ConsoleLaunchResult {
    * this launch — surfaced so the user knows a leftover process was replaced.
    */
   replacedStale?: StaleConsoleVerdict;
+  /**
+   * Aggregation protocol (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0),
+   * present on every result of the normal entry. `workspaceRef` and
+   * `bindingRevision` name the explicit target when one was addressed;
+   * `pageUrl` is what to open — the base `url`, with the target addressed.
+   */
+  scopeMode?: ConsoleScope;
+  workspaceRef?: string;
+  bindingRevision?: string;
+  pageUrl?: string;
 }
 
 export interface ConsoleLaunchOptions {
@@ -79,10 +90,6 @@ export interface ConsoleLaunchOptions {
 export const DEFAULT_PORT = 3100;
 const DEFAULT_HOST = '127.0.0.1';
 export const PORT_FALLBACK_LIMIT = 20; // try 3100..3119 before giving up
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 // ─── Loopback safety (ERR-049) ──────────────────────────────────────────────
 
@@ -174,13 +181,67 @@ export interface ConsoleInstanceInfo {
   workspaceDir?: string | null;
 }
 
+/**
+ * The aggregation handshake of `/api/health`'s `instance` block (SPEC-PD-
+ * MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0). Every field is `null` when the
+ * responder did not report it — a pre-protocol build, a single-workspace
+ * instance without the block — so a missing fact can never read as a match.
+ */
+export interface ConsoleInstanceIdentity {
+  readonly installationId: string | null;
+  readonly instanceId: string | null;
+  readonly consoleVersion: string | null;
+  readonly scopeMode: ConsoleScope | null;
+  readonly aggregationProtocolVersion: number | null;
+  readonly ownerScope: string | null;
+  readonly bindingRevision: string | null;
+}
+
+/** What a console process says about itself: lifecycle facts plus the handshake. */
+export interface ConsoleInstance extends ConsoleInstanceInfo {
+  readonly identity: ConsoleInstanceIdentity;
+}
+
+/** Scope a Console is opened in: one bound workspace, or every target of the installation. */
+export type ConsoleScope = 'single' | 'aggregate';
+
 /** Probe a port to see if it serves a healthy PD Console. */
 export interface ConsoleHealthProbeResult {
   healthy: boolean;
   authenticationMode?: ConsoleAuthenticationMode;
   instance?: ConsoleInstanceInfo;
+  /** Present whenever `instance` is: the handshake fields, null where unreported. */
+  identity?: ConsoleInstanceIdentity;
   reason?: string;
   failureKind?: 'invalid_response' | 'unreachable';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readStringField(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Narrows the handshake fields of a health payload (rc-1/rc-2/rc-4: the
+ * answer comes from whatever process sits on the port). A field of the wrong
+ * type is `null` — an absent fact — never coerced into a match.
+ */
+export function parseConsoleInstanceIdentity(instance: Record<string, unknown>): ConsoleInstanceIdentity {
+  const version = instance.aggregationProtocolVersion;
+  const scope = instance.scopeMode;
+  return {
+    installationId: readStringField(instance, 'installationId'),
+    instanceId: readStringField(instance, 'instanceId'),
+    consoleVersion: readStringField(instance, 'consoleVersion'),
+    scopeMode: scope === 'single' || scope === 'aggregate' ? scope : null,
+    aggregationProtocolVersion: typeof version === 'number' && Number.isInteger(version) && version > 0 ? version : null,
+    ownerScope: readStringField(instance, 'ownerScope'),
+    bindingRevision: readStringField(instance, 'bindingRevision'),
+  };
 }
 
 export async function probeConsoleHealth(opts: HealthProbeOptions): Promise<ConsoleHealthProbeResult> {
@@ -228,6 +289,7 @@ export async function probeConsoleHealth(opts: HealthProbeOptions): Promise<Cons
                   healthy: true,
                   ...(mode === 'authenticated' || mode === 'no_auth' ? { authenticationMode: mode } : {}),
                   ...(instance !== undefined ? { instance } : {}),
+                  ...(isRecord(rawInstance) ? { identity: parseConsoleInstanceIdentity(rawInstance) } : {}),
                 });
               } else {
                 resolve({ healthy: false, reason: 'console health JSON was missing healthy/success markers' });
@@ -252,20 +314,33 @@ export async function probeConsoleHealth(opts: HealthProbeOptions): Promise<Cons
   });
 }
 
-/** Find the first available port in [preferred..preferred+limit]. */
+/** The two probes the port mechanism needs — injectable, so the mechanism is tested without a socket. */
+export interface PortProbeDeps {
+  isPortInUse(host: string, port: number, timeoutMs?: number): Promise<boolean>;
+  probeConsoleHealth(opts: HealthProbeOptions): Promise<ConsoleHealthProbeResult>;
+}
+
+const defaultPortProbeDeps: PortProbeDeps = { isPortInUse, probeConsoleHealth };
+
+/** The first free port in [from .. from+limit), asked through `io`. */
+async function scanForFreePort(io: PortProbeDeps, range: { readonly host: string; readonly from: number; readonly limit: number }): Promise<number | null> {
+  for (let i = 0; i < range.limit; i++) {
+    const candidate = range.from + i;
+    if (candidate > 65535 || candidate < 1) {
+      break;
+    }
+    if (!(await io.isPortInUse(range.host, candidate))) return candidate;
+  }
+  return null;
+}
+
+/** Find the first available port in [preferred..preferred+limit). */
 export async function findAvailablePort(
   host: string,
   preferred: number,
   limit = PORT_FALLBACK_LIMIT,
 ): Promise<number | null> {
-  for (let i = 0; i < limit; i++) {
-    const candidate = preferred + i;
-    if (candidate > 65535 || candidate < 1) {
-      break;
-    }
-    if (!(await isPortInUse(host, candidate))) return candidate;
-  }
-  return null;
+  return scanForFreePort(defaultPortProbeDeps, { host, from: preferred, limit });
 }
 
 // ─── Browser opener (best-effort, no throw) ──────────────────────────────────
@@ -770,6 +845,106 @@ export function workspacesMatch(reported: string, requested: string): boolean {
   return a.length > 0 && a === b;
 }
 
+/** How the caller gets a port to bind: where, and what stood in the way. */
+export interface PortChoice {
+  readonly port: number;
+  /** Set when a provably-broken PD console was evicted from the preferred port. */
+  readonly replacedStale?: StaleConsoleVerdict;
+  /** What kept the preferred port from being used, if anything. */
+  readonly note?: string;
+  /** Operator guidance when the holder resisted termination. */
+  readonly nextAction?: string;
+}
+
+export type PortChoiceResult =
+  | ({ readonly ok: true } & PortChoice)
+  | { readonly ok: false; readonly reason: string; readonly nextAction: string };
+
+export interface ConsolePortContext {
+  readonly health?: ConsoleHealthProbeResult;
+  readonly blockerNote?: string;
+  /** The probes to ask; the real ones unless a test injects them. */
+  readonly io?: PortProbeDeps;
+}
+
+/**
+ * The port a fresh console should bind — the ONE port-selection mechanism
+ * both scopes use. A provably broken PD console on the preferred port (its
+ * entry file is gone or its web bundle is missing) is evicted exactly as
+ * before; anything else that holds the port is left running and named, and
+ * the next free port in the fallback window is used instead. `health` may be
+ * a probe the caller already made, so no port is asked twice.
+ */
+export async function chooseConsolePort(
+  host: string,
+  preferredPort: number,
+  context: ConsolePortContext = {},
+): Promise<PortChoiceResult> {
+  const io = context.io ?? defaultPortProbeDeps;
+  let staleHolder: StaleConsoleVerdict | null = null;
+  const blockers: string[] = [];
+  const health = context.health ?? await io.probeConsoleHealth({ host, port: preferredPort });
+  if (health.healthy) {
+    const stale = classifyStaleConsoleInstance(health.instance);
+    if (stale !== null) {
+      // Stale PD console: provably broken deployment — it can only ever serve
+      // 404s, so evict it and let the caller bind a healthy console here.
+      if (await evictStaleConsole(host, preferredPort, stale)) {
+        return {
+          ok: true, port: preferredPort, replacedStale: stale,
+          note: `replaced stale console process pid ${stale.pid} (${stale.kind})`,
+        };
+      }
+      // Eviction failed (identity unverifiable or port refused to free) — the
+      // holder must still be named in the outcome.
+      staleHolder = stale;
+      blockers.push(`stale console process pid ${stale.pid} (${stale.kind}) holds port ${preferredPort} and resisted automatic termination`);
+    }
+  }
+  if (context.blockerNote !== undefined) blockers.push(context.blockerNote);
+  const blockerNote = blockers.length > 0 ? blockers.join('; ') : null;
+  const holderNextAction = staleHolder !== null
+    ? `Stop the stale console manually (kill pid ${staleHolder.pid}) to reclaim port ${preferredPort}.`
+    : null;
+
+  if (await io.isPortInUse(host, preferredPort)) {
+    const freePort = await scanForFreePort(io, { host, from: preferredPort + 1, limit: PORT_FALLBACK_LIMIT - 1 });
+    if (freePort === null) {
+      return {
+        ok: false,
+        reason: blockerNote !== null
+          ? `${blockerNote}; no available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`
+          : `No available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`,
+        nextAction: staleHolder !== null
+          ? `Stop the stale console manually (kill pid ${staleHolder.pid}) or free a port in the fallback range.`
+          : `Stop the process holding port ${preferredPort} (e.g., another Console instance), or free a port in the fallback range.`,
+      };
+    }
+    return {
+      ok: true,
+      port: freePort,
+      note: blockerNote !== null
+        ? `${blockerNote}; using ${freePort} instead`
+        : `Preferred port ${preferredPort} was busy; using ${freePort} instead`,
+      ...(holderNextAction !== null ? { nextAction: holderNextAction } : {}),
+    };
+  }
+
+  // Preferred port is free → bind there.
+  return { ok: true, port: preferredPort };
+}
+
+const startedFromPortChoice = (host: string, choice: PortChoice): OrchestratorResult => ({
+  status: 'started',
+  url: buildConsoleUrl(host, choice.port),
+  port: choice.port,
+  host,
+  reused: false,
+  ...(choice.replacedStale !== undefined ? { replacedStale: choice.replacedStale } : {}),
+  ...(choice.note !== undefined ? { reason: choice.note } : {}),
+  ...(choice.nextAction !== undefined ? { nextAction: choice.nextAction } : {}),
+});
+
 export async function planConsoleLaunch(input: OrchestratorInput): Promise<OrchestratorResult> {
   if (Object.hasOwn(globalThis, '__mockPlanConsoleLaunch')) {
     const mock = Reflect.get(globalThis, '__mockPlanConsoleLaunch') as (
@@ -793,107 +968,707 @@ export async function planConsoleLaunch(input: OrchestratorInput): Promise<Orche
     };
   }
 
-  // Step 1: Is there already a healthy console on the preferred port?
+  // Step 1: Is the healthy console on the preferred port PROVABLY bound to the
+  // workspace the caller asked for? Incident 2026-12-15: the Owner's desktop
+  // app silently displayed an empty codex workspace console for two months
+  // because reuse triggered on port health alone. A console that reports no
+  // workspaceDir (pre-fix version) or a different one must never be silently
+  // reused — treat the port as occupied and bind a correct console on a
+  // fallback port instead. The mismatched console is left running: it may
+  // legitimately serve its own workspace.
   const health = await probeConsoleHealth({ host, port: preferredPort });
-  let staleHolder: StaleConsoleVerdict | null = null;
-  let workspaceMismatch: { reported: string | null } | null = null;
-  if (health.healthy) {
-    const stale = classifyStaleConsoleInstance(health.instance);
-    if (stale === null) {
-      // A healthy console is only reusable when it is PROVABLY bound to the
-      // workspace the caller asked for. Incident 2026-12-15: the Owner's
-      // desktop app silently displayed an empty codex workspace console for
-      // two months because reuse triggered on port health alone. A console
-      // that reports no workspaceDir (pre-fix version) or a different one
-      // must never be silently reused — treat the port as occupied and bind
-      // a correct console on a fallback port instead. The mismatched console
-      // is left running: it may legitimately serve its own workspace.
-      const reportedWorkspace = health.instance?.workspaceDir;
-      if (typeof reportedWorkspace === 'string' && workspacesMatch(reportedWorkspace, input.workspaceDir)) {
-        return {
-          status: 'reused',
-          url: buildConsoleUrl(host, preferredPort),
-          port: preferredPort,
-          host,
-          reused: true,
-        };
-      }
-      workspaceMismatch = { reported: typeof reportedWorkspace === 'string' ? reportedWorkspace : null };
-    } else {
-      // Stale PD console: provably broken deployment (its entry file is gone or
-      // its web bundle is missing) — it can only ever serve 404s, so evict it
-      // and let the caller bind a healthy console on the preferred port.
-      if (await evictStaleConsole(host, preferredPort, stale)) {
-        return {
-          status: 'started',
-          url: buildConsoleUrl(host, preferredPort),
-          port: preferredPort,
-          host,
-          reused: false,
-          replacedStale: stale,
-          reason: `replaced stale console process pid ${stale.pid} (${stale.kind})`,
-        };
-      }
-      // Eviction failed (identity unverifiable or port refused to free) — the
-      // holder must still be named in the outcome, then fall through to the
-      // busy-port path rather than reusing a console that can only return 404.
-      staleHolder = stale;
-    }
-  }
-
-  // Step 2: Is the preferred port simply occupied by something else?
-  const preferredInUse = await isPortInUse(host, preferredPort);
-
-  if (preferredInUse) {
-    const holder = staleHolder;
-    const staleNote = holder !== null
-      ? `stale console process pid ${holder.pid} (${holder.kind}) holds port ${preferredPort} and resisted automatic termination`
-      : null;
-    const mismatchNote = workspaceMismatch !== null
-      ? workspaceMismatch.reported !== null
-        ? `port ${preferredPort} serves a console bound to workspace '${workspaceMismatch.reported}' — not the requested '${input.workspaceDir}' — so it cannot be reused`
-        : `port ${preferredPort} serves a console that cannot prove which workspace it is bound to (pre-workspace-identity build) — it cannot be reused for '${input.workspaceDir}'`
-      : null;
-    const blockerNotes = [staleNote, mismatchNote].filter((n): n is string => n !== null);
-    const blockerNote = blockerNotes.length > 0 ? blockerNotes.join('; ') : null;
-    // Try to find a free port in the fallback range.
-    const freePort = await findAvailablePort(host, preferredPort + 1, PORT_FALLBACK_LIMIT - 1);
-    if (freePort === null) {
+  let blockerNote: string | undefined;
+  if (health.healthy && classifyStaleConsoleInstance(health.instance) === null) {
+    const reportedWorkspace = health.instance?.workspaceDir;
+    if (typeof reportedWorkspace === 'string' && workspacesMatch(reportedWorkspace, input.workspaceDir)) {
       return {
-        status: 'failed',
-        url: '',
+        status: 'reused',
+        url: buildConsoleUrl(host, preferredPort),
         port: preferredPort,
         host,
-        reused: false,
-        reason: blockerNote !== null
-          ? `${blockerNote}; no available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`
-          : `No available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`,
-        nextAction: holder !== null
-          ? `Stop the stale console manually (kill pid ${holder.pid}) or free a port in the fallback range.`
-          : `Stop the process holding port ${preferredPort} (e.g., another Console instance), or free a port in the fallback range.`,
+        reused: true,
       };
     }
-    return {
-      status: 'started',
-      url: buildConsoleUrl(host, freePort),
-      port: freePort,
-      host,
-      reused: false,
-      reason: blockerNote !== null
-        ? `${blockerNote}; using ${freePort} instead`
-        : `Preferred port ${preferredPort} was busy; using ${freePort} instead`,
-      ...(holder !== null
-        ? { nextAction: `Stop the stale console manually (kill pid ${holder.pid}) to reclaim port ${preferredPort}.` }
-        : {}),
-    };
+    blockerNote = typeof reportedWorkspace === 'string'
+      ? `port ${preferredPort} serves a console bound to workspace '${reportedWorkspace}' — not the requested '${input.workspaceDir}' — so it cannot be reused`
+      : `port ${preferredPort} serves a console that cannot prove which workspace it is bound to (pre-workspace-identity build) — it cannot be reused for '${input.workspaceDir}'`;
   }
 
-  // Preferred port is free → bind there.
+  // Step 2: the port to bind (stale eviction, busy fallback or the preferred port).
+  const choice = await chooseConsolePort(host, preferredPort, { health, blockerNote });
+  if (!choice.ok) {
+    return {
+      status: 'failed',
+      url: '',
+      port: preferredPort,
+      host,
+      reused: false,
+      reason: choice.reason,
+      nextAction: choice.nextAction,
+    };
+  }
+  return startedFromPortChoice(host, choice);
+}
+
+// ─── Aggregate entry (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0) ────────
+
+/** What this launcher can prove about itself, to compare with a running instance. */
+export interface ConsoleEntryIdentity {
+  readonly installationId: string;
+  readonly ownerScope: string;
+  /** Version of the console package this launcher would start. */
+  readonly consoleVersion: string;
+}
+
+/** One target as `/api/console/targets` publishes it: no path, addressed by opaque ref. */
+export interface ConsolePublicTarget {
+  readonly workspaceRef: string;
+  readonly bindingRevision: string;
+  readonly hostKinds: readonly string[];
+  readonly name: string;
+  readonly discoveryVerdict: string;
+  readonly readable: boolean;
+  readonly writable: boolean;
+  readonly conflict: boolean;
+  readonly reason: string | null;
+  readonly nextAction: string | null;
+}
+
+export interface ConsolePublicCatalog {
+  readonly status: 'pending' | 'ready' | 'stale' | 'unavailable';
+  readonly sampledAt: string | null;
+  readonly bindingRevision: string | null;
+  readonly degradedReason: string | null;
+  readonly nextAction: string | null;
+  readonly dispatchablePrefixes: readonly string[];
+  readonly targets: readonly ConsolePublicTarget[];
+}
+
+const nullableText = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
+const stringArray = (value: unknown): string[] | null =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string' && item.length > 0) ? [...value] : null;
+
+/**
+ * Narrows a targets payload (rc-1/rc-4): every element is checked, a value of
+ * the wrong shape refuses the whole catalog rather than yielding a target a
+ * deep link could be built on. Returns the offending field, or the catalog.
+ */
+export function parseConsoleTargetsCatalog(value: unknown): { ok: true; catalog: ConsolePublicCatalog } | { ok: false; violation: string } {
+  if (!isRecord(value)) return { ok: false, violation: '$' };
+  const at = (field: string): { ok: false; violation: string } => ({ ok: false, violation: field });
+  if (value.status !== 'pending' && value.status !== 'ready' && value.status !== 'stale' && value.status !== 'unavailable') return at('status');
+  if (!Array.isArray(value.targets)) return at('targets');
+  const targets: ConsolePublicTarget[] = [];
+  for (const [index, row] of value.targets.entries()) {
+    const field = (name: string): string => `targets[${index}].${name}`;
+    if (!isRecord(row)) return at(`targets[${index}]`);
+    const workspaceRef = nullableText(row.workspaceRef);
+    const bindingRevision = nullableText(row.bindingRevision);
+    const name = nullableText(row.name);
+    const discoveryVerdict = nullableText(row.discoveryVerdict);
+    const hostKinds = stringArray(row.hostKinds);
+    if (workspaceRef === null) return at(field('workspaceRef'));
+    if (bindingRevision === null) return at(field('bindingRevision'));
+    if (name === null) return at(field('name'));
+    if (discoveryVerdict === null) return at(field('discoveryVerdict'));
+    if (hostKinds === null) return at(field('hostKinds'));
+    for (const flag of ['readable', 'writable', 'conflict']) {
+      if (typeof row[flag] !== 'boolean') return at(field(flag));
+    }
+    const reason = row.reason === null ? null : nullableText(row.reason);
+    const nextAction = row.nextAction === null ? null : nullableText(row.nextAction);
+    if (reason === null && row.reason !== null) return at(field('reason'));
+    if (nextAction === null && row.nextAction !== null) return at(field('nextAction'));
+    targets.push({
+      workspaceRef, bindingRevision, hostKinds, name, discoveryVerdict,
+      readable: row.readable === true, writable: row.writable === true, conflict: row.conflict === true,
+      reason, nextAction,
+    });
+  }
+  const dispatchablePrefixes = stringArray(value.dispatchablePrefixes);
+  if (dispatchablePrefixes === null) return at('dispatchablePrefixes');
   return {
-    status: 'started',
-    url: buildConsoleUrl(host, preferredPort),
-    port: preferredPort,
-    host,
-    reused: false,
+    ok: true,
+    catalog: {
+      status: value.status,
+      sampledAt: nullableText(value.sampledAt),
+      bindingRevision: nullableText(value.bindingRevision),
+      degradedReason: nullableText(value.degradedReason),
+      nextAction: nullableText(value.nextAction),
+      dispatchablePrefixes,
+      targets,
+    },
   };
+}
+
+export type ConsoleTargetsReadResult =
+  | {
+      readonly ok: true;
+      readonly catalog: ConsolePublicCatalog;
+      /**
+       * Whether THIS read verified the bindings. False when the re-check did
+       * not go through and the last verified list was read in its place — a
+       * state the caller must pass on, never pass off as a fresh answer.
+       */
+      readonly reverified: boolean;
+    }
+  | { readonly ok: false; readonly reason: string; readonly nextAction: string };
+
+/**
+ * The installation's pointer to its aggregate Console (§4.0.3: the new
+ * aggregate address is recorded so every later entry reuses it, whatever
+ * port that entry prefers). A POINTER, never a fact: it is verified against
+ * the live instance before any use, and nothing is ever served on its say-so.
+ */
+export interface ConsoleInstanceRecord {
+  readonly installationId: string;
+  readonly instanceId: string | null;
+  readonly host: string;
+  readonly port: number;
+  readonly recordedAt: string;
+}
+
+/** Narrows a record file (rc-1/rc-4); a record of another installation is not this launcher's business. */
+export function parseConsoleInstanceRecord(value: unknown, installationId: string): ConsoleInstanceRecord | null {
+  if (!isRecord(value) || value.installationId !== installationId) return null;
+  const { instanceId, host, port, recordedAt } = value;
+  if (typeof host !== 'string' || !isLoopbackHost(host)) return null;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (typeof recordedAt !== 'string' || recordedAt.length === 0) return null;
+  if (instanceId !== null && typeof instanceId !== 'string') return null;
+  return { installationId, instanceId, host: normalizeLoopbackHost(host), port, recordedAt };
+}
+
+export function readConsoleInstanceRecord(recordPath: string, installationId: string): ConsoleInstanceRecord | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  return parseConsoleInstanceRecord(parsed, installationId);
+}
+
+/** Removes a file this launcher owns the right to remove; answers the failure, if any. */
+function removeFileQuietly(file: string): string | null {
+  try {
+    fs.rmSync(file, { force: true });
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** Writes the pointer atomically — a half-written record must never be read as one. */
+export function writeConsoleInstanceRecord(recordPath: string, record: ConsoleInstanceRecord): void {
+  fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+  const temporary = `${recordPath}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(record, null, 2), 'utf8');
+  try {
+    fs.renameSync(temporary, recordPath);
+  } catch (error) {
+    // The pointer that did not land is taken away again, so a failed write
+    // leaves nothing beside the record but the error.
+    removeFileQuietly(temporary);
+    throw error;
+  }
+}
+
+/** The launcher's I/O, injectable so the entry plan is tested without sockets or processes. */
+export interface ConsoleEntryDeps extends PortProbeDeps {
+  /** One request to a running instance's targets route; null when it did not answer usable JSON. */
+  requestTargets(host: string, port: number, refresh: boolean): Promise<unknown | null>;
+  /** The installation's pointer record, when one exists for the given installation. */
+  readInstanceRecord?(recordPath: string, installationId: string): ConsoleInstanceRecord | null;
+}
+
+export async function requestConsoleTargets(host: string, port: number, refresh: boolean): Promise<unknown | null> {
+  const TARGETS_TIMEOUT_MS = 35_000; // covers the instance's own 30s status timeout
+  return new Promise((resolve) => {
+    const req = http.request(
+      { host, port, path: refresh ? '/api/console/targets/refresh' : '/api/console/targets', method: refresh ? 'POST' : 'GET', timeout: TARGETS_TIMEOUT_MS },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk: string) => { data += chunk; });
+        res.on('end', () => {
+          if (res.statusCode !== 200) { resolve(null); return; }
+          try {
+            const body: unknown = JSON.parse(data);
+            resolve(isRecord(body) && body.success === true ? body.data : null);
+          } catch { resolve(null); }
+        });
+      },
+    );
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
+const defaultEntryDeps: ConsoleEntryDeps = {
+  isPortInUse,
+  probeConsoleHealth,
+  requestTargets: requestConsoleTargets,
+  readInstanceRecord: readConsoleInstanceRecord,
+};
+
+/**
+ * Reads (and first re-verifies) the target list of a running instance. The
+ * refresh is the "启动后刷新并复核" of §4.1: a deep link is only ever built
+ * on bindings re-checked now. When the refresh itself fails at the transport
+ * level the current catalog is read instead — and returned as NOT re-verified,
+ * whatever its own status says, so the caller says so.
+ */
+async function readTargets(host: string, port: number, deps: ConsoleEntryDeps): Promise<ConsoleTargetsReadResult> {
+  const read = async (refresh: boolean): Promise<ReturnType<typeof parseConsoleTargetsCatalog> | null> => {
+    const data = await deps.requestTargets(host, port, refresh);
+    return data === null ? null : parseConsoleTargetsCatalog(data);
+  };
+  const refreshed = await read(true);
+  if (refreshed !== null && refreshed.ok) return { ok: true, catalog: refreshed.catalog, reverified: true };
+  const current = await read(false);
+  if (current === null) {
+    return { ok: false, reason: 'console_targets_unreadable', nextAction: `The Console at ${buildConsoleUrl(host, port)} did not answer its target list; retry, or run pd service status in a terminal.` };
+  }
+  if (current.ok) return { ok: true, catalog: current.catalog, reverified: false };
+  return { ok: false, reason: `console_targets_schema_violation:${refreshed === null ? current.violation : refreshed.violation}`, nextAction: 'The Console answered its target list in a shape this launcher cannot verify; nothing is reused. Update PD so the launcher and the Console speak the same protocol.' };
+}
+
+/** Why a healthy console on a port was NOT the aggregate this launcher looks for. */
+export type AggregateRejection = 'not_a_console' | 'single_scope' | 'protocol_unsupported' | 'other_installation' | 'other_owner' | 'version_mismatch';
+
+export interface RunningAggregate {
+  readonly port: number;
+  readonly identity: ConsoleInstanceIdentity;
+  /** Echoed for Companion builds that predate the token removal; never used for a decision. */
+  readonly authenticationMode?: ConsoleAuthenticationMode;
+}
+
+export interface AggregateScan {
+  readonly found: RunningAggregate | null;
+  /** Every occupied port that was not reusable, and why — the evidence behind "not reused". */
+  readonly rejected: readonly { readonly port: number; readonly reason: AggregateRejection; readonly detail: string }[];
+}
+
+/**
+ * Is this healthy console the aggregate of THIS installation, run by THIS
+ * Owner, in a protocol this launcher speaks, at the version it would start?
+ * A single-workspace or pre-protocol instance is never an aggregate match:
+ * it keeps its exact-workspace reuse rule and is never "upgraded" by reuse.
+ */
+export function judgeAggregateInstance(health: ConsoleHealthProbeResult, own: ConsoleEntryIdentity): { readonly match: true } | { readonly match: false; readonly reason: AggregateRejection; readonly detail: string } {
+  if (!health.healthy) return { match: false, reason: 'not_a_console', detail: health.reason ?? 'unhealthy' };
+  const { identity } = health;
+  if (identity === undefined || identity.scopeMode !== 'aggregate') {
+    return { match: false, reason: 'single_scope', detail: identity === undefined ? 'pre-protocol build' : 'single-workspace instance' };
+  }
+  if (identity.aggregationProtocolVersion !== CONSOLE_AGGREGATION_PROTOCOL_VERSION) {
+    return { match: false, reason: 'protocol_unsupported', detail: `instance speaks v${identity.aggregationProtocolVersion ?? 'none'}, launcher v${CONSOLE_AGGREGATION_PROTOCOL_VERSION}` };
+  }
+  if (identity.installationId !== own.installationId) return { match: false, reason: 'other_installation', detail: 'another PD installation' };
+  if (identity.ownerScope !== own.ownerScope) return { match: false, reason: 'other_owner', detail: 'started by another OS account' };
+  if (identity.consoleVersion !== own.consoleVersion) return { match: false, reason: 'version_mismatch', detail: `running ${identity.consoleVersion ?? 'unknown'}, installed ${own.consoleVersion}` };
+  return { match: true };
+}
+
+/**
+ * The ports an entry looks in for its installation's aggregate: the window
+ * behind this entry's preferred port AND the window behind the default one,
+ * lowest first. The pointer record is what normally carries an entry to an
+ * aggregate far from its preferred port; when no record survives, an entry
+ * preferring another port must still find the aggregate that starts by
+ * default — or it would start a second one.
+ */
+export function aggregateScanPorts(preferredPort: number): number[] {
+  const ports = new Set<number>();
+  for (const base of new Set([DEFAULT_PORT, preferredPort])) {
+    for (let offset = 0; offset < PORT_FALLBACK_LIMIT; offset += 1) {
+      const port = base + offset;
+      if (port <= 65535) ports.add(port);
+    }
+  }
+  return [...ports].sort((left, right) => left - right);
+}
+
+/**
+ * Looks for the running aggregate of this installation across the port
+ * window — the same window `pd health` scans. The lowest matching port wins,
+ * so the answer is the same whichever entry asks and in whatever order.
+ */
+export async function findRunningAggregate(
+  host: string,
+  own: ConsoleEntryIdentity,
+  options: { readonly preferredPort: number; readonly deps?: ConsoleEntryDeps },
+): Promise<AggregateScan> {
+  const deps = options.deps ?? defaultEntryDeps;
+  const rejected: { port: number; reason: AggregateRejection; detail: string }[] = [];
+  for (const port of aggregateScanPorts(options.preferredPort)) {
+    if (!(await deps.isPortInUse(host, port, 300))) continue;
+    const health = await deps.probeConsoleHealth({ host, port, timeoutMs: 1500 });
+    const verdict = judgeAggregateInstance(health, own);
+    const { identity } = health;
+    if (verdict.match && identity !== undefined) {
+      return { found: { port, identity, ...(health.authenticationMode !== undefined ? { authenticationMode: health.authenticationMode } : {}) }, rejected };
+    }
+    if (!verdict.match) {
+      rejected.push({ port, reason: verdict.reason, detail: verdict.detail });
+    }
+  }
+  return { found: null, rejected };
+}
+
+/**
+ * The aggregate the pointer record names, if an instance is really there and
+ * really this installation's. Returns null for no record, a record of
+ * another installation, or one whose instance no longer answers.
+ */
+export async function findRecordedAggregate(recordPath: string, own: ConsoleEntryIdentity, deps: ConsoleEntryDeps): Promise<RunningAggregate | null> {
+  const record = deps.readInstanceRecord?.(recordPath, own.installationId) ?? null;
+  if (record === null) return null;
+  const health = await deps.probeConsoleHealth({ host: record.host, port: record.port, timeoutMs: 1500 });
+  const verdict = judgeAggregateInstance(health, own);
+  const { identity } = health;
+  if (!verdict.match || identity === undefined) return null;
+  return { port: record.port, identity, ...(health.authenticationMode !== undefined ? { authenticationMode: health.authenticationMode } : {}) };
+}
+
+export interface ConsoleEntryInput {
+  readonly own: ConsoleEntryIdentity;
+  /** The workspace the entry was opened from, or null for the installation as a whole. */
+  readonly workspaceDir: string | null;
+  readonly preferredPort?: number;
+  readonly host?: string;
+  /** The installation's pointer record, consulted before the port window is scanned. */
+  readonly recordPath?: string;
+}
+
+export type ConsoleEntryPlan =
+  | {
+    readonly status: 'reused';
+    /** The instance's base address — what a caller stores; never carries a hash or a query. */
+    readonly url: string;
+    readonly port: number;
+    readonly host: string;
+    /** What to open: the base address, or the same with the explicit target addressed. */
+    readonly pageUrl: string;
+    readonly target: ConsolePublicTarget | null;
+    readonly catalog: ConsolePublicCatalog;
+    /** Echoed for Companion builds that predate the token removal; never used for a decision. */
+    readonly authenticationMode?: ConsoleAuthenticationMode;
+    /** The live instance, for the pointer record the caller writes after a successful launch. */
+    readonly instanceId: string | null;
+    readonly note?: string;
+  }
+  | {
+    readonly status: 'start';
+    readonly port: number;
+    readonly host: string;
+    readonly replacedStale?: StaleConsoleVerdict;
+    readonly note?: string;
+    readonly nextAction?: string;
+  }
+  | { readonly status: 'failed' | 'refused'; readonly reason: string; readonly nextAction: string; readonly port: number; readonly host: string };
+
+/** The deep link of an explicit target: the base address plus the opaque ref — a query, so a host app may still append its own hash route. */
+export function buildTargetPageUrl(host: string, port: number, workspaceRef: string): string {
+  return `${buildConsoleUrl(host, port)}/?workspaceRef=${encodeURIComponent(workspaceRef)}`;
+}
+
+/**
+ * Where the normal entry goes (§4.0.2): the running aggregate of this
+ * installation if there is one — its bindings re-verified before anything is
+ * addressed — otherwise a port for a new one. It never decides by port
+ * health alone: installation, Owner scope, protocol, version and the actual
+ * target set are each checked, and a mismatch is named rather than reused.
+ */
+export async function planConsoleEntry(input: ConsoleEntryInput, deps: ConsoleEntryDeps = defaultEntryDeps): Promise<ConsoleEntryPlan> {
+  const host = normalizeLoopbackHost(input.host ?? DEFAULT_HOST);
+  const preferredPort = input.preferredPort ?? DEFAULT_PORT;
+  if (!isLoopbackHost(host)) {
+    return {
+      status: 'refused', port: preferredPort, host,
+      reason: `Non-loopback host refused: '${host}'. Only 127.0.0.1, ::1, and 'localhost' are allowed.`,
+      nextAction: 'Use the default loopback host (do not pass --host 0.0.0.0 or any LAN address).',
+    };
+  }
+  // The pointer record first: the aggregate may be running far from this
+  // entry's preferred port. It only says where to LOOK — the instance found
+  // there is judged like any other; a dead or foreign one is ignored.
+  const recorded = input.recordPath !== undefined && deps.readInstanceRecord !== undefined
+    ? await findRecordedAggregate(input.recordPath, input.own, deps)
+    : null;
+  const scan = recorded === null ? await findRunningAggregate(host, input.own, { preferredPort, deps }) : { found: null, rejected: [] };
+  const running = recorded ?? scan.found;
+  if (running !== null) {
+    const url = buildConsoleUrl(host, running.port);
+    const targets = await readTargets(host, running.port, deps);
+    if (!targets.ok) return { status: 'failed', reason: targets.reason, nextAction: targets.nextAction, port: running.port, host };
+    const { catalog, reverified } = targets;
+    // Everything the Owner should know about how current this list is, on the
+    // success path: a stale list, a degraded instance, and a re-check that did
+    // not go through are each said — the last one even when the list read
+    // instead is itself a verified one (ERR-204: a fallback is never silent).
+    const notes = [
+      catalog.status === 'stale'
+        ? `The Console's bindings could not be re-verified just now (${catalog.degradedReason ?? 'unknown reason'}); its last verified targets are shown.`
+        : catalog.degradedReason !== null
+          ? `The Console reports: ${catalog.degradedReason}`
+          : null,
+      reverified ? null : "The Console's bindings could not be re-checked just now (its refresh did not answer); the last verified targets are used.",
+    ];
+    const note = notes.filter((candidate): candidate is string => candidate !== null).join('; ');
+    const common = { url, port: running.port, host, catalog, instanceId: running.identity.instanceId, ...(note.length > 0 ? { note } : {}), ...(running.authenticationMode !== undefined ? { authenticationMode: running.authenticationMode } : {}) };
+    if (input.workspaceDir === null) {
+      return { status: 'reused', ...common, pageUrl: url, target: null };
+    }
+    if (catalog.status === 'unavailable' || catalog.status === 'pending') {
+      return {
+        status: 'failed', port: running.port, host,
+        reason: 'console_targets_unverified',
+        nextAction: `The Console at ${url} could not verify its workspace targets (${catalog.degradedReason ?? catalog.status}); retry once it has, and open it to see the state of each workspace.`,
+      };
+    }
+    const ref = deriveWorkspaceRefOfDirectory(input.workspaceDir);
+    const target = catalog.targets.find((candidate) => candidate.workspaceRef === ref);
+    if (target === undefined) {
+      return {
+        status: 'failed', port: running.port, host,
+        reason: 'console_target_unknown',
+        nextAction: `'${input.workspaceDir}' is not a workspace this installation bound to a host, so the aggregate Console cannot open it. Open ${url} to see the workspaces it serves, or manage this directory on its own with: pd console open --scope single --workspace <dir>`,
+      };
+    }
+    if (!target.readable) {
+      return {
+        status: 'failed', port: running.port, host,
+        reason: target.conflict ? 'console_target_conflict' : 'console_target_unreadable',
+        nextAction: target.nextAction ?? `The workspace '${target.name}' is ${target.discoveryVerdict} in the host discovery${target.reason !== null ? ` (${target.reason})` : ''}; fix the binding, then open ${url} and refresh.`,
+      };
+    }
+    return { status: 'reused', ...common, pageUrl: buildTargetPageUrl(host, running.port, target.workspaceRef), target };
+  }
+  // The console worth naming is the one on the port this entry asked for; one
+  // further down the window (another installation's console on the default
+  // port, say) is named only when the preferred port was free of it.
+  const blocker = scan.rejected.find((row) => row.port === preferredPort) ?? scan.rejected[0];
+  const choice = await chooseConsolePort(host, preferredPort, {
+    ...(blocker !== undefined ? { blockerNote: `port ${blocker.port} is held by another Console (${blocker.reason}: ${blocker.detail}); it is left running` } : {}),
+    io: deps,
+  });
+  if (!choice.ok) return { status: 'failed', reason: choice.reason, nextAction: choice.nextAction, port: preferredPort, host };
+  return {
+    status: 'start', port: choice.port, host,
+    ...(choice.replacedStale !== undefined ? { replacedStale: choice.replacedStale } : {}),
+    ...(choice.note !== undefined ? { note: choice.note } : {}),
+    ...(choice.nextAction !== undefined ? { nextAction: choice.nextAction } : {}),
+  };
+}
+
+/**
+ * The refusal a Console server states when it will not start, in the one line
+ * it prints for this purpose:
+ *
+ *   [pd-console] Refusing to start: <reason> | next: <what to do instead>
+ *
+ * Read from the tail of the server's stderr, so the launcher relays the
+ * server's reason and next step instead of a bare exit code — the failure
+ * that used to reach the Companion as `console_exited_with_code_1` with
+ * nothing to act on. Anything that does not match is not a stated refusal.
+ */
+const CONSOLE_REFUSAL_LINE = /\[pd-console\] Refusing to start: ([a-z0-9_.:-]+) \| next: (.+)/;
+
+export function readConsoleRefusal(stderrTail: string): { readonly reason: string; readonly nextAction: string } | null {
+  const matches = [...stderrTail.matchAll(new RegExp(CONSOLE_REFUSAL_LINE.source, 'g'))];
+  const last = matches[matches.length - 1];
+  if (last === undefined) return null;
+  return { reason: last[1] ?? '', nextAction: (last[2] ?? '').trim() };
+}
+
+/**
+ * Confirms that the instance which answered after a fresh start is the one
+ * this launcher meant to start: same installation, aggregate scope. A
+ * different responder means another process took the port first — it is not
+ * "our" console and must not be reported as started.
+ */
+export function judgeStartedInstance(health: ConsoleHealthProbeResult, own: ConsoleEntryIdentity): { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly nextAction: string } {
+  if (!health.healthy) return { ok: false, reason: 'console_not_ready', nextAction: 'The Console did not answer its health check; retry.' };
+  const { identity } = health;
+  if (identity === undefined || identity.scopeMode !== 'aggregate' || identity.installationId !== own.installationId) {
+    return { ok: false, reason: 'console_identity_mismatch', nextAction: 'Another process answered on the port the new Console was to bind; it was not reported as started. Retry.' };
+  }
+  return { ok: true };
+}
+
+/**
+ * Reads a just-started instance's target list, waiting (bounded) for its
+ * first sample: the instance samples at startup, so `pending` here only
+ * means "not yet" — until the budget runs out, which is reported as such.
+ */
+export async function waitForConsoleTargets(
+  host: string,
+  port: number,
+  options: { attempts?: number; intervalMs?: number; deps?: ConsoleEntryDeps } = {},
+): Promise<ConsoleTargetsReadResult> {
+  const attempts = options.attempts ?? 20;
+  const intervalMs = options.intervalMs ?? 300;
+  const deps = options.deps ?? defaultEntryDeps;
+  let last: ConsoleTargetsReadResult = { ok: false, reason: 'console_targets_unreadable', nextAction: 'The Console did not answer its target list; retry.' };
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const data = await deps.requestTargets(host, port, false);
+    const parsed = data === null ? null : parseConsoleTargetsCatalog(data);
+    if (parsed !== null && parsed.ok) {
+      last = { ok: true, catalog: parsed.catalog, reverified: true };
+      if (parsed.catalog.status !== 'pending') return last;
+    } else if (parsed !== null && !parsed.ok) {
+      last = { ok: false, reason: `console_targets_schema_violation:${parsed.violation}`, nextAction: 'The Console answered its target list in a shape this launcher cannot verify. Update PD so the launcher and the Console speak the same protocol.' };
+    }
+    if (attempt < attempts - 1) await sleep(intervalMs);
+  }
+  return last;
+}
+
+// ─── Per-installation launch lock (§4.0.3) ───────────────────────────────────
+
+export interface ConsoleLaunchLockOptions {
+  readonly lockPath: string;
+  /** How long to wait for a launcher that holds the lock, in ms. */
+  readonly waitMs?: number;
+  readonly pollMs?: number;
+  /** A lock older than this whose holder cannot be proven alive is stale. */
+  readonly staleMs?: number;
+  readonly pid?: number;
+  readonly isAlive?: (pid: number) => boolean;
+  readonly now?: () => number;
+}
+
+export type ConsoleLaunchLock =
+  | { readonly ok: true; readonly release: () => void }
+  | { readonly ok: false; readonly reason: string; readonly nextAction: string };
+
+/** The errno code a failed system call carried, read without assuming the error's shape. */
+function errnoCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = Reflect.get(error, 'code');
+  return typeof code === 'string' ? code : undefined;
+}
+
+function defaultIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists but belongs to another account — alive.
+    return errnoCode(error) === 'EPERM';
+  }
+}
+
+/** The lock files THIS process holds. Memory, not a file: it answers "is the holder named there us, right now?". */
+const locksHeldByThisProcess = new Set<string>();
+
+/**
+ * One aggregate start per installation at a time. Two entries opened at the
+ * same moment would otherwise both find no running aggregate and both start
+ * one. The lock is a file created exclusively under the PD home; it is held
+ * only from "nothing is running" through "the new instance answered", and
+ * released right after. A lock whose holder is provably gone is taken over;
+ * one whose holder is alive is waited for (bounded) — after which the caller
+ * looks again for the aggregate that launcher started.
+ */
+export async function acquireConsoleLaunchLock(options: ConsoleLaunchLockOptions): Promise<ConsoleLaunchLock> {
+  const waitMs = options.waitMs ?? 20_000;
+  const pollMs = options.pollMs ?? 150;
+  const staleMs = options.staleMs ?? 60_000;
+  const isAlive = options.isAlive ?? defaultIsAlive;
+  const now = options.now ?? Date.now;
+  const pid = options.pid ?? process.pid;
+  const deadline = now() + waitMs;
+  // Why a stale lock could not be taken over, when one could not; said at the deadline.
+  let takeoverFailure: string | null = null;
+
+  const readHolder = (): { pid: number; startedAt: number } | null => {
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(options.lockPath, 'utf8'));
+      if (!isRecord(parsed) || typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || typeof parsed.startedAt !== 'number') return null;
+      return { pid: parsed.pid, startedAt: parsed.startedAt };
+    } catch {
+      return null;
+    }
+  };
+
+  const lockAgeMs = (): number | null => {
+    try {
+      return Math.max(0, now() - fs.statSync(options.lockPath).mtimeMs);
+    } catch {
+      return null;
+    }
+  };
+
+  for (;;) {
+    try {
+      fs.mkdirSync(path.dirname(options.lockPath), { recursive: true });
+      const fd = fs.openSync(options.lockPath, 'wx');
+      let written = false;
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid, startedAt: now(), kind: 'console-launch' }));
+        written = true;
+      } finally {
+        fs.closeSync(fd);
+        // A lock this launcher created but could not finish is no lock anyone
+        // can judge: taken away here, or every later entry would wait on it.
+        if (!written) removeFileQuietly(options.lockPath);
+      }
+      let released = false;
+      locksHeldByThisProcess.add(options.lockPath);
+      return {
+        ok: true,
+        release: () => {
+          if (released) return;
+          released = true;
+          locksHeldByThisProcess.delete(options.lockPath);
+          // Only the file THIS launcher wrote is removed: a takeover in
+          // between must not delete the next holder's lock.
+          if (readHolder()?.pid === pid) fs.rmSync(options.lockPath, { force: true });
+        },
+      };
+    } catch (error) {
+      if (errnoCode(error) !== 'EEXIST') {
+        const message = error instanceof Error ? error.message : String(error);
+        return { ok: false, reason: `console_launch_lock_unwritable:${message.slice(0, 120)}`, nextAction: 'Check that the PD home directory is writable, then retry.' };
+      }
+    }
+    // Someone holds it. A holder that is provably gone is a crashed launcher:
+    // take the lock over at once. A lock naming THIS pid is alive only while
+    // this process really holds it — otherwise it is a dead launcher whose pid
+    // we happen to have inherited. A lock nobody can read is taken over only
+    // once it is old — a young one may be a live launcher that has not
+    // finished writing it. Anything alive or young is waited for.
+    const holder = readHolder();
+    const holderAlive = holder !== null && (holder.pid === pid ? locksHeldByThisProcess.has(options.lockPath) : isAlive(holder.pid));
+    const provablyGone = holder !== null && !holderAlive;
+    const ageMs = lockAgeMs();
+    const oldAndUnreadable = holder === null && ageMs !== null && ageMs > staleMs;
+    if (provablyGone || oldAndUnreadable) {
+      // Retry at once only once the stale lock is really gone. One that cannot
+      // be removed is waited for like any other, and the wait says why — so
+      // this loop always ends.
+      takeoverFailure = removeFileQuietly(options.lockPath);
+      if (takeoverFailure === null) continue;
+    }
+    if (now() >= deadline) {
+      if (holderAlive) {
+        return {
+          ok: false,
+          reason: 'console_launch_in_progress',
+          nextAction: `Another launch of this installation's Console is still starting (pid ${holder?.pid}); it did not finish in ${Math.round(waitMs / 1000)}s. Retry, or remove ${options.lockPath} if no Console is starting.`,
+        };
+      }
+      return {
+        ok: false,
+        reason: 'console_launch_lock_stuck',
+        nextAction: takeoverFailure === null
+          ? `A Console launch lock at ${options.lockPath} is too recent to judge and names no verifiable holder; it was not taken over. Retry shortly, or remove the file manually if no Console is starting.`
+          : `The stale Console launch lock at ${options.lockPath} could not be removed (${takeoverFailure.slice(0, 160)}). Remove it manually if no Console is starting, then retry.`,
+      };
+    }
+    await sleep(pollMs);
+  }
 }

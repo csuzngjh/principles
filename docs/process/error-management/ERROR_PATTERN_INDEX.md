@@ -236,7 +236,8 @@ For a task, pick the matching pattern cards, read the listed ERR records, and st
     "retry",
     "repair",
     "loop",
-    "runner"
+    "runner",
+    "lock"
   ],
   "diffSignals": [
     "attempt",
@@ -245,12 +246,15 @@ For a task, pick the matching pattern cards, read the listed ERR records, and st
     "iteration",
     "maxAttempts",
     "for (",
-    "while ("
+    "while (",
+    "takeover",
+    "stale"
   ],
   "requiredEvidence": [
     "Each iteration reads fresh errors/current state, not a stale prior-iteration result (rc-7).",
     "Records are written with current-iteration data; next-attempt state is not stored as current evidence.",
-    "Tests cover two distinct failing attempts with per-attempt assertions."
+    "Tests cover two distinct failing attempts with per-attempt assertions.",
+    "Every path of a retry loop that made no progress (a failed cleanup or takeover inside it) falls through to the wait and the deadline check; a `continue` after a failed side effect is a synchronous endless loop (ERR-239)."
   ],
   "enforcement": "semantic"
 }
@@ -258,8 +262,8 @@ For a task, pick the matching pattern cards, read the listed ERR records, and st
 
 - **Use when**: implementing retries, repairs, multi-attempt validation, evidence timelines, or iterative LLM repair.
 - **Failure mode**: current, next, and recorded state are conflated, so telemetry and repair prompts use stale errors.
-- **Must check**: each iteration reads fresh errors; records are written with current-iteration data; next-attempt state is not stored as current-attempt evidence; **and the loop must be able to change the REQUEST, not only wait: an error class whose branches choose only "back off" or "give up" re-sends a payload the callee deterministically rejected, so N attempts are N copies of the same failure and the terminal error reads like instability (ERR-163)**.
-- **Representative ERRs**: ERR-018, ERR-067, ERR-163.
+- **Must check**: each iteration reads fresh errors; records are written with current-iteration data; next-attempt state is not stored as current-attempt evidence; **and the loop must be able to change the REQUEST, not only wait: an error class whose branches choose only "back off" or "give up" re-sends a payload the callee deterministically rejected, so N attempts are N copies of the same failure and the terminal error reads like instability (ERR-163)**; **and a failed cleanup or takeover inside a retry loop is no progress: it falls through to the bounded wait and the deadline check, never `continue` — its failure test drives a real unremovable object under an external hard time limit (ERR-239)**.
+- **Representative ERRs**: ERR-018, ERR-067, ERR-163, ERR-239.
 - **Automation target**: tests with two distinct failing attempts and assertions on per-attempt recorded errors.
 
 ### EP-06 Source of Truth and Generated Artifacts
