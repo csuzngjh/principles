@@ -65,7 +65,7 @@ export const MAX_ABSTRACTED_PRINCIPLE_CHARS = 200 as const;
 const DiagnosticianRecommendationBaseSchema = Type.Object({
   kind: RecommendationKindSchema,
   description: Type.String({ minLength: 1 }),
-  triggerPattern: Type.Optional(Type.String({ description: 'Required when kind is "rule". Regex or keyword pattern for interception.' })),
+  triggerPattern: Type.Optional(Type.String({ description: 'Required when kind is "rule" (regex or keyword pattern for interception). Lightweight routing tag for kind "principle" in "tool:t1,t2 | kw:k1,k2" format (omit tool: when none applies; exclude generic tools like read/exec/write).' })),
   action: Type.Optional(Type.String({ description: 'Required when kind is "rule". Action to take when pattern matches.' })),
   abstractedPrinciple: Type.Optional(Type.String({ description: 'Required when kind is "principle". Highly abstracted, reusable wisdom (≤200 chars).' })),
 });
