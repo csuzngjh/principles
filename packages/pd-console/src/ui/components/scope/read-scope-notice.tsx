@@ -18,7 +18,8 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 const timeOf = (iso: string): string => {
   const parsed = new Date(iso);
-  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  // 24-hour everywhere, like the rail — a locale's AM/PM must not change what a test can pin.
+  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 };
 
 /**
