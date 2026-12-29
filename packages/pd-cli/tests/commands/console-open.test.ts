@@ -23,6 +23,16 @@ import * as childProcessModule from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { getBuiltPdCliPath } from '../helpers/pd-cli-path.js';
 import {
+  CONSOLE_AGGREGATION_PROTOCOL_VERSION,
+  consoleInstanceRecordPath,
+  consoleLaunchLockPath,
+  deriveInstallationId,
+  deriveWorkspaceRefOfDirectory,
+  getInstallLayoutPaths,
+  processOwnerScope,
+  resolvePdHome,
+} from '@principles/install-layout';
+import {
   isLoopbackHost,
   normalizeLoopbackHost,
   buildConsoleUrl,
@@ -536,6 +546,16 @@ describe('CLI console option probes (no service required)', () => {
     expect(out).toContain('--host');
     expect(out).toContain('--json');
     expect(out).toContain('--no-browser');
+    // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0: the scope of the normal entry.
+    expect(out).toContain('--scope');
+  });
+
+  it.concurrent('an unknown --scope is a structured failure before anything is installed or started (cli-6/cli-7)', async ({ expect }) => {
+    const out = await runConsoleOptionProbe((ws) => ['console', 'open', '--workspace', ws, '--scope', 'everything', '--json', '--no-browser']);
+    const parsed = JSON.parse(out);
+    expect(parsed.status).toBe('failed');
+    expect(parsed.reason).toMatch(/Invalid scope: 'everything'/);
+    expect(parsed.nextAction).toMatch(/--scope single or --scope aggregate/);
   });
 
   it.concurrent('console subcommand list shows "open" subcommand', async ({ expect }) => {
@@ -657,10 +677,9 @@ describe('CLI command wiring (pd console open)', () => {
   });
 
   it('pd console open --json (port free) returns a structured JSON object with required fields', async () => {
-    await withPdJson(['console', 'open', '--workspace', tmp, '--json', '--no-browser'], workspaceRoot, (out) => {
+    await withPdJson(['console', 'open', '--workspace', tmp, '--scope', 'single', '--json', '--no-browser'], workspaceRoot, (out) => {
       const parsed = JSON.parse(out);
-      expect(parsed).toHaveProperty('status');
-      expect(['started', 'reused', 'failed', 'refused']).toContain(parsed.status);
+      expect(parsed.status).toBe('started');
       expect(parsed).toHaveProperty('port');
       expect(parsed).toHaveProperty('host');
       expect(parsed).toHaveProperty('workspaceDir');
@@ -669,6 +688,13 @@ describe('CLI command wiring (pd console open)', () => {
     });
   }, 15_000);
 
+  // The tests in this describe pin the ONE-WORKSPACE launcher (`--scope
+  // single`): exact-workspace reuse, serverPid only on a fresh spawn, the
+  // authenticationMode echo, and reuse before the integrity gate. The default
+  // entry of a normal install is the aggregate Console since SPEC-PD-
+  // MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0 and is covered by "the aggregate
+  // entry of a normal install" further down, with a Console that speaks the
+  // handshake; this describe's fake Console does not.
   it('pd console open --json fresh spawn includes a positive integer serverPid (PRI-526)', async () => {
     // Async stream-parse + guaranteed teardown. execFileSync patterns are
     // unreliable here on Windows: the CLI keeps running after printing JSON
@@ -677,7 +703,7 @@ describe('CLI command wiring (pd console open)', () => {
     let run: CliJsonRun | undefined;
     try {
       run = await runPdUntilJson(
-        ['console', 'open', '--workspace', tmp, '--port', '49390', '--json', '--no-browser'],
+        ['console', 'open', '--workspace', tmp, '--port', '49390', '--scope', 'single', '--json', '--no-browser'],
         workspaceRoot,
       );
       if (!isRecord(run.parsed)) throw new Error('CLI JSON output was not an object');
@@ -721,7 +747,7 @@ describe('CLI command wiring (pd console open)', () => {
     let run: CliJsonRun | undefined;
     try {
       run = await runPdUntilJson(
-        ['console', 'open', '--workspace', tmp, '--port', String(addr.port), '--json', '--no-browser'],
+        ['console', 'open', '--workspace', tmp, '--port', String(addr.port), '--scope', 'single', '--json', '--no-browser'],
         workspaceRoot,
       );
       if (!isRecord(run.parsed)) throw new Error('CLI JSON output was not an object');
@@ -777,7 +803,7 @@ describe('CLI command wiring (pd console open)', () => {
     let run: CliJsonRun | undefined;
     try {
       run = await runPdUntilJson(
-        ['console', 'open', '--workspace', tmp, '--port', String(addr.port), '--json', '--no-browser'],
+        ['console', 'open', '--workspace', tmp, '--port', String(addr.port), '--scope', 'single', '--json', '--no-browser'],
         workspaceRoot,
       );
       if (!isRecord(run.parsed)) throw new Error('CLI JSON output was not an object');
@@ -789,11 +815,18 @@ describe('CLI command wiring (pd console open)', () => {
     }
   }, 20_000);
 
-  it('pd console open without --workspace and no env var returns a structured workspace_missing failure', () => {
+  // Without a workspace the two scopes differ, and each is pinned where it
+  // belongs. The ONE-WORKSPACE launcher still fails loud (ERR-040): it has
+  // nothing to serve. The installation's aggregate entry needs no workspace
+  // and is covered — with a Console that speaks the handshake — by "the
+  // aggregate entry of a normal install" below. This suite's fake Console
+  // speaks none, so under the default scope it is rightly not reported as
+  // started (console_identity_mismatch), which is not what this test is about.
+  it('pd console open --scope single without --workspace and no env var returns a structured workspace_missing failure', () => {
     const previous = process.env.PD_WORKSPACE_DIR;
     delete process.env.PD_WORKSPACE_DIR;
     try {
-      const out = runPd(['console', 'open', '--json', '--no-browser'], workspaceRoot);
+      const out = runPd(['console', 'open', '--scope', 'single', '--json', '--no-browser'], workspaceRoot);
       const parsed = JSON.parse(out);
       expect(parsed.status).toBe('failed');
       expect(parsed.reason).toBe('workspace_missing');
@@ -804,9 +837,9 @@ describe('CLI command wiring (pd console open)', () => {
   });
 
   it('pd console open --json with --no-browser parses options correctly', async () => {
-    await withPdJson(['console', 'open', '--workspace', tmp, '--json', '--no-browser'], workspaceRoot, (out) => {
+    await withPdJson(['console', 'open', '--workspace', tmp, '--scope', 'single', '--json', '--no-browser'], workspaceRoot, (out) => {
       const parsed = JSON.parse(out);
-      expect(parsed).toHaveProperty('status');
+      expect(parsed.status).toBe('started');
       expect(parsed.browserOpened).toBe(false);
     });
   }, 15_000);
@@ -929,9 +962,13 @@ describe('CLI command wiring (pd console open)', () => {
       };
 
       try {
+        // The single-workspace flow: its reuse result carries no target, so
+        // the browser is pointed at the plain address (the aggregate entry is
+        // covered by console-open-aggregate.test.ts).
         await handleConsoleOpen({
           workspace: tmp,
           json: false,
+          scope: 'single',
         });
 
         await new Promise(resolve => setTimeout(resolve, 150));
@@ -1200,6 +1237,461 @@ function killTreeForce(child: childProcessModule.ChildProcess): void {
 }
 
 import { checkConsoleRuntimeDependencies } from '../../src/commands/console.js';
+
+/**
+ * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.0 — the normal entry of a
+ * normal install is the installation's aggregate Console, driven here through
+ * the REAL built CLI with REAL processes:
+ *
+ *   - all six startup orders of three hosts' workspaces end in ONE aggregate
+ *     process, the same default view, and the right target each time;
+ *   - three entries opened at the same moment still start one process;
+ *   - an entry preferring another port finds the one aggregate;
+ *   - an old single-workspace console on the port is left running;
+ *   - an instance from before an update is not reused;
+ *   - a killed launcher's lock and a dead instance's pointer never block;
+ *   - isolated (experiment) and `--scope single` launches are untouched.
+ *
+ * The installation is the fake one of this file, with its Console replaced by
+ * a fake that reports the handshake the test wrote and records every start.
+ * The one-workspace launcher keeps its own tests above.
+ */
+describe('CLI command wiring — the aggregate entry of a normal install', () => {
+  const workspaceRoot = path.resolve(__dirname, '../../../..');
+  const CONSOLE_VERSION = '9.9.9-fake';
+  const ENV_KEYS = ['PD_EXPERIMENT_ROOT', 'PD_CONSOLE_SCOPE', 'PD_WORKSPACE_DIR', 'PD_INVOCATION_SOURCE'] as const;
+  let tmp: string;
+  let fakeHome: string;
+  let pdHome: string;
+  let stateDir: string;
+  let installationId: string;
+  let ownerScope: string;
+  let workspaceA: string;
+  let workspaceB: string;
+  let workspaceC: string;
+  const runs: CliJsonRun[] = [];
+  const live: http.Server[] = [];
+  const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
+
+  const aggregateInstance = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    serverEntry: null, webIndexExists: true, installationId, instanceId: 'fake-instance-1', consoleVersion: CONSOLE_VERSION,
+    scopeMode: 'aggregate', aggregationProtocolVersion: CONSOLE_AGGREGATION_PROTOCOL_VERSION, ownerScope, bindingRevision: 'bind_catalog', ...overrides,
+  });
+  const singleInstance = (workspaceDir: string): Record<string, unknown> => ({ serverEntry: null, webIndexExists: true, workspaceDir });
+  const catalogOf = (targets: unknown[]): Record<string, unknown> => ({
+    aggregationProtocolVersion: CONSOLE_AGGREGATION_PROTOCOL_VERSION, status: 'ready', sampledAt: '2026-12-28T10:00:00.000Z',
+    bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null, dispatchablePrefixes: ['/api/pain-inbox'], targets,
+  });
+  const targetOf = (dir: string, hostKind: string): Record<string, unknown> => ({
+    workspaceRef: deriveWorkspaceRefOfDirectory(dir), bindingRevision: `bind_${hostKind}`, hostKinds: [hostKind], name: path.basename(dir),
+    discoveryVerdict: 'authorized', readable: true, writable: true, conflict: false, reason: null, nextAction: null,
+  });
+  const writeRoutes = (instance: Record<string, unknown>, targets: unknown[]): void => {
+    fs.writeFileSync(path.join(stateDir, 'routes.json'), JSON.stringify({ instance, targets }), 'utf8');
+  };
+  const allTargets = (): unknown[] => [targetOf(workspaceA, 'openclaw'), targetOf(workspaceB, 'codex'), targetOf(workspaceC, 'workbuddy')];
+  const starts = (): Array<{ pid: number; args: string[] }> => {
+    const file = path.join(stateDir, 'starts.log');
+    if (!fs.existsSync(file)) return [];
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line) as { pid: number; args: string[] });
+  };
+  const open = async (args: string[]): Promise<CliJsonRun> => {
+    const run = await runPdUntilJson(['console', 'open', ...args, '--json', '--no-browser'], workspaceRoot);
+    runs.push(run);
+    return run;
+  };
+  const json = (run: CliJsonRun): Record<string, unknown> => (isRecord(run.parsed) ? run.parsed : {});
+
+  function makeWorkspace(label: string): string {
+    const dir = path.join(tmp, 'workspaces', label);
+    fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
+    return dir;
+  }
+
+  /** A Console already running before the entry is opened — an in-process server answering what the test wrote. */
+  function runFakeConsole(routes: () => { instance: Record<string, unknown>; targets: unknown }, port: number): http.Server {
+    const server = http.createServer((req, res) => {
+      const current = routes();
+      const answer = (body: unknown): void => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+      if (req.url === '/api/health') { answer({ success: true, data: { authenticationMode: 'no_auth', instance: { ...current.instance, pid: process.pid } } }); return; }
+      if (req.url === '/api/console/targets') { answer({ success: true, data: catalogOf(current.targets) }); return; }
+      if (req.url === '/api/console/targets/refresh' && req.method === 'POST') { answer({ success: true, data: catalogOf(current.targets) }); return; }
+      res.writeHead(404); res.end();
+    });
+    server.listen(port, '127.0.0.1');
+    live.push(server);
+    return server;
+  }
+
+  async function freePortAbove(minimum: number): Promise<number> {
+    for (let candidate = minimum; candidate < minimum + 400; candidate += 1) {
+      const free = await new Promise<boolean>((resolve) => {
+        const probe = net.createServer();
+        probe.once('error', () => resolve(false));
+        probe.listen(candidate, '127.0.0.1', () => { probe.close(() => resolve(true)); });
+      });
+      if (free) return candidate;
+    }
+    throw new Error(`no free port above ${minimum}`);
+  }
+
+  function readHealth(port: number): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: '/api/health' }, (res) => {
+        let data = '';
+        res.on('data', (chunk: string) => { data += chunk; });
+        res.on('end', () => resolve(JSON.parse(data) as Record<string, unknown>));
+      }).on('error', reject);
+    });
+  }
+
+  const permutations = <T>(items: T[]): T[][] => items.length <= 1
+    ? [items]
+    : items.flatMap((head, index) => permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [head, ...rest]));
+
+  /** The fake Console server: reports the handshake the test wrote (routes.json) and records its start. */
+  const FAKE_SERVER_SOURCE = `
+      import http from 'node:http';
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import { fileURLToPath } from 'node:url';
+      const here = path.dirname(fileURLToPath(import.meta.url));
+      const stateDir = process.env.PD_FAKE_CONSOLE_STATE;
+      const args = process.argv.slice(2);
+      const arg = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+      fs.writeFileSync(path.join(here, 'fixture-server.pid'), String(process.pid));
+      fs.appendFileSync(path.join(stateDir, 'starts.log'), JSON.stringify({ pid: process.pid, args }) + '\\n');
+      const readRoutes = () => JSON.parse(fs.readFileSync(path.join(stateDir, 'routes.json'), 'utf8'));
+      const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+      const server = http.createServer((req, res) => {
+        const routes = readRoutes();
+        if (req.url === '/api/health') { json(res, 200, { success: true, data: { authenticationMode: 'no_auth', instance: { ...routes.instance, pid: process.pid } } }); return; }
+        if (req.url === '/api/console/targets' && req.method === 'GET') { json(res, 200, { success: true, data: routes.targets }); return; }
+        if (req.url === '/api/console/targets/refresh' && req.method === 'POST') { fs.appendFileSync(path.join(stateDir, 'refresh.log'), 'refresh\\n'); json(res, 200, { success: true, data: routes.targets }); return; }
+        res.writeHead(404); res.end();
+      });
+      server.listen(Number(arg('--port')), arg('--host') ?? '127.0.0.1');
+  `;
+
+  /**
+   * A Console installation at `consoleDir`: the manifest, the web entry, the
+   * runtime dependency slots the launcher's integrity gate requires, and a
+   * fake server that reports the handshake the test wrote (routes.json) and
+   * records every start. Enough for the REAL launcher; it never runs real
+   * governance code.
+   */
+  function installFakeConsole(consoleDir: string): void {
+    fs.mkdirSync(path.join(consoleDir, 'dist', 'web'), { recursive: true });
+    fs.writeFileSync(path.join(consoleDir, 'package.json'), JSON.stringify({ name: 'fake-pd-console', version: CONSOLE_VERSION, type: 'module' }, null, 2));
+    fs.writeFileSync(path.join(consoleDir, 'dist', 'web', 'index.html'), '<!DOCTYPE html><html></html>');
+    const nm = path.join(consoleDir, 'node_modules');
+    const slotPackage = JSON.stringify({ name: 'slot', version: '0.0.0' }, null, 2);
+    fs.mkdirSync(path.join(nm, 'principles-disciple', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(nm, 'principles-disciple', 'package.json'), slotPackage);
+    fs.writeFileSync(path.join(nm, 'principles-disciple', 'dist', 'governance-audit.js'), 'export {};\n');
+    fs.mkdirSync(path.join(nm, '@principles', 'core', 'dist', 'runtime'), { recursive: true });
+    fs.writeFileSync(path.join(nm, '@principles', 'core', 'package.json'), slotPackage);
+    fs.writeFileSync(path.join(nm, '@principles', 'core', 'dist', 'principle-tree-ledger.js'), 'export {};\n');
+    fs.writeFileSync(path.join(nm, '@principles', 'core', 'dist', 'runtime', 'index.js'), 'export {};\n');
+    fs.mkdirSync(path.join(nm, '@principles', 'host-runtime', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(nm, '@principles', 'host-runtime', 'package.json'), slotPackage);
+    fs.writeFileSync(path.join(nm, '@principles', 'host-runtime', 'dist', 'index.js'), 'export {};\n');
+    fs.mkdirSync(path.join(nm, '@principles', 'install-layout', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(nm, '@principles', 'install-layout', 'package.json'), slotPackage);
+    fs.writeFileSync(path.join(nm, '@principles', 'install-layout', 'dist', 'index.js'), 'export {};\n');
+    fs.writeFileSync(path.join(consoleDir, 'dist', 'server.js'), FAKE_SERVER_SOURCE);
+  }
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-console-aggregate-'));
+    fakeHome = path.join(tmp, 'home');
+    stateDir = path.join(tmp, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.__PD_CONSOLE_TEST_FAKE_HOME = fakeHome;
+    process.env.PD_FAKE_CONSOLE_STATE = stateDir;
+    installFakeConsole(path.join(fakeHome, '.openclaw', 'extensions', 'principles-disciple', 'console'));
+
+    pdHome = path.join(fakeHome, '.pd');
+    const resolved = resolvePdHome({ env: { HOME: fakeHome } });
+    if (!resolved.ok) throw new Error(resolved.message);
+    installationId = deriveInstallationId(resolved.pdHome);
+    ownerScope = processOwnerScope();
+    workspaceA = makeWorkspace('alpha');
+    workspaceB = makeWorkspace('beta');
+    workspaceC = makeWorkspace('gamma');
+    writeRoutes(aggregateInstance(), catalogOf(allTargets()));
+  });
+
+  afterEach(async () => {
+    for (const run of runs.splice(0).reverse()) await teardownCliTree(run);
+    for (const server of live.splice(0)) server.close();
+    delete process.env.__PD_CONSOLE_TEST_FAKE_HOME;
+    delete process.env.PD_FAKE_CONSOLE_STATE;
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('the default entry starts ONE aggregate: scope, pid, the authentication echo and the address the installation records', async () => {
+    const port = await freePortAbove(46_000);
+    process.env.PD_INVOCATION_SOURCE = 'companion';
+    const run = await open(['--port', String(port)]);
+    const parsed = json(run);
+    expect(parsed.status, run.stdout).toBe('started');
+    expect(parsed.scopeMode).toBe('aggregate');
+    expect(parsed.reused).toBe(false);
+    expect(parsed.url).toBe(`http://127.0.0.1:${port}`);
+    expect(parsed.pageUrl).toBe(parsed.url);
+    expect(parsed).not.toHaveProperty('workspaceRef');
+    expect(typeof parsed.serverPid === 'number' && parsed.serverPid > 0).toBe(true);
+    expect(parsed.authenticationMode).toBe('no_auth');
+    // The entry named no workspace, so the launcher passed none: the instance
+    // anchors itself at a workspace it can verify (never the launcher's
+    // directory). Accordingly there is no workspace for a Companion draft
+    // state here — that path exists only when a workspace is known.
+    expect(parsed.workspaceDir).toBe('');
+    expect(parsed).not.toHaveProperty('companionDraftStateDbPath');
+    const recorded = starts();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]?.args).toEqual(expect.arrayContaining(['--scope', 'aggregate']));
+    expect(recorded[0]?.args).not.toContain('--workspace');
+    // The installation now points at its aggregate, and the launch lock is gone.
+    const record = JSON.parse(fs.readFileSync(consoleInstanceRecordPath(pdHome), 'utf8')) as Record<string, unknown>;
+    expect(record).toMatchObject({ installationId, host: '127.0.0.1', port });
+    expect(fs.existsSync(consoleLaunchLockPath(pdHome))).toBe(false);
+
+    // A second default entry reuses it — no new process, bindings re-verified.
+    delete process.env.PD_INVOCATION_SOURCE;
+    const again = json(await open(['--port', String(port)]));
+    expect(again).toMatchObject({ status: 'reused', reused: true, url: parsed.url, pageUrl: parsed.url, authenticationMode: 'no_auth' });
+    expect(again).not.toHaveProperty('serverPid');
+    expect(starts()).toHaveLength(1);
+    expect(fs.existsSync(path.join(stateDir, 'refresh.log'))).toBe(true);
+  }, 60_000);
+
+  it('an explicit --workspace opens ITS target by deep link; the base url stays plain for a host app to append its own route', async () => {
+    const port = await freePortAbove(46_000);
+    expect(json(await open(['--port', String(port)])).status).toBe('started');
+    const named = json(await open(['--workspace', workspaceB, '--port', String(port)]));
+    expect(named.status).toBe('reused');
+    expect(named.url).toBe(`http://127.0.0.1:${port}`);
+    expect(named.pageUrl).toBe(`http://127.0.0.1:${port}/?workspaceRef=${deriveWorkspaceRefOfDirectory(workspaceB)}`);
+    expect(named.workspaceRef).toBe(deriveWorkspaceRefOfDirectory(workspaceB));
+    expect(named.bindingRevision).toBe('bind_codex');
+    expect(starts()).toHaveLength(1);
+    // Starting WITH the named workspace: the fresh instance resolves the
+    // target on its own list before anything is reported.
+    await teardownCliTree(runs.pop());
+    const fresh = json(await open(['--workspace', workspaceC, '--port', String(port)]));
+    expect(fresh.status).toBe('started');
+    expect(fresh.pageUrl).toBe(`http://127.0.0.1:${port}/?workspaceRef=${deriveWorkspaceRefOfDirectory(workspaceC)}`);
+    expect(starts()).toHaveLength(2);
+  }, 90_000);
+
+  it('a named workspace that is not a target is a failure that names the single-workspace way', async () => {
+    const port = await freePortAbove(46_000);
+    runFakeConsole(() => ({ instance: aggregateInstance(), targets: [targetOf(workspaceA, 'openclaw')] }), port);
+    const result = json(await open(['--workspace', workspaceB, '--port', String(port)]));
+    expect(result.status).toBe('failed');
+    expect(result.reason).toBe('console_target_unknown');
+    expect(result.nextAction).toMatch(/pd console open --scope single --workspace <dir>/);
+    expect(result).not.toHaveProperty('pageUrl');
+    expect(starts()).toEqual([]);
+  }, 30_000);
+
+  it('all six startup orders of three hosts end in one aggregate process, the same default view, and the right target', async () => {
+    const port = await freePortAbove(46_000);
+    const hosts: Array<[string, string]> = [[workspaceA, 'openclaw'], [workspaceB, 'codex'], [workspaceC, 'workbuddy']];
+    let expectedStarts = 0;
+    for (const order of permutations(hosts)) {
+      // A cold machine for each order: the first entry starts the aggregate,
+      // every later one must reuse it.
+      const results: Record<string, unknown>[] = [];
+      for (const [workspace] of order) {
+        results.push(json(await open(['--workspace', workspace, '--port', String(port)])));
+      }
+      expectedStarts += 1;
+      const label = order.map(([workspace]) => path.basename(workspace)).join('>');
+      expect(starts(), `processes started after order ${label}`).toHaveLength(expectedStarts);
+      expect(results.map((result) => result.status), `statuses for order ${label}`).toEqual(['started', 'reused', 'reused']);
+      for (const [index, [workspace, hostKind]] of order.entries()) {
+        const ref = deriveWorkspaceRefOfDirectory(workspace);
+        expect(results[index], `result for ${path.basename(workspace)}`).toMatchObject({
+          url: `http://127.0.0.1:${port}`,
+          workspaceRef: ref,
+          bindingRevision: `bind_${hostKind}`,
+          pageUrl: `http://127.0.0.1:${port}/?workspaceRef=${ref}`,
+        });
+      }
+      // The default view is the same instance, whatever order started it.
+      const overview = json(await open(['--port', String(port)]));
+      expect(overview).toMatchObject({ status: 'reused', url: `http://127.0.0.1:${port}`, pageUrl: `http://127.0.0.1:${port}` });
+      // Everything dies before the next order — the pointer and the lock a
+      // killed launcher leaves behind must not stand in its way.
+      for (const run of runs.splice(0)) await teardownCliTree(run);
+    }
+    expect(starts()).toHaveLength(6);
+  }, 240_000);
+
+  it('three entries opened at the same moment still start ONE aggregate', async () => {
+    const port = await freePortAbove(46_000);
+    const results = await Promise.all([workspaceA, workspaceB, workspaceC].map((workspace) => open(['--workspace', workspace, '--port', String(port)])));
+    const parsed = results.map(json);
+    expect(parsed.filter((result) => result.status === 'started')).toHaveLength(1);
+    for (const result of parsed) {
+      expect(['started', 'reused']).toContain(result.status);
+      expect(result.url).toBe(`http://127.0.0.1:${port}`);
+    }
+    expect(starts()).toHaveLength(1);
+    expect(fs.existsSync(consoleLaunchLockPath(pdHome))).toBe(false);
+  }, 90_000);
+
+  it('an entry preferring a different port still finds the one aggregate', async () => {
+    const port = await freePortAbove(46_000);
+    expect(json(await open(['--port', String(port)])).status).toBe('started');
+    // Far outside the first entry's scan window: only the pointer record
+    // leads there.
+    const elsewhere = json(await open(['--port', String(port + 200)]));
+    expect(elsewhere).toMatchObject({ status: 'reused', url: `http://127.0.0.1:${port}`, pageUrl: `http://127.0.0.1:${port}` });
+    expect(starts()).toHaveLength(1);
+  }, 60_000);
+
+  it('an old single-workspace console on the preferred port is left running; the aggregate starts beside it and is reused after', async () => {
+    const port = await freePortAbove(46_000);
+    runFakeConsole(() => ({ instance: singleInstance(workspaceA), targets: [] }), port);
+    const parsed = json(await open(['--port', String(port)]));
+    expect(parsed.status).toBe('started');
+    expect(parsed.url).not.toBe(`http://127.0.0.1:${port}`);
+    expect(parsed.reason).toMatch(/is held by another Console \(single_scope/);
+    expect(parsed.reason).toMatch(/left running/);
+    // The old console still answers on its port: nothing was killed.
+    expect(await readHealth(port)).toMatchObject({ success: true, data: { instance: { workspaceDir: workspaceA } } });
+    // The next entry reuses the NEW aggregate, never the old one.
+    const next = json(await open(['--port', String(port)]));
+    expect(next).toMatchObject({ status: 'reused', url: parsed.url, scopeMode: 'aggregate' });
+    expect(starts()).toHaveLength(1);
+  }, 90_000);
+
+  it('an instance left from before an update is not reused; the old one keeps running', async () => {
+    const port = await freePortAbove(46_000);
+    runFakeConsole(() => ({ instance: aggregateInstance({ consoleVersion: '0.0.1-old', instanceId: 'old-instance' }), targets: [targetOf(workspaceA, 'openclaw')] }), port);
+    const parsed = json(await open(['--port', String(port)]));
+    expect(parsed.status).toBe('started');
+    expect(parsed.url).not.toBe(`http://127.0.0.1:${port}`);
+    expect(parsed.reason).toMatch(/version_mismatch/);
+    expect(await readHealth(port)).toMatchObject({ success: true, data: { instance: { instanceId: 'old-instance' } } });
+    // The installation now points at the new instance.
+    const record = JSON.parse(fs.readFileSync(consoleInstanceRecordPath(pdHome), 'utf8')) as Record<string, unknown>;
+    expect(record.port).toBe(Number((parsed.url as string).split(':').pop()));
+  }, 60_000);
+
+  it('a refusal the server states reaches the caller as its reason and next step — not a bare exit code', async () => {
+    const port = await freePortAbove(46_000);
+    // What the real server prints when no workspace of the installation can be
+    // verified (see the console package's `main`): one line, on stderr.
+    const consoleDir = path.join(fakeHome, '.openclaw', 'extensions', 'principles-disciple', 'console');
+    fs.writeFileSync(path.join(consoleDir, 'dist', 'server.js'), `
+      process.stderr.write('[pd-console] No workspace of this installation can be verified: status=unavailable (service_host_status_timeout).\\n');
+      process.stderr.write('[pd-console] Refusing to start: console_no_verified_workspace | next: Bind this directory to a host, or manage it on its own with: pd console open --scope single --workspace <dir>\\n');
+      process.exit(1);
+    `);
+    const run = await open(['--port', String(port)]);
+    const parsed = json(run);
+    expect(parsed.status).toBe('failed');
+    expect(parsed.scopeMode).toBe('aggregate');
+    expect(parsed.reason).toBe('console_refused: console_no_verified_workspace');
+    expect(parsed.nextAction).toMatch(/^Bind this directory to a host/);
+    expect(parsed.message).toMatch(/status=unavailable \(service_host_status_timeout\)/);
+    // The refused launch left nothing behind: no lock, no pointer.
+    expect(fs.existsSync(consoleLaunchLockPath(pdHome))).toBe(false);
+    expect(fs.existsSync(consoleInstanceRecordPath(pdHome))).toBe(false);
+  }, 30_000);
+
+  it('a killed launcher and a dead instance never block the next entry', async () => {
+    const port = await freePortAbove(46_000);
+    expect(json(await open(['--port', String(port)])).status).toBe('started');
+    // The launcher and its Console die without cleaning anything up.
+    await teardownCliTree(runs.pop());
+    // A crashed launcher's lock, naming a process that no longer exists.
+    fs.mkdirSync(pdHome, { recursive: true });
+    fs.writeFileSync(consoleLaunchLockPath(pdHome), JSON.stringify({ pid: 999_999, startedAt: Date.now(), kind: 'console-launch' }), 'utf8');
+    expect(json(await open(['--port', String(port)])).status).toBe('started');
+    expect(starts()).toHaveLength(2);
+    expect(fs.existsSync(consoleLaunchLockPath(pdHome))).toBe(false);
+  }, 90_000);
+
+  describe('isolated launches are untouched', () => {
+    it('an experiment home defaults to one workspace: no scope flag is passed and nothing aggregates', async () => {
+      const port = await freePortAbove(46_000);
+      const lab = path.join(tmp, 'lab');
+      fs.mkdirSync(lab, { recursive: true });
+      // An isolated installation lives entirely under the experiment root:
+      // the same fake Console, at the experiment layout's own place.
+      const labPaths = getInstallLayoutPaths(fakeHome, { HOME: fakeHome, PD_EXPERIMENT_ROOT: lab });
+      installFakeConsole(path.join(labPaths.openClawExtensionDir, 'console'));
+      process.env.PD_EXPERIMENT_ROOT = lab;
+      const experimentRun = await open(['--workspace', workspaceA, '--port', String(port)]);
+      const parsed = json(experimentRun);
+      expect(parsed.status, experimentRun.stdout).toBe('started');
+      expect(parsed).not.toHaveProperty('scopeMode');
+      expect(parsed).not.toHaveProperty('pageUrl');
+      expect(starts()[0]?.args).not.toContain('--scope');
+      // Nothing of the aggregate machinery is written into an isolated home.
+      expect(fs.existsSync(consoleInstanceRecordPath(labPaths.pdDir))).toBe(false);
+      expect(fs.existsSync(consoleLaunchLockPath(labPaths.pdDir))).toBe(false);
+    }, 60_000);
+
+    it('--scope single keeps the exact-workspace reuse rule — and never reuses the aggregate as a single console', async () => {
+      const singlePort = await freePortAbove(46_000);
+      const aggregatePort = await freePortAbove(singlePort + 1);
+      runFakeConsole(() => ({ instance: singleInstance(workspaceA), targets: [] }), singlePort);
+      runFakeConsole(() => ({ instance: aggregateInstance(), targets: [targetOf(workspaceA, 'openclaw')] }), aggregatePort);
+      const exact = json(await open(['--workspace', workspaceA, '--scope', 'single', '--port', String(singlePort)]));
+      expect(exact).toMatchObject({ status: 'reused', reused: true, url: `http://127.0.0.1:${singlePort}` });
+      expect(exact).not.toHaveProperty('scopeMode');
+      // …but a workspace it is not bound to is never reused, and neither is
+      // the aggregate: for `--scope single` it is just another occupied port.
+      expect(json(await open(['--workspace', workspaceB, '--scope', 'single', '--port', String(singlePort)])).status).not.toBe('reused');
+      const beside = json(await open(['--workspace', workspaceA, '--scope', 'single', '--port', String(aggregatePort)]));
+      expect(beside.status).not.toBe('reused');
+      expect(beside.url).not.toBe(`http://127.0.0.1:${aggregatePort}`);
+    }, 90_000);
+
+    it('PD_CONSOLE_SCOPE=single is the one-switch way back to one-workspace management', async () => {
+      const port = await freePortAbove(46_000);
+      process.env.PD_CONSOLE_SCOPE = 'single';
+      const parsed = json(await open(['--workspace', workspaceA, '--port', String(port)]));
+      expect(parsed.status).toBe('started');
+      expect(parsed).not.toHaveProperty('scopeMode');
+      expect(starts()[0]?.args).not.toContain('--scope');
+    }, 60_000);
+  });
+
+  it('the installation id the launcher derives is the one a console of the same home derives', () => {
+    expect(installationId).toMatch(/^inst_[0-9a-f]{24}$/);
+    expect(ownerScope).toBe(processOwnerScope());
+  });
+
+  it('a pointer that cannot be written is said on the success path — the launch itself still succeeds', async () => {
+    const port = await freePortAbove(46_000);
+    // A directory where the installation's pointer belongs: the rename can
+    // never land on it, whatever the launcher does.
+    fs.mkdirSync(consoleInstanceRecordPath(pdHome), { recursive: true });
+    const run = await open(['--port', String(port)]);
+    const parsed = json(run);
+    expect(parsed.status, run.stdout).toBe('started');
+    expect(parsed.reason).toMatch(/console_instance_record_unwritten/);
+    // Nothing half-written is left beside it, and the launch lock is gone.
+    expect(fs.readdirSync(pdHome).filter((name) => name.startsWith('console-instance.json'))).toEqual(['console-instance.json']);
+    expect(fs.existsSync(consoleLaunchLockPath(pdHome))).toBe(false);
+  }, 60_000);
+});
 
 describe('checkConsoleRuntimeDependencies', () => {
   it('returns undefined when all deps are intact', () => {

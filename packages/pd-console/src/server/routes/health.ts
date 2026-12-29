@@ -128,10 +128,33 @@ export async function handleIngestionHealthRoute(
   sendSuccess(res, result);
 }
 
+/**
+ * Instance identity of the multi-host Console protocol (SPEC §4.0). Present
+ * on instances that declare it; the aggregation fields carry no path — an
+ * aggregate instance names its targets on the targets route, never here.
+ */
+export interface ConsoleInstanceIdentity {
+  readonly installationId: string;
+  readonly instanceId: string;
+  readonly consoleVersion: string;
+  readonly scopeMode: 'single' | 'aggregate';
+  readonly aggregationProtocolVersion: number;
+  /** Digest of the OS account; the launcher compares it with its own (no user name on the wire). */
+  readonly ownerScope: string;
+  readonly bindingRevision: string | null;
+}
+
+export interface HealthRouteOptions {
+  readonly workspaceDir: string;
+  readonly authenticationMode: 'authenticated' | 'no_auth';
+  readonly webIndexExists: boolean;
+  readonly instanceIdentity?: ConsoleInstanceIdentity;
+}
+
 export async function handleHealthRoute(
   req: IncomingMessage,
   res: ServerResponse,
-  options: { workspaceDir: string; authenticationMode: 'authenticated' | 'no_auth'; webIndexExists: boolean },
+  options: HealthRouteOptions,
 ): Promise<void> {
   if (req.method !== 'GET') {
     sendError(res, 405, 'method_not_allowed', 'Only GET method is allowed');
@@ -190,12 +213,16 @@ export async function handleHealthRoute(
         pid: process.pid,
         serverEntry: typeof process.argv[1] === 'string' ? process.argv[1] : null,
         webIndexExists: options.webIndexExists,
+        ...(options.instanceIdentity ?? {}),
         // The bound workspace is instance identity, not content: without it
         // `pd console open` cannot tell "a healthy console" from "a healthy
         // console FOR ANOTHER WORKSPACE" — the exact confusion that hid the
         // Owner's OpenClaw data behind an empty codex workspace console for
-        // two months (incident 2026-12-15).
-        workspaceDir: options.workspaceDir,
+        // two months (incident 2026-12-15). A single-workspace instance keeps
+        // reporting it (exact-match reuse). An aggregate instance does not:
+        // its targets are addressed by opaque ref on the targets route, and
+        // the public health payload carries no path.
+        ...(options.instanceIdentity?.scopeMode === 'aggregate' ? {} : { workspaceDir: options.workspaceDir }),
       },
     });
   } catch (error) {

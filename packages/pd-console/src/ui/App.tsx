@@ -5,6 +5,7 @@ import i18n from "./i18n/index.js";
 import { ThemeProvider } from "./components/theme-provider.js";
 import { UpdateProvider } from "./contexts/UpdateContext.js";
 import { AppSidebar, MobileNav } from "./components/layout/app-sidebar.js";
+import { ConsoleTargetGate } from "./components/layout/console-target-gate.js";
 import { SplashScreen } from "./components/auth/splash-screen.js";
 import { ErrorBoundary } from "./components/error-boundary.js";
 import { fetchConfigSummary, fetchWorkspaces } from "./api.js";
@@ -246,7 +247,13 @@ export function App() {
       <I18nextProvider i18n={i18n}>
         <HashRouter>
           <UpdateProvider>
-            <AuthRoutes />
+            {/* The single entry's landing decision (SPEC-PD-MULTI-HOST-
+                GOVERNANCE-CONSOLE-001 §4.0): an aggregate instance serves
+                several workspaces and needs one selected before any page
+                loads; a single-workspace instance renders as it always did. */}
+            <ConsoleTargetGate>
+              <AuthRoutes />
+            </ConsoleTargetGate>
           </UpdateProvider>
         </HashRouter>
         <Toaster />

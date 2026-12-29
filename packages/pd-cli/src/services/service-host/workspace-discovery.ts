@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   MCP_BINDING_HOSTS,
+  canonicalWorkspacePath,
   findForeignWorkspaceOwner,
   type HostClaimOptions,
   type HostWorkspaceClaim,
@@ -131,15 +132,18 @@ export interface DiscoverWorkspacesInput {
  * realpath when resolvable (junction/symlink aliases collapse onto the same
  * real directory), else the resolved lexical form; Windows compares
  * case-insensitively (the launcher's `samePath` rule).
+ *
+ * The rule itself is owned by install-layout (`canonicalWorkspacePath`): the
+ * Console derives a target's opaque ref from the `canonicalDir` it is handed
+ * here, and the launcher derives the ref of an explicit `--workspace` the
+ * same way — two spellings of one directory must meet in the catalog.
  */
 function identityForm(
   value: string,
   platform: string,
   realpath: (target: string) => string | undefined,
 ): string {
-  const resolved = path.resolve(value);
-  const real = realpath(resolved) ?? resolved;
-  return platform === 'win32' ? real.toLowerCase() : real;
+  return canonicalWorkspacePath(value, { platform, realpath });
 }
 
 interface MutableEntry {

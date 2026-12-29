@@ -4324,6 +4324,30 @@
     }
   },
   "components": {
+    "consoleTarget": {
+      "probing": "Checking which workspaces this console can serve…",
+      "failedTitle": "Cannot read the workspace list",
+      "retry": "Retry",
+      "chooseTitle": "Choose the workspace to manage",
+      "chooseIntro": "This console serves several workspaces of one installation. Pick one to enter; you can switch again at any time from the sidebar.",
+      "switchIntro": "Choose the workspace to switch to.",
+      "deepLinkUnknown": "The workspace this link points to is no longer among the ones served here. Choose again.",
+      "deepLinkUnreadable": "The workspace this link points to, “{{name}}”, cannot be read right now. Choose again.",
+      "noneReadable": "No workspace can be read right now. The directories that were found are listed below with the reason each one cannot be read.",
+      "staleNote": "This list may be out of date: the last re-check failed, so these are the results verified before that.",
+      "unavailableNote": "The workspace list is not available right now.",
+      "listLabel": "Workspaces",
+      "enterTarget": "Enter workspace {{name}}",
+      "unreadable": "Cannot be read",
+      "refresh": "Refresh the list",
+      "switchTarget": "Switch workspace",
+      "hostsLabel": "Hosts: {{hosts}}",
+      "hosts": {
+        "openclaw": "OpenClaw",
+        "codex": "Codex",
+        "workbuddy": "WorkBuddy"
+      }
+    },
     "statePanel": {
       "technical": "Technical details",
       "unreachableTitle": "Cannot reach the console",

@@ -8,15 +8,23 @@
  * Self-contained by design: fetches the config summary once on mount (the
  * shell's own summary fetch is not threaded into the sidebar, and a second
  * cheap read beats prop-drilling through every layout variant).
+ *
+ * On an aggregate instance the selected target leads: its name above the path,
+ * then its hosts and the way back to the choice.
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { fetchConfigSummary } from "../../api.js";
 import type { ConfigSummaryWorkspaceIdentity } from "../../utils/validators.js";
+import { requestTargetChoice, useConsoleTargetState } from "../../utils/console-target-store.js";
 
 export function WorkspaceIdentityBadge() {
   const { t } = useTranslation();
   const [identity, setIdentity] = React.useState<ConfigSummaryWorkspaceIdentity | null>(null);
+  // On an aggregate instance the badge also names the hosts of the selected
+  // target and offers the switch back to the choice (SPEC §3.1.1).
+  const targetState = useConsoleTargetState();
+  const aggregateTarget = targetState.scopeMode === "aggregate" ? targetState.target : null;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -44,12 +52,38 @@ export function WorkspaceIdentityBadge() {
       <div className="text-caption font-mono tracking-[0.1em] uppercase text-ink-4">
         {t("components.sidebar.workspaceLabel", { defaultValue: "当前工作区" })}
       </div>
+      {/* On an aggregate instance the Owner chose this workspace by name; the
+          name leads and the path stays as the witness of which directory it is. */}
+      {aggregateTarget !== null && (
+        <div className="mt-0.5 font-mono text-[13px] font-medium leading-snug text-ink" data-testid="target-name">
+          {aggregateTarget.name}
+        </div>
+      )}
       <div
-        className="mt-0.5 text-[11px] font-mono text-ink-3 break-all leading-snug"
+        className={`${aggregateTarget !== null ? "text-[10px] opacity-80" : "mt-0.5 text-[11px]"} break-all font-mono leading-snug text-ink-3`}
         title={identity.dir}
       >
         {identity.dir}
       </div>
+      {aggregateTarget !== null && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="target-hosts">
+          <span className="text-[11px] text-ink-3">
+            {t("components.consoleTarget.hostsLabel", {
+              hosts: aggregateTarget.hostKinds
+                .map((host) => t(`components.consoleTarget.hosts.${host}`, { defaultValue: host }))
+                .join(" / "),
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={requestTargetChoice}
+            data-testid="target-switch"
+            className="text-[11px] text-gov underline underline-offset-2 hover:text-gov-2"
+          >
+            {t("components.consoleTarget.switchTarget")}
+          </button>
+        </div>
+      )}
       {identity.hasConversationActivity === false && (
         <div
           className="mt-1.5 rounded-[var(--radius-sm)] border border-line bg-paper-2 px-2 py-1.5 text-[11px] leading-snug text-ink-3"
