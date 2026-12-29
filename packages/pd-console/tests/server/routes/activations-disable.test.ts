@@ -25,7 +25,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { handleActivationsRoute, disposeActivationsModels } from '../../../src/server/routes/activations.js';
-import { SqliteConnection } from '@principles/core/runtime';
+import { RuntimeStateManager, SqliteConnection } from '@principles/core/runtime';
 
 // ── Test utilities ───────────────────────────────────────────────────────────
 
@@ -367,10 +367,28 @@ describe('Activation disable route', () => {
       expect(firstBody.success).toBe(true);
       expect(firstBody.data.activationId).toBe('act-inflight');
 
-      // 2) The worker finishes the task AFTER the disable (late convergence).
-      const conn = new SqliteConnection({ workspaceDir: tempDir, readonly: false });
-      conn.getDb().prepare("UPDATE tasks SET status = 'completed', updated_at = '2026-12-29T08:05:00.000Z' WHERE task_id = 'task-inflight'").run();
-      conn.close();
+      // 2) The worker finishes the task AFTER the disable (late convergence)
+      //    through the REAL fenced completion path — lease acquisition mints
+      //    the fence + run, markTaskSucceeded performs the CAS'd
+      //    leased→succeeded transition and closes the run in one transaction.
+      //    A hand-written status UPDATE is not a completion: 'completed' is
+      //    not even a valid task status, and a raw write bypasses the flow
+      //    whose side effects this case exists to watch (CodeRabbit #3368).
+      const stateManager = new RuntimeStateManager({ workspaceDir: tempDir });
+      await stateManager.initialize();
+      try {
+        const leased = await stateManager.acquireLeaseDetailed({
+          taskId: 'task-inflight',
+          owner: 'test-late-completion',
+          runtimeKind: 'pi-ai',
+        });
+        const fence = { taskId: 'task-inflight', owner: 'test-late-completion', leaseGeneration: leased.leaseGeneration };
+        await stateManager.markTaskSucceeded('task-inflight', 'diagnostician://late-completion', fence, leased.runId);
+        // The real flow really ran: the task is terminal-succeeded, not mutated by hand.
+        expect((await stateManager.getTask('task-inflight'))?.status).toBe('succeeded');
+      } finally {
+        await stateManager.close();
+      }
 
       // 3) State stays terminal: the late completion did not reactivate.
       expect(await listActivations()).toMatchObject({ activations: [{ activationId: 'act-inflight', status: 'deactivated' }] });

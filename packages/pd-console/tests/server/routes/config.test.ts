@@ -1268,6 +1268,31 @@ describe('PATCH /api/config/features/:featureName', () => {
     expect(store.computeFlagsFromLoadResult(after).flags['workbuddy_live_keyword_pain']?.enabled).toBe(true);
   });
 
+  it('a 409 workbuddy_host_disabled carries the recovery nextAction in the HTTP body, not just the message (CodeRabbit #3368)', async () => {
+    writeConfig({
+      ...VALID_CONFIG,
+      features: {
+        ...VALID_CONFIG.features,
+        'host.workbuddy': { category: 'quiet', enabled: false },
+        'workbuddy_live_keyword_pain': { category: 'quiet', enabled: false },
+      },
+    });
+    const req = createMockRequest('PATCH', {
+      url: '/api/config/features/workbuddy_live_keyword_pain',
+      body: { enabled: true },
+    });
+    const res = createMockResponse();
+    await handleConfigRoute(req, res, { workspaceDir, subPath: '/features/workbuddy_live_keyword_pain' });
+
+    expect(res.statusCode).toBe(409);
+    const body = parseResponseBody<{ success: boolean; error: string; message: string; nextAction?: string }>(res);
+    expect(body.success).toBe(false);
+    expect(body.error).toBe('workbuddy_host_disabled');
+    // The card shows the way out (enable host.workbuddy first), not only the refusal.
+    expect(typeof body.nextAction).toBe('string');
+    expect(body.nextAction).toContain('host.workbuddy');
+  });
+
   it('enables a registered feature flag and persists to config.yaml', async () => {
     // Config with a features section that includes prompt_full_pipeline (disabled)
     writeConfig({
