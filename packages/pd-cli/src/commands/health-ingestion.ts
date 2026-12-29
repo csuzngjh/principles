@@ -153,6 +153,8 @@ export interface HostIngestionHealth {
   status: 'monitored';
   hostFlag: IngestionFlagView;
   ingestionFlag: IngestionFlagView;
+  /** WorkBuddy's independent live keyword recognition, not transcript recording. */
+  liveKeywordFlag?: IngestionFlagView;
   consent: IngestionConsentView;
   checkpoints: IngestionCheckpointSummary | { reason: string; nextAction: string };
   liveOnly: IngestionLiveOnlyView | { reason: string; nextAction: string };
@@ -191,6 +193,7 @@ interface FlagVerdict {
   nextAction?: string;
   hostEnabled: boolean;
   ingestionEnabled: boolean;
+  liveKeywordEnabled?: boolean;
 }
 
 function boundedDetail(error: unknown): string {
@@ -243,6 +246,9 @@ function resolveFlags(workspaceDir: string, hostFlagKey: string, ingestionFlagKe
     source: configLoad.source,
     hostEnabled: isFeatureEnabled(flags, hostFlagKey),
     ingestionEnabled: ingestionFlagKey !== null ? isFeatureEnabled(flags, ingestionFlagKey) : true,
+    ...(hostFlagKey === 'host.workbuddy'
+      ? { liveKeywordEnabled: isFeatureEnabled(flags, 'workbuddy_live_keyword_pain') }
+      : {}),
   };
 }
 
@@ -512,6 +518,7 @@ function assessWorkbuddy(
     status: 'monitored',
     hostFlag: flagView(verdict.hostEnabled, verdict),
     ingestionFlag: flagView(verdict.ingestionEnabled, verdict),
+    liveKeywordFlag: flagView(verdict.liveKeywordEnabled === true, verdict),
     consent,
     checkpoints,
     liveOnly,
@@ -589,7 +596,9 @@ export function formatIngestionHealthLines(section: IngestionHealthSection): str
       lines.push(`    nextAction: ${row.nextAction}`);
       continue;
     }
-    const flags = `host=${row.hostFlag.state}/ingestion=${row.ingestionFlag.state}/consent=${row.consent.state}`;
+    const flags = `host=${row.hostFlag.state}/ingestion=${row.ingestionFlag.state}`
+      + (row.liveKeywordFlag !== undefined ? `/liveKeyword=${row.liveKeywordFlag.state}` : '')
+      + `/consent=${row.consent.state}`;
     const checkpoints = 'reason' in row.checkpoints
       ? `checkpoints=degraded(${row.checkpoints.reason})`
       : `checkpoints=${row.checkpoints.total}(offset=${row.checkpoints.checkpointOffset ?? 'n/a'}, lag=${row.checkpoints.lagBytes ?? 'n/a'}B${row.checkpoints.lagUndetectable ? ', lagUndetectable' : ''})`;

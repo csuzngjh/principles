@@ -6,6 +6,7 @@ import { logger } from '../utils/logger.js';
 import { type InstallOptions } from '../prompts.js';
 import { readEnabledChannelsFromConfigYaml, getPdDir, getPdRuntimeDir, getPluginExtDir, getInstalledPdCliDir, getInstalledBinDir, getInstalledConsoleDir, getHomeDir, getCodexHomeDir, type ComponentStatus, type VerificationResult } from '../mvp-config.js';
 import { type HostInstallContext, type HostInstallResult } from '@principles/core/host';
+import type { WorkBuddyHostInstaller } from '../installers/workbuddy-host-installer.js';
 import { detectOpenClawMainWorkspaceDivergence } from '../utils/workspace-divergence.js';
 import { reconcileServiceHostScheduler } from '../service-host-bridge.js';
 import { readAllPendingProvisioning, type OpenClawGatewayQuiesce, type PendingProvisioningMarker } from '../service-host-provisioning.js';
@@ -302,7 +303,7 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   // governance workspace config (the file its worker/console/hook chain
   // reads). Writing it here too would create a second truth. Other hosts
   // keep the historical project-dir profile (Fix-4 behavior, unchanged).
-  const configYamlPath = await generateConfigYamlConfig(
+  const { configPath: configYamlPath, created: projectConfigCreated } = await generateConfigYamlConfig(
     options.workspaceDir,
     options.host === 'workbuddy' ? undefined : options.runtimeProfile,
   );
@@ -380,11 +381,12 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   stepIndex++;
 
   if (spinner) updateProgress(spinner, stepIndex, 'Updating host config...');
-  const hostInstallCtx: HostInstallContext = {
+  const hostInstallCtx: Parameters<WorkBuddyHostInstaller['install']>[0] = {
     workspaceDir: options.workspaceDir,
     pluginDir,
     language: options.language,
     mode: options.mode,
+    ...(options.host === 'workbuddy' && projectConfigCreated ? { freshWorkbuddyConfigPath: configYamlPath } : {}),
     runtimeProfile: options.runtimeProfile
       ? {
           provider: options.runtimeProfile.provider,

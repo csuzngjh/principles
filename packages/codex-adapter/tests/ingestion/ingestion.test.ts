@@ -7,6 +7,7 @@ import { createNodeTranscriptPort } from '../../src/ingestion/transcript-decoder
 import { codexSessionVersion, ingestCodexConversation, setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
 import {
   CODEX_INGESTION_DISCLOSURE_VERSION,
+  hydrateStage2ContextWithStatus,
   listGovernanceObservations,
   readGovernanceCheckpoint,
   recordConversationIngestionConsent,
@@ -887,5 +888,61 @@ describe('consent-tiered visible_text bound (PRI-1179)', () => {
     if (live.status !== 'degraded') return;
     expect(live.reason).toBe('consent_not_granted:not_present');
     expect(storedUserText()).toBeNull();
+  });
+});
+
+describe('§9.1 缺助手轮次 — Stop fires, the assistant turn never arrives', () => {
+  // The no-assistant-turn fixture is a verbatim subset of real capture A up to
+  // the first turn's UserMessage completion: the turn ended (Stop fired) but
+  // the model stream died before any assistant record was flushed.
+  beforeEach(() => {
+    fs.copyFileSync(new URL('transcripts/no-assistant-turn.jsonl', FIXTURES), transcriptPath);
+    remapRecordTimestampsToFreshTime(transcriptPath);
+  });
+
+  it('stores ONLY the user turn — nothing is fabricated from last_assistant_message', () => {
+    const result = ingestCodexConversation(
+      stopPayload({ last_assistant_message: '' }),
+      'turn_complete',
+      { workspaceDir, env: { CODEX_HOME: codexHome } },
+    );
+    expect(result.status).toBe('ok');
+    if (result.status === 'ok') {
+      // One logical user turn; the two user channels converge as duplicates.
+      expect(result.inserted).toBe(1);
+      expect(result.duplicates).toBe(1);
+    }
+    const listed = listGovernanceObservations({ workspaceDir, rolloutIdentity: ROLLOUT_UUID });
+    if (!listed.ok) throw new Error('list failed');
+    // Exactly the user turn survives — no assistant_turn, no tool_call row is
+    // invented to "complete" the conversation (the payload's empty
+    // last_assistant_message must never become evidence).
+    expect(listed.observations.map((row) => row.kind)).toEqual(['user_turn']);
+    expect(listed.observations[0]?.visibleText ?? '').toContain('echo fixture-tool-a');
+  });
+
+  it('Stage-2 context hydrates priorAssistantTurnCount=0 as PROVEN none — never unknown, never fabricated', () => {
+    ingestCodexConversation(
+      stopPayload({ last_assistant_message: '' }),
+      'turn_complete',
+      { workspaceDir, env: { CODEX_HOME: codexHome } },
+    );
+    const hydration = hydrateStage2ContextWithStatus({
+      workspaceDir,
+      candidate: {
+        hostKind: 'codex',
+        rolloutIdentity: ROLLOUT_UUID,
+        rootSessionId: ROOT_SESSION,
+        hostTurnId: TURN_1,
+        logicalObservationKey: `codex|${ROLLOUT_UUID}|${TURN_1}|user`,
+      },
+    });
+    // The anchor's transcript provenance gives a total order over an EMPTY
+    // prior window: zero is PROVEN, so the gate sees a genuine first-turn
+    // correction — not the unprovable `null` reserved for mixed/missing order.
+    expect(hydration.status).toBe('hydrated');
+    if (hydration.status !== 'hydrated') return;
+    expect(hydration.context.priorAssistantTurnCount).toBe(0);
+    expect(hydration.context.recentAssistantTurns).toEqual([]);
   });
 });

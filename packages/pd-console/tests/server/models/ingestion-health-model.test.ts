@@ -118,6 +118,27 @@ describe('IngestionHealthModel (CLI authority passthrough)', () => {
     if (result.status === 'unknown') expect(result.reason).toBe('health_report_unparseable');
   });
 
+  it('preserves separately validated live recognition, but malformed new status degrades the report', async () => {
+    const report = validReport();
+    const ingestion = report.ingestion as Record<string, unknown>;
+    ingestion.workbuddy = {
+      ...(ingestion.workbuddy as Record<string, unknown>),
+      ingestionFlag: { state: 'ENABLED', source: 'user_config' },
+      liveKeywordFlag: { state: 'DISABLED', source: 'user_config' },
+    };
+    const result = await new IngestionHealthModel('/synthetic/workspace',
+      writeFixtureCli(`process.stdout.write(JSON.stringify(${JSON.stringify(report)})); process.exit(0);`)).collect();
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') throw new Error('expected valid separate flag');
+    expect(validateIngestionHealth(result)?.ingestion?.workbuddy).toMatchObject({
+      ingestionFlag: { state: 'ENABLED' }, liveKeywordFlag: { state: 'DISABLED' },
+    });
+    ingestion.workbuddy = { ...(ingestion.workbuddy as Record<string, unknown>), liveKeywordFlag: { state: 'maybe' } };
+    const malformed = await new IngestionHealthModel('/synthetic/workspace',
+      writeFixtureCli(`process.stdout.write(JSON.stringify(${JSON.stringify(report)})); process.exit(0);`)).collect();
+    expect(malformed).toMatchObject({ status: 'unknown', reason: 'health_report_unparseable' });
+  });
+
   it('rejects a monitored row whose checkpoint summary is a bare object', async () => {
     const report = validReport();
     const ingestion = report.ingestion as Record<string, unknown>;

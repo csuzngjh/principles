@@ -193,6 +193,7 @@ describe('G1 fixtures exclude hidden and host-injected content', () => {
   const transcriptFiles = [
     'normal-tool-final-turn.jsonl', 'fork.jsonl',
     'subagent-parent.jsonl', 'subagent-child.jsonl', 'min-version-0.148.0.jsonl',
+    'no-assistant-turn.jsonl',
   ];
   for (const file of transcriptFiles) {
     it(`${file} contains no hidden reasoning, system prompts, or host-injected user context`, () => {

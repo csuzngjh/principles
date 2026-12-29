@@ -116,6 +116,30 @@ describe('three-host ingestion health contract (ticket ⑦)', () => {
     }
   });
 
+  it.each([
+    [true, false],
+    [false, true],
+    [true, true],
+    [false, false],
+  ] as const)('WorkBuddy recording=%s and live recognition=%s are separately resolved', async (recording, recognition) => {
+    const config = getDefaultPdConfig();
+    config.features['host.workbuddy'].enabled = true;
+    config.features['workbuddy_conversation_ingestion'].enabled = recording;
+    config.features['workbuddy_live_keyword_pain'].enabled = recognition;
+    writeConfig({ ...config });
+    const section = await assessIngestionHealth({ workspaceDir, home });
+    expect(section.workbuddy.ingestionFlag.state).toBe(recording ? 'ENABLED' : 'DISABLED');
+    expect(section.workbuddy.liveKeywordFlag).toMatchObject({
+      state: recognition ? 'ENABLED' : 'DISABLED', source: section.workbuddy.ingestionFlag.source,
+    });
+    expect(section.codex.liveKeywordFlag).toBeUndefined();
+    // The TEXT surface carries the third switch too (cli-6: one glance, all
+    // three facts); codex rows never show a liveKeyword segment.
+    const text = formatIngestionHealthLines(section).join('\n');
+    expect(text).toContain(recognition ? 'liveKeyword=ENABLED' : 'liveKeyword=DISABLED');
+    expect(text.split('codex:')[1]?.split('\n')[0]).not.toContain('liveKeyword');
+  });
+
   it('surfaces flag_on_without_grant from the production consent reader (rc-9)', async () => {
     const config = getDefaultPdConfig();
     config.features['host.workbuddy'].enabled = true;

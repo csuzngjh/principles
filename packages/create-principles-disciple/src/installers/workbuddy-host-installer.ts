@@ -47,7 +47,8 @@ import * as path from 'node:path';
 import { getInstallLayoutPaths } from '@principles/install-layout';
 import { atomicReplaceTextFile } from '../utils/config-file-io.js';
 import { checkMcpRegistrationConflict } from './mcp-registration-conflict.js';
-import { getHomeDir } from '../mvp-config.js';
+import { getHomeDir, generateConfigYamlContent } from '../mvp-config.js';
+import { sameWorkspaceTarget } from '../installer/workspace-declaration.js';
 import type { HostPluginStateSummary } from '../install-summary.js';
 // Type-only import from @principles/core — erased at compile time; this
 // package ships self-contained without @principles/core (PRI-625/PRI-669).
@@ -145,6 +146,10 @@ export type {
   WorkbuddyEarlyPreflight,
 } from './workbuddy/preflight-and-registration.js';
 
+/** In-process evidence from the outer installer's exclusive config creation.
+ * It can only affect the same governance file, never a different workspace. */
+type WorkbuddyInstallContext = HostInstallContext & { freshWorkbuddyConfigPath?: string };
+
 export class WorkBuddyHostInstaller implements HostInstaller {
   readonly hostId = 'workbuddy';
 
@@ -229,7 +234,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
 
   // ─── install ──────────────────────────────────────────────────────────────
 
-  async install(ctx: HostInstallContext): Promise<HostInstallResult> {
+  async install(ctx: WorkbuddyInstallContext): Promise<HostInstallResult> {
     const p = this.paths();
     const details = this.detectDetails();
 
@@ -521,7 +526,13 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     //    replaces. The summary line below always states the effective state.
     const governanceConfigExists = existsSync(governanceConfigPath);
     const governanceDefaults = governanceConfigExists
-      ? ensureWorkbuddyGovernanceEnabled(p.governanceDir, { atomicReplace: atomicReplaceConfig })
+      ? ensureWorkbuddyGovernanceEnabled(p.governanceDir, {
+          atomicReplace: atomicReplaceConfig,
+          freshConfig: txn.fileSnapshots.get(governanceConfigPath)?.existed === false
+            || (ctx.freshWorkbuddyConfigPath !== undefined
+              && sameWorkspaceTarget(ctx.freshWorkbuddyConfigPath, governanceConfigPath)
+              && txn.fileSnapshots.get(governanceConfigPath)?.bytes?.equals(Buffer.from(generateConfigYamlContent(), 'utf8')) === true),
+        })
       : null;
     if (governanceDefaults !== null && !governanceDefaults.ok) {
       // B2 row 5: a governance-flag failure compensates EVERYTHING this
@@ -543,7 +554,8 @@ export class WorkBuddyHostInstaller implements HostInstaller {
     if (txn.cacheBackupDir !== undefined) {
       try { rmSync(txn.cacheBackupDir, { recursive: true, force: true }); } catch { /* best effort; a locked copy is inert */ }
     }
-    const governanceDefaultsNote = describeGovernanceDefaults(governanceDefaults, p.governanceDir);
+    const pluginState = this.readInstalledPluginState();
+    const governanceDefaultsNote = describeGovernanceDefaults(governanceDefaults, p.governanceDir, pluginState);
     const effectiveNote = 'Registration takes effect in NEW WorkBuddy sessions (or /reload-plugins in a running CLI session).';
     // Round-4 S1: honest pending-config surface — legacy init rows and Owner
     // rows are kept (no silent override); the rebind path is stated, never
@@ -559,13 +571,13 @@ export class WorkBuddyHostInstaller implements HostInstaller {
       configPath: p.settingsPath,
       configAction: registration.settingsAction,
       warnings: installWarnings,
-      pluginState: this.readInstalledPluginState(),
+      pluginState,
       governance: governanceDefaults === null
         ? undefined
         : {
             enabled: !governanceDefaults.hostExplicitOff,
             explicitOptOut: governanceDefaults.hostExplicitOff,
-            // Read back from the config after the migration (OFF by contract),
+            // Read back from the config after the migration,
             // never inferred from the Owner opt-out flag.
             keywordPainEnabled: governanceDefaults.keywordPainEnabled,
             configPath: governanceDefaults.configPath,
@@ -575,7 +587,7 @@ export class WorkBuddyHostInstaller implements HostInstaller {
       // main; the "Existing workspaces retain their prior settings" sentence is
       // deliberately dropped — PRI-1064 turns governance ON for those
       // workspaces, so keeping it would state the opposite of what happens.
-      nextAction: `${effectiveNote}${governance.dbInit === 'skipped' ? ` After the install, run "pd runtime init --workspace ${p.governanceDir}" to create the governance databases.` : ''} To disable, edit ${path.join(p.governanceDir, '.pd', 'config.yaml')} — each flag id is ONE flat key (not nested). In the existing "features:" block set host.workbuddy: {enabled: false} to disable all WorkBuddy governance. Automatic Pain detection is unavailable in WorkBuddy; record pain only through the explicit "PD记录痛苦：" prefix.${pendingRebindNote}`,
+      nextAction: `${effectiveNote}${governance.dbInit === 'skipped' ? ` After the install, run "pd runtime init --workspace ${p.governanceDir}" to create the governance databases.` : ''} To disable, edit ${path.join(p.governanceDir, '.pd', 'config.yaml')} — each flag id is ONE flat key (not nested). In the existing "features:" block set host.workbuddy: {enabled: false} to disable all WorkBuddy governance.${governanceDefaultsNote}${pendingRebindNote}`,
     };
   }
 

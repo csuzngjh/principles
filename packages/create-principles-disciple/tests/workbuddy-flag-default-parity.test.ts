@@ -1,7 +1,7 @@
 /**
  * Parity pin: the installer's read-only governance projection
  * (`ensureWorkbuddyGovernanceEnabled` with `persist:false`) must resolve
- * `host.workbuddy` EXACTLY the way the production runtime resolves it
+ * the WorkBuddy host and keyword gates EXACTLY the way the production runtime resolves them
  * (`computeEffectiveFlags` over `DEFAULT_FEATURE_FLAGS`), so `pd setup status`
  * never contradicts the runtime's actual gate (review finding F1, 2026-12-23:
  * the projection still assumed "absent = OFF" after host.workbuddy flipped
@@ -16,11 +16,8 @@
  * a future default flip in core must consciously update BOTH sides, and the
  * registry-parity assertions below fail until it does.
  *
- * `workbuddy_live_keyword_pain` is asserted with its deliberate installer-owned
- * semantics (explicit true only, absent/malformed → false), NOT the runtime
- * default: the installer writes that flag `enabled: false` unconditionally
- * (2026-11-05 Owner decision — WorkBuddy has no persisted observation writer),
- * so the projection must never claim the automatic capability.
+ * Both gates use the runtime default on read-only status. The installer may
+ * set its historical OFF default only when it created the fresh config.
  */
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -84,6 +81,8 @@ const MATRIX: MatrixRow[] = [
     name: 'host explicit OFF, keyword explicit ON (disagreeing combination)',
     featuresYaml: 'features:\n  host.workbuddy:\n    enabled: false\n    category: quiet\n  workbuddy_live_keyword_pain:\n    enabled: true\n    category: quiet\n',
   },
+  { name: 'keyword explicit OFF', featuresYaml: 'features:\n  workbuddy_live_keyword_pain:\n    enabled: false\n    category: quiet\n' },
+  { name: 'keyword malformed', featuresYaml: 'features:\n  workbuddy_live_keyword_pain:\n    enabled: \"false\"\n' },
   { name: 'host entry is a bare scalar (malformed)', featuresYaml: 'features:\n  host.workbuddy: "yes"\n' },
   { name: 'host entry has enabled: "true" (non-boolean)', featuresYaml: 'features:\n  host.workbuddy:\n    enabled: "true"\n' },
 ];
@@ -99,9 +98,7 @@ describe('workbuddy governance flag default parity with @principles/core', () =>
         `WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS['${flagId}'] (${mirroredDefault}) drifted from the core registry default (${flag?.enabled}) — update the installer mirror in the SAME change as the core default flip`,
       ).toBe(mirroredDefault);
     }
-    // The mirror covers the host gate exactly; workbuddy_live_keyword_pain is
-    // deliberately outside it (installer-owned explicit-true-only projection).
-    expect(Object.keys(WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS).sort()).toEqual(['host.workbuddy']);
+    expect(Object.keys(WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS).sort()).toEqual(['host.workbuddy', 'workbuddy_live_keyword_pain']);
   });
 
   for (const row of MATRIX) {
@@ -115,10 +112,8 @@ describe('workbuddy governance flag default parity with @principles/core', () =>
         const userFlags = featuresOf(configPath);
         // The host gate must match the production resolver exactly.
         expect(result.enabled).toBe(runtimeResolvedEnabled(userFlags, 'host.workbuddy'));
-        // The keyword gate is installer-owned (explicit true only), so it must
-        // match the runtime ONLY where the runtime resolution is explicit.
-        const keywordExplicit = explicitBoolean(userFlags['workbuddy_live_keyword_pain']);
-        expect(result.keywordPainEnabled).toBe(keywordExplicit === true);
+        expect(result.keywordPainEnabled).toBe(runtimeResolvedEnabled(userFlags, 'workbuddy_live_keyword_pain'));
+        expect(result.keywordExplicitOff).toBe(explicitBoolean(userFlags['workbuddy_live_keyword_pain']) === false);
         // hostExplicitOff is an EXPLICIT `enabled: false` only — an absent or
         // malformed key must never look like an explicit opt-out.
         expect(result.hostExplicitOff).toBe(explicitBoolean(userFlags['host.workbuddy']) === false);
