@@ -322,11 +322,49 @@ export interface TargetRead<T> {
 /** One budget per workspace (§7: a source that has not answered in 3 seconds is reported, and its late answer is dropped). */
 export const TARGET_READ_TIMEOUT_MS = 3_000;
 
+/** The workspaces of a scope are read when the read starts; a single-workspace instance is one unaddressed read. */
+function targetsOfScope(scope: ReadScope): readonly (ConsoleTarget | null)[] {
+  return scope.kind === "single" ? [null] : scope.kind === "target" ? [scope.target] : scope.targets;
+}
+
+/** One workspace asked on its own, within one budget; a late answer is dropped. */
+async function readOneTarget<T>(
+  path: string,
+  validate: (value: unknown) => T | null,
+  options: { readonly target: ConsoleTarget | null; readonly signal?: AbortSignal; readonly timeoutMs: number; readonly one?: () => Promise<ApiResponse<T>> },
+): Promise<TargetRead<T>> {
+  const { target } = options;
+  if (options.one !== undefined) {
+    try {
+      const response = await options.one();
+      return response.success
+        ? { target, status: "ok", data: response.data, error: null, nextAction: undefined, at: new Date().toISOString() }
+        : { target, status: "error", data: null, error: response.error, nextAction: response.nextAction, at: new Date().toISOString() };
+    } catch (error: unknown) {
+      return { target, status: "error", data: null, error: error instanceof Error ? error.message : "unknown_error", nextAction: undefined, at: new Date().toISOString() };
+    }
+  }
+  const controller = new AbortController();
+  options.signal?.addEventListener("abort", () => controller.abort(), { once: true });
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, options.timeoutMs);
+  try {
+    const response = await request<T>(path, { signal: controller.signal, ...(target !== null ? { target } : {}) }, validate);
+    const at = new Date().toISOString();
+    if (timedOut) return { target, status: "timeout", data: null, error: null, nextAction: undefined, at };
+    return response.success
+      ? { target, status: "ok", data: response.data, error: null, nextAction: undefined, at }
+      : { target, status: "error", data: null, error: response.error, nextAction: response.nextAction, at };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The same route asked of every readable workspace of the scope, in
  * parallel, each within one budget. A workspace that did not answer in time
  * is reported as such — its request is really cancelled — and what is known
- * about the others is returned.
+ * about the others is returned once every one of them has answered.
  *
  * `one` is the route's own fetcher: for a single-workspace instance or the
  * one-target view the route is read through it, exactly as the page always did.
@@ -337,39 +375,12 @@ export async function readTargets<T>(
   options: { readonly signal?: AbortSignal; readonly timeoutMs?: number; readonly one?: () => Promise<ApiResponse<T>>; readonly across?: boolean } = {},
 ): Promise<readonly TargetRead<T>[]> {
   const scope = readScopeForRead(options.across);
-  // One read per workspace of the scope; a single-workspace instance is one unaddressed read.
-  const targets: readonly (ConsoleTarget | null)[] = scope.kind === "single" ? [null] : scope.kind === "target" ? [scope.target] : scope.targets;
-  if (scope.kind !== "all" && options.one !== undefined) {
-    const target = scope.kind === "target" ? scope.target : null;
-    try {
-      const response = await options.one();
-      return [response.success
-        ? { target, status: "ok", data: response.data, error: null, nextAction: undefined, at: new Date().toISOString() }
-        : { target, status: "error", data: null, error: response.error, nextAction: response.nextAction, at: new Date().toISOString() }];
-    } catch (error: unknown) {
-      return [{ target, status: "error", data: null, error: error instanceof Error ? error.message : "unknown_error", nextAction: undefined, at: new Date().toISOString() }];
-    }
-  }
   const timeoutMs = options.timeoutMs ?? TARGET_READ_TIMEOUT_MS;
-  return Promise.all(targets.map(async (target): Promise<TargetRead<T>> => {
-    const controller = new AbortController();
-    options.signal?.addEventListener("abort", () => controller.abort(), { once: true });
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-    try {
-      const response = await request<T>(path, { signal: controller.signal, ...(target !== null ? { target } : {}) }, validate);
-      const at = new Date().toISOString();
-      if (timedOut) return { target, status: "timeout", data: null, error: null, nextAction: undefined, at };
-      return response.success
-        ? { target, status: "ok", data: response.data, error: null, nextAction: undefined, at }
-        : { target, status: "error", data: null, error: response.error, nextAction: response.nextAction, at };
-    } finally {
-      clearTimeout(timer);
-    }
-  }));
+  return Promise.all(targetsOfScope(scope).map((target) => readOneTarget(path, validate, { target, signal: options.signal, timeoutMs, one: scope.kind !== "all" ? options.one : undefined })));
 }
 
 export interface TargetReadsState<T> {
+  /** One entry per workspace of the scope, in catalog order — `loading` until that workspace has answered. */
   readonly reads: readonly TargetRead<T>[];
   /** Every read of the scope has answered, each on its own terms. */
   readonly settled: boolean;
@@ -387,6 +398,12 @@ export interface TargetReadsOptions<T> {
   readonly across?: boolean;
 }
 
+/**
+ * The same route asked of every workspace of the scope, as a hook. Each
+ * workspace's answer lands on its own — a slow one never holds back what the
+ * others said — and an answer that lands after the scope or the parameters
+ * moved is never shown under them.
+ */
 export function useTargetReads<T>(options: TargetReadsOptions<T>): TargetReadsState<T> {
   const { path, validate, deps = [], timeoutMs = TARGET_READ_TIMEOUT_MS, one, across } = options;
   const targetState = useConsoleTargetState();
@@ -399,8 +416,20 @@ export function useTargetReads<T>(options: TargetReadsOptions<T>): TargetReadsSt
   React.useEffect(() => {
     const controller = new AbortController();
     let live = true;
-    void readTargets<T>(path, validate, { signal: controller.signal, timeoutMs, one, across }).then((reads) => {
-      if (live) setState({ key, attempt, depsKey, reads });
+    const scope = readScopeForRead(across);
+    const targets = targetsOfScope(scope);
+    const fetchOne = scope.kind !== "all" ? one : undefined;
+    setState({
+      key, attempt, depsKey,
+      reads: targets.map((target): TargetRead<T> => ({ target, status: "loading", data: null, error: null, nextAction: undefined, at: null })),
+    });
+    targets.forEach((target, index) => {
+      void readOneTarget<T>(path, validate, { target, signal: controller.signal, timeoutMs, one: fetchOne }).then((read) => {
+        if (!live) return;
+        setState((previous) => (previous !== null && previous.key === key && previous.attempt === attempt && previous.depsKey === depsKey
+          ? { ...previous, reads: previous.reads.map((entry, at) => (at === index ? read : entry)) }
+          : previous));
+      });
     });
     return () => {
       live = false;
@@ -410,5 +439,5 @@ export function useTargetReads<T>(options: TargetReadsOptions<T>): TargetReadsSt
 
   const reload = React.useCallback(() => { setAttempt((current) => current + 1); }, []);
   const current = state !== null && state.key === key && state.attempt === attempt && state.depsKey === depsKey ? state.reads : null;
-  return { reads: current ?? [], settled: current !== null, reload };
+  return { reads: current ?? [], settled: current !== null && current.every((read) => read.status !== "loading"), reload };
 }

@@ -30,7 +30,13 @@ import { StatusChip } from "./ingestion-parts.js";
 import { presentDegradedSection, presentIngestionReason, presentNotWired, type TranslateFn } from "./ingestion-presentation.js";
 
 const HOSTS = ["codex", "workbuddy", "openclaw"] as const;
-type HostKey = (typeof HOSTS)[number];
+/**
+ * The route collects a workspace's health through the product's own CLI the
+ * first time it is asked; the server keeps the answer for a while after. The
+ * first read is therefore given longer than a list read — and each card fills
+ * in on its own, so no workspace waits for another.
+ */
+const INGESTION_READ_TIMEOUT_MS = 20_000;
 
 function WorkspaceHealthCard({ read, t }: { read: TargetRead<IngestionHealthResultData>; t: (key: string, options?: Record<string, unknown>) => string }) {
   const stamp = read.target === null ? null : stampOfTarget(read.target);
@@ -51,14 +57,17 @@ function WorkspaceHealthCard({ read, t }: { read: TargetRead<IngestionHealthResu
           </Link>
         )}
       </div>
-      {data === null ? (
+      {read.status === "loading" ? (
+        <p className="text-sm text-ink-3" data-testid="ingestion-workspace-loading">{t("common.loading")}</p>
+      ) : data === null ? (
         // Not read: said so, with the reason — never "healthy", never zeros.
         <p className="text-sm text-amber" data-testid="ingestion-workspace-unread">
           {t("pages.ingestionStatus.unreachable")}
           {read.status === "timeout" ? ` — ${t("components.scope.reason.timeout")}` : read.error ? ` — ${read.error}` : ""}
         </p>
       ) : data.status === "unknown" ? (
-        <p className="text-sm text-amber">{presentIngestionReason(data.reason ?? "", translate).text}</p>
+        // Could not be determined: the reason is shown, never a state.
+        <p className="text-sm text-amber" data-testid="ingestion-workspace-unknown">{presentIngestionReason(data.reason ?? "", translate).text}</p>
       ) : (
         <ul className="space-y-2 text-sm">
           {HOSTS.flatMap((host) => {
@@ -92,10 +101,10 @@ export function IngestionAcrossWorkspaces() {
   // The first read takes the server's cached report; a refresh asks past it, for every workspace.
   const [refreshed, setRefreshed] = useState(false);
   const path = refreshed ? "/api/health/ingestion?refresh=1" : "/api/health/ingestion";
-  const { reads, settled, reload } = useTargetReads<IngestionHealthResultData>({ path, validate: validateIngestionHealth, across: true });
+  const { reads, settled, reload } = useTargetReads<IngestionHealthResultData>({ path, validate: validateIngestionHealth, across: true, timeoutMs: INGESTION_READ_TIMEOUT_MS });
   const failed: MergedSource<IngestionHealthResultData>[] = [];
   for (const read of reads) {
-    if (read.status === "ok" || read.target === null) continue;
+    if (read.status === "ok" || read.status === "loading" || read.target === null) continue;
     const target = read.target;
     failed.push({
       workspaceRef: target.workspaceRef, bindingRevision: target.bindingRevision, workspaceName: target.name, workspaceHostKinds: [...target.hostKinds],
@@ -126,7 +135,8 @@ export function IngestionAcrossWorkspaces() {
           <ReadScopeNotice failed={failed} read={{ ok: reads.length - failed.length, total: reads.length }} onRetry={reload} catalog={catalog} />
         </div>
       )}
-      {!settled ? (
+      {/* The scope's own cards appear at once and fill in each on its own. */}
+      {reads.length === 0 ? (
         <PageLoading cardCount={3} label={t("common.loading")} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2 mt-4">

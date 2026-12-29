@@ -105,8 +105,8 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           shows or changes is that workspace's, and a workspace several hosts
           share is every one of theirs (§3.1.7). */}
       {scope.targets.length > 1 && (
-        <p className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-ink-3" data-testid="requires-target-viewing" data-workspace={viewing.workspaceRef}>
-          {t("components.scope.viewingWorkspace", { name: viewing.name })}
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-ink-3" data-testid="requires-target-viewing" data-workspace={viewing.workspaceRef}>
+          <span>{t("components.scope.viewingWorkspace", { name: viewing.name })}</span>
           {viewing.hostKinds.map((host) => (
             <Badge key={host} variant="secondary">{t(`components.consoleTarget.hosts.${host}`, { defaultValue: host })}</Badge>
           ))}
@@ -122,7 +122,7 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           >
             {t("components.scope.chooseAnother")}
           </button>
-        </p>
+        </div>
       )}
       {children}
     </>

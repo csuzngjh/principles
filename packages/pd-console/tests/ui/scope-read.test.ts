@@ -327,6 +327,22 @@ describe('useTargetReads — the same route, each workspace on its own', () => {
     ]);
   });
 
+  it("each workspace's answer lands on its own — a slow one never holds back what the others said", async () => {
+    installCatalog([ALPHA, BETA]);
+    let releaseBeta: () => void = () => undefined;
+    installFetch((call) => (call.headers[WORKSPACE_REF_HEADER] === REF_B
+      ? new Promise<Record<string, unknown>>((resolve) => { releaseBeta = () => resolve(summary('beta')); })
+      : summary('alpha')));
+    const { result } = renderHook(() => useTargetReads({ path: '/api/config/summary', validate }));
+    await waitFor(() => expect(result.current.reads[0]?.status).toBe('ok'));
+    // Alpha's answer is already there; beta is still being read — said so, and not yet settled.
+    expect(result.current.reads.map((read) => [read.target?.name, read.status])).toEqual([['alpha', 'ok'], ['beta', 'loading']]);
+    expect(result.current.settled).toBe(false);
+    releaseBeta();
+    await waitFor(() => expect(result.current.settled).toBe(true));
+    expect(result.current.reads.map((read) => [read.target?.name, read.status, read.data?.workspace.name])).toEqual([['alpha', 'ok', 'alpha'], ['beta', 'ok', 'beta']]);
+  });
+
   it('a single-workspace instance is one unaddressed read, and the one-target view one addressed read', async () => {
     setConsoleScopeMode('single');
     const calls = installFetch(() => summary('solo'));

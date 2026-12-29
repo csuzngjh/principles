@@ -144,7 +144,7 @@ function HostWorkspace(props: {
       ) : (
         <dl className="space-y-1">
           <Row label={t("pages.today.rail.interactionLabel")}>
-            {flow === undefined ? t("pages.today.rail.checking") : flow.status !== "ok" || flow.data === null ? notRead(flow.error) : interactionLine(flow.data.metrics.userTurns[host as keyof typeof flow.data.metrics.userTurns], t)}
+            {flow === undefined || flow.status === "loading" ? t("pages.today.rail.checking") : flow.status !== "ok" || flow.data === null ? notRead(flow.error) : interactionLine(flow.data.metrics.userTurns[host as keyof typeof flow.data.metrics.userTurns], t)}
           </Row>
           <Row label={t("pages.today.rail.lastPainLabel")}>
             {chainLine(target.workspaceRef, chainRows.filter((row) => row.canonicalPainId?.trim()), (rows) => {
@@ -159,7 +159,7 @@ function HostWorkspace(props: {
             })}
           </Row>
           <Row label={t("pages.today.rail.effectLabel")}>
-            {rule === undefined ? t("pages.today.rail.checking") : rule.status !== "ok" || rule.data === null ? notRead(rule.error) : effectLine(rule.data, time, t)}
+            {rule === undefined || rule.status === "loading" ? t("pages.today.rail.checking") : rule.status !== "ok" || rule.data === null ? notRead(rule.error) : effectLine(rule.data, time, t)}
           </Row>
         </dl>
       )}
