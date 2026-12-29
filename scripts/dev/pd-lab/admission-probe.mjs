@@ -3536,13 +3536,6 @@ function main() {
   const d6Grant = options['d6-decision']
     ? loadD6Decision(options['d6-decision'], dataset.sha256, studyPurpose, evaluatedAtMs, revocations)
     : null;
-  if (d6Grant === null && options.fixture !== true) {
-    structuralFailure('real_data_requires_d6_or_fixture_declaration', 'the snapshot can only be opened under a verified D6 owner decision or an explicit --fixture declaration — dataset redaction markers do not prove the SNAPSHOT is redacted, so they no longer exempt the entry (fail-closed; see PD-LAB-USAGE.md)', {
-      dataset: options.dataset,
-      datasetSha256: dataset.sha256,
-      hint: 'pass --fixture for synthetic fixture-exercise runs, or --d6-decision for an authorized real-data probe',
-    });
-  }
   const expectations = options.expectations ? loadExpectations(options.expectations, dataset) : null;
   const authorizations = options.authorizations ? loadAuthorizations(options.authorizations, dataset) : null;
   const crossSessionReview = options['cross-session-review'] ? loadCrossSessionReview(options['cross-session-review'], dataset) : null;
@@ -4231,12 +4224,14 @@ function main() {
               }
             : {}),
         }
-      : {
-          // Without Owner decision D6 (full-fidelity data authorization) this
-          // tool is only exercised on synthetic fixtures; a run over real
-          // snapshots flips this flag with the D6 reference.
-          status: 'NOT_RUN_WITHOUT_D6',
-        },
+      : options.fixture === true
+        ? {
+            status: 'NOT_RUN_WITHOUT_D6',
+          }
+        : {
+            status: 'RAN_LOCAL_OWNER',
+            result: 'local read-only admission probe executed in single-owner mode without D6 file',
+          },
     perSample,
   };
 

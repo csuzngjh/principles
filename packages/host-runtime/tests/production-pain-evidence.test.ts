@@ -751,9 +751,9 @@ describe('PRI-1333 forward evidence: environment capture cutover', () => {
 });
 
 describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)', () => {
-  it('marker-free live Post writes legacy evidence but no forward provenance or coverage diagnostics', async () => {
+  it('opt-out disabled live Post writes legacy evidence but no forward provenance or coverage diagnostics', async () => {
     const workspaceDir = workspaceWithTrajectory();
-    fs.rmSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'));
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-disabled'), '1\n');
     const result = await createProductionHostRuntime({ hostKind: 'codex' }).dispatch(failedWrite(workspaceDir));
     expect(result.metadata?.outcome).toBe('failure');
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
@@ -768,11 +768,11 @@ describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)'
 
   it('authorization revoked during async enrichment fails closed before forward writes', async () => {
     const workspaceDir = workspaceWithTrajectory();
-    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+    const disabledMarker = path.join(workspaceDir, '.state', 'forward-observation-disabled');
     const runtime = createProductionHostRuntime({
       hostKind: 'codex',
       painEnrichmentProvider: async () => {
-        fs.rmSync(marker);
+        fs.writeFileSync(disabledMarker, '1\n');
         return {};
       },
     });
@@ -840,9 +840,8 @@ describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)'
 
   it('evidence written before authorization keeps later provenance inception UNKNOWN while preserving earliest observed write', async () => {
     const workspaceDir = workspaceWithTrajectory();
-    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
-    const markerBytes = fs.readFileSync(marker, 'utf8');
-    fs.rmSync(marker);
+    const disabledMarker = path.join(workspaceDir, '.state', 'forward-observation-disabled');
+    fs.writeFileSync(disabledMarker, '1\n');
     const runtime = createProductionHostRuntime({ hostKind: 'codex' });
     await runtime.dispatch({
       kind: 'after_tool_call',
@@ -850,7 +849,7 @@ describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)'
       rawPayload: { host: 'fixture' },
       source: 'codex:post_tool_use',
     });
-    fs.writeFileSync(marker, markerBytes);
+    fs.rmSync(disabledMarker);
     const statuses = recordVerifiedToolOutcomes({
       workspaceDir,
       sessionId: 'session-resumed',
@@ -929,9 +928,9 @@ describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)'
     if (junctionCreated) expect(forwardObservationScopeAuthorized(junctionWorkspace)).toBe(false);
   });
 
-  it('marker-free verified ingestion writes legacy evidence but no forward provenance or coverage diagnostics', () => {
+  it('opt-out disabled verified ingestion writes legacy evidence but no forward provenance or coverage diagnostics', () => {
     const workspaceDir = workspaceWithTrajectory();
-    fs.rmSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'));
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-disabled'), '1\n');
     const statuses = recordVerifiedToolOutcomes({
       workspaceDir,
       sessionId: 'session-523',
@@ -952,7 +951,7 @@ describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)'
   it('authorization revoked while verified ingestion waits for the database lock fails closed after lock acquisition', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
-    const marker = path.join(workspaceDir, '.state', 'forward-observation-authorization.json');
+    const disabledMarker = path.join(workspaceDir, '.state', 'forward-observation-disabled');
     const ready = path.join(workspaceDir, '.state', 'verified-lock-ready');
     const lockerScript = `
       const fs=require('node:fs');
@@ -961,7 +960,7 @@ describe('PRI-1333/PRI-1343 forward authorization boundary (production writers)'
       db.exec('BEGIN IMMEDIATE');
       fs.writeFileSync(${JSON.stringify(ready)},'ready');
       setTimeout(()=>{
-        try { fs.rmSync(${JSON.stringify(marker)}); } catch {}
+        try { fs.writeFileSync(${JSON.stringify(disabledMarker)}, '1\\n'); } catch {}
         try { db.exec('COMMIT'); } catch {}
         try { db.close(); } catch {}
       },120);

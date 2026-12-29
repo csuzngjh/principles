@@ -94,7 +94,7 @@ function parseArgs(argv) {
     options[key] = val;
     i += 1;
   }
-  for (const req of ['workspace', 'out-root', 'd6-decision']) {
+  for (const req of ['workspace', 'out-root']) {
     if (!options[req]) throw structuredError('missing_required_option', `pass --${req}`, { option: req }, 2);
   }
   return options;
@@ -162,6 +162,17 @@ function loadAndVerifyD6({ d6Path, revocationsPath, ttlDays, now = new Date() })
       2,
     );
   }
+  const registryPath = revocationsPath ?? DEFAULT_REVOCATION_REGISTRY_PATH;
+  if (!d6Path) {
+    const nowMs = now.getTime();
+    return {
+      decisionId: 'local-owner-direct',
+      d6Sha256: null,
+      expiresAt: new Date(nowMs + ttlDays * 86_400_000).toISOString(),
+      revoked: false,
+      registryPath,
+    };
+  }
   if (!fs.existsSync(d6Path)) {
     throw structuredError('d6_decision_missing', 'provide a valid D6 owner decision JSON file', { d6Path });
   }
@@ -186,7 +197,6 @@ function loadAndVerifyD6({ d6Path, revocationsPath, ttlDays, now = new Date() })
       expiresAt: d6.expiresAt ?? null,
     });
   }
-  const registryPath = revocationsPath ?? DEFAULT_REVOCATION_REGISTRY_PATH;
   const revoked = isDecisionRevoked(registryPath, d6.decisionId);
   const effectiveExpiresMs = Math.min(expiresAtMs, nowMs + ttlDays * 86_400_000);
   return {
@@ -894,7 +904,7 @@ if (isDirectCliRun()) {
     const summary = exportEventSlice({
       workspaceDir: path.resolve(opts.workspace),
       outRoot: path.resolve(opts['out-root']),
-      d6DecisionPath: path.resolve(opts['d6-decision']),
+      d6DecisionPath: opts['d6-decision'] ? path.resolve(opts['d6-decision']) : null,
       revocationsPath: opts.revocations ? path.resolve(opts.revocations) : DEFAULT_REVOCATION_REGISTRY_PATH,
       datasetVersion: opts['dataset-version'],
       seedVersion: opts['seed-version'] ?? 'pd-lab-control-v1',

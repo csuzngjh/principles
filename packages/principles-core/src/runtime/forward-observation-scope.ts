@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { resolveTrajectoryDbPath } from './storage-paths.js';
 
 export const FORWARD_SYNTHETIC_NONCE_ENV = 'PD_FORWARD_SYNTHETIC_FIXTURE_NONCE';
+export const FORWARD_OBSERVATION_DISABLED_ENV = 'PD_FORWARD_OBSERVATION_DISABLED';
+export const FORWARD_OBSERVATION_DISABLED_MARKER = 'forward-observation-disabled';
 export const FORWARD_AUTHORIZATION_SCHEMA = 'pd-forward-observation-authorization.v4';
 export const FORWARD_REAL_SCOPE = 'bounded_forward_observation_pilot';
 export const FORWARD_SYNTHETIC_SCOPE = 'synthetic_fixture';
@@ -18,7 +20,7 @@ export interface ForwardSyntheticCloseRuleFixture {
 
 export interface ForwardObservationAuthorizationInspection {
   ok: boolean;
-  mode: 'synthetic_fixture' | 'real_pilot' | 'invalid' | 'absent';
+  mode: 'synthetic_fixture' | 'real_pilot' | 'local_owner_default' | 'disabled' | 'invalid' | 'absent';
   reason: string;
   decisionId?: string;
   purpose?: string;
@@ -166,12 +168,17 @@ function invalid(reason: string): ForwardObservationAuthorizationInspection {
 }
 
 function inspectParsedAuthorization(parsed: Record<string, unknown>, workspaceDir: string, hostKind?: string): ForwardObservationAuthorizationInspection {
+  if (parsed.withdrawn === true || parsed.withdrawnAt !== undefined) return { ok: false, mode: 'disabled', reason: 'authorization_withdrawn' };
   if (parsed.schema !== FORWARD_AUTHORIZATION_SCHEMA) return invalid('schema_mismatch');
   if (parsed.workspaceDigest !== forwardObservationWorkspaceDigest(workspaceDir)) return invalid('workspace_digest_mismatch');
   if (!validIsoTime(parsed.expiresAt)) return invalid('expires_at_invalid');
   const expiresAtMs = Date.parse(parsed.expiresAt);
-  if (expiresAtMs <= Date.now()) return invalid('authorization_expired');
-  if (parsed.withdrawn === true || parsed.withdrawnAt !== undefined) return invalid('authorization_withdrawn');
+  if (expiresAtMs <= Date.now()) {
+    if (parsed.synthetic === false) {
+      return { ok: true, mode: 'local_owner_default', reason: 'expired_pilot_fallback_local_owner' };
+    }
+    return invalid('authorization_expired');
+  }
   if (!closeRulesValid(parsed.closeRules)) return invalid('close_rules_invalid');
   if (parsed.synthetic === true) {
     if (!authorizationKeysValid(parsed, true)) return invalid('unexpected_or_missing_synthetic_fields');
@@ -238,9 +245,42 @@ function readAuthorizationFile(workspaceDir: string): { status: 'absent' } | { s
   }
 }
 
+function checkLocalWorkspaceSafety(workspaceDir: string): string | null {
+  const stateDir = path.join(workspaceDir, '.state');
+  if (fs.existsSync(stateDir) && !directoryInsideWorkspace(workspaceDir, stateDir)) {
+    return 'state_dir_not_canonical_inside_workspace';
+  }
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  try {
+    const dbEntry = fs.lstatSync(dbPath);
+    if (dbEntry.isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) {
+      return 'trajectory_db_not_regular_nonlink_inside_workspace';
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 'ENOENT') return 'trajectory_db_stat_failed';
+  }
+  return null;
+}
+
 export function inspectForwardObservationAuthorization(workspaceDir: string, hostKind?: string): ForwardObservationAuthorizationInspection {
+  if (process.env[FORWARD_OBSERVATION_DISABLED_ENV] === '1') {
+    return { ok: false, mode: 'disabled', reason: 'local_forward_observation_disabled' };
+  }
+  const disabledMarker = path.join(workspaceDir, '.state', FORWARD_OBSERVATION_DISABLED_MARKER);
+  if (fs.existsSync(disabledMarker)) {
+    return { ok: false, mode: 'disabled', reason: 'local_forward_observation_disabled' };
+  }
   const loaded = readAuthorizationFile(workspaceDir);
-  if (loaded.status === 'absent') return { ok: false, mode: 'absent', reason: 'authorization_file_absent' };
+  if (loaded.status === 'absent') {
+    const safetyError = checkLocalWorkspaceSafety(workspaceDir);
+    if (safetyError !== null) return invalid(safetyError);
+    return {
+      ok: true,
+      mode: 'local_owner_default',
+      reason: 'local_owner_default_enabled',
+      generationDigest: 'local-owner-default',
+    };
+  }
   if (loaded.status === 'invalid') return invalid(loaded.reason);
   const inspected = inspectParsedAuthorization(loaded.parsed, workspaceDir, hostKind);
   return inspected.ok ? { ...inspected, generationDigest: loaded.generationDigest } : inspected;
@@ -256,9 +296,9 @@ function readValidForwardObservationAuthorization(workspaceDir: string, hostKind
   }
 }
 
-/** Forward scope guard. Synthetic fixtures are host-agnostic; real pilot authorization is host-scoped and fails closed without a matching hostKind. */
+/** Forward scope guard. Enabled by default for local single-owner workspaces unless explicitly paused via opt-out marker/env or withdrawn authorization. */
 export function forwardObservationScopeAuthorized(workspaceDir: string, hostKind?: string): boolean {
-  return readValidForwardObservationAuthorization(workspaceDir, hostKind) !== null;
+  return inspectForwardObservationAuthorization(workspaceDir, hostKind).ok;
 }
 
 /** Verify that a close rule is explicitly approved by the currently valid workspace authorization. */

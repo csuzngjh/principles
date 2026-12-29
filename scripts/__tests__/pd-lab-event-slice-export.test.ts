@@ -549,4 +549,42 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
       fs.closeSync(readFd);
     }
   });
+
+  it("exports directly in single-owner local mode without --d6-decision and passes admission-probe without D6", () => {
+    const fx = createFixtureWorkspace(tempDir);
+    const res = exportEventSlice({
+      workspaceDir: fx.workspaceDir,
+      outRoot: fx.outRoot,
+      d6DecisionPath: null,
+      revocationsPath: fx.revocationsPath,
+      datasetVersion: "v-local-owner-direct",
+      controlRate: 1,
+      ttlDays: 30,
+      now: FIXED_NOW,
+    });
+    expect(res.ok).toBe(true);
+    const verDir = path.join(fx.outRoot, "versions", "v-local-owner-direct");
+    const manifest = JSON.parse(fs.readFileSync(path.join(verDir, "dataset-manifest.json"), "utf8"));
+    const sliceManifest = JSON.parse(fs.readFileSync(path.join(verDir, "slice-manifest.json"), "utf8"));
+    expect(manifest.d6DecisionId).toBe("local-owner-direct");
+    expect(sliceManifest.d6DecisionId).toBe("local-owner-direct");
+    expect(sliceManifest.d6Sha256).toBeNull();
+
+    const probeOut = path.join(tempDir, "probe-local-direct");
+    const probeRun = spawnSync(
+      process.execPath,
+      [
+        ADMISSION_PROBE_CLI,
+        "--dataset",
+        path.join(verDir, "dataset.json"),
+        "--snapshot",
+        verDir,
+        "--out",
+        probeOut,
+      ],
+      { encoding: "utf8" },
+    );
+    const combined = `${probeRun.stdout}\n${probeRun.stderr}`;
+    expect(combined).not.toMatch(/real_data_requires_d6_or_fixture_declaration|d6_decision_required/i);
+  });
 });
