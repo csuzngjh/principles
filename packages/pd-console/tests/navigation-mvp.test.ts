@@ -26,7 +26,8 @@ function extractNavHrefs(src: string, arrayName: string): string[] {
 
 function extractAppRoutes(src: string): Map<string, string> {
   const routes = new Map<string, string>();
-  const routeRegex = /path="([^"]+)"\s+element=\{<(\w+)/g;
+  // A route may sit inside the all-hosts scope boundary (`<RequiresTarget>`); the page is what is rendered.
+  const routeRegex = /path="([^"]+)"\s+element=\{(?:<RequiresTarget>)?<(\w+)/g;
   let m;
   while ((m = routeRegex.exec(src)) !== null) {
     routes.set(m[1], m[2]);
@@ -128,38 +129,40 @@ describe('Console Rebuild Navigation — CR2', () => {
       expect(sidebarSrc).toContain('href: "/debt"');
     });
 
-    it('separates primary daily loop, governance & diagnostics, utilities, and technical (update stays outside Technical)', () => {
+    it('keeps the five daily pages of the unified workbench in the open and the rest one drawer away (update stays a utility)', () => {
       const primarySection = sidebarSrc.match(/primaryNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
       const exploreSection = sidebarSrc.match(/exploreNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
       const utilitySection = sidebarSrc.match(/utilityNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
-      const techSection = sidebarSrc.match(/technicalNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      expect(primarySection.match(/id: "/g)).toHaveLength(5);
       expect(primarySection).toContain('id: "focus"');
+      expect(primarySection).toContain('id: "pain"');
       expect(primarySection).toContain('id: "principles"');
       expect(primarySection).toContain('id: "activation"');
-      expect(exploreSection).toContain('id: "pain"');
+      expect(primarySection).toContain('id: "ingestion-status"');
       expect(exploreSection).toContain('id: "debt"');
       expect(exploreSection).toContain('id: "intent"');
       expect(exploreSection).toContain('id: "control-center"');
-      expect(exploreSection).toContain('id: "ingestion-status"');
+      expect(exploreSection).toContain('id: "examiner"');
+      expect(exploreSection).toContain('id: "failed-tasks"');
       expect(utilitySection).toContain('id: "settings"');
       expect(utilitySection).toContain('id: "update"');
       expect(utilitySection).toContain('id: "report-problem"');
-      expect(techSection).not.toContain('id: "update"');
-      expect(exploreSection).not.toContain('id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: Settings');
+      expect(exploreSection).not.toContain('id: "update"');
+      // One drawer: the former 技术 group folded into governance & diagnostics.
+      expect(sidebarSrc).not.toContain('technicalNavItems');
     });
 
     it('does not expose old page IDs in nav', () => {
       const primarySection = sidebarSrc.match(/primaryNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
       const exploreSection = sidebarSrc.match(/exploreNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
       const combined = primarySection + exploreSection;
-      expect(combined).not.toContain('overview');
-      expect(combined).not.toContain('approvals');
-      expect(combined).not.toContain('tasks');
-      expect(combined).not.toContain('agents');
-      expect(combined).not.toContain('gates');
-      expect(combined).not.toContain('samples');
-      expect(combined).not.toContain('central');
-      expect(combined).not.toContain('thinking-models');
+      for (const old of ['overview', 'approvals', 'agents', 'gates', 'samples', 'central', 'thinking-models', 'evidence']) {
+        expect(combined, `old page id ${old}`).not.toContain(`id: "${old}"`);
+        expect(combined, `old page href /${old}`).not.toContain(`href: "/${old}"`);
+      }
+      // The old bare /tasks page is gone; the failed-tasks page is not it.
+      expect(combined).not.toContain('id: "tasks"');
+      expect(combined).not.toContain('href: "/tasks"');
     });
 
     it('has ThresholdMark brand component', () => {
@@ -182,7 +185,6 @@ describe('Console Rebuild Navigation — CR2', () => {
     let primaryHrefs: string[];
     let exploreHrefs: string[];
     let utilityHrefs: string[];
-    let techHrefs: string[];
     let appRoutes: Map<string, string>;
 
     beforeAll(() => {
@@ -191,20 +193,19 @@ describe('Console Rebuild Navigation — CR2', () => {
       primaryHrefs = extractNavHrefs(sidebarSrc, 'primaryNavItems');
       exploreHrefs = extractNavHrefs(sidebarSrc, 'exploreNavItems');
       utilityHrefs = extractNavHrefs(sidebarSrc, 'utilityNavItems');
-      techHrefs = extractNavHrefs(sidebarSrc, 'technicalNavItems');
       appRoutes = extractAppRoutes(appSrc);
     });
 
     it('every primary nav href has a corresponding App route', () => {
-      expect(primaryHrefs.length).toBeGreaterThanOrEqual(3);
+      expect(primaryHrefs.length).toBeGreaterThanOrEqual(5);
       for (const href of primaryHrefs) {
         expect(appRoutes.has(href), `Route ${href} not found in App.tsx`).toBe(true);
       }
     });
 
-    it('every explore, utility, and technical nav href has a corresponding App route', () => {
-      const secondaryHrefs = [...exploreHrefs, ...utilityHrefs, ...techHrefs];
-      expect(secondaryHrefs.length).toBeGreaterThanOrEqual(10);
+    it('every explore and utility nav href has a corresponding App route', () => {
+      const secondaryHrefs = [...exploreHrefs, ...utilityHrefs];
+      expect(secondaryHrefs.length).toBeGreaterThanOrEqual(8);
       for (const href of secondaryHrefs) {
         expect(appRoutes.has(href), `Route ${href} not found in App.tsx`).toBe(true);
       }

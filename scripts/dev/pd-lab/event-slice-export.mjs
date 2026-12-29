@@ -13,6 +13,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { nativeHostArgs } from './native-lineage.mjs';
 import { sourceGroupsDigestOf } from './admission-probe.mjs';
 import { isDecisionRevokedInRegistry } from './decision-revocations.mjs';
 
@@ -256,6 +257,59 @@ export function pruneRevokedOrExpiredVersions(outRoot, revocationsPath, now = ne
   return { pruned, warnings };
 }
 
+// The source of native messages is the transcript projection, never the
+// OpenClaw turn tables. Only export the prefix through the first correction.
+function nativePrefix(db, pains, sid, tools, cutoff) {
+  const primary = pains.find(p => p.created_at === cutoff);
+  const gap = reason => {
+    for (const pain of pains) pain.nativeGap = reason;
+    return null;
+  };
+  if (!primary || pains.some(p => p.host_kind !== primary.host_kind)) return gap('session_host_conflict');
+  const host = primary.host_kind;
+  if (db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table' AND name IN ('governance_observations','governance_signal_admissions')").get().n !== 2)
+    return gap('native_source_missing');
+  const links = db.prepare(`SELECT a.rollout_identity AS rollout, a.logical_observation_key AS key, o.host_turn_id AS turn,
+      o.source_order AS boundary, o.id AS anchor
+    FROM governance_signal_admissions a JOIN governance_observations o
+      ON o.host_kind=a.host_kind AND o.rollout_identity=a.rollout_identity AND o.root_session_id=a.root_session_id
+      AND o.logical_key=a.logical_observation_key
+    WHERE a.canonical_pain_id=? AND a.host_kind=? AND a.root_session_id=? AND a.decision IN ('admitted','inbox_approved')
+      AND o.kind='user_turn' AND o.retention_class IN ('operational','promoted')`).all(primary.canonical_pain_id, host, sid);
+  if (links.length !== 1 || !Number.isSafeInteger(links[0].boundary)) return gap('native_anchor_unproven');
+  const {rollout, key, turn, boundary, anchor} = links[0];
+  const events = db.prepare(`SELECT id, logical_key, kind, source_order, source_ordinal, visible_text, host_turn_id, observed_at, retention_class,
+      completeness, source, tool_use_id, transcript_tool_call_id
+    FROM governance_observations WHERE host_kind=? AND rollout_identity=? AND root_session_id=?
+      AND kind IN ('user_turn','assistant_turn','tool_call') AND (source_order IS NULL OR source_order <= ?)
+    ORDER BY source_order, id`).all(host, rollout, sid, boundary);
+  const users = [], assistants = [], matchedTools = [];
+  let last = -Infinity;
+  for (const e of events) {
+    if (!Number.isSafeInteger(e.source_order) || e.source_order <= last ||
+        !['operational','promoted'].includes(e.retention_class) || e.completeness !== 'complete' ||
+        e.source === 'test-fixture' || !(Date.parse(e.observed_at) <= Date.parse(cutoff))) return gap('native_prefix_incomplete');
+    last = e.source_order;
+    if (e.kind === 'tool_call') {
+      const id = e.tool_use_id || e.transcript_tool_call_id;
+      const matches = tools.filter(t => id && t.tool_use_id === id && t.host_kind === host);
+      if (matches.length !== 1) return gap('native_tool_unresolved');
+      matchedTools.push(matches[0]);
+      continue;
+    }
+    if (!e.visible_text?.trim()) return gap('native_message_missing');
+    const row = {id: -e.id, session_id: sid, raw_text: e.visible_text, created_at: e.observed_at};
+    if (e.kind === 'user_turn') users.push({...row, turn_index: users.length, correction_detected: Number(e.id === anchor)});
+    else assistants.push({...row, run_id: e.host_turn_id, sanitized_text: e.visible_text});
+  }
+  if (events.at(-1)?.id !== anchor || !assistants.length || users.length < 2) return gap('native_prefix_incomplete');
+  const nativeLineage = {host, session: sid, pain: primary.canonical_pain_id, rollout, key, turn};
+  if (!nativeHostArgs({...primary, nativeLineage})) return gap('native_lineage_mismatch');
+  primary.nativeLineage = nativeLineage;
+  for (const p of pains) if (p !== primary) p.nativeGap = 'outside_primary_prefix';
+  return {users, assistants, matchedTools, events, host, sid, rollout, started: events[0].observed_at};
+}
+
 function createMinimalTrajectorySliceDb(targetDbPath, rows) {
   const out = new Database(targetDbPath);
   try {
@@ -264,6 +318,7 @@ function createMinimalTrajectorySliceDb(targetDbPath, rows) {
       CREATE TABLE user_turns (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, turn_index INTEGER NOT NULL, raw_text TEXT, blob_ref TEXT, raw_excerpt TEXT, correction_detected INTEGER NOT NULL DEFAULT 0, correction_cue TEXT, references_assistant_turn_id INTEGER, created_at TEXT NOT NULL);
       CREATE TABLE assistant_turns (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, run_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, raw_text TEXT, sanitized_text TEXT NOT NULL, usage_json TEXT NOT NULL, empathy_signal_json TEXT NOT NULL, blob_ref TEXT, raw_excerpt TEXT, stop_reason TEXT, thinking_blocks_count INTEGER, created_at TEXT NOT NULL);
       CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT, error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL, project_dir TEXT, host_kind TEXT, tool_use_id TEXT, turn_id TEXT);
+      CREATE TABLE native_pain_lineage (pain_id INTEGER PRIMARY KEY, host TEXT NOT NULL, session_id TEXT NOT NULL, created_at TEXT NOT NULL, pain TEXT NOT NULL, rollout TEXT NOT NULL, turn TEXT NOT NULL, key TEXT NOT NULL);
       CREATE TABLE pain_events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, source TEXT NOT NULL, score REAL NOT NULL, reason TEXT, severity TEXT, origin TEXT, confidence REAL, text TEXT, canonical_pain_id TEXT, runtime_task_id TEXT, host_kind TEXT, created_at TEXT NOT NULL);
       CREATE TABLE observation_opportunities (opportunity_id TEXT PRIMARY KEY, opportunity_schema_version TEXT NOT NULL, identity_key TEXT, host_kind TEXT NOT NULL, host_session_id TEXT, turn_id TEXT, native_tool_call_id TEXT, identity_status TEXT NOT NULL, identity_reason TEXT, tool_name TEXT NOT NULL, pre_received_at TEXT NOT NULL, pd_action TEXT NOT NULL, execution_state TEXT NOT NULL, execution_result TEXT NOT NULL, tool_call_rowid INTEGER, correlation_rule_version TEXT NOT NULL, correlation_status TEXT NOT NULL, pain_state TEXT NOT NULL, pain_reference TEXT, close_state TEXT NOT NULL, close_evidence_kind TEXT, close_reason TEXT, behavior_classification TEXT NOT NULL, invalid_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     `);
@@ -278,6 +333,26 @@ function createMinimalTrajectorySliceDb(targetDbPath, rows) {
       for (const u of rows.userTurns) insertUser.run(u.id, u.session_id, u.turn_index, u.raw_text ?? null, u.blob_ref ?? null, u.raw_excerpt ?? null, u.correction_detected ?? 0, u.correction_cue ?? null, u.references_assistant_turn_id ?? null, u.created_at);
       for (const a of rows.assistantTurns) insertAssistant.run(a.id, a.session_id, a.run_id ?? '', a.provider ?? '', a.model ?? '', a.raw_text ?? null, a.sanitized_text ?? '', a.usage_json ?? '{}', a.empathy_signal_json ?? '{}', a.blob_ref ?? null, a.raw_excerpt ?? null, a.stop_reason ?? null, a.thinking_blocks_count ?? null, a.created_at);
       for (const t of rows.toolCalls) insertTool.run(t.id, t.session_id, t.tool_name, t.outcome, t.duration_ms ?? null, t.exit_code ?? null, t.error_type ?? null, t.error_message ?? null, t.params_json ?? '{}', t.result_preview ?? null, t.created_at, t.project_dir ?? null, t.host_kind ?? null, t.tool_use_id ?? null, t.turn_id ?? null);
+      if (rows.nativePrefixes.length) {
+        const { ensureGovernanceSchema } = require('@principles/host-runtime');
+        ensureGovernanceSchema(out);
+        const addRollout = out.prepare(`INSERT INTO governance_rollouts (host_kind,rollout_identity,root_session_id,created_at,updated_at)
+          VALUES (?,?,?,?,?)`);
+        const addObservation = out.prepare(`INSERT INTO governance_observations (id,rollout_row_id,host_kind,rollout_identity,
+          root_session_id,host_turn_id,kind,logical_key,source_order,source_ordinal,visible_text,source,completeness,observed_at,
+          tool_use_id,transcript_tool_call_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        for (const {events,host,sid,rollout,started} of rows.nativePrefixes) {
+          const {lastInsertRowid} = addRollout.run(host,rollout,sid,started,started);
+          for (const e of events) addObservation.run(e.id,lastInsertRowid,host,rollout,sid,e.host_turn_id,e.kind,
+            e.logical_key,e.source_order,e.source_ordinal,e.visible_text,e.source,e.completeness,e.observed_at,
+            e.tool_use_id,e.transcript_tool_call_id);
+        }
+      }
+      const addLink = out.prepare('INSERT INTO native_pain_lineage VALUES (?,?,?,?,?,?,?,?)');
+      for (const p of rows.painEvents) {
+        const l = p.nativeLineage;
+        if (l) addLink.run(p.id, l.host, l.session, p.created_at, l.pain, l.rollout, l.turn, l.key);
+      }
       for (const p of rows.painEvents) insertPain.run(p.id, p.session_id, p.source, p.score, p.reason ?? null, p.severity ?? null, p.origin ?? null, p.confidence ?? null, p.text ?? null, p.canonical_pain_id ?? null, p.runtime_task_id ?? null, p.host_kind ?? null, p.created_at);
       for (const o of rows.opportunities) insertOpp.run(o.opportunity_id, o.opportunity_schema_version, o.identity_key ?? null, o.host_kind, o.host_session_id ?? null, o.turn_id ?? null, o.native_tool_call_id ?? null, o.identity_status, o.identity_reason ?? null, o.tool_name, o.pre_received_at, o.pd_action, o.execution_state, o.execution_result, o.tool_call_rowid ?? null, o.correlation_rule_version, o.correlation_status, o.pain_state, o.pain_reference ?? null, o.close_state, o.close_evidence_kind ?? null, o.close_reason ?? null, o.behavior_classification, o.invalid_reason ?? null, o.created_at, o.updated_at);
       if (rows.environmentSnapshotsSql) {
@@ -298,18 +373,34 @@ function createMinimalTrajectorySliceDb(targetDbPath, rows) {
 }
 
 function createMinimalStateSliceDb(targetDbPath, stateSlice) {
+  // A replay needs the runtime's real baseline, including constraints, indexes
+  // and schema_version. Seed only the selected rows, never the whole source DB.
+  if (stateSlice.versioned) {
+    const { SqliteConnection } = require('@principles/core/runtime');
+    const scratch = fs.mkdtempSync(path.join(path.dirname(targetDbPath), 'schema-'));
+    const connection = new SqliteConnection({workspaceDir: scratch, bootstrapIfMissing:true});
+    try {
+      const db = connection.getDb();
+      if (db.prepare('SELECT MAX(version) AS version FROM schema_version').get().version !== stateSlice.version)
+        throw structuredError('state_schema_mismatch', 'use the same runtime version as the source workspace');
+      db.prepare('VACUUM INTO ?').run(targetDbPath);
+    } finally {
+      connection.close();
+      fs.rmSync(scratch, {recursive:true,force:true});
+    }
+  }
   const out = new Database(targetDbPath);
   try {
     out.transaction(() => {
       for (const tableName of ['tasks', 'runs', 'pi_artifacts']) {
         const spec = stateSlice.tables[tableName];
         if (!spec || !spec.createSql) continue;
-        out.exec(spec.createSql);
+        if (!stateSlice.versioned) out.exec(spec.createSql);
         if (spec.rows.length === 0) continue;
         const cols = Object.keys(spec.rows[0]);
         const placeholders = cols.map(() => '?').join(', ');
         const insert = out.prepare(
-          `INSERT OR IGNORE INTO ${tableName} (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${placeholders})`,
+          `INSERT INTO ${tableName} (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${placeholders})`,
         );
         for (const row of spec.rows) {
           insert.run(...cols.map((c) => row[c] ?? null));
@@ -380,6 +471,7 @@ export function exportEventSlice(params) {
   let rows;
   let ledgerStatus;
   let ledgerBytes = null;
+  let handoff = [];
   const warnings = [...pruneResult.warnings];
   let stateSlice = { present: false, tables: { tasks: null, runs: null, pi_artifacts: null } };
   const blobEntries = [];
@@ -423,6 +515,7 @@ export function exportEventSlice(params) {
       ? trajDb.prepare(`SELECT * FROM sessions WHERE session_id IN (${[...includedSessions].map(() => '?').join(',')}) ORDER BY session_id ASC`).all(...includedSessions)
       : [];
 
+    const nativePrefixes = [];
     const userTurns = [];
     const assistantTurns = [];
     const toolCalls = [];
@@ -437,6 +530,21 @@ export function exportEventSlice(params) {
       const tRows = cutoff
         ? trajDb.prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
         : trajDb.prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id ASC').all(sid);
+      const pains = painEvents.filter(p => p.session_id === sid);
+      if (pains.some(p => ['codex','workbuddy'].includes(p.host_kind))) {
+        const prefix = nativePrefix(trajDb, pains, sid, tRows, cutoff);
+        if (prefix) {
+          nativePrefixes.push(prefix);
+          // Session metadata for a logical prefix comes only from its visible events.
+          const existing = sessions.findIndex(s => s.session_id === sid);
+          if (existing >= 0) sessions.splice(existing, 1);
+          sessions.push({session_id:sid, started_at:prefix.started, updated_at:prefix.events.at(-1).observed_at});
+          userTurns.push(...prefix.users);
+          assistantTurns.push(...prefix.assistants);
+          toolCalls.push(...prefix.matchedTools);
+        } else warnings.push(`native_prefix_excluded:${pains[0].nativeGap}`);
+        continue;
+      }
       userTurns.push(...uRows);
       assistantTurns.push(...aRows);
       toolCalls.push(...tRows);
@@ -460,7 +568,7 @@ export function exportEventSlice(params) {
       });
     }
 
-    rows = { sessions, userTurns, assistantTurns, toolCalls, painEvents, opportunities, environmentSnapshotsSql, environmentSnapshots, controlStats: { totalCandidates: controlCandidates.length, selectedCount: selectedControls.length, rejectedCount: rejectedControls.length, seedVersion, controlRate } };
+    rows = { sessions, nativePrefixes, userTurns, assistantTurns, toolCalls, painEvents, opportunities, environmentSnapshotsSql, environmentSnapshots, controlStats: { totalCandidates: controlCandidates.length, selectedCount: selectedControls.length, rejectedCount: rejectedControls.length, seedVersion, controlRate } };
 
     // Export referenced blobs from .state/blobs/ for exported turns.
     const blobsDir = path.join(workspaceDir, '.state', 'blobs');
@@ -500,9 +608,10 @@ export function exportEventSlice(params) {
           const matchesDirect = painTaskIds.has(t.task_id) || (typeof t.input_ref === 'string' && painInputRefs.has(t.input_ref));
           let matchesSession = false;
           if (!matchesDirect && typeof t.diagnostic_json === 'string') {
-            for (const sid of includedSessions) {
-              if (t.diagnostic_json.includes(sid)) { matchesSession = true; break; }
-            }
+            try {
+              const diagnostic = JSON.parse(t.diagnostic_json);
+              matchesSession = painInputRefs.has(diagnostic?.sourcePainId) || includedSessions.has(diagnostic?.sessionId);
+            } catch { warnings.push('invalid_task_diagnostic'); }
           }
           if (matchesDirect || matchesSession) matchedIds.add(t.task_id);
         }
@@ -533,12 +642,22 @@ export function exportEventSlice(params) {
       }
       stateSlice = {
         present: true,
+        versioned: Boolean(tableSql('schema_version')),
+        version: tableSql('schema_version') ? stateDb.prepare('SELECT MAX(version) AS version FROM schema_version').get().version : null,
         tables: {
           tasks: tasksSql ? { createSql: tasksSql, rows: exportedTasks } : null,
           runs: runsSql ? { createSql: runsSql, rows: exportedRuns } : null,
           pi_artifacts: artifactsSql ? { createSql: artifactsSql, rows: exportedArtifacts } : null,
         },
       };
+    }
+    if (stateSlice.versioned) {
+      const { buildDatasetHandoffSnapshot } = require('../../../packages/pd-console/dist/server/models/DatasetHandoffModel.js');
+      const snapshot = buildDatasetHandoffSnapshot(workspaceDir);
+      if (snapshot.generatedAt.includes('#handoff_invalid') || snapshot.rows.length !== painEvents.filter(p => p.canonical_pain_id).length) throw structuredError('handoff_invalid', 'inspect source identity and timestamps');
+      const exportedIds = new Set(painEvents.map(p => p.canonical_pain_id));
+      handoff = snapshot.rows.filter(row => exportedIds.has(row.canonicalPainId));
+      if (handoff.some(row => row.drillMarker)) throw structuredError('test_contamination', 'exclude drill data from real exports');
     }
     if (fs.existsSync(ledgerPath)) {
       ledgerBytes = fs.readFileSync(ledgerPath);
@@ -587,13 +706,16 @@ export function exportEventSlice(params) {
   // conversation turns, state rows, or blobs produces a distinct semanticDigest
   // and never collides with an earlier immutable version directory.
   const contentDigest = sha256Tag(canonicalJson({
+    nativePrefixes: rows.nativePrefixes,
     sessions: rows.sessions,
     userTurns: rows.userTurns,
     assistantTurns: rows.assistantTurns,
     toolCalls: rows.toolCalls,
     painEvents: rows.painEvents,
+    handoff,
     opportunities: rows.opportunities,
     environmentSnapshots: rows.environmentSnapshots,
+    stateSchemaVersion: stateSlice.version ?? null,
     stateTasks: stateSlice.tables.tasks?.rows ?? [],
     stateRuns: stateSlice.tables.runs?.rows ?? [],
     stateArtifacts: stateSlice.tables.pi_artifacts?.rows ?? [],
@@ -689,13 +811,14 @@ export function exportEventSlice(params) {
     const sourceGroupsDigest = sourceGroupsDigestOf(groups, rationales);
     const datasetDoc = {
       schema: 'pd-lab-dataset.v1',
+      handoff,
       datasetVersion,
       semanticDigest,
       samples: rows.painEvents.map((p) => ({
         experimentPainId: `case_pain_${p.id}`,
         painEvent: { id: p.id, session_id: p.session_id, created_at: p.created_at,
           host_kind: p.host_kind, source: p.source, score: p.score, reason: p.reason, text: p.text,
-          canonical_pain_id: p.canonical_pain_id },
+          canonical_pain_id: p.canonical_pain_id, nativeLineage: p.nativeLineage, nativeGap: p.nativeGap },
         caseId: `case_pain_${p.id}`,
         sessionIdDigest: sha256Hex(String(p.session_id ?? '')).slice(0, 16),
         hostKind: p.host_kind ?? 'unknown',

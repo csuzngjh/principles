@@ -94,6 +94,8 @@ export interface RuntimeStateManagerOptions {
    * Default true for low-level fixture initialization; audited production entry points pass an explicit value. Forwarded to SqliteConnection.
    */
   bootstrapIfMissing?: boolean;
+  /** How long the connection waits on a locked database, in ms. Defaults to SqliteConnection's 5000. Forwarded to SqliteConnection. */
+  busyTimeoutMs?: number;
 }
 
 /** Canonical workspace identity for equality checks (symlink/casing/trailing-slash safe). */
@@ -144,6 +146,7 @@ export class RuntimeStateManager {
       workspaceDir: this.options.workspaceDir,
       readonly: this.options.readonly,
       bootstrapIfMissing: this.options.bootstrapIfMissing,
+      busyTimeoutMs: this.options.busyTimeoutMs,
     });
     this._taskStore = new SqliteTaskStore(this._connection);
     this._runStore = new SqliteRunStore(this._connection);

@@ -95,6 +95,7 @@ function monitoredRow(overrides: Record<string, unknown> = {}): Record<string, u
   return {
     status: 'monitored',
     hostFlag: { state: 'ENABLED', source: 'config.yaml' },
+    liveKeywordFlag: { state: 'ENABLED', source: 'config.yaml' },
     ingestionFlag: { state: 'ENABLED', source: 'config.yaml' },
     consent: { state: 'granted_v3' },
     checkpoints: CHECKPOINTS,
@@ -127,11 +128,11 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
       expect(chain.firstBreakpoint).toBeNull();
       const byId = new Map(chain.stages.map((s) => [s.id, s]));
       expect(byId.get('binding')).toMatchObject({ state: 'observed', blocking: false });
-      expect(byId.get('plugin')).toMatchObject({ state: 'observed', blocking: false });
+      expect(byId.get('plugin')).toMatchObject({ state: 'not_found', blocking: false });
       expect(byId.get('user_messages')).toMatchObject({ state: 'not_found', blocking: false, lastSuccessAt: null });
       expect(byId.get('tools_and_order')).toMatchObject({ state: 'not_found', evidenceRef: 'tool_calls:0' });
-      expect(byId.get('detection')).toMatchObject({ state: 'observed', blocking: false });
-      expect(byId.get('stage2')).toMatchObject({ state: 'observed', evidenceRef: 'pending_llm_review:0' });
+      expect(byId.get('detection')).toMatchObject({ state: 'not_found', blocking: false });
+      expect(byId.get('stage2')).toMatchObject({ state: 'not_found', evidenceRef: 'pending_llm_review:0' });
       expect(byId.get('formal_pain')).toMatchObject({ state: 'not_found', evidenceRef: 'pain_events:0' });
       expect(byId.get('tasks')).toMatchObject({ state: 'observed', evidenceRef: 'tasks:0' });
       expect(byId.get('activations')).toMatchObject({ state: 'not_found', evidenceRef: 'activations:0' });
@@ -152,6 +153,22 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
     // The OTHER hosts' chains are unaffected by codex's flag.
     expect(chains.workbuddy.firstBreakpoint).toBeNull();
     expect(chains.openclaw.firstBreakpoint).toBeNull();
+  });
+
+  it('isolates host evidence and distinguishes configured from observed', async () => {
+    const dir = createWorkspace();
+    const db = createTrajectoryDb(dir);
+    seedObservation(db, 'codex', 'tool_call', null, AT, 1);
+    seedAdmission(db, 'codex', 'pending_llm_review', AT, 1);
+    db.close();
+    const { workbuddy } = await chainOf(dir, healthOf({ workbuddy: monitoredRow({
+      liveKeywordFlag: { state: 'DISABLED', source: 'config.yaml' }, checkpoints: null,
+    }) }));
+    const stages = new Map(workbuddy.stages.map(s => [s.id, s]));
+    expect(stages.get('plugin')?.state).toBe('not_found');
+    expect(stages.get('detection')?.reasonCode).toBe('live_keyword_disabled');
+    expect(stages.get('tools_and_order')?.state).toBe('not_found');
+    expect(stages.get('stage2')?.blocking).toBe(false);
   });
 
   it('M8 缺序: tool records without source_order block tools_and_order only — other stages keep their facts', async () => {
@@ -223,7 +240,7 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
     const chain = chains.codex;
     expect(chain.stages[chain.firstBreakpoint ?? -1]).toMatchObject({ id: 'binding', reasonCode: 'health_collection_unknown' });
     const byId = new Map(chain.stages.map((s) => [s.id, s]));
-    expect(byId.get('stage2')).toMatchObject({ state: 'observed', evidenceRef: 'pending_llm_review:0' });
+    expect(byId.get('stage2')).toMatchObject({ state: 'not_found', evidenceRef: 'pending_llm_review:0' });
     expect(byId.get('tasks')).toMatchObject({ state: 'observed' });
   });
 
@@ -252,7 +269,7 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
     expect(byId.get('tasks')).toMatchObject({ state: 'absent', reasonCode: 'state_db_missing', blocking: true });
     expect(byId.get('candidates')).toMatchObject({ state: 'absent', blocking: true });
     expect(byId.get('activations')).toMatchObject({ state: 'absent', blocking: true });
-    expect(byId.get('stage2')).toMatchObject({ state: 'observed' });
+    expect(byId.get('stage2')).toMatchObject({ state: 'not_found', evidenceRef: 'pending_llm_review:0' });
     expect(byId.get('formal_pain')).toMatchObject({ state: 'not_found' });
   });
 });

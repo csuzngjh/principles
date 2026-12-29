@@ -99,6 +99,40 @@ const rowOf = (snapshot: HandoffSnapshot, painId: string): HandoffRow => {
 };
 
 describe('DatasetHandoffModel (§10 只读映射 + 消费者契约)', () => {
+  it('follows multiple Dreamer seeds across tasks and includes inbox approvals', () => {
+    const dir = createWorkspace();
+    const db = trajectoryDb(dir);
+    const at = NOW.toISOString();
+    const painId = seedCompleteChain(dir, db, 'a1', at);
+    db.prepare("UPDATE governance_signal_admissions SET decision='inbox_approved'").run();
+    db.close();
+    const state = new Database(resolveStateDbPath(dir));
+    try {
+      state.prepare("UPDATE tasks SET input_ref='upstream'").run();
+      state.prepare("INSERT INTO principle_candidates SELECT " + state.prepare("PRAGMA table_info(principle_candidates)").all()
+        .map((col: {name: string}) => ['candidate_id','idempotency_key'].includes(col.name) ? "'second'" : col.name).join(',') + " FROM principle_candidates").run();
+      for (const candidateId of ['cand-a1','second']) {
+        state.prepare("INSERT INTO tasks (task_id,task_kind,status,input_ref,diagnostic_json,created_at,updated_at) VALUES (?, 'dreamer','completed','other',?,?,?)")
+          .run(candidateId, JSON.stringify({sourcePainId:painId,candidateId}),at,at);
+      }
+      state.prepare("UPDATE pi_artifacts SET source_task_id='cand-a1'").run();
+      state.prepare("INSERT INTO artifacts (artifact_id,run_id,task_id,artifact_kind,content_json,created_at) VALUES ('product','run-a1','task-a1','rule','{}',?)").run(at);
+      state.prepare("INSERT INTO pi_artifacts (artifact_id,artifact_kind,source_task_id,lineage_artifact_ids,validation_status,content_json,created_at,updated_at) VALUES ('product','rule','task-a1','[]','validated',?,?,?)")
+        .run(JSON.stringify({sourceTrace:{dreamerArtifactId:'artifact-a1'}}),at,at);
+      state.prepare("UPDATE approvals SET artifact_id='product'").run();
+      state.prepare("INSERT INTO principles (id,status,created_at,updated_at) VALUES ('p1','active',?,?)").run(at,at);
+      state.prepare("UPDATE pi_artifacts SET source_principle_id='p1' WHERE artifact_id='product'").run();
+      state.prepare("INSERT INTO activations (activation_id,idempotency_key,artifact_id,channel,action,target_ref,activated_at) VALUES ('act1','k1','product','prompt','activate','test',?)").run(at);
+    } finally { state.close(); }
+    const row = rowOf(buildDatasetHandoffSnapshot(dir, NOW), painId);
+    expect(row.candidates[0]?.outcomes).toContainEqual(expect.objectContaining({
+      artifactId:'product',principleId:'p1',approvalStatus:'approved',activations:expect.arrayContaining([expect.objectContaining({activationId:expect.any(String)})])
+    }));
+    expect(row.admittedCorrection?.logicalObservationKey).toBe('obs-a1');
+    expect(row.candidates.map(c => c.candidateId)).toEqual(['cand-a1','second']);
+    expect(row.candidateId).toBeNull();
+  });
+
   it('locates the whole chain by native id — host, trajectory order, pain, task, candidate, approval, activation, delivery; principle comes from the LEDGER and its absence is a recorded gap', () => {
     const dir = createWorkspace();
     const db = trajectoryDb(dir);
@@ -184,6 +218,7 @@ describe('validateHandoffSnapshot — the five SPEC consumer negatives', () => {
     firstVisibleAt: '2026-12-29T10:00:00.000Z',
     admittedCorrection: { logicalObservationKey: 'obs-1', admittedAt: '2026-12-29T10:01:00.000Z' },
     tasks: [],
+    candidates: [],
     candidateId: null,
     approvalStatus: null,
     principleId: null,

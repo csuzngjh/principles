@@ -16,11 +16,14 @@ export async function createRuntimeStateHandle(opts: {
    * effect. Default true for low-level fixture initialization; audited production entry points pass an explicit value.
    */
   bootstrapIfMissing?: boolean;
+  /** How long the connection waits on a locked database, in ms. Defaults to SqliteConnection's 5000. */
+  busyTimeoutMs?: number;
 }): Promise<RuntimeStateHandle> {
   const stateManager = new RuntimeStateManager({
     workspaceDir: opts.workspaceDir,
     readonly: opts.readonly ?? false,
     bootstrapIfMissing: opts.bootstrapIfMissing,
+    busyTimeoutMs: opts.busyTimeoutMs,
   });
 
   let closed = false;

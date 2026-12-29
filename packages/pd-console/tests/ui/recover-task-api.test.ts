@@ -81,7 +81,7 @@ describe('recoverFailedTask (Governance Recovery Actions v1)', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const { recoverFailedTask } = await import('../../src/ui/api.js');
-    const result = await recoverFailedTask('t4', undefined, true);
+    const result = await recoverFailedTask('t4', undefined, { force: true });
 
     expect(result.success).toBe(true);
     if (!result.success) return;

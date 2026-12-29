@@ -18,6 +18,7 @@ import type {
   ApprovalGroupRecordData,
   OwnerDecisionItemData,
 } from '../../utils/validators.js';
+import type { ItemSource } from '../../utils/console-target.js';
 
 export type ReviewItemKind = 'decision' | 'approval';
 
@@ -27,21 +28,33 @@ export interface ReviewApprovalItem {
 }
 
 export interface ReviewItem {
-  /** Route key: `d:<reviewKey>` or `a:<approvalId>`. */
+  /** Route key: `d:<reviewKey>` or `a:<approvalId>`, preceded by the workspace the record is its own. */
   id: string;
   kind: ReviewItemKind;
   title: string;
   createdAt: string;
+  /** The workspace this item is a record of — `null` on a single-workspace instance. */
+  source: ItemSource | null;
   decision?: OwnerDecisionItemData;
   approval?: ReviewApprovalItem;
 }
 
-export function decisionRouteId(reviewKey: string): string {
-  return `d:${reviewKey}`;
+/**
+ * The route key of one record of one workspace. Two workspaces may hold the
+ * same record id (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §9.1), so on an
+ * aggregate instance the workspace leads: a session's "handled" set, a link
+ * and a card must all name the one record, never its namesake.
+ */
+export function reviewRouteId(base: string, source: ItemSource | null): string {
+  return source === null ? base : `${source.workspaceRef}.${base}`;
 }
 
-export function approvalRouteId(approvalId: string): string {
-  return `a:${approvalId}`;
+export function decisionRouteId(reviewKey: string, source: ItemSource | null): string {
+  return reviewRouteId(`d:${reviewKey}`, source);
+}
+
+export function approvalRouteId(approvalId: string, source: ItemSource | null): string {
+  return reviewRouteId(`a:${approvalId}`, source);
 }
 
 function byCreatedAt(a: ReviewItem, b: ReviewItem): number {
@@ -54,13 +67,16 @@ function byCreatedAt(a: ReviewItem, b: ReviewItem): number {
 }
 
 /**
- * Build the queue. Approvals whose principle is already represented by a
- * decision card are skipped: the same fact must not be judged twice in one
- * session (SPEC-PD-UIUX-001 R2).
+ * Build the queue of ONE workspace. Approvals whose principle is already
+ * represented by a decision card are skipped: the same fact must not be judged
+ * twice in one session (SPEC-PD-UIUX-001 R2). The pairing is per workspace
+ * on purpose: a decision and an approval are the same fact only inside the
+ * workspace that holds both.
  */
 export function buildReviewItems(
   decisions: readonly OwnerDecisionItemData[],
   approvals: ApprovalsGroupedData | null,
+  source: ItemSource | null,
 ): ReviewItem[] {
   const items: ReviewItem[] = [];
   const groups = (approvals?.groups ?? []).filter((group) => group.status === 'pending');
@@ -76,10 +92,11 @@ export function buildReviewItems(
     if (decision.kind === 'rulecode_decision') continue;
     if (decision.principleId !== undefined && approvalPrinciples.has(decision.principleId)) continue;
     items.push({
-      id: decisionRouteId(decision.reviewKey),
+      id: decisionRouteId(decision.reviewKey, source),
       kind: 'decision',
       title: decision.title,
       createdAt: decision.createdAt,
+      source,
       decision,
     });
   }
@@ -87,10 +104,11 @@ export function buildReviewItems(
     for (const record of group.records) {
       if (record.status !== 'pending') continue;
       items.push({
-        id: approvalRouteId(record.id),
+        id: approvalRouteId(record.id, source),
         kind: 'approval',
         title: group.candidateDescription ?? group.principleTitle,
         createdAt: record.createdAt,
+        source,
         approval: { group, record },
       });
     }
@@ -138,9 +156,11 @@ export function isTodayReview(state: unknown, id: string): boolean {
 export function reviewItemPath(item: ReviewItem | undefined): string {
   if (!item) return '/focus';
   const record = item.approval?.record;
-  return record?.channel === 'prompt'
-    ? '/workbench?review=' + encodeURIComponent('approval:' + record.id)
-    : '/review/' + encodeURIComponent(item.id);
+  if (record?.channel !== 'prompt') return '/review/' + encodeURIComponent(item.id);
+  // The workbench views one workspace: the link names it, so the card is read
+  // where the record is, not in whichever workspace is picked.
+  const workspace = item.source === null ? '' : '&workspaceRef=' + encodeURIComponent(item.source.workspaceRef);
+  return '/workbench?review=' + encodeURIComponent('approval:' + record.id) + workspace;
 }
 
 /** Whole days an item has been waiting; 0 when the timestamp is unreadable. */

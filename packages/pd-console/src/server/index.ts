@@ -30,6 +30,7 @@ import { handlePipelineHealthRoute, disposePipelineHealthModels } from './routes
 import { handleDiagnosticianRoute } from './routes/diagnostician.js';
 import { handleServiceHostRoute, createCliServiceHostStatusRuntime } from './routes/service-host.js';
 import { handleConsoleTargetsRoute } from './routes/console-targets.js';
+import { judgeScopeRequest, readAcrossTargets, readPageRequest, SCOPE_HEADER } from './merged-read.js';
 import {
   chooseAggregateAnchor,
   consoleInstanceId,
@@ -66,6 +67,7 @@ import { handleUpdateTransactionRoute } from './routes/update-transaction.js';
 import { handleConfigRoute } from './routes/config.js';
 import { handlePainInboxRoute } from './routes/pain-inbox.js';
 import { handleIngestionFlowStatusRoute } from './routes/ingestion-flow-status.js';
+import { handleDatasetHealth } from './routes/dataset-health.js';
 import { handleHostChainRoute } from './routes/host-chain.js';
 import { handlePrincipleUsageRoute } from './routes/principle-usage.js';
 import { sendJson, sendNotFound, sendError } from './utils/response.js';
@@ -538,7 +540,9 @@ export async function closeServices(): Promise<void> {
 export function handleRequest(services: AppServices): (req: http.IncomingMessage, res: http.ServerResponse) => void {
   const { handleWorkspacesRoute } = createWorkspacesRoutes(services.configStore, services.workspaceService);
 
-  return (req: http.IncomingMessage, res: http.ServerResponse): void => {
+  // Named so the all-hosts read below can send a source's request through
+  // this very handler: a source is read exactly as a single-target request is.
+  const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const urlPath = req.url?.split('?')[0] ?? '/';
 
     // GET /
@@ -591,6 +595,47 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         }
         asyncHandler(() => handleConsoleTargetsRoute(req, res, { subPath: routePath.slice('/api/console'.length), catalog }))(req, res);
         return;
+      }
+
+      // The all-hosts read scope (SPEC §3.1.7/§4.2/§7): a merged list read is
+      // answered by every readable target and merged — through this same
+      // handler, once per source. Everything the scope header cannot mean is
+      // refused here, before any route runs.
+      const scopeHeader = req.headers[SCOPE_HEADER];
+      if (scopeHeader !== undefined) {
+        const query = new URL(req.url ?? '/', 'http://console.local').searchParams;
+        const verdict = judgeScopeRequest({
+          scopeHeader: Array.isArray(scopeHeader) ? scopeHeader[0] : scopeHeader,
+          method: req.method ?? 'GET',
+          namesTarget: readTargetRequest(req).workspaceRef !== null,
+          scopeMode: services.scopeMode,
+          routePath,
+          hostParam: query.get('host'),
+        });
+        if (verdict.kind === 'refused') {
+          sendError(res, verdict.status, verdict.error, verdict.message, { nextAction: verdict.nextAction });
+          return;
+        }
+        if (verdict.kind === 'merge') {
+          let page: ReturnType<typeof readPageRequest> = null;
+          try {
+            page = readPageRequest(query, verdict.spec);
+          } catch {
+            sendError(res, 400, 'bad_request', 'The page bounds of this read are malformed.', { nextAction: 'Drop the limit and offset parameters, or send non-negative integers.' });
+            return;
+          }
+          const catalog = services.targetCatalog?.current();
+          if (catalog === undefined || catalog.status === 'pending' || catalog.status === 'unavailable') {
+            const pending = catalog?.status === 'pending';
+            sendError(res, 503, pending ? 'targets_pending' : 'targets_unavailable', pending ? 'The workspace targets have not been sampled yet.' : catalog?.degradedReason ?? 'The workspace targets could not be read.', { nextAction: pending ? 'Retry shortly; the first sample runs at startup.' : catalog?.nextAction ?? 'Retry, or run pd service status in a terminal.' });
+            return;
+          }
+          asyncHandler(async () => {
+            const answer = await readAcrossTargets({ req, spec: verdict.spec, catalog, hostKind: verdict.hostKind, page, dispatch: handler });
+            sendJson(res, answer.status, answer.payload);
+          })(req, res);
+          return;
+        }
       }
 
       // Request-level target dispatch (SPEC §4.2): which directory every route
@@ -805,6 +850,11 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       }
 
       // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R3: Pain perception 7d flow status
+      if (routePath === '/api/ingestion/dataset-health') {
+        asyncHandler(() => handleDatasetHealth(req, res, workspaceDir), REQUEST_TIMEOUT_MS)(req, res);
+        return;
+      }
+
       if (routePath === '/api/ingestion/flow-status') {
         asyncHandler(
           () => Promise.resolve(handleIngestionFlowStatusRoute(req, res, { workspaceDir: workspaceDir })),
@@ -1026,6 +1076,8 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
     // 404 fallback
     sendNotFound(res, 'Not found');
   };
+
+  return handler;
 }
 
 // ── Server startup ───────────────────────────────────────────────────────────

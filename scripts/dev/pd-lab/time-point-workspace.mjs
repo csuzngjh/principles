@@ -48,7 +48,7 @@ export const BIRTH_COLUMN_PREFERENCE = Object.freeze([
 ]);
 
 // Schema bookkeeping: carried verbatim, never time-filtered.
-const META_TABLES = new Set(['schema_version']);
+const META_TABLES = new Set(['schema_version', 'governance_observation_schema_version']);
 
 // Runtime bookkeeping, not world state: cursors and checkpoints record where
 // processing had got to at CAPTURE time (after the cutoff) and are not
@@ -58,7 +58,7 @@ const CHECKPOINT_TABLES = new Set(['source_rule_worker_cursor', 'ingest_checkpoi
 // A column named like this marks a CONVERSATION-scoped table: its rows belong
 // to one host session. An event's view keeps only its own session's rows, so
 // one sample can never read another sample's conversation.
-const SESSION_COLUMNS = Object.freeze(['session_id', 'host_session_id']);
+const SESSION_COLUMNS = Object.freeze(['session_id', 'host_session_id', 'root_session_id']);
 
 // Workspace-relative paths are written with '/' on every platform: the file
 // walk reports them in that shape and findings are compared literally.

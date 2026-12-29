@@ -19,6 +19,7 @@ import {
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 /**
  * SPEC-PD-INTENT-UNIFICATION-001 §12.2 — content readiness of the INTENT doc.
@@ -472,7 +473,7 @@ export class IntentPageModel {
     }
 
     try {
-      const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+      const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
       try {
         const store = new SqliteIntentDocVersionStore(connection);
         const versions = await store.listVersions(lang);

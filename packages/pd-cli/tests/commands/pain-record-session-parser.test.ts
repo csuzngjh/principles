@@ -110,6 +110,13 @@ describe('pd pain record --session (real Commander + real trajectory.db)', () =>
     expect(result.stdout).toContain('--logical-key <key>');
   }, 15_000);
 
+  it('rejects a WorkBuddy key from a different session before writing', async () => {
+    const result = await runBuiltCli(['pain','record','--reason','test','--workspace',tmpDir,'--json',
+      '--host','workbuddy','--session','s1','--logical-key','wb|s2|m1']);
+    expect(result.status).not.toBe(0);
+    expect(JSON.parse(result.stdout).reason).toBe('workbuddy_lineage_required');
+  });
+
   it('PRI-743: --host codex without lineage exits non-zero with codex_lineage_required', async () => {
     const result = await runBuiltCli([
       'pain', 'record',

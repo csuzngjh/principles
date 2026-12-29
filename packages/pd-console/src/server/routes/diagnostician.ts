@@ -33,6 +33,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { loadPdConfig } from '../config/pd-config-store.js';
 import { resolveUpdateLayout } from '../utils/installed-layout.js';
 import { errorMessage, sendError, sendJson, sendMethodNotAllowed, sendNotFound } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 /** Contract limits (TD §8.2.4). */
 const PREFLIGHT_TIMEOUT_MS = 3_000;
@@ -303,6 +304,7 @@ async function handleBacklog(res: ServerResponse, deps: DiagnosticianRouteDeps):
     workspaceDir: deps.workspaceDir,
     readonly: true,
     bootstrapIfMissing: false,
+    busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
   });
   try {
     await manager.initialize();
@@ -355,6 +357,7 @@ async function handleRun(
     workspaceDir: deps.workspaceDir,
     readonly: true,
     bootstrapIfMissing: false,
+    busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
   });
   try {
     await manager.initialize();

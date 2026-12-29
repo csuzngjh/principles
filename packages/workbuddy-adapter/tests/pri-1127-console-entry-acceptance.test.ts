@@ -22,7 +22,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { escapeXml } from '@principles/core/prompt-builder';
 import { readPromptActivationCandidates } from '@principles/host-runtime';
-import { getDefaultPdConfig, renderPrinciplesToDirectives } from '@principles/core/runtime';
+import { pdProviderCatalog, getDefaultPdConfig, renderPrinciplesToDirectives } from '@principles/core/runtime';
 import { runEntry } from './helpers/hook-runner.js';
 import {
   activationArtifact,
@@ -77,7 +77,14 @@ function writeConfig(fixture: Fixture, mutate: (config: Fixture['config']) => vo
 
 /** The local decision-request receiver: one line per REAL outbound request. */
 const options = {
-  env: { PD_WB_ADAPTIVE_TEST: 'fake' },
+  // Without a configured service, classifier auto-discovery would otherwise
+  // make the Native control depend on the developer's provider environment.
+  env: {
+    ...Object.fromEntries(pdProviderCatalog.listClassifiers()
+      .map(item => pdProviderCatalog.classifierDefaultApiKeyEnv(item.provider))
+      .filter((key): key is string => Boolean(key)).map(key => [key,''])),
+    PD_WB_ADAPTIVE_TEST: 'fake',
+  },
   childPrelude: `globalThis.fetch = async (url, init) => {
     const body = JSON.parse(init.body);
     const state = JSON.parse(body.state);

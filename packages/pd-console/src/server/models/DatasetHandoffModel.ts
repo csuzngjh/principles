@@ -22,6 +22,19 @@ import { openSqliteDatabase } from '@principles/host-runtime/workspace-database'
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readLedgerState } from '@principles/core/principle-tree-ledger';
 
+interface ActivationLink {
+  activationId: string;
+  version: number;
+  deactivated: number;
+}
+
+interface Outcome {
+  artifactId: string;
+  principleId: string | null;
+  approvalStatus: string | null;
+  activations: readonly (ActivationLink & {deliveries: number; followUpOpportunities: number})[];
+}
+
 export interface HandoffRow {
   /** Canonical Pain id — the row key; unique across the snapshot (ID-冲突 guard). */
   readonly canonicalPainId: string;
@@ -34,6 +47,17 @@ export interface HandoffRow {
   readonly firstVisibleAt: string;
   readonly admittedCorrection: { readonly logicalObservationKey: string; readonly admittedAt: string } | null;
   readonly tasks: readonly { readonly taskId: string; readonly status: string; readonly attempts: number }[];
+  readonly candidates: readonly {
+    candidateId: string;
+    artifactId: string;
+    approvalStatus: string | null;
+    principleId: string | null;
+    outcomes: readonly Outcome[];
+    activation: ActivationLink | null;
+    deliveries: number;
+    followUpOpportunities: number;
+  }[];
+  /** Singular fields are populated only for unambiguous single-candidate chains. */
   readonly candidateId: string | null;
   readonly approvalStatus: string | null;
   readonly principleId: string | null;
@@ -96,8 +120,15 @@ export function validateHandoffSnapshot(snapshot: HandoffSnapshot): readonly Han
     }
     // 缺项: a row with a candidate but no approval, or an activation without a
     // principle, is incomplete — the mapping must say so, not hide it.
-    if (row.candidateId !== null && row.approvalStatus === null && !row.gaps.includes('approval_missing')) {
+    if (row.candidateId !== null && !row.candidates.some(c => c.outcomes.length > 1) && row.approvalStatus === null && !row.gaps.includes('approval_missing')) {
       problems.push({ code: 'missing_item', detail: `${row.canonicalPainId}: candidate without approval and no recorded gap` });
+    }
+    for (const candidate of row.candidates) {
+      for (const outcome of candidate.outcomes) {
+        if (outcome.activations.length && !outcome.principleId) {
+          problems.push({code:'missing_item', detail:`${row.canonicalPainId}: unbound activated product`});
+        }
+      }
     }
     if (row.activation !== null && row.principleId === null) {
       problems.push({ code: 'missing_item', detail: `${row.canonicalPainId}: activation without principle` });
@@ -138,14 +169,15 @@ function assemble(input: AssembleInput): HandoffSnapshot {
 
   // 1. One row per canonical pain (host-native identity stays the join key).
   const pains = trajectory
-    .prepare('SELECT canonical_pain_id, host_kind, created_at, runtime_task_id FROM pain_events WHERE canonical_pain_id IS NOT NULL')
-    .all() as unknown;
+    .prepare('SELECT session_id, canonical_pain_id, host_kind, created_at, runtime_task_id FROM pain_events WHERE canonical_pain_id IS NOT NULL')
+    .all();
 
   // 2. Admission markers (index by canonical pain).
+  const admissionRollout = new Map<string, string>();
   const admissions = new Map<string, { logicalObservationKey: string; admittedAt: string }>();
   if (tableExists(trajectory, 'governance_signal_admissions')) {
     const rows: unknown = trajectory
-      .prepare("SELECT canonical_pain_id, logical_observation_key, updated_at, created_at FROM governance_signal_admissions WHERE decision = 'admitted' AND canonical_pain_id IS NOT NULL")
+      .prepare("SELECT host_kind, rollout_identity, canonical_pain_id, logical_observation_key, updated_at, created_at FROM governance_signal_admissions WHERE decision IN ('admitted','inbox_approved') AND canonical_pain_id IS NOT NULL")
       .all();
     if (Array.isArray(rows)) {
       for (const row of rows) {
@@ -153,7 +185,9 @@ function assemble(input: AssembleInput): HandoffSnapshot {
         const painId = str(row.canonical_pain_id);
         const key = str(row.logical_observation_key);
         if (painId === null || key === null) continue;
-        admissions.set(painId, { logicalObservationKey: key, admittedAt: str(row.updated_at) ?? str(row.created_at) ?? '' });
+        const identity = JSON.stringify([row.host_kind, painId]);
+        if (str(row.rollout_identity)) admissionRollout.set(identity, String(row.rollout_identity));
+        admissions.set(identity, { logicalObservationKey: key, admittedAt: str(row.updated_at) ?? str(row.created_at) ?? '' });
       }
     }
   }
@@ -163,33 +197,18 @@ function assemble(input: AssembleInput): HandoffSnapshot {
   const provenance = new Map<string, { rolloutIdentity: string; ordered: number; unordered: number; testMarked: boolean }>();
   if (tableExists(trajectory, 'governance_observations')) {
     const rows: unknown = trajectory
-      .prepare(`SELECT rollout_identity,
+      .prepare(`SELECT host_kind, rollout_identity,
           SUM(CASE WHEN source_order IS NULL THEN 0 ELSE 1 END) AS ordered_n,
           SUM(CASE WHEN source_order IS NULL THEN 1 ELSE 0 END) AS unordered_n,
           SUM(CASE WHEN source = 'test-fixture' THEN 1 ELSE 0 END) AS test_n
-        FROM governance_observations GROUP BY rollout_identity`)
+        FROM governance_observations GROUP BY host_kind, rollout_identity`)
       .all();
     if (Array.isArray(rows)) {
       for (const row of rows) {
         if (!isRecord(row)) continue;
         const rollout = str(row.rollout_identity);
         if (rollout === null) continue;
-        provenance.set(rollout, { rolloutIdentity: rollout, ordered: num(row.ordered_n), unordered: num(row.unordered_n), testMarked: num(row.test_n) > 0 });
-      }
-    }
-  }
-  const admissionRollout = new Map<string, string>();
-  if (tableExists(trajectory, 'governance_signal_admissions')) {
-    const rows: unknown = trajectory
-      .prepare('SELECT logical_observation_key, rollout_identity FROM governance_signal_admissions WHERE logical_observation_key IS NOT NULL')
-      .all();
-    if (Array.isArray(rows)) {
-      for (const row of rows) {
-        if (isRecord(row)) {
-          const key = str(row.logical_observation_key);
-          const rollout = str(row.rollout_identity);
-          if (key !== null && rollout !== null) admissionRollout.set(key, rollout);
-        }
+        provenance.set(JSON.stringify([row.host_kind, rollout]), { rolloutIdentity: rollout, ordered: num(row.ordered_n), unordered: num(row.unordered_n), testMarked: num(row.test_n) > 0 });
       }
     }
   }
@@ -204,7 +223,7 @@ function assemble(input: AssembleInput): HandoffSnapshot {
         if (isRecord(row)) {
           const session = str(row.session_id);
           const version = str(row.host_version);
-          if (session !== null && version !== null) hostVersionByRollout.set(session, version);
+          if (session !== null && version !== null) hostVersionByRollout.set(JSON.stringify([row.host_kind, session]), version);
         }
       }
     }
@@ -228,10 +247,20 @@ function assemble(input: AssembleInput): HandoffSnapshot {
   // Task attempts live in the `runs` table (one row per attempt), not on the
   // task row — counted per task when runs exists, else honestly 0.
   const tasksByPain = new Map<string, { taskId: string; status: string; attempts: number }[]>();
-  let artifactByTask: Map<string, string> = new Map();
+  const painByRuntimeTask = new Map<string,string>();
+  for (const pain of pains) {
+    if (!isRecord(pain)) continue;
+    const task = str(pain.runtime_task_id);
+    const id = str(pain.canonical_pain_id);
+    if (task && id) painByRuntimeTask.set(task,id);
+  }
+  const seedByTask = new Map<string, string>();
+  const candidatesByTask = new Map<string, string[]>();
+  const artifactByCandidate = new Map<string, string>();
   let approvalByCandidate: Map<string, string> = new Map();
-  let activationByArtifact: Map<string, { activationId: string; version: number; deactivated: number }> = new Map();
-  let candidateByArtifact: Map<string, string> = new Map();
+  const activationsByArtifact = new Map<string, ActivationLink[]>();
+  const productsByCandidate = new Map<string, Map<string, string | null>>();
+
   let principleByCandidate: Map<string, string> = new Map();
   let applicationsByActivation = new Map<string, number>();
   if (state !== null) {
@@ -248,36 +277,30 @@ function assemble(input: AssembleInput): HandoffSnapshot {
       }
     }
     if (tableExists(state, 'tasks')) {
-      const rows: unknown = state.prepare('SELECT task_id, status, input_ref FROM tasks WHERE input_ref IS NOT NULL').all();
+      const rows: unknown = state.prepare(`SELECT task_id, status, input_ref, task_kind,
+          CASE WHEN json_valid(diagnostic_json) THEN json_extract(diagnostic_json, '$.sourcePainId') END AS pain_id,
+          CASE WHEN json_valid(diagnostic_json) THEN json_extract(diagnostic_json, '$.candidateId') END AS candidate_id
+          FROM tasks ORDER BY task_id`).all();
       if (Array.isArray(rows)) {
         for (const row of rows) {
           if (!isRecord(row)) continue;
-          const painId = str(row.input_ref);
           const taskId = str(row.task_id);
-          if (painId === null || taskId === null) continue;
+          if (!taskId) continue;
+          const fromRuntime = painByRuntimeTask.get(taskId);
+          const fromSeed = str(row.pain_id);
+          if (fromRuntime && fromSeed && fromRuntime !== fromSeed) throw new Error('handoff_task_source_conflict');
+          const painId = fromSeed ?? fromRuntime ?? str(row.input_ref);
+          if (!painId) continue;
+          const seed = str(row.candidate_id);
+          if (row.task_kind === 'dreamer' && seed !== null) seedByTask.set(taskId, seed);
           const list = tasksByPain.get(painId) ?? [];
           list.push({ taskId, status: str(row.status) ?? 'unknown', attempts: attemptsByTask.get(taskId) ?? 0 });
           tasksByPain.set(painId, list);
         }
       }
     }
-    if (tableExists(state, 'artifacts')) {
-      // The base artifacts table owns task→artifact; candidates, approvals and
-      // activations all reference the SAME artifact id (the FK target).
-      const rows: unknown = state.prepare('SELECT artifact_id, task_id FROM artifacts').all();
-      if (Array.isArray(rows)) {
-        artifactByTask = new Map();
-        for (const row of rows) {
-          if (isRecord(row)) {
-            const artifact = str(row.artifact_id);
-            const task = str(row.task_id);
-            if (artifact !== null && task !== null) artifactByTask.set(task, artifact);
-          }
-        }
-      }
-    }
     if (tableExists(state, 'approvals')) {
-      const rows: unknown = state.prepare('SELECT approval_id, artifact_id, status FROM approvals').all();
+      const rows: unknown = state.prepare('SELECT approval_id, artifact_id, status FROM approvals ORDER BY requested_at, approval_id').all();
       if (Array.isArray(rows)) {
         approvalByCandidate = new Map();
         for (const row of rows) {
@@ -302,15 +325,16 @@ function assemble(input: AssembleInput): HandoffSnapshot {
           }
         }
       }
-      const rows: unknown = state.prepare('SELECT activation_id, artifact_id, deactivated_at FROM activations').all();
+      const rows: unknown = state.prepare('SELECT activation_id, artifact_id, deactivated_at FROM activations ORDER BY activated_at, activation_id').all();
       if (Array.isArray(rows)) {
-        activationByArtifact = new Map();
         for (const row of rows) {
           if (isRecord(row)) {
             const activation = str(row.activation_id);
             const artifact = str(row.artifact_id);
             if (activation !== null && artifact !== null) {
-              activationByArtifact.set(artifact, { activationId: activation, version: versionByActivation.get(activation) ?? 1, deactivated: row.deactivated_at === null ? 0 : 1 });
+              const list = activationsByArtifact.get(artifact) ?? [];
+              activationsByArtifact.set(artifact, list);
+              list.push({ activationId: activation, version: versionByActivation.get(activation) ?? 1, deactivated: row.deactivated_at === null ? 0 : 1 });
             }
           }
         }
@@ -327,15 +351,39 @@ function assemble(input: AssembleInput): HandoffSnapshot {
         }
       }
     }
+    // The final rule/principle artifact, not the recommendation that seeded
+    // Dreamer, owns the review and activation. Follow the persisted sourceTrace.
+    if (tableExists(state, 'pi_artifacts') && tableExists(state, 'principles')) {
+      const products = state.prepare(`SELECT d.source_task_id AS task, p.artifact_id, l.id AS principle
+        FROM pi_artifacts p JOIN pi_artifacts d
+          ON d.artifact_id = CASE WHEN json_valid(p.content_json)
+            THEN json_extract(p.content_json,'$.sourceTrace.dreamerArtifactId') END
+        LEFT JOIN principles l ON l.id = p.source_principle_id
+        WHERE p.artifact_kind IN ('principle','rule') ORDER BY p.artifact_id`).all();
+      for (const product of products) {
+        if (!isRecord(product)) continue;
+        const candidate = seedByTask.get(str(product.task) ?? '');
+        const artifact = str(product.artifact_id);
+        if (!candidate || !artifact) continue;
+        const links = productsByCandidate.get(candidate) ?? new Map<string,string | null>();
+        links.set(artifact, str(product.principle));
+        productsByCandidate.set(candidate, links);
+      }
+    }
     if (tableExists(state, 'principle_candidates')) {
-      const rows: unknown = state.prepare('SELECT candidate_id, artifact_id FROM principle_candidates').all();
+      const rows: unknown = state.prepare('SELECT candidate_id, artifact_id, task_id FROM principle_candidates ORDER BY candidate_id').all();
       if (Array.isArray(rows)) {
-        candidateByArtifact = new Map();
+
         for (const row of rows) {
           if (isRecord(row)) {
             const candidate = str(row.candidate_id);
             const artifact = str(row.artifact_id);
-            if (candidate !== null && artifact !== null) candidateByArtifact.set(artifact, candidate);
+            const task = str(row.task_id);
+            if (candidate === null || artifact === null || task === null) continue;
+            artifactByCandidate.set(candidate, artifact);
+            const ids = candidatesByTask.get(task) ?? [];
+            ids.push(candidate);
+            candidatesByTask.set(task, ids);
           }
         }
       }
@@ -365,22 +413,56 @@ function assemble(input: AssembleInput): HandoffSnapshot {
       if (!isRecord(pain)) continue;
       const canonicalPainId = str(pain.canonical_pain_id);
       if (canonicalPainId === null) continue;
-      const admission = admissions.get(canonicalPainId) ?? null;
-      const rollout = admission !== null ? admissionRollout.get(admission.logicalObservationKey) ?? null : null;
-      const provenanceEntry = rollout !== null ? provenance.get(rollout) ?? null : null;
+      const identity = JSON.stringify([pain.host_kind, canonicalPainId]);
+      const admission = admissions.get(identity) ?? null;
+      const rollout = admissionRollout.get(identity) ?? null;
+      const provenanceEntry = rollout !== null ? provenance.get(JSON.stringify([pain.host_kind, rollout])) ?? null : null;
       const tasks = tasksByPain.get(canonicalPainId) ?? [];
-      const artifact = tasks.length > 0 ? artifactByTask.get(tasks[0]?.taskId ?? '') ?? null : null;
-      const candidateId = artifact !== null ? candidateByArtifact.get(artifact) ?? null : null;
-      const approval = artifact !== null ? approvalByCandidate.get(artifact) ?? null : null;
-      const activation = artifact !== null ? activationByArtifact.get(artifact) ?? null : null;
-      const principle = candidateId !== null ? principleByCandidate.get(candidateId) ?? null : null;
       const gaps: string[] = [];
-      if (candidateId !== null && approval === null) gaps.push('approval_missing');
-      if (activation !== null && principle === null) gaps.push('principle_missing');
+      if (!tasks.length) gaps.push('task_missing');
+      if (admission && !provenanceEntry) gaps.push('trajectory_missing');
+      const ids = new Set<string>();
+      for (const task of tasks) {
+        const seed = seedByTask.get(task.taskId);
+        if (seed) ids.add(seed);
+        for (const id of candidatesByTask.get(task.taskId) ?? []) ids.add(id);
+      }
+      const candidates: HandoffRow['candidates'][number][] = [];
+      for (const id of [...ids].sort()) {
+        const artifactId = artifactByCandidate.get(id);
+        if (!artifactId) { gaps.push('candidate_unresolved'); continue; }
+        const products = new Map(productsByCandidate.get(id));
+        if (!products.size || approvalByCandidate.has(artifactId) || activationsByArtifact.has(artifactId)) {
+          products.set(artifactId, principleByCandidate.get(id) ?? null);
+        }
+        const outcomes: Outcome[] = [];
+        for (const [product, principle] of products) {
+          const activations = (activationsByArtifact.get(product) ?? []).map(link => ({
+            ...link,
+            deliveries: applicationsByActivation.get(link.activationId) ?? 0,
+            followUpOpportunities: opportunitiesByActivation.get(link.activationId) ?? 0,
+          }));
+          const approvalStatus = approvalByCandidate.get(product) ?? null;
+          if (!approvalStatus) gaps.push('approval_missing');
+          if (activations.length && !principle) gaps.push('principle_missing');
+          outcomes.push({artifactId:product, principleId:principle, approvalStatus, activations});
+        }
+        const activations = outcomes.flatMap(o => o.activations);
+        const principles = new Set(outcomes.map(o => o.principleId).filter(Boolean));
+        candidates.push({candidateId:id, artifactId, outcomes,
+          approvalStatus: outcomes.length === 1 ? outcomes[0]?.approvalStatus ?? null : null,
+          principleId: principleByCandidate.get(id) ?? (principles.size === 1 ? [...principles][0] ?? null : null),
+          activation: activations.length === 1 ? activations[0] ?? null : null,
+          deliveries: activations.reduce((sum,a) => sum + a.deliveries,0),
+          followUpOpportunities: activations.reduce((sum,a) => sum + a.followUpOpportunities,0)});
+      }
+      if (!candidates.length) gaps.push('candidate_missing');
+      const only = candidates.length === 1 ? candidates[0] : null;
+      const activation = only?.activation ?? null;
       rows.push({
         canonicalPainId,
         hostKind: str(pain.host_kind) ?? 'unknown',
-        hostVersion: rollout !== null ? hostVersionByRollout.get(rollout) ?? null : null,
+        hostVersion: hostVersionByRollout.get(JSON.stringify([pain.host_kind, pain.session_id])) ?? null,
         trajectory: provenanceEntry === null ? null : {
           rolloutIdentity: provenanceEntry.rolloutIdentity,
           orderedObservations: provenanceEntry.ordered,
@@ -389,13 +471,14 @@ function assemble(input: AssembleInput): HandoffSnapshot {
         firstVisibleAt: str(pain.created_at) ?? generatedAt,
         admittedCorrection: admission,
         tasks,
-        candidateId,
-        approvalStatus: approval,
-        principleId: principle,
+        candidates,
+        candidateId: only?.candidateId ?? null,
+        approvalStatus: only?.approvalStatus ?? null,
+        principleId: only?.principleId ?? null,
         activation: activation === null ? null : { activationId: activation.activationId, version: activation.version },
-        deliveries: activation === null ? 0 : applicationsByActivation.get(activation.activationId) ?? 0,
-        followUpOpportunities: activation === null ? 0 : opportunitiesByActivation.get(activation.activationId) ?? 0,
-        gaps,
+        deliveries: candidates.reduce((sum,c) => sum + c.deliveries,0),
+        followUpOpportunities: candidates.reduce((sum,c) => sum + c.followUpOpportunities,0),
+        gaps: [...new Set(gaps)],
         drillMarker: provenanceEntry?.testMarked === true,
         sourceSummary: provenanceEntry === null
           ? 'trajectory:pain_events'

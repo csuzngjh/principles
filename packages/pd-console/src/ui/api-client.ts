@@ -4,8 +4,8 @@
  */
 import type { ApiResponse } from '../types.js';
 import { validateErrorResponse, validateHeaders } from './utils/validators.js';
-import { TARGET_PROBLEM_CODES } from './utils/console-target.js';
-import { currentTargetHeaders, isTargetAddressable, notifyTargetProblem } from './utils/console-target-store.js';
+import { TARGET_PROBLEM_CODES, targetRequestHeaders, type TargetAddress } from './utils/console-target.js';
+import { currentRequestAddress, isTargetAddressable, notifyTargetProblem } from './utils/console-target-store.js';
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -20,6 +20,19 @@ try {
 }
 
 /**
+ * `RequestInit` plus the one thing the Console adds: `target` names the
+ * workspace a request is for, whatever scope the shell is in — a row's own
+ * action (the row is stamped with its workspace), a detail page's read, a
+ * per-workspace card. It is a catalog target or a row's source: anything that
+ * names a workspace and its verified revision. It never reaches `fetch`.
+ */
+export type RequestOptions = RequestInit & {
+  target?: TargetAddress;
+  /** The request reads ACROSS the scope (a merged read): which workspace the page shown reads does not apply to it. */
+  scope?: "all";
+};
+
+/**
  * Send a request to the Console API.
  *
  * Two overloads:
@@ -30,37 +43,60 @@ try {
  * 2. request<T>(path, options, validate) → ApiResponse<T>
  *    For endpoints with a runtime validator. The validator is applied to the
  *    raw response; if validation fails, returns an error envelope instead.
+ *
+ * Which workspace the request reads is decided when it starts
+ * (`currentRequestAddress`): the `target` it names itself, else the shell's
+ * current scope — a selected target, the all-hosts scope for a merged read,
+ * or nothing on a single-workspace instance. A request the scope cannot
+ * address is refused here, unsent.
  */
 export function request(
   path: string,
-  options?: RequestInit,
+  options?: RequestOptions,
 ): Promise<ApiResponse<unknown>>;
 export function request<T>(
   path: string,
-  options: RequestInit | undefined,
+  options: RequestOptions | undefined,
   validate: (value: unknown) => T | null,
 ): Promise<ApiResponse<T>>;
 export async function request<T = unknown>(
   path: string,
-  options?: RequestInit,
+  options?: RequestOptions,
   validate?: (value: unknown) => T | null,
 ): Promise<ApiResponse<T>> {
-  // Which workspace this request is for. An aggregate Console answers a
-  // business request only for the target it names (SPEC-PD-MULTI-HOST-
-  // GOVERNANCE-CONSOLE-001 §4.2); a single-workspace instance addresses
-  // nothing, exactly as before. A caller's own header always wins.
-  const targetHeaders = currentTargetHeaders(path);
+  // The addressing is not part of what goes over the wire as init.
+  const { target, scope, ...init } = options ?? {};
+  let url = path;
+  let scopeHeaders: Record<string, string>;
+  if (target !== undefined) {
+    scopeHeaders = targetRequestHeaders(target);
+  } else {
+    // Evaluated as the request starts: a scope change afterwards never moves
+    // a request already in flight, and a late answer never lands in a new one.
+    const address = currentRequestAddress(path, init.method ?? 'GET', scope === "all");
+    if ('refused' in address) {
+      return {
+        success: false,
+        code: address.refused.code,
+        status: 428,
+        error: address.refused.message,
+        nextAction: address.refused.nextAction,
+      };
+    }
+    url = address.path;
+    scopeHeaders = address.headers;
+  }
   const headers: Record<string, string> = {
-    ...(Object.keys(targetHeaders).length > 0 ? targetHeaders : {}),
+    ...scopeHeaders,
     "Content-Type": "application/json",
   };
 
   try {
-    const response = await fetch(path, {
-      ...options,
+    const response = await fetch(url, {
+      ...init,
       headers: {
         ...headers,
-        ...(validateHeaders(options?.headers) ?? {}),
+        ...(validateHeaders(init.headers) ?? {}),
       },
     });
 
@@ -103,7 +139,7 @@ export async function request<T = unknown>(
     }
 
     const raw = await response.json();
-    const apiData = (raw && typeof raw === "object" && Object.hasOwn(raw, "success") && Object.hasOwn(raw, "data"))
+    const apiData = (raw && typeof raw === 'object' && Object.hasOwn(raw, 'success') && Object.hasOwn(raw, 'data'))
       ? (raw as { data: unknown }).data
       : raw;
 

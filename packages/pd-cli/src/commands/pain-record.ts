@@ -11,7 +11,7 @@
  * workspace's trajectory.db, and collect raw evidence entries.
  *
  * Usage:
- *   pd pain record --reason <text> [--score N] [--source manual] [--workspace <path>] [--session <id>] [--host openclaw|codex] [--rollout-id <id> --host-turn-id <id>] [--json]
+ *   pd pain record --reason <text> [--score N] [--source manual] [--workspace <path>] [--session <id>] [--host openclaw|codex|workbuddy] [--rollout-id <id> --host-turn-id <id>] [--json]
  *
  * PRI-743: `--host` makes host attribution explicit instead of assumed.
  * `--host openclaw` records the default attribution without the disclosure
@@ -40,7 +40,7 @@ import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolveRuntimeFromPdConfig } from '../services/resolve-runtime-from-pd-config.js';
 import { loadPdConfig } from '../services/pd-config-loader.js';
 import { findManagedPainInstall, sendNewLocalCliPain } from '../services/local-pain-journal.js';
-import { acquireTrajectoryEvidenceFromDb, acquireCodexToolFailureEvidenceFromDb } from './build-trajectory-evidence.js';
+import { acquireTrajectoryEvidenceFromDb, acquireCodexToolFailureEvidenceFromDb, acquireNativeToolFailureEvidence } from './build-trajectory-evidence.js';
 
 interface RecordOptions {
   reason?: string;
@@ -131,6 +131,19 @@ function resolveIngressDecision(
     reason: opts.reason ?? '',
     score,
   };
+
+  if (opts.host === 'workbuddy' && opts.session && opts.logicalKey) {
+    const acquired = acquireNativeToolFailureEvidence({stateDir, sessionId:opts.session, workspaceDir, host:'workbuddy'});
+    const evidence: PainEvidenceBundle = acquired.status === 'available'
+      ? { status: 'available', entries: acquired.entries.map(toIngressEntry) as [IngressEvidenceEntry, ...IngressEvidenceEntry[]] }
+      : { status: 'unavailable', reason: acquired.reasonCode };
+    const decision = evaluatePainIngress({
+      ...base, origin: { kind: 'owner_manual', channel: 'cli_explicit_session' },
+      correlation: { status: 'bound', hostKind: 'workbuddy', sessionId: opts.session, logicalObservationKey: opts.logicalKey },
+      evidence,
+    });
+    return { decision, acquisitionDetail: null, acquisitionReason: null };
+  }
 
   // PRI-743 follow-up: an explicit Codex attribution. The lineage ids are the
   // caller's (presence validated in handlePainRecord); the logical observation
@@ -270,8 +283,8 @@ function resolveIngressDecision(
 
 export async function handlePainRecord(opts: RecordOptions): Promise<void> {
   // PRI-743: fail loud on an unknown --host before any mutation (cli-5/cli-6).
-  if (opts.host !== undefined && opts.host !== 'openclaw' && opts.host !== 'codex') {
-    const message = `invalid --host: expected openclaw | codex, got ${opts.host}`;
+  if (opts.host !== undefined && opts.host !== 'openclaw' && opts.host !== 'codex' && opts.host !== 'workbuddy') {
+    const message = `invalid --host: expected openclaw | codex | workbuddy, got ${opts.host}`;
     if (opts.json) {
       console.log(JSON.stringify({
         status: 'failed',
@@ -285,6 +298,18 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
     }
     process.exit(1);
     return; // guard: test stubs of process.exit continue execution (cli-2-exit-stops)
+  }
+
+  if (opts.host === 'workbuddy') {
+    const prefix = `wb|${opts.session}|`;
+    if (!opts.session?.trim() || !opts.logicalKey?.startsWith(prefix) || !opts.logicalKey.slice(prefix.length).trim()
+        || opts.rolloutId !== undefined || opts.hostTurnId !== undefined) {
+      const message = 'WorkBuddy requires --session and its original --logical-key wb|<session>|<record>.';
+      if (opts.json) console.log(JSON.stringify({status: 'failed', reason: 'workbuddy_lineage_required', message, nextAction: message}));
+      else console.error(message);
+      process.exit(1);
+      return;
+    }
   }
 
   // PRI-743 follow-up: --host codex must carry the REAL Codex lineage. The
@@ -320,7 +345,7 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
 
   if (!opts.reason) {
     console.error('Error: --reason <text> is required');
-    console.error('Usage: pd pain record --reason <text> [--score N] [--source manual] [--workspace <path>] [--session <id>] [--host openclaw|codex] [--rollout-id <id> --host-turn-id <id>] [--json]');
+    console.error('Usage: pd pain record --reason <text> [--score N] [--source manual] [--workspace <path>] [--session <id>] [--host openclaw|codex|workbuddy] [--rollout-id <id> --host-turn-id <id>] [--json]');
     process.exit(1);
     return;
   }

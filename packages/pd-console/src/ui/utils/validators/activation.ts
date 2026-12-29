@@ -103,7 +103,8 @@ function validatePromptActivationInjectionStatus(v: unknown): PromptActivationIn
   return result;
 }
 
-function validateActivationRecord(v: unknown): ActivationRecordData | null {
+/** One activation record — also the per-row validator of the all-hosts activations read. */
+export function validateActivationRecord(v: unknown): ActivationRecordData | null {
   if (!isObject(v)) return null;
   if (!Object.hasOwn(v, 'activationId') || !isString(v.activationId)) return null;
   if (!Object.hasOwn(v, 'artifactId') || !isString(v.artifactId)) return null;

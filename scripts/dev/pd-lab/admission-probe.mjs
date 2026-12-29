@@ -2439,6 +2439,19 @@ function prefixCompletenessReasonFor(state, missingReferences) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
+import { nativeHostArgs } from './native-lineage.mjs';
+
+function nativeAnchorMatches(db, sample) {
+  const event = sample.sample.painEvent;
+  if (!nativeHostArgs(event)) return false;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_pain_lineage'").get()) return false;
+  const l = event.nativeLineage;
+  return Boolean(db.prepare(`SELECT 1 FROM native_pain_lineage n JOIN pain_events p ON p.id=n.pain_id
+    AND p.host_kind=n.host AND p.session_id=n.session_id AND p.created_at=n.created_at AND p.canonical_pain_id=n.pain
+    WHERE n.pain_id=? AND n.host=? AND n.session_id=? AND n.pain=? AND n.rollout=? AND n.turn=? AND n.key=?`)
+    .get(sample.painId,l.host,l.session,l.pain,l.rollout,l.turn,l.key));
+}
+
 function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext, environmentEvidence) {
   const codes = new Set(problems.map((p) => p.code));
   const hostKind = sample.hostKind;
@@ -3836,7 +3849,7 @@ function main() {
     // openclaw). The raw host attribution is preserved in the report, never
     // converted; only PIPELINE_REPLAY consumes this code.
     const hostKindNormalized = sample.hostKind.trim().toLowerCase();
-    if (sample.sessionId.length > 0 && hostKindNormalized !== 'openclaw') {
+    if (sample.sessionId.length > 0 && hostKindNormalized !== 'openclaw' && !nativeAnchorMatches(db, sample)) {
       problems.push(
         makeProblem(
           'INGRESS_HOST_UNRESOLVABLE',

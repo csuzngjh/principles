@@ -161,6 +161,68 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it.each(['codex','workbuddy'])('exports %s observations and replays the same session with the built CLI', async (host) => {
+    const fx = createFixtureWorkspace(tempDir);
+    const db = new Database(path.join(fx.workspaceDir,'.state','trajectory.db'));
+    const sid = 'sess_repeat_1';
+    const rollout = host === 'codex' ? 'roll-1' : sid;
+    const key = host === 'codex' ? 'codex|roll-1|turn3|user' : 'wb|sess_repeat_1|msg3';
+    try {
+      db.exec(`ALTER TABLE observation_opportunities ADD COLUMN winning_activation_id TEXT; DELETE FROM pain_events WHERE id<>1;
+        DELETE FROM user_turns; DELETE FROM assistant_turns; DELETE FROM tool_calls;
+        CREATE TABLE governance_signal_admissions(host_kind,rollout_identity,root_session_id,logical_observation_key,canonical_pain_id,decision,created_at,updated_at);
+        CREATE TABLE governance_observations(id INTEGER PRIMARY KEY,host_kind,rollout_identity,root_session_id,logical_key,host_turn_id,kind,retention_class,source_order,visible_text,observed_at,completeness,source,tool_use_id,transcript_tool_call_id,source_ordinal);`);
+      db.prepare("UPDATE pain_events SET host_kind=?,source='manual',created_at='2026-12-20T00:05:01Z'").run(host);
+      db.prepare("INSERT INTO governance_signal_admissions VALUES (?,?,?,?,'cp_1','inbox_approved','2026-12-20T00:05:01Z','2026-12-20T00:05:01Z')").run(host,rollout,sid,key);
+      for (const n of [1,2,3,4]) {
+        db.prepare("INSERT INTO governance_observations VALUES(?,?,?,?,?,?,?,'operational',?,?,?,'complete','transcript',null,null,null)")
+          .run(n,host,rollout,sid,n===3?key:'other'+n,'turn'+n,n%2?'user_turn':'assistant_turn',n,'message'+n,'2026-12-20T00:0'+n+':00Z');
+      }
+    } finally { db.close(); }
+    const {SqliteConnection}=require('@principles/core/runtime');
+    const state = new SqliteConnection({workspaceDir:fx.workspaceDir,bootstrapIfMissing:true});
+    state.getDb();
+    state.close();
+    exportEventSlice({...fx, datasetVersion:'v-native',seedVersion:'seed',controlRate:0,now:FIXED_NOW});
+    const dir=path.join(fx.outRoot,'versions','v-native');
+    const dataset=path.join(dir,'dataset.json');
+    const pain=JSON.parse(fs.readFileSync(dataset,'utf8')).samples[0].painEvent;
+    const {buildIngressArgs,decideHostArg}=await import('../../experiment/prompt-v2/scripts/ab/ab-lib.mjs');
+    expect(decideHostArg({...pain,session_id:'other'}).decision.failClosed).toBe(true);
+    expect(decideHostArg(pain).decision.failClosed).toBe(false);
+    const snapshot = new Database(path.join(dir,'trajectory.db'),{readonly:true});
+    try {
+      expect(snapshot.prepare('SELECT raw_text FROM assistant_turns').all()).toEqual([{raw_text:'message2'}]);
+    } finally { snapshot.close(); }
+    const reportDir=path.join(tempDir,'probe');
+    const {d6FixtureArgs,fullGrant} = await import('./fixtures/pd-lab-admission-probe-helpers.mjs');
+    const auth = path.join(tempDir,'fixture-scope.json');
+    fs.writeFileSync(auth, JSON.stringify({case_pain_1:fullGrant('case_pain_1')}));
+    const probe=spawnSync(process.execPath,[ADMISSION_PROBE_CLI,'--fixture','--dataset',dataset,'--snapshot',dir,
+      ...d6FixtureArgs({root:tempDir,datasetPath:dataset}),'--authorizations',auth,
+      '--verify-source-groups',path.join(dir,'source-groups.json'),'--out',reportDir],{encoding:'utf8'});
+    expect(probe.status,probe.stdout+probe.stderr).toBe(0);
+    const report=JSON.parse(fs.readFileSync(path.join(reportDir,'admission-report.json'),'utf8'));
+    expect(report.perSample[0].pathReadiness.PIPELINE_REPLAY, JSON.stringify(report.perSample[0].pathBlockers)).toBe('READY');
+    const replay=path.join(tempDir,'replay');
+    fs.mkdirSync(path.join(replay,'.state'),{recursive:true});
+    const {buildTimePointDatabase}=await import('../dev/pd-lab/time-point-workspace.mjs');
+    buildTimePointDatabase({source:path.join(dir,'trajectory.db'), target:path.join(replay,'.state','trajectory.db'),
+      cutoff:pain.created_at, eventSession:sid});
+    fs.mkdirSync(path.join(replay,'.pd'),{recursive:true});
+    buildTimePointDatabase({source:path.join(dir,'state.db'),target:path.join(replay,'.pd','state.db'),
+      cutoff:pain.created_at,eventSession:sid});
+    const {createGovernanceTrajectoryTurnReader}=require('@principles/host-runtime');
+    const reader=createGovernanceTrajectoryTurnReader({workspaceDir:replay,
+      sourceMaterialAuthorization:{isHostSourceMaterialAuthorized:(kind:string)=>({authorized:kind===host})}});
+    expect(reader.listAssistantTurns(sid,host).map((t:{sanitizedText:string})=>t.sanitizedText)).toEqual(['message2']);
+    expect(reader.listUserTurnsForSession(sid,host)).toHaveLength(2);
+    const result=spawnSync(process.execPath,[path.join(REPO_ROOT,'packages/pd-cli/dist/index.js'),
+      ...buildIngressArgs(pain).argv,'--workspace',replay,'--json'],{encoding:'utf8'});
+    expect(result.status,result.stderr+result.stdout).toBe(0);
+    expect(JSON.parse(result.stdout).hostAttribution).toBe(host);
+  },30000);
+
   it("TC-06: collapses 20 same-session corrections into 1 source group / 1 primary event, yields deterministic semanticDigest, ABSENT_AT_SOURCE ledger, UNRESOLVED cards, and redacted summary", () => {
     const fx = createFixtureWorkspace(tempDir);
 

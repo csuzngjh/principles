@@ -1,3 +1,4 @@
+import type { TargetAddress } from "./utils/console-target.js";
 import { validateApprovalReview, type ApprovalReviewGuard, type ApprovalReviewData } from './utils/approval-review.js';
 import type { ApiResponse } from "../types.js";
 import type { OwnerDecisionsData, OwnerResolutionResultData, OwnerDecisionInboxData, OwnerDecisionLibraryData } from "./utils/validators.js";
@@ -206,8 +207,8 @@ async function fetchCorePrinciples(): Promise<ApiResponse<CorePrinciplesData>> {
 // Principle detail is deeply nested; for now we accept unvalidated until a
 // dedicated validator is added (the page already handles missing fields gracefully).
 // This endpoint is marked legacy/deferred for full validation.
-async function fetchPrincipleDetail(principleId: string): Promise<ApiResponse<unknown>> {
-  return request(`/api/principles/${encodeURIComponent(principleId)}`);
+async function fetchPrincipleDetail(principleId: string, target?: TargetAddress | null): Promise<ApiResponse<unknown>> {
+  return request(`/api/principles/${encodeURIComponent(principleId)}`, { target: target ?? undefined });
 }
 
 async function fetchPrincipleGovernance(principleId: string): Promise<ApiResponse<OwnerGovernanceView>> {
@@ -216,8 +217,8 @@ async function fetchPrincipleGovernance(principleId: string): Promise<ApiRespons
 
 // Owner Decision Experience v1 (SPEC §15): canonical Owner-facing decision
 // projection for the Detail first layer + compact Inbox. Read-only.
-async function fetchOwnerDecisionView(principleId: string): Promise<ApiResponse<OwnerDecisionViewCore>> {
-  return request<OwnerDecisionViewCore>(`/api/principles/${encodeURIComponent(principleId)}/owner-decision-view`, undefined, validateOwnerDecisionViewCore);
+async function fetchOwnerDecisionView(principleId: string, target?: TargetAddress | null): Promise<ApiResponse<OwnerDecisionViewCore>> {
+  return request<OwnerDecisionViewCore>(`/api/principles/${encodeURIComponent(principleId)}/owner-decision-view`, { target: target ?? undefined }, validateOwnerDecisionViewCore);
 }
 
 async function fetchOwnerDecisionInbox(): Promise<ApiResponse<OwnerDecisionInboxData>> {
@@ -228,14 +229,16 @@ async function fetchOwnerDecisionLibrary(): Promise<ApiResponse<OwnerDecisionLib
   return request<OwnerDecisionLibraryData>('/api/principles/owner-decision-library', undefined, validateOwnerDecisionLibrary);
 }
 
-async function archivePrinciple(principleId: string): Promise<ApiResponse<unknown>> {
+async function archivePrinciple(principleId: string, target?: TargetAddress | null): Promise<ApiResponse<unknown>> {
   return request(`/api/principles/${encodeURIComponent(principleId)}/archive`, {
+    target: target ?? undefined,
     method: "POST",
   });
 }
 
-async function unarchivePrinciple(principleId: string): Promise<ApiResponse<unknown>> {
+async function unarchivePrinciple(principleId: string, target?: TargetAddress | null): Promise<ApiResponse<unknown>> {
   return request(`/api/principles/${encodeURIComponent(principleId)}/unarchive`, {
+    target: target ?? undefined,
     method: "POST",
   });
 }
@@ -247,8 +250,8 @@ async function fetchPrincipleTrajectory(principleId: string): Promise<ApiRespons
 }
 
 
-export function fetchApprovalReview(approvalId: string): Promise<ApiResponse<ApprovalReviewData>> {
-  return request('/api/approvals/' + encodeURIComponent(approvalId), undefined, validateApprovalReview);
+export function fetchApprovalReview(approvalId: string, target?: TargetAddress | null): Promise<ApiResponse<ApprovalReviewData>> {
+  return request('/api/approvals/' + encodeURIComponent(approvalId), { target: target ?? undefined }, validateApprovalReview);
 }
 
 import { validateBrief, type BriefResponse } from '../shared/owner-brief.js';
@@ -258,18 +261,19 @@ export function fetchApprovalBrief(id:string) {
 
 // ── Approvals ─────────────────────────────────────────────────────────────────
 
-async function approveApproval(approvalId: string, note?: string, options?: { briefReceipt?: string; expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: true }): Promise<ApiResponse<ApprovalRecordData>> {
+async function approveApproval(approvalId: string, note?: string, options?: { briefReceipt?: string; expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: true; target?: TargetAddress | null }): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/approve', {
+    target: options?.target ?? undefined,
     method: 'POST',
     body: JSON.stringify({ note, briefReceipt: options?.briefReceipt, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }), ...(options?.targetHost !== undefined ? { host: options.targetHost } : {}), ...(options?.intentReviewed !== undefined ? { intentReviewed: options.intentReviewed, reviewedArtifactId: options.reviewedArtifactId } : {}), ...(options?.retryActivation === true ? { retryActivation: true } : {}) }),
   }, validateApprovalRecordDirect);
 }
 
-// eslint-disable-next-line @typescript-eslint/max-params -- the 4th param is the optional brief receipt; keeping (approvalId, reason, expectedReview) positional preserves the existing exported signature and call sites
-async function rejectApproval(approvalId: string, reason: string, expectedReview?: ApprovalReviewGuard, briefReceipt?: string): Promise<ApiResponse<ApprovalRecordData>> {
+async function rejectApproval(approvalId: string, reason: string, options?: { expectedReview?: ApprovalReviewGuard; briefReceipt?: string; target?: TargetAddress | null }): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/reject', {
+    target: options?.target ?? undefined,
     method: 'POST',
-    body: JSON.stringify({ reason, briefReceipt, ...(expectedReview === undefined ? {} : { expectedReview }) }),
+    body: JSON.stringify({ reason, briefReceipt: options?.briefReceipt, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }) }),
   }, validateApprovalRecordDirect);
 }
 
@@ -289,7 +293,7 @@ async function editApproval(
 async function createFeedbackReport(
   input: unknown,
   diagnostics: unknown,
-  headers?: Record<string, string>,
+  target?: TargetAddress | null,
 ): Promise<ApiResponse<FeedbackReportData>> {
   // Ensure diagnostics is always present in the serialized body — when
   // undefined, JSON.stringify drops the field entirely, leaving the server
@@ -299,7 +303,7 @@ async function createFeedbackReport(
   // the server's collectDiagnostics records `unavailableReason` for each field.
   return request<FeedbackReportData>('/api/feedback/reports', {
     method: 'POST',
-    headers,
+    target: target ?? undefined,
     body: JSON.stringify({ input, diagnostics: diagnostics ?? {} }),
   }, validateFeedbackReport);
 }
@@ -356,8 +360,8 @@ async function markFeedbackReportSent(
 
 // ── Config / Control Center API (PRI-303, PRI-309) ───────────────────────────
 
-async function fetchConfigSummary(headers?: Record<string, string>): Promise<ApiResponse<ConfigSummaryData>> {
-  return request<ConfigSummaryData>('/api/config/summary', { headers }, validateConfigSummary);
+async function fetchConfigSummary(target?: TargetAddress | null): Promise<ApiResponse<ConfigSummaryData>> {
+  return request<ConfigSummaryData>('/api/config/summary', { target: target ?? undefined }, validateConfigSummary);
 }
 
 async function fetchConfigCatalog(): Promise<ApiResponse<ConfigCatalogData>> {
@@ -658,15 +662,16 @@ async function fetchGovernanceExperience(): Promise<ApiResponse<GovernanceExperi
 // needs_human_review internalization task (failed→pending | needs_human_review→pending).
 // force=true recovers a task whose attempt budget is exhausted (core raises
 // its maxAttempts); it only affects the failed path.
-async function recoverFailedTask(taskId: string, reason?: string, force?: boolean): Promise<ApiResponse<RecoveryResultData>> {
+async function recoverFailedTask(taskId: string, reason?: string, options?: { force?: boolean; target?: TargetAddress | null }): Promise<ApiResponse<RecoveryResultData>> {
   const body: Record<string, string | boolean> = {};
   if (reason !== undefined && reason.length > 0) {
     body.reason = reason;
   }
-  if (force === true) {
+  if (options?.force === true) {
     body.force = true;
   }
   return request<RecoveryResultData>('/api/failed-tasks/' + encodeURIComponent(taskId) + '/recover', {
+    target: options?.target ?? undefined,
     method: 'POST',
     body: JSON.stringify(body),
   }, validateRecoveryResult);
@@ -676,8 +681,8 @@ async function recoverFailedTask(taskId: string, reason?: string, force?: boolea
 // (task record + run history). The server route and
 // SqliteTaskStore.getFailedTaskDetail already existed; this wrapper is the
 // missing UI-side consumer the Failed Tasks page expands into.
-async function fetchFailedTaskDetail(taskId: string): Promise<ApiResponse<FailedTaskDetailData>> {
-  return request<FailedTaskDetailData>('/api/failed-tasks/' + encodeURIComponent(taskId), undefined, validateFailedTaskDetail);
+async function fetchFailedTaskDetail(taskId: string, target?: TargetAddress | null): Promise<ApiResponse<FailedTaskDetailData>> {
+  return request<FailedTaskDetailData>('/api/failed-tasks/' + encodeURIComponent(taskId), { target: target ?? undefined }, validateFailedTaskDetail);
 }
 
 // PRI-629: unified Owner Decision inbox — read projection + resolution.
@@ -695,10 +700,10 @@ async function resolveOwnerDecision(taskId: string, body: {
   expectedEvidenceDigest: string;
   acknowledgement?: { kind: 'partial_evidence'; acknowledged: true };
   ownerInstruction?: string | null;
-}): Promise<ApiResponse<OwnerResolutionResultData>> {
+}, target?: TargetAddress | null): Promise<ApiResponse<OwnerResolutionResultData>> {
   return request<OwnerResolutionResultData>(
     '/api/governance/owner-decisions/' + encodeURIComponent(taskId) + '/resolve',
-    { method: 'POST', body: JSON.stringify(body) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify(body) },
     validateOwnerResolutionResult,
   );
 }
@@ -716,10 +721,11 @@ async function fetchAllActivations(targetHost?: 'openclaw' | 'codex' | 'workbudd
   return request<ActivationsData>(`/api/activations${query}`, undefined, validateActivations);
 }
 
-async function disableActivation(activationId: string): Promise<ApiResponse<DisableActivationData>> {
+async function disableActivation(activationId: string, target?: TargetAddress | null): Promise<ApiResponse<DisableActivationData>> {
   return request<DisableActivationData>(
     `/api/activations/${encodeURIComponent(activationId)}/disable`,
     {
+      target: target ?? undefined,
       method: 'POST',
       body: JSON.stringify({ confirmed: true }),
     },
@@ -788,16 +794,16 @@ async function proposePromptRevision(
   );
 }
 
-async function mutateRuleCode(path: string, body: Record<string, unknown>): Promise<ApiResponse<RuleCodeMutationData>> {
-  return request(path, { method: 'POST', body: JSON.stringify(body) }, validateRuleCodeMutation);
+async function mutateRuleCode(path: string, body: Record<string, unknown>, target?: TargetAddress | null): Promise<ApiResponse<RuleCodeMutationData>> {
+  return request(path, { target: target ?? undefined, method: 'POST', body: JSON.stringify(body) }, validateRuleCodeMutation);
 }
 
 function ruleCodeDecision(activationId: string, action: 'continue-observing' | 'reject-after-shadow' | 'emergency-deactivate' | 'promote' | 'recover-to-shadow', body: Record<string, unknown>): Promise<ApiResponse<RuleCodeMutationData>> {
   return mutateRuleCode(`/api/activations/${encodeURIComponent(activationId)}/${action}`, body);
 }
 
-function pauseAllRuleCode(body: Record<string, unknown>): Promise<ApiResponse<RuleCodeMutationData>> { return mutateRuleCode('/api/activations/emergency-pause', body); }
-function releaseRuleCodePause(pauseId: string, body: Record<string, unknown>): Promise<ApiResponse<RuleCodeMutationData>> { return mutateRuleCode(`/api/activations/emergency-pause/${encodeURIComponent(pauseId)}/release`, body); }
+function pauseAllRuleCode(body: Record<string, unknown>, target?: TargetAddress | null): Promise<ApiResponse<RuleCodeMutationData>> { return mutateRuleCode('/api/activations/emergency-pause', body, target); }
+function releaseRuleCodePause(pauseId: string, body: Record<string, unknown>, target?: TargetAddress | null): Promise<ApiResponse<RuleCodeMutationData>> { return mutateRuleCode(`/api/activations/emergency-pause/${encodeURIComponent(pauseId)}/release`, body, target); }
 
 async function fetchLifecycleMetrics(principleId: string): Promise<ApiResponse<LifecycleMetricsData>> {
   return request<LifecycleMetricsData>(`/api/lifecycle/principles/${encodeURIComponent(principleId)}`, undefined, validateLifecycleMetrics);
@@ -850,8 +856,8 @@ async function fetchUpdateTransaction(transactionId: string, timeoutMs?: number)
 
 // ── Evidence Chain (PRI-331) ──────────────────────────────────────────────────
 
-async function fetchEvidenceChain(): Promise<ApiResponse<EvidenceChainData>> {
-  return request<EvidenceChainData>('/api/evidence-chain', undefined, validateEvidenceChain);
+async function fetchEvidenceChain(target?: TargetAddress | null): Promise<ApiResponse<EvidenceChainData>> {
+  return request<EvidenceChainData>('/api/evidence-chain', { target: target ?? undefined }, validateEvidenceChain);
 }
 
 /**
@@ -861,12 +867,11 @@ async function fetchEvidenceChain(): Promise<ApiResponse<EvidenceChainData>> {
 async function fetchAssistantTurn(
   turnId: number,
   sessionId?: string,
-): Promise<ApiResponse<AssistantTurnData>> {
+  target?: TargetAddress | null): Promise<ApiResponse<AssistantTurnData>> {
   const params = new URLSearchParams({ id: String(turnId) });
   if (sessionId) params.set('session', sessionId);
   return request<AssistantTurnData>(
-    `/api/evidence-chain/assistant-turn?${params.toString()}`,
-    undefined,
+    `/api/evidence-chain/assistant-turn?${params.toString()}`, { target: target ?? undefined },
     validateAssistantTurn,
   );
 }
@@ -954,11 +959,11 @@ export interface IntentDecisionInputPayload {
 }
 
 async function recordIntentDecision(
-  payload: IntentDecisionInputPayload,
-): Promise<ApiResponse<IntentDecisionResultData>> {
+  payload: IntentDecisionInputPayload, target?: TargetAddress | null): Promise<ApiResponse<IntentDecisionResultData>> {
   return request<IntentDecisionResultData>(
     '/api/intent-decisions',
     {
+      target: target ?? undefined,
       method: 'POST',
       body: JSON.stringify(payload),
     },
@@ -967,21 +972,17 @@ async function recordIntentDecision(
 }
 
 async function listIntentDecisionsByPainId(
-  painId: string,
-): Promise<ApiResponse<IntentDecisionRecordData[]>> {
+  painId: string, target?: TargetAddress | null): Promise<ApiResponse<IntentDecisionRecordData[]>> {
   return request<IntentDecisionRecordData[]>(
-    `/api/intent-decisions?painId=${encodeURIComponent(painId)}`,
-    undefined,
+    `/api/intent-decisions?painId=${encodeURIComponent(painId)}`, { target: target ?? undefined },
     validateIntentDecisionList,
   );
 }
 
 async function listIntentDecisionsByTaskId(
-  taskId: string,
-): Promise<ApiResponse<IntentDecisionRecordData[]>> {
+  taskId: string, target?: TargetAddress | null): Promise<ApiResponse<IntentDecisionRecordData[]>> {
   return request<IntentDecisionRecordData[]>(
-    `/api/intent-decisions?taskId=${encodeURIComponent(taskId)}`,
-    undefined,
+    `/api/intent-decisions?taskId=${encodeURIComponent(taskId)}`, { target: target ?? undefined },
     validateIntentDecisionList,
   );
 }
@@ -1015,11 +1016,11 @@ export interface FollowUpPayload {
 
 async function dispatchFollowUp(
   decisionId: string,
-  payload: FollowUpPayload,
-): Promise<ApiResponse<FollowUpResponseData>> {
+  payload: FollowUpPayload, target?: TargetAddress | null): Promise<ApiResponse<FollowUpResponseData>> {
   return request<FollowUpResponseData>(
     `/api/intent-decisions/${encodeURIComponent(decisionId)}/follow-up`,
     {
+      target: target ?? undefined,
       method: 'POST',
       body: JSON.stringify(payload),
     },

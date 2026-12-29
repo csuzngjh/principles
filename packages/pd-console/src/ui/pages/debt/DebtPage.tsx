@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -28,10 +28,22 @@ import type {
   PrincipleListItemData,
   ActivationRecordData,
   StagnationSignalData,
+  PrinciplesListData,
+  ActivationsData,
+  GovernanceQueueData,
 } from "../../utils/validators.js";
+import type { ItemSource, MergedSource } from "../../utils/console-target.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
+import { readScoped, useReadScopeKey } from "../../utils/scope-read.js";
+import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
+import { SourceChip } from "../../components/scope/source-chip.js";
 
 // ── Debt Item Type ───────────────────────────────────────────────────────────
 interface DebtItem {
+  /** The principle id inside its workspace — the same id in another workspace is another item. */
+  key: string;
+  /** `null` on a single-workspace instance; else the workspace the principle is a record of. */
+  source: ItemSource | null;
   id: string; // Principle ID
   text: string;
   triggerPattern: string;
@@ -42,6 +54,68 @@ interface DebtItem {
   activeActivationRecords?: ActivationRecordData[]; // List of active activations to disable
 }
 
+const refOf = (source: ItemSource | null): string => source?.workspaceRef ?? "";
+
+/**
+ * One workspace's own debt, from its own three answers: a principle is judged
+ * inside the workspace that holds it (its activations, its stagnation
+ * signals), never against another workspace's.
+ */
+function deriveDebtItems(
+  allPrinciples: readonly PrincipleListItemData[],
+  allActivations: readonly ActivationRecordData[],
+  validatedGovQueue: GovernanceQueueData,
+  source: ItemSource | null,
+): DebtItem[] {
+  const items: DebtItem[] = [];
+  const stagnationSignals = validatedGovQueue.stagnationSignals;
+
+  // Pending approvals are decisions, not archiveable debt. Put the oldest
+  // decision first for each principle; the existing workbench owns the rest.
+  const pendingPrincipleIds = new Set([
+    ...(validatedGovQueue.pendingPrincipleIds ?? []),
+    ...stagnationSignals.map(signal => signal.principleId),
+  ]);
+  for (const signal of [...stagnationSignals].sort((a, b) => b.daysSince - a.daysSince)) {
+    if (items.some(item => item.id === signal.principleId)) continue;
+    const p = allPrinciples.find(principle => principle.id === signal.principleId);
+    if (p) {
+      items.push({
+        key: `${refOf(source)}.${p.id}`,
+        source,
+        id: p.id,
+        text: p.text,
+        triggerPattern: p.triggerPattern,
+        type: "stagnant",
+        daysSince: signal.daysSince,
+        status: p.status,
+        approvalId: signal.approvalId,
+      });
+    }
+  }
+
+  // Only genuinely unactivated active principles with no pending decision
+  // are eligible for the reversible archive action.
+  const activePrinciples = allPrinciples.filter(p => p.status === "active" && !pendingPrincipleIds.has(p.id));
+  for (const p of activePrinciples) {
+    const principleActivations = allActivations.filter(a => a.principleId === p.id);
+    const hasActiveActivation = principleActivations.some(a => a.status === "active");
+    if (!hasActiveActivation) {
+      items.push({
+        key: `${refOf(source)}.${p.id}`,
+        source,
+        id: p.id,
+        text: p.text,
+        triggerPattern: p.triggerPattern,
+        type: "never_activated",
+        status: p.status,
+        activeActivationRecords: principleActivations.filter(a => a.status === "active"),
+      });
+    }
+  }
+  return items;
+}
+
 // ── Debt Card Component (Handles its own J.1 confirmation state) ──────────────
 function DebtCard({
   item,
@@ -50,13 +124,17 @@ function DebtCard({
   isProcessing,
 }: {
   item: DebtItem;
-  onArchive: (principleId: string) => Promise<void>;
-  onDeactivate: (activationId: string, principleId: string) => Promise<void>;
+  onArchive: (item: DebtItem) => Promise<void>;
+  onDeactivate: (activationId: string, item: DebtItem) => Promise<void>;
   isProcessing: boolean;
 }) {
   const { t } = useTranslation();
   const [confirmAction, setConfirmAction] = useState<"archive" | "deactivate" | null>(null);
   const [selectedActivationId, setSelectedActivationId] = useState<string | null>(null);
+  /** The write already sent — a ref, because a double click outruns the re-render. */
+  const confirming = useRef(false);
+  // A review of this workspace's decision opens this workspace's workbench.
+  const workspaceQuery = item.source === null ? "" : `&workspaceRef=${encodeURIComponent(item.source.workspaceRef)}`;
 
   const handleArchiveClick = () => {
     setConfirmAction("archive");
@@ -73,13 +151,21 @@ function DebtCard({
   };
 
   const handleConfirm = async () => {
-    if (confirmAction === "archive") {
-      await onArchive(item.id);
-    } else if (confirmAction === "deactivate" && selectedActivationId) {
-      await onDeactivate(selectedActivationId, item.id);
+    // Two clicks of one instant are one command (§9.1 重复点击): the disabled
+    // button only guards after a re-render, which a double click outruns.
+    if (confirming.current) return;
+    confirming.current = true;
+    try {
+      if (confirmAction === "archive") {
+        await onArchive(item);
+      } else if (confirmAction === "deactivate" && selectedActivationId) {
+        await onDeactivate(selectedActivationId, item);
+      }
+      setConfirmAction(null);
+      setSelectedActivationId(null);
+    } finally {
+      confirming.current = false;
     }
-    setConfirmAction(null);
-    setSelectedActivationId(null);
   };
 
   // Render natural language reason based on debt type
@@ -116,7 +202,7 @@ function DebtCard({
       <div className="flex flex-col md:flex-row md:items-start gap-4">
         {/* Left Section: Details */}
         <div className="flex-1 space-y-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
               className={`font-mono text-eyebrow uppercase px-2 py-0.5 rounded ${
                 isStagnant
@@ -126,6 +212,7 @@ function DebtCard({
             >
               {isStagnant ? t("pages.focus.summaryStagnation") : t("components.sidebar.debt")}
             </span>
+            {item.source !== null && <SourceChip source={item.source} className="shrink-0" />}
           </div>
 
           {/* Principle content */}
@@ -156,7 +243,7 @@ function DebtCard({
         {/* Right Section: Actions */}
         <div className="flex flex-col gap-2 shrink-0 md:w-48">
           {isStagnant ? (
-            <Link to={item.approvalId ? "/workbench?review=" + encodeURIComponent("approval:" + item.approvalId) : "/workbench"}
+            <Link to={item.approvalId ? "/workbench?review=" + encodeURIComponent("approval:" + item.approvalId) + workspaceQuery : "/workbench" + (workspaceQuery ? `?${workspaceQuery.slice(1)}` : "")}
               className="w-full inline-flex items-center justify-center border border-gov bg-gov text-paper rounded-[3px] px-[14px] py-[6px] text-caption focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
               data-testid={`review-btn-${item.id}`}>
               {t("pages.debt.actionReview")}
@@ -242,10 +329,14 @@ function DebtCard({
 // ── Main Page Component ──────────────────────────────────────────────────────
 export function DebtPage() {
   const { t } = useTranslation();
+  const { catalog } = useConsoleTargetState();
+  const scopeKey = useReadScopeKey(true);
   const [loadingState, setLoadingState] = useState<"loading" | "loaded" | "error">("loading");
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [debtItems, setDebtItems] = useState<DebtItem[]>([]);
+  // The workspaces of the scope that did not answer one of the three reads.
+  const [unread, setUnread] = useState<{ failed: readonly MergedSource<unknown>[]; read: { ok: number; total: number } } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -253,87 +344,39 @@ export function DebtPage() {
     setErrorMessage(null);
 
     try {
-      const [principlesRes, activationsRes, govQueueRes] = await Promise.all([
-        fetchPrinciples("all"),
-        fetchAllActivations(),
-        fetchGovernanceQueue(),
+      // Three merged reads across the scope (each workspace's own whole
+      // answer) — else the one workspace's own answers through the route's
+      // own fetchers. Each answer is validated where it is read.
+      const [principlesRead, activationsRead, govQueueRead] = await Promise.all([
+        readScoped<PrinciplesListData>("/api/principles?filter=all", validatePrinciplesList, { one: () => fetchPrinciples("all"), across: true }),
+        readScoped<ActivationsData>("/api/activations", validateActivations, { one: () => fetchAllActivations(), across: true }),
+        readScoped<GovernanceQueueData>("/api/governance/queue", validateGovernanceQueue, { one: fetchGovernanceQueue, across: true }),
       ]);
-
-      // Handle raw response validation (EP-01 / EP-03)
-      if (!principlesRes.success) {
+      const failedRead = [principlesRead, activationsRead, govQueueRead].find((read) => read.failure !== null);
+      if (failedRead !== undefined) {
         setLoadingState("error");
-        setErrorMessage(principlesRes.error || "Failed to fetch principles");
-        return;
-      }
-      if (!activationsRes.success) {
-        setLoadingState("error");
-        setErrorMessage(activationsRes.error || "Failed to fetch activations");
-        return;
-      }
-      if (!govQueueRes.success) {
-        setLoadingState("error");
-        setErrorMessage(govQueueRes.error || "Failed to fetch governance queue");
+        setErrorMessage(failedRead.failure?.message || "Failed to read the principles, their activations and the governance queue");
         return;
       }
 
-      const validatedPrinciples = validatePrinciplesList(principlesRes.data);
-      const validatedActivations = validateActivations(activationsRes.data);
-      const validatedGovQueue = validateGovernanceQueue(govQueueRes.data);
+      // A workspace that did not answer one of the reads is named — never judged on the others.
+      const failed: MergedSource<unknown>[] = [];
+      const note = (source: MergedSource<unknown>): void => { if (!failed.some((known) => known.workspaceRef === source.workspaceRef)) failed.push(source); };
+      for (const read of [principlesRead, activationsRead, govQueueRead]) for (const source of read.failed) note(source);
 
-      if (!validatedPrinciples || !validatedActivations || !validatedGovQueue) {
-        setLoadingState("error");
-        setErrorMessage("Data validation failed: unexpected response shape");
-        return;
-      }
-
-      // Filter and build the debt list (no-complexity heuristics)
-      const allPrinciples = validatedPrinciples.principles;
-      const allActivations = validatedActivations.activations;
-      const stagnationSignals = validatedGovQueue.stagnationSignals;
-
+      // Each workspace's debt from its OWN three answers, in catalog order.
       const items: DebtItem[] = [];
-
-      // Pending approvals are decisions, not archiveable debt. Put the oldest
-      // decision first for each principle; the existing workbench owns the rest.
-      const pendingPrincipleIds = new Set([
-        ...(validatedGovQueue.pendingPrincipleIds ?? []),
-        ...stagnationSignals.map(signal => signal.principleId),
-      ]);
-      for (const signal of [...stagnationSignals].sort((a, b) => b.daysSince - a.daysSince)) {
-        if (items.some(item => item.id === signal.principleId)) continue;
-        const p = allPrinciples.find(principle => principle.id === signal.principleId);
-        if (p) {
-          items.push({
-            id: p.id,
-            text: p.text,
-            triggerPattern: p.triggerPattern,
-            type: "stagnant",
-            daysSince: signal.daysSince,
-            status: p.status,
-            approvalId: signal.approvalId,
-          });
-        }
-      }
-
-      // Only genuinely unactivated active principles with no pending decision
-      // are eligible for the reversible archive action.
-      const activePrinciples = allPrinciples.filter(p => p.status === "active" && !pendingPrincipleIds.has(p.id));
-      for (const p of activePrinciples) {
-        const principleActivations = allActivations.filter(a => a.principleId === p.id);
-        const hasActiveActivation = principleActivations.some(a => a.status === "active");
-        if (!hasActiveActivation) {
-          items.push({
-            id: p.id,
-            text: p.text,
-            triggerPattern: p.triggerPattern,
-            type: "never_activated",
-            status: p.status,
-            activeActivationRecords: principleActivations.filter(a => a.status === "active"),
-          });
-        }
+      let judged = 0;
+      for (const { source, data } of principlesRead.answered) {
+        const activations = activationsRead.answered.find((answer) => refOf(answer.source) === refOf(source));
+        const govQueue = govQueueRead.answered.find((answer) => refOf(answer.source) === refOf(source));
+        if (activations === undefined || govQueue === undefined) continue;
+        judged += 1;
+        items.push(...deriveDebtItems(data.principles, activations.data.activations, govQueue.data, source));
       }
 
       setDebtItems(items);
+      setUnread(failed.length === 0 ? null : { failed, read: { ok: judged, total: judged + failed.length } });
       setLoadedAt(new Date());
       setLoadingState("loaded");
     } catch (e: unknown) {
@@ -343,25 +386,26 @@ export function DebtPage() {
   }, []);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    void loadData();
+  }, [loadData, scopeKey]);
 
-  // Archive Action: calls POST /api/principles/:id/archive and triggers J.2 Undo toast
-  const handleArchive = async (principleId: string) => {
+  // Archive Action: calls POST /api/principles/:id/archive and triggers J.2 Undo toast.
+  // Inside the workspace the principle is a record of.
+  const handleArchive = async (item: DebtItem) => {
     setIsProcessing(true);
-    const result = await archivePrinciple(principleId);
+    const result = await archivePrinciple(item.id, item.source);
 
     if (result.success) {
       // Remove it from the local view immediately
-      setDebtItems((prev) => prev.filter((item) => item.id !== principleId));
+      setDebtItems((prev) => prev.filter((entry) => entry.key !== item.key));
 
       // J.2 Undo Toast: 5 seconds countdown action link
       toast.success(t("pages.debt.archiveSuccess"), {
-        description: t("pages.activation.disableSuccessDescription", { id: principleId, defaultValue: `Principle ${principleId} archived` }),
+        description: t("pages.activation.disableSuccessDescription", { id: item.id, defaultValue: `Principle ${item.id} archived` }),
         action: {
           label: t("pages.debt.undoAction"),
           onClick: async () => {
-            const undoResult = await unarchivePrinciple(principleId);
+            const undoResult = await unarchivePrinciple(item.id, item.source);
             if (undoResult.success) {
               toast.success(t("pages.debt.undoSuccess"));
               loadData(); // Reload to restore the principle in list
@@ -381,29 +425,29 @@ export function DebtPage() {
     setIsProcessing(false);
   };
 
-  // Deactivate Action: calls POST /api/activations/:id/disable
-  const handleDeactivate = async (activationId: string, principleId: string) => {
+  // Deactivate Action: calls POST /api/activations/:id/disable inside the workspace that holds the record
+  const handleDeactivate = async (activationId: string, item: DebtItem) => {
     setIsProcessing(true);
-    const result = await disableActivation(activationId);
+    const result = await disableActivation(activationId, item.source);
 
     if (result.success) {
       // Update local state by filtering out this deactivated record
       setDebtItems((prev) =>
         prev
-          .map((item) => {
-            if (item.id !== principleId) return item;
-            const updatedActivations = item.activeActivationRecords?.filter(
+          .map((entry) => {
+            if (entry.key !== item.key) return entry;
+            const updatedActivations = entry.activeActivationRecords?.filter(
               (ar) => ar.activationId !== activationId
             );
             return {
-              ...item,
+              ...entry,
               activeActivationRecords: updatedActivations,
             };
           })
       );
 
       toast.success(t("pages.debt.deactivateSuccess"), {
-        description: t("pages.activation.disableSuccessDescription", { id: principleId }),
+        description: t("pages.activation.disableSuccessDescription", { id: item.id }),
         duration: 5000,
       });
       loadData(); // reload fresh state
@@ -467,6 +511,11 @@ export function DebtPage() {
           </p>
         </div>
 
+        {/* What could not be read across the scope, before anything is judged over it. */}
+        {unread !== null && (
+          <ReadScopeNotice failed={unread.failed} read={unread.read} onRetry={() => { void loadData(); }} catalog={catalog} />
+        )}
+
         {/* Section List */}
         <section aria-label={t("pages.debt.listAriaLabel")} className="space-y-[14px]">
           {debtItems.length > 0 ? (
@@ -477,7 +526,7 @@ export function DebtPage() {
               <div className="space-y-[14px]">
                 {debtItems.map((item) => (
                   <DebtCard
-                    key={`${item.id}-${item.type}`}
+                    key={item.key}
                     item={item}
                     onArchive={handleArchive}
                     onDeactivate={handleDeactivate}
@@ -487,6 +536,8 @@ export function DebtPage() {
               </div>
             </>
           ) : (
+            /* A workspace that did not answer is named above — its debt is not "none". */
+            unread === null ? (
             <StatePanel
               kind="empty"
               title={t("pages.debt.emptyTitle")}
@@ -494,6 +545,7 @@ export function DebtPage() {
               action={{ label: t("pages.debt.emptyAction"), to: "/principles" }}
               testId="debt-empty-state"
             />
+            ) : null
           )}
         </section>
       </div>

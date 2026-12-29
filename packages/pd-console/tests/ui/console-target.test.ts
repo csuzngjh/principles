@@ -14,14 +14,22 @@ import {
 } from '@principles/install-layout';
 import {
   BINDING_REVISION_HEADER,
+  SCOPE_ALL,
+  SCOPE_HEADER,
   SUPPORTED_AGGREGATION_PROTOCOL_VERSION,
   TARGET_REF_PATTERN,
   decideStartupTarget,
+  isAllScopeRead,
   isTargetDispatchable,
   parseConsoleCatalog,
   parseInstanceScope,
+  parseMergedRead,
+  readItemSource,
+  readRequestedHostKind,
   readRequestedTargetRef,
   retainSelectedTarget,
+  scopeAddress,
+  scopeTargets,
   targetAddress,
   targetRequestHeaders,
   WORKSPACE_REF_HEADER,
@@ -69,6 +77,7 @@ function wireCatalog(overrides: Record<string, unknown> = {}): Record<string, un
     degradedReason: null,
     nextAction: null,
     dispatchablePrefixes: ['/api/config', '/api/pain-inbox'],
+    allScopeReads: ['/api/pain-inbox'],
     targets: [target(REF_A), target(REF_B, { hostKinds: ['openclaw', 'workbuddy'], name: 'ws-b' })],
     ...overrides,
   };
@@ -85,6 +94,7 @@ describe('parseConsoleCatalog — what the UI understands', () => {
     const parsed = catalog();
     expect(parsed.status).toBe('ready');
     expect(parsed.dispatchablePrefixes).toEqual(['/api/config', '/api/pain-inbox']);
+    expect(parsed.allScopeReads).toEqual(['/api/pain-inbox']);
     expect(parsed.targets.map((entry) => [entry.workspaceRef, entry.hostKinds, entry.name])).toEqual([
       [REF_A, ['codex'], 'ws-aa'],
       [REF_B, ['openclaw', 'workbuddy'], 'ws-b'],
@@ -107,6 +117,13 @@ describe('parseConsoleCatalog — what the UI understands', () => {
     expect(parseConsoleCatalog(wireCatalog({ targets: 'none' }))).toBeNull();
     expect(parseConsoleCatalog(null)).toBeNull();
     expect(parseConsoleCatalog('ready')).toBeNull();
+  });
+
+  it('the merged-read list is required, and names exact GET paths of the API — never a query, never another mount', () => {
+    expect(parseConsoleCatalog(wireCatalog({ allScopeReads: undefined }))).toBeNull();
+    expect(parseConsoleCatalog(wireCatalog({ allScopeReads: ['/api/pain-inbox?x=1'] }))).toBeNull();
+    expect(parseConsoleCatalog(wireCatalog({ allScopeReads: ['/api/pain-inbox', 'config'] }))).toBeNull();
+    expect(parseConsoleCatalog(wireCatalog({ allScopeReads: [] }))).not.toBeNull();
   });
 
   it('a stale or unavailable catalog is still understood — its status and reason are the message', () => {
@@ -141,10 +158,26 @@ describe('parseInstanceScope and readRequestedTargetRef', () => {
     expect(targetAddress('/', '#/pain?tab=x', REF_A)).toBe(`/?workspaceRef=${REF_A}#/pain?tab=x`);
     expect(targetAddress('/index.html', '', REF_A)).toBe(`/index.html?workspaceRef=${REF_A}`);
   });
+
+  it('builds the address of the all-hosts scope, narrowed to a host or not, and drops a stale target link from it', () => {
+    expect(scopeAddress('/', '#/focus', null)).toBe('/#/focus');
+    expect(scopeAddress('/index.html', '', 'codex')).toBe('/index.html?host=codex');
+    expect(scopeAddress('/?workspaceRef=ws_old&host=workbuddy', '#/pain', null)).toBe('/?host=workbuddy#/pain');
+    expect(scopeAddress('/?workspaceRef=ws_old', '#/pain', 'codex')).toBe('/?host=codex#/pain');
+  });
+
+  it('reads the host filter a link names, and ignores anything that is not a host kind', () => {
+    expect(readRequestedHostKind('?host=codex')).toBe('codex');
+    expect(readRequestedHostKind('?host=workbuddy&x=1')).toBe('workbuddy');
+    expect(readRequestedHostKind('?host=D%3A%5Cws')).toBeNull();
+    expect(readRequestedHostKind('?host=')).toBeNull();
+    expect(readRequestedHostKind('')).toBeNull();
+  });
 });
 
-describe('isTargetDispatchable and targetRequestHeaders', () => {
+describe('isTargetDispatchable, isAllScopeRead and targetRequestHeaders', () => {
   const prefixes = ['/api/config', '/api/pain-inbox'];
+  const mergedReads = ['/api/pain-inbox'];
 
   it('a mount takes a target when it is the prefix or sits under it — a merely similar name does not', () => {
     expect(isTargetDispatchable('/api/config/summary', prefixes)).toBe(true);
@@ -155,11 +188,100 @@ describe('isTargetDispatchable and targetRequestHeaders', () => {
     expect(isTargetDispatchable('/api/console/targets', prefixes)).toBe(false);
   });
 
+  it('a merged read is one exact path — a record under it is never read "across"', () => {
+    expect(isAllScopeRead('/api/pain-inbox', mergedReads)).toBe(true);
+    expect(isAllScopeRead('/api/pain-inbox?host=codex', mergedReads)).toBe(true);
+    expect(isAllScopeRead('/api/pain-inbox/p1', mergedReads)).toBe(false);
+    expect(isAllScopeRead('/api/pain-inbox-v2', mergedReads)).toBe(false);
+    expect(isAllScopeRead('/api/config/summary', mergedReads)).toBe(false);
+  });
+
   it('addresses a target with the two wire headers', () => {
     expect(targetRequestHeaders(target(REF_A))).toEqual({
       [WORKSPACE_REF_HEADER]: REF_A,
       [BINDING_REVISION_HEADER]: `bind_${'a'.repeat(24)}`,
     });
+  });
+});
+
+describe('scopeTargets — what a read scope covers', () => {
+  it('every readable target, or the readable ones bound to one host; unreadable ones and nothing-known are never read', () => {
+    const unreadable = target(REF_B, { readable: false, hostKinds: ['openclaw', 'workbuddy'] });
+    expect(scopeTargets(catalog(), null).map((entry) => entry.workspaceRef)).toEqual([REF_A, REF_B]);
+    expect(scopeTargets(catalog(), 'workbuddy').map((entry) => entry.workspaceRef)).toEqual([REF_B]);
+    expect(scopeTargets(catalog(), 'openclaw').map((entry) => entry.workspaceRef)).toEqual([REF_B]);
+    expect(scopeTargets(catalog({ targets: [target(REF_A), unreadable] }), 'workbuddy')).toEqual([]);
+    expect(scopeTargets(catalog(), 'zcode')).toEqual([]);
+    expect(scopeTargets(null, null)).toEqual([]);
+  });
+});
+
+describe('readItemSource and parseMergedRead — what an all-hosts read must look like', () => {
+  interface Inbox { total: number }
+  const source = (ref: string, name: string, hosts: string[]) => ({ workspaceRef: ref, bindingRevision: `bind_${ref.slice(3, 5)}`, workspaceName: name, workspaceHostKinds: hosts });
+  const validateInbox = (value: unknown): Inbox | null => {
+    if (typeof value !== 'object' || value === null || typeof (value as { total?: unknown }).total !== 'number') return null;
+    return { total: (value as { total: number }).total };
+  };
+  const merged = (value: unknown): { items: unknown[] } | null => {
+    if (typeof value !== 'object' || value === null || !Array.isArray((value as { items?: unknown }).items)) return null;
+    return { items: (value as { items: unknown[] }).items };
+  };
+  const wire = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    scope: 'all',
+    asOf: '2026-12-29T03:00:00.000Z',
+    hostKind: null,
+    catalogStatus: 'ready',
+    bindingRevision: 'bind_catalog',
+    partial: true,
+    read: { ok: 1, total: 2 },
+    sources: [
+      { ...source(REF_A, 'ws-aa', ['codex']), status: 'ok', at: '2026-12-29T03:00:00.500Z', durationMs: 12, reason: null, message: null, nextAction: null, data: { total: 3 } },
+      { ...source(REF_B, 'ws-b', ['workbuddy']), status: 'timeout', at: '2026-12-29T03:00:03.000Z', durationMs: 3000, reason: 'source_timeout', message: null, nextAction: 'Retry.' },
+    ],
+    merged: { items: [{ id: 'p1', ...source(REF_A, 'ws-aa', ['codex']) }], total: 3 },
+    nextCursor: null,
+    ...overrides,
+  });
+
+  it('reads a merged read: every source through the workspace\'s own validator, the merged part, and the arithmetic', () => {
+    const parsed = parseMergedRead(wire(), validateInbox, merged);
+    if (parsed === null) throw new Error('a well-formed merged read parses');
+    expect(parsed.partial).toBe(true);
+    expect(parsed.read).toEqual({ ok: 1, total: 2 });
+    expect(parsed.sources.map((entry) => [entry.status, entry.data, entry.workspaceName, entry.workspaceHostKinds])).toEqual([
+      ['ok', { total: 3 }, 'ws-aa', ['codex']],
+      ['timeout', null, 'ws-b', ['workbuddy']],
+    ]);
+    expect(parsed.mergedLists.items).toHaveLength(1);
+    expect(readItemSource(parsed.mergedLists.items[0] as Record<string, unknown>)).toEqual(source(REF_A, 'ws-aa', ['codex']));
+  });
+
+  it('refuses what it cannot wholly understand — never renders half a merge', () => {
+    const cases: Record<string, Record<string, unknown>> = {
+      anotherScope: { scope: 'some' },
+      badStatus: { sources: [{ ...source(REF_A, 'a', ['codex']), status: 'loading', at: 'now', durationMs: 1, reason: null, message: null, nextAction: null, data: { total: 0 } }] },
+      badStamp: { sources: [{ ...source('not-a-ref', 'a', ['codex']), status: 'ok', at: 'now', durationMs: 1, reason: null, message: null, nextAction: null, data: { total: 0 } }] },
+      okWithReason: { sources: [{ ...source(REF_A, 'a', ['codex']), status: 'ok', at: 'now', durationMs: 1, reason: 'why', message: null, nextAction: null, data: { total: 0 } }], read: { ok: 1, total: 1 }, partial: false },
+      failedWithoutReason: { sources: [{ ...source(REF_A, 'a', ['codex']), status: 'timeout', at: 'now', durationMs: 1, reason: null, message: null, nextAction: null }] },
+      failedWithData: { sources: [{ ...source(REF_A, 'a', ['codex']), status: 'error', at: 'now', durationMs: 1, reason: 'x', message: null, nextAction: null, data: { total: 0 } }] },
+      sourceNotUnderstood: { sources: [{ ...source(REF_A, 'a', ['codex']), status: 'ok', at: 'now', durationMs: 1, reason: null, message: null, nextAction: null, data: { nope: 1 } }] },
+      countDisagrees: { read: { ok: 2, total: 2 } },
+      partialDisagrees: { partial: false },
+      mergedNotUnderstood: { merged: { items: 'none' } },
+      nothingAnswered: { sources: [], read: { ok: 0, total: 0 }, partial: false },
+      cursorOfWrongType: { nextCursor: 7 },
+    };
+    for (const [label, overrides] of Object.entries(cases)) {
+      expect(parseMergedRead(wire(overrides), validateInbox, merged), label).toBeNull();
+    }
+  });
+
+  it('a row without a complete stamp is no row of any workspace', () => {
+    expect(readItemSource(source(REF_A, 'a', ['codex']))).toEqual(source(REF_A, 'a', ['codex']));
+    expect(readItemSource({ ...source(REF_A, 'a', ['codex']), bindingRevision: '' })).toBeNull();
+    expect(readItemSource({ workspaceRef: REF_A })).toBeNull();
+    expect(readItemSource({ ...source(REF_A, 'a', ['codex', '']) })).toBeNull();
   });
 });
 
@@ -178,13 +300,13 @@ describe('decideStartupTarget — what the single entry does', () => {
     expect(decideStartupTarget(catalog({ targets: [target(REF_A), unreadable] }), REF_B)).toEqual({ kind: 'choose', reason: 'deep-link-unreadable', requested: unreadable });
   });
 
-  it('without a deep link, one readable target is entered — there is nothing to choose', () => {
+  it('without a deep link the entry is the all-hosts scope — three workspaces, one workspace, the same answer: nothing is asked', () => {
+    expect(decideStartupTarget(catalog(), null)).toEqual({ kind: 'all' });
     const lone = catalog({ targets: [target(REF_A), target(REF_B, { readable: false })] });
-    expect(decideStartupTarget(lone, null)).toEqual({ kind: 'enter', target: target(REF_A), because: 'only-readable-target' });
+    expect(decideStartupTarget(lone, null)).toEqual({ kind: 'all' });
   });
 
-  it('without a deep link, several readable targets are a choice and none readable is a choice too', () => {
-    expect(decideStartupTarget(catalog(), null)).toEqual({ kind: 'choose', reason: 'several-readable-targets', requested: null });
+  it('without a deep link and without anything readable, the Owner is told and chooses again', () => {
     const none = catalog({ targets: [target(REF_A, { readable: false }), target(REF_B, { readable: false })] });
     expect(decideStartupTarget(none, null)).toEqual({ kind: 'choose', reason: 'no-readable-target', requested: null });
   });

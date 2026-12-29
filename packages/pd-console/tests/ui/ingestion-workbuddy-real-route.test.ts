@@ -21,7 +21,8 @@ import { getDefaultPdConfig } from '@principles/core/runtime';
 import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { deriveInstallationId } from '@principles/install-layout';
 import { handleRequest, type AppServices } from '../../src/server/index.js';
-import { createTargetCatalogManager, toPublicCatalog, type TargetCatalogManager } from '../../src/server/console-targets.js';
+import { publicCatalog as publicCatalogOf } from '../../src/server/routes/console-targets.js';
+import { createTargetCatalogManager, type TargetCatalogManager } from '../../src/server/console-targets.js';
 import { disposeHealthModels } from '../../src/server/routes/health.js';
 import { parseConsoleCatalog, BINDING_REVISION_HEADER, WORKSPACE_REF_HEADER } from '../../src/ui/utils/console-target.js';
 import { applyConsoleCatalog, resetConsoleTargetState, selectConsoleTarget, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
@@ -123,7 +124,7 @@ import { execFileSync } from 'node:child_process';
       },
     }, installationId);
     await catalog.refresh();
-    const publicCatalog = parseConsoleCatalog(toPublicCatalog(catalog.current(), 1));
+    const publicCatalog = parseConsoleCatalog(publicCatalogOf(catalog.current()));
     if (publicCatalog === null) throw new Error('fixture catalog did not validate');
     const selected = publicCatalog.targets.find((target) => target.name === path.basename(alpha));
     const other = publicCatalog.targets.find((target) => target.name === path.basename(beta));

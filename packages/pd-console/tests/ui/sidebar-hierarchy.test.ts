@@ -2,11 +2,12 @@
 /**
  * UX-11: Sidebar editorial hierarchy & disclosure interaction tests.
  *
- * Verifies:
- * - Default daily route (/focus) keeps primary 3 items visible while
- *   Governance & Diagnostics (5) and Technical (2) start collapsed.
+ * The unified workbench (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1)
+ * keeps the five daily pages in the open: today, pain signals, the principle
+ * library, activation, and ingestion health. Governance & Diagnostics (5)
+ * starts collapsed.
  * - Clicking a group toggle expands/collapses it and toggles keyboard tabIndex.
- * - Landing directly on a nested route (/pain, /control-center, /examiner)
+ * - Landing directly on a nested route (/control-center, /examiner)
  *   auto-expands the containing group; manually collapsing while on that route
  *   surfaces the quiet active-route orientation dot.
  */
@@ -14,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { AppSidebar } from "../../src/ui/components/layout/app-sidebar.js";
+import { AppSidebar, visibleExploreNavItems, visibleMainNavItems } from "../../src/ui/components/layout/app-sidebar.js";
 
 const { tStub, i18nStub, setThemeMock } = vi.hoisted(() => ({
   tStub: (key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key,
@@ -48,20 +49,22 @@ function renderSidebar(initialPath: string) {
 }
 
 describe("AppSidebar UX-11 editorial hierarchy", () => {
-  it("shows the 3 daily primary items and collapses explore & technical groups by default on /focus", () => {
+  it("keeps the five daily pages in the open, in the Owner's order, and collapses governance & diagnostics by default on /focus", () => {
     renderSidebar("/focus");
 
+    expect(visibleMainNavItems().map((item) => item.id)).toEqual(["focus", "pain", "principles", "activation", "ingestion-status"]);
     expect(screen.getByTestId("nav-focus").getAttribute("aria-current")).toBe("page");
-    expect(screen.getByTestId("nav-principles")).toBeTruthy();
-    expect(screen.getByTestId("nav-activation")).toBeTruthy();
+    for (const id of ["pain", "principles", "activation", "ingestion-status"]) {
+      // A daily page is always reachable: not inside a collapsed drawer.
+      expect(screen.getByTestId(`nav-${id}`).getAttribute("tabindex")).toBeNull();
+    }
 
     const exploreToggle = screen.getByTestId("nav-group-explore-toggle");
-    const techToggle = screen.getByTestId("nav-group-technical-toggle");
     expect(exploreToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(techToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(visibleExploreNavItems().map((item) => item.id)).toEqual(["debt", "intent", "control-center", "examiner", "failed-tasks"]);
 
     // Collapsed child links are removed from keyboard tab order
-    expect(screen.getByTestId("nav-pain").getAttribute("tabindex")).toBe("-1");
+    expect(screen.getByTestId("nav-debt").getAttribute("tabindex")).toBe("-1");
     expect(screen.getByTestId("nav-examiner").getAttribute("tabindex")).toBe("-1");
 
     // Bottom utility links remain directly visible
@@ -78,11 +81,11 @@ describe("AppSidebar UX-11 editorial hierarchy", () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTestId("nav-pain").getAttribute("tabindex")).toBeNull();
+    expect(screen.getByTestId("nav-debt").getAttribute("tabindex")).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("nav-pain").getAttribute("tabindex")).toBe("-1");
+    expect(screen.getByTestId("nav-debt").getAttribute("tabindex")).toBe("-1");
   });
 
   it("auto-expands the containing group on nested routes and shows a quiet orientation dot if manually collapsed", () => {
@@ -99,11 +102,11 @@ describe("AppSidebar UX-11 editorial hierarchy", () => {
     expect(screen.getByTestId("nav-group-explore-active-indicator")).toBeTruthy();
   });
 
-  it("auto-expands the Technical group when visiting /examiner", () => {
+  it("auto-expands the same group when visiting /examiner", () => {
     renderSidebar("/examiner");
 
-    const techToggle = screen.getByTestId("nav-group-technical-toggle");
-    expect(techToggle.getAttribute("aria-expanded")).toBe("true");
+    const exploreToggle = screen.getByTestId("nav-group-explore-toggle");
+    expect(exploreToggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("nav-examiner").getAttribute("aria-current")).toBe("page");
   });
 });

@@ -15,17 +15,23 @@
  * side by side — extra room becomes more columns, never a longer line.
  */
 import React, { useState, useEffect, useCallback } from "react";
+import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
 import { Button } from "../../components/ui/button.js";
 import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-details.js";
-import { RefreshCw, CircleCheck, CircleAlert, CircleDashed } from "lucide-react";
+import { RefreshCw, CircleDashed } from "lucide-react";
 import { fetchIngestionHealth, patchFeatureFlag } from "../../api.js";
 import { PainFlowStatusPanel } from "./PainFlowStatusPanel.js";
 import { PrincipleUsagePanel } from "./PrincipleUsagePanel.js";
+import { DatasetHealth } from './DatasetHealth.js';
 import { HostChainPanel } from "./HostChainPanel.js";
+import { StatusChip, SummaryLine } from "./ingestion-parts.js";
+import { IngestionAcrossWorkspaces } from "./IngestionAcrossWorkspaces.js";
+import { RequiresTarget } from "../../components/scope/requires-target.js";
+import { useShellScope } from "../../utils/scope-read.js";
 import { formatDate } from "../../utils/format-date.js";
 import { useConsoleTargetState } from "../../utils/console-target-store.js";
 import type {
@@ -46,29 +52,6 @@ import {
 
 type HostRow = IngestionMonitoredHostData | IngestionNotWiredHostData;
 type HostKey = "codex" | "workbuddy" | "openclaw";
-
-function StatusChip({ state }: { state: 'ENABLED' | 'DISABLED' | 'UNKNOWN' }) {
-  const { t } = useTranslation();
-  // Semantic theme tokens only (EP-13): text-gov = success accent, text-amber
-  // = the project warning token (same as DebtPage), text-ink-3 = muted.
-  const cls = state === 'ENABLED' ? 'text-gov' : state === 'DISABLED' ? 'text-ink-3' : 'text-amber';
-  const Icon = state === 'ENABLED' ? CircleCheck : state === 'DISABLED' ? CircleDashed : CircleAlert;
-  return (
-    <span className={`inline-flex items-center gap-1 text-sm ${cls}`}>
-      <Icon size={14} aria-hidden />
-      {t(`pages.ingestionStatus.flag.${state}`)}
-    </span>
-  );
-}
-
-function SummaryLine({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="text-sm">
-      <span className="text-ink-3 block">{label}</span>
-      <span className="text-ink-1 break-all">{value}</span>
-    </div>
-  );
-}
 
 /** One amber reading-path line: localized sentence, raw kept for the fold. */
 function AttentionLine({ label, presented }: { label: string; presented: PresentedText }) {
@@ -373,7 +356,28 @@ function NotWiredHostCard({ host, row }: { host: HostKey; row: IngestionNotWired
   );
 }
 
+/**
+ * 「采集健康」 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1 / §3.2 / §4.2):
+ * in the all-hosts scope it is the scope's overview — one card per workspace,
+ * each that workspace's own three-host health. It is one workspace's own full
+ * page when the shell views one workspace, or when a link names one
+ * (`?workspaceRef=`): the page then views it, and its own unaddressed reads
+ * reach it.
+ */
 export function IngestionStatusPage() {
+  // The scope the SHELL is in: the workspace this page itself is viewing must
+  // not turn it back into the overview, nor keep it in the one-workspace page.
+  const shell = useShellScope();
+  const named = new URLSearchParams(useLocation().search).get("workspaceRef");
+  if (shell.kind === "all" && named === null) return <IngestionAcrossWorkspaces />;
+  return (
+    <RequiresTarget key={named ?? "selected"}>
+      <BoundIngestion />
+    </RequiresTarget>
+  );
+}
+
+function BoundIngestion() {
   const { target, choiceRequested } = useConsoleTargetState();
   if (choiceRequested) return null;
   // A new verified target is a new page, including the data and controls
@@ -395,6 +399,7 @@ function IngestionOfOneWorkspace() {
   const load = useCallback(async (forceRefresh = false) => {
     if (!mounted.current) return;
     setLoading(true);
+    if (forceRefresh) setPerceptionRefresh(v => v + 1);
     const response = await fetchIngestionHealth(forceRefresh);
     if (!mounted.current) return;
     setResult(response.success ? response.data : null);
@@ -424,6 +429,7 @@ function IngestionOfOneWorkspace() {
         </Button>
       </div>
       <div className="my-4">
+        <DatasetHealth key={perceptionRefresh} />
         <PainFlowStatusPanel showFlowSummary refreshVersion={perceptionRefresh} />
       </div>
       <div className="my-4">
@@ -452,9 +458,8 @@ function IngestionOfOneWorkspace() {
             const row = result.ingestion?.[host];
             if (row === undefined) return null;
             return row.status === 'monitored'
-              ? <MonitoredHostCard key={host} host={host} row={row} onChanged={async () => {
+              ? <MonitoredHostCard key={`${host}:${perceptionRefresh}`} host={host} row={row} onChanged={async () => {
                 if (!mounted.current) return;
-                setPerceptionRefresh((version) => version + 1);
                 await load(true);
               }} />
               : <div key={host} className="lg:col-span-2"><NotWiredHostCard host={host} row={row} /></div>;

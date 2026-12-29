@@ -1524,7 +1524,11 @@ export const REASON_CLI_MAX = 500; // pain-record.ts MAX_REASON_LENGTH — hard 
  *     host attribution on this path, so --host is omitted regardless of
  *     host_kind and the basis is recorded.
  */
+import { nativeHostArgs } from '../../../../scripts/dev/pd-lab/native-lineage.mjs';
+
 export function decideHostArg(painEvent) {
+  const native = nativeHostArgs(painEvent);
+  if (native) return { hostArg: native, decision: { basis: 'verified native session lineage', applicable: true, failClosed: false } };
   const kind = typeof painEvent?.host_kind === 'string' ? painEvent.host_kind.trim().toLowerCase() : '';
   const hasSession = typeof painEvent?.session_id === 'string' && painEvent.session_id !== '';
   if (hasSession && kind === 'openclaw') {
@@ -1587,6 +1591,7 @@ export function buildIngressArgs(painEvent) {
     reason, source: String(painEvent.source ?? 'manual'), score: typeof painEvent.score === 'number' ? painEvent.score : null,
     session_id: typeof painEvent.session_id === 'string' ? painEvent.session_id : null,
     host: decision.applicable && hostArg[1] ? hostArg[1] : null,
+    ...(hostArg.length > 2 ? {nativeArgs: hostArg} : {}),
   }));
   const evidence = {
     ingressMode: typeof painEvent.session_id === 'string' && painEvent.session_id !== '' ? 'bound' : 'unbound',

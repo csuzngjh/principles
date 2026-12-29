@@ -64,12 +64,14 @@ function isoOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/** Shared trajectory read feeding the host-independent stages. */
+/** Scope each observation and admission to the selected host. */
 interface TrajectoryCounts {
   readonly toolTotal: number;
   readonly toolUnordered: number;
   readonly lastToolAt: string | null;
   readonly stage2Pending: number;
+  readonly lastHookAt: string | null;
+  readonly lastDetectionAt: string | null;
   readonly stage2LastAt: string | null;
   readonly readable: boolean;
   readonly reason: string;
@@ -84,10 +86,10 @@ interface StateDbCounts {
 }
 
 function unreadableTrajectory(reason: string): TrajectoryCounts {
-  return { toolTotal: 0, toolUnordered: 0, lastToolAt: null, stage2Pending: 0, stage2LastAt: null, readable: false, reason };
+  return { toolTotal: 0, toolUnordered: 0, lastToolAt: null, stage2Pending: 0, stage2LastAt: null, lastHookAt: null, lastDetectionAt: null, readable: false, reason };
 }
 
-function readTrajectoryCounts(workspaceDir: string): TrajectoryCounts {
+function readTrajectoryCounts(workspaceDir: string, host: HostChainHostKind): TrajectoryCounts {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) return unreadableTrajectory('trajectory_db_missing');
   let db: Database.Database | null = null;
@@ -100,16 +102,20 @@ function readTrajectoryCounts(workspaceDir: string): TrajectoryCounts {
       .prepare(`SELECT COUNT(*) AS n,
           SUM(CASE WHEN source_order IS NULL THEN 1 ELSE 0 END) AS unordered,
           MAX(observed_at) AS last_at
-        FROM governance_observations WHERE kind = 'tool_call' AND retention_class IN ('operational', 'promoted')`)
-      .get();
+        FROM governance_observations WHERE host_kind = ? AND kind = 'tool_call' AND retention_class IN ('operational', 'promoted')`)
+      .get(host);
+    const hook: unknown = db.prepare("SELECT MAX(observed_at) AS at FROM governance_observations WHERE host_kind = ? AND source = 'live_hook' AND retention_class IN ('operational','promoted')").get(host);
+    const detected: unknown = db.prepare('SELECT MAX(created_at) AS at FROM governance_signal_admissions WHERE host_kind = ?').get(host);
     const stage2: unknown = db
       .prepare(`SELECT COUNT(*) AS n, MAX(COALESCE(updated_at, created_at)) AS last_at
-        FROM governance_signal_admissions WHERE decision = 'pending_llm_review'`)
-      .get();
+        FROM governance_signal_admissions WHERE host_kind = ? AND decision = 'pending_llm_review'`)
+      .get(host);
     return {
       toolTotal: isRecord(tools) ? countOf(tools.n) : 0,
       toolUnordered: isRecord(tools) ? countOf(tools.unordered) : 0,
       lastToolAt: isRecord(tools) ? isoOrNull(tools.last_at) : null,
+      lastHookAt: isRecord(hook) ? isoOrNull(hook.at) : null,
+      lastDetectionAt: isRecord(detected) ? isoOrNull(detected.at) : null,
       stage2Pending: isRecord(stage2) ? countOf(stage2.n) : 0,
       stage2LastAt: isRecord(stage2) ? isoOrNull(stage2.last_at) : null,
       readable: true,
@@ -233,7 +239,7 @@ function ingestionRow(host: HostChainHostKind, ingestion: IngestionHealthResult)
   return { monitored: row, notWired: null, unknown: false };
 }
 
-function flagOf(row: Record<string, unknown>, key: 'hostFlag' | 'ingestionFlag'): { state: 'ENABLED' | 'DISABLED' | 'UNKNOWN'; source: string } {
+function flagOf(row: Record<string, unknown>, key: 'hostFlag' | 'ingestionFlag' | 'liveKeywordFlag'): { state: 'ENABLED' | 'DISABLED' | 'UNKNOWN'; source: string } {
   const flag: unknown = row[key];
   if (!isRecord(flag)) return { state: 'UNKNOWN', source: 'unknown' };
   const raw: unknown = flag.state;
@@ -256,11 +262,13 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
     stages.push(stage('binding', 'not_found', { reasonCode: `not_wired:${row.notWired.reason}`, nextActionCode: 'wire_host', evidenceRef: 'pd-health:not_wired', blocking: true }));
     stages.push(stage('plugin', 'not_found', { reasonCode: `not_wired:${row.notWired.reason}`, nextActionCode: row.notWired.nextAction, blocking: true }));
   } else if (isRecord(row.monitored)) {
-    const generatedAt = sources.ingestion.status === 'ok' ? sources.ingestion.snapshot.generatedAt : null;
-    stages.push(stage('binding', 'observed', { lastSuccessAt: generatedAt, evidenceRef: 'pd-health:monitored' }));
+    stages.push(stage('binding', 'observed', { evidenceRef: 'pd-health:monitored' }));
     const hostFlag = flagOf(row.monitored, 'hostFlag');
     if (hostFlag.state === 'ENABLED') {
-      stages.push(stage('plugin', 'observed', { lastSuccessAt: generatedAt, evidenceRef: `hostFlag:${hostFlag.source}` }));
+      const last = sources.trajectory.lastHookAt;
+      stages.push(last === null
+        ? stage('plugin', 'not_found', { evidenceRef: 'hostFlag:enabled', unverifiedHint: 'no_native_hook' })
+        : stage('plugin', 'observed', { lastSuccessAt: last, evidenceRef: 'governance_observations:live_hook' }));
     } else if (hostFlag.state === 'DISABLED') {
       stages.push(stage('plugin', 'observed', { evidenceRef: `hostFlag:${hostFlag.source}`, reasonCode: 'host_flag_disabled', nextActionCode: 'enable_host_integration', blocking: true }));
     } else {
@@ -315,12 +323,21 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
   } else if (detection.state === 'DISABLED') {
     stages.push(stage('detection', 'observed', { evidenceRef: `ingestionFlag:${detection.source}`, reasonCode: 'ingestion_flag_disabled', nextActionCode: 'enable_ingestion', blocking: true }));
   } else {
-    const queue = sources.flow.metrics.signalQueuePending;
-    const backlog = queue.status === 'known' && queue.value !== null && queue.value > 0 ? queue.value : 0;
-    stages.push(stage('detection', 'observed', {
-      evidenceRef: `ingestionFlag:${detection.source}`,
-      ...(backlog > 0 ? { reasonCode: 'detection_queue_backlog', nextActionCode: 'run_signal_confirmation_cycle', blocking: true, unverifiedHint: `${backlog} pending confirmations` } : {}),
-    }));
+    const live = host === 'workbuddy' && row.monitored !== null ? flagOf(row.monitored, 'liveKeywordFlag') : null;
+    if (live !== null && live.state !== 'ENABLED') {
+      stages.push(stage('detection', live.state === 'UNKNOWN' ? 'unreadable' : 'not_found', {
+        reasonCode: live.state === 'UNKNOWN' ? 'live_keyword_unknown' : 'live_keyword_disabled',
+        nextActionCode: live.state === 'UNKNOWN' ? 'run_pd_health' : 'enable_live_keyword', blocking: true,
+        evidenceRef: `liveKeywordFlag:${live.source}`,
+      }));
+    } else if (!sources.trajectory.readable) {
+      stages.push(stage('detection', 'unreadable', { reasonCode: sources.trajectory.reason, nextActionCode: 'check_trajectory_store' }));
+    } else {
+      const last = sources.trajectory.lastDetectionAt;
+      stages.push(stage('detection', last === null ? 'not_found' : 'observed', {
+        evidenceRef: 'governance_signal_admissions:last', lastSuccessAt: last,
+      }));
+    }
   }
 
   // ── 7. 待补证 — per-host split exists (awaitingEvidenceByHost) ──
@@ -339,7 +356,7 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
   if (!sources.trajectory.readable) {
     stages.push(stage('stage2', 'unreadable', { reasonCode: sources.trajectory.reason, nextActionCode: 'check_trajectory_store' }));
   } else {
-    stages.push(stage('stage2', 'observed', {
+    stages.push(stage('stage2', sources.trajectory.stage2Pending > 0 ? 'observed' : 'not_found', {
       lastSuccessAt: sources.trajectory.stage2LastAt,
       evidenceRef: `pending_llm_review:${sources.trajectory.stage2Pending}`,
       ...(sources.trajectory.stage2Pending > 0 ? { reasonCode: 'stage2_backlog', nextActionCode: 'run_worker_cycle', blocking: true } : {}),
@@ -449,18 +466,17 @@ export async function computeHostChainHealth(input: ComputeHostChainInput): Prom
   const now = input.now ?? new Date();
   const { workspaceDir } = input;
   const ingestion = input.ingestion ?? await new IngestionHealthModel(workspaceDir).collect();
-  const sources: ChainSources = {
+  const sources = {
     ingestion,
     usage: computePrincipleUsage(workspaceDir, now),
     flow: computeIngestionFlowStatus(workspaceDir, now),
     admission: readGovernanceAdmissionCounts({ workspaceDir, now }),
-    trajectory: readTrajectoryCounts(workspaceDir),
     stateCounts: readStateDbCounts(workspaceDir),
     workspaceDir,
     now,
   };
 
   const chains = {} as Record<HostChainHostKind, HostChain>;
-  for (const host of HOST_CHAIN_HOSTS) chains[host] = buildHostChain(host, sources);
+  for (const host of HOST_CHAIN_HOSTS) chains[host] = buildHostChain(host, { ...sources, trajectory: readTrajectoryCounts(workspaceDir, host) });
   return { schemaVersion: 'pd.hostChain.v1', generatedAt: now.toISOString(), chains };
 }

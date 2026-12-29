@@ -167,6 +167,23 @@ function invalid(reason: string): ForwardObservationAuthorizationInspection {
   return { ok: false, mode: 'invalid', reason };
 }
 
+function checkLocalWorkspaceSafety(workspaceDir: string): string | null {
+  const stateDir = path.join(workspaceDir, '.state');
+  if (fs.existsSync(stateDir) && !directoryInsideWorkspace(workspaceDir, stateDir)) {
+    return 'state_dir_not_canonical_inside_workspace';
+  }
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  try {
+    const dbEntry = fs.lstatSync(dbPath);
+    if (dbEntry.isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) {
+      return 'trajectory_db_not_regular_nonlink_inside_workspace';
+    }
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== 'ENOENT') return 'trajectory_db_stat_failed';
+  }
+  return null;
+}
+
 function inspectParsedAuthorization(parsed: Record<string, unknown>, workspaceDir: string, hostKind?: string): ForwardObservationAuthorizationInspection {
   if (parsed.withdrawn === true || parsed.withdrawnAt !== undefined) return { ok: false, mode: 'disabled', reason: 'authorization_withdrawn' };
   if (parsed.schema !== FORWARD_AUTHORIZATION_SCHEMA) return invalid('schema_mismatch');
@@ -175,6 +192,8 @@ function inspectParsedAuthorization(parsed: Record<string, unknown>, workspaceDi
   const expiresAtMs = Date.parse(parsed.expiresAt);
   if (expiresAtMs <= Date.now()) {
     if (parsed.synthetic === false) {
+      const safetyError = checkLocalWorkspaceSafety(workspaceDir);
+      if (safetyError !== null) return invalid(safetyError);
       return { ok: true, mode: 'local_owner_default', reason: 'expired_pilot_fallback_local_owner' };
     }
     return invalid('authorization_expired');
@@ -245,21 +264,27 @@ function readAuthorizationFile(workspaceDir: string): { status: 'absent' } | { s
   }
 }
 
-function checkLocalWorkspaceSafety(workspaceDir: string): string | null {
-  const stateDir = path.join(workspaceDir, '.state');
-  if (fs.existsSync(stateDir) && !directoryInsideWorkspace(workspaceDir, stateDir)) {
-    return 'state_dir_not_canonical_inside_workspace';
-  }
-  const dbPath = resolveTrajectoryDbPath(workspaceDir);
-  try {
-    const dbEntry = fs.lstatSync(dbPath);
-    if (dbEntry.isSymbolicLink() || !regularNonLink(dbPath) || !pathInside(workspaceDir, dbPath)) {
-      return 'trajectory_db_not_regular_nonlink_inside_workspace';
+// The pause marker is shared by the console and all host processes. Never
+// mutate the grant, delete evidence, or report a process override as resumed.
+export function localObservationPause(workspaceDir: string, paused?: boolean): {
+  paused: boolean; overridden: boolean; writable: boolean;
+} {
+  const dir = path.join(workspaceDir, '.state');
+  const marker = path.join(dir, FORWARD_OBSERVATION_DISABLED_MARKER);
+  const overridden = process.env[FORWARD_OBSERVATION_DISABLED_ENV] === '1';
+  const writable = !overridden && directoryInsideWorkspace(workspaceDir, dir) && !checkLocalWorkspaceSafety(workspaceDir);
+  if (paused !== undefined && !writable) throw new Error('local_observation_control_unavailable');
+  const present = (): boolean => {
+    const entry = fs.lstatSync(marker, { throwIfNoEntry: false });
+    if (!entry) return false;
+    if (entry.isSymbolicLink() || !regularNonLink(marker) || !pathInside(workspaceDir, marker)) {
+      throw new Error('unsafe_pause_marker');
     }
-  } catch (error) {
-    if ((error as { code?: unknown }).code !== 'ENOENT') return 'trajectory_db_stat_failed';
-  }
-  return null;
+    return true;
+  };
+  if (paused === true && !present()) fs.writeFileSync(marker, 'paused\n', {flag:'wx', mode:0o600});
+  if (paused === false && present()) fs.unlinkSync(marker);
+  return {paused: overridden || present(), overridden, writable};
 }
 
 export function inspectForwardObservationAuthorization(workspaceDir: string, hostKind?: string): ForwardObservationAuthorizationInspection {
@@ -290,7 +315,9 @@ function readValidForwardObservationAuthorization(workspaceDir: string, hostKind
   try {
     const loaded = readAuthorizationFile(workspaceDir);
     if (loaded.status !== 'present') return null;
-    return inspectParsedAuthorization(loaded.parsed, workspaceDir, hostKind).ok ? loaded.parsed : null;
+    const inspected = inspectForwardObservationAuthorization(workspaceDir, hostKind);
+    if (!inspected.ok || inspected.generationDigest !== loaded.generationDigest) return null;
+    return inspected.mode === 'real_pilot' || inspected.mode === 'synthetic_fixture' ? loaded.parsed : null;
   } catch {
     return null;
   }

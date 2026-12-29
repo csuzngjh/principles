@@ -20,6 +20,7 @@
  */
 
 import * as fs from 'node:fs';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import {
   SqliteConnection,
   SqliteIntentDecisionStore,
@@ -112,7 +113,7 @@ export class IntentDecisionModel {
 
   async getById(id: string): Promise<IntentDecisionRecord | null> {
     if (!stateDbExists(this.workspaceDir)) return null;
-    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteIntentDecisionStore(connection);
       return await store.getById(id);
@@ -126,7 +127,7 @@ export class IntentDecisionModel {
 
   async listByPainId(painId: string): Promise<IntentDecisionRecord[]> {
     if (!stateDbExists(this.workspaceDir)) return [];
-    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteIntentDecisionStore(connection);
       return await store.listByPainId(painId);
@@ -140,7 +141,7 @@ export class IntentDecisionModel {
 
   async listByTaskId(taskId: string): Promise<IntentDecisionRecord[]> {
     if (!stateDbExists(this.workspaceDir)) return [];
-    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteIntentDecisionStore(connection);
       return await store.listByTaskId(taskId);
@@ -154,7 +155,7 @@ export class IntentDecisionModel {
 
   async getSummary(): Promise<IntentDecisionSummary> {
     if (!stateDbExists(this.workspaceDir)) return emptySummary();
-    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteIntentDecisionStore(connection);
       return await store.getSummary();

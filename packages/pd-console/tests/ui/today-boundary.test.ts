@@ -22,6 +22,7 @@ const { newItem, tStub, i18nStub } = vi.hoisted(() => {
       kind: 'approval' as const,
       title: '新到的一条',
       createdAt,
+      source: null,
       approval: {
         group: { principleId: 'principle-new', principleTitle: '新到的一条', status: 'pending', records: [record] },
         record,
@@ -42,6 +43,9 @@ const { newItem, tStub, i18nStub } = vi.hoisted(() => {
 vi.mock('../../src/ui/pages/review/review-data.js', () => ({
   loadReviewData: vi.fn(async () => ({
     items: [newItem],
+    approvalsOf: () => undefined,
+    readFailed: false,
+    unread: null,
     unavailable: [],
     statusNotices: [],
     fatal: null,

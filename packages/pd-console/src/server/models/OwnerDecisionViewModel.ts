@@ -18,6 +18,7 @@
 /* eslint-disable @typescript-eslint/no-use-before-define -- helpers declared after the class, matching codebase convention */
 /* eslint-disable @typescript-eslint/class-methods-use-this -- lifecycle-style methods; kept on the model for cohesion */
 import * as fs from 'node:fs';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '@principles/core/runtime';
 import {
   GovernanceProjectionCollector,
@@ -621,7 +622,7 @@ export class OwnerDecisionViewModel {
         ledgerUnavailableReason: 'state.db not found',
       };
     }
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const db = conn.getDb();
       // One injected handle for the shared 4-table read + the extra sources.
