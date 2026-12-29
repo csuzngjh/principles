@@ -255,10 +255,10 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
   } else if (row.notWired !== null) {
     stages.push(stage('binding', 'not_found', { reasonCode: `not_wired:${row.notWired.reason}`, nextActionCode: 'wire_host', evidenceRef: 'pd-health:not_wired', blocking: true }));
     stages.push(stage('plugin', 'not_found', { reasonCode: `not_wired:${row.notWired.reason}`, nextActionCode: row.notWired.nextAction, blocking: true }));
-  } else {
+  } else if (isRecord(row.monitored)) {
     const generatedAt = sources.ingestion.status === 'ok' ? sources.ingestion.snapshot.generatedAt : null;
     stages.push(stage('binding', 'observed', { lastSuccessAt: generatedAt, evidenceRef: 'pd-health:monitored' }));
-    const hostFlag = flagOf(row.monitored as Record<string, unknown>, 'hostFlag');
+    const hostFlag = flagOf(row.monitored, 'hostFlag');
     if (hostFlag.state === 'ENABLED') {
       stages.push(stage('plugin', 'observed', { lastSuccessAt: generatedAt, evidenceRef: `hostFlag:${hostFlag.source}` }));
     } else if (hostFlag.state === 'DISABLED') {
@@ -266,6 +266,12 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
     } else {
       stages.push(stage('plugin', 'unreadable', { reasonCode: 'host_flag_unknown', nextActionCode: 'run_pd_health' }));
     }
+  } else {
+    // Unreachable by construction — ingestionRow only sets `monitored` to an
+    // isRecord-validated record. Fail closed instead of an `as` cast (ERR-001,
+    // check-runtime-contract).
+    stages.push(stage('binding', 'unreadable', { reasonCode: 'host_row_unreadable', nextActionCode: 'run_pd_health', evidenceRef: 'pd-health:unknown' }));
+    stages.push(stage('plugin', 'unreadable', { reasonCode: 'host_row_unreadable', nextActionCode: 'run_pd_health' }));
   }
 
   // ── 3. 用户消息 / 4. 助手回复 — principle-usage facts ──
