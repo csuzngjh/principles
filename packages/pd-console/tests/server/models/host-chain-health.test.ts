@@ -96,6 +96,7 @@ function monitoredRow(overrides: Record<string, unknown> = {}): Record<string, u
     status: 'monitored',
     hostFlag: { state: 'ENABLED', source: 'config.yaml' },
     ingestionFlag: { state: 'ENABLED', source: 'config.yaml' },
+    liveKeywordFlag: { state: 'ENABLED', source: 'config.yaml' },
     consent: { state: 'granted_v3' },
     checkpoints: CHECKPOINTS,
     liveOnly: { sessions: [], truncated: false },
@@ -202,6 +203,87 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
     }
   });
 
+  it('does not attribute another host’s tools, waits or pending classifier jobs to this host', async () => {
+    const workspaceDir = createWorkspace();
+    const db = createTrajectoryDb(workspaceDir);
+    const earlier = '2026-12-29T09:00:00.000Z';
+    const later = '2026-12-29T10:00:00.000Z';
+    seedObservation(db, 'codex', 'tool_call', null, earlier, 1);
+    seedObservation(db, 'workbuddy', 'tool_call', 7, later, 2);
+    seedAdmission(db, 'codex', 'pending_llm_review', later, 3);
+    seedAdmission(db, 'workbuddy', 'resolved_none', earlier, 4);
+    seedAdmission(db, 'codex', 'awaiting_evidence', earlier, 5);
+    seedAdmission(db, 'workbuddy', 'awaiting_evidence', later, 6);
+    db.close();
+    createStateDb(workspaceDir);
+    const chains = await chainOf(workspaceDir);
+    const get = (host: keyof typeof chains, id: string) => chains[host].stages.find((s) => s.id === id);
+    expect(get('codex', 'tools_and_order')).toMatchObject({ evidenceRef: 'tool_calls:1', blocking: true, lastSuccessAt: null });
+    expect(get('workbuddy', 'tools_and_order')).toMatchObject({ evidenceRef: 'tool_calls:1', blocking: false, lastSuccessAt: later });
+    expect(get('openclaw', 'tools_and_order')).toMatchObject({ state: 'not_found', evidenceRef: 'tool_calls:0' });
+    expect(get('codex', 'stage2')).toMatchObject({ evidenceRef: 'pending_llm_review:1', blocking: true, lastSuccessAt: null });
+    expect(get('workbuddy', 'stage2')).toMatchObject({ evidenceRef: 'pending_llm_review:0', blocking: false, lastSuccessAt: null });
+    expect(get('openclaw', 'stage2')).toMatchObject({ evidenceRef: 'pending_llm_review:0', blocking: false });
+    expect(get('codex', 'awaiting_evidence')).toMatchObject({ evidenceRef: 'awaits:1', lastSuccessAt: null });
+    expect(get('codex', 'awaiting_evidence')?.unverifiedHint).toContain(earlier);
+    expect(get('workbuddy', 'awaiting_evidence')).toMatchObject({ evidenceRef: 'awaits:1', lastSuccessAt: null });
+    expect(get('workbuddy', 'awaiting_evidence')?.unverifiedHint).toContain(later);
+    expect(get('workbuddy', 'awaiting_evidence')?.unverifiedHint).not.toContain(earlier);
+  });
+
+  it('normal OpenClaw native observations coexist with uncollected transcript checkpoints and its own queue', async () => {
+    const workspaceDir = createWorkspace();
+    const db = createTrajectoryDb(workspaceDir);
+    db.prepare("INSERT INTO tool_calls(session_id,tool_name,outcome,params_json,created_at,host_kind,tool_use_id,turn_id) VALUES ('oc','Read','success','{}',?,'openclaw','tool1','turn1')").run(AT);
+    db.prepare("INSERT INTO user_turns(session_id,turn_index,created_at) VALUES ('oc',0,?)").run(AT);
+    db.prepare("INSERT INTO signal_confirmations(id,session_id,user_turn_rowid,occurrence_id,excerpt,terms_json,suggested_type,created_at) VALUES ('sig','oc',1,'occ','ordinary correction','[]','correction',?)").run(AT);
+    db.close();
+    createStateDb(workspaceDir);
+    const chains = await chainOf(workspaceDir, healthOf({
+      codex: monitoredRow(),
+      workbuddy: monitoredRow({ liveKeywordFlag: { state: 'DISABLED', source: 'user_config' } }),
+      openclaw: { status: 'not_wired', reason: 'conversation checkpoints are not collected for this host', nextAction: 'No action needed' },
+    }));
+    const get = (host: keyof typeof chains, id: string) => chains[host].stages.find((s) => s.id === id);
+    expect(get('openclaw', 'binding')).toMatchObject({ blocking: false, lastSuccessAt: null });
+    expect(get('openclaw', 'plugin')).toMatchObject({ blocking: false, lastSuccessAt: null });
+    expect(get('openclaw', 'user_messages')).toMatchObject({ state: 'observed' });
+    expect(get('openclaw', 'tools_and_order')).toMatchObject({ state: 'observed', evidenceRef: 'tool_calls:1', blocking: false, lastSuccessAt: null });
+    expect(get('openclaw', 'tools_and_order')?.unverifiedHint).toBeDefined();
+    expect(get('openclaw', 'detection')).toMatchObject({ reasonCode: 'detection_queue_backlog', blocking: true });
+    expect(get('codex', 'detection')).toMatchObject({ blocking: false });
+    expect(get('workbuddy', 'detection')).toMatchObject({ reasonCode: 'live_keyword_flag_disabled', evidenceRef: 'liveKeywordFlag:user_config', blocking: true });
+  });
+
+  it('old CLI without a WorkBuddy recognition field does not claim its recognition is enabled', async () => {
+    const workspaceDir = createWorkspace();
+    createTrajectoryDb(workspaceDir).close();
+    createStateDb(workspaceDir);
+    const row = monitoredRow();
+    delete row.liveKeywordFlag;
+    const chains = await chainOf(workspaceDir, healthOf({ codex: monitoredRow(), workbuddy: row, openclaw: monitoredRow() }));
+    expect(chains.workbuddy.stages.find((s) => s.id === 'detection')).toMatchObject({ state: 'not_collected', reasonCode: 'live_keyword_flag_unknown' });
+  });
+
+  it('the read model does not converge schema; one missing table does not hide unrelated tools', async () => {
+    const workspaceDir = createWorkspace();
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    applyTrajectorySchemaBase(db);
+    ensureGovernanceSchema(db);
+    seedObservation(db, 'codex', 'tool_call', 7, AT, 1);
+    const schema = () => db.prepare("SELECT name,sql FROM sqlite_master ORDER BY name").all();
+    const before = schema();
+    try {
+      createStateDb(workspaceDir);
+      const chains = await chainOf(workspaceDir);
+      expect(schema()).toEqual(before);
+      expect(chains.codex.stages.find((s) => s.id === 'tools_and_order')).toMatchObject({ state: 'observed', evidenceRef: 'tool_calls:1' });
+      expect(chains.codex.stages.find((s) => s.id === 'stage2')).toMatchObject({ state: 'unreadable', blocking: true });
+    } finally { db.close(); }
+  });
+
   it('not_wired host: binding is the first breakpoint with the CLI authority\'s own nextAction', async () => {
     const workspaceDir = createWorkspace();
     createTrajectoryDb(workspaceDir).close();
@@ -212,7 +294,7 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
       openclaw: monitoredRow(),
     }));
     const chain = chains.workbuddy;
-    expect(chain.stages[chain.firstBreakpoint ?? -1]).toMatchObject({ id: 'binding', reasonCode: 'not_wired:no_binding', nextActionCode: 'wire_host' });
+    expect(chain.stages[chain.firstBreakpoint ?? -1]).toMatchObject({ id: 'binding', reasonCode: 'not_wired:no_binding', nextActionCode: 'run_pd_setup' });
   });
 
   it('unknown health collection: binding+plugin degrade honestly, later store-backed stages keep their own facts', async () => {

@@ -67,6 +67,10 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function hostIdentity(host: string, identity: string): string {
+  return JSON.stringify([host, identity]);
+}
+
 function num(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 }
@@ -142,18 +146,21 @@ function assemble(input: AssembleInput): HandoffSnapshot {
     .all() as unknown;
 
   // 2. Admission markers (index by canonical pain).
-  const admissions = new Map<string, { logicalObservationKey: string; admittedAt: string }>();
+  const admissions = new Map<string, { logicalObservationKey: string; admittedAt: string; hostKind: string; rolloutIdentity: string; rootSessionId: string }>();
   if (tableExists(trajectory, 'governance_signal_admissions')) {
     const rows: unknown = trajectory
-      .prepare("SELECT canonical_pain_id, logical_observation_key, updated_at, created_at FROM governance_signal_admissions WHERE decision = 'admitted' AND canonical_pain_id IS NOT NULL")
+      .prepare("SELECT canonical_pain_id, logical_observation_key, host_kind, rollout_identity, root_session_id, updated_at, created_at FROM governance_signal_admissions WHERE decision = 'admitted' AND canonical_pain_id IS NOT NULL")
       .all();
     if (Array.isArray(rows)) {
       for (const row of rows) {
         if (!isRecord(row)) continue;
         const painId = str(row.canonical_pain_id);
         const key = str(row.logical_observation_key);
-        if (painId === null || key === null) continue;
-        admissions.set(painId, { logicalObservationKey: key, admittedAt: str(row.updated_at) ?? str(row.created_at) ?? '' });
+        const hostKind = str(row.host_kind);
+        const rolloutIdentity = str(row.rollout_identity);
+        const rootSessionId = str(row.root_session_id);
+        if (painId === null || key === null || hostKind === null || rolloutIdentity === null || rootSessionId === null) continue;
+        admissions.set(painId, { logicalObservationKey: key, admittedAt: str(row.updated_at) ?? str(row.created_at) ?? '', hostKind, rolloutIdentity, rootSessionId });
       }
     }
   }
@@ -163,37 +170,23 @@ function assemble(input: AssembleInput): HandoffSnapshot {
   const provenance = new Map<string, { rolloutIdentity: string; ordered: number; unordered: number; testMarked: boolean }>();
   if (tableExists(trajectory, 'governance_observations')) {
     const rows: unknown = trajectory
-      .prepare(`SELECT rollout_identity,
+      .prepare(`SELECT host_kind, rollout_identity,
           SUM(CASE WHEN source_order IS NULL THEN 0 ELSE 1 END) AS ordered_n,
           SUM(CASE WHEN source_order IS NULL THEN 1 ELSE 0 END) AS unordered_n,
           SUM(CASE WHEN source = 'test-fixture' THEN 1 ELSE 0 END) AS test_n
-        FROM governance_observations GROUP BY rollout_identity`)
+        FROM governance_observations GROUP BY host_kind, rollout_identity`)
       .all();
     if (Array.isArray(rows)) {
       for (const row of rows) {
         if (!isRecord(row)) continue;
         const rollout = str(row.rollout_identity);
-        if (rollout === null) continue;
-        provenance.set(rollout, { rolloutIdentity: rollout, ordered: num(row.ordered_n), unordered: num(row.unordered_n), testMarked: num(row.test_n) > 0 });
+        const host = str(row.host_kind);
+        if (rollout === null || host === null) continue;
+        provenance.set(hostIdentity(host, rollout), { rolloutIdentity: rollout, ordered: num(row.ordered_n), unordered: num(row.unordered_n), testMarked: num(row.test_n) > 0 });
       }
     }
   }
-  const admissionRollout = new Map<string, string>();
-  if (tableExists(trajectory, 'governance_signal_admissions')) {
-    const rows: unknown = trajectory
-      .prepare('SELECT logical_observation_key, rollout_identity FROM governance_signal_admissions WHERE logical_observation_key IS NOT NULL')
-      .all();
-    if (Array.isArray(rows)) {
-      for (const row of rows) {
-        if (isRecord(row)) {
-          const key = str(row.logical_observation_key);
-          const rollout = str(row.rollout_identity);
-          if (key !== null && rollout !== null) admissionRollout.set(key, rollout);
-        }
-      }
-    }
-  }
-  const hostVersionByRollout = new Map<string, string>();
+  const hostVersionBySession = new Map<string, string>();
   if (tableExists(trajectory, 'environment_snapshots')) {
     const rows: unknown = trajectory
       .prepare(`SELECT session_id, host_kind, host_version, MAX(captured_at) AS latest
@@ -204,7 +197,8 @@ function assemble(input: AssembleInput): HandoffSnapshot {
         if (isRecord(row)) {
           const session = str(row.session_id);
           const version = str(row.host_version);
-          if (session !== null && version !== null) hostVersionByRollout.set(session, version);
+          const host = str(row.host_kind);
+          if (session !== null && version !== null && host !== null) hostVersionBySession.set(hostIdentity(host, session), version);
         }
       }
     }
@@ -228,10 +222,9 @@ function assemble(input: AssembleInput): HandoffSnapshot {
   // Task attempts live in the `runs` table (one row per attempt), not on the
   // task row — counted per task when runs exists, else honestly 0.
   const tasksByPain = new Map<string, { taskId: string; status: string; attempts: number }[]>();
-  let artifactByTask: Map<string, string> = new Map();
+  const candidatesByTask = new Map<string, { candidateId: string; artifactId: string }[]>();
   let approvalByCandidate: Map<string, string> = new Map();
   let activationByArtifact: Map<string, { activationId: string; version: number; deactivated: number }> = new Map();
-  let candidateByArtifact: Map<string, string> = new Map();
   let principleByCandidate: Map<string, string> = new Map();
   let applicationsByActivation = new Map<string, number>();
   if (state !== null) {
@@ -248,30 +241,31 @@ function assemble(input: AssembleInput): HandoffSnapshot {
       }
     }
     if (tableExists(state, 'tasks')) {
-      const rows: unknown = state.prepare('SELECT task_id, status, input_ref FROM tasks WHERE input_ref IS NOT NULL').all();
+      const rows: unknown = state.prepare('SELECT task_id, task_kind, status, input_ref FROM tasks WHERE input_ref IS NOT NULL ORDER BY created_at, task_id').all();
       if (Array.isArray(rows)) {
+        const painByDiagnosisTask = new Map<string, string>();
+        const appendTask = (painId: string, taskId: string, status: string): void => {
+          const list = tasksByPain.get(painId) ?? [];
+          list.push({ taskId, status, attempts: attemptsByTask.get(taskId) ?? 0 });
+          tasksByPain.set(painId, list);
+        };
         for (const row of rows) {
           if (!isRecord(row)) continue;
           const painId = str(row.input_ref);
           const taskId = str(row.task_id);
           if (painId === null || taskId === null) continue;
-          const list = tasksByPain.get(painId) ?? [];
-          list.push({ taskId, status: str(row.status) ?? 'unknown', attempts: attemptsByTask.get(taskId) ?? 0 });
-          tasksByPain.set(painId, list);
+          appendTask(painId, taskId, str(row.status) ?? 'unknown');
+          if (row.task_kind === 'diagnostician') painByDiagnosisTask.set(taskId, painId);
         }
-      }
-    }
-    if (tableExists(state, 'artifacts')) {
-      // The base artifacts table owns task→artifact; candidates, approvals and
-      // activations all reference the SAME artifact id (the FK target).
-      const rows: unknown = state.prepare('SELECT artifact_id, task_id FROM artifacts').all();
-      if (Array.isArray(rows)) {
-        artifactByTask = new Map();
+        // SplitDiagnosticianRunner writes all three stage tasks with input_ref
+        // pointing at the parent diagnosis task, not directly at the pain.
         for (const row of rows) {
-          if (isRecord(row)) {
-            const artifact = str(row.artifact_id);
-            const task = str(row.task_id);
-            if (artifact !== null && task !== null) artifactByTask.set(task, artifact);
+          if (!isRecord(row) || (row.task_kind !== 'diag_rootcause' && row.task_kind !== 'diag_distiller' && row.task_kind !== 'diag_router')) continue;
+          const taskId = str(row.task_id);
+          const parent = str(row.input_ref);
+          const painId = parent === null ? undefined : painByDiagnosisTask.get(parent);
+          if (taskId !== null && painId !== undefined && !(tasksByPain.get(painId) ?? []).some(task => task.taskId === taskId)) {
+            appendTask(painId, taskId, str(row.status) ?? 'unknown');
           }
         }
       }
@@ -327,16 +321,23 @@ function assemble(input: AssembleInput): HandoffSnapshot {
         }
       }
     }
-    if (tableExists(state, 'principle_candidates')) {
-      const rows: unknown = state.prepare('SELECT candidate_id, artifact_id FROM principle_candidates').all();
+    if (tableExists(state, 'principle_candidates') && tableExists(state, 'artifacts') && tableExists(state, 'runs')) {
+      // Candidate identity is authoritative; unrelated artifacts on the same
+      // task and other rounds cannot substitute for its recorded owning run.
+      const rows: unknown = state.prepare(`SELECT pc.candidate_id, pc.artifact_id, pc.task_id
+        FROM principle_candidates pc
+        JOIN artifacts a ON a.artifact_id = pc.artifact_id AND a.task_id = pc.task_id AND a.run_id = pc.source_run_id
+        JOIN runs r ON r.run_id = pc.source_run_id AND r.task_id = pc.task_id`).all();
       if (Array.isArray(rows)) {
-        candidateByArtifact = new Map();
         for (const row of rows) {
-          if (isRecord(row)) {
-            const candidate = str(row.candidate_id);
-            const artifact = str(row.artifact_id);
-            if (candidate !== null && artifact !== null) candidateByArtifact.set(artifact, candidate);
-          }
+          if (!isRecord(row)) continue;
+          const candidateId = str(row.candidate_id);
+          const artifactId = str(row.artifact_id);
+          const taskId = str(row.task_id);
+          if (candidateId === null || artifactId === null || taskId === null) continue;
+          const candidates = candidatesByTask.get(taskId) ?? [];
+          candidates.push({ candidateId, artifactId });
+          candidatesByTask.set(taskId, candidates);
         }
       }
     }
@@ -365,29 +366,37 @@ function assemble(input: AssembleInput): HandoffSnapshot {
       if (!isRecord(pain)) continue;
       const canonicalPainId = str(pain.canonical_pain_id);
       if (canonicalPainId === null) continue;
-      const admission = admissions.get(canonicalPainId) ?? null;
-      const rollout = admission !== null ? admissionRollout.get(admission.logicalObservationKey) ?? null : null;
-      const provenanceEntry = rollout !== null ? provenance.get(rollout) ?? null : null;
+      const hostKind = str(pain.host_kind) ?? 'unknown';
+      const recordedAdmission = admissions.get(canonicalPainId);
+      const admission = recordedAdmission?.hostKind === hostKind ? recordedAdmission : null;
+      const rollout = admission?.rolloutIdentity ?? null;
+      const provenanceEntry = rollout !== null ? provenance.get(hostIdentity(hostKind, rollout)) ?? null : null;
       const tasks = tasksByPain.get(canonicalPainId) ?? [];
-      const artifact = tasks.length > 0 ? artifactByTask.get(tasks[0]?.taskId ?? '') ?? null : null;
-      const candidateId = artifact !== null ? candidateByArtifact.get(artifact) ?? null : null;
+      const candidates = tasks.flatMap(task => candidatesByTask.get(task.taskId) ?? []);
+      // V1 exposes one candidate. Multiple real identities cannot be squeezed
+      // into that row truthfully, so report ambiguity instead of guessing.
+      const selected = candidates.length === 1 ? candidates[0] : undefined;
+      const artifact = selected?.artifactId ?? null;
+      const candidateId = selected?.candidateId ?? null;
       const approval = artifact !== null ? approvalByCandidate.get(artifact) ?? null : null;
       const activation = artifact !== null ? activationByArtifact.get(artifact) ?? null : null;
       const principle = candidateId !== null ? principleByCandidate.get(candidateId) ?? null : null;
       const gaps: string[] = [];
+      if (candidates.length > 1) gaps.push('candidate_ambiguous');
+      if (recordedAdmission !== undefined && admission === null) gaps.push('admission_host_mismatch');
       if (candidateId !== null && approval === null) gaps.push('approval_missing');
       if (activation !== null && principle === null) gaps.push('principle_missing');
       rows.push({
         canonicalPainId,
-        hostKind: str(pain.host_kind) ?? 'unknown',
-        hostVersion: rollout !== null ? hostVersionByRollout.get(rollout) ?? null : null,
+        hostKind,
+        hostVersion: admission !== null ? hostVersionBySession.get(hostIdentity(hostKind, admission.rootSessionId)) ?? null : null,
         trajectory: provenanceEntry === null ? null : {
           rolloutIdentity: provenanceEntry.rolloutIdentity,
           orderedObservations: provenanceEntry.ordered,
           unorderedObservations: provenanceEntry.unordered,
         },
         firstVisibleAt: str(pain.created_at) ?? generatedAt,
-        admittedCorrection: admission,
+        admittedCorrection: admission === null ? null : { logicalObservationKey: admission.logicalObservationKey, admittedAt: admission.admittedAt },
         tasks,
         candidateId,
         approvalStatus: approval,
