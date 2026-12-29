@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
 import { SettingsPage } from '../../src/ui/pages/settings/SettingsPage.js';
 import { RequiresTarget } from '../../src/ui/components/scope/requires-target.js';
@@ -46,12 +46,12 @@ const ALPHA = target(REF_A, 'alpha', ['codex']);
 /** Shared by two hosts. */
 const BETA = target(REF_B, 'beta', ['openclaw', 'workbuddy']);
 
-function installCatalog(): ConsoleCatalog {
+function installCatalog(targets: ConsoleTarget[] = [ALPHA, BETA]): ConsoleCatalog {
   const parsed = parseConsoleCatalog({
     aggregationProtocolVersion: 1, status: 'ready', sampledAt: NOW, bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
     dispatchablePrefixes: ['/api/health/ingestion', '/api/config', '/api/principles'],
     allScopeReads: [],
-    targets: [ALPHA, BETA],
+    targets,
   });
   if (parsed === null) throw new Error('fixture catalog does not parse');
   return parsed;
@@ -184,6 +184,61 @@ describe('设置 inside the all-hosts scope', () => {
     const registry = calls.find((call) => call.url === '/api/workspaces');
     expect([addressedTo(registry), scopeOf(registry)]).toEqual(['', undefined]);
     expect(screen.getByTestId('requires-target-viewing').textContent).toContain('"name":"alpha"');
+  });
+
+  it('remembers an explicit choice in the route history, revalidates it on return, and never guesses a removed target', async () => {
+    const calls = installFetch((call) => (call.url === '/api/workspaces' ? { success: true, data: [] } : undefined));
+    function Navigation(): ReactNode {
+      const navigate = useNavigate();
+      return createElement('nav', null,
+        createElement(Link, { to: '/away' }, 'Leave settings'),
+        createElement('button', { onClick: () => navigate(-1) }, 'Back'),
+        createElement(Link, { to: '/other' }, 'Other page'));
+    }
+    await act(async () => {
+      render(createElement(MemoryRouter, { initialEntries: ['/settings?tab=runtime'] },
+        createElement(LocationProbe),
+        createElement(Navigation),
+        createElement(Routes, null,
+          createElement(Route, { path: '/settings', element: createElement(RequiresTarget, null, createElement(SettingsPage)) }),
+          createElement(Route, { path: '/away', element: createElement('p', null, 'Away') }),
+          createElement(Route, { path: '/other', element: createElement(RequiresTarget, null, createElement('p', null, 'Other workspace')) }))));
+    });
+    await act(async () => { fireEvent.click(screen.getAllByTestId('requires-target-option')[1]); });
+    expect(screen.getByTestId('location').textContent).toBe(`/settings?tab=runtime&workspaceRef=${REF_B}`);
+    expect(screen.getByTestId('requires-target-viewing').getAttribute('data-workspace')).toBe(REF_B);
+    await waitFor(() => expect(calls.some((call) => call.url === '/api/config/summary' && addressedTo(call) === REF_B)).toBe(true));
+
+    await act(async () => { fireEvent.click(screen.getByText('Leave settings')); });
+    expect(screen.getByText('Away')).toBeTruthy();
+    const revised = { ...BETA, bindingRevision: 'bind_bb-v2' };
+    act(() => applyConsoleCatalog(installCatalog([ALPHA, revised])));
+    const returningAt = calls.length;
+    await act(async () => { fireEvent.click(screen.getByText('Back')); });
+    expect(screen.queryByTestId('requires-target-choice')).toBeNull();
+    expect(screen.getByTestId('requires-target-viewing').getAttribute('data-workspace')).toBe(REF_B);
+    await waitFor(() => expect(calls.slice(returningAt).some((call) => call.url === '/api/config/summary'
+      && addressedTo(call) === REF_B && call.headers[BINDING_REVISION_HEADER] === 'bind_bb-v2')).toBe(true));
+    expect(calls.slice(returningAt).filter((call) => call.url.startsWith('/api/config')).every((call) =>
+      addressedTo(call) === REF_B && call.headers[BINDING_REVISION_HEADER] === 'bind_bb-v2')).toBe(true);
+
+    await act(async () => { fireEvent.click(screen.getByTestId('requires-target-another')); });
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=runtime');
+    await act(async () => { fireEvent.click(screen.getAllByTestId('requires-target-option')[0]); });
+    expect(screen.getByTestId('location').textContent).toBe(`/settings?tab=runtime&workspaceRef=${REF_A}`);
+    expect(screen.getByTestId('requires-target-viewing').getAttribute('data-workspace')).toBe(REF_A);
+    await waitFor(() => expect(calls.some((call) => call.url === '/api/config/summary' && addressedTo(call) === REF_A)).toBe(true));
+
+    await act(async () => { fireEvent.click(screen.getByText('Other page')); });
+    expect(screen.getByTestId('requires-target-choice')).toBeTruthy();
+    expect(screen.queryByText('Other workspace')).toBeNull();
+    act(() => applyConsoleCatalog(installCatalog([revised])));
+    const removedAt = calls.length;
+    await act(async () => { fireEvent.click(screen.getByText('Back')); });
+    expect(screen.getByTestId('requires-target-choice')).toBeTruthy();
+    expect(screen.getAllByTestId('requires-target-option')).toHaveLength(1);
+    expect(calls.slice(removedAt).filter((call) => call.url.startsWith('/api/config'))).toHaveLength(0);
+    expect(calls.filter((call) => call.method !== 'GET' && call.method !== 'HEAD')).toHaveLength(0);
   });
 
   it('without a named workspace the settings page asks which one — naming every host a shared workspace is bound to', async () => {

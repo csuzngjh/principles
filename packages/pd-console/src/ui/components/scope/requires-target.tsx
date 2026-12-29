@@ -20,7 +20,7 @@
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { useConsoleTargetState, readScopeOf, setImpliedTarget } from "../../utils/console-target-store.js";
 import { Badge } from "../ui/badge.js";
 import type { ConsoleTarget } from "../../utils/console-target.js";
@@ -35,7 +35,6 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
   // The scope the SHELL is in — without the workspace this page itself names
   // for it, which would otherwise read back as "one target" right here.
   const scope = React.useMemo(() => readScopeOf({ ...state, impliedTarget: null }), [state]);
-  const [picked, setPicked] = React.useState<ConsoleTarget | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const named = searchParams.get("workspaceRef");
   // The workspace this page last named to the store. The page itself mounts
@@ -44,9 +43,11 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
 
   let viewing: ConsoleTarget | null = null;
   if (scope.kind === "all") {
-    if (scope.targets.length === 1) viewing = scope.targets[0] ?? null;
-    else if (scope.targets.some((target) => same(target, picked))) viewing = picked;
-    else viewing = scope.targets.find((target) => target.workspaceRef === named) ?? null;
+    // An explicit page choice belongs to this route's history entry. Always
+    // resolve it from the current catalog; a removed name cannot select a
+    // different workspace, even if only one remains readable.
+    if (named !== null) viewing = scope.targets.find((target) => target.workspaceRef === named) ?? null;
+    else if (scope.targets.length === 1) viewing = scope.targets[0] ?? null;
   }
 
   // Names the viewed workspace to the store — and names it again whenever
@@ -81,7 +82,11 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
             <li key={target.workspaceRef}>
               <button
                 type="button"
-                onClick={() => setPicked(target)}
+                onClick={() => setSearchParams((previous) => {
+                  const next = new URLSearchParams(previous);
+                  next.set("workspaceRef", target.workspaceRef);
+                  return next;
+                }, { replace: true })}
                 data-testid="requires-target-option"
                 className="flex w-full flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-line/70 bg-paper px-3 py-2 text-left hover:border-gov focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
               >
@@ -113,9 +118,12 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => {
-              setPicked(null);
-              // A link's own workspace goes with the choice, or it would be re-entered at once.
-              setSearchParams((previous) => { previous.delete("workspaceRef"); return previous; }, { replace: true });
+              // The route's workspace goes with the choice, or it would be re-entered at once.
+              setSearchParams((previous) => {
+                const next = new URLSearchParams(previous);
+                next.delete("workspaceRef");
+                return next;
+              }, { replace: true });
             }}
             data-testid="requires-target-another"
             className="text-gov underline underline-offset-2 hover:text-gov-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
