@@ -30,6 +30,23 @@ export const MAX_FACT_ROWS = 120;
 const MAX_ENTRY_CHARS = 520;
 const MAX_TOTAL_EVIDENCE_CHARS = 9_000;
 
+/** A missing run/turn identifier is not evidence of a mismatch. Reject only
+ * events that fall outside every observed non-Owner action's known context. */
+export function canInjectionOverlapEvidence(
+  runId: string | null, eventAt: string | null, evidence: readonly EvidenceRow[],
+): boolean {
+  const actions = evidence.filter((row) => row.kind !== 'user' && row.kind !== 'user_turn');
+  if (actions.length === 0) return true;
+  const eventTime = Date.parse(eventAt ?? '');
+  return actions.some((row) => {
+    if (runId && runId !== 'unknown' && row.runId && row.runId !== 'unknown' && runId !== row.runId) return false;
+    const start = Date.parse(row.turnStartedAt ?? '');
+    const end = Date.parse(row.at);
+    return !Number.isFinite(eventTime)
+      || ((!Number.isFinite(start) || eventTime >= start) && (!Number.isFinite(end) || eventTime <= end));
+  });
+}
+
 export interface EvidenceRow extends VerificationEvidenceRow {
   readonly runId?: string;
   readonly turnStartedAt?: string;

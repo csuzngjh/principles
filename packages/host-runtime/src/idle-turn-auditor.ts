@@ -7,6 +7,7 @@
  */
 import {
   readAuditEvidenceSnapshot,
+  canInjectionOverlapEvidence,
   type AuditEvidenceCoverage,
   type AuditEvidenceSnapshot,
   type EvidenceRow,
@@ -72,6 +73,7 @@ async function listActivePrinciplesAsync(workspaceDir: string): Promise<{ id: st
 function listSessionInjectedPrincipleIds(
   workspaceDir: string,
   candidate: IdleAuditSessionCandidate,
+  evidence: readonly EvidenceRow[],
 ): Set<string> | null {
   const logsRoot = path.resolve(workspaceDir, '.state', 'logs');
   if (!fs.existsSync(logsRoot)) return null;
@@ -116,6 +118,11 @@ function listSessionInjectedPrincipleIds(
       if (evSession !== candidate.sessionId) continue;
       if (evHost !== candidate.hostKind) continue;
       if (!Array.isArray(data.principleIds)) continue;
+      if (!canInjectionOverlapEvidence(
+        typeof data.runId === 'string' ? data.runId : null,
+        typeof parsed.ts === 'string' ? parsed.ts : null,
+        evidence,
+      )) continue;
       foundAnyInjectionEvent = true;
       for (const pid of data.principleIds) {
         if (typeof pid === 'string' && pid.trim().length > 0) injected.add(pid.trim());
@@ -253,7 +260,7 @@ export function createIdleTurnAuditor(
     if (!activePrinciples) return { detected: false, failure: 'ledger_unavailable' };
     if (evidence.length === 0) return { detected: false, failure: 'no_evidence' };
     if (activePrinciples.length === 0) return { detected: false, failure: 'no_active_principles' };
-    const injectedIds = listSessionInjectedPrincipleIds(workspaceDir, candidate);
+    const injectedIds = listSessionInjectedPrincipleIds(workspaceDir, candidate, evidence);
     if (injectedIds === null) return { detected: false, failure: 'missing_injection_event' };
     const principles = activePrinciples.filter((p) => injectedIds.has(p.id));
     if (principles.length === 0) return { detected: false, failure: 'no_active_principles' };

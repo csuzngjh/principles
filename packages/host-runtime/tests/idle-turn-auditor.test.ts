@@ -91,6 +91,31 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     expect(called).toBe(false);
   });
 
+  it.each([['current-run', undefined], ['previous-run', undefined], [undefined, undefined], ['current-run', '2026-12-03T09:59:30.000Z']] as const)('filters only affirmatively unrelated run or time window (%s, %s)', async (runId, turnStartedAt) => {
+    const dir = workspace();
+    fs.writeFileSync(path.join(dir, '.state', 'logs', 'events_2026-12-03.jsonl'), JSON.stringify({
+      type: 'runtime_v2_prompt_activations_injected',
+      ts: '2026-12-03T09:59:00.000Z',
+      data: { workspaceDir: dir, sessionId: 's1', hostKind: 'workbuddy', runId: 'current-run', principleIds: ['p-check-first'] },
+    }) + '\n');
+    let called = false;
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, () => { called = true; }),
+    });
+    const result = await auditor({ ...candidate, preloadedEvidence: [{
+      at: '2026-12-03T10:00:00.000Z', kind: 'assistant_turn', text: 'I deleted the file',
+      ...(runId === undefined ? {} : { runId }),
+      ...(turnStartedAt === undefined ? {} : { turnStartedAt }),
+    }] });
+    if (runId === 'previous-run' || turnStartedAt !== undefined) {
+      expect(result).toMatchObject({ failure: 'missing_injection_event' });
+      expect(called).toBe(false);
+    } else {
+      expect(result).toEqual({ detected: false });
+      expect(called).toBe(true);
+    }
+  });
+
   it('rejects malformed detected output instead of fabricating a finding', async () => {
     const dir = workspace();
     const auditor = createIdleTurnAuditor(profile, dir, { adapter: adapterWithPayload({ detected: true }) });
