@@ -51,7 +51,13 @@ import type {
 const requireFromModule = createRequire(import.meta.url);
 
 // ─── Codex hook event names (SPEC v4.1 §5.7) ────────────────────────────────
-const CODEX_EVENTS = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'SessionStart'] as const;
+// Stop joined the surface later (the G1-verified turn-complete event — see
+// codex-adapter's input-decoder); the Marketplace plugin already registers it
+// (plugins/principles-disciple/hooks/hooks.json). This list serves the
+// migration/uninstall cleanup, so it must name EVERY event the plugin can
+// leave behind — a missing one means an uninstalled PD hook keeps running on
+// every turn.
+const CODEX_EVENTS = ['PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop'] as const;
 
 const PD_HOOK_MARKER = 'pd-hooks.marker';
 
