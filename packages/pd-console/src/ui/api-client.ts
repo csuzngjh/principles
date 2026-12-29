@@ -26,7 +26,11 @@ try {
  * per-workspace card. It is a catalog target or a row's source: anything that
  * names a workspace and its verified revision. It never reaches `fetch`.
  */
-export type RequestOptions = RequestInit & { target?: TargetAddress };
+export type RequestOptions = RequestInit & {
+  target?: TargetAddress;
+  /** The request reads ACROSS the scope (a merged read): which workspace the page shown reads does not apply to it. */
+  scope?: "all";
+};
 
 /**
  * Send a request to the Console API.
@@ -61,7 +65,7 @@ export async function request<T = unknown>(
   validate?: (value: unknown) => T | null,
 ): Promise<ApiResponse<T>> {
   // The addressing is not part of what goes over the wire as init.
-  const { target, ...init } = options ?? {};
+  const { target, scope, ...init } = options ?? {};
   let url = path;
   let scopeHeaders: Record<string, string>;
   if (target !== undefined) {
@@ -69,7 +73,7 @@ export async function request<T = unknown>(
   } else {
     // Evaluated as the request starts: a scope change afterwards never moves
     // a request already in flight, and a late answer never lands in a new one.
-    const address = currentRequestAddress(path, init.method ?? 'GET');
+    const address = currentRequestAddress(path, init.method ?? 'GET', scope === "all");
     if ('refused' in address) {
       return {
         success: false,

@@ -180,13 +180,14 @@ describe('request() — which requests carry a target', () => {
     expect(problems).toEqual([]);
   });
 
-  it('while the choice is shown, nothing is addressed at all — not even a merged read', async () => {
+  it('while the choice is shown, nothing is addressed at all — not even a merged read, and not a read that asks for the scope', async () => {
     setConsoleScopeMode('aggregate');
     applyConsoleCatalog(catalogOf([target(REF_A), target(REF_B)]));
     requestTargetChoice();
     const calls = installFetch(() => refused('target_required'));
     const result = await request('/api/pain-inbox');
-    expect(result).toMatchObject({ success: false, code: 'target_required' });
+    const across = await request('/api/pain-inbox', { scope: 'all' });
+    for (const outcome of [result, across]) expect(outcome).toMatchObject({ success: false, code: 'target_required' });
     expect(calls).toEqual([]);
   });
 
@@ -219,14 +220,22 @@ describe('request() — which requests carry a target', () => {
     const calls = installFetch(() => ok({}));
     await request('/api/config/summary');
     expect(targetHeadersOf(calls[0])).toEqual({ ref: REF_B, revision: 'bind_bb-v1' });
-    // A merged read is still a merged read: the page's workspace does not narrow it.
+    // The same workspace on a route that CAN be read across: the page is not
+    // reading across, it is reading one — its answer is that workspace's own,
+    // never the merge under it (two workspaces may hold the same record id).
     await request('/api/pain-inbox');
-    expect(calls[1]?.headers[SCOPE_HEADER]).toBe(SCOPE_ALL);
+    expect(targetHeadersOf(calls[1])).toEqual({ ref: REF_B, revision: 'bind_bb-v1' });
+    expect(calls[1]?.headers[SCOPE_HEADER]).toBeUndefined();
+    // A read that says it reads across is the merge all the same: which
+    // workspace the page shown reads does not apply to it.
+    await request('/api/pain-inbox', { scope: 'all' });
+    expect(calls[2]?.headers[SCOPE_HEADER]).toBe(SCOPE_ALL);
+    expect(targetHeadersOf(calls[2])).toEqual({ ref: '', revision: '' });
     // The page is gone: its workspace no longer addresses anything.
     setImpliedTarget(null);
     const refusedHere = await request('/api/config/summary');
     expect(refusedHere).toMatchObject({ success: false, code: 'target_required' });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 
   it('an address is taken when the request STARTS — a scope change afterwards never moves it', async () => {

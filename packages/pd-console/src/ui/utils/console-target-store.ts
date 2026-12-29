@@ -32,7 +32,7 @@ import {
   type ConsoleCatalog,
   type ConsoleScopeMode,
   type ConsoleTarget,
-  type TargetAddress,
+  type ItemSource,
 } from "./console-target.js";
 
 export interface ConsoleTargetState {
@@ -126,12 +126,36 @@ export function requestTargetChoice(): void {
 
 /**
  * A page that views ONE workspace names it here for as long as it is shown.
- * Only that page's unaddressed requests use it; a row's own action never
- * needs it, because the row already names its workspace.
+ * Its own unaddressed requests are addressed to that workspace — before
+ * anything else decides — so a page that says which workspace it views is
+ * never answered by another, whatever scope the shell is in.
  */
 export function setImpliedTarget(target: ConsoleTarget | null): void {
   if (state.impliedTarget?.workspaceRef === target?.workspaceRef) return;
   update({ impliedTarget: target });
+}
+
+/** The catalog target a row's stamp names, or null when it is no longer served (it cannot be addressed any more). */
+export function targetOfSource(source: ItemSource | null): ConsoleTarget | null {
+  if (source === null || state.catalog === null) return null;
+  return state.catalog.targets.find((candidate) => candidate.workspaceRef === source.workspaceRef) ?? null;
+}
+
+/**
+ * Runs `run` as one workspace: every unaddressed request made inside it is
+ * addressed to `target`, and only for as long as it runs. For a flow that
+ * reads one item's own evidence through helpers that do not name a workspace
+ * themselves; it must not run concurrently with another such flow for
+ * another workspace.
+ */
+export async function actingAs<T>(target: ConsoleTarget, run: () => Promise<T>): Promise<T> {
+  const previous = state.impliedTarget;
+  update({ impliedTarget: target });
+  try {
+    return await run();
+  } finally {
+    if (state.impliedTarget?.workspaceRef === target.workspaceRef) update({ impliedTarget: previous });
+  }
 }
 
 /** Back to "nothing known" — before a new probe, and between tests. */
@@ -186,26 +210,20 @@ function withHost(path: string, hostKind: string): string {
   return `${url.pathname}${url.search}`;
 }
 
-/**
- * How the current scope addresses a request: the path to send and the headers
- * to send it with — or why it cannot. Evaluated when the request starts, so
- * a later scope change never moves a request already in flight.
- */
-export function currentRequestAddress(path: string, method: string): RequestAddress | Unaddressable {
-  const unaddressed: RequestAddress = { path, headers: {} };
-  if (state.scopeMode !== "aggregate") return unaddressed;
-  if (!isTargetAddressable(path)) return unaddressed;
-  if (state.target !== null && !state.choiceRequested) {
-    return { path, headers: targetRequestHeaders(state.target) };
-  }
-  if (!state.choiceRequested && state.catalog !== null && isAllScopeRead(path, state.catalog.allScopeReads) && (method === "GET" || method === "HEAD")) {
+function mergedAddress(path: string, method: string): RequestAddress | Unaddressable {
+  // While the choice is shown the scope itself is undetermined: only a request
+  // that names its workspace goes out.
+  if (state.choiceRequested) {
     return {
-      path: state.hostKind === null ? path : withHost(path, state.hostKind),
-      headers: { "x-pd-scope": "all" },
+      refused: {
+        code: "target_required",
+        message: "No workspace is chosen yet; the request waits for the choice.",
+        nextAction: "Choose a workspace, or read all hosts.",
+      },
     };
   }
-  if (!state.choiceRequested && state.impliedTarget !== null) {
-    return { path, headers: targetRequestHeaders(state.impliedTarget) };
+  if (state.catalog !== null && isAllScopeRead(path, state.catalog.allScopeReads) && (method === "GET" || method === "HEAD")) {
+    return { path: state.hostKind === null ? path : withHost(path, state.hostKind), headers: { "x-pd-scope": "all" } };
   }
   return {
     refused: {
@@ -214,6 +232,31 @@ export function currentRequestAddress(path: string, method: string): RequestAddr
       nextAction: "Name the workspace on the request (a row's own source, or the page's target), or read all hosts.",
     },
   };
+}
+
+/**
+ * How the current scope addresses a request: the path to send and the headers
+ * to send it with — or why it cannot. Evaluated when the request starts, so
+ * a later scope change never moves a request already in flight.
+ */
+export function currentRequestAddress(path: string, method: string, across = false): RequestAddress | Unaddressable {
+  const unaddressed: RequestAddress = { path, headers: {} };
+  if (state.scopeMode !== "aggregate") return unaddressed;
+  if (!isTargetAddressable(path)) return unaddressed;
+  // A read across the scope is nobody's page: which workspace a page views
+  // does not apply to it.
+  if (across) return mergedAddress(path, method);
+  const choosing = state.choiceRequested;
+  // A page that says which workspace it views is answered by that workspace —
+  // even on a route that would otherwise be a merged read, because the page is
+  // not reading across, it is reading one.
+  if (!choosing && state.impliedTarget !== null) {
+    return { path, headers: targetRequestHeaders(state.impliedTarget) };
+  }
+  if (!choosing && state.target !== null) {
+    return { path, headers: targetRequestHeaders(state.target) };
+  }
+  return mergedAddress(path, method);
 }
 
 /** The headers that address the selected target for this request, or none. Kept for callers that only need the headers of a selected target. */
@@ -246,5 +289,3 @@ export function onTargetProblem(handler: (code: string) => void): () => void {
     problemHandlers.delete(handler);
   };
 }
-
-export type { TargetAddress };

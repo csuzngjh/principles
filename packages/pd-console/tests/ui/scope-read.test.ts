@@ -175,11 +175,12 @@ describe('useScopeRead — the all-hosts scope', () => {
     expect(calls[0]?.url).toBe('/api/pain-inbox');
     expect(calls[0]?.headers[SCOPE_HEADER]).toBe(SCOPE_ALL);
     expect(result.current.rows).toEqual([{ row: { id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }, source: stamp(ALPHA) }]);
-    expect(result.current.single).toBeNull();
-    expect(result.current.sources.map((source) => [source.workspaceName, source.status, source.data])).toEqual([
-      ['alpha', 'ok', { items: [{ id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }], total: 1 }],
-      ['beta', 'ok', { items: [], total: 0 }],
+    expect(result.current.status).toBe('ready');
+    expect(result.current.answered.map((answer) => [answer.source?.workspaceName, answer.data])).toEqual([
+      ['alpha', { items: [{ id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }], total: 1 }],
+      ['beta', { items: [], total: 0 }],
     ]);
+    expect(result.current.failed).toEqual([]);
     expect(result.current.counts).toEqual({ items: expect.any(Array), total: 1 });
     expect(result.current.partial).toBe(false);
     expect(result.current.read).toEqual({ ok: 2, total: 2 });
@@ -197,8 +198,8 @@ describe('useScopeRead — the all-hosts scope', () => {
     await waitFor(() => expect(result.current.status).toBe('ready'));
     expect(result.current.partial).toBe(true);
     expect(result.current.read).toEqual({ ok: 1, total: 3 });
-    expect(result.current.sources.map((source) => [source.workspaceName, source.status, source.reason, source.data])).toEqual([
-      ['alpha', 'ok', null, { items: [{ id: 'a1', createdAt: '2026-12-29T02:00:00.000Z' }], total: 1 }],
+    expect(result.current.answered.map((answer) => answer.source?.workspaceName)).toEqual(['alpha']);
+    expect(result.current.failed.map((source) => [source.workspaceName, source.status, source.reason, source.data])).toEqual([
       ['beta', 'timeout', 'source_timeout', null],
       ['gamma', 'unavailable', 'two bindings disagree', null],
     ]);
@@ -211,7 +212,7 @@ describe('useScopeRead — the all-hosts scope', () => {
     const { result } = renderHook(() => useInbox());
     await waitFor(() => expect(result.current.status).toBe('error'));
     expect(result.current.rows).toEqual([]);
-    expect(result.current.sources).toEqual([]);
+    expect(result.current.answered).toEqual([]);
     expect(result.current.failure).toEqual({ message: 'No workspace answered this read, so nothing is shown in its place.', code: 'targets_unavailable', nextAction: 'Retry.' });
   });
 
@@ -244,7 +245,7 @@ describe('useScopeRead — the one-target view and a single-workspace instance',
     expect(calls[0]?.headers[WORKSPACE_REF_HEADER]).toBe(REF_B);
     expect(calls[0]?.headers[BINDING_REVISION_HEADER]).toBe('bind_bb-v1');
     expect(calls[0]?.headers[SCOPE_HEADER]).toBeUndefined();
-    expect(result.current.single).toEqual({ items: [{ id: 'b1', createdAt: '2026-12-29T01:00:00.000Z' }], total: 1 });
+    expect(result.current.answered).toEqual([{ source: stamp(BETA), data: { items: [{ id: 'b1', createdAt: '2026-12-29T01:00:00.000Z' }], total: 1 } }]);
     expect(result.current.rows).toEqual([{ row: { id: 'b1', createdAt: '2026-12-29T01:00:00.000Z' }, source: stamp(BETA) }]);
     expect(result.current.partial).toBe(false);
   });
@@ -349,11 +350,11 @@ describe('the scope components', () => {
 
   it('ReadScopeNotice is quiet when every workspace answered, and says how many did when some did not — with each reason, the time and a retry', () => {
     const onRetry = vi.fn();
-    const { rerender, container } = render(createElement(ReadScopeNotice, { sources: [source('ok', ALPHA)], partial: false, read: { ok: 1, total: 1 }, onRetry }));
+    const { rerender, container } = render(createElement(ReadScopeNotice, { failed: [], read: { ok: 2, total: 2 }, onRetry }));
     expect(container.textContent).toBe('');
     rerender(createElement(ReadScopeNotice, {
-      sources: [source('ok', ALPHA), source('timeout', BETA), { ...source('timeout', GAMMA), status: 'error', reason: 'source_error:workspace_unavailable', message: 'the database is locked' }],
-      partial: true, read: { ok: 1, total: 3 }, onRetry,
+      failed: [source('timeout', BETA), { ...source('timeout', GAMMA), status: 'error', reason: 'source_error:workspace_unavailable', message: 'the database is locked' }],
+      read: { ok: 1, total: 3 }, onRetry,
     }));
     const notice = screen.getByTestId('read-scope-notice');
     expect(notice.getAttribute('data-ok')).toBe('1');
@@ -372,7 +373,7 @@ describe('the scope components', () => {
   });
 
   it('ReadScopeNotice on a host tab with nothing bound says so', () => {
-    render(createElement(ReadScopeNotice, { sources: [], partial: false, read: null, onRetry: vi.fn(), unboundHost: true }));
+    render(createElement(ReadScopeNotice, { failed: [], read: null, onRetry: vi.fn(), unboundHost: true }));
     expect(screen.getByTestId('scope-unbound-host').textContent).toBe('components.scope.unboundHost');
   });
 

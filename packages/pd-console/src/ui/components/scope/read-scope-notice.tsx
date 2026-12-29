@@ -33,8 +33,8 @@ export function SourceReason({ source }: { source: MergedSource<unknown> }) {
 }
 
 export interface ReadScopeNoticeProps {
-  readonly sources: readonly MergedSource<unknown>[];
-  readonly partial: boolean;
+  /** The workspaces of the scope that did not answer. */
+  readonly failed: readonly MergedSource<unknown>[];
   readonly read: { readonly ok: number; readonly total: number } | null;
   readonly onRetry: () => void;
   /** Set when the host tab names a host no workspace is bound to. */
@@ -42,7 +42,7 @@ export interface ReadScopeNoticeProps {
   readonly catalog?: ConsoleCatalog | null;
 }
 
-export function ReadScopeNotice({ sources, partial, read, onRetry, unboundHost = false, catalog = null }: ReadScopeNoticeProps) {
+export function ReadScopeNotice({ failed, read, onRetry, unboundHost = false, catalog = null }: ReadScopeNoticeProps) {
   const { t } = useTranslation();
   if (unboundHost) {
     return (
@@ -51,8 +51,7 @@ export function ReadScopeNotice({ sources, partial, read, onRetry, unboundHost =
       </p>
     );
   }
-  const failed = sources.filter((source) => source.status !== "ok");
-  if (!partial || failed.length === 0 || read === null) return null;
+  if (read === null || failed.length === 0 || read.ok >= read.total) return null;
   // The host tab's own count: of the workspaces bound to this host, not of the whole installation.
   const label = read.total === 1 && catalog !== null && scopeTargets(catalog, null).length > 1
     ? t("components.scope.sourceFailedAlone", { name: failed[0]?.workspaceName ?? "" })
