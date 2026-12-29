@@ -125,12 +125,25 @@ describe('WorkBuddy worker cycle — production ready path (empty queue, zero LL
       workspaceDir: governance,
       idleTurnAuditor: async (candidate) => {
         auditedSession = candidate.sessionId;
-        return { detected: false };
+        return { judgments: [] };
       },
     });
     expect(result.mode).toBe('ready');
     expect(auditedSession).toBe(session);
-    expect(result.report?.idleAudit).toMatchObject({ ok: true, auditedSessions: 1, admittedInboxCandidates: 0 });
+    expect(result.report?.idleAudit).toMatchObject({
+      ok: true, auditedSessions: 1, admittedInboxCandidates: 0, inconclusiveCount: 1,
+      skippedReason: 'inconclusive:uncertain_judgments',
+    });
+    const auditDb = new Database(path.join(governance, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(auditDb.prepare('SELECT outcome FROM idle_audit_outcomes').all()).toEqual([
+        { outcome: 'inconclusive:uncertain_judgments' },
+      ]);
+      expect(auditDb.prepare('SELECT COUNT(*) AS n FROM governance_signal_admissions').get()).toEqual({ n: 0 });
+      expect(auditDb.prepare('SELECT used_count FROM idle_audit_daily_budgets').all()).toEqual([{ used_count: 1 }]);
+    } finally {
+      auditDb.close();
+    }
   });
 
   it('declaration persist failure degrades and SKIPS the downstream cycle', async () => {
