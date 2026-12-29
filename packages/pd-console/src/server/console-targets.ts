@@ -211,7 +211,7 @@ export const TARGET_DISPATCHABLE_PREFIXES: readonly string[] = [
   '/api/diagnostician', '/api/pipeline-health', '/api/failed-tasks', '/api/receipts', '/api/approvals',
   '/api/principles', '/api/config', '/api/pain-inbox', '/api/ingestion', '/api/examiner', '/api/rule-policy',
   '/api/activations', '/api/governance', '/api/intent', '/api/intent-decisions', '/api/onboarding',
-  '/api/evidence-chain', '/api/evidence', '/api/health/ingestion',
+  '/api/evidence-chain', '/api/evidence', '/api/health/ingestion', '/api/health/workspace',
   '/api/feedback', '/api/lifecycle',
 ];
 

@@ -335,7 +335,7 @@ type ApiResult<T> =
 
 const CONFIG_PATH = '/api/config/summary';
 const LIFECYCLE_PATH = '/api/lifecycle/state';
-const HEALTH_PATH = '/api/health';
+const HEALTH_PATH = '/api/health/workspace';
 
 function describeFailure<T>(settled: SettledResult<ApiResult<T>>, path: string): string {
   if (settled.status === 'rejected') {

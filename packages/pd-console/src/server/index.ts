@@ -977,7 +977,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // GET /api/health. The `instance` block is the first half of the
       // aggregation protocol (SPEC §4.0): WHICH installation, protocol and
       // scope answered — a path only on a single-workspace instance.
-      if (routePath === '/api/health') {
+      if (routePath === '/api/health' || routePath === '/api/health/workspace') {
         asyncHandler(() => handleHealthRoute(req, res, {
           workspaceDir,
           authenticationMode: 'no_auth',

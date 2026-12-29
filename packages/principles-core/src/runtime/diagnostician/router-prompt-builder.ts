@@ -230,7 +230,10 @@ ROUTING RULES:
 Based on the distiller's abstracted principle and the root cause from Stage A, decide the recommendation kind:
 
 - If the principle is broadly applicable across scenarios → kind: "principle"
-  (abstractedPrinciple is provided by the system from Stage B — do not restate it)
+  (abstractedPrinciple is provided by the system from Stage B — do not restate it;
+   include a lightweight triggerPattern routing tag so delivery routing can match it:
+   "tool:<t1,t2> | kw:<k1,k2>" when specific tools apply, or "kw:<k1,k2>" when none do.
+   Pick 3–6 concise keywords; exclude overly generic tools such as read, exec, or write.)
   Emit AT MOST ONE kind: "principle" entry: Stage B carries exactly one
   abstractedPrinciple, so a second principle entry has no counterpart. Never copy
   the same principle into several entries to pad the list.
@@ -254,6 +257,7 @@ Your output MUST match the Stage C decision schema. The system assembles the ful
   - kind: one of "principle" | "rule" | "implementation" | "prompt" | "defer" (REQUIRED — it selects the entry's required fields)
   - description: what this recommendation says or does (REQUIRED, non-empty)
   - recommendationRef: a short unique id you invent, unique within this output (e.g. "principle-1", "rule-1"). NEVER a database id/UUID, NEVER reused across entries.
+  - triggerPattern: REQUIRED for kind "rule" (regex/keyword pattern for interception). For kind "principle", provide a lightweight routing tag in "tool:<t1,t2> | kw:<k1,k2>" format (omit tool: if no specific tool applies; exclude generic read/exec/write). Keep it concise and reusable.
   - abstractedPrinciple: DO NOT invent one. The orchestrator fills it from the Stage B distiller artifact whenever kind is "principle"; write it only if you are certain it matches that artifact (≤200 chars).
 - summary: a concise summary combining Stage A's root cause and Stage B's abstracted principle
 

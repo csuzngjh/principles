@@ -33,19 +33,20 @@ import type { ServiceHostStatusRuntime } from '../../src/server/routes/service-h
 import { deriveInstallationId, deriveWorkspaceRefOfDirectory } from '@principles/install-layout';
 
 const PD_HOME = 'D:\\pd-home';
+const SHARED_WORKSPACE = process.platform === 'win32' ? 'D:\\projects\\shared' : '/projects/shared';
 const INSTALLATION = deriveInstallationId(PD_HOME);
 
 function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    canonicalDir: 'D:\\projects\\shared',
+    canonicalDir: SHARED_WORKSPACE,
     discoveryVerdict: 'authorized',
     ownerState: 'service_host_owned',
     effectiveOwner: 'service_host',
     hosts: ['codex', 'openclaw'],
     hostBindingState: 'bound',
     sources: [
-      { source: 'claim', host: 'codex', via: 'host_declaration', path: 'D:\\projects\\shared' },
-      { source: 'manifest', path: 'D:\\projects\\shared' },
+      { source: 'claim', host: 'codex', via: 'host_declaration', path: SHARED_WORKSPACE },
+      { source: 'manifest', path: SHARED_WORKSPACE },
     ],
     checks: { directory: 'present', stateDir: 'present', realpathResolved: true },
     ...overrides,
@@ -80,7 +81,7 @@ describe('buildConsoleTargets — which discovery rows become targets', () => {
     expect(target?.conflict).toBe(false);
     expect(target?.hostKinds).toEqual(['codex', 'openclaw']);
     expect(target?.name).toBe('shared');
-    expect(target?.canonicalDir).toBe('D:\\projects\\shared');
+    expect(target?.canonicalDir).toBe(SHARED_WORKSPACE);
     const publicCatalog = toPublicCatalog(catalog, CONSOLE_AGGREGATION_PROTOCOL_VERSION);
     expect(JSON.stringify(publicCatalog)).not.toContain('projects');
     expect(publicCatalog.aggregationProtocolVersion).toBe(CONSOLE_AGGREGATION_PROTOCOL_VERSION);
@@ -89,9 +90,9 @@ describe('buildConsoleTargets — which discovery rows become targets', () => {
 
   it('the ref is the digest of the canonical directory — what the launcher derives for an explicit --workspace', () => {
     const catalog = buildConsoleTargets(statusDocument(), INSTALLATION);
-    expect(catalog.targets[0]?.workspaceRef).toBe(deriveWorkspaceRefOfDirectory('D:\\projects\\shared'));
+    expect(catalog.targets[0]?.workspaceRef).toBe(deriveWorkspaceRefOfDirectory(SHARED_WORKSPACE));
     // One directory, however it is spelled.
-    expect(deriveWorkspaceRefOfDirectory('d:/projects/SHARED/')).toBe(catalog.targets[0]?.workspaceRef);
+    expect(deriveWorkspaceRefOfDirectory(process.platform === 'win32' ? 'd:/projects/SHARED/' : '/projects/shared/')).toBe(catalog.targets[0]?.workspaceRef);
   });
 
   it('a status from another installation serves nothing — no workspace crosses installations', () => {
@@ -163,12 +164,12 @@ describe('bindingRevision', () => {
     const first = buildConsoleTargets(statusDocument({ workspaces: [shared, codexOnly] }), INSTALLATION);
     const later = buildConsoleTargets(statusDocument({ discoverySampledAt: '2026-12-28T09:00:00.000Z', workspaces: [codexOnly, shared] }), INSTALLATION);
     expect(first.bindingRevision).toBe(later.bindingRevision);
-    expect(revisionOf(first, 'D:\\projects\\shared')).toBe(revisionOf(later, 'D:\\projects\\shared'));
+    expect(revisionOf(first, SHARED_WORKSPACE)).toBe(revisionOf(later, SHARED_WORKSPACE));
 
     const hostAdded = buildConsoleTargets(statusDocument({ workspaces: [row({ hosts: ['codex', 'openclaw', 'workbuddy'] }), codexOnly] }), INSTALLATION);
-    expect(revisionOf(hostAdded, 'D:\\projects\\shared')).not.toBe(revisionOf(first, 'D:\\projects\\shared'));
-    const bindingMoved = buildConsoleTargets(statusDocument({ workspaces: [row({ sources: [{ source: 'manifest', path: 'D:\\projects\\shared' }] }), codexOnly] }), INSTALLATION);
-    expect(revisionOf(bindingMoved, 'D:\\projects\\shared')).not.toBe(revisionOf(first, 'D:\\projects\\shared'));
+    expect(revisionOf(hostAdded, SHARED_WORKSPACE)).not.toBe(revisionOf(first, SHARED_WORKSPACE));
+    const bindingMoved = buildConsoleTargets(statusDocument({ workspaces: [row({ sources: [{ source: 'manifest', path: SHARED_WORKSPACE }] }), codexOnly] }), INSTALLATION);
+    expect(revisionOf(bindingMoved, SHARED_WORKSPACE)).not.toBe(revisionOf(first, SHARED_WORKSPACE));
     // One target moving moves the catalog revision; a sample that changed
     // nothing does not.
     expect(hostAdded.bindingRevision).not.toBe(first.bindingRevision);
@@ -354,7 +355,7 @@ describe('resolveRequestTarget', () => {
 
   it('serves a readable target from ITS directory, not the startup one', () => {
     const result = addressed();
-    expect(result).toEqual({ ok: true, workspaceDir: 'D:\\projects\\shared', target: expect.objectContaining({ workspaceRef: target()?.workspaceRef }) });
+    expect(result).toEqual({ ok: true, workspaceDir: SHARED_WORKSPACE, target: expect.objectContaining({ workspaceRef: target()?.workspaceRef }) });
   });
 
   it('a read of a target needs no binding revision; a write does', () => {
@@ -461,7 +462,7 @@ describe('chooseAggregateAnchor — where a workspace-less aggregate instance an
 
   it('is never an unverified location, a conflicting binding, or anything but a ready catalog', () => {
     expect(chooseAggregateAnchor(readyCatalog([conflicting, withoutState]))).toBeNull();
-    expect(chooseAggregateAnchor(readyCatalog([row()]))?.canonicalDir).toBe('D:\\projects\\shared');
+    expect(chooseAggregateAnchor(readyCatalog([row()]))?.canonicalDir).toBe(SHARED_WORKSPACE);
     // An unverified Owner lists targets but trusts none — nothing is anchored.
     const unverified = buildConsoleTargets(statusDocument({ installation: { pdHome: PD_HOME, homeDir: 'D:\\Users\\owner', homeSource: 'env', mode: 'production' } }), INSTALLATION);
     expect(unverified.targets).toHaveLength(1);

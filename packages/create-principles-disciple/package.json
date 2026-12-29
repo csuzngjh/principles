@@ -65,7 +65,7 @@
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.11.0",
     "@earendil-works/pi-ai": "1.11.0",
-    "@inquirer/prompts": "^8.8.0",
+    "@inquirer/prompts": "^10.0.2",
     "@principles/install-layout": "^0.12.2",
     "@sinclair/typebox": "^0.34.52",
     "@tufjs/models": "3.0.1",
@@ -79,17 +79,16 @@
     "ora": "^10.0.0",
     "picocolors": "^1.0.0",
     "semver": "^7.8.6",
-    "tar": "^7.5.22",
+    "tar": "^8.2.1",
     "tuf-js": "6.0.3",
     "typebox": "^1.4.9",
-    "undici": "^8.13.0"
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@types/fs-extra": "^11.0.4",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.6.6",
     "@types/semver": "^7.8.0",
-    "@types/tar": "^7.0.87",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

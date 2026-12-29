@@ -30,9 +30,12 @@ import { ADAPTIVE_ACTIVATION_SERVICE_PRESET } from '../../src/server/config/pd-c
 import { getDefaultPdConfig } from '@principles/core/runtime';
 import { deriveInstallationId } from '@principles/install-layout';
 
+const { healthWorkspaces } = vi.hoisted(() => ({ healthWorkspaces: [] as string[] }));
 vi.mock('../../src/server/models/HealthCheckModel.js', () => ({
   HealthCheckModel: class {
+    constructor(private readonly workspaceDir: string) {}
     async checkSystemHealth() {
+      healthWorkspaces.push(this.workspaceDir);
       return { overall: 'healthy' };
     }
     dispose() { /* nothing to dispose in the stub */ }
@@ -449,6 +452,37 @@ describe('console server — /api/console/targets and the health handshake', () 
     // No path on an aggregate instance: targets are addressed by ref.
     expect(Object.hasOwn(instance, 'workspaceDir')).toBe(false);
     expect(body).not.toContain(os.tmpdir());
+  });
+
+  it('workspace diagnostics follow the selected target while the launcher handshake keeps its anchor', async () => {
+    f = await startFixture();
+    healthWorkspaces.length = 0;
+    const a = f.target(f.alpha);
+    const b = f.target(f.beta);
+    for (const target of [b, a]) {
+      const response = await send(f.handler, { method: 'GET', url: '/api/health/workspace', headers: { [WORKSPACE_REF_HEADER]: target.workspaceRef, [BINDING_REVISION_HEADER]: target.bindingRevision } });
+      expect(response.status, response.body).toBe(200);
+    }
+    expect(healthWorkspaces.map((dir) => path.resolve(dir))).toEqual([path.resolve(f.beta), path.resolve(f.alpha)]);
+    const handshake = await send(f.handler, { method: 'GET', url: '/api/health' });
+    expect(handshake.status).toBe(200);
+    expect(healthWorkspaces.at(-1)).toBe(f.primary);
+  });
+
+  it('a feedback draft addressed to alpha is persisted and read only in alpha', async () => {
+    f = await startFixture();
+    const a = f.target(f.alpha);
+    const b = f.target(f.beta);
+    const headers = (target: ServedTarget) => ({ [WORKSPACE_REF_HEADER]: target.workspaceRef, [BINDING_REVISION_HEADER]: target.bindingRevision });
+    const created = await send(f.handler, { method: 'POST', url: '/api/feedback/reports', headers: headers(a), body: JSON.stringify({ input: { type: 'bug', title: 'Synthetic feedback', description: 'Synthetic description' }, diagnostics: {} }) });
+    expect(created.status, created.body).toBe(200);
+    for (const [target, count] of [[a, 1], [b, 0]] as const) {
+      const listed = await send(f.handler, { method: 'GET', url: '/api/feedback/reports', headers: headers(target) });
+      expect(listed.status, listed.body).toBe(200);
+      const drafts = JSON.parse(listed.body).data.drafts;
+      expect(drafts).toHaveLength(count);
+      if (count === 1) expect(drafts[0].title).toBe('Synthetic feedback');
+    }
   });
 
   it('a single-workspace instance keeps reporting its bound workspace — the exact-match reuse contract is unchanged', async () => {
