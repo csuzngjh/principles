@@ -7,9 +7,11 @@
  */
 export {
   claimFirstWriterProvenance,
+  closeObservationOpportunity,
   forwardDigest,
   invalidateSessionNoPainLabelsAfterPain,
   jsonEvidenceTextEquivalent,
+  linkPainToOpportunity,
   linkToolCallToOpportunity,
   markTurnCloseObserved,
   recordCoverageDiagnostic,

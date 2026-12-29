@@ -64,6 +64,42 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function readTriggerBoundaryAnchor(
+  dt: DiagnosticianTaskRecord,
+  task: TaskRecord,
+): { sessionId?: string; triggeredAt?: string; maxTurnIndex?: number } | undefined {
+  let diag: Record<string, unknown> | undefined;
+  if (isRecord(task.diagnosticJson)) {
+    diag = task.diagnosticJson;
+  } else if (typeof task.diagnosticJson === 'string' && task.diagnosticJson.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(task.diagnosticJson);
+      if (isRecord(parsed)) diag = parsed;
+    } catch {
+      diag = undefined;
+    }
+  }
+  const candidate = (isRecord(dt) && isRecord((dt as unknown as Record<string, unknown>).triggerBoundaryAnchor))
+    ? (dt as unknown as Record<string, unknown>).triggerBoundaryAnchor as Record<string, unknown>
+    : (diag && isRecord(diag.trigger_boundary_anchor))
+      ? diag.trigger_boundary_anchor
+      : (diag && isRecord(diag.triggerBoundaryAnchor))
+        ? diag.triggerBoundaryAnchor
+        : undefined;
+  if (candidate === undefined) return undefined;
+  const sessionId = typeof candidate.sessionId === 'string' && candidate.sessionId.trim().length > 0
+    ? candidate.sessionId
+    : undefined;
+  const triggeredAt = typeof candidate.triggeredAt === 'string' && parseIsoTimestampMs(candidate.triggeredAt) !== null
+    ? candidate.triggeredAt
+    : undefined;
+  const maxTurnIndex = typeof candidate.maxTurnIndex === 'number' && Number.isSafeInteger(candidate.maxTurnIndex) && candidate.maxTurnIndex >= 0
+    ? candidate.maxTurnIndex
+    : undefined;
+  if (triggeredAt === undefined && maxTurnIndex === undefined) return undefined;
+  return { ...(sessionId !== undefined ? { sessionId } : {}), ...(triggeredAt !== undefined ? { triggeredAt } : {}), ...(maxTurnIndex !== undefined ? { maxTurnIndex } : {}) };
+}
+
 function isPainProvenance(value: unknown): value is (typeof PAIN_PROVENANCE_VALUES)[number] {
   return typeof value === 'string' && (PAIN_PROVENANCE_VALUES as readonly string[]).includes(value);
 }
@@ -384,7 +420,12 @@ export class SqliteContextAssembler implements ContextAssembler {
       // PRI-1274 (B1 / P1-3): a NAMED target turn narrows the read to that
       // exact (session, turn) — never the whole session (the other turns
       // must not substitute the target), and never a guessed "latest" turn.
-      const trajectoryResult = this.readTrajectoryTurns(dt.sessionIdHint, ambiguityNotes, { targetTurnId: dt.targetTurnId, hostKind: dt.hostKind, correction });
+      const trajectoryResult = this.readTrajectoryTurns(dt.sessionIdHint, ambiguityNotes, {
+        targetTurnId: dt.targetTurnId,
+        hostKind: dt.hostKind,
+        correction,
+        triggerBoundaryAnchor: readTriggerBoundaryAnchor(dt, task),
+      });
       if (trajectoryResult.entries.length > 0) {
         if (conversationEntries.length > 0) {
           ambiguityNotes.push(
@@ -953,7 +994,16 @@ export class SqliteContextAssembler implements ContextAssembler {
   private readTrajectoryTurns(
     sessionId: string,
     ambiguityNotes: string[],
-    target?: { readonly correction?: PainCorrectionEvidence; readonly targetTurnId?: string; readonly hostKind?: 'openclaw' | 'codex' | 'workbuddy' },
+    target?: {
+      readonly correction?: PainCorrectionEvidence;
+      readonly targetTurnId?: string;
+      readonly hostKind?: 'openclaw' | 'codex' | 'workbuddy';
+      readonly triggerBoundaryAnchor?: {
+        readonly sessionId?: string;
+        readonly triggeredAt?: string;
+        readonly maxTurnIndex?: number;
+      };
+    },
   ): { entries: HistoryQueryEntry[]; userTurnIndices: (number | undefined)[] } {
     const { targetTurnId } = target ?? {};
     const reader = this.trajectoryTurnReader;
@@ -1037,8 +1087,56 @@ export class SqliteContextAssembler implements ContextAssembler {
       entries.push({ role: 'assistant', ts: reply.createdAt, text: sanitizeString(reply.sanitizedText) });
       return { entries, userTurnIndices: [] };
     }
-    const userTurns = reader.listUserTurnsForSession(sessionId, target?.hostKind);
-    const assistantTurns = reader.listAssistantTurns(sessionId, target?.hostKind);
+    const anchor = target?.triggerBoundaryAnchor;
+    const anchorMatchesSession = anchor !== undefined
+      && (anchor.sessionId === undefined || anchor.sessionId === sessionId);
+    const anchorMs = anchorMatchesSession && typeof anchor?.triggeredAt === 'string'
+      ? parseIsoTimestampMs(anchor.triggeredAt)
+      : null;
+    const anchorMaxTurn = anchorMatchesSession && typeof anchor?.maxTurnIndex === 'number' && Number.isSafeInteger(anchor.maxTurnIndex)
+      ? anchor.maxTurnIndex
+      : null;
+    const enforceBoundary = anchorMs !== null || anchorMaxTurn !== null;
+
+    const rawUserTurns = reader.listUserTurnsForSession(sessionId, target?.hostKind);
+    const rawAssistantTurns = reader.listAssistantTurns(sessionId, target?.hostKind);
+    let excludedAfterAnchor = 0;
+
+    const userTurns = enforceBoundary
+      ? rawUserTurns.filter((turn) => {
+          if (anchorMaxTurn !== null && turn.turnIndex > anchorMaxTurn) {
+            excludedAfterAnchor += 1;
+            return false;
+          }
+          if (anchorMs !== null) {
+            const tsMs = parseIsoTimestampMs(turn.createdAt);
+            if (tsMs !== null && tsMs > anchorMs) {
+              excludedAfterAnchor += 1;
+              return false;
+            }
+          }
+          return true;
+        })
+      : rawUserTurns;
+
+    const assistantTurns = enforceBoundary
+      ? rawAssistantTurns.filter((turn) => {
+          if (anchorMs !== null) {
+            const tsMs = parseIsoTimestampMs(turn.createdAt);
+            if (tsMs !== null && tsMs > anchorMs) {
+              excludedAfterAnchor += 1;
+              return false;
+            }
+          }
+          return true;
+        })
+      : rawAssistantTurns;
+
+    if (excludedAfterAnchor > 0) {
+      ambiguityNotes.push(
+        `trigger_boundary_excluded:${excludedAfterAnchor} turns after t2 boundary excluded for sessionId=${sessionId}`,
+      );
+    }
 
     const tagged: { entry: HistoryQueryEntry; userTurnIndex?: number }[] = [];
 

@@ -21,6 +21,7 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  * @see BasePeerRunner in runner/base-peer-runner.ts
  */
 
+import { createHash } from 'node:crypto';
 import type { RunHandle } from '../runtime-protocol.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
 import type { DiagRootCauseOutputV1, DiagRootCauseValidator, IntentRelatedField } from '../diagnostician/diag-rootcause-output.js';
@@ -538,9 +539,55 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     });
   }
 
-  /** PRI-1319 (SPEC v1.1 §8.1): Stage A input auditability via runs.input_payload. */
+  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
+  protected override boundsInvocationInputPayload(): boolean {
+    return true;
+  }
+
+  /** PRI-1319 (SPEC v1.1 §8.1) + dataset v0.2 S1: Stage A input auditability via runs.input_payload. */
   protected override getInvocationInputPayload(context: DiagRootCauseContext): string | undefined {
-    return this.invocations.get(context)?.message;
+    const entry = this.invocations.get(context);
+    if (!entry) return undefined;
+    const { message } = entry;
+    try {
+      const parsed = JSON.parse(message) as Record<string, unknown>;
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const seen = new Set<string>();
+        const orderedEvidenceIds: string[] = [];
+        const refs = Array.isArray(parsed.sourceRefs) ? parsed.sourceRefs : [];
+        for (const ref of refs) {
+          if (typeof ref === 'string' && ref.length > 0 && !seen.has(ref)) {
+            seen.add(ref);
+            orderedEvidenceIds.push(ref);
+          }
+        }
+        const ctxRefs = parsed.context && typeof parsed.context === 'object' && Array.isArray((parsed.context as Record<string, unknown>).sourceRefs)
+          ? ((parsed.context as Record<string, unknown>).sourceRefs as unknown[])
+          : [];
+        for (const ref of ctxRefs) {
+          if (typeof ref === 'string' && ref.length > 0 && !seen.has(ref)) {
+            seen.add(ref);
+            orderedEvidenceIds.push(ref);
+          }
+        }
+        const notes = Array.isArray(entry.payload.ambiguityNotes) ? entry.payload.ambiguityNotes : [];
+        const exclusionReasons = notes.filter((n) => typeof n === 'string' && (n.includes('truncat') || n.includes('excluded') || n.includes('boundary')));
+        const requestDigest = `sha256:${createHash('sha256').update(message, 'utf8').digest('hex')}`;
+        const agentId = typeof this.resolvedOptions.agentId === 'string' ? this.resolvedOptions.agentId : null;
+        return JSON.stringify({
+          ...parsed,
+          orderedEvidenceIds,
+          exclusionReasons,
+          agentId,
+          modelVersion: null,
+          templateVersion: null,
+          requestDigest,
+        });
+      }
+    } catch {
+      // Non-JSON message: preserve exact string verbatim.
+    }
+    return message;
   }
 
   async validateOutput(output: unknown, taskId: string, context: DiagRootCauseContext): Promise<PeerRunnerValidationResult> {

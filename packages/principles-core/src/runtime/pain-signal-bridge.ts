@@ -550,7 +550,10 @@ export class PainSignalBridge {
         }, { transitionAuthority: 'pain_retrigger' });
       }
     } else {
-      const diagnosticJson = buildDiagnosticJson(data, this.workspaceDir);
+      const diagnosticJson = buildDiagnosticJson(
+        { ...data, triggerBoundaryAt: data.triggerBoundaryAt ?? new Date().toISOString() },
+        this.workspaceDir,
+      );
       await this.stateManager.createTask({
         taskId,
         taskKind: 'diagnostician',

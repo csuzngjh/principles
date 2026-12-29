@@ -99,6 +99,13 @@ export interface PainDetectedData {
   /** Step 3: deterministic timestamp of the reviewed tool call or host response. */
   decisionBoundaryAt?: string;
   /**
+   * Dataset v0.2 §4.1: the t2 acceptance instant. Persisted into diagnosticJson
+   * as `trigger_boundary_anchor` so a delayed context assembly can never read
+   * session turns that appeared after the correction/trigger was accepted.
+   * Producers that accept a pain stamp it; absent means no boundary is claimed.
+   */
+  triggerBoundaryAt?: string;
+  /**
    * SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §5.6: the principle a
    * `principle_deviation` deviated from. Persisted into diagnosticJson so the
    * diagnosis names the principle the Owner's rule actually is, instead of

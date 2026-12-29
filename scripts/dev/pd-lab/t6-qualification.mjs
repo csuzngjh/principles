@@ -92,6 +92,35 @@ export const T6_REQUIRED_PATHS = Object.freeze([
   "BEHAVIOR_BRANCH",
 ]);
 
+export const QUALIFICATION_SCOPES = Object.freeze([
+  "FULL_THREE_PATH_T6",
+  "PIPELINE_ONLY_EXPLORATORY",
+]);
+
+function resolveQualificationScope(requiredPaths) {
+  const paths = requiredPaths === undefined ? [...T6_REQUIRED_PATHS] : [...requiredPaths];
+  if (paths.length === 1 && paths[0] === "PIPELINE_REPLAY") {
+    return {
+      requiredPaths: paths,
+      qualificationScope: "PIPELINE_ONLY_EXPLORATORY",
+      pathScopeStatus: {
+        PIPELINE_REPLAY: "REQUIRED",
+        EXPECTATION_LABELING: "NOT_REQUIRED_FOR_PROTOCOL",
+        BEHAVIOR_BRANCH: "NOT_REQUIRED_FOR_PROTOCOL",
+      },
+    };
+  }
+  return {
+    requiredPaths: [...T6_REQUIRED_PATHS],
+    qualificationScope: "FULL_THREE_PATH_T6",
+    pathScopeStatus: {
+      PIPELINE_REPLAY: "REQUIRED",
+      EXPECTATION_LABELING: "REQUIRED",
+      BEHAVIOR_BRANCH: "REQUIRED",
+    },
+  };
+}
+
 // Evidence artifact keys the input.evidence block may bind (each bound as
 // {artifactRef, sha256}). Approvals live one level deeper under
 // evidence.approvals.{d2,d5,d6}.
@@ -155,6 +184,9 @@ export const QUALIFICATION_REASON_CODES = Object.freeze([
   // Approval-parameter binding (P1-3): a granted D2/D5/D6 decision whose
   // parameters contradict the frozen experiment evidence.
   "APPROVAL_PARAMETER_MISMATCH",
+  // Dataset v0.2 S4: path-scoped PIPELINE_ONLY qualification can never be
+  // promoted to CONFIRMATORY_READY.
+  "PIPELINE_ONLY_SCOPE_CAP",
 ]);
 
 // Non-blocking disclosure codes — an approval record verified byte-exact
@@ -239,6 +271,28 @@ export function validateQualificationInput(input) {
   const complain = (message) => problems.push(message);
   if (!isPlainObject(input)) {
     return { ok: false, problems: ["input must be an object"] };
+  }
+  if (input.requiredPaths !== undefined) {
+    if (!Array.isArray(input.requiredPaths) || input.requiredPaths.length === 0) {
+      complain("requiredPaths must be a non-empty array when provided");
+    } else {
+      const seen = new Set();
+      let invalid = false;
+      for (const p of input.requiredPaths) {
+        if (!T6_REQUIRED_PATHS.includes(p) || seen.has(p)) {
+          invalid = true;
+          break;
+        }
+        seen.add(p);
+      }
+      const isFull = input.requiredPaths.length === T6_REQUIRED_PATHS.length && !invalid;
+      const isPipelineOnly = input.requiredPaths.length === 1 && input.requiredPaths[0] === "PIPELINE_REPLAY";
+      if (invalid || (!isFull && !isPipelineOnly)) {
+        complain(
+          `requiredPaths must be either all ${JSON.stringify(T6_REQUIRED_PATHS)} or ["PIPELINE_REPLAY"]`,
+        );
+      }
+    }
   }
   if (!isNonNegativeInteger(input.readyIndependentSourceGroups)) {
     complain(
@@ -563,7 +617,7 @@ function approvalFromRecord(document, expectedScope) {
 // against the bound admission report: a group is READY iff every case mapped
 // to it is READY on every T6-required path AND COMPLETE_FOR_ANALYSIS. The
 // mapping must be bound to the probed dataset (datasetSha256).
-function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc) {
+function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc, requiredPaths = T6_REQUIRED_PATHS) {
   const fail = { interpretable: false };
   if (
     !isPlainObject(sourceGroupsDoc) ||
@@ -681,13 +735,24 @@ function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc) {
   const groupIds = [...groupCases.keys()].sort();
   const readyGroups = [];
   for (const groupId of groupIds) {
+    const isPipelineOnly = requiredPaths.length === 1 && requiredPaths[0] === "PIPELINE_REPLAY";
     const ready = groupCases.get(groupId).every((caseId) => {
       const entry = perSample.get(caseId);
+      if (entry === undefined || !isPlainObject(entry.pathReadiness)) return false;
+      if (isPipelineOnly) {
+        const execDeclared = entry.executableForDeclaredPath;
+        const execOk = execDeclared === undefined
+          ? true
+          : isPlainObject(execDeclared) && execDeclared.PIPELINE_REPLAY === true;
+        return (
+          entry.completeness === "COMPLETE_FOR_ANALYSIS" &&
+          entry.pathReadiness.PIPELINE_REPLAY === "READY" &&
+          execOk
+        );
+      }
       return (
-        entry !== undefined &&
         entry.completeness === "COMPLETE_FOR_ANALYSIS" &&
-        isPlainObject(entry.pathReadiness) &&
-        T6_REQUIRED_PATHS.every((p) => entry.pathReadiness[p] === "READY")
+        requiredPaths.every((p) => entry.pathReadiness[p] === "READY")
       );
     });
     if (ready) readyGroups.push(groupId);
@@ -1094,9 +1159,10 @@ export function qualifyT6(input, resolvedEvidence = null) {
   const preregFacts = preregistration
     ? derivePreregistrationFacts(preregistration.document)
     : null;
+  const scope = resolveQualificationScope(input.requiredPaths);
   const groupFacts =
     sourceGroups && admission
-      ? deriveReadySourceGroups(sourceGroups.document, admission.document)
+      ? deriveReadySourceGroups(sourceGroups.document, admission.document, scope.requiredPaths)
       : null;
   const derivedIntegrity = admission
     ? deriveDataIntegrity(admission.document)
@@ -1725,6 +1791,8 @@ export function qualifyT6(input, resolvedEvidence = null) {
     // upgrades an exploratory registration to CONFIRMATORY_READY. Only a
     // fresh confirmatory preregistration (a new experiment) can.
     if (preregExploratory) unmetCriteria.push("PREREGISTRATION_EXPLORATORY_CAP");
+    if (scope.qualificationScope === "PIPELINE_ONLY_EXPLORATORY")
+      unmetCriteria.push("PIPELINE_ONLY_SCOPE_CAP");
   }
 
   const status =
@@ -1737,6 +1805,9 @@ export function qualifyT6(input, resolvedEvidence = null) {
   return {
     ok: true,
     status,
+    qualificationScope: scope.qualificationScope,
+    requiredPaths: scope.requiredPaths,
+    pathScopeStatus: scope.pathScopeStatus,
     // Echoed verbatim for mechanical recomputability.
     inputs: JSON.parse(JSON.stringify(input)),
     blockedReasons,

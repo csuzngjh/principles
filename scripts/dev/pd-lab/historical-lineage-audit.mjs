@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -20,6 +21,16 @@ const CATEGORIES = new Set(['People', 'Design', 'Assumption', 'Tooling']);
 const LEGACY_OVERRIDE = 'state=003,trajectory=2';
 const BLOB_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ENVIRONMENT_CAPTURE_SCHEMA = 'pd-environment-snapshot.v1';
+const ENVIRONMENT_CAPTURE_SCHEMAS = new Set(['pd-environment-snapshot.v1', 'pd-environment-snapshot.v2']);
+export const DIAGNOSTIC_FAILURE_CATEGORIES = Object.freeze([
+  'MODEL_FABRICATED',
+  'TRUNCATION_OMISSION',
+  'FORMAT_DRIFT',
+  'MAPPING_ERROR',
+  'INPUT_UNRECOVERABLE',
+  'RATE_LIMITED',
+  'EXECUTION_ERROR',
+]);
 const INLINE_CONTENT_PRESENT = 'INLINE_CONTENT_PRESENT';
 const BLOB_CONTENT_VERIFIED = 'BLOB_CONTENT_VERIFIED';
 const BLOB_REFERENCE_UNVERIFIED = 'BLOB_REFERENCE_UNVERIFIED';
@@ -58,7 +69,7 @@ function parseArgs(argv) {
 const sha256Bytes = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const sha256File = (file) => sha256Bytes(readFileSync(file));
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const nonEmpty = (value) => typeof value === 'string' && value.length > 0;
+const nonEmpty = (value) => typeof value === 'string' && value.trim().length > 0;
 function ms(value) { const t = Date.parse(value); return Number.isFinite(t) ? t : null; }
 function readJsonInput(label, file) {
   if (!existsSync(file)) fail('input_file_missing', { input: label, file });
@@ -424,11 +435,13 @@ const ENVIRONMENT_ROW_TO_PAYLOAD = [
   ['workspace_state_digest', 'workspaceStateDigest'],
   ['feature_flags_digest', 'featureFlagsDigest'],
 ];
+const ENVIRONMENT_V2_OPTIONAL_PAYLOAD_KEYS = ['opportunityId', 'authorizationGenerationDigest'];
 function environmentSnapshotProblems(row) {
   const problems = [];
   if (!nonEmpty(row.capture_kind)) problems.push('missing_capture_kind');
+  const isV2 = row.capture_schema_version === 'pd-environment-snapshot.v2';
   if (!nonEmpty(row.capture_schema_version)) problems.push('missing_capture_schema_version');
-  else if (row.capture_schema_version !== ENVIRONMENT_CAPTURE_SCHEMA) problems.push('invalid_capture_schema_version');
+  else if (!ENVIRONMENT_CAPTURE_SCHEMAS.has(row.capture_schema_version)) problems.push('invalid_capture_schema_version');
   if (ms(row.captured_at) === null) problems.push('invalid_captured_at');
   if (!validHost(row.host_kind)) problems.push('invalid_host_kind');
   const payloadDigestValid = typeof row.payload_sha256 === 'string' && SHA256_RE.test(row.payload_sha256) && sha256Bytes(Buffer.from(String(row.payload_json), 'utf8')) === row.payload_sha256;
@@ -437,17 +450,79 @@ function environmentSnapshotProblems(row) {
   try { payload = JSON.parse(String(row.payload_json)); } catch { payload = null; }
   if (!isObject(payload)) problems.push('payload_json_invalid');
   else {
-    const expectedKeys = ENVIRONMENT_ROW_TO_PAYLOAD.map(([, key]) => key).sort();
+    const baseKeys = ENVIRONMENT_ROW_TO_PAYLOAD.map(([, key]) => key);
+    const baseKeySet = new Set(baseKeys);
     const actualKeys = Object.keys(payload).sort();
-    if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) problems.push('payload_allowlist_shape_mismatch');
+    if (!isV2) {
+      const expectedKeys = [...baseKeys].sort();
+      if (JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) problems.push('payload_allowlist_shape_mismatch');
+    } else {
+      const allowedSet = new Set([...baseKeys, ...ENVIRONMENT_V2_OPTIONAL_PAYLOAD_KEYS]);
+      const missingBase = baseKeys.some((k) => !Object.hasOwn(payload, k));
+      const unexpected = actualKeys.some((k) => !allowedSet.has(k));
+      if (missingBase || unexpected) problems.push('payload_allowlist_shape_mismatch');
+      if (Object.hasOwn(payload, 'opportunityId') && !nonEmpty(payload.opportunityId)) {
+        problems.push('payload_opportunityId_invalid_type');
+      }
+      if (Object.hasOwn(payload, 'authorizationGenerationDigest')
+        && (typeof payload.authorizationGenerationDigest !== 'string' || !SHA256_RE.test(payload.authorizationGenerationDigest))) {
+        problems.push('payload_authorizationGenerationDigest_invalid_type');
+      }
+    }
     for (const [rowKey, payloadKey] of ENVIRONMENT_ROW_TO_PAYLOAD) {
       const value = payload[payloadKey];
       if (value !== null && typeof value !== 'string') problems.push(`payload_${payloadKey}_invalid_type`);
       if ((row[rowKey] ?? null) !== (value ?? null)) problems.push(`row_payload_${payloadKey}_mismatch`);
     }
+    // Check base keys only (already checked above); v2 optional keys may also be absent.
+    void baseKeySet;
   }
   return { problems, payloadDigestValid };
 }
+
+export function classifyDiagnosticFailure(task, runs = []) {
+  const lastError = String(task?.last_error ?? '').toLowerCase();
+  const diag = typeof task?.diagnostic_json === 'string'
+    ? (() => { try { return JSON.parse(task.diagnostic_json); } catch { return null; } })()
+    : (isObject(task?.diagnostic_json) ? task.diagnostic_json : null);
+  const reasons = [];
+  let hasStructuredInputEvidence = false;
+  let inputShowsTruncation = false;
+  if (Array.isArray(runs)) {
+    for (const r of runs) {
+      if (typeof r?.reason === 'string') reasons.push(r.reason);
+      if (typeof r?.error_category === 'string') reasons.push(r.error_category);
+      const rawInput = typeof r?.input_payload === 'string'
+        ? (() => { try { return JSON.parse(r.input_payload); } catch { return null; } })()
+        : (isObject(r?.input_payload) ? r.input_payload : null);
+      if (isObject(rawInput)) {
+        if (Array.isArray(rawInput.orderedEvidenceIds)) {
+          hasStructuredInputEvidence = true;
+        }
+        if (rawInput.degraded === true) {
+          inputShowsTruncation = true;
+        }
+        if (Array.isArray(rawInput.exclusionReasons) && rawInput.exclusionReasons.length > 0) {
+          inputShowsTruncation = true;
+        }
+      }
+    }
+  }
+  const blob = [lastError, ...reasons, JSON.stringify(diag?.lastValidatorErrors ?? [])].join(' ').toLowerCase();
+  if (lastError === 'rate_limit' || blob.includes('rate_limit') || blob.includes('429')) return 'RATE_LIMITED';
+  if (blob.includes('input_unrecoverable') || blob.includes('context_assembly_failed') || blob.includes('correction_target_unavailable')) return 'INPUT_UNRECOVERABLE';
+  if (blob.includes('evidence_ref_unbound')) {
+    if (inputShowsTruncation || blob.includes('truncat')) return 'TRUNCATION_OMISSION';
+    if (blob.includes('format') || blob.includes('prefix') || blob.includes('pattern')) return 'FORMAT_DRIFT';
+    if (blob.includes('map') || blob.includes('alias') || blob.includes('canonical')) return 'MAPPING_ERROR';
+    // Only attribute to MODEL_FABRICATED when persisted run input_payload
+    // actually proves the evidence list that was provided to the model.
+    return hasStructuredInputEvidence ? 'MODEL_FABRICATED' : 'INPUT_UNRECOVERABLE';
+  }
+  if (blob.includes('schema') || blob.includes('json') || blob.includes('format')) return 'FORMAT_DRIFT';
+  return 'EXECUTION_ERROR';
+}
+export { environmentSnapshotProblems, ENVIRONMENT_CAPTURE_SCHEMA, ENVIRONMENT_CAPTURE_SCHEMAS };
 function painRowProblems(row) {
   const problems = [];
   if (!Number.isInteger(row.id) || row.id <= 0) problems.push('invalid_id');
@@ -1114,4 +1189,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  main();
+}

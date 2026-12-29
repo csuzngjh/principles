@@ -311,6 +311,10 @@ export function buildDiagnosticJson(
       : {}),
     workspaceDir: workspaceDir ?? null,
     ...(localCliReceipt !== undefined ? { localCliReceipt } : {}),
+    ...(typeof data.triggerBoundaryAt === 'string' && Number.isFinite(Date.parse(data.triggerBoundaryAt))
+      && typeof data.sessionId === 'string' && data.sessionId.length > 0
+      ? { trigger_boundary_anchor: { sessionId: data.sessionId, triggeredAt: data.triggerBoundaryAt } }
+      : {}),
     ...(data.mcpDeliveryReceipt === undefined ? {} : {
       mcpDeliveryReceipt: data.mcpDeliveryReceipt,
       ...(workspaceDir !== undefined && data.hostKind === 'codex' && data.source === 'mcp_agent_assisted'
@@ -352,7 +356,11 @@ export async function persistPendingPainSignal(
     status: 'pending',
     attemptCount: 0,
     maxAttempts: 3,
-    diagnosticJson: buildDiagnosticJson(data, workspaceDir, localCliReceipt),
+    diagnosticJson: buildDiagnosticJson(
+      { ...data, triggerBoundaryAt: data.triggerBoundaryAt ?? new Date().toISOString() },
+      workspaceDir,
+      localCliReceipt,
+    ),
   });
   // Ordinary submissions do not require a store-returned timestamp. The
   // registered MCP projection alone needs the exact original Task chronology.

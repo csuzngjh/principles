@@ -891,6 +891,12 @@ describe("qualifyT6 states", () => {
         (input: ReturnType<typeof grantedInput>) =>
           resolvedFor(input, { exploratory: true }),
       ],
+      // PIPELINE_ONLY_SCOPE_CAP: path-scoped PIPELINE_REPLAY qualification
+      // caps the verdict at EXPLORATORY_ONLY even with all gates satisfied.
+      [
+        grantedInput({ requiredPaths: ["PIPELINE_REPLAY"] }),
+        "resolved",
+      ],
     ];
     const emitted = new Set<string>();
     for (const [input, evidence] of fixtures) {
@@ -2351,4 +2357,36 @@ it('CORE-10 T12 binds fresh D3/D4 evidence and spends only at a single-send boun
   expect(sendQualifiedRequest(request)).toMatchObject({ok:false,reasonCode:'COST_CAP_REFUSED'});
   expect(sends).toBe(1);
   expect(budget.snapshot()).toMatchObject({spent:1,reservedMicros:200});
+});
+
+// ---------------------------------------------------------------------------
+// Dataset v0.2 S4: path-scoped PIPELINE_ONLY_EXPLORATORY qualification.
+// ---------------------------------------------------------------------------
+
+describe("dataset v0.2 S4: path-scoped requiredPaths qualification", () => {
+  it("PIPELINE_REPLAY-only outputs PIPELINE_ONLY_EXPLORATORY, marks other paths NOT_REQUIRED_FOR_PROTOCOL, and caps status at EXPLORATORY_ONLY", () => {
+    const input = grantedInput({ requiredPaths: ["PIPELINE_REPLAY"] });
+    const validation = validateQualificationInput(input);
+    expect(validation.ok).toBe(true);
+
+    const result = run(input);
+    expect(result.qualificationScope).toBe("PIPELINE_ONLY_EXPLORATORY");
+    expect(result.requiredPaths).toEqual(["PIPELINE_REPLAY"]);
+    expect(result.pathScopeStatus).toEqual({
+      PIPELINE_REPLAY: "REQUIRED",
+      EXPECTATION_LABELING: "NOT_REQUIRED_FOR_PROTOCOL",
+      BEHAVIOR_BRANCH: "NOT_REQUIRED_FOR_PROTOCOL",
+    });
+    expect(result.status).toBe("EXPLORATORY_ONLY");
+    expect(result.unmetCriteria).toContain("PIPELINE_ONLY_SCOPE_CAP");
+    expect(result.t6Permissions.confirmatoryT6Allowed).toBe(false);
+    expect(result.t6Permissions.promotePossible).toBe(false);
+  });
+
+  it("rejects illegal requiredPaths subsets such as ['BEHAVIOR_BRANCH']", () => {
+    const input = grantedInput({ requiredPaths: ["BEHAVIOR_BRANCH"] });
+    const validation = validateQualificationInput(input);
+    expect(validation.ok).toBe(false);
+    expect(validation.problems.join(" ")).toContain("requiredPaths");
+  });
 });
