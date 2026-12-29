@@ -649,7 +649,7 @@ export function FailedTasksPage() {
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
       const target = recoverTarget;
-      const result = await recoverFailedTask(target.taskId, undefined, recoverExhausted, target.source);
+      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source });
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
         setRecoverTarget(null);

@@ -148,8 +148,8 @@ describe("Approval integration", () => {
 
   it("PrincipleDetailPage calls rejectApproval", () => {
     expect(principleDetailSrc).toContain("<ApprovalSubjectReading");
-    // The reviewed version is still the third argument; an optional brief receipt follows it.
-    expect(approvalReaderSrc).toContain("rejectApproval(approvalId, reason.trim(), snapshot.expectedReview");
+    // The reviewed version and optional brief receipt remain in the same typed options.
+    expect(approvalReaderSrc).toContain("rejectApproval(approvalId, reason.trim(), { expectedReview: snapshot.expectedReview, briefReceipt: reader.data?.receipt");
   });
 
   it("approval status includes pending/approved/rejected", () => {
@@ -338,9 +338,9 @@ describe("Status display", () => {
 describe("Rejection reason required", () => {
   it("rejectApproval in api.ts requires reason", () => {
     expect(apiSrc).toMatch(/rejectApproval/);
-    // The function should accept a reason parameter
-    const match = apiSrc.match(/rejectApproval[^{]*\{[^}]*reason/s);
-    expect(match).toBeTruthy();
+    // The reason is a required positional string, distinct from optional review/target options.
+    expect(apiSrc).toMatch(/function rejectApproval\(approvalId: string, reason: string, options\?:/);
+    expect(apiSrc).toContain('JSON.stringify({ reason, briefReceipt: options?.briefReceipt');
   });
 
   it("PrincipleDetailPage has rejection reason textarea", () => {

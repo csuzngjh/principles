@@ -200,7 +200,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       }
       const result = action === 'approve' ? await approveApproval(approvalId, approveNote.trim() || undefined, { briefReceipt:reader.data?.receipt, expectedReview: snapshot.expectedReview, targetHost,
         ...(revisionReview ? { intentReviewed, reviewedArtifactId: snapshot.expectedReview.artifactId } : {}) })
-        : action === 'reject' ? await rejectApproval(approvalId, reason.trim(), snapshot.expectedReview, reader.data?.receipt)
+        : action === 'reject' ? await rejectApproval(approvalId, reason.trim(), { expectedReview: snapshot.expectedReview, briefReceipt: reader.data?.receipt })
         : await editApproval(approvalId, newArtifact.trim(), { reason: reason.trim(), expectedReview: snapshot.expectedReview });
       if (current !== epoch.current) return;
       const fresh = await read();

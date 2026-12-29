@@ -42,7 +42,7 @@ async function loadReflection(location: ReturnType<typeof useLocation>, source: 
   const links = { previous: choices[idx - 1]?.record.id, next: choices[idx + 1]?.record.id };
   if (!episode) return { kind: chain.data.degradedReason?.trim() ? 'unavailable' : 'missing', ...links } as const;
   if (deciding && state.source !== sourceKey(episode)) return { kind: 'changed' } as const;
-  const verified = await readReflectionMaterial(group.principleId, record, episode);
+  const verified = await readReflectionMaterial(group.principleId, record, { episode });
   if (verified.kind !== 'ready') return { kind: verified.kind, ...links } as const;
   const { candidate, view } = verified;
   if (!reflectionReviewMatches(pinned, record, candidate.expectedReview)) return { kind: 'changed' } as const;

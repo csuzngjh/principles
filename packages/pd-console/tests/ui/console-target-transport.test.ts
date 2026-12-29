@@ -8,6 +8,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { request } from '../../src/ui/api-client.js';
+import { approveApproval, rejectApproval } from '../../src/ui/api.js';
+import type { ApprovalReviewGuard } from '../../src/ui/utils/approval-review.js';
 import {
   BINDING_REVISION_HEADER,
   parseConsoleCatalog,
@@ -68,6 +70,7 @@ interface Call {
   url: string;
   method: string;
   headers: Record<string, string>;
+  requestBody?: BodyInit | null;
 }
 
 /** Stubs `fetch` and records what went over the wire. `answer` picks the response for a call. */
@@ -78,6 +81,7 @@ function installFetch(answer: (call: Call) => { ok: boolean; status: number; bod
       url: String(input),
       method: init?.method ?? 'GET',
       headers: { ...((init?.headers ?? {}) as Record<string, string>) },
+      requestBody: init?.body,
     };
     calls.push(call);
     const response = answer(call);
@@ -211,6 +215,24 @@ describe('request() — which requests carry a target', () => {
     selectConsoleTarget(beta);
     await request('/api/config/summary', { target: alpha });
     expect(targetHeadersOf(calls[3])).toEqual({ ref: REF_A, revision: 'bind_aa-v1' });
+  });
+
+  it('approval options retain the addressed workspace while keeping review evidence and reason in the body', async () => {
+    setConsoleScopeMode('aggregate');
+    const alpha = target(REF_A), beta = target(REF_B);
+    applyConsoleCatalog(catalogOf([alpha, beta]));
+    selectConsoleTarget(alpha);
+    const expectedReview: ApprovalReviewGuard = { schemaVersion: 'approval-review', approvalId: 'approval-one', artifactId: 'artifact-one', channel: 'prompt', artifactState: 'present', artifactDigest: `sha256:${'a'.repeat(64)}` };
+    const calls = installFetch((call) => ok({ approvalId: 'approval-one', artifactId: 'artifact-one', channel: 'prompt', riskLevel: 'low', status: call.url.endsWith('/approve') ? 'approved' : 'rejected', requestedAt: '2026-12-28T12:00:00.000Z' }));
+    const approved = await approveApproval('approval-one', 'reviewed', { target: beta, expectedReview, briefReceipt: 'brief-one', targetHost: 'codex' });
+    const rejected = await rejectApproval('approval-one', 'needs revision', { target: beta, expectedReview, briefReceipt: 'brief-two' });
+    expect(approved.success).toBe(true);
+    expect(rejected.success).toBe(true);
+    expect(calls.map(targetHeadersOf)).toEqual([{ ref: REF_B, revision: beta.bindingRevision }, { ref: REF_B, revision: beta.bindingRevision }]);
+    expect(calls.map(call => call.requestBody)).toEqual([
+      JSON.stringify({ note: 'reviewed', briefReceipt: 'brief-one', expectedReview, host: 'codex' }),
+      JSON.stringify({ reason: 'needs revision', briefReceipt: 'brief-two', expectedReview }),
+    ]);
   });
 
   it('a page that views one workspace addresses its own unaddressed requests to it — and nothing else\'s', async () => {

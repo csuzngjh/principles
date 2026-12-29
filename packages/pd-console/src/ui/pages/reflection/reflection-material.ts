@@ -8,8 +8,7 @@ import { isEpisodeSource, exactPrompt, exactSubject } from './reflection-source.
 export async function readReflectionMaterial(
   principleId: string,
   record: ApprovalGroupRecordData,
-  episode: EvidenceChainRecordData,
-  target?: TargetAddress | null,
+  { episode, target }: { episode: EvidenceChainRecordData; target?: TargetAddress | null },
 ) {
   const [detail, candidate, view] = await Promise.all([
     fetchPrincipleDetail(principleId, target), fetchApprovalReview(record.id, target), fetchOwnerDecisionView(principleId, target),

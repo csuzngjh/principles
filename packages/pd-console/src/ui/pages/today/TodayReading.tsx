@@ -24,7 +24,7 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   const original = episode.correctionEvidence;
   if (!original) return null;
   if (isPurelyTechnical(original.text)) return { kind: 'technical' as const };
-  const verified = await readReflectionMaterial(group.principleId, record, episode, item.source);
+  const verified = await readReflectionMaterial(group.principleId, record, { episode, target: item.source });
   if (verified.kind === 'unavailable' || verified.kind === 'changed') return { kind: 'unavailable' as const };
   if (verified.kind !== 'ready') return null;
   const proposal = verified.candidate.material.exactBody?.text;

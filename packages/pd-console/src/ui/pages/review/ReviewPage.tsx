@@ -189,7 +189,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
         }
       } else if (target.kind === 'approval' && target.approval !== undefined) {
         const approvalId = target.approval.record.id;
-        const response = await approveApproval(approvalId, undefined, undefined, target.source);
+        const response = await approveApproval(approvalId, undefined, { target: target.source });
         if (!response.success) {
           setActionError(describeReviewActionError(response.error, t, 'approve'));
           return;
@@ -231,7 +231,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
         }
       } else if (target.kind === 'approval' && target.approval !== undefined) {
         const approvalId = target.approval.record.id;
-        const response = await rejectApproval(approvalId, reasonText, undefined, undefined, target.source);
+        const response = await rejectApproval(approvalId, reasonText, { target: target.source });
         if (!response.success) {
           setActionError(describeReviewActionError(response.error, t, 'reject'));
           return;

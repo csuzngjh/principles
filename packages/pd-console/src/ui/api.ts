@@ -261,20 +261,19 @@ export function fetchApprovalBrief(id:string) {
 
 // ── Approvals ─────────────────────────────────────────────────────────────────
 
-async function approveApproval(approvalId: string, note?: string, options?: { briefReceipt?: string; expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: true }, target?: TargetAddress | null): Promise<ApiResponse<ApprovalRecordData>> {
+async function approveApproval(approvalId: string, note?: string, options?: { briefReceipt?: string; expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: true; target?: TargetAddress | null }): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/approve', {
-    target: target ?? undefined,
+    target: options?.target ?? undefined,
     method: 'POST',
     body: JSON.stringify({ note, briefReceipt: options?.briefReceipt, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }), ...(options?.targetHost !== undefined ? { host: options.targetHost } : {}), ...(options?.intentReviewed !== undefined ? { intentReviewed: options.intentReviewed, reviewedArtifactId: options.reviewedArtifactId } : {}), ...(options?.retryActivation === true ? { retryActivation: true } : {}) }),
   }, validateApprovalRecordDirect);
 }
 
-// eslint-disable-next-line @typescript-eslint/max-params -- the 4th param is the optional brief receipt; keeping (approvalId, reason, expectedReview) positional preserves the existing exported signature and call sites
-async function rejectApproval(approvalId: string, reason: string, expectedReview?: ApprovalReviewGuard, briefReceipt?: string, target?: TargetAddress | null): Promise<ApiResponse<ApprovalRecordData>> {
+async function rejectApproval(approvalId: string, reason: string, options?: { expectedReview?: ApprovalReviewGuard; briefReceipt?: string; target?: TargetAddress | null }): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/reject', {
-    target: target ?? undefined,
+    target: options?.target ?? undefined,
     method: 'POST',
-    body: JSON.stringify({ reason, briefReceipt, ...(expectedReview === undefined ? {} : { expectedReview }) }),
+    body: JSON.stringify({ reason, briefReceipt: options?.briefReceipt, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }) }),
   }, validateApprovalRecordDirect);
 }
 
@@ -663,16 +662,16 @@ async function fetchGovernanceExperience(): Promise<ApiResponse<GovernanceExperi
 // needs_human_review internalization task (failed→pending | needs_human_review→pending).
 // force=true recovers a task whose attempt budget is exhausted (core raises
 // its maxAttempts); it only affects the failed path.
-async function recoverFailedTask(taskId: string, reason?: string, force?: boolean, target?: TargetAddress | null): Promise<ApiResponse<RecoveryResultData>> {
+async function recoverFailedTask(taskId: string, reason?: string, options?: { force?: boolean; target?: TargetAddress | null }): Promise<ApiResponse<RecoveryResultData>> {
   const body: Record<string, string | boolean> = {};
   if (reason !== undefined && reason.length > 0) {
     body.reason = reason;
   }
-  if (force === true) {
+  if (options?.force === true) {
     body.force = true;
   }
   return request<RecoveryResultData>('/api/failed-tasks/' + encodeURIComponent(taskId) + '/recover', {
-    target: target ?? undefined,
+    target: options?.target ?? undefined,
     method: 'POST',
     body: JSON.stringify(body),
   }, validateRecoveryResult);
