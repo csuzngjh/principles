@@ -81,17 +81,36 @@ describe('forward observation real authorization scope', () => {
     }
   });
 
-  it('fails closed for copied, expired, not-yet-effective, withdrawn, and malformed real authorizations', () => {
+  it('defaults to local single-owner mode when absent or expired, and fails closed for disabled, copied, not-yet-effective, withdrawn, and malformed real authorizations', () => {
     const dir = workspace();
     const copied = workspace();
     try {
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: true,
+        mode: 'local_owner_default',
+        reason: 'local_owner_default_enabled',
+      });
+
+      const disabledMarker = path.join(dir, '.state', 'forward-observation-disabled');
+      fs.writeFileSync(disabledMarker, '1\n');
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: false,
+        mode: 'disabled',
+        reason: 'local_forward_observation_disabled',
+      });
+      fs.rmSync(disabledMarker);
+
       const valid = realAuthorization(dir);
       writeAuthorization(copied, valid);
       expect(forwardObservationScopeAuthorized(copied, 'codex')).toBe(false);
       expect(inspectForwardObservationAuthorization(copied, 'codex').reason).toBe('workspace_digest_mismatch');
 
       writeAuthorization(dir, realAuthorization(dir, { expiresAt: '2000-01-01T00:00:00.000Z' }));
-      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_expired');
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: true,
+        mode: 'local_owner_default',
+        reason: 'expired_pilot_fallback_local_owner',
+      });
 
       writeAuthorization(dir, realAuthorization(dir, { effectiveAt: '2099-01-01T00:00:00.000Z', expiresAt: '2099-01-02T00:00:00.000Z' }));
       expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_not_yet_effective');

@@ -125,6 +125,10 @@ T6 资格判定另有协议级**三态**词汇：`CONFIRMATORY_READY` / `EXPLORA
 | `npm run lab:card` | `scripts/dev/pd-lab/build-decision-input.mjs` | 冻结计划+裁判记录 → `decision-input.json`（决策卡输入） | 无 |
 | `npm run lab:probe` | `scripts/dev/pd-lab/admission-probe.mjs` | 准入探测（数据/环境 → 各路径 READY/BLOCKED） | 只读 |
 | `npm run lab:judge-validate` | `scripts/dev/pd-lab/judge-protocol-validate.mjs` | 裁判协议与评价记录校验（含篡改负控） | 只读 |
+| `npm run lab:judge-bundle` | `scripts/dev/pd-lab/judge-protocol-bundle.mjs` | 基于 `judge-protocol.mjs` 组装 `pd-lab-judge-protocol-bundle.v1`（不调外部模型、不替代人工/外部裁判响应） | 无 |
+| `npm run lab:lineage-audit` | `scripts/dev/pd-lab/historical-lineage-audit.mjs` | 历史谱系与环境快照 v1/v2 只读审计 | 只读（真实数据需 D6） |
+| `npm run lab:forward-auth` | `scripts/dev/pd-lab/forward-authorization.mjs` | 生成本地前向观察授权文件 v4；按 `purpose` 区分日常积累与旧 E1 | 无 |
+| `npm run lab:slice-export` | `scripts/dev/pd-lab/event-slice-export.mjs` | 导出事件级最小逻辑切片、离线确定性负控抽样与 D6 TTL/撤销联删 | 只读源库 |
 | `npm run lab:qualify` | `scripts/dev/pd-lab/t6-qualify.mjs` | T6 资格机械判定 | 只读 |
 
 `experiment/prompt-v2/scripts/ab/ab-run.mjs` 是 `lab:run` 的单臂执行器，由 grid 驱动，通常不直接运行。
@@ -150,7 +154,7 @@ npm run lab:qualify -- --input <qualification-input.json> --out <dir>
 4. **Owner 盲评抽查**：`node experiment/prompt-v2/scripts/analysis/owner-spotcheck-list.mjs --config <experiment-config.json> --runs <runId,runId> [--fraction 0.2] [--out <dir>]`——确定性抽取 ≥20% 盲包供 Owner 人工复核；面向 Owner 的清单是盲的，答案键（evalId→arm）写入独立 gitignored 文件，Owner 评分记录后才 unblind（须 D5）。
 5. **校验与进决策卡**：裁判包+secretBinding+原始响应+协议记录（+可选仲裁记录、预注册 judgeSlots 登记表）组装为 `judge-protocol-bundle.json`（`schema: "pd-lab-judge-protocol-bundle.v1"`），`npm run lab:judge-validate -- --bundle <bundle.json> --out <dir>` 做结构/绑定/篡改负控校验；通过的记录进入 `npm run lab:card -- --plan <plan.json> --judgments <judgments.json> [--arbitrations ...] --blindmap <blindmap.json> --source-groups <source-groups.json> --out-dir <dir>`，产出 ESTIMABLE/BOUNDED_ONLY 决策输入。
 
-**能力边界（当前仍是人工/执行者步骤的环节）**：没有现成 CLI 完成「盲包 → 裁判模型 → 协议记录」的端到端组装；`buildJudgePackage`/`swapJudgePackage`/`parseJudgeResponse`/`buildProtocolRecord` 是模块导出，需要由执行者（或实验脚本）编排调用并组装 bundle；裁判模型调用、Owner 评分录入、secretBinding 保管均为协议外的人工/执行侧职责。`lab:judge-validate` 与 `lab:card` 只校验与聚合既有记录，不产生裁判响应。
+**能力边界（当前仍是人工/执行者步骤的环节）**：现已提供 `npm run lab:judge-bundle` 承接「盲包 + 外部裁判原始响应 → `pd-lab-judge-protocol-bundle.v1`」的确定性组装，但裁判模型调用、Owner 评分录入与 `secretBinding` 保管仍属协议外人工/执行侧职责。`lab:judge-validate` 与 `lab:card` 只校验与聚合既有记录，不产生裁判响应。
 
 ---
 

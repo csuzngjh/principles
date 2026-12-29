@@ -286,7 +286,7 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
 /** Best-effort close-boundary observation for Stop/turn_complete hooks. */
 export function observeForwardTurnClose(args: {
   workspaceDir: string;
-  hostKind: 'codex' | 'workbuddy';
+  hostKind: 'codex' | 'workbuddy' | 'openclaw';
   sessionId: string;
   turnId?: string;
 }): string[] {
@@ -304,11 +304,16 @@ export function observeForwardTurnClose(args: {
     database.transaction(() => {
       // Close evidence is forward-only: validate inside the write-lock boundary.
       if (!forwardObservationScopeAuthorized(args.workspaceDir, args.hostKind)) return;
+      const closeEvidenceKind = args.hostKind === 'codex'
+        ? 'codex_stop_candidate'
+        : args.hostKind === 'openclaw'
+          ? 'openclaw_stop_candidate'
+          : 'workbuddy_stop_exact';
       markTurnCloseObserved(database, {
         hostKind: args.hostKind,
         sessionId: args.sessionId,
         turnId,
-        closeEvidenceKind: args.hostKind === 'codex' ? 'codex_stop_candidate' : 'workbuddy_stop_exact',
+        closeEvidenceKind,
       });
     }).immediate();
     return [];

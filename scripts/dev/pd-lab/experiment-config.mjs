@@ -446,6 +446,8 @@ const KNOWN_TOP_LEVEL_FIELDS = [
   'experimentRoot',
   'additionalForbiddenRoots',
   'dataset',
+  'requiredPaths',
+  'qualification',
   'snapshot',
   'baseConfigFile',
   'profileRebind',
@@ -533,7 +535,27 @@ function validateStructure(raw, problems, out) {
     additionalRootsOk = ok;
   }
 
-  // dataset {file, sha256}
+  const paths = ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'];
+  const validPaths = (v) => Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && v.every((p) => paths.includes(p));
+  if (hasOwn(raw, 'requiredPaths')) {
+    if (!validPaths(raw.requiredPaths)) problems.push({ field: 'requiredPaths', code: 'invalid_value', message: 'requiredPaths must be a nonempty unique list of known Lab paths' });
+    else out.requiredPaths = [...raw.requiredPaths];
+  }
+  // Inline qualification is part of the digest-bound config. Separate
+  // qualification files remain the explicit CLI --qualification input.
+  if (hasOwn(raw, 'qualification')) {
+    const q = raw.qualification;
+    const scopeMatches = isPlainObject(q) && validPaths(q.requiredPaths)
+      && (q.qualificationScope === 'FULL_THREE_PATH_T6' && q.requiredPaths.length === paths.length
+        || q.qualificationScope === 'PIPELINE_ONLY_EXPLORATORY' && q.requiredPaths.length === 1
+          && q.requiredPaths[0] === 'PIPELINE_REPLAY' && q.status === 'EXPLORATORY_ONLY');
+    if (!scopeMatches || !['EXPLORATORY_ONLY', 'CONFIRMATORY_READY'].includes(q?.status)
+        || !(out.requiredPaths ?? paths).every((p) => q.requiredPaths.includes(p))) {
+      problems.push({ field: 'qualification', code: 'invalid_value', message: 'qualification must be an accepted and scope-matching inline T6 document' });
+    } else out.qualification = q;
+  }
+
+  // dataset {file, sha256, expectedVersion?}
   let datasetOk = false;
   if (!hasOwn(raw, 'dataset')) {
     problems.push({ field: 'dataset', code: 'missing_required_field', message: 'dataset is required' });
@@ -541,8 +563,8 @@ function validateStructure(raw, problems, out) {
     problems.push({ field: 'dataset', code: 'invalid_type', message: `dataset must be an object {file, sha256}, got ${preview(raw.dataset)}` });
   } else {
     for (const key of Object.keys(raw.dataset)) {
-      if (key !== 'file' && key !== 'sha256') {
-        problems.push({ field: `dataset.${key}`, code: 'unknown_field', message: 'dataset accepts only file and sha256' });
+      if (!['file', 'sha256', 'expectedVersion'].includes(key)) {
+        problems.push({ field: `dataset.${key}`, code: 'unknown_field', message: 'dataset accepts only file, sha256 and optional expectedVersion' });
       }
     }
     let ok = true;
@@ -554,8 +576,13 @@ function validateStructure(raw, problems, out) {
       ok = false;
       problems.push({ field: 'dataset.sha256', code: 'invalid_value', message: `dataset.sha256 must be 64 hex characters, got ${preview(raw.dataset.sha256)}` });
     }
+    if (hasOwn(raw.dataset, 'expectedVersion') && (typeof raw.dataset.expectedVersion !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw.dataset.expectedVersion))) {
+      ok = false;
+      problems.push({ field: 'dataset.expectedVersion', code: 'invalid_value', message: 'dataset.expectedVersion must be a nonempty version id' });
+    }
     if (ok) {
-      out.dataset = { file: raw.dataset.file, sha256: raw.dataset.sha256.toLowerCase() };
+      out.dataset = { file: raw.dataset.file, sha256: raw.dataset.sha256.toLowerCase(),
+        ...(hasOwn(raw.dataset, 'expectedVersion') ? { expectedVersion: raw.dataset.expectedVersion } : {}) };
       datasetOk = true;
     }
   }

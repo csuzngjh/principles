@@ -21,8 +21,9 @@
  *   - ERR-005: No `as` bypass — all mocks use vi.fn() with typed returns
  *   - ERR-009: Required fields fail loud — validator checks taskId match
  */
-import type { vi } from 'vitest';
-import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
+import { DiagRootCauseRunner } from '../diag-rootcause-runner.js';
+import { describe, it, expect, vi } from 'vitest';
 import type { RunStatus } from '../../runtime-protocol.js';
 import {
   createDiagRunnerHarness,
@@ -32,6 +33,37 @@ import {
 type MockFn = ReturnType<typeof vi.fn>;
 
 describe('DiagRootCauseRunner V-slice', () => {
+  it('records actual adapter request digests and detects evidence drift without conflating prompt-only changes', async () => {
+    const run = async (text: string, coreGrounding: boolean) => {
+      const h = createDiagRunnerHarness('rootcause');
+      h.deps._contextAssembler.assemble.mockResolvedValue({
+        sourceRefs: ['ref-1', 'ref-2', 'owner_reported:cli'],
+        conversationWindow: [{ role: 'user', text, ts: '2026-01-01T00:00:00Z' }],
+        trajectorySummary: '',
+        painSignal: { painId: 'pain-001', painType: 'tool_failure', source: 'test', reason: 'test reason', score: 70 },
+      });
+      const runner = new DiagRootCauseRunner(h.deps, { ...h.options, coreGrounding });
+      expect((await runner.run(ROOTCAUSE_TASK_ID)).status).toBe('succeeded');
+      const request = vi.mocked(h.deps.runtimeAdapter.startRun).mock.calls[0]?.[0];
+      expect(request).toBeDefined();
+      const update = vi.mocked(h.deps.stateManager.runStore.updateRun).mock.calls.find(([, patch]) => typeof patch.inputPayload === 'string');
+      const raw = update?.[1]?.inputPayload;
+      expect(typeof raw).toBe('string');
+      const payload = JSON.parse(raw ?? "");
+      expect(payload.finalRequestDigest).toBe(`sha256:${createHash('sha256').update(JSON.stringify(request), 'utf8').digest('hex')}`);
+      expect(payload.sharedEvidenceDigest).toMatch(/^sha256:[0-9a-f]{64}$/u);
+      return { payload, request };
+    };
+    const a = await run('ordinary evidence A', true);
+    const replay = await run('ordinary evidence A', true);
+    const promptOnly = await run('ordinary evidence A', false);
+    const changedEvidence = await run('ordinary evidence B', true);
+    expect(a.payload.sharedEvidenceDigest).toBe(replay.payload.sharedEvidenceDigest);
+    expect(a.payload.sharedEvidenceDigest).toBe(promptOnly.payload.sharedEvidenceDigest);
+    expect(a.payload.finalRequestDigest).not.toBe(promptOnly.payload.finalRequestDigest);
+    expect(a.payload.sharedEvidenceDigest).not.toBe(changedEvidence.payload.sharedEvidenceDigest);
+    expect(a.payload.timePointProjectionDigest).not.toBe(changedEvidence.payload.timePointProjectionDigest);
+  });
   it('lease → succeed → writes PIArtifact', async () => {
     const h = createDiagRunnerHarness('rootcause');
 

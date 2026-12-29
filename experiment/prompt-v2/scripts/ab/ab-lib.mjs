@@ -1363,6 +1363,8 @@ export function loadDataset() {
     throw new Error(`Dataset at ${file} has no samples.`);
   }
   const cfg = currentConfig();
+  verifyOfflineConsumptionBounds({ datasetVersion: dataset.datasetVersion, expectedDatasetVersion: cfg.dataset.expectedVersion });
+  if (cfg.qualification) assertQualificationScopeMatch(cfg.qualification, cfg.requiredPaths);
   const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
   if (cfg.executionProof || projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
     // v0.3 §6.2: fixture-byte offline lock first; the ONLY alternative is a
@@ -2245,4 +2247,102 @@ export function preflightChecks() {
     preregistrationSha256: cfg.verification.preregistrationSha256,
     legacyBatch: cfg.legacy?.batch ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Dataset v0.2 S4: Path-scoped qualification guard, four-way canonical digests,
+// and offline consumption bounds.
+// ---------------------------------------------------------------------------
+
+function canonicalJsonForDigest(value) {
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJsonForDigest(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJsonForDigest(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function assertQualificationScopeMatch(qualificationDoc, declaredRequiredPaths) {
+  const knownPaths = ['PIPELINE_REPLAY', 'EXPECTATION_LABELING', 'BEHAVIOR_BRANCH'];
+  const validPaths = (v) => Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && v.every((p) => knownPaths.includes(p));
+  if (!qualificationDoc || typeof qualificationDoc !== 'object' || Array.isArray(qualificationDoc)) {
+    throw new Error('QUALIFICATION_SCOPE_MISMATCH: qualification document is missing or invalid [nextAction: re-run lab:qualify]');
+  }
+  if (!['EXPLORATORY_ONLY', 'CONFIRMATORY_READY'].includes(qualificationDoc.status)) {
+    throw new Error(`QUALIFICATION_SCOPE_MISMATCH: qualification status ${JSON.stringify(qualificationDoc.status ?? null)} is not accepted [nextAction: re-run lab:qualify]`);
+  }
+  const qualifiedPaths = qualificationDoc.requiredPaths;
+  const scope = qualificationDoc.qualificationScope;
+  if (!validPaths(qualifiedPaths)
+      || !(scope === 'FULL_THREE_PATH_T6' && qualifiedPaths.length === knownPaths.length
+        || scope === 'PIPELINE_ONLY_EXPLORATORY' && qualifiedPaths.length === 1
+          && qualifiedPaths[0] === 'PIPELINE_REPLAY' && qualificationDoc.status === 'EXPLORATORY_ONLY')) {
+    throw new Error('QUALIFICATION_SCOPE_MISMATCH: invalid qualification scope or path declaration');
+  }
+  const requestedPaths = declaredRequiredPaths === undefined ? knownPaths : declaredRequiredPaths;
+  if (!validPaths(requestedPaths)) throw new Error('QUALIFICATION_SCOPE_MISMATCH: invalid requiredPaths declaration');
+  const missing = requestedPaths.filter((p) => !qualifiedPaths.includes(p));
+  if (missing.length > 0) {
+    throw new Error(
+      `QUALIFICATION_SCOPE_MISMATCH: scope ${qualificationDoc.qualificationScope ?? 'unknown'} does not cover required paths ${JSON.stringify(missing)} [nextAction: run full three-path qualification]`,
+    );
+  }
+  return {
+    ok: true,
+    qualificationScope: qualificationDoc.qualificationScope,
+    coveredPaths: [...requestedPaths],
+  };
+}
+
+export function computeFourWayDigests({ rawSource, timePointProjection, sharedEvidence, finalRequest }) {
+  const tag = (v) => `sha256:${sha256(canonicalJsonForDigest(v ?? null))}`;
+  return {
+    rawSourceDigest: tag(rawSource),
+    timePointProjectionDigest: tag(timePointProjection),
+    sharedEvidenceDigest: tag(sharedEvidence),
+    finalRequestDigest: tag(finalRequest),
+  };
+}
+
+export function assertSharedEvidenceParity(armADigests, armBDigests) {
+  if (!armADigests?.sharedEvidenceDigest || armADigests.sharedEvidenceDigest !== armBDigests?.sharedEvidenceDigest) {
+    throw new Error(
+      `SHARED_EVIDENCE_MISMATCH: arm A (${armADigests?.sharedEvidenceDigest ?? 'missing'}) != arm B (${armBDigests?.sharedEvidenceDigest ?? 'missing'}) [nextAction: align shared evidence inputs before executing comparison]`,
+    );
+  }
+  return { ok: true, sharedEvidenceDigest: armADigests.sharedEvidenceDigest };
+}
+
+const SECRET_HINT_RE = /(?:\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gh[po]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,})\b|Bearer\s+[A-Za-z0-9._-]{24,})/;
+
+export function verifyOfflineConsumptionBounds({
+  datasetVersion,
+  expectedDatasetVersion,
+  workspaceDir,
+  productionPaths = [],
+  requestText = '',
+}) {
+  if (expectedDatasetVersion && datasetVersion !== expectedDatasetVersion) {
+    throw new Error(
+      `STALE_DATASET_VERSION: got ${datasetVersion}, expected ${expectedDatasetVersion} [nextAction: re-bind run config to current datasetVersion]`,
+    );
+  }
+  if (typeof workspaceDir === 'string' && workspaceDir.trim().length > 0) {
+    const normWs = path.resolve(workspaceDir).toLowerCase();
+    for (const prodPath of productionPaths) {
+      if (typeof prodPath !== 'string' || prodPath.trim().length === 0) continue;
+      const normProd = path.resolve(prodPath).toLowerCase();
+      if (normWs === normProd || normWs.startsWith(`${normProd}${path.sep}`)) {
+        throw new Error(
+          `PRODUCTION_WRITE_TARGET_BLOCKED: workspaceDir targets protected production path [nextAction: use an isolated workspace copy]`,
+        );
+      }
+    }
+  }
+  if (typeof requestText === 'string' && SECRET_HINT_RE.test(requestText)) {
+    throw new Error(
+      'CREDENTIAL_PATTERN_DETECTED: request payload appears to contain a credential token [nextAction: redact secrets before replay]',
+    );
+  }
+  return { ok: true };
 }

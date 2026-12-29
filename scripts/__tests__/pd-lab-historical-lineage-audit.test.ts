@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlink
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -834,5 +835,132 @@ describe('pd-lab historical lineage audit CLI', () => {
     expectMarkdownMetricsConsistent(markdown, audit.coreMetrics, mapping);
     const drifted = markdown.replace(`| Pain rows | ${audit.coreMetrics.painEventsTotal} |`, '| Pain rows | 999 |');
     expect(() => expectMarkdownMetricsConsistent(drifted, audit.coreMetrics, mapping)).toThrow();
+  });
+});
+
+describe('TC-05: environment snapshot v1/v2 allowlist and diagnostic failure classification', () => {
+  async function loadAuditExports() {
+    const pkgJsonUrl = pathToFileURL(path.resolve(TEST_DIR, '../../package.json')).href;
+    const src = readFileSync(CLI, 'utf8')
+      .replace(
+        'const require = createRequire(import.meta.url);',
+        `const require = createRequire(${JSON.stringify(pkgJsonUrl)});`,
+      )
+      .replace(/\nmain\(\);\s*$/, '\n');
+    const dir = makeRoot();
+    const tmpModule = path.join(dir, 'historical-lineage-audit.exports.mjs');
+    writeFileSync(tmpModule, src, 'utf8');
+    try {
+      return await import(pathToFileURL(tmpModule).href);
+    } finally {
+      try { unlinkSync(tmpModule); } catch { /* ignore cleanup errors */ }
+    }
+  }
+
+  function makeEnvRow(schemaVersion: string, extraPayload: Record<string, unknown> = {}) {
+    const basePayload = {
+      hostKind: 'openclaw',
+      hostVersion: 'host-test',
+      runtimeVersion: 'runtime-test',
+      agentConfigDigest: 'a'.repeat(64),
+      modelConfigDigest: 'b'.repeat(64),
+      repoCommit: 'commit-sha',
+      workspaceStateDigest: 'c'.repeat(64),
+      featureFlagsDigest: 'd'.repeat(64),
+      ...extraPayload,
+    };
+    const payloadJson = JSON.stringify(basePayload);
+    return {
+      capture_kind: 'session_start',
+      capture_schema_version: schemaVersion,
+      captured_at: '2026-11-01T09:59:50.000Z',
+      host_kind: 'openclaw',
+      host_version: 'host-test',
+      runtime_version: 'runtime-test',
+      agent_config_digest: 'a'.repeat(64),
+      model_config_digest: 'b'.repeat(64),
+      repo_commit: 'commit-sha',
+      workspace_state_digest: 'c'.repeat(64),
+      feature_flags_digest: 'd'.repeat(64),
+      payload_json: payloadJson,
+      payload_sha256: sha256(payloadJson),
+    };
+  }
+
+  it('accepts pd-environment-snapshot.v1 (8 base keys) and v2 (base keys with optional opportunityId and authorizationGenerationDigest)', async () => {
+    const { environmentSnapshotProblems } = await loadAuditExports();
+
+    const v1 = environmentSnapshotProblems(makeEnvRow('pd-environment-snapshot.v1'));
+    expect(v1.problems).toEqual([]);
+    expect(v1.payloadDigestValid).toBe(true);
+
+    const v2BaseOnly = environmentSnapshotProblems(makeEnvRow('pd-environment-snapshot.v2'));
+    expect(v2BaseOnly.problems).toEqual([]);
+    expect(v2BaseOnly.payloadDigestValid).toBe(true);
+
+    const v2Full = environmentSnapshotProblems(
+      makeEnvRow('pd-environment-snapshot.v2', {
+        opportunityId: 'opp-20261229-001',
+        authorizationGenerationDigest: 'e'.repeat(64),
+      }),
+    );
+    expect(v2Full.problems).toEqual([]);
+    expect(v2Full.payloadDigestValid).toBe(true);
+  });
+
+  it('rejects invalid opportunityId, malformed authorizationGenerationDigest, and unknown extra keys under v2', async () => {
+    const { environmentSnapshotProblems } = await loadAuditExports();
+
+    const badOppIdEmpty = environmentSnapshotProblems(
+      makeEnvRow('pd-environment-snapshot.v2', { opportunityId: '' }),
+    );
+    expect(badOppIdEmpty.problems).toContain('payload_opportunityId_invalid_type');
+
+    const badOppIdType = environmentSnapshotProblems(
+      makeEnvRow('pd-environment-snapshot.v2', { opportunityId: 123 }),
+    );
+    expect(badOppIdType.problems).toContain('payload_opportunityId_invalid_type');
+
+    const badAuthDigest = environmentSnapshotProblems(
+      makeEnvRow('pd-environment-snapshot.v2', { authorizationGenerationDigest: 'NOT-HEX-64' }),
+    );
+    expect(badAuthDigest.problems).toContain('payload_authorizationGenerationDigest_invalid_type');
+
+    const unknownKey = environmentSnapshotProblems(
+      makeEnvRow('pd-environment-snapshot.v2', { unexpectedField: 'should-reject' }),
+    );
+    expect(unknownKey.problems).toContain('payload_allowlist_shape_mismatch');
+  });
+
+  it('maps diagnostic failure signals to all 7 DIAGNOSTIC_FAILURE_CATEGORIES', async () => {
+    const { classifyDiagnosticFailure, DIAGNOSTIC_FAILURE_CATEGORIES } = await loadAuditExports();
+
+    expect(DIAGNOSTIC_FAILURE_CATEGORIES).toEqual([
+      'MODEL_FABRICATED',
+      'TRUNCATION_OMISSION',
+      'FORMAT_DRIFT',
+      'MAPPING_ERROR',
+      'INPUT_UNRECOVERABLE',
+      'RATE_LIMITED',
+      'EXECUTION_ERROR',
+    ]);
+
+    const cases: Array<[string, Record<string, unknown>, Array<Record<string, unknown>>]> = [
+      ['MODEL_FABRICATED', { last_error: 'validation_failed', diagnostic_json: JSON.stringify({ lastValidatorErrors: ['evidence_ref_unbound: pain_999'] }) }, [{ input_payload: JSON.stringify({ orderedEvidenceIds: ['ev-1'] }) }]],
+      ['TRUNCATION_OMISSION', { last_error: 'validation_failed', diagnostic_json: JSON.stringify({ lastValidatorErrors: ['evidence_ref_unbound: context truncated'] }) }, []],
+      ['FORMAT_DRIFT', { last_error: 'schema_error', diagnostic_json: JSON.stringify({ lastValidatorErrors: ['invalid json format'] }) }, []],
+      ['MAPPING_ERROR', { last_error: 'validation_failed', diagnostic_json: JSON.stringify({ lastValidatorErrors: ['evidence_ref_unbound: alias map mismatch'] }) }, []],
+      ['INPUT_UNRECOVERABLE', { last_error: 'context_assembly_failed' }, []],
+      ['RATE_LIMITED', { last_error: 'rate_limit' }, [{ reason: 'http 429', error_category: 'transient' }]],
+      ['EXECUTION_ERROR', { last_error: 'worker_crashed' }, [{ reason: 'unexpected_exit', error_category: 'runtime' }]],
+    ];
+
+    const seen = new Set<string>();
+    for (const [expected, task, runs] of cases) {
+      const actual = classifyDiagnosticFailure(task, runs);
+      expect(actual).toBe(expected);
+      seen.add(actual);
+    }
+    expect(seen.size).toBe(DIAGNOSTIC_FAILURE_CATEGORIES.length);
   });
 });
