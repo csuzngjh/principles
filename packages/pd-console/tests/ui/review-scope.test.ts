@@ -290,14 +290,14 @@ describe('Today and the card in the all-hosts scope', () => {
     // and the material the deep helpers fetch for it — went to alpha, and
     // nothing of it to the workspace holding the same record id.
     expect(await screen.findByTestId('today-source-gap')).toBeTruthy();
-    expect(screen.getByTestId('source-chip').textContent).toContain('components.consoleTarget.hosts.codex');
-    const reading = calls.filter((call) => /^\/api\/(evidence-chain|principles\/|approvals\/apr-same$)/.test(call.url));
+    expect(screen.getByTestId('today-source-gap').querySelector('[data-testid="source-chip"]')?.textContent).toContain('components.consoleTarget.hosts.codex');
+    const reading = calls.filter((call) => call.headers[WORKSPACE_REF_HEADER] === REF_A);
     expect(reading.map((call) => call.url).sort()).toEqual([
-      '/api/approvals/apr-same', '/api/evidence-chain', '/api/principles/pa', '/api/principles/pa/owner-decision-view',
+      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity',
     ]);
-    expect(reading.every((call) => addressedTo(call) === REF_A && revisionOf(call) === 'bind_aa-v1')).toBe(true);
+    expect(reading.every((call) => revisionOf(call) === 'bind_aa-v1')).toBe(true);
     expect(reading.every((call) => call.headers['x-pd-scope'] === undefined)).toBe(true);
-    // The two queue reads themselves were scope reads: no workspace named.
+    // The queue reads are scope reads: no workspace named. (This fixture's catalog registers no evidence read across, so the rail's own chain read is refused unsent — its lines say so.)
     expect(calls.filter((call) => call.headers['x-pd-scope'] === 'all').map((call) => call.url.split('?')[0]).sort())
       .toEqual(['/api/approvals/grouped', '/api/governance/owner-decisions']);
   });

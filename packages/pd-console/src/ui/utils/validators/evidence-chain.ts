@@ -176,7 +176,8 @@ function isEvidenceChainProvenance(value: unknown): value is EvidenceChainProven
   return typeof value === 'string' && EVIDENCE_CHAIN_PROVENANCE_VALUES.has(value);
 }
 
-function validateEvidenceChainRecord(v: unknown): EvidenceChainRecordData | null {
+/** One evidence record — also the per-row validator of the all-hosts evidence read. */
+export function validateEvidenceChainRecord(v: unknown): EvidenceChainRecordData | null {
   if (!isObject(v)) return null;
   // Required fields (ERR-009: fail loud when missing)
   if (!Object.hasOwn(v, 'id') || !isString(v.id)) return null;

@@ -335,7 +335,28 @@
         "approvals": "待审批的版本：{{reason}}"
       },
       "activeGuardSummaryOne": "当前有 1 条已批准原则正在守护你的智能体。",
-      "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。"
+      "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。",
+      "rail": {
+        "title": "各宿主最近动态",
+        "interactionLabel": "近 7 天交互：",
+        "interaction": "{{count}} 次",
+        "interactionAtLeast": "至少 {{count}} 次（部分来源暂不可读）",
+        "interactionNone": "没有可读取的交互",
+        "lastPainLabel": "最后受理的痛苦信号：",
+        "lastPain": "{{time}}",
+        "lastPainNone": "还没有受理过",
+        "progressLabel": "最近进度：",
+        "progress": "{{stage}}（{{time}}）",
+        "progressNone": "没有处理中的事项",
+        "effectLabel": "规则生效：",
+        "effect": "近 7 天检查 {{count}} 次，最近 {{time}}",
+        "effectNone": "近 7 天没有规则执行记录",
+        "effectPartiallyUnread": "（另有 {{count}} 条规则的记录暂时读不到）",
+        "checking": "正在读取…",
+        "unavailable": "暂时读不到",
+        "unavailableReason": "暂时读不到：{{reason}}",
+        "notRead": "没读到（{{reason}}）"
+      }
     },
     "review": {
       "loading": "正在读这条原则…",

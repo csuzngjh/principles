@@ -9,6 +9,7 @@ import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
 import { TodayReading, useTodayOpening } from './TodayReading.js';
 import { RuleGlance } from './RuleGlance.js';
 import { DailyThoughtCard } from '../../components/focus/daily-thought-card.js';
+import { HostActivityRail } from './HostActivityRail.js';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
@@ -175,7 +176,8 @@ function TodaySpread({ result, retry, retrying }: {
   const elsewhere = !first && result.workbenchOnly;
   const [activeGuardCount, setActiveGuardCount] = useState<number | null>(null);
   const calmReceiptVisible = (finishedToday || queue.ordered.length === 0) && !partial && !elsewhere;
-  const { catalog } = useConsoleTargetState();
+  const targetState = useConsoleTargetState();
+  const catalog = targetState.catalog;
 
   useEffect(() => {
     if (!calmReceiptVisible) {
@@ -405,7 +407,8 @@ function TodaySpread({ result, retry, retrying }: {
           </Link>
         </footer>
       </div>
-      <DailyThoughtCard />
+      {/* On an aggregate instance the right side is each host's latest activity (§3.1.2); a single-workspace instance keeps the daily thought. */}
+      {targetState.scopeMode === 'aggregate' ? <HostActivityRail /> : <DailyThoughtCard />}
     </PageShell>
   );
 }

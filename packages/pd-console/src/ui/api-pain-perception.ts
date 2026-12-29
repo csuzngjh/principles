@@ -351,7 +351,8 @@ function parseFlowMetrics(raw: unknown): IngestionFlowMetricsData | null {
   } as IngestionFlowMetricsData;
 }
 
-function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
+/** The flow status of ONE workspace — also the per-workspace validator of the Today rail's reads. */
+export function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
   if (!isPlainRecord(raw)) return null;
   if (
     typeof raw.generatedAt !== 'string' ||
