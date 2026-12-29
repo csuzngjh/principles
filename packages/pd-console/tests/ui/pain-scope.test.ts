@@ -15,6 +15,7 @@ import {
   BINDING_REVISION_HEADER,
   parseConsoleCatalog,
   WORKSPACE_REF_HEADER,
+  SCOPE_HEADER, SCOPE_ALL,
   type ConsoleCatalog,
   type ConsoleTarget,
   type ItemSource,
@@ -60,13 +61,13 @@ const stampOf = (of: ConsoleTarget): ItemSource => ({ workspaceRef: of.workspace
 
 interface Call { url: string; method: string; headers: Record<string, string>; body: unknown }
 
-function installFetch(answer: (call: Call) => Record<string, unknown> | undefined): Call[] {
+function installFetch(answer: (call: Call) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://127.0.0.1:3100');
     const call: Call = { url: `${url.pathname}${url.search}`, method: init?.method ?? 'GET', headers: { ...((init?.headers ?? {}) as Record<string, string>) }, body: init?.body };
     calls.push(call);
-    const reply = answer(call) ?? { success: false, error: 'not_in_fixture' };
+    const reply = (await answer(call)) ?? { success: false, error: 'not_in_fixture' };
     const ok = reply.success === true;
     return { ok, status: ok ? 200 : 500, json: async () => (ok ? reply : { error: reply.error, message: reply.error }) };
   }));
@@ -158,6 +159,45 @@ describe('the inbox across workspaces', () => {
     expect(document.querySelector('article')?.textContent).toContain('alpha signal');
     expect(document.querySelector('article [data-testid="source-chip"]')?.getAttribute('title')).toBe('alpha');
   });
+  it('overlapping confirmations preserve both row targets and never narrow a later all-hosts read', async () => {
+    const resolved = new Set<string>();
+    const releases = new Map<string, () => void>();
+    const calls = installFetch(async (call) => {
+      if (call.method === 'POST') {
+        const ref = addressedTo(call);
+        await new Promise<void>(resolve => releases.set(ref, resolve));
+        resolved.add(ref);
+        return { success: true, data: { ok: true, disposition: 'acknowledged_observation' } };
+      }
+      if (!call.url.startsWith('/api/pain-inbox')) return undefined;
+      return merged([ALPHA, BETA].map(of => ({ of, list: 'items', data: { items: [
+        signal('remaining', of.hostKinds[0]!, `${of.name} remaining`),
+        ...(resolved.has(of.workspaceRef) ? [] : [signal(SAME_ID, of.hostKinds[0]!, `${of.name} signal`)]),
+      ] } })));
+    });
+    await act(async () => { mountPain(); });
+    await screen.findByText('alpha signal');
+    for (const name of ['alpha signal', 'beta signal']) {
+      const card = [...document.querySelectorAll('article')].find(row => row.textContent?.includes(name));
+      expect(card).toBeDefined();
+      fireEvent.click(within(card as HTMLElement).getByText('pages.painInbox.confirmPain'));
+    }
+    await waitFor(() => expect(releases.size).toBe(2));
+    expect(calls.filter(call => call.method === 'POST').map(call => [addressedTo(call), revisionOf(call)])).toEqual([[REF_A, ALPHA.bindingRevision], [REF_B, BETA.bindingRevision]]);
+    // A finishes before B: an ambient async target stack would restore stale A.
+    await act(async () => { releases.get(REF_A)!(); });
+    await act(async () => { releases.get(REF_B)!(); });
+    await waitFor(() => expect(screen.queryByText('beta signal')).toBeNull());
+    const previousReads = calls.filter(call => call.method === 'GET' && call.url.startsWith('/api/pain-inbox')).length;
+    await act(async () => { fireEvent.click(screen.getByText('common.refresh')); });
+    await waitFor(() => expect(calls.filter(call => call.method === 'GET' && call.url.startsWith('/api/pain-inbox')).length).toBeGreaterThan(previousReads));
+    const lastRead = calls.filter(call => call.method === 'GET' && call.url.startsWith('/api/pain-inbox')).at(-1);
+    expect(addressedTo(lastRead)).toBe('');
+    expect(lastRead?.headers[SCOPE_HEADER]).toBe(SCOPE_ALL);
+    expect(screen.getByText('alpha remaining')).toBeTruthy();
+    expect(screen.getByText('beta remaining')).toBeTruthy();
+  });
+
 });
 
 describe('the evidence chain across workspaces', () => {

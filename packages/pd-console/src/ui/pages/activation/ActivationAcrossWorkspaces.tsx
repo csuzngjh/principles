@@ -27,7 +27,7 @@ import { disableActivation } from "../../api.js";
 import type { ActivationRecord, ActivationsData } from "../../api.js";
 import { validateActivations, validateActivationRecord } from "../../utils/validators.js";
 import type { MergedSource } from "../../utils/console-target.js";
-import { useConsoleTargetState, actingAs } from "../../utils/console-target-store.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
 import { readScoped, useReadScopeKey, type ReadFailure, type StampedRow, type WorkspaceAnswer } from "../../utils/scope-read.js";
 import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
 import { SourceChip } from "../../components/scope/source-chip.js";
@@ -150,7 +150,7 @@ export function ActivationAcrossWorkspaces() {
     inFlight.current.add(key);
     setDisabling((previous) => new Set(previous).add(key));
     // To the workspace whose record it is — never to the one holding the same id.
-    const result = await actingAs(row.source, () => disableActivation(row.row.activationId));
+    const result = await disableActivation(row.row.activationId, row.source);
     if (result.success) {
       toast.success(t("pages.activation.disableSuccess"), { description: t("pages.activation.disableSuccessDescription", { id: row.row.principleId }), duration: 5000 });
       setRows((previous) => previous.map((entry): Row => (keyOf(entry) === key ? { ...entry, row: { ...entry.row, status: "deactivated" } } : entry)));

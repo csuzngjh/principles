@@ -163,11 +163,11 @@ describe('PainPage — Owner decision uses the persisted canonical pain identity
     ]));
     expect(screen.getByTestId('pain-record-pain_1')).toBeTruthy();
     const button = await screen.findByRole('button', { name: 'pages.pain.ownerDecisionSubmitConfirmDrift' });
-    expect(mockListIntentDecisionsByPainId).toHaveBeenCalledWith(expectedPainId);
+    expect(mockListIntentDecisionsByPainId).toHaveBeenCalledWith(expectedPainId, null);
     fireEvent.click(button);
     await waitFor(() => expect(mockRecordIntentDecision).toHaveBeenCalledWith(expect.objectContaining({
       painId: expectedPainId, taskId, candidateId: 'cand-1', ownerAction: 'confirm_drift',
-    })));
+    }), null));
     expect(await screen.findByText('pages.pain.ownerDecisionRecorded')).toBeTruthy();
   });
 });

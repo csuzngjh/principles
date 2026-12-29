@@ -3,7 +3,6 @@ import { request } from "../../api.js";
 import type { RequestOptions } from "../../api-client.js";
 import type { ApiResponse } from "../../../types.js";
 import type { ItemSource } from "../../utils/console-target.js";
-import { actingAs } from "../../utils/console-target-store.js";
 
 interface Example { id: number; classes: string[]; tool: string; at: string; result: string }
 interface DetailItem extends Example { paramsPreview: string }
@@ -44,7 +43,7 @@ export function BehaviorEvidenceReview({ taskId, address = null, t }: {
   // Inside the workspace that holds the task, whatever scope the page is shown in.
   const send = useCallback(
     <T,>(path: string, options: RequestOptions | undefined, validate: (value: unknown) => T | null): Promise<ApiResponse<T>> =>
-      actingAs(address, () => request<T>(path, options, validate)),
+      request<T>(path, { ...options, target: address ?? undefined }, validate),
     [address],
   );
   const [data, setData] = useState<ReturnType<typeof validate>>(null);
@@ -98,11 +97,12 @@ export function BehaviorEvidenceReview({ taskId, address = null, t }: {
   async function submit(action: "preview" | "attach" | "resume") {
     if (!data) return;
     setBusy(true);
-    const response = await actingAs(address, () => request(url, {
+    const response = await request(url, {
+      target: address ?? undefined,
       method: "POST",
       body: JSON.stringify({ action, revision: data.revision, confirm: action !== "preview",
         ...(action === "resume" ? {} : { negative, positives, outcome, digest }) }),
-    }));
+    });
     setBusy(false);
     if (!response.success || !record(response.data)) {
       setDigest(undefined);

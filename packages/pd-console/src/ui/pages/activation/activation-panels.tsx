@@ -17,7 +17,6 @@ import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-de
 import { pauseAllRuleCode, releaseRuleCodePause } from "../../api.js";
 import type { ActivationsData } from "../../api.js";
 import type { ItemSource } from "../../utils/console-target.js";
-import { actingAs } from "../../utils/console-target-store.js";
 import { useWorkspaceStamp } from "../../utils/scope-read.js";
 import { enumLabel } from "../../utils/enum-labels.js";
 
@@ -141,11 +140,11 @@ export function GlobalPausePanel({ state, hasLiveRules, reload, address = null }
     try {
       // Inside this one workspace, whatever scope the page is shown in.
       const result = release
-        ? await actingAs(address, () => releaseRuleCodePause(release.pauseId, {
+        ? await releaseRuleCodePause(release.pauseId, {
           idempotencyKey: `release-${crypto.randomUUID()}`, reasonCode: 'owner_releases_global_latch',
           expectedVersion: release.version, note,
-        }))
-        : await actingAs(address, () => pauseAllRuleCode({ idempotencyKey: `pause-${crypto.randomUUID()}`, reasonCode: 'owner_emergency_pause' }));
+        }, address)
+        : await pauseAllRuleCode({ idempotencyKey: `pause-${crypto.randomUUID()}`, reasonCode: 'owner_emergency_pause' }, address);
       if (!result.success || (release
         ? result.data.status !== 'released' || result.data.pauseId !== release.pauseId || result.data.version !== release.version + 1
         : result.data.status !== 'paused')) {

@@ -18,7 +18,6 @@ import { TechnicalText } from './TechnicalText.js';
 import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
 import { loadReviewData, readReviewLock, type ReviewLoadResult } from './review-data.js';
 import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
-import { actingAs } from '../../utils/console-target-store.js';
 import { SourceChip } from '../../components/scope/source-chip.js';
 import {
   rememberReviewAction,
@@ -167,7 +166,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
       if (target.kind === 'decision' && target.decision !== undefined) {
         const decision = target.decision;
         const requiresAcknowledgement = decision.review?.capability.acceptRequirement.kind === 'acknowledge_partial_evidence';
-        const response = await actingAs(target.source, () => resolveOwnerDecision(decision.taskId, {
+        const response = await resolveOwnerDecision(decision.taskId, {
           action: 'accept_current',
           reviewKey: decision.reviewKey,
           expectedRevisionEpoch: decision.expectedRevisionEpoch,
@@ -179,7 +178,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
             ? { acknowledgement: { kind: 'partial_evidence' as const, acknowledged: true as const } }
             : {}),
           ownerInstruction: null,
-        }));
+        }, target.source);
         if (!response.success) {
           if (response.error === 'stale_owner_decision' || response.error === 'already_resolved') {
             handleAlreadyHandled(target);
@@ -190,7 +189,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
         }
       } else if (target.kind === 'approval' && target.approval !== undefined) {
         const approvalId = target.approval.record.id;
-        const response = await actingAs(target.source, () => approveApproval(approvalId));
+        const response = await approveApproval(approvalId, undefined, undefined, target.source);
         if (!response.success) {
           setActionError(describeReviewActionError(response.error, t, 'approve'));
           return;
@@ -212,7 +211,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     try {
       if (target.kind === 'decision' && target.decision !== undefined) {
         const decision = target.decision;
-        const response = await actingAs(target.source, () => resolveOwnerDecision(decision.taskId, {
+        const response = await resolveOwnerDecision(decision.taskId, {
           action: 'reject_current',
           reviewKey: decision.reviewKey,
           expectedRevisionEpoch: decision.expectedRevisionEpoch,
@@ -221,7 +220,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           expectedSourceArtifactHash: decision.expectedSourceArtifactHash,
           expectedEvidenceDigest: decision.expectedEvidenceDigest ?? '',
           ownerInstruction: reasonText,
-        }));
+        }, target.source);
         if (!response.success) {
           if (response.error === 'stale_owner_decision' || response.error === 'already_resolved') {
             handleAlreadyHandled(target);
@@ -232,7 +231,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
         }
       } else if (target.kind === 'approval' && target.approval !== undefined) {
         const approvalId = target.approval.record.id;
-        const response = await actingAs(target.source, () => rejectApproval(approvalId, reasonText));
+        const response = await rejectApproval(approvalId, reasonText, undefined, undefined, target.source);
         if (!response.success) {
           setActionError(describeReviewActionError(response.error, t, 'reject'));
           return;
@@ -471,7 +470,7 @@ function ReviewCard(props: {
       if (current) setIncidentState({ itemId: item.id, artifactId: recordArtifactId, state });
     };
     setIncidentState({ itemId: item.id, artifactId: recordArtifactId, state: { status: 'loading' } });
-    void actingAs(item.source, () => fetchOwnerDecisionView(principleId)).then((result) => {
+    void fetchOwnerDecisionView(principleId, item.source).then((result) => {
       if (!current) return;
       if (!result.success) {
         settle({ status: 'failed' });

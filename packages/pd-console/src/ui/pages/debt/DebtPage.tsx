@@ -33,7 +33,7 @@ import type {
   GovernanceQueueData,
 } from "../../utils/validators.js";
 import type { ItemSource, MergedSource } from "../../utils/console-target.js";
-import { useConsoleTargetState, actingAs } from "../../utils/console-target-store.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
 import { readScoped, useReadScopeKey } from "../../utils/scope-read.js";
 import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
 import { SourceChip } from "../../components/scope/source-chip.js";
@@ -393,7 +393,7 @@ export function DebtPage() {
   // Inside the workspace the principle is a record of.
   const handleArchive = async (item: DebtItem) => {
     setIsProcessing(true);
-    const result = await actingAs(item.source, () => archivePrinciple(item.id));
+    const result = await archivePrinciple(item.id, item.source);
 
     if (result.success) {
       // Remove it from the local view immediately
@@ -405,7 +405,7 @@ export function DebtPage() {
         action: {
           label: t("pages.debt.undoAction"),
           onClick: async () => {
-            const undoResult = await actingAs(item.source, () => unarchivePrinciple(item.id));
+            const undoResult = await unarchivePrinciple(item.id, item.source);
             if (undoResult.success) {
               toast.success(t("pages.debt.undoSuccess"));
               loadData(); // Reload to restore the principle in list
@@ -428,7 +428,7 @@ export function DebtPage() {
   // Deactivate Action: calls POST /api/activations/:id/disable inside the workspace that holds the record
   const handleDeactivate = async (activationId: string, item: DebtItem) => {
     setIsProcessing(true);
-    const result = await actingAs(item.source, () => disableActivation(activationId));
+    const result = await disableActivation(activationId, item.source);
 
     if (result.success) {
       // Update local state by filtering out this deactivated record

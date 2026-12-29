@@ -33,7 +33,7 @@ import {
 import { formatDate } from '../../utils/format-date.js';
 import { parsePainInboxItem, parsePainInboxList, type PainInboxListData } from '../../api-pain-perception.js';
 import type { ItemSource, MergedSource } from '../../utils/console-target.js';
-import { actingAs, useConsoleTargetState } from '../../utils/console-target-store.js';
+import { useConsoleTargetState } from '../../utils/console-target-store.js';
 import { readScoped } from '../../utils/scope-read.js';
 import { ReadScopeNotice } from '../../components/scope/read-scope-notice.js';
 import { SourceChip } from '../../components/scope/source-chip.js';
@@ -164,8 +164,8 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
     setSnoozeMenuId(null);
     setBusyIds((prev) => new Set(prev).add(keyOf(item)));
     const res = preset
-      ? await actingAs(item.workspace ?? null, () => snoozePainInboxItem(item.itemId, preset))
-      : await actingAs(item.workspace ?? null, () => unsnoozePainInboxItem(item.itemId));
+      ? await snoozePainInboxItem(item.itemId, preset, item.workspace)
+      : await unsnoozePainInboxItem(item.itemId, item.workspace);
     if (!res.success) {
       toast.error(t(res.code === 'inbox_snooze_schema_incompatible'
         ? 'pages.painInbox.snoozeSchemaIncompatible'
@@ -201,7 +201,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
   const handleApprove = useCallback(async (item: PainInboxItemData, acknowledgeOnly: boolean) => {
     setApprovedBanner(null);
     setBusyIds((prev) => new Set(prev).add(keyOf(item)));
-    const res = await actingAs(item.workspace ?? null, () => approvePainInboxItem(item.itemId, { acknowledgeOnly }));
+    const res = await approvePainInboxItem(item.itemId, { acknowledgeOnly }, item.workspace);
     setBusyIds((prev) => {
       const next = new Set(prev);
       next.delete(keyOf(item));
@@ -258,7 +258,7 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
     const timer = setTimeout(() => {
       dismissTimersRef.current.delete(keyOf(item));
       void (async () => {
-        const res = await actingAs(item.workspace ?? null, () => dismissPainInboxItem(item.itemId, 'owner_dismissed'));
+        const res = await dismissPainInboxItem(item.itemId, 'owner_dismissed', item.workspace);
         if (!res.success) {
           setPendingDismissIds((prev) => {
             const next = new Set(prev);

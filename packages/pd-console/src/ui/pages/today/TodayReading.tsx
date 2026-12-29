@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { fetchEvidenceChain } from '../../api.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 import type { ApprovalsGroupedData } from '../../utils/validators.js';
-import { actingAs } from '../../utils/console-target-store.js';
 import { SourceChip } from '../../components/scope/source-chip.js';
 import { reflectionReviewTarget } from '../focus/reflection-review.js';
 import { reflectionChoices, sourceKey } from '../reflection/reflection-source.js';
@@ -14,7 +13,7 @@ import { deriveReviewNarrative, isPurelyTechnical } from '../review/review-narra
 /** Read only the card the existing Start/Resume action will open. The
  * reflection list has a different ordering; never borrow its first result. */
 async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, active: () => boolean) {
-  const chain = await fetchEvidenceChain();
+  const chain = await fetchEvidenceChain(item.source);
   if (!active()) return null;
   if (!chain.success || chain.data.degradedReason?.trim()) return { kind: 'unavailable' as const };
   const matches = reflectionChoices(approvals, chain.data.records, { ids: [], source: item.source })
@@ -25,7 +24,7 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   const original = episode.correctionEvidence;
   if (!original) return null;
   if (isPurelyTechnical(original.text)) return { kind: 'technical' as const };
-  const verified = await readReflectionMaterial(group.principleId, record, episode);
+  const verified = await readReflectionMaterial(group.principleId, record, episode, item.source);
   if (verified.kind === 'unavailable' || verified.kind === 'changed') return { kind: 'unavailable' as const };
   if (verified.kind !== 'ready') return null;
   const proposal = verified.candidate.material.exactBody?.text;
@@ -51,9 +50,7 @@ export function useTodayOpening(item?: ReviewItem, approvals?: ApprovalsGroupedD
     let active = true;
     // The card's evidence chain is its own workspace's: read as that workspace,
     // never as whichever one the shell is pointing at.
-    const reading = item.source === null
-      ? readOpening(item, approvals, () => active)
-      : actingAs(item.source, () => readOpening(item, approvals, () => active));
+    const reading = readOpening(item, approvals, () => active);
     void reading.then(
       content => { if (active) setReading({ item, content }); },
       () => { if (active) setReading({ item, content: { kind: 'unavailable' } }); },

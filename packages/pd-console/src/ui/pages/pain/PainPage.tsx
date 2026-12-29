@@ -25,7 +25,7 @@ import type { IntentTensionData, CorrectionEvidenceData, AssistantTurnData } fro
 import { validateEvidenceChain } from '../../utils/validators.js';
 import { validateEvidenceChainRecord } from '../../utils/validators/evidence-chain.js';
 import type { ItemSource, MergedSource } from '../../utils/console-target.js';
-import { actingAs, useConsoleTargetState } from '../../utils/console-target-store.js';
+import { useConsoleTargetState } from '../../utils/console-target-store.js';
 import { readScoped, type ScopedReadResult } from '../../utils/scope-read.js';
 import { ReadScopeNotice } from '../../components/scope/read-scope-notice.js';
 import { SourceChip } from '../../components/scope/source-chip.js';
@@ -745,7 +745,7 @@ function CorrectionEvidencePanel({ evidence, sourceLabel, source, t }: Correctio
     if (!open || turnId === undefined || turnState.status !== 'idle') return;
     let cancelled = false;
     setTurnState({ status: 'loading' });
-    void actingAs(source, () => fetchAssistantTurn(turnId, sessionId)).then((result) => {
+    void fetchAssistantTurn(turnId, sessionId, source).then((result) => {
       if (cancelled) return;
       if (result.success) {
         setTurnState({ status: 'loaded', turn: result.data });
@@ -1209,9 +1209,9 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
         return;
       }
       // The record's decisions live in the record's own workspace.
-      const result = await actingAs(source, () => (hasPainId
-        ? listIntentDecisionsByPainId(painId!)
-        : listIntentDecisionsByTaskId(taskId!)));
+      const result = await (hasPainId
+        ? listIntentDecisionsByPainId(painId!, source)
+        : listIntentDecisionsByTaskId(taskId!, source));
       if (cancelled) return;
       if (!result.success) {
         setLoadState('error');
@@ -1222,7 +1222,7 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
     };
     void loadExisting();
     return () => { cancelled = true; };
-  }, [painId, taskId]);
+  }, [painId, taskId, source]);
 
   const handleSubmit = async (ownerAction: string) => {
     setPanelState('submitting');
@@ -1244,7 +1244,7 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
       candidateId: linkedCandidateId,
     };
     const payload = buildIntentDecisionPayload(tension, context, { ownerAction, note });
-    const result = await actingAs(source, () => recordIntentDecision(payload));
+    const result = await recordIntentDecision(payload, source);
     if (!result.success) {
       setPanelState('error');
       setErrorMsg(result.error ?? t('pages.pain.ownerDecisionFailed'));
@@ -1427,7 +1427,7 @@ function FollowUpActions({ decision, linkedCandidateId, onDecisionUpdated, sourc
     const payload = type === 'link_candidate'
       ? { type, candidateId: (linkedCandidateId ?? '').trim() }
       : { type };
-    const result = await actingAs(source, () => dispatchFollowUp(decision.id, payload));
+    const result = await dispatchFollowUp(decision.id, payload, source);
     if (!result.success) {
       setBusyState('error');
       setErrorMsg(result.error ?? t('pages.pain.followUpDispatchFailed'));

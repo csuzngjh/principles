@@ -32,7 +32,6 @@ import {
   type ConsoleCatalog,
   type ConsoleScopeMode,
   type ConsoleTarget,
-  type TargetAddress,
 } from "./console-target.js";
 
 export interface ConsoleTargetState {
@@ -136,26 +135,6 @@ export function setImpliedTarget(target: ConsoleTarget | null): void {
   update({ impliedTarget: target });
 }
 
-/**
- * Runs `run` as one workspace: every unaddressed request made inside it is
- * addressed to `address` — a row's own source, or the target it came from —
- * and only for as long as it runs. For a flow that reads one record's own
- * evidence through helpers that cannot name a workspace themselves. It is
- * not announced to the shell and does not move a hook's scope; it must not
- * run concurrently with another such flow for another workspace.
- */
-let actingAddress: TargetAddress | null = null;
-export async function actingAs<T>(address: TargetAddress | null, run: () => Promise<T>): Promise<T> {
-  if (address === null) return run();
-  const previous = actingAddress;
-  actingAddress = address;
-  try {
-    return await run();
-  } finally {
-    if (actingAddress === address) actingAddress = previous;
-  }
-}
-
 /** Back to "nothing known" — before a new probe, and between tests. */
 export function resetConsoleTargetState(): void {
   state = INITIAL_STATE;
@@ -244,9 +223,6 @@ export function currentRequestAddress(path: string, method: string, across = fal
   const unaddressed: RequestAddress = { path, headers: {} };
   if (state.scopeMode !== "aggregate") return unaddressed;
   if (!isTargetAddressable(path)) return unaddressed;
-  // A flow that runs as one workspace, whatever the scope — even while a
-  // choice is shown, because the record it acts on names its workspace.
-  if (actingAddress !== null) return { path, headers: targetRequestHeaders(actingAddress) };
   // A read across the scope is nobody's page: which workspace a page views
   // does not apply to it.
   if (across) return mergedAddress(path, method);
@@ -261,12 +237,6 @@ export function currentRequestAddress(path: string, method: string, across = fal
     return { path, headers: targetRequestHeaders(state.target) };
   }
   return mergedAddress(path, method);
-}
-
-/** The headers that address the selected target for this request, or none. Kept for callers that only need the headers of a selected target. */
-export function currentTargetHeaders(path: string): Record<string, string> {
-  const address = currentRequestAddress(path, "GET");
-  return "headers" in address ? address.headers : {};
 }
 
 /**

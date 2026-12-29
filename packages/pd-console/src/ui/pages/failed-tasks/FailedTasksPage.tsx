@@ -55,7 +55,7 @@ import { recoverFailedTask, fetchFailedTaskDetail } from "../../api.js";
 import type { FailedTaskDetailData } from "../../utils/validators.js";
 import { deriveFailureSummary } from "./failure-summary.js";
 import { readItemSource, type ItemSource, type MergedSource } from "../../utils/console-target.js";
-import { actingAs, useConsoleTargetState } from "../../utils/console-target-store.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
 import { readScoped, readTargets, stampOfTarget, useReadScopeKey } from "../../utils/scope-read.js";
 import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
 import { SourceChip } from "../../components/scope/source-chip.js";
@@ -649,7 +649,7 @@ export function FailedTasksPage() {
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
       const target = recoverTarget;
-      const result = await actingAs(target.source, () => recoverFailedTask(target.taskId, undefined, recoverExhausted));
+      const result = await recoverFailedTask(target.taskId, undefined, recoverExhausted, target.source);
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
         setRecoverTarget(null);
@@ -1174,7 +1174,7 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, ini
     // Lazy fetch on expand: the list view stays cheap; the run history is
     // only loaded when the Owner actually asks for this task's detail. Read
     // in the workspace whose task it is.
-    const result = await actingAs(task.source, () => fetchFailedTaskDetail(task.taskId));
+    const result = await fetchFailedTaskDetail(task.taskId, task.source);
     if (requestId !== detailRequestIdRef.current) return;
     if (result.success) {
       setDetail({ status: "loaded", taskKey: key, data: result.data });

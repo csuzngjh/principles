@@ -224,7 +224,7 @@ function AuthRoutes() {
                     {/* A workspace's settings are that workspace's: in the all-hosts scope the page views one (§3.1.6); installation-level records on it stay the installation's. */}
                     <Route path="/settings" element={<RequiresTarget><SettingsPage /></RequiresTarget>} />
                     <Route path="/update" element={<UpdatePage />} />
-                    <Route path="/report-problem" element={<ReportProblemPage />} />
+                    <Route path="/report-problem" element={<RequiresTarget><ReportProblemPage /></RequiresTarget>} />
                     <Route path="/failed-tasks" element={<FailedTasksPage />} />
                     <Route path="/intent" element={<RequiresTarget><IntentPage /></RequiresTarget>} />
                     {IS_DEV && (

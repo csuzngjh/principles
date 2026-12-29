@@ -1,3 +1,4 @@
+import type { TargetAddress } from "./utils/console-target.js";
 /**
  * Pain Perception, Ingestion Flow Status, and Pain Inbox Console UI API client
  * extracted from `ui/api.ts` (PRI-1359 P2-5).
@@ -487,29 +488,28 @@ export async function fetchPainInbox(
   return request<PainInboxListData>(`/api/pain-inbox${qs}`, undefined, parsePainInboxList);
 }
 
-export async function snoozePainInboxItem(itemId: string, preset: PainInboxSnoozePreset): Promise<ApiResponse<PainInboxSnoozeResult>> {
+export async function snoozePainInboxItem(itemId: string, preset: PainInboxSnoozePreset, target?: TargetAddress | null): Promise<ApiResponse<PainInboxSnoozeResult>> {
   return request(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/snooze`,
-    { method: 'POST', body: JSON.stringify({ preset }) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify({ preset }) },
     (raw) => parseSnoozeResult(raw, 'snooze'),
   );
 }
 
-export async function unsnoozePainInboxItem(itemId: string): Promise<ApiResponse<PainInboxSnoozeResult>> {
+export async function unsnoozePainInboxItem(itemId: string, target?: TargetAddress | null): Promise<ApiResponse<PainInboxSnoozeResult>> {
   return request(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/unsnooze`,
-    { method: 'POST' },
+    { target: target ?? undefined, method: 'POST' },
     (raw) => parseSnoozeResult(raw, 'unsnooze'),
   );
 }
 
 export async function approvePainInboxItem(
   itemId: string,
-  opts?: { readonly ownerNote?: string; readonly acknowledgeOnly?: boolean },
-): Promise<ApiResponse<PainInboxApproveResultData>> {
+  opts?: { readonly ownerNote?: string; readonly acknowledgeOnly?: boolean }, target?: TargetAddress | null): Promise<ApiResponse<PainInboxApproveResultData>> {
   return request<PainInboxApproveResultData>(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/approve`,
-    { method: 'POST', body: JSON.stringify(opts ?? {}) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify(opts ?? {}) },
     (raw) => {
       if (!isPlainRecord(raw) || typeof raw.ok !== 'boolean' || typeof raw.disposition !== 'string') return null;
       return {
@@ -524,11 +524,10 @@ export async function approvePainInboxItem(
 
 export async function dismissPainInboxItem(
   itemId: string,
-  reason?: string,
-): Promise<ApiResponse<PainInboxDismissResultData>> {
+  reason?: string, target?: TargetAddress | null): Promise<ApiResponse<PainInboxDismissResultData>> {
   return request<PainInboxDismissResultData>(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/dismiss`,
-    { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
     (raw) => {
       if (!isPlainRecord(raw) || typeof raw.ok !== 'boolean' || typeof raw.disposition !== 'string') return null;
       return { ok: raw.ok, disposition: raw.disposition };
