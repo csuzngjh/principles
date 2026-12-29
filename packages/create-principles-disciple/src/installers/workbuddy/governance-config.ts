@@ -157,17 +157,24 @@ export function ensureWorkbuddyGovernanceEnabled(
       changed: false,
     };
   }
+  // The keyword gate: a fresh install still materializes enabled:false
+  // (2026-11-05), but an EXPLICIT enabled:true is the Owner's own choice —
+  // the Console's 「开启实时识别」 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001
+  // §3.2 / M1) — and an upgrade run never clobbers it back. The November
+  // rationale for forcing false (no persisted observation writer) is gone:
+  // WB-1 landed the identity mapping and the awaiting-evidence store.
+  const keywordExplicitOn = isRecord(oldKeyword) && oldKeyword.enabled === true;
   const alreadyCorrect = isRecord(oldHost) && oldHost.enabled === !hostExplicitOff && oldHost.category === WORKBUDDY_FLAG_CATEGORY
-    && isRecord(oldKeyword) && oldKeyword.enabled === false && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY;
+    && isRecord(oldKeyword) && oldKeyword.enabled === keywordExplicitOn && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY;
   if (alreadyCorrect) {
-    return { ok: true, configPath, enabled: !hostExplicitOff, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: false, changed: false };
+    return { ok: true, configPath, enabled: !hostExplicitOff, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordExplicitOn, changed: false };
   }
 
   // Line-targeted edits: only the two flag blocks change; every comment,
   // unknown feature and unrelated byte outside them is verified unchanged.
   const edits: { flagId: string; enabled: boolean }[] = [
     { flagId: 'host.workbuddy', enabled: !hostExplicitOff },
-    { flagId: 'workbuddy_live_keyword_pain', enabled: false },
+    { flagId: 'workbuddy_live_keyword_pain', enabled: keywordExplicitOn },
   ];
   let next = rawText;
   for (const edit of edits) {
@@ -178,7 +185,7 @@ export function ensureWorkbuddyGovernanceEnabled(
       configPath,
     });
     if (!outcome.ok) {
-      return { ok: false, reason: outcome.reason, nextAction: outcome.nextAction, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: false, changed: false };
+      return { ok: false, reason: outcome.reason, nextAction: outcome.nextAction, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordExplicitOn, changed: false };
     }
     ({ next } = outcome);
   }

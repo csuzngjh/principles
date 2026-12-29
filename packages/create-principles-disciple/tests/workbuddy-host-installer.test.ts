@@ -1280,14 +1280,17 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
     }
   });
 
-  it('keeps the keyword flag OFF even when an old config had it enabled', () => {
+  it("an EXPLICIT enabled:true is the Owner's own choice — an upgrade run never clobbers it back (SPEC M1 / §3.2 开启实时识别)", () => {
     const { dir } = seedGovernance('features:\n  workbuddy_live_keyword_pain:\n    enabled: true\n    category: quiet\n');
     try {
       const result = ensureWorkbuddyGovernanceEnabled(dir);
       expect(result.ok).toBe(true);
+      // The host gate is still materialized (it was absent), but the keyword
+      // gate the Owner switched on survives the run.
+      expect(result.keywordPainEnabled).toBe(true);
       const flags = readFlags(dir);
       expect(flags['host.workbuddy']!.enabled).toBe(true);
-      expect(flags.workbuddy_live_keyword_pain!.enabled).toBe(false);
+      expect(flags.workbuddy_live_keyword_pain!.enabled).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1427,7 +1430,7 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
     };
   }
 
-  it('migrates workbuddy_live_keyword_pain true→false touching ONLY that line (comments and unknown flags intact)', () => {
+  it("an explicit-true keyword entry is left byte-identical — comments, unknown flags, everything (an upgrade never clobbers the Owner's choice)", () => {
     const beforeText = [
       'version: 1',
       '# Owner note: never rewrite this file',
@@ -1448,24 +1451,9 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
 
     const result = ensureWorkbuddyGovernanceEnabled(dir);
     expect(result.ok).toBe(true);
-    expect(result.changed).toBe(true);
-
-    const afterText = fs.readFileSync(configPath, 'utf8');
-    const span = changedSpan(beforeText, afterText);
-    expect(span.before).toBe('    enabled: true # I turned this on in the old config');
-    expect(span.after).toBe('    enabled: false # I turned this on in the old config');
-    // The bytes before and after the changed line are identical.
-    expect(afterText.slice(0, afterText.indexOf(span.after)))
-      .toBe(beforeText.slice(0, beforeText.indexOf(span.before)));
-    expect(afterText.slice(afterText.indexOf(span.after) + span.after.length))
-      .toBe(beforeText.slice(beforeText.indexOf(span.before) + span.before.length));
-
-    expect(afterText).toContain('# Owner note: never rewrite this file');
-    expect(afterText).toContain('enabled: false # hands off');
-    const flags = parseYaml(afterText).features as Record<string, Record<string, unknown>>;
-    expect(flags['host.workbuddy']).toEqual({ enabled: true, category: 'quiet' });
-    expect(flags.workbuddy_live_keyword_pain).toEqual({ enabled: false, category: 'quiet' });
-    expect(flags.owner_private_flag).toEqual({ enabled: false });
+    expect(result.changed).toBe(false);
+    expect(result.keywordPainEnabled).toBe(true);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe(beforeText);
   });
 
   it('inserts a missing flag in the file own indentation style and changes nothing else', () => {
@@ -1533,7 +1521,11 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
     ].join('\n');
     const { dir, configPath } = seed(beforeText);
 
-    expect(ensureWorkbuddyGovernanceEnabled(dir).ok).toBe(true);
+    // The editor primitive directly — the governance entry point no longer
+    // rewrites an explicit-true keyword entry, so its tolerance is exercised
+    // where every shape still reaches it.
+    const outcome = setWorkbuddyFeatureFlag(dir, { flagId: 'workbuddy_live_keyword_pain', enabled: false, category: 'quiet' });
+    expect(outcome.ok).toBe(true);
     const afterText = fs.readFileSync(configPath, 'utf8');
     const span = changedSpan(beforeText, afterText);
     expect(span.before).toBe('        enabled: true   # owner wrote it on one line');
@@ -1554,7 +1546,8 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
     const beforeText = 'features:\r\n  host.workbuddy:\r\n    enabled: true\r\n    category: quiet\r\n  workbuddy_live_keyword_pain:\r\n    enabled: true\r\n    category: quiet\r\n';
     const { dir, configPath } = seed(beforeText);
 
-    expect(ensureWorkbuddyGovernanceEnabled(dir).ok).toBe(true);
+    const outcome = setWorkbuddyFeatureFlag(dir, { flagId: 'workbuddy_live_keyword_pain', enabled: false, category: 'quiet' });
+    expect(outcome.ok).toBe(true);
     const afterText = fs.readFileSync(configPath, 'utf8');
     expect(afterText).toContain('    enabled: false\r\n');
     expect(afterText).not.toMatch(/[^\r]\n/);

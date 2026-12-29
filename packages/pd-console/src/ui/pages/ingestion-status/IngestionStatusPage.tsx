@@ -22,7 +22,7 @@ import { SectionTitle } from "../../components/layout/section-title.js";
 import { Button } from "../../components/ui/button.js";
 import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-details.js";
 import { RefreshCw, CircleCheck, CircleAlert, CircleDashed } from "lucide-react";
-import { fetchIngestionHealth } from "../../api.js";
+import { fetchIngestionHealth, patchFeatureFlag } from "../../api.js";
 import { PainFlowStatusPanel } from "./PainFlowStatusPanel.js";
 import { PrincipleUsagePanel } from "./PrincipleUsagePanel.js";
 import { formatDate } from "../../utils/format-date.js";
@@ -93,9 +93,37 @@ const TIMESTAMP_FORMAT: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
-function MonitoredHostCard({ host, row }: { host: HostKey; row: IngestionMonitoredHostData }) {
+function MonitoredHostCard({ host, row, onChanged }: { host: HostKey; row: IngestionMonitoredHostData; onChanged?: () => void }) {
   const { t, i18n } = useTranslation();
   const formatTime = (iso: string) => formatDate(iso, i18n.language, TIMESTAMP_FORMAT);
+  // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.2 / M1: 对话记录已开启、实时
+  // 纠正识别已关闭 — offer the ONE enable, for THIS workspace's WorkBuddy
+  // alone. The server refuses it while host.workbuddy is off, and the write
+  // never touches any pause state.
+  const [enabling, setEnabling] = useState(false);
+  // The write already sent — a ref, because a double click outruns the re-render (§9.1).
+  const enablingRef = React.useRef(false);
+  const [enableError, setEnableError] = useState<string | null>(null);
+  const canEnableLiveKeyword = host === 'workbuddy'
+    && row.hostFlag.state === 'ENABLED'
+    && row.ingestionFlag.state === 'DISABLED';
+  const enableLiveKeyword = async (): Promise<void> => {
+    // Two clicks of one instant are one command (§9.1).
+    if (enablingRef.current) return;
+    enablingRef.current = true;
+    setEnabling(true);
+    setEnableError(null);
+    try {
+      const response = await patchFeatureFlag('workbuddy_live_keyword_pain', true);
+      if (response.success) onChanged?.();
+      else setEnableError(response.nextAction ?? response.error);
+    } catch (error) {
+      setEnableError(error instanceof Error ? error.message : 'unknown_error');
+    } finally {
+      enablingRef.current = false;
+      setEnabling(false);
+    }
+  };
   const checkpoints = 'reason' in row.checkpoints ? null : row.checkpoints;
   const checkpointsDegraded = 'reason' in row.checkpoints ? row.checkpoints : null;
   const liveOnly = 'reason' in row.liveOnly ? null : row.liveOnly;
@@ -165,8 +193,22 @@ function MonitoredHostCard({ host, row }: { host: HostKey; row: IngestionMonitor
     <div className="rounded-lg border border-line-2 p-4 space-y-2">
       <div className="flex items-center justify-between">
         <h3 className="font-medium text-ink-1">{t(`pages.ingestionStatus.host.${host}`)}</h3>
-        <StatusChip state={row.ingestionFlag.state} />
+        <div className="flex items-center gap-2">
+          {canEnableLiveKeyword && (
+            <Button variant="outline" size="sm" disabled={enabling} onClick={() => { void enableLiveKeyword(); }}
+              title={t('pages.ingestionStatus.enableLiveRecognitionHint')}
+              data-testid="ingestion-workbuddy-enable-live">
+              {enabling ? t('common.loading') : t('pages.ingestionStatus.enableLiveRecognition')}
+            </Button>
+          )}
+          <StatusChip state={row.ingestionFlag.state} />
+        </div>
       </div>
+      {enableError !== null && (
+        <p className="text-sm text-amber" data-testid="ingestion-workbuddy-enable-error">
+          {t('pages.ingestionStatus.enableLiveRecognitionFailed', { reason: enableError })}
+        </p>
+      )}
       <SummaryLine label={t('pages.ingestionStatus.hostFlag')} value={t(`pages.ingestionStatus.flag.${row.hostFlag.state}`)} />
       <SummaryLine label={t('pages.ingestionStatus.consent')} value={t(`pages.ingestionStatus.consentState.${row.consent.state}`, { defaultValue: row.consent.state })} />
       {unknownFlags.map((flag, index) => (
@@ -383,7 +425,7 @@ export function IngestionStatusPage() {
             const row = result.ingestion?.[host];
             if (row === undefined) return null;
             return row.status === 'monitored'
-              ? <MonitoredHostCard key={host} host={host} row={row} />
+              ? <MonitoredHostCard key={host} host={host} row={row} onChanged={() => { void load(true); }} />
               : <div key={host} className="lg:col-span-2"><NotWiredHostCard host={host} row={row} /></div>;
           })}
         </div>

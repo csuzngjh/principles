@@ -2385,6 +2385,18 @@ function resolveCanonicalCandidate(input: {
 }
 
 /**
+ * Whether WorkBuddy's live keyword Pain path is ACTIVE under resolved flags —
+ * the ONE predicate both the hook's pre-check and the admission gate read
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 M1 实际开关: the two sides may
+ * not drift apart in polarity; before this, the pre-check ran on
+ * `!== false` while admission required `=== true`, so an unresolved flag
+ * would run detection the gate then refuses).
+ */
+export function isWorkbuddyLiveKeywordPainActive(flags: Record<string, { enabled: boolean } | undefined>): boolean {
+  return flags['host.workbuddy']?.enabled === true && flags.workbuddy_live_keyword_pain?.enabled === true;
+}
+
+/**
  * Narrow native event gateway: validate true current user origin and flags.
  * The ordinary generic admission API cannot bypass this WorkBuddy gate.
  */
@@ -2410,7 +2422,7 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
   const config = loadPdConfigForPlugin(input.workspaceDir);
   if (!config.ok) return { ok: false, reason: 'workbuddy_config_invalid', nextAction: 'Repair WorkBuddy governance workspace config.' };
   const {flags} = computeFeatureFlagsFromConfig(config.effective);
-  if (flags['host.workbuddy']?.enabled !== true || flags.workbuddy_live_keyword_pain?.enabled !== true) {
+  if (!isWorkbuddyLiveKeywordPainActive(flags)) {
     return { ok: false, reason: 'workbuddy_auto_disabled', nextAction: 'Explicitly enable both WorkBuddy host and live keyword Pain.' };
   }
   if (prompt.trimStart().startsWith('PD记录痛苦')) {
