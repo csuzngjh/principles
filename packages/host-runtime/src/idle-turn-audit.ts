@@ -50,7 +50,7 @@ import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.j
 export const DEFAULT_IDLE_AUDIT_MIN_TURNS = 5;
 export const DEFAULT_IDLE_AUDIT_IDLE_MS = 5 * 60 * 1000;
 export const DEFAULT_IDLE_AUDIT_DAILY_LIMIT = 10;
-export const DEFAULT_IDLE_AUDIT_TIMEOUT_MS = 25_000;
+export const DEFAULT_IDLE_AUDIT_TIMEOUT_MS = 120_000;
 export const DEFAULT_IDLE_AUDIT_MAX_SESSIONS_PER_CYCLE = 1;
 
 export interface ResolvedIdleAuditConfig {
@@ -215,7 +215,7 @@ export interface IdleAuditSessionCandidate {
 
 export interface IdleAuditLlmFinding {
   readonly detected: boolean;
-  readonly failure?: 'invalid_output' | 'llm_failed' | 'timeout' | 'no_evidence' | 'no_active_principles' | 'ledger_unavailable';
+  readonly failure?: 'invalid_output' | 'llm_failed' | 'timeout' | 'no_evidence' | 'no_active_principles' | 'missing_injection_event' | 'ledger_unavailable';
   readonly principleId?: string;
   readonly observedAt?: string;
   readonly runId?: string;
@@ -527,14 +527,29 @@ function findMatchingInjectionEvent(params: {
   return { found: match, hasLogs: true };
 }
 
-function extractPrincipleVersionFromArtifactContent(contentJson: string, id: string, source: unknown): string | null {
+function extractPrincipleVersionFromArtifactContent(args: {
+  readonly contentJson: string;
+  readonly id: string;
+  readonly source: unknown;
+  readonly artifactId: string;
+}): string | null {
   try {
-    const parsed: unknown = JSON.parse(contentJson);
-    if (!isRecord(parsed) || (source ?? parsed.principleId) !== id
-      || (parsed.principleId !== undefined && parsed.principleId !== id)) return null;
+    const parsed: unknown = JSON.parse(args.contentJson);
+    if (!isRecord(parsed) || (args.source ?? parsed.principleId) !== args.id
+      || (parsed.principleId !== undefined && parsed.principleId !== args.id)) return null;
     const version = parsed.principleVersion;
     if (typeof version === 'string' && /^v?\d+$/.test(version)) return version;
     if (typeof version === 'number' && Number.isSafeInteger(version) && version >= 0) return String(version);
+    // Scribe principle drafts and compiled rule artifacts are immutable pi_artifacts
+    // records that do not carry a top-level principleVersion field. Never treat
+    // schemaVersion as principleVersion.
+    if (parsed.schemaVersion === undefined && args.artifactId.trim().length > 0) {
+      const isScribeDraft = isRecord(parsed.principleDraft);
+      const isRuleArtifact = typeof parsed.ruleId === 'string' && typeof parsed.ruleLineageId === 'string';
+      if (isScribeDraft || isRuleArtifact) {
+        return `artifact:${args.artifactId.trim()}`;
+      }
+    }
   } catch {
     return null;
   }
@@ -594,7 +609,12 @@ export function verifyPrincipleVisibilityForAudit(
         .prepare('SELECT content_json, source_principle_id FROM pi_artifacts WHERE artifact_id = ? LIMIT 1')
         .get(artifactId);
       if (isRecord(artRow) && typeof artRow.content_json === 'string') {
-        principleVersion = extractPrincipleVersionFromArtifactContent(artRow.content_json, input.principleId, artRow.source_principle_id);
+        principleVersion = extractPrincipleVersionFromArtifactContent({
+          contentJson: artRow.content_json,
+          id: input.principleId,
+          source: artRow.source_principle_id,
+          artifactId,
+        });
       }
     }
     if (principleVersion === null) {
@@ -1023,7 +1043,7 @@ async function runSingleIdleTurnAuditStep(
     return finish('auditor_error', false);
   }
   if (!finding) return finish('invalid_output', false);
-  if (finding.failure === 'no_evidence' || finding.failure === 'no_active_principles') {
+  if (finding.failure === 'no_evidence' || finding.failure === 'no_active_principles' || finding.failure === 'missing_injection_event') {
     return finish('inconclusive:' + finding.failure);
   }
   if (finding.failure) return finish(finding.failure, finding.failure === 'timeout');

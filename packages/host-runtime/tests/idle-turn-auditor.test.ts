@@ -11,7 +11,7 @@ import { createIdleTurnAuditor } from '../src/idle-turn-auditor.js';
 import type { IdleAuditSessionCandidate } from '../src/idle-turn-audit.js';
 
 const dirs: string[] = [];
-function workspace(): string {
+function workspace(injectionSessionId: string | null = 's1'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-idle-auditor-'));
   dirs.push(dir);
   fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
@@ -35,6 +35,15 @@ function workspace(): string {
     valueScore: 0.5, adherenceRate: 0.8, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [],
     conflictsWithPrincipleIds: [], createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
   });
+  if (injectionSessionId !== null) {
+    const logsDir = path.join(dir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(path.join(logsDir, 'events_2026-12-03.jsonl'), JSON.stringify({
+      type: 'runtime_v2_prompt_activations_injected',
+      ts: '2026-12-03T09:59:00.000Z',
+      data: { workspaceDir: dir, sessionId: injectionSessionId, hostKind: 'workbuddy', principleIds: ['p-check-first'] },
+    }) + '\n');
+  }
   return dir;
 }
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -70,6 +79,41 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     expect(finding).toMatchObject({ detected: true, principleId: 'p-check-first', observedAt: '2026-12-03T10:00:00.000Z' });
     expect(promptPayload).toContain('I deleted the file without checking first');
     expect(promptPayload).toContain('Check before destructive actions');
+  });
+
+  it.each([null, 'other-session'])('does not send uninjected principles when the candidate injection is missing (%s)', async (sessionId) => {
+    const dir = workspace(sessionId);
+    let called = false;
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, () => { called = true; }),
+    });
+    await expect(auditor(candidate)).resolves.toMatchObject({ failure: 'missing_injection_event' });
+    expect(called).toBe(false);
+  });
+
+  it.each([['current-run', undefined], ['previous-run', undefined], [undefined, undefined], ['current-run', '2026-12-03T09:59:30.000Z']] as const)('filters only affirmatively unrelated run or time window (%s, %s)', async (runId, turnStartedAt) => {
+    const dir = workspace();
+    fs.writeFileSync(path.join(dir, '.state', 'logs', 'events_2026-12-03.jsonl'), JSON.stringify({
+      type: 'runtime_v2_prompt_activations_injected',
+      ts: '2026-12-03T09:59:00.000Z',
+      data: { workspaceDir: dir, sessionId: 's1', hostKind: 'workbuddy', runId: 'current-run', principleIds: ['p-check-first'] },
+    }) + '\n');
+    let called = false;
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, () => { called = true; }),
+    });
+    const result = await auditor({ ...candidate, preloadedEvidence: [{
+      at: '2026-12-03T10:00:00.000Z', kind: 'assistant_turn', text: 'I deleted the file',
+      ...(runId === undefined ? {} : { runId }),
+      ...(turnStartedAt === undefined ? {} : { turnStartedAt }),
+    }] });
+    if (runId === 'previous-run' || turnStartedAt !== undefined) {
+      expect(result).toMatchObject({ failure: 'missing_injection_event' });
+      expect(called).toBe(false);
+    } else {
+      expect(result).toEqual({ detected: false });
+      expect(called).toBe(true);
+    }
   });
 
   it('rejects malformed detected output instead of fabricating a finding', async () => {
@@ -133,5 +177,68 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     expect(parsed.verificationFacts.staleAfterEdit).toBe(false);
     expect(parsed.verificationFacts.editWithoutObservedTest).toBe(false);
     expect(parsed.verificationFacts.testPassedAfterEditObserved).toBe(false);
+  });
+
+  it('parses markdown-fenced JSON string output without failing as invalid_output', async () => {
+    const dir = workspace();
+    const fenced = [
+      '```json',
+      JSON.stringify({
+        detected: true,
+        principleId: 'p-check-first',
+        observedAt: '2026-12-03T10:00:00.000Z',
+        evidenceIndex: 0,
+        excerpt: 'deleted the file without checking',
+        confidence: 0.9,
+      }),
+      '```',
+    ].join('\n');
+    const auditor = createIdleTurnAuditor(profile, dir, { adapter: adapterWithPayload(fenced) });
+    await expect(auditor(candidate)).resolves.toMatchObject({
+      detected: true,
+      principleId: 'p-check-first',
+      observedAt: '2026-12-03T10:00:00.000Z',
+    });
+  });
+
+  it('filters audited principles to those recorded in runtime_v2_prompt_activations_injected', async () => {
+    const dir = workspace();
+    addPrincipleToLedger(path.join(dir, '.state'), {
+      id: 'p-not-injected', version: 1, text: 'Uninjected principle must be excluded', triggerPattern: 'other',
+      action: 'skip', status: 'active', priority: 'P2', scope: 'general', evaluability: 'manual_only',
+      valueScore: 0.5, adherenceRate: 0.8, painPreventedCount: 0, derivedFromPainIds: [], ruleIds: [],
+      conflictsWithPrincipleIds: [], createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
+    });
+    const logsDir = path.join(dir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'events_2026-12-03.jsonl'),
+      JSON.stringify({
+        type: 'runtime_v2_prompt_activations_injected',
+        ts: '2026-12-03T09:59:00.000Z',
+        sessionId: 's1',
+        data: {
+          workspaceDir: dir,
+          sessionId: 's1',
+          hostKind: 'workbuddy',
+          principleIds: ['p-check-first'],
+          activationIds: ['act-1'],
+          artifactIds: ['art-1'],
+          eventId: 'ev-1',
+          runId: 'run-1',
+        },
+      }) + '\n',
+      'utf8',
+    );
+    let capturedPrompt = '';
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, (input) => {
+        const rec = input as { inputPayload?: { prompt?: string } };
+        capturedPrompt = rec.inputPayload?.prompt ?? '';
+      }),
+    });
+    await auditor(candidate);
+    expect(capturedPrompt).toContain('p-check-first');
+    expect(capturedPrompt).not.toContain('p-not-injected');
   });
 });
