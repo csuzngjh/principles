@@ -365,6 +365,17 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     await wb.dispatch(makeEvent('wb-2', principles[0]!.text));
     expect(wbObserved[1]?.activationIds).toContain(principles[0]!.activationId);
 
+    // The WorkBuddy hook wires its configured scorer as adaptiveGapProvider,
+    // not the older adaptivePriorityProvider option. Local fallback must not preempt it.
+    const wbGapProvider = vi.fn(async () => undefined);
+    const wbScored = createProductionHostRuntime({
+      hostKind: 'workbuddy',
+      adaptiveGapProvider: wbGapProvider,
+      async beforePromptBuild(event) { return { decision: 'allow', source: event.source }; },
+    });
+    await wbScored.dispatch(makeEvent('wb-scored', '给紫色主题起一个新名字'));
+    expect(wbGapProvider).toHaveBeenCalledTimes(1);
+
     await wb.dispatch(makeEvent('wb-3', 'verify'));
     expect(wbObserved[2]?.activationIds).toContain(principles[0]!.activationId);
 

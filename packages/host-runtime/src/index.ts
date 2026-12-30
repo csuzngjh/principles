@@ -587,7 +587,7 @@ export function createProductionHostRuntime(
         ?? resolveSessionSelectionFromConfig(
           event.context.workspaceDir,
           loadedPromptConfig.effective.config,
-          options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider
+          options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider && !options.adaptiveGapProvider
             && typeof event.context.promptContent === 'string'
             && !isShortContinuation(event.context.promptContent),
         );
