@@ -960,8 +960,9 @@ export async function handleBeforePromptBuild(
     if (dualSlotMode !== 'off' && !adaptiveOutcome && tieredSelection !== undefined) {
       // Tier receipts identify activations; rendered directive IDs identify principles.
       const pinnedActivations = new Set(tieredSelection.alwaysOnIncludedIds);
-      const pinnedPrinciples = sharedActivePrinciplePrompt.principleIds.filter(
-        (_, index) => pinnedActivations.has(sharedActivePrinciplePrompt.activationIds[index]!),
+      const { principleIds, activationIds } = sharedActivePrinciplePrompt;
+      const pinnedPrinciples = principleIds.filter(
+        (_, index) => pinnedActivations.has(activationIds[index]!),
       );
       const split = splitActivePrinciplesForDualSlot({
         directiveText,
