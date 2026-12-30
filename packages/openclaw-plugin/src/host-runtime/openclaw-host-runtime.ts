@@ -1,7 +1,10 @@
+import fs from 'node:fs';
 import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
+import { TrajectoryRegistry } from '../core/trajectory.js';
 import { classifyAdaptivePromptInput } from '../hooks/adaptive-prompt-input.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
@@ -102,6 +105,30 @@ function contextFor(workspaceDir: string, sessionId: string | undefined, toolNam
 function failOpenHostFact<T>(read: () => T): T | undefined {
   try {
     return read();
+  } catch {
+    return undefined;
+  }
+}
+
+const MAX_RECENT_TOOL_NAMES = 5;
+
+function readRecentToolNamesFailOpen(workspaceDir: string, sessionId: string | undefined): readonly string[] | undefined {
+  if (!sessionId || sessionId.trim().length === 0 || sessionId === 'openclaw:session-unavailable') {
+    return undefined;
+  }
+  try {
+    const trajectoryDbPath = resolvePdPath(workspaceDir, 'TRAJECTORY_DB');
+    if (!fs.existsSync(trajectoryDbPath)) return undefined;
+    const summaries = TrajectoryRegistry.use(
+      workspaceDir,
+      (db) => db.listRecentToolCallSummariesForSession(sessionId, MAX_RECENT_TOOL_NAMES),
+      { bootstrapIfMissing: false },
+    );
+    const names = summaries
+      .map((entry) => (typeof entry.toolName === 'string' ? entry.toolName.trim() : ''))
+      .filter((name) => name.length > 0)
+      .slice(-MAX_RECENT_TOOL_NAMES);
+    return names.length > 0 ? names : undefined;
   } catch {
     return undefined;
   }
@@ -337,6 +364,9 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
               : undefined
         ))
       : undefined;
+    const recentToolNames = promptEvent !== undefined
+      ? readRecentToolNamesFailOpen(workspaceDir, sessionId)
+      : undefined;
     // OpenClaw 2026.12.10 runBeforeToolCall supplies both from the native
     // invocation. Neither a cached assistant turn nor params prove this pair.
     const pre = payload.kind === 'before_tool_call' ? payload : undefined;
@@ -346,15 +376,21 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       typeof pre.context.runId === 'string' && pre.context.runId.trim() && pre.context.runId === pre.event.runId &&
       typeof pre.context.toolCallId === 'string' && pre.context.toolCallId.trim() && pre.context.toolCallId === pre.event.toolCallId
       ? {sessionId:pre.context.sessionId,runId:pre.context.runId,toolCallId:pre.context.toolCallId} : undefined;
+    const promptContextFields: Partial<HostEventContext> = promptEvent !== undefined
+      ? {
+          ...(promptContent !== undefined ? { promptContent } : {}),
+          ...(recentToolNames !== undefined ? { recentToolNames } : {}),
+          ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
+          ...(classifyAdaptivePromptInput(payload.event, payload.context).kind !== 'identified_instruction'
+            ? { transientPromptInput: true as const } : {}),
+        }
+      : {};
     const event: HostEvent = {
       kind: payload.kind,
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
         ...(openClawPre ? {openClawPre,turnId:openClawPre.runId} : {}),
-        ...(promptContent !== undefined ? { promptContent } : {}),
-        ...(payload.kind === 'before_prompt_build' && classifyAdaptivePromptInput(payload.event, payload.context).kind !== 'identified_instruction'
-          ? { transientPromptInput: true as const } : {}),
-        ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
+        ...promptContextFields,
         ...(payload.kind === 'before_tool_call' ? {
           ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
             ? { toolCallId: payload.event.toolCallId }
