@@ -3,42 +3,45 @@ import { deriveImplicitPolicySamples } from '../src/rule-policy-implicit-labels.
 
 describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 2)', () => {
   it.each([
+    ['go test -list .', false], ['go test -list=.', false], ['pytest --fixtures', false], ['go test ./...', true],
     ['npx vitest run', true], ['npm test', true], ['npm run lint', true],
     ['echo "npm test"', false], ['cat test', false], ['npx vitest run || true', false],
     ['npm test -- --help', false], ['npx vitest --version', false], ['npx vitest --list', false],
   ])('derives weak implicit_positive only for an observed verification: %s', (command, expected) => {
-    const samples = deriveImplicitPolicySamples({
-      decisions: [
-        {
-          decisionId: 'dec-1',
-          hostKind: 'openclaw',
-          projectWorkspacePath: '/ws',
-          hostSessionId: 'sess-1',
-          decidedAt: '2026-12-30T10:00:00.000Z',
-          exprResult: 'true',
-          conclusion: 'block',
-          advisoryDelivered: false,
-          facts: { 'action.tool': 'git_push' },
-        },
-      ],
-      appeals: [],
-      timelines: [
-        {
-          hostKind: 'openclaw',
-          projectWorkspacePath: '/ws',
-          hostSessionId: 'sess-1',
-          events: [
-            { at: '2026-12-30T10:00:10.000Z', kind: 'tool', tool: 'bash', command: String(command), outcome: 'success' },
-          ],
-        },
-      ],
-    });
+    for (const tool of ['bash', 'test']) {
+      const samples = deriveImplicitPolicySamples({
+        decisions: [
+          {
+            decisionId: 'dec-1',
+            hostKind: 'openclaw',
+            projectWorkspacePath: '/ws',
+            hostSessionId: 'sess-1',
+            decidedAt: '2026-12-30T10:00:00.000Z',
+            exprResult: 'true',
+            conclusion: 'block',
+            advisoryDelivered: false,
+            facts: { 'action.tool': 'git_push' },
+          },
+        ],
+        appeals: [],
+        timelines: [
+          {
+            hostKind: 'openclaw',
+            projectWorkspacePath: '/ws',
+            hostSessionId: 'sess-1',
+            events: [
+              { at: '2026-12-30T10:00:10.000Z', kind: 'tool', tool, command: String(command), outcome: 'success' },
+            ],
+          },
+        ],
+      });
 
-    expect(samples).toHaveLength(expected ? 1 : 0);
-    if (!expected) return;
-    expect(samples[0]?.kind).toBe('implicit_positive');
-    expect(samples[0]?.confidence).toBe('weak_implicit');
-    expect(samples[0]?.decisionId).toBe('dec-1');
+      expect(samples).toHaveLength(expected ? 1 : 0);
+      if (!expected) continue;
+      expect(samples[0]?.kind).toBe('implicit_positive');
+      expect(samples[0]?.confidence).toBe('weak_implicit');
+      expect(samples[0]?.decisionId).toBe('dec-1');
+    }
   });
 
   it('derives weak implicit_negative when waiver is filed and rest of session succeeds with zero failures', () => {

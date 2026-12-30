@@ -57,7 +57,7 @@ const VERIFICATION_TOOL_PATTERN = /^(?:test|vitest|jest|pytest|verify|lint|tsc|c
 // Weak evidence must still be an observed verification. Don't treat printed text,
 // introspection or a compound shell command's final status as a passing test.
 const VERIFICATION_COMMAND = /^(?:(?:npm|pnpm|yarn) (?:run )?(?:test|check|typecheck|lint|verify)(?:$| )|(?:(?:npx|pnpm exec|yarn exec) )?(?:vitest|jest|pytest|tsc)(?:$| )|(?:python3? -m pytest|node --test|go test|cargo test)(?:$| ))/i;
-const INSPECTION_ONLY = /(?:^| )(?:--(?:help|version|list(?:Tests)?|collect-only|showConfig|show-config|listFilesOnly|passWithNoTests)|-[hv]|list)(?:$| )/i;
+const INSPECTION_ONLY = /(?:^| )(?:--(?:help|version|list(?:Tests)?|collect-only|showConfig|show-config|listFilesOnly|passWithNoTests|fixtures(?:-per-test)?)|-list|-[hv]|list)(?:$|[ =])/i;
 
 function sessionKey(value: {
   readonly hostKind: string;
@@ -73,14 +73,14 @@ function parseTimestampMs(value: string): number {
 }
 
 function isVerificationEvent(event: ImplicitTimelineEvent): boolean {
-  if (event.kind === 'test' || event.kind === 'verification') return true;
-  if (typeof event.tool === 'string' && VERIFICATION_TOOL_PATTERN.test(event.tool)) return true;
   if (typeof event.command === 'string') {
     if (!/^[a-z0-9_ ./@:+=\-\t]+$/i.test(event.command)) return false;
     const command = event.command.trim().replace(/[ \t]+/g, ' ');
     return VERIFICATION_COMMAND.test(command) && !INSPECTION_ONLY.test(command);
   }
-  return false;
+  // If a concrete command exists it is stronger evidence than a generic tool label.
+  return event.kind === 'test' || event.kind === 'verification' ||
+    (typeof event.tool === 'string' && VERIFICATION_TOOL_PATTERN.test(event.tool));
 }
 
 /**
