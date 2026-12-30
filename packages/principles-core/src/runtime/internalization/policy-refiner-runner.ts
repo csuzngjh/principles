@@ -284,25 +284,37 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
     let revision = '';
     let lastAssessment: PolicyRevisionAssessment | undefined;
 
+    let roundsAttempted = 0;
     for (let round = 1; round <= 3; round += 1) {
+      roundsAttempted = round;
       const diversityHint = this.candidateCount > 1 && revision.length === 0
         ? (diversityHints[passingCandidates.length] ?? '')
         : '';
-      const handle = await this.runtimeAdapter.startRun({
-        agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
-        taskRef: { taskId },
-        inputPayload: `${basePayload}${revision}${diversityHint}`,
-        contextItems: [],
-        outputSchemaRef: 'policy-refiner-output',
-        timeoutMs: this.resolvedOptions.timeoutMs,
-        systemPrompt,
-      });
-      const status = await this.pollUntilTerminal(handle);
-      if (status.status !== 'succeeded') {
-        if (passingCandidates.length > 0) break;
-        return handle;
+      let handle: RunHandle;
+      let modelPayload: unknown;
+      try {
+        handle = await this.runtimeAdapter.startRun({
+          agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
+          taskRef: { taskId },
+          inputPayload: `${basePayload}${revision}${diversityHint}`,
+          contextItems: [],
+          outputSchemaRef: 'policy-refiner-output',
+          timeoutMs: this.resolvedOptions.timeoutMs,
+          systemPrompt,
+        });
+        const status = await this.pollUntilTerminal(handle);
+        if (status.status !== 'succeeded') {
+          if (passingCandidates.length > 0 && status.status !== 'cancelled') break;
+          return handle;
+        }
+        modelPayload = await this.fetchAndParseOutput(handle.runId, taskId);
+      } catch (error) {
+        // Optional exploration must not discard an already assessed candidate.
+        // Cancellation and task/lease/storage errors still follow the normal failure path.
+        if (passingCandidates.length > 0 && error instanceof PDRuntimeError
+          && ['timeout', 'rate_limit', 'runtime_unavailable', 'output_invalid', 'execution_failed'].includes(error.category)) break;
+        throw error;
       }
-      const modelPayload = await this.fetchAndParseOutput(handle.runId, taskId);
       const outer = validatePolicyRefinerOutput(modelPayload);
       if (!outer.ok) {
         const assessment = validationAssessment(outer.errors);
@@ -416,7 +428,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       });
     }
     const generationReport: GenerationReport = {
-      rounds: winner.round,
+      rounds: roundsAttempted,
       strictness,
       triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness],
       attempts,

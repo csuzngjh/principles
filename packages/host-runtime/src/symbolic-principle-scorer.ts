@@ -13,8 +13,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import Database from 'better-sqlite3';
-import type { ActivatedPrinciple } from '@principles/core/runtime';
+import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
+import { isRecord, type ActivatedPrinciple } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   scorePrinciplesLexically,
@@ -140,8 +140,8 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
     try {
       const raw = fs.readFileSync(filePath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        const record = parsed as Record<string, unknown>;
+      if (isRecord(parsed)) {
+        const record = parsed;
         const formulaId =
           typeof record.formulaId === 'string' && record.formulaId.trim().length > 0
             ? record.formulaId.trim().slice(0, 64)
@@ -202,9 +202,9 @@ export function readPrincipleAuditStatsFromTrajectory(
     return stats;
   }
 
-  let db: Database.Database | undefined;
+  let db: ReturnType<typeof openSqliteDatabase> | undefined;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: 100 });
     const tableExists = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_principle_verdicts'")
       .get();
@@ -236,11 +236,7 @@ export function readPrincipleAuditStatsFromTrajectory(
   } catch {
     // Fail-open: cold-start or unreadable trajectory DB falls back to neutral stats.
   } finally {
-    try {
-      db?.close();
-    } catch {
-      // Ignore close errors on read-only handles.
-    }
+    safeCloseSqliteDatabase(db);
   }
 
   setBoundedCache(auditStatsCache, dbPath, {
@@ -272,9 +268,9 @@ export function readSessionSpiralRiskFromTrajectory(
 
   let risk = 0;
   if (mtimeMs >= 0) {
-    let db: Database.Database | undefined;
+    let db: ReturnType<typeof openSqliteDatabase> | undefined;
     try {
-      db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: 100 });
       const tableExists = db
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'")
         .get();
@@ -295,11 +291,7 @@ export function readSessionSpiralRiskFromTrajectory(
     } catch {
       risk = 0;
     } finally {
-      try {
-        db?.close();
-      } catch {
-        // Ignore close errors on read-only handles.
-      }
+      safeCloseSqliteDatabase(db);
     }
   }
 
@@ -342,7 +334,7 @@ export function scorePrinciplesSymbolically(
         ? { alwaysOnPrincipleIds: input.alwaysOnPrincipleIds }
         : {}),
     },
-    { relevanceThreshold, maxDynamicItems },
+    { relevanceThreshold, maxDynamicItems: input.candidates.length },
   );
 
   const spiralRisk = clamp01(input.sessionSpiralRisk ?? 0);
@@ -350,7 +342,8 @@ export function scorePrinciplesSymbolically(
   let usedAuditStatsCount = 0;
 
   for (const candidate of input.candidates) {
-    const baseRel = lexical.scores.get(candidate.activationId) ?? 0;
+    const baseRel = lexical.scores.get(candidate.activationId);
+    if (baseRel === undefined) continue;
     if (baseRel <= 0) {
       scores.set(candidate.activationId, 0);
       continue;
@@ -375,8 +368,15 @@ export function scorePrinciplesSymbolically(
       baseRel * (1 + (formula.adoptionBonus * adoptionDelta) - (formula.ignorePenalty * ignoreRate))
       + riskTerm,
     );
-    scores.set(candidate.activationId, adjusted);
+    const inherited = lexical.inheritedContinuation && input.previousDynamicActivationIds?.includes(candidate.activationId)
+      && baseRel >= relevanceThreshold;
+    scores.set(candidate.activationId, inherited ? Math.max(relevanceThreshold, adjusted) : adjusted);
   }
+
+  // Cap the final ranking. Omit overflow instead of writing zero: a zero threshold
+  // treats an explicit zero as eligible, whereas an absent score is withheld.
+  const ranked = [...scores].filter(([, score]) => score >= relevanceThreshold).sort((a, b) => b[1] - a[1]);
+  for (const [id] of ranked.slice(Math.max(0, maxDynamicItems))) scores.delete(id);
 
   return {
     scores,

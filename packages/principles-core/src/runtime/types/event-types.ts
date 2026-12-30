@@ -822,7 +822,7 @@ export const RuntimePromptActivationsInjectedEventDataSchema = Type.Object({
   hostKind: Type.Optional(Type.Union([Type.Literal('openclaw'), Type.Literal('codex'), Type.Literal('workbuddy')])),
   eventId: Type.Optional(Type.String()),
   selectionPolicy: Type.Optional(Type.Union([Type.Literal('legacy_fifo_prefix_v1'), Type.Literal('fair_rotation_v1')])),
-  scorerBackend: Type.Optional(Type.Union([Type.Literal('decisions'), Type.Literal('local_llm'), Type.Literal('local_lexical')])),
+  scorerBackend: Type.Optional(Type.Union([Type.Literal('decisions'), Type.Literal('local_llm'), Type.Literal('local_lexical'), Type.Literal('local_symbolic')])),
   inheritedContinuation: Type.Optional(Type.Boolean()),
   eligibleCount: Type.Optional(Type.Number()),
   rotationStartIndex: Type.Optional(Type.Number()),

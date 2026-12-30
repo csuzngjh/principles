@@ -19,8 +19,8 @@ function makeCandidate(id: string, text: string, keywords: string[]): ActivatedP
     principleId: id,
     artifactId: `art-${id}`,
     text,
-    triggerPattern: { keywords, tools: [] },
-  } as unknown as ActivatedPrinciple;
+    triggerPattern: `kw:${keywords.join(",")}`,
+  };
 }
 
 describe('symbolic-principle-scorer (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3)', () => {
@@ -51,6 +51,28 @@ describe('symbolic-principle-scorer (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3
     const ignoreScore = result.scores.get('act-P-IGNORE') ?? 0;
     expect(result.usedAuditStatsCount).toBe(2);
     expect(highScore).toBeGreaterThan(ignoreScore);
+  });
+
+  it('ranks all lexical matches before applying the dynamic cap, including threshold zero', () => {
+    const candidates = ['A', 'B'].map(id => makeCandidate(id, 'Verify migration before push.', ['migration']));
+    const auditStatsByPrincipleId = new Map([['A', { followed: 0, violated: 0, notApplicable: 20 }],
+      ['B', { followed: 10, violated: 0, notApplicable: 0 }]]);
+    for (const relevanceThreshold of [0, 0.14]) {
+      const { scores } = scorePrinciplesSymbolically({ currentInstruction: 'migration', candidates, auditStatsByPrincipleId },
+        { maxDynamicItems: 1, relevanceThreshold });
+      expect(scores.has('act-B')).toBe(true);
+      expect(scores.has('act-A')).toBe(false);
+    }
+  });
+
+  it('never lets noisy audit history evict an inherited short continuation', () => {
+    const candidate = makeCandidate('P', 'Verify migrations.', ['migration']);
+    const result = scorePrinciplesSymbolically({
+      currentInstruction: '继续', candidates: [candidate], previousDynamicActivationIds: ['act-P'],
+      auditStatsByPrincipleId: new Map([['P', { followed: 0, violated: 0, notApplicable: 20 }]]),
+    }, { relevanceThreshold: 0.30, maxDynamicItems: 1 });
+    expect(result.inheritedContinuation).toBe(true);
+    expect(result.scores.get('act-P')).toBeGreaterThanOrEqual(0.30);
   });
 
   it('stays silent on unrelated idle chat even when sessionSpiralRisk is elevated', () => {
