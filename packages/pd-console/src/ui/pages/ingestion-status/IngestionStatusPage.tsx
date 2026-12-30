@@ -463,7 +463,7 @@ function IngestionOfOneWorkspace() {
                 if (!mounted.current) return;
                 await load(true);
               }} />
-              : <div key={host} className="lg:col-span-2"><NotWiredHostCard host={host} row={row} /></div>;
+              : <div key={`${host}:${perceptionRefresh}`} className="lg:col-span-2"><NotWiredHostCard host={host} row={row} /></div>;
           })}
         </div>
       )}

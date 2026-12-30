@@ -468,6 +468,7 @@ export function exportEventSlice(params) {
 
   const trajDb = new Database(trajPath, { readonly: true, fileMustExist: true });
   let stateDb = null;
+  let stateConnection = null;
   let rows;
   let ledgerStatus;
   let ledgerBytes = null;
@@ -476,6 +477,8 @@ export function exportEventSlice(params) {
   let stateSlice = { present: false, tables: { tasks: null, runs: null, pi_artifacts: null } };
   const blobEntries = [];
   try {
+    // Keep all trajectory reads, including the handoff, on this WAL snapshot.
+    trajDb.exec('BEGIN');
     const painEvents = trajDb.prepare('SELECT * FROM pain_events ORDER BY id ASC').all();
     const allOpportunities = trajDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='observation_opportunities'").get()
       ? trajDb.prepare('SELECT * FROM observation_opportunities ORDER BY pre_received_at ASC, opportunity_id ASC').all()
@@ -588,6 +591,17 @@ export function exportEventSlice(params) {
     // Export related tasks, runs, and pi_artifacts from state.db (SPEC §4.2).
     if (fs.existsSync(statePath)) {
       stateDb = new Database(statePath, { readonly: true, fileMustExist: true });
+      const versioned = Boolean(stateDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'").get());
+      if (versioned) {
+        // Reuse the production connection so ledger reads keep their baseline checks
+        // and share the same state snapshot as tasks, runs and artifacts.
+        stateDb.close();
+        stateDb = null;
+        const { SqliteConnection } = require('@principles/core/runtime');
+        stateConnection = new SqliteConnection({ workspaceDir, readonly: true });
+        stateDb = stateConnection.getDb();
+      }
+      stateDb.exec('BEGIN');
       const tableSql = (name) => {
         const r = stateDb.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name = ?").get(name);
         return r && typeof r.sql === 'string' ? r.sql : null;
@@ -652,8 +666,8 @@ export function exportEventSlice(params) {
       };
     }
     if (stateSlice.versioned) {
-      const { buildDatasetHandoffSnapshot } = require('../../../packages/pd-console/dist/server/models/DatasetHandoffModel.js');
-      const snapshot = buildDatasetHandoffSnapshot(workspaceDir);
+      const { buildDatasetHandoffSnapshotFromTransactions } = require('../../../packages/pd-console/dist/server/models/DatasetHandoffModel.js');
+      const snapshot = buildDatasetHandoffSnapshotFromTransactions(workspaceDir, { trajectory: trajDb, stateConnection }, now);
       if (snapshot.generatedAt.includes('#handoff_invalid') || snapshot.rows.length !== painEvents.filter(p => p.canonical_pain_id).length) throw structuredError('handoff_invalid', 'inspect source identity and timestamps');
       const exportedIds = new Set(painEvents.map(p => p.canonical_pain_id));
       handoff = snapshot.rows.filter(row => exportedIds.has(row.canonicalPainId));
@@ -667,7 +681,10 @@ export function exportEventSlice(params) {
     }
   } finally {
     try { trajDb.close(); } catch { /* ignore */ }
-    try { stateDb?.close(); } catch { /* ignore */ }
+    try {
+      if (stateConnection) stateConnection.close();
+      else stateDb?.close();
+    } catch { /* ignore */ }
   }
 
   // Group strictly by mechanical session key (same session = same source group).

@@ -21,6 +21,7 @@ import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readLedgerState } from '@principles/core/principle-tree-ledger';
+import type { SqliteConnection } from '@principles/core/runtime';
 
 interface ActivationLink {
   activationId: string;
@@ -159,6 +160,7 @@ interface AssembleInput {
   readonly trajectory: Database.Database | null;
   readonly state: Database.Database | null;
   readonly generatedAt: string;
+  readonly stateConnection?: SqliteConnection;
 }
 
 function assemble(input: AssembleInput): HandoffSnapshot {
@@ -406,7 +408,7 @@ function assemble(input: AssembleInput): HandoffSnapshot {
   //    unreadable/empty ledger leaves the principle null — the row records a
   //    gap instead of inventing the link.
   try {
-    const { ledger } = readLedgerState(path.join(workspaceDir, '.state'));
+    const { ledger } = readLedgerState(path.join(workspaceDir, '.state'), input.stateConnection);
     const bindings = ledger.tree.ruleCandidateBindings ?? {};
     for (const [candidateId, history] of Object.entries(bindings)) {
       const latest = history?.revisions?.at(-1);
@@ -508,6 +510,20 @@ function assemble(input: AssembleInput): HandoffSnapshot {
     return { ...snapshot, rows: [], generatedAt: `${generatedAt}#handoff_invalid:${problems.length}` };
   }
   return snapshot;
+}
+
+/** Borrow the exporter's already-pinned read transactions; never reopen or close them. */
+export function buildDatasetHandoffSnapshotFromTransactions(
+  workspaceDir: string,
+  connections: { trajectory: Database.Database; stateConnection: SqliteConnection },
+  now: Date = new Date(),
+): HandoffSnapshot {
+  const { trajectory, stateConnection } = connections;
+  const state = stateConnection.getDb();
+  if (!trajectory.inTransaction || !state.inTransaction) {
+    throw new Error('handoff_requires_read_transactions');
+  }
+  return assemble({ workspaceDir, trajectory, state, stateConnection, generatedAt: now.toISOString() });
 }
 
 export function buildDatasetHandoffSnapshot(workspaceDir: string, now: Date = new Date()): HandoffSnapshot {

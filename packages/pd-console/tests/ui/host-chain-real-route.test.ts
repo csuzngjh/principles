@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { applyTrajectorySchemaBase, SqliteConnection, getDefaultPdConfig } from '@principles/core/runtime';
@@ -18,7 +18,7 @@ import { deriveInstallationId } from '@principles/install-layout';
 import { handleRequest, initServices, closeServices } from '../../src/server/index.js';
 import { publicCatalog as toPublicCatalog } from '../../src/server/routes/console-targets.js';
 import { createTargetCatalogManager, type TargetCatalogManager } from '../../src/server/console-targets.js';
-import { parseConsoleCatalog, WORKSPACE_REF_HEADER } from '../../src/ui/utils/console-target.js';
+import { parseConsoleCatalog, WORKSPACE_REF_HEADER, BINDING_REVISION_HEADER } from '../../src/ui/utils/console-target.js';
 import { applyConsoleCatalog, resetConsoleTargetState, selectConsoleTarget, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
 import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
 
@@ -127,11 +127,18 @@ describe('Host chain normal addressed journey', () => {
     const address = server.address();
     if (address === null || typeof address === 'string') throw new Error('fixture port missing');
     const origin = `http://127.0.0.1:${address.port}`;
-    const chainRefs: (string | null)[] = [];
+    const chainRefs: { ref: string | null; revision: string | null }[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const headers = new Headers(init?.headers);
       headers.set('connection', 'close');
-      if (String(input) === '/api/ingestion/chain') chainRefs.push(headers.get(WORKSPACE_REF_HEADER));
+      if (String(input) === '/api/ingestion/chain') {
+        chainRefs.push({ ref: headers.get(WORKSPACE_REF_HEADER), revision: headers.get(BINDING_REVISION_HEADER) });
+        // First expansion suffers a transient HTTP read failure. Subsequent reads
+        // go to the same real addressed HTTP/SQLite route.
+        if (chainRefs.length === 1) return new Response(JSON.stringify({ success: false, error: 'temporary_unavailable' }), {
+          status: 503, headers: { 'content-type': 'application/json' },
+        });
+      }
       return nativeFetch(new URL(String(input), origin), { ...init, headers });
     }));
     setConsoleScopeMode('aggregate');
@@ -146,6 +153,18 @@ describe('Host chain normal addressed journey', () => {
       await card.findByTestId('host-chain-stage-binding', {}, { timeout: 20000 });
       return card;
     };
+    // OpenClaw has a not_wired CLI checkpoint row, but its chain remains
+    // meaningful. Refresh must discard its stale failure just like monitored rows.
+    const original = await screen.findByTestId('host-chain-openclaw-summary', {}, { timeout: 20000 });
+    await act(async () => { fireEvent.click(original); });
+    await screen.findByTestId('host-chain-openclaw-error');
+    expect(chainRefs).toHaveLength(1);
+
+    const refresh = screen.getByRole('button', { name: 'pages.ingestionStatus.refresh' });
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(refresh.hasAttribute('disabled')).toBe(false), { timeout: 20000 });
+    expect(screen.queryByTestId('host-chain-openclaw-error')).toBeNull();
+    expect(chainRefs).toHaveLength(1); // refresh does not poll unopened chains
     const oc = await open('openclaw');
     expect(oc.getByTestId('host-chain-stage-binding').getAttribute('data-first-breakpoint')).toBeNull();
     expect(oc.getByTestId('host-chain-stage-tools_and_order').textContent).toContain('tool_calls:1');
@@ -156,6 +175,6 @@ describe('Host chain normal addressed journey', () => {
     expect(wb.getByTestId('host-chain-stage-stage2').textContent).toContain('pending_llm_review:0');
     const codex = await open('codex');
     expect(codex.getByTestId('host-chain-stage-stage2').textContent).toContain('pending_llm_review:1');
-    expect(chainRefs).toEqual([selected.workspaceRef, selected.workspaceRef, selected.workspaceRef]);
+    expect(chainRefs).toEqual(Array.from({ length: 4 }, () => ({ ref: selected.workspaceRef, revision: selected.bindingRevision })));
   }, 60000);
 });

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ADMISSION_PROBE_CLI = path.join(REPO_ROOT, "scripts", "dev", "pd-lab", "admission-probe.mjs");
@@ -159,6 +159,42 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
 
   afterEach(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('uses one read snapshot for the export and handoff while the host commits a new pain', () => {
+    const fx = createFixtureWorkspace(tempDir);
+    const writer = new Database(path.join(fx.workspaceDir, '.state', 'trajectory.db'));
+    writer.pragma('journal_mode = WAL');
+    writer.exec("ALTER TABLE observation_opportunities ADD COLUMN winning_activation_id TEXT; DELETE FROM pain_events WHERE id<>1");
+    const { SqliteConnection } = require('@principles/core/runtime');
+    const state = new SqliteConnection({ workspaceDir: fx.workspaceDir, bootstrapIfMissing: true });
+    state.getDb();
+    state.close();
+
+    const prepare = Database.prototype.prepare;
+    let inserted = false;
+    const hook = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: typeof writer, sql: string) {
+      // This query immediately follows the initial pain_events read. Simulate
+      // a normal new committed pain on a separate host writer connection.
+      if (!inserted && sql.includes("name='observation_opportunities'")) {
+        inserted = true;
+        writer.exec("INSERT INTO pain_events (id,session_id,source,score,canonical_pain_id,host_kind,created_at) VALUES (2,'sess_repeat_1','user_correction',1,'cp_2','claude','2026-12-20T00:05:02Z')");
+      }
+      return prepare.call(this, sql);
+    });
+    try {
+      exportEventSlice({ ...fx, datasetVersion: 'before-add', controlRate: 0, now: FIXED_NOW });
+      expect(inserted).toBe(true);
+    } finally {
+      hook.mockRestore();
+      writer.close();
+    }
+    exportEventSlice({ ...fx, datasetVersion: 'after-add', controlRate: 0, now: FIXED_NOW });
+    for (const [version, expected] of [['before-add', ['cp_1']], ['after-add', ['cp_1', 'cp_2']]] as const) {
+      const dataset = JSON.parse(fs.readFileSync(path.join(fx.outRoot, 'versions', version, 'dataset.json'), 'utf8'));
+      expect(dataset.samples.map((s: { painEvent: { canonical_pain_id: string } }) => s.painEvent.canonical_pain_id).sort()).toEqual(expected);
+      expect(dataset.handoff.map((r: { canonicalPainId: string }) => r.canonicalPainId).sort()).toEqual(expected);
+    }
   });
 
   it.each(['codex','workbuddy'])('exports %s observations and replays the same session with the built CLI', async (host) => {
