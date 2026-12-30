@@ -110,6 +110,8 @@ export interface GovernanceObservationInput {
   readonly source: GovernanceObservationSource;
   readonly completeness: GovernanceObservationCompleteness;
   readonly observedAt: string;
+  /** Original Codex user-message record timestamp, never the decoder's clock fallback. */
+  readonly nativeUserMessageTime?: string;
 }
 
 export interface GovernanceCheckpointInput {
@@ -697,6 +699,33 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   const replayRowActive = replayRetentionClass === 'operational' || replayRetentionClass === 'promoted';
   if (replayRowActive) {
     fill('visible_text', input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null);
+  }
+  // A live Codex prompt was stamped when received, not when the user spoke.
+  // The first matching transcript record supplies the original time just as it
+  // supplies transcript position. Never use the decoder's fallback clock,
+  // another session's record, or a replay of an already positioned row.
+  const nativeTime = input.nativeUserMessageTime;
+  const nativeMs = typeof nativeTime === 'string' ? Date.parse(nativeTime) : NaN;
+  if (replayRowActive
+    && input.hostKind === 'codex' && input.kind === 'user_turn'
+    && input.source === 'transcript' && input.completeness === 'complete'
+    && rowField(existing, 'source') === 'live_hook'
+    && rowField(existing, 'kind') === 'user_turn'
+    && rowField(existing, 'host_kind') === input.hostKind
+    && rowField(existing, 'rollout_row_id') === rolloutRowId
+    && rowField(existing, 'rollout_identity') === input.rolloutIdentity
+    && rowField(existing, 'root_session_id') === input.rootSessionId
+    && rowField(existing, 'host_turn_id') === input.hostTurnId
+    && existingRecordKey === null && input.transcriptRecordKey !== undefined
+    && typeof existingText === 'string' && typeof input.visibleText === 'string'
+    && boundVisibleText(input.visibleText) === existingText
+    && typeof nativeTime === 'string' && nativeTime === input.observedAt
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(nativeTime)
+    && Number.isFinite(nativeMs)
+    && new Date(nativeMs).toISOString().slice(0, 19) === nativeTime.slice(0, 19)
+    && nativeTime !== rowField(existing, 'observed_at')) {
+    updates.push('observed_at = ?');
+    values.push(nativeTime);
   }
   const incomingFacts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
   // Cross-window tool completion (P1): the call row is partial and the result

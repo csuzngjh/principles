@@ -187,6 +187,18 @@ function stage(
   };
 }
 
+/** Null counts do not mean an existing database is uninitialized. */
+function unavailableStateStage(id: 'tasks' | 'candidates' | 'activations', table: string, counts: StateDbCounts): HostChainStage {
+  if (counts.reason === 'state_db_missing') {
+    return stage(id, 'absent', { reasonCode: counts.reason, nextActionCode: 'initialize_workspace', scope: 'workspace' });
+  }
+  return stage(id, 'unreadable', {
+    reasonCode: counts.reason ?? `state_table_missing:${table}`,
+    nextActionCode: 'check_state_store',
+    scope: 'workspace',
+  });
+}
+
 export interface ComputeHostChainInput {
   readonly workspaceDir: string;
   readonly now?: Date;
@@ -390,7 +402,7 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
 
   // ── 11. 任务 — workspace fact + the durable stuck/orphan signals ──
   if (sources.stateCounts.tasks === null) {
-    stages.push(stage('tasks', 'absent', { reasonCode: sources.stateCounts.reason ?? 'state_db_missing', nextActionCode: 'initialize_workspace', scope: 'workspace' }));
+    stages.push(unavailableStateStage('tasks', 'tasks', sources.stateCounts));
   } else {
     const stuck = sources.flow.stuckPains.length;
     const orphans = sources.admission.ok ? sources.admission.counts.admittedWithoutTask : 0;
@@ -410,7 +422,7 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
 
   // ── 12. 候选 — workspace fact from state.db ──
   if (sources.stateCounts.candidates === null) {
-    stages.push(stage('candidates', 'absent', { reasonCode: sources.stateCounts.reason ?? 'state_db_missing', nextActionCode: 'initialize_workspace', scope: 'workspace' }));
+    stages.push(unavailableStateStage('candidates', 'principle_candidates', sources.stateCounts));
   } else {
     stages.push(stage('candidates', sources.stateCounts.candidates > 0 ? 'observed' : 'not_found', { evidenceRef: `principle_candidates:${sources.stateCounts.candidates}`, scope: 'workspace' }));
   }
@@ -431,7 +443,7 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
 
   // ── 14. 激活 — workspace fact from state.db ──
   if (sources.stateCounts.liveActivations === null) {
-    stages.push(stage('activations', 'absent', { reasonCode: sources.stateCounts.reason ?? 'state_db_missing', nextActionCode: 'initialize_workspace', scope: 'workspace' }));
+    stages.push(unavailableStateStage('activations', 'activations', sources.stateCounts));
   } else {
     stages.push(stage('activations', sources.stateCounts.liveActivations > 0 ? 'observed' : 'not_found', { lastSuccessAt: sources.stateCounts.lastActivationAt, evidenceRef: `activations:${sources.stateCounts.liveActivations}`, scope: 'workspace' }));
   }

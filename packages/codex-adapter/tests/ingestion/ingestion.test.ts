@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
+import { MemoryRunStore, MemoryTaskStore, SqliteContextAssembler } from '@principles/core/runtime';
 import { createNodeTranscriptPort } from '../../src/ingestion/transcript-decoder.js';
 import { codexSessionVersion, ingestCodexConversation, setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
 import {
   CODEX_INGESTION_DISCLOSURE_VERSION,
+  createGovernanceTrajectoryTurnReader,
   hydrateStage2ContextWithStatus,
   listGovernanceObservations,
   readGovernanceCheckpoint,
@@ -229,6 +231,52 @@ describe('Stop ingestion through the production orchestrator', () => {
     expect(tool?.toolUseId).toBe(TOOL_USE_ID);
     expect(tool?.transcriptRecordKey).toContain(`|13`); // enriched with the physical record identity
     expect(tool?.transcriptToolCallId).toBeNull(); // legacy model parent ID is not a proven native link
+  });
+
+  it('keeps backfilled original user time inside the acceptance boundary, without leaking later turns', async () => {
+    const base = Date.parse('2026-08-29T12:00:00.000Z');
+    const at = (second: number) => new Date(base + second * 1000);
+    const records = fs.readFileSync(transcriptPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    for (const record of records) record.timestamp = at(record.ordinal).toISOString();
+    fs.writeFileSync(transcriptPath, records.map((row) => JSON.stringify(row)).join('\n') + '\n');
+    const options = { workspaceDir, env: { CODEX_HOME: codexHome } };
+    const live = ingestCodexConversation(userPromptPayload(), 'before_prompt_build', { ...options, now: at(20) });
+    expect(live.status).toBe('ok');
+
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { ...options, now: at(30) });
+    expect(result.status).toBe('ok');
+    const listed = listGovernanceObservations({ workspaceDir, rolloutIdentity: ROLLOUT_UUID });
+    if (!listed.ok) throw new Error('list failed');
+    const users = listed.observations.filter((row) => row.kind === 'user_turn');
+    expect(users).toHaveLength(2);
+    expect(users.find((row) => row.hostTurnId === TURN_1)?.observedAt).toBe(at(8).toISOString());
+
+    const authorization = { isHostSourceMaterialAuthorized: () => ({ authorized: true as const }) };
+    const taskStore = new MemoryTaskStore();
+    await taskStore.createTask({
+      taskId: 'late-context-test', taskKind: 'diagnostician', status: 'pending',
+      attemptCount: 0, maxAttempts: 3,
+      diagnosticJson: JSON.stringify({
+        workspaceDir, hostKind: 'codex', sessionIdHint: ROLLOUT_UUID, reasonSummary: 'historical issue',
+        source: 'manual', trigger_boundary_anchor: { sessionId: ROLLOUT_UUID, triggeredAt: at(15).toISOString() },
+      }),
+    });
+    const assembler = new SqliteContextAssembler(
+      taskStore, { query: async (sourceRef) => ({ sourceRef, entries: [], truncated: false }) },
+      new MemoryRunStore(), {
+        trajectoryTurnReader: createGovernanceTrajectoryTurnReader({ workspaceDir, sourceMaterialAuthorization: authorization }),
+        sourceMaterialAuthorization: authorization,
+      },
+    );
+    const payload = await assembler.assemble('late-context-test');
+    expect(payload.conversationWindow.map((entry) => entry.text)).toContain(userPromptPayload().prompt);
+    expect(payload.conversationWindow.map((entry) => entry.text)).not.toContain('Reply with exactly: FIXTURE-C-RESUME');
+    expect(payload.conversationWindow.every((entry) => Date.parse(entry.ts) <= at(15).getTime())).toBe(true);
+
+    const replay = ingestCodexConversation(stopPayload(), 'turn_complete', { ...options, now: at(31) });
+    expect(replay).toMatchObject({ status: 'ok', inserted: 0, enriched: 0 });
+    const replayed = listGovernanceObservations({ workspaceDir, rolloutIdentity: ROLLOUT_UUID });
+    expect(replayed.ok && replayed.observations.find((row) => row.hostTurnId === TURN_1 && row.kind === 'user_turn')?.observedAt).toBe(at(8).toISOString());
   });
 
   it('resumes from the checkpoint after the transcript grows (restart continuation)', () => {

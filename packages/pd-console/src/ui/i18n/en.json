@@ -518,6 +518,9 @@
         "unavailable": "The chain could not be read.",
         "workspaceScope": "workspace fact",
         "unverified": "unverified",
+        "nextAction": {
+          "check_state_store": "Check the existing state database and its schema."
+        },
         "state": {
           "observed": "observed",
           "not_found": "none yet",

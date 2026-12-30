@@ -154,6 +154,31 @@ describe('live + transcript convergence (SPEC §10 source precedence)', () => {
     }
   });
 
+  it.each([
+    ['matching native timestamp', {}, true],
+    ['no native timestamp (decoder clock fallback)', { nativeUserMessageTime: undefined }, false],
+    ['invalid native timestamp', { nativeUserMessageTime: '2026-02-30T10:00:00.000Z', observedAt: '2026-02-30T10:00:00.000Z' }, false],
+    ['different host', { hostKind: 'workbuddy' }, false],
+    ['different rollout', { rolloutIdentity: 'other-rollout' }, false],
+    ['different session', { rootSessionId: 'other-session' }, false],
+    ['different turn', { hostTurnId: 'other-turn' }, false],
+  ] as const)('enriches live user time only with verified native identity: %s', (_case, overrides, expected) => {
+    const originalTime = '2026-08-29T11:00:00.000Z';
+    const base = {
+      kind: 'user_turn' as const, hostTurnId: 't1',
+      logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'same text',
+    };
+    expect(ingest({ observations: [observation({ ...base, source: 'live_hook' })] })).toMatchObject({ ok: true, inserted: 1 });
+    const transcript = observation({
+      ...base, observedAt: originalTime, nativeUserMessageTime: originalTime,
+      transcriptRecordKey: 'codex|rollout-uuid-1|8', ...overrides,
+    });
+    expect(ingest({ observations: [transcript] })).toMatchObject({ ok: true });
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations[0]?.observedAt).toBe(expected ? originalTime : NOW.toISOString());
+    expect(ingest({ observations: [transcript] })).toMatchObject({ ok: true, inserted: 0, enriched: 0 });
+  });
+
   it('the reverse ordering (transcript first, live later) is also one logical observation', () => {
     expect(ingest({ observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'same text', transcriptRecordKey: 'codex|rollout-uuid-1|8' })] })).toMatchObject({ ok: true });
     expect(ingest({ observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'same text', source: 'live_hook' })] })).toMatchObject({ ok: true, inserted: 0 });
