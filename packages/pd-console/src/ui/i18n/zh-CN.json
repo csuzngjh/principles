@@ -335,7 +335,28 @@
         "approvals": "待审批的版本：{{reason}}"
       },
       "activeGuardSummaryOne": "当前有 1 条已批准原则正在守护你的智能体。",
-      "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。"
+      "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。",
+      "rail": {
+        "title": "各宿主最近动态",
+        "interactionLabel": "近 7 天交互：",
+        "interaction": "{{count}} 次",
+        "interactionAtLeast": "至少 {{count}} 次（部分来源暂不可读）",
+        "interactionNone": "没有可读取的交互",
+        "lastPainLabel": "最后受理的痛苦信号：",
+        "lastPain": "{{time}}",
+        "lastPainNone": "还没有受理过",
+        "progressLabel": "最近进度：",
+        "progress": "{{stage}}（{{time}}）",
+        "progressNone": "没有处理中的事项",
+        "effectLabel": "规则生效：",
+        "effect": "近 7 天检查 {{count}} 次，最近 {{time}}",
+        "effectNone": "近 7 天没有规则执行记录",
+        "effectPartiallyUnread": "（另有 {{count}} 条规则的记录暂时读不到）",
+        "checking": "正在读取…",
+        "unavailable": "暂时读不到",
+        "unavailableReason": "暂时读不到：{{reason}}",
+        "notRead": "没读到（{{reason}}）"
+      }
     },
     "review": {
       "loading": "正在读这条原则…",
@@ -472,6 +493,8 @@
       "description": "查看各工具对话记录的同步进度、延迟与授权状态（仅展示同步状态，不提供对话内容浏览）。",
       "refresh": "刷新",
       "unreachable": "无法读取采集健康（服务未响应或校验失败）。",
+      "viewWorkspace": "查看此工作区的完整采集健康",
+      "acrossIntro": "每个工作区的三宿主采集健康各自读取、分别显示。未在时限内应答的工作区会标出来，不会显示为正常。",
       "nextAction": "下一步",
       "reason": "原因",
       "degraded": "部分数据暂不可用",
@@ -2239,6 +2262,11 @@
       "rolloutDisabled": "拥有者决策功能尚未开放；紧急止损仍然可用。",
       "pauseAll": "暂停全部生效规则",
       "pauseAllSucceeded": "全部生效规则已暂停",
+      "pauseSharedWorkspace": "此工作区由 {{hosts}} 共用：暂停会同时停止这些宿主的全部规则，而不是只作用于一个宿主。",
+      "sectionWorkspaces": "按工作区",
+      "acrossIntro": "每个工作区单独列出。数量是该工作区自己的，不跨工作区相加：同一条原则可能在多个工作区运行。",
+      "workspaceUnread": "此工作区的生效情况暂时读不到，不为它计数。",
+      "viewWorkspace": "查看此工作区的完整生效情况",
       "pendingRules": "等待决定的规则",
       "pendingRulesDescription": "这些版本仍在观察，不会拦截操作。正式上线须经拥有者确认。",
       "pendingObservationProgress": "已观察 {{current}} / {{threshold}} 条，还差 {{shortfall}} 条才达到门槛。",
@@ -4362,6 +4390,39 @@
         "workbuddy": "WorkBuddy"
       }
     },
+    "scope": {
+      "readScopeLabel": "读取范围",
+      "tablistLabel": "选择要读取的宿主范围",
+      "allHosts": "全部宿主",
+      "hostTab": "只看 {{host}}（{{count}} 个工作区）",
+      "workspacesLabel": "工作区：",
+      "connected": "已连接 {{ok}}/{{total}}",
+      "unreadableLabel": "不可读取的工作区",
+      "unreadableTarget": "{{name}} 暂不可读",
+      "staleNote": "工作区绑定未能重新核实；显示的是上次核实过的结果。",
+      "pageViewsOne": "本页按单个工作区查看：{{name}}",
+      "backToAll": "返回全部宿主",
+      "readPartial": "已读取 {{ok}}/{{total}}",
+      "sourceFailed": "{{name}} 暂不可读：{{reason}}",
+      "retry": "重试",
+      "reason": {
+        "unavailable": "绑定不可读",
+        "timeout": "响应超时",
+        "error": "读取失败",
+        "invalid": "返回内容无法识别"
+      },
+      "bindingChanged": "工作区绑定已变化，请刷新。",
+      "reasonCode": {
+        "ledger_missing": "尚未初始化，没有可读取的治理账本"
+      },
+      "sourceFailedAlone": "{{name}} 暂不可读；它可能仍有待处理的事项。",
+      "requiresTargetTitle": "此页按单个工作区查看",
+      "requiresTargetIntro": "这一页的内容属于某一个工作区，无法合并显示。选择要查看的工作区。",
+      "viewingWorkspace": "正在查看「{{name}}」：这一页显示和修改的都只是这个工作区自己的内容。",
+      "chooseAnother": "换一个工作区",
+      "noWorkspaceToView": "当前范围没有可读取的工作区。",
+      "unboundHost": "没有绑定这个宿主的工作区。"
+    },
     "statePanel": {
       "technical": "技术详情",
       "unreachableTitle": "无法连接工作台",
@@ -4414,9 +4475,8 @@
       "collapse": "折叠侧边栏",
       "expand": "展开侧边栏",
       "tools": "工具",
-      "technical": "技术",
       "focus": "今天",
-      "pain": "证据",
+      "pain": "痛苦信号",
       "principles": "原则库",
       "activation": "生效情况",
       "debt": "原则债务",

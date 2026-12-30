@@ -9,11 +9,17 @@ import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
 import { TodayReading, useTodayOpening } from './TodayReading.js';
 import { RuleGlance } from './RuleGlance.js';
 import { DailyThoughtCard } from '../../components/focus/daily-thought-card.js';
+import { HostActivityRail } from './HostActivityRail.js';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { Button } from '../../components/ui/button.js';
+import { ReadScopeNotice } from '../../components/scope/read-scope-notice.js';
 import { fetchAllActivations } from '../../api.js';
+import { getConsoleTargetState, readScopeOf, useConsoleTargetState } from '../../utils/console-target-store.js';
+import { readScoped } from '../../utils/scope-read.js';
+import { validateActivationRecord, validateActivations } from '../../utils/validators/activation.js';
+import type { ActivationRecordData, ActivationsData } from '../../utils/validators/activation.js';
 import { loadReviewData, type ReviewLoadResult } from '../review/review-data.js';
 import { reviewItemPath, splitReviewQueue, type ReviewItem } from '../review/review-items.js';
 import {
@@ -39,6 +45,26 @@ function openSession(ordered: readonly ReviewItem[]): ReviewSession {
     decisions: [],
     lastSeenAt: now.toISOString(),
   };
+}
+
+/**
+ * How many approved principles are guarding the agents: one workspace's own,
+ * or — in the all-hosts scope — every workspace's. A count over only some of
+ * the workspaces is not the count, so a partial read answers "unknown" (null).
+ */
+async function countActiveGuards(): Promise<number | null> {
+  if (readScopeOf(getConsoleTargetState()).kind !== 'all') {
+    const response = await fetchAllActivations();
+    if (!response.success || !Array.isArray(response.data?.activations)) return null;
+    return new Set(response.data.activations
+      .filter((entry) => entry.status === 'active').map((entry) => entry.principleId || entry.activationId)).size;
+  }
+  const read = await readScoped<ActivationsData, ActivationRecordData>('/api/activations', validateActivations,
+    { list: { field: 'activations', validateItem: validateActivationRecord } });
+  if (read.failure !== null || read.partial) return null;
+  return new Set(read.rows
+    .filter(({ row }) => row.status === 'active')
+    .map(({ row, source }) => `${source?.workspaceRef ?? ''}|${row.principleId || row.activationId}`)).size;
 }
 
 export function TodayPage(_props: TodayPageProps) {
@@ -143,13 +169,15 @@ function TodaySpread({ result, retry, retrying }: {
   const [requested, setRequested] = useState<ReviewItem>();
   const reopening = finishedToday && requested === deferredItems[0] ? requested : undefined;
   const opening = first ?? reopening;
-  const source = useTodayOpening(opening, result.approvals);
+  const source = useTodayOpening(opening, result.approvalsOf(opening?.source ?? null));
   const readySource = source?.kind === 'ready' ? source : null;
-  const readFailed = result.unavailable.length > 0;
-  const partial = readFailed || result.statusNotices.length > 0;
+  const readFailed = result.readFailed;
+  const partial = readFailed || result.unavailable.length > 0 || result.statusNotices.length > 0;
   const elsewhere = !first && result.workbenchOnly;
   const [activeGuardCount, setActiveGuardCount] = useState<number | null>(null);
   const calmReceiptVisible = (finishedToday || queue.ordered.length === 0) && !partial && !elsewhere;
+  const targetState = useConsoleTargetState();
+  const catalog = targetState.catalog;
 
   useEffect(() => {
     if (!calmReceiptVisible) {
@@ -157,23 +185,15 @@ function TodaySpread({ result, retry, retrying }: {
       return;
     }
     let active = true;
-    let request: Promise<Awaited<ReturnType<typeof fetchAllActivations>>> | undefined;
+    let request: Promise<number | null> | undefined;
     try {
-      request = typeof fetchAllActivations === 'function' ? fetchAllActivations() : undefined;
+      request = countActiveGuards();
     } catch {
       return;
     }
     if (!request) return;
     void Promise.resolve(request)
-      .then((res) => {
-        if (!active || !res?.success || !Array.isArray(res.data?.activations)) return;
-        const activeIds = new Set(
-          res.data.activations
-            .filter((entry) => entry.status === 'active')
-            .map((entry) => entry.principleId || entry.activationId),
-        );
-        setActiveGuardCount(activeIds.size);
-      })
+      .then((count) => { if (active) setActiveGuardCount(count); })
       .catch(() => {
         // Silent fail-open: Today stays calm even if the activations summary is unavailable.
       });
@@ -242,6 +262,18 @@ function TodaySpread({ result, retry, retrying }: {
             month: 'long', day: 'numeric', weekday: 'long',
           })}</time>
         </header>
+
+        {/* What could not be read across the scope, before anything counted over it. */}
+        {result.unread !== null && (
+          <div className="mb-4">
+            <ReadScopeNotice
+              failed={result.unread.failed}
+              read={{ ok: result.unread.ok, total: result.unread.total }}
+              onRetry={() => { void retry(); }}
+              catalog={catalog}
+            />
+          </div>
+        )}
 
         {first && <TodayReading item={first} source={source} />}
         {!first && readStatus}
@@ -375,7 +407,8 @@ function TodaySpread({ result, retry, retrying }: {
           </Link>
         </footer>
       </div>
-      <DailyThoughtCard />
+      {/* On an aggregate instance the right side is each host's latest activity (§3.1.2); a single-workspace instance keeps the daily thought. */}
+      {targetState.scopeMode === 'aggregate' ? <HostActivityRail /> : <DailyThoughtCard />}
     </PageShell>
   );
 }

@@ -46,6 +46,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type Database from 'better-sqlite3';
 import { errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 export type {
   EvidenceChainState,
@@ -273,7 +274,7 @@ export class EvidenceChainConsoleModel {
     let stateDbAvailable = false;
 
     if (fs.existsSync(stateDbPath)) {
-      const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+      const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
       try {
         const db = conn.getDb();
 

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { createElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { ReportProblemPage } from '../../src/ui/pages/report-problem/ReportProblemPage.js';
-import { applyConsoleCatalog, resetConsoleTargetState, selectConsoleTarget, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
+import { applyConsoleCatalog, resetConsoleTargetState, selectConsoleTarget, selectHostKind, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
 import { BINDING_REVISION_HEADER, WORKSPACE_REF_HEADER, type ConsoleCatalog, type ConsoleTarget } from '../../src/ui/utils/console-target.js';
 
 const { translate } = vi.hoisted(() => ({ translate: (key: string) => key }));
@@ -13,7 +13,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate, i18n: {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); resetConsoleTargetState(); });
 const alpha: ConsoleTarget = { workspaceRef: `ws_${'a'.repeat(24)}`, bindingRevision: 'bind_alpha-v1', hostKinds: ['codex'], name: 'alpha', discoveryVerdict: 'authorized', readable: true, writable: true, conflict: false, reason: null, nextAction: null };
 const beta: ConsoleTarget = { ...alpha, workspaceRef: `ws_${'b'.repeat(24)}`, bindingRevision: 'bind_beta-v1', name: 'beta' };
-const catalog: ConsoleCatalog = { status: 'ready', sampledAt: '2026-12-28T12:00:00.000Z', degradedReason: null, nextAction: null, dispatchablePrefixes: ['/api/config', '/api/lifecycle', '/api/health/workspace', '/api/feedback'], targets: [alpha, beta] };
+const catalog: ConsoleCatalog = { status: 'ready', sampledAt: '2026-12-28T12:00:00.000Z', degradedReason: null, nextAction: null, allScopeReads: [], dispatchablePrefixes: ['/api/config', '/api/lifecycle', '/api/health/workspace', '/api/feedback'], targets: [alpha, beta] };
 
 it('submitting feedback in alpha keeps alpha diagnostics and write destination if selection switches to beta while waiting', async () => {
   setConsoleScopeMode('aggregate');
@@ -41,7 +41,7 @@ it('submitting feedback in alpha keeps alpha diagnostics and write destination i
   fireEvent.change(screen.getByLabelText('pages.reportProblem.form.descriptionLabel'), { target: { value: 'Synthetic description' } });
   fireEvent.click(screen.getByText('pages.reportProblem.form.submit'));
   await waitFor(() => expect(requests.some((x) => x.path.startsWith('/api/health'))).toBe(true));
-  act(() => { selectConsoleTarget(beta); release(); });
+  act(() => { selectHostKind(null); release(); });
   await waitFor(() => expect(requests.some((x) => x.path === '/api/feedback/reports' && x.method === 'POST')).toBe(true));
   const post = requests.find((x) => x.path === '/api/feedback/reports' && x.method === 'POST');
   expect(post?.headers[WORKSPACE_REF_HEADER]).toBe(alpha.workspaceRef);

@@ -13,6 +13,7 @@ import { readReflectionReview, reflectionReviewMatches } from './reflection-revi
 import { localizeApprovalWarning } from '../../utils/approval-warning-localization.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 import { computeDecisionReadiness, gapAnchorId } from '../../utils/approval-readiness.js';
+import { useWorkspaceStamp } from '../../utils/scope-read.js';
 import type { ApprovalsGroupedData } from '../../api.js';
 import type { ApprovalGroupRecordData } from '../../utils/validators.js';
 import type { ApprovalReviewData } from '../../utils/approval-review.js';
@@ -79,6 +80,8 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [approveNote, setApproveNote] = useState('');
   const epoch = useRef(0);
+  // This page views one workspace; the day's route keys name it.
+  const source = useWorkspaceStamp();
   const read = useCallback(async () => {
     const current = ++epoch.current;
     setReview(null); setLoading(true); setIntentReviewed(false); setError('');
@@ -114,7 +117,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const reflectionRef = readReflectionReview(location.search, location.state);
   const reflecting = reflectionRef !== undefined;
   const focused = quiet || reflecting;
-  const dailyId = approvalRouteId(approvalId);
+  const dailyId = approvalRouteId(approvalId, source);
   const fromToday = !reflecting && location.pathname === '/workbench'
     && isTodayReview(location.state, dailyId) && new URLSearchParams(location.search).get('review') === 'approval:' + approvalId;
   const trackDay = reflecting || fromToday;
@@ -197,7 +200,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       }
       const result = action === 'approve' ? await approveApproval(approvalId, approveNote.trim() || undefined, { briefReceipt:reader.data?.receipt, expectedReview: snapshot.expectedReview, targetHost,
         ...(revisionReview ? { intentReviewed, reviewedArtifactId: snapshot.expectedReview.artifactId } : {}) })
-        : action === 'reject' ? await rejectApproval(approvalId, reason.trim(), snapshot.expectedReview, reader.data?.receipt)
+        : action === 'reject' ? await rejectApproval(approvalId, reason.trim(), { expectedReview: snapshot.expectedReview, briefReceipt: reader.data?.receipt })
         : await editApproval(approvalId, newArtifact.trim(), { reason: reason.trim(), expectedReview: snapshot.expectedReview });
       if (current !== epoch.current) return;
       const fresh = await read();

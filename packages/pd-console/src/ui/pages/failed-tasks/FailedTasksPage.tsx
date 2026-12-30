@@ -51,9 +51,14 @@ import { StatePanel } from "../../components/ui/state-panel.js";
 import { describeApiError, humanizeRuntimeText } from "../../utils/technical-detail.js";
 import { formatDate } from "../../utils/format-date.js";
 import i18n from "../../i18n/index.js";
-import { recoverFailedTask, fetchFailedTaskDetail, request } from "../../api.js";
+import { recoverFailedTask, fetchFailedTaskDetail } from "../../api.js";
 import type { FailedTaskDetailData } from "../../utils/validators.js";
 import { deriveFailureSummary } from "./failure-summary.js";
+import { readItemSource, type ItemSource, type MergedSource } from "../../utils/console-target.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
+import { readScoped, readTargets, stampOfTarget, useReadScopeKey } from "../../utils/scope-read.js";
+import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
+import { SourceChip } from "../../components/scope/source-chip.js";
 
 // Same component set the former utils/format.js rendered, now served by the
 // defensive single-owner formatter: an invalid date string returns the raw
@@ -84,7 +89,16 @@ interface FailedTask {
   lastAttemptAt: string | null;
   /** PRI-629: decision-capable NHR — 决策出口在治理焦点,不显示 Recover */
   ownerDecisionRequired?: boolean;
+  /**
+   * The workspace the task is a record of (the stamp a merged row carries);
+   * `null` on a single-workspace instance. Every request made for the task —
+   * its detail, its recovery — goes to that workspace.
+   */
+  source: ItemSource | null;
 }
+
+/** A task's key: the task id inside its workspace — the same id in another workspace is another task. */
+const keyOfTask = (task: FailedTask): string => `${task.source?.workspaceRef ?? ""}.${task.taskId}`;
 
 interface PipelineHealthInfo {
   status: "healthy" | "backlogged" | "stalled" | "disabled" | "unknown";
@@ -237,6 +251,8 @@ function validateTask(v: unknown): FailedTask | null {
     createdAt,
     lastAttemptAt,
     ...(ownerDecisionRequired !== undefined ? { ownerDecisionRequired } : {}),
+    // The stamp of the workspace the task is a record of, when the row carries one (a merged row).
+    source: readItemSource(v),
   };
 }
 
@@ -504,6 +520,14 @@ function groupTasksByKind(tasks: FailedTask[]): Map<string, FailedTask[]> {
 
 const FAILED_TASKS_PAGE_SIZE = 20;
 
+/** One workspace's pipeline metrics — or why they could not be read. */
+interface MetricsRead {
+  source: ItemSource | null;
+  status: "ok" | "error";
+  metrics?: PipelineMetricsView;
+  error?: string;
+}
+
 export function FailedTasksPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -511,21 +535,31 @@ export function FailedTasksPage() {
   // ?taskId= deep link (治理焦点「查看恢复详情」直达): initial value only —
   // the row auto-expands once; the Owner can still collapse/switch freely.
   const deepLinkTaskId = searchParams.get("taskId") ?? undefined;
+  // The same link may name the workspace whose task it is (another may hold the same id).
+  const deepLinkWorkspaceRef = searchParams.get("workspaceRef") ?? undefined;
   // B4-03: paging lives in the URL (?page=) and is read from the same server
   // contract that already accepts limit/offset — no new endpoint.
   const parsedPage = Number.parseInt(searchParams.get("page") ?? "1", 10);
   const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
   const [state, setState] = useState<PageState>({ status: "loading" });
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  // SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.2: read across the scope, a
+  // task is a record of one workspace. What the list could not see, and each
+  // workspace's own queue health (never one workspace's for all).
+  const [unread, setUnread] = useState<{ failed: readonly MergedSource<FailedTasksData>[]; read: { ok: number; total: number } }>({ failed: [], read: { ok: 0, total: 0 } });
+  const [healthOf, setHealthOf] = useState<readonly { source: ItemSource | null; pipeline: PipelineHealthInfo }[]>([]);
+  const { catalog } = useConsoleTargetState();
+  const scopeKey = useReadScopeKey(true);
   // SPEC-PD-PIPELINE... §3.4: quantitative pipeline metrics are a separate
   // read model — a failures-list failure must not blank the health numbers.
-  const [metricsState, setMetricsState] = useState<
-    { status: "loading" } | { status: "loaded"; metrics: PipelineMetricsView } | { status: "error"; error: string }
-  >({ status: "loading" });
+  // Asked of each workspace of the scope on its own (a null while loading).
+  const [metricsReads, setMetricsReads] = useState<readonly MetricsRead[] | null>(null);
 
   // Governance Recovery Actions v1 — confirmed via AlertDialog before POST.
   const [recoverTarget, setRecoverTarget] = useState<FailedTask | null>(null);
   const [recoverLoading, setRecoverLoading] = useState(false);
+  /** The recovery already sent — a ref, because a double click outruns the re-render. */
+  const recoverInFlight = useRef(false);
   // Exhausted targets recover with force: the dialog warns first and the
   // action button becomes 强制恢复 (server refuses force=false for these).
   const recoverExhausted = recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
@@ -542,36 +576,51 @@ export function FailedTasksPage() {
     // handling as every other page (PRI-643 — a manual fetch here bypassed
     // session-expiry routing entirely).
     const offset = (page - 1) * FAILED_TASKS_PAGE_SIZE;
-    const result = await request(
+    // Across the scope in the all-hosts scope — every source asked for the
+    // same page, the merged page is their union and every task is stamped
+    // with the workspace it is a record of — else the one workspace's own page.
+    const read = await readScoped<FailedTasksData, FailedTask>(
       `/api/failed-tasks?limit=${FAILED_TASKS_PAGE_SIZE}&offset=${offset}`,
-      undefined,
       validateFailedTasksData,
+      { list: { field: "tasks", validateItem: validateTask }, across: true },
     );
-    if (result.success) {
-      setLoadedAt(new Date());
-      setState({ status: "loaded", data: result.data });
+    if (read.failure !== null) {
+      setState({ status: "error", message: read.failure.message, nextAction: read.failure.nextAction });
       return;
     }
-    setState({ status: "error", message: result.error, nextAction: result.nextAction });
+    // One workspace's own page keeps its own next action and queue health; the
+    // merged page has neither of anyone's (each workspace's health is shown separately).
+    const own = read.read === null ? read.answered[0]?.data : undefined;
+    const total = typeof read.counts.total === "number" ? read.counts.total : (own?.total ?? read.rows.length);
+    setState({
+      status: "loaded",
+      data: {
+        tasks: read.rows.map(({ row, source }) => ({ ...row, source })),
+        total,
+        ...(own?.nextAction !== undefined ? { nextAction: own.nextAction } : {}),
+        ...(own?.pipeline !== undefined ? { pipeline: own.pipeline } : {}),
+      },
+    });
+    setHealthOf(read.answered.flatMap((answer) => (answer.data.pipeline !== undefined ? [{ source: answer.source, pipeline: answer.data.pipeline }] : [])));
+    setUnread({ failed: read.failed, read: read.read ?? { ok: read.answered.length, total: read.answered.length } });
+    setLoadedAt(new Date());
   }, [page]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    void loadData();
+  }, [loadData, scopeKey]);
 
   const loadMetrics = useCallback(async () => {
-    setMetricsState({ status: "loading" });
-    const result = await request("/api/pipeline-health", undefined, validatePipelineMetricsData);
-    if (result.success) {
-      setMetricsState({ status: "loaded", metrics: result.data });
-      return;
-    }
-    setMetricsState({ status: "error", error: result.error });
+    setMetricsReads(null);
+    const reads = await readTargets<PipelineMetricsView>("/api/pipeline-health", validatePipelineMetricsData, { across: true });
+    setMetricsReads(reads.map((read): MetricsRead => (read.status === "ok" && read.data !== null
+      ? { source: read.target === null ? null : stampOfTarget(read.target), status: "ok", metrics: read.data }
+      : { source: read.target === null ? null : stampOfTarget(read.target), status: "error", error: read.error ?? read.status })));
   }, []);
 
   useEffect(() => {
     void loadMetrics();
-  }, [loadMetrics]);
+  }, [loadMetrics, scopeKey]);
 
   const handleCreateDraft = (task: FailedTask) => {
     const params = new URLSearchParams({
@@ -581,16 +630,26 @@ export function FailedTasksPage() {
     if (task.painId) {
       params.set("painId", task.painId);
     }
+    // The draft is written about this task, in the workspace that holds it.
+    if (task.source !== null) {
+      params.set("workspaceRef", task.source.workspaceRef);
+    }
     navigate(`/report-problem?${params.toString()}`);
   };
 
   // Owner-confirmed recovery (SPEC §6.3: explicit confirmation only — this
   // handler runs exclusively from the dialog's action button, never on load).
   const handleRecoverConfirmed = async () => {
-    if (!recoverTarget || recoverLoading) return;
+    if (!recoverTarget) return;
+    // Two clicks of one instant are one command (§9.1 重复点击): the state
+    // guard only holds after a re-render, which a double click outruns.
+    if (recoverInFlight.current) return;
+    recoverInFlight.current = true;
     setRecoverLoading(true);
     try {
-      const result = await recoverFailedTask(recoverTarget.taskId, undefined, recoverExhausted);
+      // Recovered in the workspace whose task it is — never in the one holding the same id.
+      const target = recoverTarget;
+      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source });
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
         setRecoverTarget(null);
@@ -605,6 +664,7 @@ export function FailedTasksPage() {
     } catch (err) {
       toast.error(`${t("pages.failedTasks.recoverFailed")}: ${err instanceof Error ? err.message : "Network error"}`);
     } finally {
+      recoverInFlight.current = false;
       setRecoverLoading(false);
     }
   };
@@ -628,14 +688,31 @@ export function FailedTasksPage() {
       </div>
 
       {/* Content area */}
-      {metricsState.status !== "loading" && (
-        <PipelineMetricsCard
-          {...(metricsState.status === "loaded" ? { metrics: metricsState.metrics } : {})}
-          {...(metricsState.status === "error" ? { error: metricsState.error } : {})}
-          onRetry={() => { void loadMetrics(); }}
-          t={t}
-        />
+      {/* What could not be read across the scope, before anything counted over it. */}
+      {unread.failed.length > 0 && (
+        <ReadScopeNotice failed={unread.failed} read={unread.read} onRetry={() => { void loadData(); }} catalog={catalog} />
       )}
+
+      {/* One card per workspace of the scope: its metrics are its own. */}
+      {metricsReads !== null && metricsReads.map((read, index) => (
+        <div key={read.source?.workspaceRef ?? String(index)} className="relative mb-4">
+          {read.source !== null && <div className="mb-1"><SourceChip source={read.source} /></div>}
+          <PipelineMetricsCard
+            {...(read.status === "ok" && read.metrics !== undefined ? { metrics: read.metrics } : {})}
+            {...(read.status === "error" ? { error: read.error ?? "unknown" } : {})}
+            onRetry={() => { void loadMetrics(); }}
+            t={t}
+          />
+        </div>
+      ))}
+
+      {/* The merged list has no queue health of anyone's: each workspace's own is shown here. */}
+      {state.status === "loaded" && state.data.pipeline === undefined && healthOf.map(({ source, pipeline }) => (
+        <div key={source?.workspaceRef ?? ""} className="relative mb-4">
+          {source !== null && <div className="mb-1"><SourceChip source={source} /></div>}
+          <PipelineHealthCard pipeline={pipeline} t={t} />
+        </div>
+      ))}
 
       {state.status === "loading" && (
         <PageLoading cardCount={3} label={t("common.loading")} />
@@ -658,6 +735,9 @@ export function FailedTasksPage() {
       })()}
 
       {state.status === "loaded" && (() => {
+        // A workspace that did not answer is named above: what the others
+        // hold is not "no failed tasks" anywhere else.
+        if (state.data.tasks.length === 0 && unread.failed.length > 0) return null;
         const totalPages = Math.max(1, Math.ceil(state.data.total / FAILED_TASKS_PAGE_SIZE));
         const goToPage = (next: number) => {
           const params = new URLSearchParams(searchParams);
@@ -673,6 +753,7 @@ export function FailedTasksPage() {
               onCreateDraft={handleCreateDraft}
               onRecover={(task) => setRecoverTarget(task)}
               initialExpandedTaskId={deepLinkTaskId}
+              initialWorkspaceRef={deepLinkWorkspaceRef}
               t={t}
             />
             {totalPages > 1 && (
@@ -781,6 +862,8 @@ interface LoadedContentProps {
   onRecover?: (task: FailedTask) => void;
   /** ?taskId= deep link: auto-expand this task's row once data is loaded. */
   initialExpandedTaskId?: string;
+  /** ?workspaceRef= of the same link. */
+  initialWorkspaceRef?: string;
   t: (key: string) => string;
 }
 
@@ -987,7 +1070,7 @@ function PipelineMetricsCard({
   );
 }
 
-function LoadedContent({ data, onCreateDraft, onRecover, initialExpandedTaskId, t }: LoadedContentProps) {  const hasTasks = data.tasks.length > 0;
+function LoadedContent({ data, onCreateDraft, onRecover, initialExpandedTaskId, initialWorkspaceRef, t }: LoadedContentProps) {  const hasTasks = data.tasks.length > 0;
 
   // Empty state — surface nextAction from the API (rc-9: no silent fallback).
   // PRI-955: the empty copy no longer claims the pipeline is healthy; the
@@ -1034,6 +1117,7 @@ function LoadedContent({ data, onCreateDraft, onRecover, initialExpandedTaskId, 
                   onCreateDraft={onCreateDraft}
                   onRecover={onRecover}
                   initialExpandedTaskId={initialExpandedTaskId}
+                  initialWorkspaceRef={initialWorkspaceRef}
                   t={t}
                 />
               </CardContent>
@@ -1059,17 +1143,22 @@ interface TaskTableProps {
   onRecover?: (task: FailedTask) => void;
   /** ?taskId= deep link — only honoured by the table that holds the task. */
   initialExpandedTaskId?: string;
+  /** ?workspaceRef= of the same link: the workspace whose task it is (the same id may exist in several). */
+  initialWorkspaceRef?: string;
   t: (key: string) => string;
 }
 
-function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }: TaskTableProps) {
+function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, initialWorkspaceRef, t }: TaskTableProps) {
   // PRI-747 F22: one row at a time is expanded into its detail panel.
   // ?taskId= deep link seeds the initial expansion (only when this table
   // actually contains the task); after mount it behaves like a normal toggle.
+  // A link may also name the workspace (?workspaceRef=): the same task id in
+  // another workspace is another task.
   const deepLinkTask = initialExpandedTaskId !== undefined
-    ? tasks.find((task) => task.taskId === initialExpandedTaskId)
+    ? tasks.find((task) => task.taskId === initialExpandedTaskId
+      && (initialWorkspaceRef === undefined || task.source?.workspaceRef === initialWorkspaceRef))
     : undefined;
-  const [expandedId, setExpandedId] = useState<string | null>(deepLinkTask?.taskId ?? null);
+  const [expandedId, setExpandedId] = useState<string | null>(deepLinkTask ? keyOfTask(deepLinkTask) : null);
   const [detail, setDetail] = useState<TaskDetailState>({ status: "idle" });
   // Drop responses from a superseded expand/collapse (rc-7: only the newest
   // request's result may become current state).
@@ -1078,19 +1167,21 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }
 
   // Fetch (or refetch) one task's detail; a stale response from a superseded
   // request is dropped (rc-7: only the newest request's result may land).
-  const requestDetail = useCallback(async (taskId: string) => {
+  const requestDetail = useCallback(async (task: FailedTask) => {
     const requestId = ++detailRequestIdRef.current;
-    setDetail({ status: "loading", taskId });
+    const key = keyOfTask(task);
+    setDetail({ status: "loading", taskKey: key });
     // Lazy fetch on expand: the list view stays cheap; the run history is
-    // only loaded when the Owner actually asks for this task's detail.
-    const result = await fetchFailedTaskDetail(taskId);
+    // only loaded when the Owner actually asks for this task's detail. Read
+    // in the workspace whose task it is.
+    const result = await fetchFailedTaskDetail(task.taskId, task.source);
     if (requestId !== detailRequestIdRef.current) return;
     if (result.success) {
-      setDetail({ status: "loaded", taskId, data: result.data });
+      setDetail({ status: "loaded", taskKey: key, data: result.data });
     } else {
       // rc-9: surface the server-provided reason + next action (404 = the
       // task recovered/changed state after the list was loaded).
-      setDetail({ status: "error", taskId, message: result.error, nextAction: result.nextAction });
+      setDetail({ status: "error", taskKey: key, message: result.error, nextAction: result.nextAction });
     }
   }, []);
 
@@ -1102,23 +1193,24 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }
   useEffect(() => {
     if (deepLinkTask === undefined || deepLinkFetchedRef.current) return;
     deepLinkFetchedRef.current = true;
-    void requestDetail(deepLinkTask.taskId);
+    void requestDetail(deepLinkTask);
     const row = document.querySelector(
-      `[data-testid=${CSS.escape(`detail-toggle-${deepLinkTask.taskId}`)}]`,
+      `[data-testid=${CSS.escape(`detail-toggle-${deepLinkTask.taskId}`)}]${deepLinkTask.source === null ? "" : `[data-workspace=${CSS.escape(deepLinkTask.source.workspaceRef)}]`}`,
     );
     row?.scrollIntoView({ block: "center" });
   }, [deepLinkTask, requestDetail]);
 
-  const toggleDetail = useCallback((taskId: string) => {
-    if (expandedId === taskId) {
+  const toggleDetail = useCallback((task: FailedTask) => {
+    const key = keyOfTask(task);
+    if (expandedId === key) {
       // Invalidate any in-flight response, then collapse.
       detailRequestIdRef.current += 1;
       setExpandedId(null);
       setDetail({ status: "idle" });
       return;
     }
-    setExpandedId(taskId);
-    void requestDetail(taskId);
+    setExpandedId(key);
+    void requestDetail(task);
   }, [expandedId, requestDetail]);
 
   return (
@@ -1134,23 +1226,26 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }
 
       {/* Rows */}
       {tasks.map((task) => {
-        const isExpanded = expandedId === task.taskId;
+        const key = keyOfTask(task);
+        const isExpanded = expandedId === key;
         return (
-          <Fragment key={task.taskId}>
+          <Fragment key={key}>
             <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 py-3 items-start text-body border-b border-line/50 last:border-b-0 md:grid-cols-[auto_minmax(0,5fr)_minmax(0,4fr)_auto] md:items-center md:gap-3 md:py-2">
               <Button
                 variant="quiet"
                 size="icon"
                 className="h-6 w-6 shrink-0 text-[12px]"
-                onClick={() => toggleDetail(task.taskId)}
+                onClick={() => toggleDetail(task)}
                 aria-label={t("pages.failedTasks.detailToggle")}
                 aria-expanded={isExpanded}
                 data-testid={`detail-toggle-${task.taskId}`}
+                data-workspace={task.source?.workspaceRef}
               >
                 {isExpanded ? "▾" : "▸"}
               </Button>
               <div className="flex min-w-0 items-baseline gap-2 md:block">
                 <FieldLabel>{t("pages.failedTasks.whatHappened")}</FieldLabel>
+                {task.source !== null && <SourceChip source={task.source} className="shrink-0" />}
                 <span className="min-w-0 truncate text-ink-2" data-testid={`task-kind-${task.taskId}`}>
                   {taskKindLabel(task.taskKind, t)}
                 </span>
@@ -1166,7 +1261,8 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }
               </div>
               <div className="col-span-2 flex flex-wrap items-center gap-3 md:col-span-1 md:justify-end">
                 {task.ownerDecisionRequired === true ? (
-                  <a href="#/workbench" className="text-gov underline underline-offset-2 hover:text-gov/80" data-testid={`go-focus-${task.taskId}`}>
+                  // The governance focus of the workspace that holds the task.
+                  <a href={task.source === null ? "#/workbench" : `#/workbench?workspaceRef=${encodeURIComponent(task.source.workspaceRef)}`} className="text-gov underline underline-offset-2 hover:text-gov/80" data-testid={`go-focus-${task.taskId}`}>
                     {t("pages.failedTasks.goGovernanceFocus")}
                   </a>
                 ) : onRecover ? (
@@ -1191,11 +1287,12 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }
               </div>
             </div>
             {isExpanded && (
-              <div className="border border-line/60 rounded-[var(--radius-md)] bg-panel/60 p-4 mb-2" data-testid={`detail-panel-${task.taskId}`}>
+              <div className="border border-line/60 rounded-[var(--radius-md)] bg-panel/60 p-4 mb-2" data-testid={`detail-panel-${task.taskId}`} data-workspace={task.source?.workspaceRef}>
                 <TaskDetailPanel
-                  state={detail.status === "idle" ? { status: "loading", taskId: task.taskId } : detail}
-                  taskId={task.taskId}
-                  onRetry={requestDetail}
+                  state={detail.status === "idle" ? { status: "loading", taskKey: key } : detail}
+                  taskKey={key}
+                  task={task}
+                  onRetry={() => { void requestDetail(task); }}
                   t={t}
                 />
                 <div className="mt-3 flex flex-wrap items-center gap-4 text-caption">
@@ -1229,14 +1326,17 @@ function TaskTable({ tasks, onCreateDraft, onRecover, initialExpandedTaskId, t }
 
 type TaskDetailState =
   | { status: "idle" }
-  | { status: "loading"; taskId: string }
-  | { status: "loaded"; taskId: string; data: FailedTaskDetailData }
-  | { status: "error"; taskId: string; message: string; nextAction?: string };
+  | { status: "loading"; taskKey: string }
+  | { status: "loaded"; taskKey: string; data: FailedTaskDetailData }
+  | { status: "error"; taskKey: string; message: string; nextAction?: string };
 
 interface TaskDetailPanelProps {
   state: TaskDetailState;
-  taskId: string;
-  onRetry: (taskId: string) => void;
+  /** The expanded task's key (`keyOfTask`) — which row's detail this is. */
+  taskKey: string;
+  /** The expanded task: its detail is about it, in the workspace that holds it. */
+  task: FailedTask;
+  onRetry: () => void;
   t: (key: string) => string;
 }
 
@@ -1401,7 +1501,7 @@ function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key:
   );
 }
 
-function TaskDetailPanel({ state, taskId, onRetry, t }: TaskDetailPanelProps) {
+function TaskDetailPanel({ state, taskKey, task, onRetry, t }: TaskDetailPanelProps) {
   if (state.status === "loading") {
     return (
       <div className="text-ink-3 text-body" data-testid="detail-loading">
@@ -1419,7 +1519,7 @@ function TaskDetailPanel({ state, taskId, onRetry, t }: TaskDetailPanelProps) {
         </div>
         {state.nextAction && <div className="text-ink-3">{state.nextAction}</div>}
         <div>
-          <Button variant="outline" size="sm" onClick={() => onRetry(taskId)}>
+          <Button variant="outline" size="sm" onClick={onRetry}>
             {t("common.refresh")}
           </Button>
         </div>
@@ -1429,7 +1529,7 @@ function TaskDetailPanel({ state, taskId, onRetry, t }: TaskDetailPanelProps) {
 
   // The idle state only occurs if the panel renders for a task whose fetch was
   // superseded mid-flight; treat it as loading for the row just expanded.
-  if (state.status === "idle" || state.taskId !== taskId) {
+  if (state.status === "idle" || state.taskKey !== taskKey) {
     return (
       <div className="text-ink-3 text-body" data-testid="detail-loading">
         {t("common.loading")}
@@ -1438,6 +1538,7 @@ function TaskDetailPanel({ state, taskId, onRetry, t }: TaskDetailPanelProps) {
   }
 
   const { data } = state;
+  const taskId = task.taskId;
 
   return (
     <div className="space-y-4 text-body">
@@ -1446,7 +1547,7 @@ function TaskDetailPanel({ state, taskId, onRetry, t }: TaskDetailPanelProps) {
       <FailureSummaryPanel data={data} t={t} />
       {data.taskKind === "artificer" && data.status === "needs_human_review" &&
         data.diagnostics?.humanReview?.reasonCode?.startsWith("owner_behavior_examples_") &&
-        <BehaviorEvidenceReview key={taskId} taskId={taskId} t={t} />}
+        <BehaviorEvidenceReview key={taskKey} taskId={taskId} address={task.source} t={t} />}
 
       {/* Full task record (the list truncates ids and error category) */}
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 font-mono text-[12px]">

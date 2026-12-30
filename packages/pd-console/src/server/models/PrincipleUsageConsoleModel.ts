@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import { basename, join } from 'node:path';
 import type Database from 'better-sqlite3';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
@@ -278,7 +279,7 @@ function readStateDb(workspaceDir: string, sinceIso: string): StateDbRead {
   if (!fs.existsSync(dbPath)) return empty;
   let db: Database.Database | null = null;
   try {
-    db = openSqliteDatabase(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     const read: StateDbRead = {
       ...empty,
       status: 'available',
@@ -399,7 +400,7 @@ function readTrajectoryDb(workspaceDir: string, sinceIso: string): TrajectoryDbR
   if (!fs.existsSync(dbPath)) return read;
   let db: Database.Database | null = null;
   try {
-    db = openSqliteDatabase(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     read.status = 'available';
 
     if (tableExists(db, 'user_turns')) {

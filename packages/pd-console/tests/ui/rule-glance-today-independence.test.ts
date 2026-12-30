@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => {
       kind: 'approval' as const,
       title: '一条待判断',
       createdAt,
+      source: null,
       approval: {
         group: { principleId: 'principle-1', principleTitle: '一条待判断', status: 'pending', records: [record] },
         record,
@@ -73,7 +74,10 @@ const STATE_TESTID: Record<StateName, string> = {
 const ALL_STATE_TESTIDS = [...Object.values(STATE_TESTID), 'today-error-state'];
 
 function reviewResult(items: unknown[]) {
-  return { items, unavailable: [], statusNotices: [], fatal: null, lockedReason: null, generatedAt: new Date() };
+  return {
+    items, approvalsOf: () => undefined, readFailed: false, unread: null,
+    unavailable: [], statusNotices: [], fatal: null, lockedReason: null, generatedAt: new Date(),
+  };
 }
 
 function arrange(state: StateName): void {

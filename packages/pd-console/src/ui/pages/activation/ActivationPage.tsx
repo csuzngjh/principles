@@ -1,8 +1,11 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { RuleEvents } from './RuleEvents.js';
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { RequiresTarget } from "../../components/scope/requires-target.js";
+import { ActivationAcrossWorkspaces } from "./ActivationAcrossWorkspaces.js";
+import { useShellScope } from "../../utils/scope-read.js";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
@@ -14,6 +17,7 @@ import {
   fetchAllActivations,
   fetchOwnerDecisionLibrary,
   disableActivation,
+  releaseRuleCodePause,
   fetchLifecycleMetrics,
   fetchReceiptCounts,
   fetchRuleCodeOwnerReview,
@@ -21,8 +25,7 @@ import {
   reviseApprovedRuleOnce,
   proposePromptRevision,
   ruleCodeDecision,
-  pauseAllRuleCode,
-  releaseRuleCodePause,
+
 } from "../../api.js";
 import type { ProposeRevisionData } from "../../api.js";
 import type {
@@ -49,6 +52,13 @@ import { EnforcementStartSelect, isLevelOffered } from "./EnforcementStartSelect
 import { parsePolicyEnforcementOptions } from "./policy-enforcement-options.js";
 import { RuleOverview } from "./RuleOverview.js";
 import { RulePolicyGovernancePanel, useRulePolicyOverview } from "./RulePolicyGovernancePanel.js";
+import {
+  ActivationHeader,
+  EnforcementStatusPanel,
+  GlobalPausePanel,
+  activationActionLabel,
+  getChannelLabel,
+} from "./activation-panels.js";
 import { projectEvaluabilityNotice, type EvaluabilityNotice } from "./activation-evaluability-notice.js";
 
 const NO_EVALUABILITY_NOTICE: EvaluabilityNotice = { kind: 'none' };
@@ -88,93 +98,7 @@ const DATETIME_OPTS: Intl.DateTimeFormatOptions = {
   second: "2-digit",
 };
 
-// ── Channel label helper ─────────────────────────────────────────────────────
-
-function getChannelLabel(channel: string, t: (key: string) => string): string {
-  return enumLabel('channel', channel, t);
-}
-
-// ── Activation action label helper ───────────────────────────────────────────
-// Activation records carry machine action ids (`code_tool_hook_shadow_activate`,
-// `prompt_activate`, …). They must never reach the Owner verbatim.
-
-const ACTIVATION_ACTION_KEYS: Record<string, string> = {
-  code_tool_hook_shadow_activate: 'pages.activation.actions.codeShadow',
-  code_tool_hook_live_activate: 'pages.activation.actions.codeLive',
-  prompt_activate: 'pages.activation.actions.promptLive',
-  prompt_shadow_activate: 'pages.activation.actions.promptShadow',
-  defer_archive_activate: 'pages.activation.actions.archive',
-};
-
-function activationActionLabel(action: string, t: (key: string) => string): string {
-  const key = ACTIVATION_ACTION_KEYS[action];
-  return key ? t(key) : t('pages.activation.actions.unknown');
-}
-
 // ── Sub-components ───────────────────────────────────────────────────────────
-
-/**
- * PRI-1210: workspace-level RuleHost enforcement state. Before this panel the
- * durable degraded marker was written but never read, so a fail-open gate
- * looked identical to a healthy workspace. `unknown` is rendered as UNKNOWN —
- * it is never folded into "normal" and never into a zero count.
- */
-function EnforcementStatusPanel({ enforcement }: { enforcement: ActivationsData['enforcement'] }) {
-  const { t } = useTranslation();
-  if (enforcement === undefined) {
-    return (
-      <div className="mt-4 border-l-2 border-amber bg-surface/60 px-3 py-2 text-body text-ink-4" data-testid="enforcement-status-unknown">
-        <span className="font-medium text-ink-3">{t("pages.activation.enforcement.unknownTitle")}</span>
-        <span className="mt-1 block">{t("pages.activation.enforcement.unknownNoData")}</span>
-      </div>
-    );
-  }
-  if (enforcement.state === "healthy") {
-    return (
-      <div className="inline-flex items-center gap-1.5 text-caption text-ink-2" data-testid="enforcement-status-healthy" role="status">
-        <span className="inline-block h-1.5 w-1.5 rounded-full bg-green" aria-hidden="true" />
-        <span>{t("pages.activation.enforcement.healthy")}</span>
-      </div>
-    );
-  }
-  const degraded = enforcement.state === "degraded";
-  return (
-    <div
-      className={`mt-4 border-l-2 px-3 py-2 text-body ${degraded ? "border-amber bg-surface/60" : "border-danger bg-surface/60"}`}
-      data-testid={`enforcement-status-${enforcement.state}`}
-      role="alert"
-    >
-      <div className={`font-medium ${degraded ? "text-amber" : "text-danger"}`}>
-        {t(degraded ? "pages.activation.enforcement.degradedTitle" : "pages.activation.enforcement.unknownTitle")}
-      </div>
-      <div className="mt-1 text-ink-3">
-        {degraded
-          ? t("pages.activation.enforcement.degradedBody")
-          : t("pages.activation.enforcement.unknownBody")}
-      </div>
-      <div className="mt-2 grid gap-1 text-[12px] text-ink-3">
-        {degraded ? (
-          <>
-            <span>{t("pages.activation.enforcement.reason")}: {enforcement.reason}</span>
-            <span>{t("pages.activation.enforcement.firstSeenAt")}: {enforcement.firstSeenAt ?? "—"}</span>
-            <span>{t("pages.activation.enforcement.lastSeenAt")}: {enforcement.lastSeenAt ?? "—"}</span>
-            <span>{t("pages.activation.enforcement.occurrences")}: {enforcement.occurrences ?? "—"}</span>
-          </>
-        ) : (
-          <span>{t("pages.activation.enforcement.unreadableReason")}: {enforcement.unreadableReason}</span>
-        )}
-      </div>
-      {enforcement.nextAction !== undefined && (
-        <div className="mt-2 text-[12px] text-ink-4">{t("pages.activation.enforcement.nextAction")}: {enforcement.nextAction}</div>
-      )}
-      {enforcement.markerPath !== undefined && (
-        <TechnicalDetails testId="enforcement-technical">
-          <TechnicalRow label={t("pages.activation.enforcement.markerPath")} value={enforcement.markerPath} />
-        </TechnicalDetails>
-      )}
-    </div>
-  );
-}
 
 function ApprovedRuleRevisionPanel({ activationId, onChanged }: { activationId: string; onChanged: () => void }) {
   const { t } = useTranslation();
@@ -1133,96 +1057,27 @@ function CapabilityBoundaryDeclaration() {
 type LoadingState = "loading" | "loaded" | "error";
 
 /**
- * ActivationHeader — the ONE page header for every read state.
- *
- * Loading, failure and success must not swap the page into a differently
- * shaped surface, so all three branches render this header. The slim copy is
- * the layout this PR restores (no summary line, no second hero block).
+ * 「生效情况」 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.5 / §3.1.7):
+ * in the all-hosts scope it is the scope's overview — every activation record
+ * stamped with the workspace it is a record of, and one whole-workspace panel
+ * per workspace. It is one workspace's own full page when the shell views one
+ * workspace, or when a link names one (`?workspaceRef=`): the page then views
+ * that one, and its own unaddressed reads and actions reach it.
  */
-function ActivationHeader({ t }: { t: (key: string) => string }) {
+export function ActivationPage() {
+  // The scope the SHELL is in: the workspace this page itself is viewing must
+  // not turn it back into the overview, nor keep it in the one-workspace page.
+  const shell = useShellScope();
+  const named = new URLSearchParams(useLocation().search).get("workspaceRef");
+  if (shell.kind === "all" && named === null) return <ActivationAcrossWorkspaces />;
   return (
-    <>
-      <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
-        {t("pages.activation.title")}
-      </h1>
-      <p className="text-ink-3 text-[14px] max-w-[760px] leading-relaxed mb-7">
-        {t("pages.activation.subtitle")}
-      </p>
-    </>
+    <RequiresTarget key={named ?? "selected"}>
+      <ActivationOfOneWorkspace />
+    </RequiresTarget>
   );
 }
 
-function GlobalPausePanel({ state, hasLiveRules, reload }: {
-  state: ActivationsData['globalPause'];
-  hasLiveRules: boolean;
-  reload: () => Promise<void>;
-}) {
-  const { t } = useTranslation();
-  const [phase, setPhase] = useState<'idle' | 'busy' | 'failed'>('idle');
-  const [note, setNote] = useState('');
-  if (!state || (state.status === 'clear' && !(state.canPause && hasLiveRules))) return null;
-  const release = state.status === 'paused' ? state.release : null;
-  const canPause = state.status !== 'paused' && state.canPause && hasLiveRules;
-
-  const submit = async () => {
-    if (phase !== 'idle' || (!release && !canPause)) return;
-    setPhase('busy');
-    try {
-      const result = release
-        ? await releaseRuleCodePause(release.pauseId, {
-          idempotencyKey: `release-${crypto.randomUUID()}`, reasonCode: 'owner_releases_global_latch',
-          expectedVersion: release.version, note,
-        })
-        : await pauseAllRuleCode({ idempotencyKey: `pause-${crypto.randomUUID()}`, reasonCode: 'owner_emergency_pause' });
-      if (!result.success || (release
-        ? result.data.status !== 'released' || result.data.pauseId !== release.pauseId || result.data.version !== release.version + 1
-        : result.data.status !== 'paused')) {
-        setPhase('failed');
-        return;
-      }
-      toast.success(t(release ? 'pages.activation.globalPauseReleased' : 'pages.activation.pauseAllSucceeded'));
-      await reload();
-      setPhase('idle');
-      setNote('');
-    } catch {
-      setPhase('failed');
-    }
-  };
-
-  if (phase === 'failed') {
-    return <div role="alert" className="my-4 flex flex-wrap items-center justify-between gap-3 border-l-2 border-amber bg-surface/60 px-4 py-3 text-body text-ink">
-      <p>{t('pages.activation.pauseReadAgain')}</p>
-      <Button variant="outline" data-testid="activation-pause-reload" onClick={() => void reload().then(() => setPhase('idle'))}>{t('pages.activation.pauseReload')}</Button>
-    </div>;
-  }
-  return <div className="my-4 space-y-3">
-    {state.status === 'paused' ? (
-      <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-amber bg-surface/60 px-4 py-3" data-testid="activation-global-paused">
-        <div>
-          <p role="status" className="text-body font-medium text-ink">{t('pages.activation.globalPauseActive')}</p>
-          {release ? (
-            <details className="mt-1 text-body text-ink-3">
-              <summary className="cursor-pointer text-gov">{t('pages.activation.pauseNote')}</summary>
-              <input aria-label={t('pages.activation.pauseNote')} disabled={phase === 'busy'} value={note}
-                onChange={event => setNote(event.target.value)} className="mt-2 w-full rounded border border-line bg-panel px-3 py-2 text-ink" />
-            </details>
-          ) : <p className="mt-1 text-body text-ink-3">{t('pages.activation.pauseOwnerRequired')}</p>}
-        </div>
-        {release && <Button disabled={phase === 'busy'} variant="outline" data-testid="activation-release-global"
-          className="h-auto max-w-full whitespace-normal py-2" onClick={() => void submit()}>{t('pages.activation.releaseGlobalPause')}</Button>}
-      </div>
-    ) : state.status === 'unknown' && (
-      <div role="status" className="flex flex-wrap items-center gap-3 text-body text-ink-3">
-        <span>{t('pages.activation.pauseUnknown')}</span>
-        <Button variant="outline" disabled={phase === 'busy'} onClick={() => void reload()}>{t('pages.activation.pauseReload')}</Button>
-      </div>
-    )}
-    {canPause && <div className="flex justify-end"><Button disabled={phase === 'busy'} variant="destructive"
-      data-testid="activation-pause-all" onClick={() => void submit()}>{t('pages.activation.pauseAll')}</Button></div>}
-  </div>;
-}
-
-export function ActivationPage() {
+function ActivationOfOneWorkspace() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   // ?activationId= or ?ruleLineageId= deep link (治理焦点 RuleCode 决策卡直达 / 决策链关联规则跳转):

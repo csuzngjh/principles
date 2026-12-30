@@ -22,6 +22,13 @@ import { Button } from '../../components/ui/button.js';
 import { fetchEvidenceChain, fetchAssistantTurn, recordIntentDecision, listIntentDecisionsByPainId, listIntentDecisionsByTaskId, dispatchFollowUp } from '../../api.js';
 import type { EvidenceChainRecordData, EvidenceChainStateData, EvidenceChainData, IntentDecisionRecordData, FollowUpResponseData } from '../../api.js';
 import type { IntentTensionData, CorrectionEvidenceData, AssistantTurnData } from '../../utils/validators.js';
+import { validateEvidenceChain } from '../../utils/validators.js';
+import { validateEvidenceChainRecord } from '../../utils/validators/evidence-chain.js';
+import type { ItemSource, MergedSource } from '../../utils/console-target.js';
+import { useConsoleTargetState } from '../../utils/console-target-store.js';
+import { readScoped, type ScopedReadResult } from '../../utils/scope-read.js';
+import { ReadScopeNotice } from '../../components/scope/read-scope-notice.js';
+import { SourceChip } from '../../components/scope/source-chip.js';
 import { formatDate } from '../../utils/format-date.js';
 import i18n from '../../i18n/index.js';
 import { buildCardLayers, buildDebugIdSummary, isLayer2EffectivelyEmpty, shouldRenderIntentTensionPanel, shouldRenderFollowUpActions, buildIntentDecisionPayload, resolveProvenanceBadge, resolveSourceDisplayLabel, type IntentDecisionContext } from './pain-card-helpers.js';
@@ -77,6 +84,24 @@ type PageState =
   | { status: 'loaded'; data: EvidenceChainData }
   | { status: 'error'; message: string };
 
+/**
+ * The one chain the page shows: every record stamped with the workspace it is
+ * a record of (so the card, and each request made from it, names that
+ * workspace), and each workspace's own degradation named rather than merged away.
+ */
+function mergeChain(read: ScopedReadResult<EvidenceChainData, EvidenceChainRecordData>): EvidenceChainData {
+  const records = read.rows.map(({ row, source }) => (source === null ? row : { ...row, workspace: source }));
+  const reasons = read.answered.flatMap((answer): string[] => {
+    const reason = answer.data.degradedReason?.trim();
+    return reason ? [answer.source === null ? reason : `${answer.source.workspaceName}: ${reason}`] : [];
+  });
+  return {
+    records,
+    generatedAt: read.asOf ?? new Date().toISOString(),
+    ...(reasons.length > 0 ? { degradedReason: reasons.join('; ') } : {}),
+  };
+}
+
 export function PainPage() {
   const { t } = useTranslation();
   const [state, setState] = useState<PageState>({ status: 'loading' });
@@ -84,30 +109,31 @@ export function PainPage() {
   const [artwork] = useState(() => Math.floor(Math.random() * 4) + 1);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<'inbox' | 'evidence'>('inbox');
+  // What the evidence read could not see across the scope (all-hosts scope only).
+  const [unread, setUnread] = useState<{ failed: readonly MergedSource<unknown>[]; read: { ok: number; total: number } | null } | null>(null);
+  const { catalog } = useConsoleTargetState();
 
   const loadData = useCallback(async () => {
     setState({ status: 'loading' });
-    const result = await fetchEvidenceChain();
+    // Across the scope in the all-hosts scope — every record stamped with the
+    // workspace it is a record of — else the one workspace's own answer.
+    const read = await readScoped<EvidenceChainData, EvidenceChainRecordData>(
+      '/api/evidence-chain', validateEvidenceChain,
+      { list: { field: 'records', validateItem: validateEvidenceChainRecord }, one: fetchEvidenceChain },
+    );
 
-    if (!result.success) {
-      setState({ status: 'error', message: result.error ?? 'Unknown error' });
+    if (read.failure !== null) {
+      setState({ status: 'error', message: read.failure.message });
       return;
     }
 
-    if (result.data) {
-      setLoadedAt(new Date());
-      setState({ status: 'loaded', data: result.data });
-    } else {
-      // Validation returned null — degraded state
-      setState({
-        status: 'error',
-        message: t('pages.pain.validationError'),
-      });
-    }
-  }, [t]);
+    setLoadedAt(new Date());
+    setUnread(read.failed.length === 0 ? null : { failed: read.failed, read: read.read });
+    setState({ status: 'loaded', data: mergeChain(read) });
+  }, []);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const toggleExpanded = (id: string) => {
@@ -151,6 +177,13 @@ export function PainPage() {
       <div className="mb-6 p-3 bg-panel border border-line rounded-[var(--radius-md)] text-ink-3 text-body leading-relaxed">
         {t('pages.pain.honestyNote')}
       </div>
+
+      {/* What could not be read across the scope, before anything counted over it. */}
+      {unread !== null && (
+        <div className="mb-4">
+          <ReadScopeNotice failed={unread.failed} read={unread.read} onRetry={() => { void loadData(); }} catalog={catalog} />
+        </div>
+      )}
 
       {/* R2-4 / R3 Tab Switcher: Default leading Pain Inbox tab */}
       <div className="mb-4 flex items-center gap-2 border-b border-line pb-2" role="tablist">
@@ -436,6 +469,7 @@ function EvidenceChainCard({ record, expanded, onToggle, t }: EvidenceChainCardP
             {record.hostKind && record.hostKind !== 'unknown' && (
               <Badge variant="secondary">{t(`pages.pain.hostKind.${record.hostKind}`)}</Badge>
             )}
+            {record.workspace != null && <SourceChip source={record.workspace} />}
             {record.admissionDecision && (
               <Badge variant="secondary">
                 {enumLabel('admission', record.admissionDecision, t)}
@@ -449,6 +483,8 @@ function EvidenceChainCard({ record, expanded, onToggle, t }: EvidenceChainCardP
               data-testid={`pain-feedback-${record.id}`}
               onClick={() => {
                 const params = new URLSearchParams({ source: "pain_page", painId: record.id });
+                // The report is about one workspace's record: the form opens on that workspace.
+                if (record.workspace != null) params.set("workspaceRef", record.workspace.workspaceRef);
                 navigate(`/report-problem?${params.toString()}`);
               }}
             >
@@ -554,6 +590,7 @@ function EvidenceChainCard({ record, expanded, onToggle, t }: EvidenceChainCardP
         <CorrectionEvidencePanel
           evidence={record.correctionEvidence}
           sourceLabel={sourceLabel}
+          source={record.workspace ?? null}
           t={t}
         />
       )}
@@ -570,6 +607,7 @@ function EvidenceChainCard({ record, expanded, onToggle, t }: EvidenceChainCardP
           painId={record.canonicalPainId ?? record.id}
           taskId={record.linkedTaskId ?? undefined}
           linkedCandidateId={record.linkedCandidateId ?? undefined}
+          source={record.workspace ?? null}
           t={t}
         />
       )}
@@ -681,6 +719,8 @@ interface CorrectionEvidencePanelProps {
   evidence?: CorrectionEvidenceData;
   /** Already-resolved, Owner-facing source label (never a raw enum literal). */
   sourceLabel: string;
+  /** The workspace the record is a record of: the assistant turn is read there. */
+  source: ItemSource | null;
   t: (key: string) => string;
 }
 
@@ -693,7 +733,7 @@ interface CorrectionEvidencePanelProps {
  * a re-formatted rendition. When the evidence is missing the panel states that
  * explicitly instead of inventing a summary.
  */
-function CorrectionEvidencePanel({ evidence, sourceLabel, t }: CorrectionEvidencePanelProps) {
+function CorrectionEvidencePanel({ evidence, sourceLabel, source, t }: CorrectionEvidencePanelProps) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [turnState, setTurnState] = useState<AssistantTurnState>({ status: 'idle' });
@@ -705,7 +745,7 @@ function CorrectionEvidencePanel({ evidence, sourceLabel, t }: CorrectionEvidenc
     if (!open || turnId === undefined || turnState.status !== 'idle') return;
     let cancelled = false;
     setTurnState({ status: 'loading' });
-    void fetchAssistantTurn(turnId, sessionId).then((result) => {
+    void fetchAssistantTurn(turnId, sessionId, source).then((result) => {
       if (cancelled) return;
       if (result.success) {
         setTurnState({ status: 'loaded', turn: result.data });
@@ -978,6 +1018,8 @@ interface IntentTensionPanelProps {
   painId?: string;
   taskId?: string;
   linkedCandidateId?: string;
+  /** The workspace the record is a record of: its decisions are read and written there. */
+  source?: ItemSource | null;
   t: (key: string) => string;
 }
 
@@ -996,7 +1038,7 @@ interface IntentTensionPanelProps {
  * - Uses <dl>/<dt>/<dd> for label-value pairs
  * - Color is not the only indicator (text labels always present)
  */
-function IntentTensionPanel({ tension, recordId, painId, taskId, linkedCandidateId, t }: IntentTensionPanelProps) {
+function IntentTensionPanel({ tension, recordId, painId, taskId, linkedCandidateId, source = null, t }: IntentTensionPanelProps) {
   const sourceLabel = intentTensionEnumLabel(tension.source, 'source', t);
   const strengthLabel = intentTensionEnumLabel(tension.evidenceStrength, 'evidenceStrength', t);
   const actionLabel = intentTensionEnumLabel(tension.suggestedOwnerAction, 'suggestedAction', t);
@@ -1083,6 +1125,7 @@ function IntentTensionPanel({ tension, recordId, painId, taskId, linkedCandidate
         painId={painId}
         taskId={taskId}
         linkedCandidateId={linkedCandidateId}
+        source={source}
         t={t}
       />
     </section>
@@ -1097,6 +1140,7 @@ interface OwnerDecisionPanelProps {
   painId?: string;
   taskId?: string;
   linkedCandidateId?: string;
+  source?: ItemSource | null;
   t: (key: string) => string;
 }
 
@@ -1145,7 +1189,7 @@ const PRIMARY_ACTION_BY_SOURCE: Record<string, string> = {
  * - Uses semantic <section> with aria-label
  * - Buttons have descriptive text labels
  */
-function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidateId, t }: OwnerDecisionPanelProps) {
+function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidateId, source = null, t }: OwnerDecisionPanelProps) {
   const [panelState, setPanelState] = useState<DecisionPanelState>('idle');
   const [loadState, setLoadState] = useState<DecisionLoadState>('loading');
   const [existingDecisions, setExistingDecisions] = useState<IntentDecisionRecordData[]>([]);
@@ -1164,9 +1208,10 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
         if (!cancelled) setLoadState('loaded');
         return;
       }
-      const result = hasPainId
-        ? await listIntentDecisionsByPainId(painId!)
-        : await listIntentDecisionsByTaskId(taskId!);
+      // The record's decisions live in the record's own workspace.
+      const result = await (hasPainId
+        ? listIntentDecisionsByPainId(painId!, source)
+        : listIntentDecisionsByTaskId(taskId!, source));
       if (cancelled) return;
       if (!result.success) {
         setLoadState('error');
@@ -1177,7 +1222,7 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
     };
     void loadExisting();
     return () => { cancelled = true; };
-  }, [painId, taskId]);
+  }, [painId, taskId, source]);
 
   const handleSubmit = async (ownerAction: string) => {
     setPanelState('submitting');
@@ -1199,7 +1244,7 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
       candidateId: linkedCandidateId,
     };
     const payload = buildIntentDecisionPayload(tension, context, { ownerAction, note });
-    const result = await recordIntentDecision(payload);
+    const result = await recordIntentDecision(payload, source);
     if (!result.success) {
       setPanelState('error');
       setErrorMsg(result.error ?? t('pages.pain.ownerDecisionFailed'));
@@ -1307,6 +1352,7 @@ function OwnerDecisionPanel({ tension, recordId, painId, taskId, linkedCandidate
         <FollowUpActions
           decision={latestDecision}
           linkedCandidateId={linkedCandidateId}
+          source={source}
           onDecisionUpdated={(updated) => {
             // Replace the updated decision in the list (idempotent on id).
             setExistingDecisions((prev) =>
@@ -1328,6 +1374,8 @@ interface FollowUpActionsProps {
   linkedCandidateId?: string;
   /** Callback invoked after a successful follow-up dispatch updates the record. */
   onDecisionUpdated: (updated: IntentDecisionRecordData) => void;
+  /** The workspace the record is a record of: the follow-up is dispatched there. */
+  source?: ItemSource | null;
   t: (key: string) => string;
 }
 
@@ -1355,7 +1403,7 @@ type FollowUpBusyState = 'idle' | 'dispatching' | 'dispatched' | 'error';
  * - Buttons have descriptive text labels
  * - Status messages use role="status" for screen readers
  */
-function FollowUpActions({ decision, linkedCandidateId, onDecisionUpdated, t }: FollowUpActionsProps) {
+function FollowUpActions({ decision, linkedCandidateId, onDecisionUpdated, source = null, t }: FollowUpActionsProps) {
   const [busyState, setBusyState] = useState<FollowUpBusyState>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [response, setResponse] = useState<FollowUpResponseData | null>(null);
@@ -1379,7 +1427,7 @@ function FollowUpActions({ decision, linkedCandidateId, onDecisionUpdated, t }: 
     const payload = type === 'link_candidate'
       ? { type, candidateId: (linkedCandidateId ?? '').trim() }
       : { type };
-    const result = await dispatchFollowUp(decision.id, payload);
+    const result = await dispatchFollowUp(decision.id, payload, source);
     if (!result.success) {
       setBusyState('error');
       setErrorMsg(result.error ?? t('pages.pain.followUpDispatchFailed'));

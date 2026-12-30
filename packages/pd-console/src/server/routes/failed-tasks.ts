@@ -40,6 +40,7 @@ import {
 import { handleEvidence } from './owner-evidence.js';
 import { readBody } from '../utils/request.js';
 import { OwnerDecisionConsoleModel } from '../models/OwnerDecisionConsoleModel.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 // ── Per-workspace store cache ──────────────────────────────────────────────
 //
@@ -79,7 +80,7 @@ function decodeTaskIdSegment(raw: string): { ok: true; value: string } | { ok: f
 function getStore(workspaceDir: string): SqliteTaskStore {
   let entry = entries.get(workspaceDir);
   if (!entry) {
-    const connection = new SqliteConnection({ workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     const store = new SqliteTaskStore(connection);
     entry = { store, connection };
     entries.set(workspaceDir, entry);

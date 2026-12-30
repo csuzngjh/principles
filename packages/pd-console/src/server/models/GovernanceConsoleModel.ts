@@ -10,6 +10,7 @@ import { openTrajectoryDbReadonly, TrajectoryDbUnavailableError } from '@princip
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 export interface StagnationSignal {
   type: 'no_pain' | 'never_activated';
@@ -235,7 +236,7 @@ export class GovernanceConsoleModel {
       };
     }
 
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteApprovalQueueStore(conn);
       const queue = new ApprovalQueue(store);

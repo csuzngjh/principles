@@ -125,6 +125,7 @@ export type { PromptInjectionBudgetStatus } from './validators/prompt-injection.
 // activation.ts — activations, enforcement status, RuleCode owner review and mutation, lifecycle metrics
 export {
   validateActivations,
+  validateActivationRecord,
   validateRuleCodeOwnerReview,
   validateRuleCodeMutation,
   validateDisableActivation,

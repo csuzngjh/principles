@@ -27,6 +27,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { readPipelineOutcomes } from '../models/pipeline-outcomes.js';
 import { buildPipelineHealthMetrics } from '../models/pipeline-health-metrics.js';
 import { sendSuccess, sendError, sendBadRequest, sendMethodNotAllowed, errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 const DEFAULT_WINDOW_HOURS = 24;
 const MAX_WINDOW_HOURS = 24 * 7;
@@ -43,7 +44,7 @@ const entries = new Map<string, StoreEntry>();
 function getStores(workspaceDir: string): StoreEntry {
   let entry = entries.get(workspaceDir);
   if (!entry) {
-    const connection = new SqliteConnection({ workspaceDir, readonly: true });
+    const connection = new SqliteConnection({ workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     entry = {
       taskStore: new SqliteTaskStore(connection),
       runStore: new SqliteRunStore(connection),
