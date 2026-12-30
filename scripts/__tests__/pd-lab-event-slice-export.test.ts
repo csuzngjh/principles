@@ -522,6 +522,8 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
       expect(uIds).not.toContain(101);
       expect(uIds).toContain(102);
       expect(uIds).not.toContain(103);
+      expect(exportedTraj.prepare("SELECT updated_at FROM sessions WHERE session_id='sess_control_1'").get())
+        .toEqual({ updated_at: "2026-12-21T00:01:01Z" });
     } finally {
       exportedTraj.close();
     }

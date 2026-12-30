@@ -554,6 +554,8 @@ export function exportEventSlice(params) {
       if (!prev || Date.parse(boundary) < Date.parse(prev)) controlCutoffs.set(sid, boundary);
     }
 
+    // Pain and control sessions are disjoint; bind both to their first event.
+    const sessionCutoffs = new Map([...controlCutoffs, ...painCutoffs]);
     const includedSessions = new Set([...painSessionIds, ...selectedControls.map((o) => o.host_session_id).filter(Boolean)]);
     const sessions = includedSessions.size > 0
       ? trajDb.prepare(`SELECT * FROM sessions WHERE session_id IN (${[...includedSessions].map(() => '?').join(',')}) ORDER BY session_id ASC`).all(...includedSessions)
@@ -566,21 +568,22 @@ export function exportEventSlice(params) {
     // boundary timestamps. The primary pain itself is a visible event.
     // Never project arbitrary mutable session payloads this way.
     for (const session of sessions) {
-      const cutoff = painCutoffs.get(session.session_id);
+      const cutoff = sessionCutoffs.get(session.session_id);
       if (cutoff && Date.parse(session.started_at) <= Date.parse(cutoff)
         && Date.parse(session.updated_at) > Date.parse(cutoff)) {
         session.updated_at = cutoff;
-        warnings.push('session_end_projected_to_primary_pain');
+        warnings.push(painCutoffs.has(session.session_id)
+          ? 'session_end_projected_to_primary_pain' : 'session_end_projected_to_control_opportunity');
       }
     }
 
     const nativePrefixes = [];
-    const late = recoveryVisibility(workspaceDir, painCutoffs, warnings);
+    const late = recoveryVisibility(workspaceDir, sessionCutoffs, warnings);
     const userTurns = [];
     const assistantTurns = [];
     const toolCalls = [];
     for (const sid of [...includedSessions].sort()) {
-      const cutoff = painCutoffs.get(sid) ?? controlCutoffs.get(sid) ?? null;
+      const cutoff = sessionCutoffs.get(sid) ?? null;
       const uRows = cutoff
         ? trajDb.prepare('SELECT * FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
           .filter(row => visibleAtCapture(late, 'user', row, warnings))
