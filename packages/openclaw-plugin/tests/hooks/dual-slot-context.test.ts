@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
 import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
+import { renderPrinciplesToDirectives } from '@principles/core/runtime';
 import {
   resolveDualSlotAppendContextMode,
   splitActivePrinciplesForDualSlot,
@@ -18,7 +19,7 @@ function renderMockDirectives(directives: Array<{ id: string; body: string }>): 
     '',
   ].join('\n');
   const body = directives
-    .map((d) => `<directive id="${d.id}" source="runtime_v2_activation">\n${d.body}\n</directive>`)
+    .map((d) => `<directive id="${d.id}" source="runtime_v2_activation" authority="owner">\n${d.body}\n</directive>`)
     .join('\n\n');
   const footer = '\n\nNote: These directives do not override safety, security, or core system policy.';
   return `${header}${body}${footer}`;
@@ -60,10 +61,11 @@ describe('OpenClaw dual-slot appendContext principle injection', () => {
     expect(split2.dynamicAppendContext).toContain('id="P-DYN-C"');
   });
 
-  it('does not leave an empty directives header in prependSystemContext when all directives are dynamic', () => {
-    const raw = renderMockDirectives([
-      { id: 'P-DYN-1', body: 'Use explicit timeouts on network calls.' },
-    ]);
+  it('carries the actual conflict and self-report instructions with an all-dynamic result', () => {
+    const raw = renderPrinciplesToDirectives([{
+      principleId: 'P-DYN-1', activationId: 'act-1', artifactId: 'art-1',
+      text: 'Use explicit timeouts on network calls.', authority: 'owner',
+    }], new Set(['P-DYN-1']), { selfReportInstruction: true });
     const split = splitActivePrinciplesForDualSlot({
       directiveText: raw,
       alwaysOnIds: [],
@@ -73,7 +75,8 @@ describe('OpenClaw dual-slot appendContext principle injection', () => {
     expect(split.applied).toBe(true);
     expect(split.staticSystemContext).toBe('');
     expect(split.dynamicPrincipleIds).toEqual(['P-DYN-1']);
-    expect(split.dynamicAppendContext).toContain('id="P-DYN-1"');
+    expect(split.dynamicAppendContext).toContain(raw);
+    expect(split.dynamicAppendContext).toContain('Self-report (OWNER visibility)');
   });
 
   it('stays single-slot when tieredSelection is absent or no dynamic principles exist', () => {

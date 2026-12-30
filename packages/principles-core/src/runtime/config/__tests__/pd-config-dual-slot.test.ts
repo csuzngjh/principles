@@ -63,9 +63,11 @@ describe('contextInjection.dualSlotAppendContext config', () => {
       dualSlotAppendContext: 'invalid' as unknown as 'on',
     });
     const validation = validatePdConfig(cfg);
-    expect(validation.ok).toBe(false);
-    expect(
-      validation.errors.some((e) => e.path === 'contextInjection.dualSlotAppendContext'),
-    ).toBe(true);
+    expect(validation).toMatchObject({
+      ok: false,
+      errors: expect.arrayContaining([
+        expect.objectContaining({ path: 'contextInjection.dualSlotAppendContext' }),
+      ]),
+    });
   });
 });

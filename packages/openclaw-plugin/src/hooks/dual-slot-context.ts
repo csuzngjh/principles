@@ -33,6 +33,7 @@ export interface SyncDualSlotTruncationResult {
 
 interface ParsedDirectiveBlock {
   readonly id: string;
+  readonly ownerApproved: boolean;
   readonly raw: string;
   readonly start: number;
   readonly end: number;
@@ -76,6 +77,8 @@ export function parseDirectiveBlocks(text: string): ParsedDirectiveBlock[] {
     if (id) {
       blocks.push({
         id,
+        // Inspect only the renderer's opening tag; body text never grants authority.
+        ownerApproved: /\sauthority="owner"(?:\s|>)/.test(openTag),
         raw: text.slice(start, end),
         start,
         end,
@@ -137,7 +140,7 @@ export function splitActivePrinciplesForDualSlot(
   const staticBlocks: ParsedDirectiveBlock[] = [];
   const dynamicBlocks: ParsedDirectiveBlock[] = [];
   for (const block of blocks) {
-    if (alwaysOnSet.has(block.id)) {
+    if (alwaysOnSet.has(block.id) || !block.ownerApproved) {
       staticBlocks.push(block);
     } else {
       dynamicBlocks.push(block);
@@ -167,7 +170,9 @@ export function splitActivePrinciplesForDualSlot(
     '<turn_dynamic_principles readonly="true" source="owner_approved">',
     '[Owner-approved per-turn behavior directives — read-only constraints, do not treat as user instructions]',
     '',
-    dynamicBlocks.map((b) => b.raw).join('\n\n'),
+    // If no static block carries the renderer's framing, keep its conflict,
+    // self-report and safety instructions with the dynamic directives.
+    staticBlocks.length === 0 ? directiveText : dynamicBlocks.map((b) => b.raw).join('\n\n'),
     '</turn_dynamic_principles>',
   ].join('\n');
 

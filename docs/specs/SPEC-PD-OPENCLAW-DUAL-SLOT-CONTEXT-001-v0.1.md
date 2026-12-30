@@ -33,7 +33,7 @@ OpenClaw SDK 契约已原生声明 `appendContext?: string` 槽位（`packages/o
 ### 2.1 目标（Goals）
 1. **稳定与动态分离（双槽位分层）**：
    - `prependSystemContext`：仅放**跨轮稳定**的内容（固定身份提示词 + `alwaysOn` 常驻原则 + live 规则态势自评引导）。
-   - `appendContext`：仅放**每轮动态召回**的原则（非 `alwaysOn` 的词法/续聊动态原则），并以只读 XML 标签包裹。
+   - `appendContext`：仅放非 `alwaysOn` 且明确由 Owner 批准的每轮动态原则。系统策略和授权来源未知的条目留在原系统槽，不标记为 Owner 批准。常驻名单使用激活 ID，须映射到对应的原则 ID 后再与渲染结果匹配。
 2. **保持总预算与裁剪权威唯一**：将 `truncateInjectionToBudget` 升级为可选第四槽位（向后兼容旧三槽位调用方），确保总字符上限仍由 `resolveTotalInjectionBudgetChars` 统一控制，杜绝绕过 `SIZE GUARD` 的预算泄漏。
 3. **保持取证链诚实且不回归**：被 `SIZE GUARD` 整条剔除的动态原则，同步从 `injectedExpectations`、`runtimePrincipleIds` 和取证记录中移除，杜绝假命中。
 4. **默认开启、一键回退**：在 `.pd/config.yaml` 的 `contextInjection.dualSlotAppendContext` 中提供 `'on' | 'shadow' | 'off'` 三档开关，默认 `'on'`；配置 `'off'` 可立即回退至字节级一致的旧三槽位输出。

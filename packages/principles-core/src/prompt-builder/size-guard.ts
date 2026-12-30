@@ -69,7 +69,7 @@ function stripLastDirectiveBlock(text: string): { next: string; removed: boolean
   }
   const removeEnd = closeIdx + closeTag.length;
   const remaining = text.slice(0, removeStart) + text.slice(removeEnd);
-  if (!remaining.includes('<directive')) {
+  if (!remaining.includes(closeTag)) {
     return { next: '', removed: true };
   }
   return { next: remaining, removed: true };

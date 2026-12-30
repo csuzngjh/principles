@@ -63,11 +63,12 @@ describe('truncateInjectionToBudget 4-slot appendContext support', () => {
     const appCtx = [
       '<turn_dynamic_principles readonly="true" source="owner_approved">',
       makeDirective('dyn-1', 'x'.repeat(120)),
+      'Self-report: use <directive id> in the summary.',
       '</turn_dynamic_principles>',
     ].join('\n');
 
     const result = truncateInjectionToBudget(staticSys, '', '', {
-      totalBudgetChars: staticSys.length + 20,
+      totalBudgetChars: staticSys.length + appCtx.length - 50,
       appendContext: appCtx,
     });
 

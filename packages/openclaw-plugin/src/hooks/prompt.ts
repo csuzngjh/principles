@@ -958,9 +958,14 @@ export async function handleBeforePromptBuild(
     const dualSlotMode = resolveDualSlotAppendContextMode(workspaceDir);
     const tieredSelection = sharedActivePrinciplePrompt.tieredSelection;
     if (dualSlotMode !== 'off' && !adaptiveOutcome && tieredSelection !== undefined) {
+      // Tier receipts identify activations; rendered directive IDs identify principles.
+      const pinnedActivations = new Set(tieredSelection.alwaysOnIncludedIds);
+      const pinnedPrinciples = sharedActivePrinciplePrompt.principleIds.filter(
+        (_, index) => pinnedActivations.has(sharedActivePrinciplePrompt.activationIds[index]!),
+      );
       const split = splitActivePrinciplesForDualSlot({
         directiveText,
-        alwaysOnIds: tieredSelection.alwaysOnIncludedIds,
+        alwaysOnIds: pinnedPrinciples,
         hasTieredSelection: true,
       });
       if (dualSlotMode === 'on' && split.applied) {
