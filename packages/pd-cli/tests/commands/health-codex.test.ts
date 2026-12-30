@@ -173,7 +173,7 @@ function greenSetup(): void {
   mockLocateTranscript.mockReturnValue({ ok: false, reason: 'not_found' });
   mockGetInstallLayoutPaths.mockReturnValue({ manifest: '/fake/manifest.json' });
   mockParseInstallManifest.mockReturnValue({ manifest: { workspaces: ['/fake/workspace'] } });
-  // Green hooks environment: ~/.codex exists with config.toml hooks = true.
+  // Green hooks environment: ~/.codex exists with all five plugin review records.
   // NOTE: the handler joins paths with the REAL path module, so on Windows
   // the separators are backslashes — match by suffix, never full equality.
   mockHomedir.mockReturnValue('/fake/home');
@@ -184,7 +184,8 @@ function greenSetup(): void {
   mockRequireResolve.mockImplementation((name: string) => `/fake/node_modules/${name}/package.json`);
   mockReadFileSync.mockImplementation((candidate: string | Buffer) => {
     const value = String(candidate);
-    if (value.endsWith('config.toml')) return '[features]\nhooks = true\n';
+    if (value.endsWith('config.toml')) return ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop']
+      .map(event => `[hooks.state.'principles-disciple@principles:hooks/hooks.json:${event}:0:0']\ntrusted_hash = "sha256:${'a'.repeat(64)}"`).join('\n');
     if (value.includes('package.json')) return JSON.stringify({ version: '0.1.0' });
     return '';
   });
@@ -216,6 +217,7 @@ describe('pd health --host codex — §15 ready semantics', () => {
     const report = await runJson();
     expect(report.ready, JSON.stringify(report.readyBlockers)).toBe(true);
     expect(report.readyBlockers).toHaveLength(0);
+    expect(report.hooksTrust).toMatchObject({ detectable: false, reviewRecorded: true });
     expect(report.host).toBe('codex');
     expect(report.codexIngestionMinVersion).toBe('0.148.0');
     // PRI-1071 Gate 4: the shared MCP diagnostics ride along with every report.
@@ -263,10 +265,36 @@ describe('pd health --host codex — §15 ready semantics', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it.each(['[features]\nhooks = true', '[other]\nhooks = true', '[features]\nother_hooks = true',
+    `[hooks.state.'/elsewhere/hooks.json:stop:0:0']\ntrusted_hash = "sha256:${'a'.repeat(64)}"`])(
+    'does not mistake %s for reviewed PD hooks', async config => {
+      mockReadFileSync.mockImplementation((file: string | Buffer) => String(file).endsWith('config.toml') ? config : '');
+      const report = await runJson();
+      expect(report.hooksTrust).toMatchObject({ detectable: false, reason: 'hooks_review_incomplete' });
+      expect(report.ready).toBe(false);
+      expect(process.exitCode).toBe(1);
+    },
+  );
+
+  it.each(['[features]\ncodex_hooks = false', '[features] # global settings\nhooks = false'])(
+    'does not let historic review records override disabled hooks: %s', async featureConfig => {
+      const previousRead = mockReadFileSync.getMockImplementation()!;
+      mockReadFileSync.mockImplementation((file: string | Buffer) => {
+        const value = previousRead(file);
+        return String(file).endsWith('config.toml') ? featureConfig + '\n' + value : value;
+      });
+      const report = await runJson();
+      expect(report.hooksTrust).toMatchObject({ detectable: true, trusted: false, reason: 'hooks_disabled' });
+      expect(report.ready).toBe(false);
+      expect(process.exitCode).toBe(1);
+    },
+  );
+
   it('untrusted hooks ⇒ not ready with blocker and exit 1', async () => {
-    mockExistsSync.mockImplementation((candidate: string | Buffer) => String(candidate).endsWith('config.toml'));
+    mockExistsSync.mockImplementation((candidate: string | Buffer) => String(candidate).endsWith('config.toml') || String(candidate).endsWith('.codex'));
     mockReadFileSync.mockImplementation((candidate: string | Buffer) => (String(candidate).endsWith('config.toml') ? '[features]\nhooks = false\n' : ''));
     const report = await runJson();
+    expect(report.hooksTrust).toMatchObject({ trusted: false, reason: 'hooks_disabled' });
     expect(report.ready).toBe(false);
     expect((report.readyBlockers as string[]).some((blocker) => blocker.startsWith('hooks_trust'))).toBe(true);
     expect(process.exitCode).toBe(1);
