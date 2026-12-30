@@ -82,6 +82,8 @@ describe('frozen fixture payloads decode with exact field mapping', () => {
 
   it('UserPromptSubmit without generation_id preserves the real instruction and does not fabricate a turn', () => {
     const payload = payloadOf('user-prompt-submit.json');
+    // Keep this synthetic missing-ID case executable on both POSIX and Windows.
+    payload.cwd = '/proj';
     delete payload.generation_id;
     const event = decodeWorkbuddyInput(payload);
     expect(event.kind).toBe('before_prompt_build');
