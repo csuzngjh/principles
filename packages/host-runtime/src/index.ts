@@ -465,6 +465,8 @@ export function createProductionHostRuntime(
      * When absent, prompt assembly keeps existing fair_rotation_v1 / FIFO behavior.
      */
     sessionSelection?: Omit<SessionSelectionOptions, 'sessionId' | 'turnId' | 'currentInstruction'>;
+    /** Optional bounded, read-only host facts; called only by the effective local lexical backend. */
+    recentToolNamesProvider?: (event: HostEvent) => readonly string[] | undefined;
     /** Absolute remaining host deadline for short-lived synchronous hook processes. */
     sessionSelectionDeadlineAt?: number;
     /**
@@ -582,6 +584,11 @@ export function createProductionHostRuntime(
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
       const effectiveSessionSelection = options.sessionSelection
         ?? resolveSessionSelectionFromConfig(event.context.workspaceDir, loadedPromptConfig.effective.config);
+      let recentToolNames = event.context.recentToolNames;
+      if (effectiveSessionSelection?.backend === 'local_lexical' && recentToolNames === undefined) {
+        try { recentToolNames = options.recentToolNamesProvider?.(event); }
+        catch { /* Optional host facts never block prompt assembly. */ }
+      }
       let adaptivePriority: Awaited<ReturnType<NonNullable<typeof options.adaptivePriorityProvider>>>;
       let skippedPriority: typeof adaptivePriority;
       if (options.adaptivePriorityProvider && effectiveSessionSelection?.backend !== 'local_lexical') {
@@ -625,7 +632,7 @@ export function createProductionHostRuntime(
             hostKind: options.hostKind,
             ...(options.sessionSelectionDeadlineAt !== undefined ? { outerDeadlineAt: Math.min(options.sessionSelectionDeadlineAt, options.sessionSelection?.outerDeadlineAt ?? Infinity) } : {}),
             sessionId: event.context.sessionId,
-            ...(event.context.recentToolNames !== undefined ? { recentToolNames: event.context.recentToolNames } : {}),
+            ...(recentToolNames !== undefined ? { recentToolNames } : {}),
             ...(event.context.transientPromptInput === true || (options.hostKind === 'workbuddy' && !event.context.turnId)
               ? { transientInput: true as const,
                   ...(effectiveSessionSelection.backend === 'local_lexical' && options.hostKind === 'openclaw'

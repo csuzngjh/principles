@@ -48,6 +48,29 @@ describe('workspace-scoped always-on pins', () => {
     expect(setPrincipleAlwaysOnPin).toHaveBeenCalledWith('same', true, b);
     expect(cards.result.current[1].pinnedIds.has('same')).toBe(true);
   });
+  it('preserves an in-flight write across the last subscriber leaving and returning', async () => {
+    pick('A');
+    vi.mocked(fetchAlwaysOnPins).mockResolvedValue(ok([]));
+    let deliver!: () => void;
+    vi.mocked(setPrincipleAlwaysOnPin).mockImplementationOnce(() => new Promise(resolve => {
+      deliver = () => resolve({...ok(['p']), data: {...ok(['p']).data, principleId: 'p', pinned: true, softLimitExceeded: false}});
+    }));
+    const original = renderHook(() => useAlwaysOnPins(0));
+    await waitFor(() => expect(original.result.current.pinReady).toBe(true));
+    let pending!: Promise<boolean>;
+    act(() => { pending = original.result.current.togglePin('p'); });
+    original.unmount();
+    const reopened = renderHook(() => useAlwaysOnPins(0));
+    expect(reopened.result.current.pinBusy).toBe(true);
+    expect(await reopened.result.current.togglePin('p')).toBe(false);
+    expect(fetchAlwaysOnPins).toHaveBeenCalledTimes(1);
+    await act(async () => { deliver(); await pending; });
+    expect(reopened.result.current.pinBusy).toBe(false);
+    expect(reopened.result.current.pinnedIds.has('p')).toBe(true);
+    vi.mocked(setPrincipleAlwaysOnPin).mockResolvedValueOnce({...ok([]), data: {...ok([]).data, principleId: 'p', pinned: false, softLimitExceeded: false}});
+    await act(async () => { await reopened.result.current.togglePin('p'); });
+    expect(setPrincipleAlwaysOnPin).toHaveBeenLastCalledWith('p', false, { workspaceRef: 'A', bindingRevision: '1' });
+  });
   it('unknown state cannot toggle after the read fails', async () => {
     pick('unreadable');
     vi.mocked(fetchAlwaysOnPins).mockResolvedValue({success:false, error:'offline'});

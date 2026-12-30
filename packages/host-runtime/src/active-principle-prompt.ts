@@ -1023,6 +1023,10 @@ export async function buildActivePrinciplePromptContext(input: {
   // This explicitly selected backend owns relevance admission. Do not reintroduce withheld
   // items or displace protected ones via an independent gap/priority repack.
   if (ss?.backend === 'local_lexical') return nativeResult;
+  // Keep only pins that actually fit in the ordinary baseline. A pin that
+  // overflowed originally is not a reason to reject every adaptive plan.
+  const baselinePins = nativePacking.included.filter((p) => ss?.alwaysOnPrincipleIds?.has(p.principleId));
+  const baselinePinIds = new Set(baselinePins.map((p) => p.activationId));
   let gapPriority: Awaited<ReturnType<NonNullable<typeof input.selectNativeGap>>>;
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];
   let feasible: ActivatedPrinciple[] = [];
@@ -1097,7 +1101,10 @@ export async function buildActivePrinciplePromptContext(input: {
     const targetPrincipleId = nativeTarget.principleId;
     const safePrinciples = principles.filter((principle) => principle.principleId !== targetPrincipleId);
     const safeScanOrder = nativeScanOrder.filter((principle) => principle.principleId !== targetPrincipleId);
-    const safePacking = pack(safeScanOrder);
+    const safePacking = pack([
+      ...baselinePins.filter((principle) => principle.principleId !== targetPrincipleId),
+      ...safeScanOrder.filter((principle) => !baselinePinIds.has(principle.activationId)),
+    ]);
     return makeResult(
       safePacking,
       safePrinciples,
@@ -1168,7 +1175,12 @@ export async function buildActivePrinciplePromptContext(input: {
         ].slice(0, MAX_SHARED_DIAGNOSTIC_IDS),
         oversized: nativePacking.oversized,
       }
-    : pack([nativeTarget, ...nativeScanOrder.filter((principle) => principle.principleId !== nativeTarget.principleId)]);
+    : pack([
+        ...baselinePins,
+        nativeTarget,
+        ...nativeScanOrder.filter((principle) => principle.principleId !== nativeTarget.principleId
+          && !baselinePinIds.has(principle.activationId)),
+      ]);
   if (!prioritizedPacking.included.some((principle) => principle.principleId === nativeTarget.principleId)) {
     return { ...nativeResult, adaptivePacking: report('unavailable', 'target_does_not_fit') };
   }

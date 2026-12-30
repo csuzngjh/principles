@@ -54,7 +54,7 @@ interface PrincipleCard {
 }
 
 function RowPin({ card, refreshVersion }: { card: PrincipleCard; refreshVersion: number }) {
-  const { t } = useTranslation();
+  const { t } = useTranslation("pages");
   const { pinReady, pinnedIds, pinBusy, pinReadFailed, retryPinRead, togglePin } = useAlwaysOnPins(refreshVersion, card.source);
   return (
     <span className="relative z-10 flex shrink-0 items-center gap-1">

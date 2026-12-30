@@ -78,6 +78,8 @@ export function buildRuntimeActivationsInjectedEvent(
   if (input.hookInvocationId !== undefined) event.hookInvocationId = input.hookInvocationId;
   if (prompt.truncated !== undefined) event.v2Truncated = prompt.truncated;
   if (selection.selectionPolicy !== undefined) event.selectionPolicy = selection.selectionPolicy;
+  if (prompt.tieredSelection?.scorerBackend !== undefined) event.scorerBackend = prompt.tieredSelection.scorerBackend;
+  if (prompt.tieredSelection?.inheritedContinuation !== undefined) event.inheritedContinuation = prompt.tieredSelection.inheritedContinuation;
   if (selection.eligibleCount !== undefined) event.eligibleCount = selection.eligibleCount;
   if (selection.rotationStartIndex !== undefined) event.rotationStartIndex = selection.rotationStartIndex;
   if (selection.selectionRoundOrdinal !== undefined) {

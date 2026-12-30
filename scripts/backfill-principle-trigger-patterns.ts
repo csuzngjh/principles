@@ -343,7 +343,7 @@ export function parseTriggerPatternLocal(raw: string | null | undefined): Parsed
   }
 
   if (!sawLabeledSegment) {
-    return { tools: [], keywords: splitPatternItems(trimmed) };
+    return { tools: [], keywords: dedupeNormalized(trimmed.split('|').flatMap(splitPatternItems)) };
   }
 
   return {

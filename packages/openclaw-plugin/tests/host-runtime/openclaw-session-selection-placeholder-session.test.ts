@@ -10,6 +10,8 @@ import {
   type AdaptiveSelectionModel,
 } from '@principles/host-runtime';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
+import * as trajectoryDatabase from '@principles/host-runtime/workspace-database';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
 /**
  * PR #3108 review fix 4 at the host boundary that PRODUCES the sentinel: the
@@ -93,6 +95,55 @@ afterEach(() => {
 });
 
 describe('OpenClawHostRuntime — an unbound session never keys the session selection cache', () => {
+  it('reads recent tools only for the effective lexical backend via read-only zero-wait SQLite', async () => {
+    const workspaceDir = makeTempWorkspace();
+    await seedEightActivations(workspaceDir);
+    const target = '22222222-2222-4222-8222-000000000008';
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
+    try {
+      const now = new Date().toISOString();
+      conn.getDb().prepare("INSERT INTO principles(id,trigger_pattern,status,created_at,updated_at) VALUES (?, ?, 'active', ?, ?)")
+        .run(target, 'tool:kubectl', now, now);
+    } finally { conn.close(); }
+
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(workspaceDir)), { recursive: true });
+    const writer = trajectoryDatabase.openWorkspaceTrajectoryDatabase(workspaceDir);
+    writer.exec('CREATE TABLE tool_calls(id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, tool_name TEXT NOT NULL)');
+    const insert = writer.prepare('INSERT INTO tool_calls(session_id,tool_name) VALUES (?,?)');
+    insert.run('same-session', 'kubectl');
+    insert.run('other-session', 'unrelated');
+    const spy = vi.spyOn(trajectoryDatabase, 'openWorkspaceTrajectoryDatabase');
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      const observed: ActivePrinciplePromptResult[] = [];
+      const host = createOpenClawHostRuntime({
+        async beforePromptBuild(_event, _ctx, prompt) { observed.push(prompt); },
+      });
+      const native = { prompt: '执行检查', currentUserMessage: '执行检查', currentUserMessageId: 'm1', messages: [] };
+      const ctx = { workspaceDir, sessionId: 'same-session', runId: 'r1', contextTokenBudget: 200_000, contextWindowSource: 'model' as const };
+      await host.dispatchBeforePromptBuild(native, ctx);
+      expect(spy).not.toHaveBeenCalled();
+      fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump({
+        ...getDefaultPdConfig(), sessionSelection: { enabled: false, backend: 'local_lexical' },
+      }));
+      await host.dispatchBeforePromptBuild(native, ctx);
+      expect(spy).not.toHaveBeenCalled();
+      fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump({
+        ...getDefaultPdConfig(), sessionSelection: { enabled: true, backend: 'local_lexical' },
+      }));
+      await host.dispatchBeforePromptBuild(native, ctx);
+      expect(spy).toHaveBeenCalledExactlyOnceWith(workspaceDir, { readonly: true, fileMustExist: true, busyTimeoutMs: 0 });
+      expect(observed.at(-1)?.principleIds).toEqual([target]);
+      expect(observed.at(-1)?.tieredSelection?.scorerBackend).toBe('local_lexical');
+      // The existing writer's transaction remains intact: prompt evidence did no DDL or writes.
+      expect(writer.inTransaction).toBe(true);
+    } finally {
+      spy.mockRestore();
+      if (writer.inTransaction) writer.exec('ROLLBACK');
+      writer.close();
+    }
+  });
+
   it('turns a missing context.sessionId into the sentinel, skips tiered selection, and injects the ordinary pack', async () => {
     const workspaceDir = makeTempWorkspace();
     await seedEightActivations(workspaceDir);

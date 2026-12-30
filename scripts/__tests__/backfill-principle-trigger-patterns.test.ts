@@ -180,6 +180,11 @@ describe('backfill-principle-trigger-patterns', () => {
       tools: [],
       keywords: ['plain', 'fallback', 'words'],
     });
+    // Match the live scorer's untagged segment boundaries when backfilling.
+    const plain = parseTriggerPatternLocal('迁移|备份');
+    expect(plain).toEqual({ tools: [], keywords: ['迁移', '备份'] });
+    const enriched = formatTriggerPattern(plain.tools, [...plain.keywords, '回滚', 'schema']);
+    expect(parseTriggerPatternLocal(enriched)).toEqual({ tools: [], keywords: ['迁移', '备份', '回滚', 'schema'] });
     expect(parseTriggerPatternLocal(null)).toEqual({ tools: [], keywords: [] });
     expect(formatTriggerPattern(['git', 'Git'], ['单测', '单测', 'vitest'])).toBe('tool:git | kw:单测,vitest');
   });

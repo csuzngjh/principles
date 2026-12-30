@@ -4,7 +4,7 @@ import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
-import { TrajectoryRegistry } from '../core/trajectory.js';
+import { openWorkspaceTrajectoryDatabase, safeCloseSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { classifyAdaptivePromptInput } from '../hooks/adaptive-prompt-input.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
@@ -116,21 +116,27 @@ function readRecentToolNamesFailOpen(workspaceDir: string, sessionId: string | u
   if (!sessionId || sessionId.trim().length === 0 || sessionId === 'openclaw:session-unavailable') {
     return undefined;
   }
+  let db: ReturnType<typeof openWorkspaceTrajectoryDatabase> | undefined;
   try {
     const trajectoryDbPath = resolvePdPath(workspaceDir, 'TRAJECTORY_DB');
     if (!fs.existsSync(trajectoryDbPath)) return undefined;
-    const summaries = TrajectoryRegistry.use(
-      workspaceDir,
-      (db) => db.listRecentToolCallSummariesForSession(sessionId, MAX_RECENT_TOOL_NAMES),
-      { bootstrapIfMissing: false },
-    );
-    const names = summaries
-      .map((entry) => (typeof entry.toolName === 'string' ? entry.toolName.trim() : ''))
-      .filter((name) => name.length > 0)
-      .slice(-MAX_RECENT_TOOL_NAMES);
+    db = openWorkspaceTrajectoryDatabase(workspaceDir, {
+      readonly: true, fileMustExist: true, busyTimeoutMs: 0,
+    });
+    const rows: unknown[] = db.prepare(
+      'SELECT tool_name FROM tool_calls WHERE session_id = ? ORDER BY id DESC LIMIT ?',
+    ).all(sessionId, MAX_RECENT_TOOL_NAMES);
+    const names: string[] = [];
+    for (const row of rows.reverse()) {
+      if (row === null || typeof row !== 'object') continue;
+      const name: unknown = Object.getOwnPropertyDescriptor(row, 'tool_name')?.value;
+      if (typeof name === 'string' && name.trim()) names.push(name.trim());
+    }
     return names.length > 0 ? names : undefined;
   } catch {
     return undefined;
+  } finally {
+    safeCloseSqliteDatabase(db);
   }
 }
 
@@ -256,6 +262,9 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
     ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
     ...(options.sessionSelection ? { sessionSelection: options.sessionSelection } : {}),
+    recentToolNamesProvider(event) {
+      return readRecentToolNamesFailOpen(event.context.workspaceDir, event.context.sessionId);
+    },
     ...(options.roundKeyProvider ? {
       roundKeyProvider(event: HostEvent) {
         const payload = payloadFor(event);
@@ -364,9 +373,6 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
               : undefined
         ))
       : undefined;
-    const recentToolNames = promptEvent !== undefined
-      ? readRecentToolNamesFailOpen(workspaceDir, sessionId)
-      : undefined;
     // OpenClaw 2026.12.10 runBeforeToolCall supplies both from the native
     // invocation. Neither a cached assistant turn nor params prove this pair.
     const pre = payload.kind === 'before_tool_call' ? payload : undefined;
@@ -380,7 +386,6 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     const promptContextFields: Partial<HostEventContext> = promptEvent !== undefined
       ? {
           ...(promptContent !== undefined ? { promptContent } : {}),
-          ...(recentToolNames !== undefined ? { recentToolNames } : {}),
           ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
           ...(adaptiveInput?.kind === 'unidentified_instruction' ? { transientLocalInstruction: adaptiveInput.text } : {}),
           ...(adaptiveInput?.kind !== 'identified_instruction'

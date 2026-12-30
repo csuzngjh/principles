@@ -12,6 +12,17 @@ function publish(e: Entry, view: View) {
   e.view = view;
   for (const listen of e.listeners) listen();
 }
+// Keep an in-flight PUT's entry until its result settles. A new subscriber
+// of exactly the same binding must reuse that entry rather than read stale
+// pre-commit state. Idle entries are still removed immediately.
+function releaseUnused(key: string, e: Entry) {
+  if (e.listeners.size || e.view.busy || entries.get(key) !== e) return;
+  entries.delete(key);
+  ++e.epoch;
+  e.started = false;
+  e.reading = false;
+  e.view = initial;
+}
 function display(e: Entry, data: AlwaysOnPinsViewData) {
   publish(e, { ids: new Set(data.alwaysOnPrincipleIds), limit: data.softLimit, busy: false, failed: false });
 }
@@ -52,13 +63,7 @@ export function useAlwaysOnPins(refreshToken: unknown, rowTarget?: TargetAddress
     entry.listeners.add(listener);
     return () => {
       entry.listeners.delete(listener);
-      if (!entry.listeners.size && entries.get(key) === entry) {
-        entries.delete(key);
-        ++entry.epoch;
-        entry.started = false;
-        entry.reading = false;
-        entry.view = initial;
-      }
+      releaseUnused(key, entry);
     };
   }, [entry, key]);
   const state = useSyncExternalStore(subscribe, () => entry.view, () => initial);
@@ -79,12 +84,15 @@ export function useAlwaysOnPins(refreshToken: unknown, rowTarget?: TargetAddress
       if (epoch !== entry.epoch) return false;
       if (!res.success || !res.data) throw new Error(res.success ? 'No pin state returned' : res.error);
       display(entry, res.data);
-      return true;
+      return entry.listeners.size > 0;
     } catch (err) {
       if (epoch !== entry.epoch) return false;
       publish(entry, initial);
+      if (!entry.listeners.size) return false;
       void read(entry, target);
       throw err;
+    } finally {
+      releaseUnused(key, entry);
     }
   }
   return { pinnedIds: state.ids ?? empty, pinSoftLimit: state.limit,

@@ -547,6 +547,34 @@ describe('PR #3108 review fixes 1 + 2 — receipt and rotation fields describe t
     expect(result.selectionRoundOrdinal).toBe(roundKey);
   });
 
+  it('preserves baseline pins in priority repack and excludes an invalidated pinned target', async () => {
+    const { workspaceDir, pids } = await seeded();
+    const sessionSelection = {
+      sessionId: 'sess-pin-adaptive', turnId: 'turn-1',
+      alwaysOnPrincipleIds: new Set([pids[7]!, pids[6]!]),
+    };
+    const input = { workspaceDir, promptBudget: TIGHT_BUDGET, sessionSelection };
+    const baseline = await buildActivePrinciplePromptContext(input);
+    expect(baseline.principleIds).toContain(pids[7]);
+    expect(baseline.principleIds).toContain(pids[6]);
+    const outside = pids.findIndex((id) => !baseline.principleIds.includes(id));
+    expect(outside).toBeGreaterThanOrEqual(0);
+    const prioritized = await buildActivePrinciplePromptContext({ ...input, adaptivePriority: target(outside) });
+    expect(prioritized.adaptivePacking?.status).toBe('prioritized');
+    expect(prioritized.principleIds).toContain(pids[outside]);
+    expect(prioritized.principleIds).toContain(pids[7]);
+    expect(prioritized.principleIds).toContain(pids[6]);
+    expect(prioritized.additionalContext.length).toBeLessThanOrEqual(prioritized.budget);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const fallback = await buildActivePrinciplePromptContext({ ...input, adaptivePriority: target(7), signal: aborted.signal });
+    expect(fallback.adaptivePacking).toMatchObject({ status: 'unavailable', reason: 'target_changed' });
+    expect(fallback.principleIds).not.toContain(pids[7]);
+    expect(fallback.principleIds).toContain(pids[6]);
+    expect(fallback.additionalContext.length).toBeLessThanOrEqual(fallback.budget);
+  });
+
   it('a tiered selection under a round key emits no rotation facts — down to the injected event', async () => {
     const workspaceDir = makeTempWorkspace();
     await seedActivations(workspaceDir, 8);
@@ -1062,10 +1090,12 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
       enabled: true, backend: 'local_lexical', maxDynamicItems: 1,
     });
     const observed: ActivePrinciplePromptResult[] = [];
+    const emitted = vi.fn();
     async function dispatch(turnId: string, promptContent: string, recentToolNames: string[] = []) {
       // A freshly created runtime must see the shared SQLite continuation row.
       const runtime = createProductionHostRuntime({
         hostKind: 'openclaw',
+        events: { recordRuntimeActivationsInjected: emitted, recordToolCall: vi.fn() },
         beforePromptBuild(event, prompt) {
           observed.push(prompt);
           return prompt.additionalContext
@@ -1086,6 +1116,8 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     const next = await dispatch('r2', '继续');
     expect(next.principleIds).toEqual([pids[1]]);
     expect(next.tieredSelection?.inheritedContinuation).toBe(true);
+    expect(emitted.mock.calls[1]?.[0]).toMatchObject({ scorerBackend: 'local_lexical', inheritedContinuation: false });
+    expect(emitted.mock.calls[2]?.[0]).toMatchObject({ scorerBackend: 'local_lexical', inheritedContinuation: true });
     expect((await dispatch('r2', '继续')).principleIds).toEqual([pids[1]]);
     expect((await dispatch('r3', '继续')).principleIds).toEqual([pids[1]]);
     expect((await dispatch('r4', '继续')).principleIds).toEqual([pids[1]]);

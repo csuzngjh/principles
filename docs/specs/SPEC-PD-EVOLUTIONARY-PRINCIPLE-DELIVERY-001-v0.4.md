@@ -196,7 +196,7 @@ export function scorePrinciplesLexically(
 2. **多宿主重入幂等与短续接缓存**：
    - 本地打分函数 `scorePrinciplesLexically` 为无状态纯函数，本身支持同一轮多次安全重入。
    - OpenClaw 沿用现网 `(sessionIdentity, runId)` 去重（允许同一用户轮内多步工具调用根据最新 `recentToolNames` 重新打分）；Codex / WorkBuddy 沿用既有 `turnId`。
-   - 有原生轮次标识时，复用可丢弃的 `.state/session-selection-cache.db`，只缓存宿主、会话、轮次及当前/上一轮激活 ID 和深度，最多 128 个会话。重复轮次读取前一快照，不累加。锁冲突或缓存缺失按冷启动处理，不逆向扫描事件，不保存原始指令。拿到真实当前指令但无消息 ID 时只允许本轮本地评分，不读取或写入续接缓存。
+   - 有原生轮次标识时，复用可丢弃的 `.state/session-selection-cache.db`，只缓存宿主、会话、轮次及当前/上一轮激活 ID 和深度，最多 128 个会话。重复轮次读取前一快照，不累加。读取锁冲突或缓存缺失按冷启动处理；写入锁冲突不阻塞投递，但可能在可丢弃缓存中留下更早的快照，因宿主未统一提供上一轮可靠标识，当前不能保证下一轮一定识别该旧快照。不逆向扫描事件，不保存原始指令。拿到真实当前指令但无消息 ID 时只允许本轮本地评分，不读取或写入续接缓存。
 3. **可观测与审计透明（`ADR-0027`）**：
    - 复用 `ActivePrinciplePromptResult.tieredSelection`（`TieredSelectionReceipt`），新增只读观测字段 `scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical'` 与 `inheritedContinuation?: boolean`，透出至既有事件日志，保持 `PromptSelectionPolicy` 枚举不变。
 
