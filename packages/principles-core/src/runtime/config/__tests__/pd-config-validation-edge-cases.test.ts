@@ -715,3 +715,98 @@ describe('retired internal-agent keys are tolerated no-ops (PRI-819)', () => {
     expect(result.errors.some(e => e.path.includes('empathyObserverTypos'))).toBe(true);
   });
 });
+
+// ── sessionSelection local_lexical backend ─────────────────────────────────
+
+describe('sessionSelection local_lexical validation and effective defaults', () => {
+  it('accepts local_lexical backend with maxDynamicItems and without model/endpoint/apiKeyEnv', () => {
+    const raw = makeValidConfig();
+    raw.sessionSelection = {
+      backend: 'local_lexical',
+      maxDynamicItems: 5,
+    };
+    const result = validatePdConfig(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('Expected ok');
+    expect(result.value.sessionSelection).toEqual({
+      backend: 'local_lexical',
+      maxDynamicItems: 5,
+    });
+  });
+
+  it('rejects invalid sessionSelection.backend values', () => {
+    const raw: Record<string, unknown> = {
+      ...makeValidConfig(),
+      sessionSelection: {
+        backend: 'invalid_backend',
+      },
+    };
+    const result = validatePdConfig(raw);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('Expected error');
+    const backendError = result.errors.find(e => e.path === 'sessionSelection.backend');
+    expect(backendError).toBeDefined();
+    expect(backendError?.reason).toContain('local_lexical');
+    expect(backendError?.nextAction).toContain('local_lexical');
+  });
+
+  it.each([0, 21, 1.5, '5'])('rejects invalid sessionSelection.maxDynamicItems value: %p', (badValue) => {
+    const raw: Record<string, unknown> = {
+      ...makeValidConfig(),
+      sessionSelection: {
+        backend: 'local_lexical',
+        maxDynamicItems: badValue,
+      },
+    };
+    const result = validatePdConfig(raw);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('Expected error');
+    const itemError = result.errors.find(e => e.path === 'sessionSelection.maxDynamicItems');
+    expect(itemError).toBeDefined();
+    expect(itemError?.reason).toContain('[1, 20]');
+  });
+
+  it('resolves local_lexical defaults in computeEffectivePdConfig and respects explicit overrides', () => {
+    const withDefaults = makeValidConfig();
+    withDefaults.sessionSelection = { backend: 'local_lexical' };
+    const effectiveDefault = computeEffectivePdConfig(withDefaults);
+    expect(effectiveDefault.config.sessionSelection).toEqual({
+      enabled: true,
+      persistentCache: true,
+      backend: 'local_lexical',
+      relevanceThreshold: 0.14,
+      passthroughMaxItems: 0,
+      maxDynamicItems: 5,
+    });
+
+    const withOverrides = makeValidConfig();
+    withOverrides.sessionSelection = {
+      backend: 'local_lexical',
+      relevanceThreshold: 0.25,
+      passthroughMaxItems: 2,
+      maxDynamicItems: 8,
+    };
+    const effectiveOverride = computeEffectivePdConfig(withOverrides);
+    expect(effectiveOverride.config.sessionSelection).toEqual({
+      enabled: true,
+      persistentCache: true,
+      backend: 'local_lexical',
+      relevanceThreshold: 0.25,
+      passthroughMaxItems: 2,
+      maxDynamicItems: 8,
+    });
+  });
+
+  it('does not inject local_lexical defaults when backend is omitted', () => {
+    const raw = makeValidConfig();
+    const effective = computeEffectivePdConfig(raw);
+    expect(effective.config.sessionSelection).toEqual({
+      enabled: true,
+      persistentCache: true,
+    });
+    expect(effective.config.sessionSelection?.backend).toBeUndefined();
+    expect(effective.config.sessionSelection?.relevanceThreshold).toBeUndefined();
+    expect(effective.config.sessionSelection?.passthroughMaxItems).toBeUndefined();
+    expect(effective.config.sessionSelection?.maxDynamicItems).toBeUndefined();
+  });
+});

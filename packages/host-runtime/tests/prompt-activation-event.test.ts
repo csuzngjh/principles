@@ -69,6 +69,19 @@ describe('buildRuntimeActivationsInjectedEvent', () => {
     });
   });
 
+  it.each([false, true])('preserves lexical receipt inheritance=%s on the delivered event', (inheritedContinuation) => {
+    const event = buildRuntimeActivationsInjectedEvent({
+      prompt: makePrompt({ tieredSelection: {
+        mode: 'scored_tiered', cacheLookup: 'hit_ok', refreshScheduled: false,
+        refreshReason: 'local_lexical', scorerBackend: 'local_lexical', inheritedContinuation,
+        alwaysOnIncludedIds: [], alwaysOnOverflowIds: [], withheld: [],
+      } }),
+      workspaceDir: 'D:/workspace', sessionId: 'session-1',
+    });
+    expect(event.scorerBackend).toBe('local_lexical');
+    expect(event.inheritedContinuation).toBe(inheritedContinuation);
+  });
+
   it('adds the empty-injection skip reason only when explicitly requested', () => {
     const prompt = makePrompt({
       additionalContext: '',

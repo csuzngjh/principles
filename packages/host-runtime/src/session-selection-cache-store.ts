@@ -327,3 +327,66 @@ export function createSqliteSessionSelectionCacheStore(
     },
   };
 }
+
+/** Disposable per-host continuity: only selected IDs/depth, no prompt or transcript. */
+export interface LexicalSelectionKey {
+  readonly workspaceDir: string;
+  readonly hostKind: string;
+  readonly sessionId: string;
+  readonly runId: string;
+}
+
+export interface LexicalSelectionWriteInput extends LexicalSelectionKey {
+  readonly ids: readonly string[];
+  readonly depth: number;
+  readonly maxSessions: number;
+}
+
+export function readLexicalSelection({ workspaceDir, hostKind, sessionId, runId }: LexicalSelectionKey) {
+  const dbPath = resolveSessionSelectionCacheDbPath(workspaceDir);
+  if (!fs.existsSync(dbPath)) return undefined;
+  let db: Database.Database | undefined;
+  try {
+    db = openSqliteDatabase(dbPath, { readonly: true, fileMustExist: true, busyTimeoutMs: 0 });
+    const row = db.prepare(`SELECT run, ids, depth, previous_ids, previous_depth
+      FROM lexical_continuation WHERE host=? AND session=?`).get(hostKind, sessionId);
+    if (!isRecord(row) || typeof row.run !== 'string') return undefined;
+    const replay = row.run === runId;
+    const ids = replay ? row.previous_ids : row.ids;
+    const depth = replay ? row.previous_depth : row.depth;
+    const list = typeof ids === 'string' ? parseAttemptedIdsJson(ids) : null;
+    if (!list || typeof depth !== 'number' || !Number.isSafeInteger(depth) || depth < 0) return undefined;
+    return { lastDynamicIds: [...list], continuationDepth: depth, lastRunId: row.run };
+  } catch { return undefined; } finally { safeCloseSqliteDatabase(db); }
+}
+
+export function writeLexicalSelection({
+  workspaceDir, hostKind, sessionId, runId, ids, depth, maxSessions,
+}: LexicalSelectionWriteInput): void {
+  const dbPath = resolveSessionSelectionCacheDbPath(workspaceDir);
+  let db: Database.Database | undefined;
+  try {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const conn = openSqliteDatabase(dbPath, { readonly: false, busyTimeoutMs: 0 });
+    db = conn;
+    conn.transaction(() => {
+      conn.exec(`CREATE TABLE IF NOT EXISTS lexical_continuation (
+        host TEXT NOT NULL, session TEXT NOT NULL, run TEXT NOT NULL, ids TEXT NOT NULL,
+        depth INTEGER NOT NULL, previous_ids TEXT NOT NULL, previous_depth INTEGER NOT NULL,
+        updated INTEGER NOT NULL, PRIMARY KEY (host,session))`);
+      conn.prepare(`INSERT INTO lexical_continuation(host,session,run,ids,depth,previous_ids,previous_depth,updated)
+        VALUES(?,?,?,?,?,'[]',0,?)
+        ON CONFLICT(host,session) DO UPDATE SET run=excluded.run, ids=excluded.ids,
+          depth=CASE WHEN lexical_continuation.run=excluded.run
+            THEN MIN(excluded.depth, lexical_continuation.previous_depth+1) ELSE excluded.depth END,
+          previous_ids=CASE WHEN lexical_continuation.run=excluded.run
+            THEN lexical_continuation.previous_ids ELSE lexical_continuation.ids END,
+          previous_depth=CASE WHEN lexical_continuation.run=excluded.run
+            THEN lexical_continuation.previous_depth ELSE lexical_continuation.depth END,
+          updated=excluded.updated`).run(hostKind, sessionId, runId, JSON.stringify(ids), depth, Date.now());
+      conn.prepare(`DELETE FROM lexical_continuation WHERE rowid IN
+        (SELECT rowid FROM lexical_continuation ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET ?)`).run(maxSessions);
+    })();
+  } catch { /* Contention or missing storage never blocks prompt construction. */ }
+  finally { safeCloseSqliteDatabase(db); }
+}

@@ -1,3 +1,4 @@
+import { useAlwaysOnPins } from './useAlwaysOnPins.js';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate, useLocation, useOutletContext, Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -303,6 +304,18 @@ export function PrincipleDetailPage() {
   const [evidenceCopied, setEvidenceCopied] = useState(false);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
 
+  const { pinnedIds, pinSoftLimit, pinBusy, pinReady, pinReadFailed, retryPinRead, togglePin } = useAlwaysOnPins(id);
+  const handleToggleAlwaysOn = async () => {
+    if (!id) return;
+    try {
+      if (await togglePin(id)) refreshCatalog?.();
+    } catch (err) {
+      toast.error(t("principles.alwaysOnPinFailed", {
+        reason: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  };
+
   // Fetch data
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -576,6 +589,30 @@ export function PrincipleDetailPage() {
         <Button variant="ghost" onClick={() => navigate(returnTo)} className="-ml-2">
           {t("principles.detail.backToList")}
         </Button>
+        {principle.status === 'active' && (
+          <span className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant={pinnedIds.has(principle.id) ? "default" : "outline"}
+            size="sm"
+            aria-pressed={pinReady ? pinnedIds.has(principle.id) : undefined}
+            aria-label={t("principles.alwaysOnPinToggleAria", { title: headlineLayout.title })}
+            disabled={!pinReady || pinBusy}
+            data-testid="principle-detail-always-on-toggle"
+            onClick={() => { void handleToggleAlwaysOn(); }}
+          >
+            {!pinReady ? t("principles.alwaysOnUnknown") : pinnedIds.has(principle.id)
+              ? t("principles.alwaysOnPin")
+              : t("principles.alwaysOnUnpin")}
+          </Button>
+          {pinReadFailed && <Button type="button" variant="ghost" size="sm"
+            data-testid="principle-detail-always-on-retry"
+            aria-label={`${t("principles.alwaysOnUnknown")} · ${t("principles.retry")}`}
+            onClick={retryPinRead}>
+            {t("principles.retry")}
+          </Button>}
+          </span>
+        )}
         {/* SPEC-PD-EXAMINER-001 §8.1: verification entry FROM the principle.
             The Examiner page reads the ?principle= prefill (offline-stub only).
             Phase A1: available in production builds, but only for the status
@@ -601,6 +638,16 @@ export function PrincipleDetailPage() {
           </span>
         )}
       </div>
+
+      {pinnedIds.size > pinSoftLimit && (
+        <div
+          role="status"
+          data-testid="principle-detail-always-on-soft-limit-banner"
+          className="mb-4 rounded-[var(--radius-md)] border border-amber/40 bg-amber/10 p-3 text-sm text-ink"
+        >
+          {t("principles.alwaysOnSoftLimitBanner", { count: pinnedIds.size, limit: pinSoftLimit })}
+        </div>
+      )}
 
       {/* ── Layer 1: Conclusion ─────────────────────────────────────────── */}
       <section className="principle-reading-intro mb-8 border-b border-line pb-6">
