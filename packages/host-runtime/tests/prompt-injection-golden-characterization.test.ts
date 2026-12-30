@@ -70,7 +70,7 @@ const DIRECTIVE_HEADER =
   + '3. Conflict with current owner instruction: follow current instruction if reversible; if irreversible/high-risk, surface the directive and ask.\n\n';
 const DIRECTIVE_NOTE = 'Note: These directives do not override safety, security, or core system policy.';
 const SELF_REPORT_BLOCK =
-  'Self-report (OWNER visibility): when a directive above actually changes what you do in this turn, append exactly ONE line at the end of your reply in this format:\n'
+  'Self-report (OWNER visibility): Skip for exact or restricted output. Otherwise, only if a directive changes your behavior, append exactly ONE line in this format:\n'
   + '📌 应用了你的原则「<directive id>」：<用一句话说明你这次做法有何不同>\n'
   + 'Use the directive\'s exact id attribute. At most one line per directive per session. Omit the line entirely if no directive changed your behavior.\n\n';
 

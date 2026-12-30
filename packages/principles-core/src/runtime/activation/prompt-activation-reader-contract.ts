@@ -478,7 +478,7 @@ function sharedDirectiveBlockLines(
 function sharedDirectiveFooterLines(selfReportInstruction: boolean): string[] {
   if (!selfReportInstruction) return [];
   return [
-    'Self-report (OWNER visibility): when a directive above actually changes what you do in this turn, append exactly ONE line at the end of your reply in this format:',
+    'Self-report (OWNER visibility): Skip for exact or restricted output. Otherwise, only if a directive changes your behavior, append exactly ONE line in this format:',
     '📌 应用了你的原则「<directive id>」：<用一句话说明你这次做法有何不同>',
     'Use the directive\'s exact id attribute. At most one line per directive per session. Omit the line entirely if no directive changed your behavior.',
     '',

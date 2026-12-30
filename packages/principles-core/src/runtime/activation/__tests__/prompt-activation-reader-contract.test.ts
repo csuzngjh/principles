@@ -571,6 +571,7 @@ describe('prompt-activation-reader-contract', () => {
       expect(result).toContain('Self-report (OWNER visibility)');
       expect(result).toContain('📌 应用了你的原则「<directive id>」');
       expect(result).toContain('At most one line per directive per session');
+      expect(result).toContain('Skip for exact or restricted output');
     });
 
     it('PRI-532: selfReportInstruction false/omitted keeps the template byte-identical', () => {
