@@ -376,9 +376,14 @@ export function writeLexicalSelection({
         updated INTEGER NOT NULL, PRIMARY KEY (host,session))`);
       conn.prepare(`INSERT INTO lexical_continuation(host,session,run,ids,depth,previous_ids,previous_depth,updated)
         VALUES(?,?,?,?,?,'[]',0,?)
-        ON CONFLICT(host,session) DO UPDATE SET run=excluded.run, ids=excluded.ids, depth=excluded.depth,
-          previous_ids=lexical_continuation.ids, previous_depth=lexical_continuation.depth, updated=excluded.updated
-        WHERE lexical_continuation.run <> excluded.run`).run(hostKind, sessionId, runId, JSON.stringify(ids), depth, Date.now());
+        ON CONFLICT(host,session) DO UPDATE SET run=excluded.run, ids=excluded.ids,
+          depth=CASE WHEN lexical_continuation.run=excluded.run
+            THEN MIN(excluded.depth, lexical_continuation.previous_depth+1) ELSE excluded.depth END,
+          previous_ids=CASE WHEN lexical_continuation.run=excluded.run
+            THEN lexical_continuation.previous_ids ELSE lexical_continuation.ids END,
+          previous_depth=CASE WHEN lexical_continuation.run=excluded.run
+            THEN lexical_continuation.previous_depth ELSE lexical_continuation.depth END,
+          updated=excluded.updated`).run(hostKind, sessionId, runId, JSON.stringify(ids), depth, Date.now());
       conn.prepare(`DELETE FROM lexical_continuation WHERE rowid IN
         (SELECT rowid FROM lexical_continuation ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET ?)`).run(maxSessions);
     })();

@@ -56,5 +56,12 @@ describe('workspace-scoped always-on pins', () => {
     expect(panel.result.current.pinReady).toBe(false);
     expect(await panel.result.current.togglePin('p')).toBe(false);
     expect(setPrincipleAlwaysOnPin).not.toHaveBeenCalled();
+    expect(panel.result.current.pinReadFailed).toBe(true);
+    vi.mocked(fetchAlwaysOnPins).mockResolvedValue(ok(['p']));
+    await act(async () => { panel.result.current.retryPinRead(); });
+    expect(panel.result.current.pinReady).toBe(true);
+    expect(panel.result.current.pinReadFailed).toBe(false);
+    expect(panel.result.current.pinnedIds.has('p')).toBe(true);
+    expect(setPrincipleAlwaysOnPin).not.toHaveBeenCalled();
   });
 });

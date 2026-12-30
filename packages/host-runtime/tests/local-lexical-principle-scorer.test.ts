@@ -329,10 +329,15 @@ describe('scorePrinciplesLexically', () => {
       workspaceDir: '/ws',
       sessionId: 's1',
       runId: 'r2',
-      dynamicActivationIds: ['act-1', 'act-2'],
+      dynamicActivationIds: ['act-3'],
       nextContinuationDepth: 2,
     });
-    expect(tracker.get({ workspaceDir: '/ws', sessionId: 's1', runId: 'r3' })?.continuationDepth).toBe(1);
+    expect(tracker.get({ workspaceDir: '/ws', sessionId: 's1', runId: 'r2' })).toMatchObject({
+      lastDynamicIds: ['act-1', 'act-2'], continuationDepth: 0,
+    });
+    expect(tracker.get({ workspaceDir: '/ws', sessionId: 's1', runId: 'r3' })).toMatchObject({
+      lastDynamicIds: ['act-3'], continuationDepth: 1,
+    });
 
     const bounded = new LexicalContinuationTracker(128);
     for (let i = 0; i < 150; i += 1) {
@@ -474,9 +479,9 @@ describe('scorePrinciplesLexically', () => {
       write(b, 'codex', 'other', 'r1', 'y', 0);
       write(b, 'openclaw', 'same', 'r1', 'z', 0);
       write(a, 'codex', 'same', 'r2', 'x', 1);
-      write(b, 'codex', 'same', 'r2', 'ignored-replay', 2);
+      write(b, 'codex', 'same', 'r2', 'latest-rescore', 2);
       expect(b.get({ workspaceDir, sessionId: 'same', runId: 'r2', hostKind: 'codex' })).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 0 });
-      expect(b.get({ workspaceDir, sessionId: 'same', runId: 'r3', hostKind: 'codex' })).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 1 });
+      expect(b.get({ workspaceDir, sessionId: 'same', runId: 'r3', hostKind: 'codex' })).toMatchObject({ lastDynamicIds: ['latest-rescore'], continuationDepth: 1 });
       expect(a.get({ workspaceDir, sessionId: 'other', runId: 'r2', hostKind: 'codex' })?.lastDynamicIds).toEqual(['y']);
       expect(a.get({ workspaceDir, sessionId: 'same', runId: 'r2', hostKind: 'openclaw' })?.lastDynamicIds).toEqual(['z']);
       expect(fs.existsSync(path.join(workspaceDir, '.pd', 'lexical-continuation-state.json'))).toBe(false);

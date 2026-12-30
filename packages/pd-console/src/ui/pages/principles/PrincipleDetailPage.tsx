@@ -304,7 +304,7 @@ export function PrincipleDetailPage() {
   const [evidenceCopied, setEvidenceCopied] = useState(false);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
 
-  const { pinnedIds, pinSoftLimit, pinBusy, pinReady, togglePin } = useAlwaysOnPins(id);
+  const { pinnedIds, pinSoftLimit, pinBusy, pinReady, pinReadFailed, retryPinRead, togglePin } = useAlwaysOnPins(id);
   const handleToggleAlwaysOn = async () => {
     if (!id) return;
     try {
@@ -590,6 +590,7 @@ export function PrincipleDetailPage() {
           {t("principles.detail.backToList")}
         </Button>
         {principle.status === 'active' && (
+          <span className="flex items-center gap-2">
           <Button
             type="button"
             variant={pinnedIds.has(principle.id) ? "default" : "outline"}
@@ -604,6 +605,13 @@ export function PrincipleDetailPage() {
               ? t("principles.alwaysOnPin")
               : t("principles.alwaysOnUnpin")}
           </Button>
+          {pinReadFailed && <Button type="button" variant="ghost" size="sm"
+            data-testid="principle-detail-always-on-retry"
+            aria-label={`${t("principles.alwaysOnUnknown")} · ${t("principles.retry")}`}
+            onClick={retryPinRead}>
+            {t("principles.retry")}
+          </Button>}
+          </span>
         )}
         {/* SPEC-PD-EXAMINER-001 §8.1: verification entry FROM the principle.
             The Examiner page reads the ?principle= prefill (offline-stub only).

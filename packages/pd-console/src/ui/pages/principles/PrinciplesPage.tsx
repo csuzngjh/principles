@@ -55,8 +55,9 @@ interface PrincipleCard {
 
 function RowPin({ card, refreshVersion }: { card: PrincipleCard; refreshVersion: number }) {
   const { t } = useTranslation();
-  const { pinReady, pinnedIds, pinBusy, togglePin } = useAlwaysOnPins(refreshVersion, card.source);
+  const { pinReady, pinnedIds, pinBusy, pinReadFailed, retryPinRead, togglePin } = useAlwaysOnPins(refreshVersion, card.source);
   return (
+    <span className="relative z-10 flex shrink-0 items-center gap-1">
     <button
       type="button"
       aria-pressed={pinReady ? pinnedIds.has(card.principleId) : undefined}
@@ -81,6 +82,13 @@ function RowPin({ card, refreshVersion }: { card: PrincipleCard; refreshVersion:
         ? t("principles.alwaysOnPin")
         : t("principles.alwaysOnUnpin")}
     </button>
+    {pinReadFailed && <button type="button" className="rounded-sm px-1 text-caption text-gov underline"
+      data-testid={`principle-always-on-retry-${card.principleId}`}
+      aria-label={`${t("principles.alwaysOnUnknown")} · ${t("principles.retry")}`}
+      onClick={event => { event.stopPropagation(); retryPinRead(); }}>
+      {t("principles.retry")}
+    </button>}
+    </span>
   );
 }
 

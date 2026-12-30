@@ -1048,6 +1048,52 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     expect(gap).not.toHaveBeenCalled();
   });
 
+  it('inherits the latest delivery after an OpenClaw same-turn tool re-score, without advancing replay depth', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'Review migrations.', approved: true },
+      { statement: 'Review deployments.', approved: true },
+    ]);
+    seedPrinciplesTable(workspaceDir, [
+      { id: pids[0]!, triggerPattern: 'tool:psql' },
+      { id: pids[1]!, triggerPattern: 'tool:kubectl' },
+    ]);
+    writeConfigWithSessionSelection(workspaceDir, {
+      enabled: true, backend: 'local_lexical', maxDynamicItems: 1,
+    });
+    const observed: ActivePrinciplePromptResult[] = [];
+    async function dispatch(turnId: string, promptContent: string, recentToolNames: string[] = []) {
+      // A freshly created runtime must see the shared SQLite continuation row.
+      const runtime = createProductionHostRuntime({
+        hostKind: 'openclaw',
+        beforePromptBuild(event, prompt) {
+          observed.push(prompt);
+          return prompt.additionalContext
+            ? { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }
+            : { decision: 'allow', source: event.source };
+        },
+      });
+      await runtime.dispatch({
+        kind: 'before_prompt_build', source: 'openclaw:before_prompt_build', rawPayload: {},
+        context: { workspaceDir, sessionId: 'sess-native-rescore', turnId, promptContent, recentToolNames,
+          modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' } },
+      });
+      return observed.at(-1)!;
+    }
+
+    expect((await dispatch('r1', '执行检查', ['psql'])).principleIds).toEqual([pids[0]]);
+    expect((await dispatch('r1', '执行检查', ['kubectl'])).principleIds).toEqual([pids[1]]);
+    const next = await dispatch('r2', '继续');
+    expect(next.principleIds).toEqual([pids[1]]);
+    expect(next.tieredSelection?.inheritedContinuation).toBe(true);
+    expect((await dispatch('r2', '继续')).principleIds).toEqual([pids[1]]);
+    expect((await dispatch('r3', '继续')).principleIds).toEqual([pids[1]]);
+    expect((await dispatch('r4', '继续')).principleIds).toEqual([pids[1]]);
+    const fourth = await dispatch('r5', '继续');
+    expect(fourth.principleIds).toEqual([]);
+    expect(fourth.tieredSelection?.inheritedContinuation).toBe(false);
+  });
+
   it('validates SQLite trigger-pattern rows independently and still scores a valid sibling', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivationSet(workspaceDir, [
@@ -1169,13 +1215,17 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     expect(disabledObserved[0]!.activationIds).toEqual(baselineObserved[0]!.activationIds);
   });
 
-  it('honors alwaysOnPrincipleIds even when no scorer backend or model is configured', async () => {
+  it.each([
+    { label: 'no scorer or model', config: {} },
+    { label: 'Decisions endpoint missing', config: { backend: 'decisions' as const, model: 'test-model', apiKeyEnv: TEST_API_KEY_ENV } },
+    { label: 'Decisions key name missing', config: { backend: 'decisions' as const, model: 'test-model', endpoint: 'https://example.invalid/decisions' } },
+  ])('honors alwaysOnPrincipleIds with $label', async ({ config }) => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivations(workspaceDir, 6);
     const pinnedPid = pids[5]!;
 
-    // No backend and no model configured — only alwaysOnPrincipleIds.
     writeConfigWithSessionSelection(workspaceDir, {
+      ...config,
       alwaysOnPrincipleIds: [pinnedPid],
     });
 

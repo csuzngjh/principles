@@ -561,20 +561,18 @@ export class LexicalContinuationTracker {
     const existing = this.entries.get(key);
     const normalizedRunId = typeof input.runId === 'string' && input.runId.length > 0 ? input.runId : undefined;
 
-    if (normalizedRunId !== undefined && existing?.lastRunId === normalizedRunId) {
-      // Idempotent retry for the same (sessionKey, runId): refresh LRU without
-      // advancing continuationDepth a second time.
-      this.entries.delete(key);
-      this.entries.set(key, existing);
-      return;
-    }
-
+    const sameRun = normalizedRunId !== undefined && existing !== undefined && existing.lastRunId === normalizedRunId;
+    // Same-run re-scoring publishes the latest delivery, while the fixed
+    // pre-run snapshot remains the basis for idempotent retries.
+    const previousDynamicIds = sameRun ? existing.previousDynamicIds : existing?.lastDynamicIds ?? [];
+    const previousContinuationDepth = sameRun ? existing.previousContinuationDepth : existing?.continuationDepth ?? 0;
+    const nextDepth = Math.max(0, Math.trunc(input.nextContinuationDepth));
     const nextEntry: InternalContinuationEntry = {
       lastDynamicIds: [...input.dynamicActivationIds],
-      continuationDepth: Math.max(0, Math.trunc(input.nextContinuationDepth)),
+      continuationDepth: sameRun ? Math.min(nextDepth, previousContinuationDepth + 1) : nextDepth,
       ...(normalizedRunId !== undefined ? { lastRunId: normalizedRunId } : {}),
-      previousDynamicIds: existing ? existing.lastDynamicIds : [],
-      previousContinuationDepth: existing ? existing.continuationDepth : 0,
+      previousDynamicIds,
+      previousContinuationDepth,
     };
 
     if (this.entries.has(key)) {

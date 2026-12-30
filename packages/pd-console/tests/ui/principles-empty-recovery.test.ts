@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { setConsoleScopeMode, resetConsoleTargetState } from '../../src/ui/utils/console-target-store.js';
 import { PrinciplesPage } from '../../src/ui/pages/principles/PrinciplesPage.js';
 
 const api = vi.hoisted(() => ({
@@ -57,6 +58,27 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetConsoleTargetState();
+});
+
+it('retries the independent pin read without changing a principle or leaving the list', async () => {
+  setConsoleScopeMode('single');
+  api.fetchPrinciples.mockResolvedValue({
+    success: true,
+    data: { principles: [{ ...samplePrinciple, status: 'active', reviewStatus: 'approved' }] },
+  });
+  api.fetchAlwaysOnPins.mockResolvedValueOnce({ success: false, error: 'offline' })
+    .mockResolvedValue({ success: true, data: { alwaysOnPrincipleIds: [samplePrinciple.id], softLimit: 8 } });
+  await renderPrinciples();
+  const toggle = await screen.findByTestId(`principle-always-on-toggle-${samplePrinciple.id}`) as HTMLButtonElement;
+  const retry = await screen.findByTestId(`principle-always-on-retry-${samplePrinciple.id}`);
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.getAttribute('aria-pressed')).toBeNull();
+  await act(async () => { fireEvent.click(retry); });
+  expect(api.setPrincipleAlwaysOnPin).not.toHaveBeenCalled();
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByTestId(`principle-always-on-retry-${samplePrinciple.id}`)).toBeNull();
 });
 
 describe('PrinciplesPage empty and zero-result recovery (UX-06)', () => {

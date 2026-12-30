@@ -4,7 +4,8 @@
  *
  * Reads `config.sessionSelection` from `.pd/config.yaml` (and optional
  * `PD_SESSION_SELECTION_MODEL` env fallback):
- *   - Explicit `enabled: false` or no configured `model` → returns `undefined` (ordinary Native path).
+ *   - Explicit `enabled: false` → returns `undefined` (ordinary Native path).
+ *   - No usable scorer configuration → preserve always-on pin priority without starting a scorer.
  *   - Default ON when a `model` is configured (unless `enabled: false`) → returns a
  *     workspace-scoped coordinator (backed by SQLite cross-process cache by default) +
  *     model config for either `'local_llm'` (Ollama / OpenAI-compatible) or `'decisions'`.
@@ -106,28 +107,23 @@ export function resolveSessionSelectionFromConfig(
   // Default ON: only an explicit `enabled: false` disables session selection.
   if (cfg?.enabled === false) return undefined;
 
+  const pinOnly = cfg?.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
+    ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
+    : undefined;
+
   if (cfg?.backend === 'local_lexical') {
     return {
       backend: 'local_lexical',
       relevanceThreshold: cfg.relevanceThreshold ?? 0.14,
       passthroughMaxItems: cfg.passthroughMaxItems ?? 0,
       maxDynamicItems: cfg.maxDynamicItems ?? 5,
-      ...(cfg.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
-        ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
-        : {}),
+      ...pinOnly,
     };
   }
 
   const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
   const modelId = cfg?.model?.trim() || envModel;
-  if (!modelId) {
-    if (cfg?.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0) {
-      return {
-        alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds),
-      };
-    }
-    return undefined;
-  }
+  if (!modelId) return pinOnly;
 
   const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';
   const backend = cfg?.backend ?? (apiKeyEnv.length > 0 ? 'decisions' : 'local_llm');
@@ -136,9 +132,9 @@ export function resolveSessionSelectionFromConfig(
   const endpoint = rawEndpoint
     ? parseHttpEndpoint(rawEndpoint)
     : (backend === 'local_llm' ? resolveDefaultLocalLlmEndpoint() : undefined);
-  if (!endpoint) return undefined;
+  if (!endpoint) return pinOnly;
 
-  if (backend === 'decisions' && apiKeyEnv.length === 0) return undefined;
+  if (backend === 'decisions' && apiKeyEnv.length === 0) return pinOnly;
 
   const persistentCache = cfg?.persistentCache ?? true;
   const poolKey = hash(JSON.stringify([
@@ -170,9 +166,7 @@ export function resolveSessionSelectionFromConfig(
     coordinator,
     model,
     ...(cfg?.requestTimeoutMs !== undefined ? { requestTimeoutMs: cfg.requestTimeoutMs } : {}),
-    ...(cfg?.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
-      ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
-      : {}),
+    ...pinOnly,
     ...(cfg?.relevanceThreshold !== undefined ? { relevanceThreshold: cfg.relevanceThreshold } : {}),
     ...(cfg?.passthroughMaxItems !== undefined ? { passthroughMaxItems: cfg.passthroughMaxItems } : {}),
   };

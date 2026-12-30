@@ -3,17 +3,17 @@ import { fetchAlwaysOnPins, setPrincipleAlwaysOnPin, type AlwaysOnPinsViewData }
 import { useConsoleTargetState } from '../../utils/console-target-store.js';
 import type { TargetAddress } from '../../utils/console-target.js';
 
-type View = { ids: ReadonlySet<string> | null; limit: number; busy: boolean };
+type View = { ids: ReadonlySet<string> | null; limit: number; busy: boolean; failed: boolean };
 type Entry = { view: View; listeners: Set<() => void>; epoch: number; started: boolean; reading: boolean };
 const entries = new Map<string, Entry>();
 const empty = new Set<string>();
-const initial: View = { ids: null, limit: 8, busy: false };
+const initial: View = { ids: null, limit: 8, busy: false, failed: false };
 function publish(e: Entry, view: View) {
   e.view = view;
   for (const listen of e.listeners) listen();
 }
 function display(e: Entry, data: AlwaysOnPinsViewData) {
-  publish(e, { ids: new Set(data.alwaysOnPrincipleIds), limit: data.softLimit, busy: false });
+  publish(e, { ids: new Set(data.alwaysOnPrincipleIds), limit: data.softLimit, busy: false, failed: false });
 }
 async function read(e: Entry, target: TargetAddress | null) {
   if (e.view.busy || e.reading) return;
@@ -23,8 +23,10 @@ async function read(e: Entry, target: TargetAddress | null) {
   publish(e, initial);
   try {
     const res = await fetchAlwaysOnPins(target);
-    if (epoch === e.epoch && res.success && res.data) display(e, res.data);
-  } catch { /* Reading principles is still available when the pin state is unknown. */ }
+    if (epoch !== e.epoch) return;
+    if (res.success && res.data) display(e, res.data);
+    else publish(e, { ...initial, failed: true });
+  } catch { if (epoch === e.epoch) publish(e, { ...initial, failed: true }); }
   finally { if (epoch === e.epoch) e.reading = false; }
 }
 
@@ -86,5 +88,6 @@ export function useAlwaysOnPins(refreshToken: unknown, rowTarget?: TargetAddress
     }
   }
   return { pinnedIds: state.ids ?? empty, pinSoftLimit: state.limit,
-    pinReady: state.ids !== null, pinBusy: state.busy, togglePin };
+    pinReady: state.ids !== null, pinBusy: state.busy, pinReadFailed: state.failed,
+    retryPinRead: () => { if (enabled && entry.view.failed) void read(entry, target); }, togglePin };
 }
