@@ -162,6 +162,7 @@ export interface BackfillRunResult {
   readonly eligibleCount: number;
   readonly skippedCount: number;
   readonly updatedCount: number;
+  readonly conflictCount: number;
   readonly failedCount: number;
   readonly snapshotPath?: string;
   readonly items: readonly BackfillItemPreview[];
@@ -178,6 +179,7 @@ export interface RollbackResult {
   readonly ok: boolean;
   readonly restoredCount: number;
   readonly missingIds: readonly string[];
+  readonly skippedModifiedIds: readonly string[];
   readonly snapshotPath: string;
 }
 
@@ -689,28 +691,46 @@ export async function runTriggerPatternBackfill(
 
     let snapshotPath: string | undefined;
     let updatedCount = 0;
+    let conflictCount = 0;
+    const warnings = [...generation.warnings];
     if (apply && updates.length > 0) {
       const nowDate = (options.now ?? (() => new Date()))();
-      const snapshot: BackfillSnapshot = {
-        workspaceDir: path.resolve(options.workspaceDir),
-        createdAt: nowDate.toISOString(),
-        entries: updates,
-      };
-      snapshotPath = writeSnapshotAtomic(options.workspaceDir, snapshot);
-      const updateStmt = db.prepare('UPDATE principles SET trigger_pattern = ? WHERE id = ?');
-      const applyTransaction = db.transaction((entries: readonly BackfillSnapshotEntry[]): number => {
-        let count = 0;
+      const updateStmt = db.prepare(
+        'UPDATE principles SET trigger_pattern = ? WHERE id = ? AND trigger_pattern IS ?',
+      );
+      const applyTransaction = db.transaction((entries: readonly BackfillSnapshotEntry[]) => {
+        const appliedEntries: BackfillSnapshotEntry[] = [];
+        const conflictedIds: string[] = [];
         for (const entry of entries) {
-          const info = updateStmt.run(entry.newTriggerPattern, entry.id);
-          count += info.changes;
+          const info = updateStmt.run(entry.newTriggerPattern, entry.id, entry.oldTriggerPattern);
+          if (info.changes > 0) {
+            appliedEntries.push(entry);
+          } else {
+            conflictedIds.push(entry.id);
+          }
         }
-        return count;
+        return { appliedEntries, conflictedIds };
       });
-      updatedCount = applyTransaction(updates);
+      const outcome = applyTransaction(updates);
+      updatedCount = outcome.appliedEntries.length;
+      conflictCount = outcome.conflictedIds.length;
+      for (const conflictedId of outcome.conflictedIds) {
+        warnings.push(
+          `trigger_pattern_concurrent_edit_skipped: id=${conflictedId}; nextAction=re-run backfill after inspecting manual edit`,
+        );
+      }
+      if (outcome.appliedEntries.length > 0) {
+        const snapshot: BackfillSnapshot = {
+          workspaceDir: path.resolve(options.workspaceDir),
+          createdAt: nowDate.toISOString(),
+          entries: outcome.appliedEntries,
+        };
+        snapshotPath = writeSnapshotAtomic(options.workspaceDir, snapshot);
+      }
     }
 
     const failedCount = generation.failures.length;
-    const partialFailure = failedCount > 0;
+    const partialFailure = failedCount > 0 || conflictCount > 0;
     return {
       ok: !partialFailure,
       mode: apply ? 'apply' : 'dry-run',
@@ -719,11 +739,12 @@ export async function runTriggerPatternBackfill(
       eligibleCount: eligible.length,
       skippedCount: activePrinciples.length - eligible.length,
       updatedCount,
+      conflictCount,
       failedCount,
       ...(snapshotPath !== undefined ? { snapshotPath } : {}),
       items,
       failures: generation.failures,
-      warnings: generation.warnings,
+      warnings,
     };
   } finally {
     db.close();
@@ -776,25 +797,41 @@ export function rollbackTriggerPatternBackfill(options: RollbackOptions): Rollba
 
   const db = new Database(stateDbPath, { readonly: false, fileMustExist: true });
   try {
-    const updateStmt = db.prepare('UPDATE principles SET trigger_pattern = ? WHERE id = ?');
+    const selectStmt = db.prepare('SELECT trigger_pattern FROM principles WHERE id = ?');
+    const updateStmt = db.prepare(
+      'UPDATE principles SET trigger_pattern = ? WHERE id = ? AND trigger_pattern IS ?',
+    );
     const rollbackTx = db.transaction((entries: readonly BackfillSnapshotEntry[]) => {
       let restoredCount = 0;
       const missingIds: string[] = [];
+      const skippedModifiedIds: string[] = [];
       for (const entry of entries) {
-        const info = updateStmt.run(entry.oldTriggerPattern, entry.id);
+        const currentRow = selectStmt.get(entry.id) as { trigger_pattern?: unknown } | undefined;
+        if (!currentRow) {
+          missingIds.push(entry.id);
+          continue;
+        }
+        const currentPattern = typeof currentRow.trigger_pattern === 'string' ? currentRow.trigger_pattern : null;
+        if (currentPattern !== entry.newTriggerPattern) {
+          // Preserve subsequent manual edits instead of overwriting them on rollback.
+          skippedModifiedIds.push(entry.id);
+          continue;
+        }
+        const info = updateStmt.run(entry.oldTriggerPattern, entry.id, entry.newTriggerPattern);
         if (info.changes > 0) {
           restoredCount += info.changes;
         } else {
-          missingIds.push(entry.id);
+          skippedModifiedIds.push(entry.id);
         }
       }
-      return { restoredCount, missingIds };
+      return { restoredCount, missingIds, skippedModifiedIds };
     });
     const outcome = rollbackTx(snapshot.entries);
     return {
-      ok: outcome.missingIds.length === 0,
+      ok: outcome.missingIds.length === 0 && outcome.skippedModifiedIds.length === 0,
       restoredCount: outcome.restoredCount,
       missingIds: outcome.missingIds,
+      skippedModifiedIds: outcome.skippedModifiedIds,
       snapshotPath,
     };
   } finally {

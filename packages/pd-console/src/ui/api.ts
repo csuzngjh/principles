@@ -612,6 +612,22 @@ async function updateOutputLanguage(outputLanguage: string): Promise<ApiResponse
 
 // ── Session Selection Always-On Pins (SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3) ──
 
+type AlwaysOnPinsListener = (data: AlwaysOnPinsViewData) => void;
+const alwaysOnPinsListeners = new Set<AlwaysOnPinsListener>();
+
+export function subscribeAlwaysOnPinsChanged(listener: AlwaysOnPinsListener): () => void {
+  alwaysOnPinsListeners.add(listener);
+  return () => {
+    alwaysOnPinsListeners.delete(listener);
+  };
+}
+
+function notifyAlwaysOnPinsChanged(data: AlwaysOnPinsViewData): void {
+  for (const listener of alwaysOnPinsListeners) {
+    listener(data);
+  }
+}
+
 export async function fetchAlwaysOnPins(): Promise<ApiResponse<AlwaysOnPinsViewData>> {
   return request<AlwaysOnPinsViewData>(
     '/api/config/session-selection/always-on',
@@ -624,7 +640,7 @@ export async function setPrincipleAlwaysOnPin(
   principleId: string,
   pinned: boolean,
 ): Promise<ApiResponse<AlwaysOnPinMutationData>> {
-  return request<AlwaysOnPinMutationData>(
+  const res = await request<AlwaysOnPinMutationData>(
     `/api/config/session-selection/always-on/${encodeURIComponent(principleId)}`,
     {
       method: 'PUT',
@@ -632,6 +648,13 @@ export async function setPrincipleAlwaysOnPin(
     },
     validateAlwaysOnPinMutation,
   );
+  if (res.success && res.data) {
+    notifyAlwaysOnPinsChanged({
+      alwaysOnPrincipleIds: res.data.alwaysOnPrincipleIds,
+      softLimit: res.data.softLimit,
+    });
+  }
+  return res;
 }
 
 export type { AlwaysOnPinsViewData, AlwaysOnPinMutationData };

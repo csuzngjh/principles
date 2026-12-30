@@ -20,6 +20,7 @@ import {
   disableActivation,
   fetchAlwaysOnPins,
   setPrincipleAlwaysOnPin,
+  subscribeAlwaysOnPinsChanged,
 } from "../../api.js";
 import { ApprovalSubjectReading } from "../focus/ApprovalSubjectReading.js";
 import type { PrincipleReceiptsData, EvidenceAuditData } from "../../api.js";
@@ -320,8 +321,14 @@ export function PrincipleDetailPage() {
       .catch(() => {
         // fail-open: never block detail view if always-on pins cannot load
       });
+    const unsubscribe = subscribeAlwaysOnPinsChanged(({ alwaysOnPrincipleIds, softLimit }) => {
+      if (cancelled) return;
+      setPinnedIds(new Set(alwaysOnPrincipleIds));
+      setPinSoftLimit(softLimit);
+    });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [id]);
 

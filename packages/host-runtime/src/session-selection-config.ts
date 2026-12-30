@@ -120,7 +120,14 @@ export function resolveSessionSelectionFromConfig(
 
   const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
   const modelId = cfg?.model?.trim() || envModel;
-  if (!modelId) return undefined;
+  if (!modelId) {
+    if (cfg?.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0) {
+      return {
+        alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds),
+      };
+    }
+    return undefined;
+  }
 
   const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';
   const backend = cfg?.backend ?? (apiKeyEnv.length > 0 ? 'decisions' : 'local_llm');

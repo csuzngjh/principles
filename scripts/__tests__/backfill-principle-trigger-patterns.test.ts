@@ -322,4 +322,61 @@ describe('backfill-principle-trigger-patterns', () => {
     expect(after.principles.find((p) => p.id === 'p-ok')?.trigger_pattern).toBe('kw:vitest,单测,回归,regression');
     expect(after.principles.find((p) => p.id === 'p-fail')?.trigger_pattern).toBeNull();
   });
+
+  it('skips concurrent edits during --apply and preserves manual edits during --rollback', async () => {
+    const ws = createTempWorkspace();
+    const dbPath = seedStateDb(ws, [
+      { id: 'p-race', version: 1, text: '先跑测试', triggerPattern: null },
+      { id: 'p-clean', version: 1, text: '先查日志', triggerPattern: null },
+    ]);
+
+    const mockGen = vi.fn(async (p: PrincipleRecord): Promise<string[]> => {
+      if (p.id === 'p-race') {
+        // Simulate a concurrent manual edit while LLM generation is in flight.
+        const db = new Database(dbPath, { readonly: false });
+        try {
+          db.prepare('UPDATE principles SET trigger_pattern = ? WHERE id = ?').run('kw:manual,edit', 'p-race');
+        } finally {
+          db.close();
+        }
+        return ['vitest', '单测', '回归', 'regression'];
+      }
+      return ['trace', '日志', '排查', 'diagnostics'];
+    });
+
+    const applyResult = await runTriggerPatternBackfill({
+      workspaceDir: ws,
+      apply: true,
+      maxConcurrency: 1,
+      dfThreshold: 0.5,
+      generateKeywords: mockGen,
+    });
+
+    expect(applyResult.ok).toBe(false);
+    expect(applyResult.partialFailure).toBe(true);
+    expect(applyResult.conflictCount).toBe(1);
+    expect(applyResult.updatedCount).toBe(1);
+
+    const afterApply = readDbSnapshot(dbPath);
+    // Concurrent edit must NOT be overwritten.
+    expect(afterApply.principles.find((p) => p.id === 'p-race')?.trigger_pattern).toBe('kw:manual,edit');
+    expect(afterApply.principles.find((p) => p.id === 'p-clean')?.trigger_pattern).toBe('kw:trace,日志,排查,diagnostics');
+
+    // Now manually edit p-clean after backfill; rollback must preserve the manual edit.
+    const db = new Database(dbPath, { readonly: false });
+    try {
+      db.prepare('UPDATE principles SET trigger_pattern = ? WHERE id = ?').run('kw:owner,custom', 'p-clean');
+    } finally {
+      db.close();
+    }
+
+    const rollbackResult = rollbackTriggerPatternBackfill({
+      workspaceDir: ws,
+      snapshotPath: applyResult.snapshotPath ?? '',
+    });
+    expect(rollbackResult.ok).toBe(false);
+    expect(rollbackResult.restoredCount).toBe(0);
+    expect(rollbackResult.skippedModifiedIds).toEqual(['p-clean']);
+    expect(readDbSnapshot(dbPath).principles.find((p) => p.id === 'p-clean')?.trigger_pattern).toBe('kw:owner,custom');
+  });
 });

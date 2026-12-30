@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ActivatedPrinciple } from '@principles/core/runtime';
+import { selectPromptDirectivesByTier, type ActivatedPrinciple } from '@principles/core/runtime';
 import {
   DEFAULT_LEXICAL_SCORING_CONFIG,
   LexicalContinuationTracker,
@@ -366,5 +369,83 @@ describe('scorePrinciplesLexically', () => {
     const p99At500 = measureP99(buildSyntheticCorpus(500), 'check term_3_0 term_3_1 domain_3 rollback safety latency');
     expect(p99At33).toBeLessThan(5);
     expect(p99At500).toBeLessThan(5);
+  });
+
+  it('enforces maxDynamicItems even when relevanceThreshold is 0', () => {
+    const corpus = Array.from({ length: 8 }, (_, i) => makePrinciple(i + 1, {
+      text: `alpha beta shared rule ${i + 1}`,
+      triggerPattern: 'kw:alpha,beta',
+    }));
+    const result = scorePrinciplesLexically({
+      currentInstruction: 'alpha beta',
+      candidates: corpus,
+    }, {
+      relevanceThreshold: 0,
+      maxDynamicItems: 3,
+    });
+    expect(result.scores.size).toBe(3);
+    const tiered = selectPromptDirectivesByTier({
+      candidates: corpus,
+      budgetChars: 10000,
+      baseChars: 50,
+      blockCharsByActivationId: new Map(corpus.map((p) => [p.activationId, 50])),
+      relevanceScores: result.scores,
+      relevanceThreshold: 0,
+      alwaysOnPrincipleIds: new Set(),
+      passthroughMaxItems: 0,
+    });
+    expect(tiered.included).toHaveLength(3);
+    expect(tiered.withheld.every((w) => w.reason === 'unscored_while_scored_active')).toBe(true);
+  });
+
+  it('scales short-continuation inherit score above an elevated relevanceThreshold', () => {
+    const corpus = [
+      makePrinciple(1, { text: 'database migration safety rule', triggerPattern: 'kw:migration' }),
+      makePrinciple(2, { text: 'unrelated styling rule', triggerPattern: 'kw:css' }),
+    ];
+    const result = scorePrinciplesLexically({
+      currentInstruction: '继续',
+      candidates: corpus,
+      previousDynamicActivationIds: ['act-1'],
+      consecutiveContinuationDepth: 0,
+    }, {
+      relevanceThreshold: 0.4,
+    });
+    expect(result.inheritedContinuation).toBe(true);
+    expect(result.scores.get('act-1')).toBeGreaterThanOrEqual(0.4);
+    const tiered = selectPromptDirectivesByTier({
+      candidates: corpus,
+      budgetChars: 10000,
+      baseChars: 50,
+      blockCharsByActivationId: new Map(corpus.map((p) => [p.activationId, 50])),
+      relevanceScores: result.scores,
+      relevanceThreshold: 0.4,
+      alwaysOnPrincipleIds: new Set(),
+      passthroughMaxItems: 0,
+    });
+    expect(tiered.included.map((p) => p.activationId)).toEqual(['act-1']);
+  });
+
+  it('persists LexicalContinuationTracker state to .pd/ across separate tracker instances (cross-process CLI turns)', () => {
+    const tmpWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-lexical-cont-'));
+    try {
+      fs.mkdirSync(path.join(tmpWorkspace, '.pd'), { recursive: true });
+      const process1 = new LexicalContinuationTracker();
+      process1.record({
+        workspaceDir: tmpWorkspace,
+        sessionId: 'codex-session-1',
+        runId: 'turn-1',
+        dynamicActivationIds: ['act-1', 'act-3'],
+        nextContinuationDepth: 0,
+      });
+
+      const process2 = new LexicalContinuationTracker();
+      const restored = process2.get(tmpWorkspace, 'codex-session-1', 'turn-2');
+      expect(restored).toBeDefined();
+      expect(restored?.lastDynamicIds).toEqual(['act-1', 'act-3']);
+      expect(restored?.continuationDepth).toBe(0);
+    } finally {
+      fs.rmSync(tmpWorkspace, { recursive: true, force: true });
+    }
   });
 });

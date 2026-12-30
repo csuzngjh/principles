@@ -328,28 +328,30 @@ export async function readPromptActivationCandidates(input: {
     }
 
     if (input.includeTriggerPatterns === true && principles.length > 0) {
-      const uniquePrincipleIds = [...new Set(principles.map((p) => p.principleId).filter((id) => id.trim().length > 0))];
-      if (uniquePrincipleIds.length > 0) {
+      const uniqueLowerIds = [
+        ...new Set(principles.map((p) => p.principleId.trim().toLowerCase()).filter((id) => id.length > 0)),
+      ];
+      if (uniqueLowerIds.length > 0) {
         try {
-          const triggerPatternById = new Map<string, string>();
+          const triggerPatternByLowerId = new Map<string, string>();
           const db = connection.getDb();
           const chunkSize = 500;
-          for (let offset = 0; offset < uniquePrincipleIds.length; offset += chunkSize) {
-            const chunk = uniquePrincipleIds.slice(offset, offset + chunkSize);
+          for (let offset = 0; offset < uniqueLowerIds.length; offset += chunkSize) {
+            const chunk = uniqueLowerIds.slice(offset, offset + chunkSize);
             const placeholders = chunk.map(() => '?').join(', ');
             const rows = db
-              .prepare(`SELECT id, trigger_pattern FROM principles WHERE id IN (${placeholders})`)
+              .prepare(`SELECT id, trigger_pattern FROM principles WHERE lower(id) IN (${placeholders})`)
               .all(...chunk) as Record<string, unknown>[];
             for (const row of rows) {
-              const id = typeof row.id === 'string' ? row.id : undefined;
+              const id = typeof row.id === 'string' ? row.id.trim().toLowerCase() : '';
               const triggerPattern = typeof row.trigger_pattern === 'string' ? row.trigger_pattern.trim() : '';
               if (id && triggerPattern.length > 0) {
-                triggerPatternById.set(id, triggerPattern);
+                triggerPatternByLowerId.set(id, triggerPattern);
               }
             }
           }
           for (const principle of principles) {
-            const triggerPattern = triggerPatternById.get(principle.principleId);
+            const triggerPattern = triggerPatternByLowerId.get(principle.principleId.trim().toLowerCase());
             if (triggerPattern !== undefined) {
               principle.triggerPattern = triggerPattern;
             }
@@ -789,7 +791,8 @@ export async function buildActivePrinciplePromptContext(input: {
   if (requestedSessionSelection !== undefined && ss === undefined) {
     sessionSelectionWarnings.push('session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id');
   }
-  if (ss && principles.length > 0 && (ss.backend === 'local_lexical' || ss.coordinator !== undefined)) {
+  const hasAlwaysOnPins = ss?.alwaysOnPrincipleIds !== undefined && ss.alwaysOnPrincipleIds.size > 0;
+  if (ss && principles.length > 0 && (ss.backend === 'local_lexical' || ss.coordinator !== undefined || hasAlwaysOnPins)) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
     const blockCharsByActivationId = new Map(
@@ -880,11 +883,27 @@ export async function buildActivePrinciplePromptContext(input: {
           withheld: tieredPlan.withheld,
         };
       }
+    } else if (ss.coordinator === undefined) {
+      // Always-on pins without a configured scorer backend: pack pinned principles
+      // first via selectPromptDirectivesByTier, then fill remaining budget in native scan order.
+      tieredPlan = selectPromptDirectivesByTier({
+        candidates: nativeScanOrder,
+        budgetChars,
+        baseChars,
+        blockCharsByActivationId,
+        ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+      });
+      receipt = {
+        mode: tieredPlan.mode,
+        cacheLookup: 'cold_start',
+        refreshScheduled: false,
+        refreshReason: 'always_on_only',
+        alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+        alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+        withheld: tieredPlan.withheld,
+      };
     } else {
       const { coordinator } = ss;
-      if (coordinator === undefined) {
-        throw new Error('sessionSelection.coordinator is required for non-local_lexical backend');
-      }
       const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
       const lookup = ss.transientInput === true ? { hit: false as const, reason: 'transient_input' as const } : coordinator.getCachedScoresForTurn({
         workspaceDir: input.workspaceDir,

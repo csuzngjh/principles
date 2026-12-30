@@ -12,6 +12,7 @@ import {
   fetchOwnerDecisionLibrary,
   fetchAlwaysOnPins,
   setPrincipleAlwaysOnPin,
+  subscribeAlwaysOnPinsChanged,
 } from "../../api.js";
 import type {
   ApprovalGroup,
@@ -205,8 +206,14 @@ export function PrinciplesPage() {
       .catch(() => {
         // fail-open: never block principle list display if always-on pins cannot load
       });
+    const unsubscribe = subscribeAlwaysOnPinsChanged(({ alwaysOnPrincipleIds, softLimit }) => {
+      if (cancelled) return;
+      setPinnedIds(new Set(alwaysOnPrincipleIds));
+      setPinSoftLimit(softLimit);
+    });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [refreshVersion]);
 

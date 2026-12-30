@@ -1103,4 +1103,39 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     expect(disabledObserved[0]!.additionalContext).toBe(baselineObserved[0]!.additionalContext);
     expect(disabledObserved[0]!.activationIds).toEqual(baselineObserved[0]!.activationIds);
   });
+
+  it('honors alwaysOnPrincipleIds even when no scorer backend or model is configured', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivations(workspaceDir, 6);
+    const pinnedPid = pids[5]!;
+
+    // No backend and no model configured — only alwaysOnPrincipleIds.
+    writeConfigWithSessionSelection(workspaceDir, {
+      alwaysOnPrincipleIds: [pinnedPid],
+    });
+
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      beforePromptBuild: captureInto(observed),
+    });
+
+    // Tight budget that only fits 2 principles so the 6th principle would be dropped without always-on protection.
+    await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-always-on-only',
+        turnId: 'turn-1',
+        promptContent: 'run a task',
+        modelContext: { contextTokenBudget: 400, contextWindowSource: 'model' },
+      },
+    });
+
+    expect(observed).toHaveLength(1);
+    expect(observed[0]!.tieredSelection?.refreshReason).toBe('always_on_only');
+    expect(observed[0]!.principleIds).toContain(pinnedPid);
+  });
 });

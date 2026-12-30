@@ -5,6 +5,8 @@
  * `isShortContinuation` from `session-async-principle-selection.ts` so there is
  * a single source of truth for short-continuation detection.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ActivatedPrinciple } from '@principles/core/runtime';
 import { isShortContinuation } from './session-async-principle-selection.js';
 
@@ -354,12 +356,20 @@ function applyContinuationFallback(
       .map((principle) => principle.activationId),
   );
   const seen = new Set<string>();
+  const baseInheritScore = Math.max(
+    cfg.continuationInheritScore,
+    Math.min(1, cfg.relevanceThreshold + 0.01),
+  );
   let rank = 0;
   for (const id of previousIds) {
     if (rank >= cfg.continuationInheritMax) break;
     if (!eligibleIds.has(id) || seen.has(id)) continue;
     seen.add(id);
-    scores.set(id, clamp01(cfg.continuationInheritScore - 0.001 * rank));
+    const inheritedScore = Math.max(
+      cfg.relevanceThreshold,
+      clamp01(baseInheritScore - 0.001 * rank),
+    );
+    scores.set(id, inheritedScore);
     rank += 1;
   }
 
@@ -439,7 +449,15 @@ export function scorePrinciplesLexically(
       situationalScored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
       for (let i = cap; i < situationalScored.length; i += 1) {
         const dropped = situationalScored[i];
-        if (dropped) scores.set(dropped.activationId, 0);
+        if (!dropped) continue;
+        // When relevanceThreshold === 0, score 0 still passes `score >= 0` in
+        // selectPromptDirectivesByTier; delete the entry so the cap is strictly
+        // enforced as `unscored_while_scored_active`.
+        if (cfg.relevanceThreshold === 0) {
+          scores.delete(dropped.activationId);
+        } else {
+          scores.set(dropped.activationId, 0);
+        }
       }
     }
   } else {
@@ -472,13 +490,38 @@ export interface RecordLexicalContinuationInput {
 
 export const DEFAULT_MAX_CONTINUATION_SESSIONS = 128;
 
+const CONTINUATION_STATE_FILENAME = 'lexical-continuation-state.json';
+
+function parsePersistedEntry(raw: unknown): InternalContinuationEntry | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const toStringList = (val: unknown): string[] =>
+    Array.isArray(val) ? val.filter((item): item is string => typeof item === 'string' && item.length > 0) : [];
+  const depth = typeof obj.continuationDepth === 'number' && Number.isFinite(obj.continuationDepth)
+    ? Math.max(0, Math.trunc(obj.continuationDepth))
+    : 0;
+  const prevDepth = typeof obj.previousContinuationDepth === 'number' && Number.isFinite(obj.previousContinuationDepth)
+    ? Math.max(0, Math.trunc(obj.previousContinuationDepth))
+    : 0;
+  const lastRunId = typeof obj.lastRunId === 'string' && obj.lastRunId.length > 0 ? obj.lastRunId : undefined;
+  return {
+    lastDynamicIds: toStringList(obj.lastDynamicIds),
+    continuationDepth: depth,
+    ...(lastRunId !== undefined ? { lastRunId } : {}),
+    previousDynamicIds: toStringList(obj.previousDynamicIds),
+    previousContinuationDepth: prevDepth,
+  };
+}
+
 /**
- * Bounded LRU in-memory tracker for short-continuation protection.
- * Idempotent per `(sessionKey, runId)` so retrying the same run never
- * double-increments `continuationDepth`.
+ * Bounded LRU tracker for short-continuation protection with fail-open disk
+ * persistence under `<workspace>/.pd/lexical-continuation-state.json` so
+ * short-lived CLI hosts (Codex / WorkBuddy) preserve previous-turn state
+ * across processes. Idempotent per `(sessionKey, runId)`.
  */
 export class LexicalContinuationTracker {
   private readonly entries = new Map<string, InternalContinuationEntry>();
+  private readonly hydratedWorkspaces = new Set<string>();
   private readonly maxSessions: number;
 
   constructor(maxSessions: number = DEFAULT_MAX_CONTINUATION_SESSIONS) {
@@ -489,6 +532,59 @@ export class LexicalContinuationTracker {
     return `${workspaceDir}\0${sessionId}`;
   }
 
+  private static stateFilePath(workspaceDir: string): string {
+    return path.join(workspaceDir, '.pd', CONTINUATION_STATE_FILENAME);
+  }
+
+  private hydrateWorkspaceFromDisk(workspaceDir: string): void {
+    if (this.hydratedWorkspaces.has(workspaceDir)) return;
+    this.hydratedWorkspaces.add(workspaceDir);
+    try {
+      const filePath = LexicalContinuationTracker.stateFilePath(workspaceDir);
+      if (!fs.existsSync(filePath)) return;
+      const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const { sessions } = parsed as Record<string, unknown>;
+      if (sessions === null || typeof sessions !== 'object' || Array.isArray(sessions)) return;
+      for (const [sessionId, rawEntry] of Object.entries(sessions as Record<string, unknown>)) {
+        if (!sessionId) continue;
+        const entry = parsePersistedEntry(rawEntry);
+        if (!entry) continue;
+        const key = LexicalContinuationTracker.makeSessionKey(workspaceDir, sessionId);
+        if (!this.entries.has(key)) {
+          this.entries.set(key, entry);
+        }
+      }
+      while (this.entries.size > this.maxSessions) {
+        const oldestKey = this.entries.keys().next().value;
+        if (typeof oldestKey !== 'string') break;
+        this.entries.delete(oldestKey);
+      }
+    } catch {
+      // Fail-open: corrupt or unreadable continuation cache never blocks prompt assembly.
+    }
+  }
+
+  private persistWorkspaceToDisk(workspaceDir: string): void {
+    try {
+      const pdDir = path.join(workspaceDir, '.pd');
+      if (!fs.existsSync(pdDir)) return;
+      const prefix = `${workspaceDir}\0`;
+      const sessions: Record<string, InternalContinuationEntry> = {};
+      for (const [key, entry] of this.entries) {
+        if (!key.startsWith(prefix)) continue;
+        const sessionId = key.slice(prefix.length);
+        if (sessionId) sessions[sessionId] = entry;
+      }
+      const filePath = path.join(pdDir, CONTINUATION_STATE_FILENAME);
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, sessions }), 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch {
+      // Fail-open: disk persistence errors never disrupt hot-path prompt assembly.
+    }
+  }
+
   /**
    * Returns the prior state to feed into `scorePrinciplesLexically`.
    * When `runId` matches the last recorded run for this session, returns the
@@ -496,6 +592,9 @@ export class LexicalContinuationTracker {
    */
   get(workspaceDir: string, sessionId: string, runId?: string): LexicalContinuationState | undefined {
     const key = LexicalContinuationTracker.makeSessionKey(workspaceDir, sessionId);
+    if (!this.entries.has(key)) {
+      this.hydrateWorkspaceFromDisk(workspaceDir);
+    }
     const existing = this.entries.get(key);
     if (!existing) return undefined;
     this.entries.delete(key);
@@ -515,6 +614,7 @@ export class LexicalContinuationTracker {
   }
 
   record(input: RecordLexicalContinuationInput): void {
+    this.hydrateWorkspaceFromDisk(input.workspaceDir);
     const key = LexicalContinuationTracker.makeSessionKey(input.workspaceDir, input.sessionId);
     const existing = this.entries.get(key);
     const normalizedRunId = typeof input.runId === 'string' && input.runId.length > 0 ? input.runId : undefined;
@@ -544,6 +644,7 @@ export class LexicalContinuationTracker {
       if (typeof oldestKey !== 'string') break;
       this.entries.delete(oldestKey);
     }
+    this.persistWorkspaceToDisk(input.workspaceDir);
   }
 
   get size(): number {
@@ -552,6 +653,7 @@ export class LexicalContinuationTracker {
 
   clear(): void {
     this.entries.clear();
+    this.hydratedWorkspaces.clear();
   }
 }
 
