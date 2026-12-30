@@ -6,14 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 describe('supported Codex version guard (ADR-0020 §11.2 baseline; PRI-953 → 0.162.1; 2026-11-13 → 0.167.0)', () => {
-  it('accepts only the probed desktop builds above the contiguous baseline', () => {
+  it('accepts only the probed builds above the contiguous baseline', () => {
     expect(classifyCodexVersion('0.178.0-alpha.5').status).toBe('supported');
     expect(classifyCodexVersion('0.179.0-alpha.5.1').status).toBe('supported');
     // Desktop probe 2026-12-28 (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.2):
     // both installed 0.180 builds decode with the 0.178 governance shapes.
     expect(classifyCodexVersion('0.180.0-alpha.5')).toEqual({ status: 'supported' });
     expect(classifyCodexVersion('0.180.0-alpha.5.1')).toEqual({ status: 'supported' });
-    for (const version of ['0.179.0-alpha.5.2', '0.178.0-alpha.6', '0.178.0', '0.179.0', '0.180.0-alpha.5.2', '0.180.0-alpha.6', '0.180.0', '0.181.0-alpha.1']) {
+    expect(classifyCodexVersion('0.180.0')).toEqual({ status: 'supported' });
+    for (const version of ['0.179.0-alpha.5.2', '0.178.0-alpha.6', '0.178.0', '0.179.0', '0.180.0-alpha.5.2', '0.180.0-alpha.6', '0.180.1', '0.181.0-alpha.1']) {
       // An unprobed neighbour stays refused: listing a build is never a range.
       expect(classifyCodexVersion(version).status, version).toBe('unverified_above');
     }
