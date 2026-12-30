@@ -14,10 +14,4 @@ export type { HistoryRow } from './rule-expression.js';
 export {
   SPIRAL_RISK_DEFAULTS,
   computeSessionSpiralRisk,
-  type SpiralRiskActivitySample,
-  type SpiralRiskConfig,
-  type SpiralRiskDiagnostics,
-  type SpiralRiskInput,
-  type SpiralRiskResult,
-  type SpiralRiskUnknown,
 } from './spiral-risk.js';

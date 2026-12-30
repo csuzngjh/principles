@@ -3,6 +3,31 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "SPIRAL_RISK_DEFAULTS",
+      "kind": "value",
+      "addedIn": "SPEC-PD-SYMBOLIC-DECISION-LAYER-001",
+      "expiresAt": "2027-12-30",
+      "consumers": [
+        "packages/host-runtime/src/spiral-brake-evaluator.ts"
+      ],
+      "whyNotInternal": "The host-runtime spiral brake evaluator needs the exact canonical default risk threshold and cooldown call count owned by principles-core so config defaults never drift.",
+      "alternativeConsidered": "Duplicating the numeric defaults in host-runtime would risk divergence from the core spiral risk formula and config specification."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-facts",
+      "symbol": "computeSessionSpiralRisk",
+      "kind": "value",
+      "addedIn": "SPEC-PD-SYMBOLIC-DECISION-LAYER-001",
+      "expiresAt": "2027-12-30",
+      "consumers": [
+        "packages/host-runtime/src/fact-assembler.ts",
+        "packages/host-runtime/src/spiral-brake-evaluator.ts"
+      ],
+      "whyNotInternal": "Both host-runtime Fact_Assembler and the built-in spiral brake evaluator must run the single canonical pure symbolic spiral-risk computation maintained in principles-core.",
+      "alternativeConsidered": "Re-implementing the 43% failure-rate phase-transition formula in host-runtime would create two divergent definitions of session.spiralRiskScore."
+    },
+    {
       "entry": "./runtime/forward-observation-scope",
       "symbol": "localObservationPause",
       "kind": "value",
