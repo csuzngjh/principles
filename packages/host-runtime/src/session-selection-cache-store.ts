@@ -329,16 +329,29 @@ export function createSqliteSessionSelectionCacheStore(
 }
 
 /** Disposable per-host continuity: only selected IDs/depth, no prompt or transcript. */
-export function readLexicalSelection(workspace: string, host: string, session: string, run: string) {
-  const dbPath = resolveSessionSelectionCacheDbPath(workspace);
+export interface LexicalSelectionKey {
+  readonly workspaceDir: string;
+  readonly hostKind: string;
+  readonly sessionId: string;
+  readonly runId: string;
+}
+
+export interface LexicalSelectionWriteInput extends LexicalSelectionKey {
+  readonly ids: readonly string[];
+  readonly depth: number;
+  readonly maxSessions: number;
+}
+
+export function readLexicalSelection({ workspaceDir, hostKind, sessionId, runId }: LexicalSelectionKey) {
+  const dbPath = resolveSessionSelectionCacheDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) return undefined;
   let db: Database.Database | undefined;
   try {
     db = openSqliteDatabase(dbPath, { readonly: true, fileMustExist: true, busyTimeoutMs: 0 });
     const row = db.prepare(`SELECT run, ids, depth, previous_ids, previous_depth
-      FROM lexical_continuation WHERE host=? AND session=?`).get(host, session);
+      FROM lexical_continuation WHERE host=? AND session=?`).get(hostKind, sessionId);
     if (!isRecord(row) || typeof row.run !== 'string') return undefined;
-    const replay = row.run === run;
+    const replay = row.run === runId;
     const ids = replay ? row.previous_ids : row.ids;
     const depth = replay ? row.previous_depth : row.depth;
     const list = typeof ids === 'string' ? parseAttemptedIdsJson(ids) : null;
@@ -347,9 +360,10 @@ export function readLexicalSelection(workspace: string, host: string, session: s
   } catch { return undefined; } finally { safeCloseSqliteDatabase(db); }
 }
 
-export function writeLexicalSelection(workspace: string, host: string, session: string, run: string,
-  ids: readonly string[], depth: number, maxSessions: number): void {
-  const dbPath = resolveSessionSelectionCacheDbPath(workspace);
+export function writeLexicalSelection({
+  workspaceDir, hostKind, sessionId, runId, ids, depth, maxSessions,
+}: LexicalSelectionWriteInput): void {
+  const dbPath = resolveSessionSelectionCacheDbPath(workspaceDir);
   let db: Database.Database | undefined;
   try {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -364,7 +378,7 @@ export function writeLexicalSelection(workspace: string, host: string, session: 
         VALUES(?,?,?,?,?,'[]',0,?)
         ON CONFLICT(host,session) DO UPDATE SET run=excluded.run, ids=excluded.ids, depth=excluded.depth,
           previous_ids=lexical_continuation.ids, previous_depth=lexical_continuation.depth, updated=excluded.updated
-        WHERE lexical_continuation.run <> excluded.run`).run(host, session, run, JSON.stringify(ids), depth, Date.now());
+        WHERE lexical_continuation.run <> excluded.run`).run(hostKind, sessionId, runId, JSON.stringify(ids), depth, Date.now());
       conn.prepare(`DELETE FROM lexical_continuation WHERE rowid IN
         (SELECT rowid FROM lexical_continuation ORDER BY updated DESC,rowid DESC LIMIT -1 OFFSET ?)`).run(maxSessions);
     })();

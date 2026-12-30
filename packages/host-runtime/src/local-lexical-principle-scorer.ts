@@ -491,11 +491,14 @@ interface InternalContinuationEntry extends LexicalContinuationState {
   readonly previousContinuationDepth: number;
 }
 
-export interface RecordLexicalContinuationInput {
+export interface LexicalContinuationKey {
   readonly workspaceDir: string;
   readonly sessionId: string;
   readonly runId?: string;
   readonly hostKind?: string;
+}
+
+export interface RecordLexicalContinuationInput extends LexicalContinuationKey {
   readonly dynamicActivationIds: readonly string[];
   readonly nextContinuationDepth: number;
 }
@@ -520,8 +523,8 @@ export class LexicalContinuationTracker {
    * When `runId` matches the last recorded run for this session, returns the
    * pre-run snapshot so retries evaluate identically.
    */
-  get(workspaceDir: string, sessionId: string, runId?: string, hostKind?: string): LexicalContinuationState | undefined {
-    if (hostKind) return runId ? readLexicalSelection(workspaceDir, hostKind, sessionId, runId) : undefined;
+  get({ workspaceDir, sessionId, runId, hostKind }: LexicalContinuationKey): LexicalContinuationState | undefined {
+    if (hostKind) return runId ? readLexicalSelection({ workspaceDir, hostKind, sessionId, runId }) : undefined;
     const key = LexicalContinuationTracker.makeSessionKey(workspaceDir, sessionId);
     const existing = this.entries.get(key);
     if (!existing) return undefined;
@@ -543,7 +546,15 @@ export class LexicalContinuationTracker {
 
   record(input: RecordLexicalContinuationInput): void {
     if (input.hostKind) {
-      if (input.runId) writeLexicalSelection(input.workspaceDir, input.hostKind, input.sessionId, input.runId, input.dynamicActivationIds, input.nextContinuationDepth, this.maxSessions);
+      if (input.runId) writeLexicalSelection({
+        workspaceDir: input.workspaceDir,
+        hostKind: input.hostKind,
+        sessionId: input.sessionId,
+        runId: input.runId,
+        ids: input.dynamicActivationIds,
+        depth: input.nextContinuationDepth,
+        maxSessions: this.maxSessions,
+      });
       return;
     }
     const key = LexicalContinuationTracker.makeSessionKey(input.workspaceDir, input.sessionId);

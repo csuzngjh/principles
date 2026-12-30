@@ -324,7 +324,7 @@ describe('scorePrinciplesLexically', () => {
       nextContinuationDepth: 1,
     });
     // Retry of r2 must see pre-r2 depth (0) and must not advance depth to 2.
-    expect(tracker.get('/ws', 's1', 'r2')?.continuationDepth).toBe(0);
+    expect(tracker.get({ workspaceDir: '/ws', sessionId: 's1', runId: 'r2' })?.continuationDepth).toBe(0);
     tracker.record({
       workspaceDir: '/ws',
       sessionId: 's1',
@@ -332,7 +332,7 @@ describe('scorePrinciplesLexically', () => {
       dynamicActivationIds: ['act-1', 'act-2'],
       nextContinuationDepth: 2,
     });
-    expect(tracker.get('/ws', 's1', 'r3')?.continuationDepth).toBe(1);
+    expect(tracker.get({ workspaceDir: '/ws', sessionId: 's1', runId: 'r3' })?.continuationDepth).toBe(1);
 
     const bounded = new LexicalContinuationTracker(128);
     for (let i = 0; i < 150; i += 1) {
@@ -345,8 +345,8 @@ describe('scorePrinciplesLexically', () => {
       });
     }
     expect(bounded.size).toBe(128);
-    expect(bounded.get('/ws', 'sess-0')).toBeUndefined();
-    expect(bounded.get('/ws', 'sess-149')).toBeDefined();
+    expect(bounded.get({ workspaceDir: '/ws', sessionId: 'sess-0' })).toBeUndefined();
+    expect(bounded.get({ workspaceDir: '/ws', sessionId: 'sess-149' })).toBeDefined();
   });
 
   it('stays under 5ms P99 for both N=33 and N=500 corpora', () => {
@@ -475,10 +475,10 @@ describe('scorePrinciplesLexically', () => {
       write(b, 'openclaw', 'same', 'r1', 'z', 0);
       write(a, 'codex', 'same', 'r2', 'x', 1);
       write(b, 'codex', 'same', 'r2', 'ignored-replay', 2);
-      expect(b.get(workspaceDir, 'same', 'r2', 'codex')).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 0 });
-      expect(b.get(workspaceDir, 'same', 'r3', 'codex')).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 1 });
-      expect(a.get(workspaceDir, 'other', 'r2', 'codex')?.lastDynamicIds).toEqual(['y']);
-      expect(a.get(workspaceDir, 'same', 'r2', 'openclaw')?.lastDynamicIds).toEqual(['z']);
+      expect(b.get({ workspaceDir, sessionId: 'same', runId: 'r2', hostKind: 'codex' })).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 0 });
+      expect(b.get({ workspaceDir, sessionId: 'same', runId: 'r3', hostKind: 'codex' })).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 1 });
+      expect(a.get({ workspaceDir, sessionId: 'other', runId: 'r2', hostKind: 'codex' })?.lastDynamicIds).toEqual(['y']);
+      expect(a.get({ workspaceDir, sessionId: 'same', runId: 'r2', hostKind: 'openclaw' })?.lastDynamicIds).toEqual(['z']);
       expect(fs.existsSync(path.join(workspaceDir, '.pd', 'lexical-continuation-state.json'))).toBe(false);
     } finally { fs.rmSync(workspaceDir, { recursive: true, force: true }); }
   });

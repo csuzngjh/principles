@@ -839,7 +839,9 @@ export async function buildActivePrinciplePromptContext(input: {
         };
       } else {
         const tracker = getDefaultLexicalContinuationTracker();
-        const previous = ss.transientInput ? undefined : tracker.get(input.workspaceDir, ss.sessionId, ss.turnId, ss.hostKind);
+        const previous = ss.transientInput ? undefined : tracker.get({
+          workspaceDir: input.workspaceDir, sessionId: ss.sessionId, runId: ss.turnId, hostKind: ss.hostKind,
+        });
         const scored = scorePrinciplesLexically(
           {
             currentInstruction: ss.currentInstruction ?? '',
