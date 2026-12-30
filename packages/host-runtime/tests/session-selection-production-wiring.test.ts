@@ -21,6 +21,7 @@ import {
   createProductionHostRuntime,
   packSharedDirectives,
   readPromptActivationCandidates,
+  resetLexicalContinuationTracker,
   type ActivePrinciplePromptResult,
   type AdaptiveSelectionModel,
 } from '../src/index.js';
@@ -125,6 +126,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env[TEST_API_KEY_ENV];
+  resetLexicalContinuationTracker();
   for (const dir of tempDirs.splice(0)) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows SQLite handle drain */ }
   }
@@ -850,5 +852,255 @@ describe('Step 2 production wiring — cross-process SQLite session cache + KV-C
     // Always-On (#1) first, then canonical principleId ASC (#7 before #16) despite #16 having higher score.
     expect(turn2.principleIds).toEqual([alwaysOnPid, targetHigherPid, targetHighPid]);
     expect(fetchCount).toBe(callsAfterTurn1);
+  });
+});
+
+describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern read contract', () => {
+  function writeConfigWithSessionSelection(
+    workspaceDir: string,
+    sessionSelection: NonNullable<ReturnType<typeof getDefaultPdConfig>['sessionSelection']>,
+  ): void {
+    const cfg = getDefaultPdConfig();
+    fs.writeFileSync(
+      path.join(workspaceDir, '.pd', 'config.yaml'),
+      yaml.dump({ ...cfg, sessionSelection }),
+      'utf8',
+    );
+  }
+
+  function seedPrinciplesTable(workspaceDir: string, rows: readonly { id: string; triggerPattern: string }[]): void {
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+    try {
+      const db = conn.getDb();
+      const now = new Date(Date.UTC(2026, 11, 30, 0, 0, 0)).toISOString();
+      const insert = db.prepare(
+        `INSERT OR REPLACE INTO principles (id, trigger_pattern, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)`,
+      );
+      for (const row of rows) {
+        insert.run(row.id, row.triggerPattern, now, now);
+      }
+    } finally {
+      conn.close();
+    }
+  }
+
+  it('reads principles.trigger_pattern from state.db, filters irrelevant rules, protects alwaysOn, and forwards recentToolNames', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'Always-on governance rule: restate goal before changing files.', approved: true },
+      { statement: 'Database migration rule: write reversible SQL migrations with backup.', approved: true },
+      { statement: 'Kubernetes deploy rule: use canary rollout before full traffic.', approved: true },
+      { statement: 'Frontend typography rule: maintain dark mode contrast tokens.', approved: true },
+      { statement: 'Git commit rule: inspect git diff before staging changes.', approved: true },
+    ]);
+    const alwaysOnPid = pids[0]!;
+    const dbPid = pids[1]!;
+    const k8sPid = pids[2]!;
+    const uiPid = pids[3]!;
+    const gitPid = pids[4]!;
+
+    seedPrinciplesTable(workspaceDir, [
+      { id: alwaysOnPid, triggerPattern: 'kw:nevermatch_alwayson' },
+      { id: dbPid, triggerPattern: 'tool:psql | kw:数据库,迁移,备份' },
+      { id: k8sPid, triggerPattern: 'tool:kubectl | kw:部署,灰度,容器' },
+      { id: uiPid, triggerPattern: 'tool:storybook | kw:样式,对比度,深色模式' },
+      { id: gitPid, triggerPattern: 'tool:git | kw:提交,暂存区,diff' },
+    ]);
+
+    writeConfigWithSessionSelection(workspaceDir, {
+      enabled: true,
+      backend: 'local_lexical',
+      alwaysOnPrincipleIds: [alwaysOnPid],
+    });
+
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      beforePromptBuild: captureInto(observed),
+    });
+
+    await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-lexical-1',
+        turnId: 'turn-1',
+        promptContent: '准备做数据库迁移并检查备份',
+        recentToolNames: ['read', 'bash', 'kubectl'],
+        modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' },
+      },
+    });
+
+    const res1 = observed[0]!;
+    expect(res1.tieredSelection).toMatchObject({
+      mode: 'scored_tiered',
+      cacheLookup: 'hit_ok',
+      refreshScheduled: false,
+      refreshReason: 'local_lexical',
+      scorerBackend: 'local_lexical',
+      inheritedContinuation: false,
+    });
+    // Always-On survives despite zero lexical score; db matches keywords/text; k8s matches forwarded recentToolNames ('kubectl'); ui & git are filtered out.
+    expect(res1.principleIds).toContain(alwaysOnPid);
+    expect(res1.principleIds).toContain(dbPid);
+    expect(res1.principleIds).toContain(k8sPid);
+    expect(res1.principleIds).not.toContain(uiPid);
+    expect(res1.principleIds).not.toContain(gitPid);
+
+    // injectedExpectations match the exact rendered principle set.
+    const expectedActivationIds = res1.activationIds;
+    expect(res1.injectedExpectations?.map((e) => e.activationId)).toEqual(expectedActivationIds);
+    expect(res1.injectedExpectationsOverflow ?? 0).toBe(0);
+    for (const exp of res1.injectedExpectations ?? []) {
+      expect(exp.bodyComplete).toBe(true);
+      expect(res1.additionalContext).toContain(exp.bodyText);
+    }
+
+    // Chitchat turn with no tools keeps ONLY alwaysOn (dynamic count === 0).
+    await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-lexical-chitchat',
+        turnId: 'turn-1',
+        promptContent: '你好早上好谢谢',
+        modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' },
+      },
+    });
+    const res2 = observed[1]!;
+    expect(res2.principleIds).toEqual([alwaysOnPid]);
+    expect(res2.tieredSelection?.scorerBackend).toBe('local_lexical');
+    expect(res2.tieredSelection?.alwaysOnIncludedIds).toEqual(['act-1']);
+
+    // Short continuation on sess-lexical-1 inherits previous dynamic ids.
+    await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-lexical-1',
+        turnId: 'turn-2',
+        promptContent: '继续',
+        modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' },
+      },
+    });
+    const res3 = observed[2]!;
+    expect(res3.tieredSelection?.inheritedContinuation).toBe(true);
+    expect(res3.principleIds).toContain(alwaysOnPid);
+    expect(res3.principleIds.length).toBeGreaterThan(1);
+
+    // Transient input skips lexical scoring cleanly.
+    await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-lexical-1',
+        turnId: 'turn-3',
+        promptContent: 'should not score',
+        transientPromptInput: true,
+        modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' },
+      },
+    });
+    const res4 = observed[3]!;
+    expect(res4.tieredSelection).toMatchObject({
+      mode: 'under_budget_passthrough',
+      cacheLookup: 'transient_input',
+      refreshScheduled: false,
+      refreshReason: 'local_lexical_skipped',
+      scorerBackend: 'local_lexical',
+    });
+  });
+
+  it('fail-opens with trigger_pattern_lookup_unavailable warning and falls back to applicability when principles table is missing', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'First directive alpha.', approved: true },
+      { statement: 'Second directive beta.', approved: true },
+    ]);
+    // Ensure art-1 applicability does not share words with art-2's "Trigger scenario 2",
+    // then drop `principles` table so lookup fails open and falls back to applicability.
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
+    try {
+      conn.getDb().prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ?').run(
+        JSON.stringify({
+          principleDraft: {
+            title: 'Rule 1',
+            statement: 'First directive alpha.',
+            applicability: ['unrelated database task'],
+          },
+        }),
+        'art-1',
+      );
+      conn.getDb().exec('DROP TABLE IF EXISTS principles;');
+    } finally {
+      conn.close();
+    }
+    const result = await buildActivePrinciplePromptContext({
+      workspaceDir,
+      promptBudget: { ...resolvePromptBudget(), budgetChars: 10_000 },
+      sessionSelection: {
+        backend: 'local_lexical',
+        sessionId: 'sess-no-principles-table',
+        turnId: 'turn-1',
+        currentInstruction: 'Please handle Trigger scenario 2 now',
+      },
+    });
+
+    expect(
+      result.warnings.some((w) => w.startsWith('trigger_pattern_lookup_unavailable:')),
+    ).toBe(true);
+    expect(result.tieredSelection?.scorerBackend).toBe('local_lexical');
+    expect(result.principleIds).toEqual([pids[1]!]);
+    expect(result.injectedExpectations?.map((e) => e.activationId)).toEqual(['act-2']);
+  });
+
+  it('keeps additionalContext byte-identical when sessionSelection.enabled is false vs unconfigured', async () => {
+    const wsUnconfigured = makeTempWorkspace();
+    const wsDisabled = makeTempWorkspace();
+    await seedActivations(wsUnconfigured, 6);
+    await seedActivations(wsDisabled, 6);
+
+    writeConfigWithSessionSelection(wsDisabled, {
+      enabled: false,
+      backend: 'local_lexical',
+    });
+
+    const baselineObserved: ActivePrinciplePromptResult[] = [];
+    const disabledObserved: ActivePrinciplePromptResult[] = [];
+
+    const event = (workspaceDir: string): HostEvent => ({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-disabled-check',
+        turnId: 'turn-1',
+        promptContent: '你好',
+        modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' },
+      },
+    });
+
+    await createProductionHostRuntime({
+      hostKind: 'codex',
+      beforePromptBuild: captureInto(baselineObserved),
+    }).dispatch(event(wsUnconfigured));
+
+    await createProductionHostRuntime({
+      hostKind: 'codex',
+      beforePromptBuild: captureInto(disabledObserved),
+    }).dispatch(event(wsDisabled));
+
+    expect(disabledObserved[0]!.tieredSelection).toBeUndefined();
+    expect(baselineObserved[0]!.tieredSelection).toBeUndefined();
+    expect(disabledObserved[0]!.additionalContext).toBe(baselineObserved[0]!.additionalContext);
+    expect(disabledObserved[0]!.activationIds).toEqual(baselineObserved[0]!.activationIds);
   });
 });

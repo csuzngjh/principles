@@ -106,6 +106,7 @@ const SESSION_SELECTION_KEYS: ReadonlySet<string> = new Set([
   'alwaysOnPrincipleIds',
   'relevanceThreshold',
   'passthroughMaxItems',
+  'maxDynamicItems',
   'persistentCache',
   'requestTimeoutMs',
   'backgroundWaveTimeoutMs',
@@ -1398,8 +1399,8 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
       }
       const backendVal = readOwn(sessionSelectionRaw, 'backend');
       if (backendVal !== undefined) {
-        if (backendVal !== 'decisions' && backendVal !== 'local_llm') {
-          errors.push(err('sessionSelection.backend', `backend must be 'decisions' or 'local_llm', got ${safePreview(backendVal)}`, "Set sessionSelection.backend to 'decisions' or 'local_llm'"));
+        if (backendVal !== 'decisions' && backendVal !== 'local_llm' && backendVal !== 'local_lexical') {
+          errors.push(err('sessionSelection.backend', `backend must be 'decisions', 'local_llm', or 'local_lexical', got ${safePreview(backendVal)}`, "Set sessionSelection.backend to 'decisions', 'local_llm', or 'local_lexical'"));
         } else {
           next.backend = backendVal;
         }
@@ -1449,6 +1450,14 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
           errors.push(err('sessionSelection.passthroughMaxItems', `passthroughMaxItems must be a non-negative integer, got ${safePreview(passthroughVal)}`, 'Set sessionSelection.passthroughMaxItems to an integer >= 0'));
         } else {
           next.passthroughMaxItems = passthroughVal;
+        }
+      }
+      const maxDynamicItemsVal = readOwn(sessionSelectionRaw, 'maxDynamicItems');
+      if (maxDynamicItemsVal !== undefined) {
+        if (!isNumber(maxDynamicItemsVal) || !Number.isInteger(maxDynamicItemsVal) || maxDynamicItemsVal < 1 || maxDynamicItemsVal > 20) {
+          errors.push(err('sessionSelection.maxDynamicItems', `maxDynamicItems must be an integer in [1, 20], got ${safePreview(maxDynamicItemsVal)}`, 'Set sessionSelection.maxDynamicItems to an integer between 1 and 20'));
+        } else {
+          next.maxDynamicItems = maxDynamicItemsVal;
         }
       }
       const persistentVal = readOwn(sessionSelectionRaw, 'persistentCache');

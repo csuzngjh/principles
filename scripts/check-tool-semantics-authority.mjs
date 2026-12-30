@@ -107,6 +107,11 @@ export const ALLOWED_TOOL_NAME_LITERALS = [
     literal: 'skill:pain',
     reason: 'Manual pain intervention entry point (skill-face spelling).',
   },
+  {
+    file: 'packages/host-runtime/src/local-lexical-principle-scorer.ts',
+    literal: '<tool-name-set>',
+    reason: 'Lexical relevance stopword-like noise filter for trigger_pattern.tools (SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 v0.4 §3.3). It never classifies tool semantics, mutability, or RulePolicy risk.',
+  },
 ];
 
 /**

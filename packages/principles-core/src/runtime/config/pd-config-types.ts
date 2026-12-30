@@ -539,7 +539,7 @@ export interface PdConfig {
    */
   sessionSelection?: {
     enabled?: boolean;
-    backend?: 'decisions' | 'local_llm';
+    backend?: 'decisions' | 'local_llm' | 'local_lexical';
     endpoint?: string;
     model?: string;
     apiKeyEnv?: string;
@@ -547,6 +547,7 @@ export interface PdConfig {
     alwaysOnPrincipleIds?: string[];
     relevanceThreshold?: number;
     passthroughMaxItems?: number;
+    maxDynamicItems?: number;
     persistentCache?: boolean;
     requestTimeoutMs?: number;
     backgroundWaveTimeoutMs?: number;

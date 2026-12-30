@@ -22,11 +22,13 @@ const MAX_COORDINATORS = 32;
 const coordinatorPool = new Map<string, SessionPrincipleSelectionCoordinator>();
 
 export interface ResolvedConfigSessionSelection {
-  readonly coordinator: SessionPrincipleSelectionCoordinator;
-  readonly model: AdaptiveSelectionModel;
+  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly coordinator?: SessionPrincipleSelectionCoordinator;
+  readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
   readonly passthroughMaxItems?: number;
+  readonly maxDynamicItems?: number;
   readonly requestTimeoutMs?: number;
 }
 
@@ -103,6 +105,18 @@ export function resolveSessionSelectionFromConfig(
   const cfg = config.sessionSelection;
   // Default ON: only an explicit `enabled: false` disables session selection.
   if (cfg?.enabled === false) return undefined;
+
+  if (cfg?.backend === 'local_lexical') {
+    return {
+      backend: 'local_lexical',
+      relevanceThreshold: cfg.relevanceThreshold ?? 0.14,
+      passthroughMaxItems: cfg.passthroughMaxItems ?? 0,
+      maxDynamicItems: cfg.maxDynamicItems ?? 5,
+      ...(cfg.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
+        ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
+        : {}),
+    };
+  }
 
   const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
   const modelId = cfg?.model?.trim() || envModel;

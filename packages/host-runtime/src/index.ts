@@ -125,6 +125,7 @@ export * from './adaptive-background-append.js';
 export * from './session-async-principle-selection.js';
 export * from './session-selection-cache-store.js';
 export * from './hierarchical-principle-routing.js';
+export * from './local-lexical-principle-scorer.js';
 export * from './local-llm-principle-scorer.js';
 export * from './session-selection-config.js';
 export * from './stage2-context-hydrator.js';
@@ -623,6 +624,7 @@ export function createProductionHostRuntime(
             ...effectiveSessionSelection,
             ...(options.sessionSelectionDeadlineAt !== undefined ? { outerDeadlineAt: Math.min(options.sessionSelectionDeadlineAt, options.sessionSelection?.outerDeadlineAt ?? Infinity) } : {}),
             sessionId: event.context.sessionId,
+            ...(event.context.recentToolNames !== undefined ? { recentToolNames: event.context.recentToolNames } : {}),
             ...(event.context.transientPromptInput === true || (options.hostKind === 'workbuddy' && !event.context.turnId)
               ? { transientInput: true as const }
               : {
