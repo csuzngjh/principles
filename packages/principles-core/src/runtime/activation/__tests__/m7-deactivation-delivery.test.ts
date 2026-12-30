@@ -21,6 +21,8 @@ import {
   type PIArtifactSnapshot,
   type DispatchInput,
 } from '../index.js';
+import { ApprovalCompletionService } from '../../index.js';
+import { createTestWorkspace, createProductionDispatcher, makeArtifactReadModel, seedArtifactToDb } from './helpers.js';
 
 const PID_A = 'a0000000-0000-4000-8000-000000000001';
 const PID_B = 'b0000000-0000-4000-8000-000000000002';
@@ -143,5 +145,48 @@ describe('M7 offline — deactivation stops delivery, isolates channels, restore
     const history = await world.stateStore.listPromptActivations(true);
     expect(history.filter((row) => row.deactivatedAt === null).map((row) => row.activationId)).toEqual([secondId]);
     expect(history.filter((row) => row.deactivatedAt !== null).map((row) => row.activationId)).toEqual([firstId]);
+  });
+  it('恢复同一原则的新版本：only the new approved artifact is delivered from SQLite', async () => {
+    const ws = createTestWorkspace();
+    try {
+      const first = makePrincipleArtifact();
+      const replacement = makePrincipleArtifact({
+        artifactId: 'art-002',
+        sourceTaskId: 'task-002',
+        sourcePrincipleId: PID_A,
+        lineageArtifactIds: [first.artifactId],
+        contentJson: JSON.stringify({ principleId: PID_A, text: 'Replacement principle' }),
+      });
+      seedArtifactToDb(ws, first);
+      seedArtifactToDb(ws, replacement);
+      const dispatcher = createProductionDispatcher(makeArtifactReadModel([first, replacement]), ws.stateStore, ws.approvalStore);
+      const completion = new ApprovalCompletionService(ws.approvalStore, dispatcher, ws.stateStore);
+      const approveVersion = async (artifactId: string, now: string) => {
+        const pending = await ws.approvalStore.enqueue({
+          artifactId, channel: 'prompt', riskLevel: 'low', summary: 'version', triggerReason: 'pain-signal-detected',
+        }, now);
+        expect((await ws.approvalStore.approve(pending.approvalId, 'owner-test')).ok).toBe(true);
+        const result = await completion.completeApproval({
+          approvalId: pending.approvalId, actor: { kind: 'human', userId: 'owner-test' }, now,
+        });
+        expect(result.ok).toBe(true);
+        if (!result.ok || result.decision.decision !== 'activated') throw new Error('activation did not complete');
+        return result.decision.activationId;
+      };
+
+      const oldId = await approveVersion(first.artifactId, '2026-05-17T00:00:00.000Z');
+      expect(filterPromptActivations(await ws.stateStore.listPromptActivations(false)).map(row => row.artifactId)).toEqual([first.artifactId]);
+      expect(await ws.stateStore.deactivateActivation(oldId, '2026-05-18T00:00:00.000Z')).toBe(true);
+      expect(filterPromptActivations(await ws.stateStore.listPromptActivations(false))).toHaveLength(0);
+      const newId = await approveVersion(replacement.artifactId, '2026-05-19T00:00:00.000Z');
+      expect(newId).not.toBe(oldId);
+      expect(filterPromptActivations(await ws.stateStore.listPromptActivations(false)).map(row => row.artifactId)).toEqual([replacement.artifactId]);
+      expect((await ws.stateStore.listPromptActivations(true)).map(row => [row.artifactId, row.deactivatedAt])).toEqual([
+        [first.artifactId, '2026-05-18T00:00:00.000Z'],
+        [replacement.artifactId, null],
+      ]);
+    } finally {
+      ws.cleanup();
+    }
   });
 });

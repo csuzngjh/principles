@@ -342,6 +342,36 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
     expect(byId.get('inbox')).toMatchObject({ state: 'observed', blocking: false, evidenceRef: 'confirmable:no' });
   });
 
+  it('an existing unreadable state.db never suggests initializing the workspace', async () => {
+    const dir = createWorkspace();
+    createTrajectoryDb(dir).close();
+    const dbPath = resolveStateDbPath(dir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.writeFileSync(dbPath, 'not a sqlite database');
+    const { codex } = await chainOf(dir);
+    for (const id of ['tasks', 'candidates', 'activations'] as const) {
+      expect(codex.stages.find(s => s.id === id)).toMatchObject({
+        state: 'unreadable', reasonCode: expect.stringMatching(/^state_db_unreadable:/), nextActionCode: 'check_state_store', blocking: true,
+      });
+    }
+    expect(codex.stages.find(s => s.id === 'formal_pain')?.state).toBe('not_found');
+  });
+
+  it('an existing state database with missing tables is not mistaken for an absent database', async () => {
+    const dir = createWorkspace();
+    createTrajectoryDb(dir).close();
+    const dbPath = resolveStateDbPath(dir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    db.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY)');
+    db.close();
+
+    const { codex } = await chainOf(dir);
+    expect(codex.stages.find(s => s.id === 'tasks')).toMatchObject({ state: 'observed', evidenceRef: 'tasks:0', blocking: false });
+    expect(codex.stages.find(s => s.id === 'candidates')).toMatchObject({ state: 'unreadable', reasonCode: 'state_table_missing:principle_candidates', nextActionCode: 'check_state_store', blocking: true });
+    expect(codex.stages.find(s => s.id === 'activations')).toMatchObject({ state: 'unreadable', reasonCode: 'state_table_missing:activations', nextActionCode: 'check_state_store', blocking: true });
+  });
+
   it('missing state.db: tasks/candidates/activations go absent-blocking while trajectory stages stay readable', async () => {
     const workspaceDir = createWorkspace();
     createTrajectoryDb(workspaceDir).close();

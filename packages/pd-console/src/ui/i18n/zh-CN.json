@@ -518,6 +518,9 @@
         "unavailable": "链路读取失败。",
         "workspaceScope": "工作区级事实",
         "unverified": "未验证",
+        "nextAction": {
+          "check_state_store": "检查已有状态数据库是否可读、表结构是否完整。"
+        },
         "state": {
           "observed": "已观察",
           "not_found": "尚无记录",

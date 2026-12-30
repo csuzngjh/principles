@@ -315,6 +315,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
         source: 'transcript',
         completeness: text !== null ? 'complete' : 'partial',
         observedAt,
+        ...(timestamp !== null ? { nativeUserMessageTime: timestamp } : {}),
       });
       return;
     }
@@ -355,6 +356,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
           source: 'transcript',
           completeness: text !== null ? 'complete' : 'partial',
           observedAt,
+          ...(timestamp !== null ? { nativeUserMessageTime: timestamp } : {}),
         });
         return;
       }

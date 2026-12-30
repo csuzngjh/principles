@@ -109,8 +109,11 @@ describe('采集健康 — HostChainPanel (§7.1)', () => {
     expect(vi.mocked(fetchHostChain)).toHaveBeenCalledTimes(1);
   });
 
-  it('a read failure shows its own error line — never a silent nothing (rc-9)', async () => {
+  it('a read failure shows its own error line, retries on reopen and caches success (rc-9)', async () => {
     holder.reject = true;
+    holder.snapshot = snapshotWithBreakpoint();
+    const { fetchHostChain } = await import('../../src/ui/api-host-chain.js');
+    vi.mocked(fetchHostChain).mockClear();
     await act(async () => {
       render(createElement(HostChainPanel, { host: 'openclaw' as never }));
     });
@@ -118,6 +121,17 @@ describe('采集健康 — HostChainPanel (§7.1)', () => {
       fireEvent.click(screen.getByTestId('host-chain-openclaw-summary'));
     });
     expect(await screen.findByTestId('host-chain-openclaw-error')).toBeDefined();
+    expect(vi.mocked(fetchHostChain)).toHaveBeenCalledTimes(1);
+    holder.reject = false;
+    const summary = screen.getByTestId('host-chain-openclaw-summary');
+    await act(async () => { fireEvent.click(summary); });
+    await act(async () => { fireEvent.click(summary); });
+    await screen.findByTestId('host-chain-stage-binding');
+    expect(screen.queryByTestId('host-chain-openclaw-error')).toBeNull();
+    expect(vi.mocked(fetchHostChain)).toHaveBeenCalledTimes(2);
+    await act(async () => { fireEvent.click(summary); });
+    await act(async () => { fireEvent.click(summary); });
+    expect(vi.mocked(fetchHostChain)).toHaveBeenCalledTimes(2);
   });
 });
 

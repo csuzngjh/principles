@@ -1,7 +1,7 @@
 /**
  * SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §7.1 — the per-host expandable
- * pipeline chain on 采集健康. One lazy fetch on first expand (one CLI spawn
- * per explicit expansion, never per record); every stage row carries the
+ * pipeline chain on 采集健康. One successful lazy fetch per panel; a failed
+ * read can be retried on explicit re-expand. Every stage row carries the
  * SPEC tuple and the FIRST breakpoint is emphasized by default.
  */
 import { useState } from 'react';
@@ -18,9 +18,13 @@ export function HostChainPanel({ host }: { host: 'openclaw' | 'codex' | 'workbud
   const onToggle = (event: React.SyntheticEvent<HTMLDetailsElement>): void => {
     if (event.currentTarget.open && !loaded) {
       setLoaded(true);
+      setError(null);
       void fetchHostChain().then((result) => {
         if (result.success) setChain(result.data.chains[host]);
-        else setError(result.error ?? 'chain_unavailable');
+        else {
+          setError(result.error ?? 'chain_unavailable');
+          setLoaded(false);
+        }
       });
     }
   };
