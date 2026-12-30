@@ -258,15 +258,15 @@ const BAGGAGE_MAX_BYTES = 4_096;
  * sessionId == the live hook `session_id`) and
  * `codebuddy.conversation_request_id` (== `providerData.conversationRequestId`
  * == the live hook `generation_id`). Only a record the host itself marks as a
- * NEW user request (`providerData.startsNewUserRequest`) may bridge to a live
+ * NEW user request (desktop flag or strictly verified CLI input) may bridge to a live
  * correction: a follow-up injected under the same request
  * (`startsNewUserRequest: false`), a compaction record, or a record whose
  * baggage session contradicts the locator are never a live turn. Nothing here
  * reads the utterance text.
  */
-function nativeTriggerKeyOf(context: DecodeContext, record: Record<string, unknown>): string | null {
+function nativeTriggerKeyOf(context: DecodeContext, record: Record<string, unknown>, reviewedCli = false): string | null {
   const providerData = providerDataOf(record);
-  if (providerData === null || !flagTrue(own(providerData, 'startsNewUserRequest'))) return null;
+  if (providerData === null || (!reviewedCli && !flagTrue(own(providerData, 'startsNewUserRequest')))) return null;
   const meta = own(record, '_meta');
   const baggage = isRecord(meta) ? own(meta, 'baggage') : undefined;
   if (typeof baggage !== 'string' || baggage.length === 0 || baggage.length > BAGGAGE_MAX_BYTES) {
@@ -276,7 +276,13 @@ function nativeTriggerKeyOf(context: DecodeContext, record: Record<string, unkno
   const values = new Map<string, string>();
   for (const pair of baggage.split(',')) {
     const separator = pair.indexOf('=');
-    if (separator > 0) values.set(pair.slice(0, separator).trim(), pair.slice(separator + 1).trim());
+    if (separator <= 0) continue;
+    const key = pair.slice(0, separator).trim();
+    if (values.has(key)) {
+      warnAggregated(context, 'wb_native_trigger_unproven');
+      return null;
+    }
+    values.set(key, pair.slice(separator + 1).trim());
   }
   const sessionId = values.get('codebuddy.session_id');
   const generationId = values.get('codebuddy.conversation_request_id');
@@ -343,7 +349,7 @@ function noteRecordIdentity(context: DecodeContext, record: Record<string, unkno
 /** Flag (aggregated) a record whose sessionId contradicts the locator's durable identity. */
 function noteSessionIdMismatch(context: DecodeContext, record: Record<string, unknown>): void {
   const recordSessionId = nonEmptyString(own(record, 'sessionId'));
-  if (recordSessionId !== null && recordSessionId !== context.sessionIdentity) {
+  if (recordSessionId !== null && recordSessionId.toLowerCase() !== context.sessionIdentity) {
     warnAggregated(context, 'wb_session_id_mismatch');
   }
 }
@@ -410,8 +416,22 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
     const joined = joinContentText(own(raw, 'content'));
     // Only user turns carry the host-context wrapper; assistant turns keep the
     // existing verbatim projection (no wrapper observed in forensic samples).
-    const text = role === 'user' ? projectUserText(context, joined) : joined;
-    const nativeTriggerKey = role === 'user' ? nativeTriggerKeyOf(context, raw) : null;
+    // WorkBuddy's bundled CLI emits a reviewed single input rather than
+    // the desktop envelope. Require agreement of both native identities.
+    const local = own(raw, '__codebuddyLocal');
+    const parts = own(raw, 'content');
+    const request = providerData && own(providerData, 'conversationRequestId');
+    const reviewedCli = role === 'user' && providerData !== null
+      && own(providerData, 'agent') === 'cli' && !Object.hasOwn(providerData, 'startsNewUserRequest')
+      && typeof request === 'string' && /^[a-f0-9]{32}$/i.test(request)
+      && nonEmptyString(own(raw, 'sessionId'))?.toLowerCase() === context.sessionIdentity
+      && isRecord(local) && own(local, 'sensitiveUserInputReviewed') === true
+      && Array.isArray(parts) && parts.length === 1 && isRecord(parts[0])
+      && own(parts[0], 'type') === 'input_text' && typeof joined === 'string'
+      && joined.trim().length > 0 && !/<\/?[a-z]/i.test(joined);
+    const nativeTriggerKey = role === 'user' ? nativeTriggerKeyOf(context, raw, reviewedCli) : null;
+    const text = reviewedCli && nativeTriggerKey !== null ? joined
+      : role === 'user' ? projectUserText(context, joined) : joined;
     context.observations.push({
       ...observationBase(context, record),
       kind: role === 'user' ? 'user_turn' : 'assistant_turn',

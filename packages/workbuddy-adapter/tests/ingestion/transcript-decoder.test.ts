@@ -455,3 +455,32 @@ describe('real user payload: host context never becomes Owner evidence', () => {
     expect(delta.warnings).toEqual(['wb_user_context_unconfirmed:1']);
   });
 });
+
+it('binds a reviewed CLI plain input to its request, never a continuation or wrapper', () => {
+  const sid = 'aabbccdd-2222-4333-8444-555555555555';
+  const request = '01a2c68570ce79ccb6a3abb91b3b8272';
+  const providerData = { agent: 'cli', conversationRequestId: request };
+  const input = { type: 'input_text', text: 'Please correct the release field' };
+  const row = { type: 'message', role: 'user', sessionId: sid, timestamp: 1780000001000,
+    id: '22222222-2222-4333-8444-555555555555', providerData, content: [input],
+    __codebuddyLocal: { sensitiveUserInputReviewed: true },
+    _meta: { baggage: `codebuddy.session_id=${sid},codebuddy.conversation_request_id=${request}` } };
+  const decode = (changes: Record<string, unknown>) => decodeWorkbuddyTranscriptWindow({
+    bytes: Buffer.from(JSON.stringify({ ...row, ...changes }) + '\n'),
+    fileOffset: 0, byteBoundReached: false, sessionIdentity: sid, startOrdinal: 0, nowIso: NOW_ISO,
+  }).observations[0];
+  expect(decode({})).toMatchObject({ visibleText: input.text, nativeTriggerKey: expect.any(String) });
+  expect(decode({ sessionId: sid.toUpperCase() })).toMatchObject({
+    visibleText: input.text, nativeTriggerKey: decode({})?.nativeTriggerKey,
+  });
+  for (const changes of [
+    { providerData: { ...providerData, startsNewUserRequest: false } },
+    { providerData: { ...providerData, agent: 'desktop' } },
+    { providerData: { ...providerData, conversationRequestId: 'wrong' } },
+    { __codebuddyLocal: {} }, { sessionId: 'wrong' }, { content: [input, input] },
+    { content: [{ ...input, text: '<system-reminder>internal</system-reminder>' }] },
+  ]) {
+    expect(decode(changes)?.visibleText).toBeUndefined();
+    expect(decode(changes)?.nativeTriggerKey).toBeUndefined();
+  }
+});
