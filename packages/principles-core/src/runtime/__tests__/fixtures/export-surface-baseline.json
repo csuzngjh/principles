@@ -2462,11 +2462,12 @@
     {
       "entry": "./runtime/forward-observation-scope",
       "source": "src/runtime/forward-observation-scope-public.ts",
-      "count": 3,
+      "count": 4,
       "symbols": [
         "buildForwardObservationRealAuthorization",
         "forwardObservationScopeAuthorized",
-        "inspectForwardObservationAuthorization"
+        "inspectForwardObservationAuthorization",
+        "localObservationPause"
       ]
     },
     {
