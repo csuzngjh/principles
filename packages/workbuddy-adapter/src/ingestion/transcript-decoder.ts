@@ -349,7 +349,7 @@ function noteRecordIdentity(context: DecodeContext, record: Record<string, unkno
 /** Flag (aggregated) a record whose sessionId contradicts the locator's durable identity. */
 function noteSessionIdMismatch(context: DecodeContext, record: Record<string, unknown>): void {
   const recordSessionId = nonEmptyString(own(record, 'sessionId'));
-  if (recordSessionId !== null && recordSessionId !== context.sessionIdentity) {
+  if (recordSessionId !== null && recordSessionId.toLowerCase() !== context.sessionIdentity) {
     warnAggregated(context, 'wb_session_id_mismatch');
   }
 }
@@ -424,7 +424,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
     const reviewedCli = role === 'user' && providerData !== null
       && own(providerData, 'agent') === 'cli' && !Object.hasOwn(providerData, 'startsNewUserRequest')
       && typeof request === 'string' && /^[a-f0-9]{32}$/i.test(request)
-      && own(raw, 'sessionId') === context.sessionIdentity
+      && nonEmptyString(own(raw, 'sessionId'))?.toLowerCase() === context.sessionIdentity
       && isRecord(local) && own(local, 'sensitiveUserInputReviewed') === true
       && Array.isArray(parts) && parts.length === 1 && isRecord(parts[0])
       && own(parts[0], 'type') === 'input_text' && typeof joined === 'string'
