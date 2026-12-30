@@ -291,6 +291,87 @@ describe('WB-1 · live correction → evidence wait → Stop proof → Stage-2 �
   });
 });
 
+describe('WB M6 TestDouble 全链 — 拒学 (refusal) and 失败恢复 (failure recovery), SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE §9', () => {
+  /** A second, distinct native conversation request (32-hex host contract). */
+  const GENERATION_2 = '02b241cc0c6d844aa7e28bac6b886bd5';
+
+  it('拒学: a high-confidence NONE verdict resolves none, creates no Pain — and a LATER distinct correction still admits', async () => {
+    const world = makeWorld();
+    expect(liveSubmit(world).status).toBe(0);
+    writeTurn(world);
+    expect(stopHook(world).status).toBe(0);
+
+    const refusal = await runStage2CorrectionCycle({
+      workspaceDir: world.workspace,
+      classifier: async () => ({ is_feedback: false, type: 'none', confidence: 0.92, reason: 'ordinary conversation' }),
+    });
+    expect(refusal.ok).toBe(true);
+    if (refusal.ok) expect(refusal.resolvedNone).toBe(1);
+    const afterRefusal = rows(world.workspace, 'SELECT * FROM governance_signal_admissions');
+    expect(afterRefusal).toHaveLength(1);
+    expect(afterRefusal[0]!.decision).toBe('resolved_none');
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
+    expect(count(world.workspace, "tasks WHERE task_kind='diagnostician'")).toBe(0);
+
+    // 不投毒: the refusal is per-candidate — a distinct later correction still
+    // opens its own admission (a fresh awaiting-evidence wait).
+    expect(liveSubmit(world, { generation_id: GENERATION_2 }).status).toBe(0);
+    const waits = rows(world.workspace, 'SELECT decision FROM governance_signal_admissions');
+    expect(waits).toHaveLength(2);
+    expect(waits.filter((row) => row.decision === 'awaiting_evidence')).toHaveLength(1);
+
+    // Commit the second turn's evidence (its own user record carries the
+    // generation-2 baggage) and let its Stop settle the wait.
+    const at = Date.now();
+    fs.writeFileSync(world.transcriptPath, [
+      userRecord({ id: '00000000-0000-4000-8000-000000000001', text: CORRECTION, at }),
+      assistantRecord('00000000-0000-4000-8000-00000000000a', at + 1),
+      ...toolRecords(at + 2),
+      userRecord({ id: '00000000-0000-4000-8000-000000000004', text: CORRECTION, generationId: GENERATION_2, at: at + 1000 }),
+      assistantRecord('00000000-0000-4000-8000-00000000000b', at + 1001),
+    ].join('\n') + '\n');
+    const stop2 = runEntry(world.home, JSON.stringify({ ...world.stop, generation_id: GENERATION_2 }), 'Stop');
+    expect(stop2.status).toBe(0);
+
+    const review = await runStage2CorrectionCycle({ workspaceDir: world.workspace, classifier: correctionVerdict });
+    expect(review.ok).toBe(true);
+    if (review.ok) expect(review.admitted).toBe(1);
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(1);
+    expect(count(world.workspace, "tasks WHERE task_kind='diagnostician'")).toBe(1);
+    // One refusal and one admission — nothing doubled, nothing lost.
+    const finals = rows(world.workspace, 'SELECT decision FROM governance_signal_admissions');
+    expect(finals.filter((row) => row.decision === 'resolved_none')).toHaveLength(1);
+    expect(finals.filter((row) => row.decision === 'admitted')).toHaveLength(1);
+  });
+
+  it('失败恢复: a classifier failure keeps the candidate pending with an attempt; the next cycle admits exactly once', async () => {
+    const world = makeWorld();
+    expect(liveSubmit(world).status).toBe(0);
+    writeTurn(world);
+    expect(stopHook(world).status).toBe(0);
+
+    const failed = await runStage2CorrectionCycle({
+      workspaceDir: world.workspace,
+      classifier: async () => { throw new Error('model unavailable'); },
+    });
+    // Never NONE, never abandoned on the first failure: pending with an attempt.
+    expect(failed.ok).toBe(true);
+    if (failed.ok) {
+      expect(failed.admitted).toBe(0);
+      expect(failed.stillPending).toBe(1);
+      expect(failed.abandoned).toBe(0);
+    }
+    expect(rows(world.workspace, 'SELECT decision FROM governance_signal_admissions')[0]!.decision).toBe('pending_llm_review');
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
+
+    const review = await runStage2CorrectionCycle({ workspaceDir: world.workspace, classifier: correctionVerdict });
+    expect(review.ok).toBe(true);
+    if (review.ok) expect(review.admitted).toBe(1);
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(1);
+    expect(count(world.workspace, "tasks WHERE task_kind='diagnostician'")).toBe(1);
+  });
+});
+
 describe('WB-1 · a bounded observation preview must not discard a live correction', () => {
   const filler = '记录背景'.repeat(61);
   const tail = 'tail-private-marker';

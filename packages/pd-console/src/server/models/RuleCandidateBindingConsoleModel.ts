@@ -15,6 +15,7 @@ import type {
   RuleBindingSourceCorrectionView,
 } from '../../shared/rule-candidate-binding-contract.js';
 import { ActivationsConsoleModel } from './ActivationsConsoleModel.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 /** Shadow resolution failure reasons that indicate an ambiguous, conflicting, stale, corrupt, or dangling target reference. */
 export const SHADOW_AMBIGUITY_OR_DANGLING_REASONS: ReadonlySet<string> = new Set([
@@ -274,7 +275,7 @@ export class RuleCandidateBindingConsoleModel {
     if (!existsSync(resolveStateDbPath(this.workspaceDir))) {
       return { items: [], summary: { painGroups: 0, candidates: 0, bound: 0, unlinked: 0, blocked: 0 }, truncated: false };
     }
-    const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+    const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const {stateManager} = handle;
       const allTasks = await stateManager.listTasks();
@@ -351,7 +352,7 @@ export class RuleCandidateBindingConsoleModel {
   }
 
   async review(candidateId: string, search: string): Promise<{ ok: true; review: RuleBindingReviewView } | { ok: false; reason: string; nextAction: string }> {
-    const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+    const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const {stateManager} = handle;
       const ledger = this.ledger(stateManager);

@@ -29,6 +29,7 @@ import type {
   ReceiptValidationStatus,
 } from '@principles/core/runtime';
 import { errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 export interface ReceiptEvent {
   kind: 'rule_blocked' | 'auto_correct_applied' | 'self_reported' | 'prompt_injected';
@@ -204,7 +205,7 @@ export class ReceiptsConsoleModel {
         events: [],
       };
     }
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const rows = conn.getDb().prepare(
         'SELECT kind, level, session_id, tool_name, file_path, digest, created_at FROM principle_applications WHERE principle_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
@@ -301,7 +302,7 @@ export class ReceiptsConsoleModel {
         coverage: guard.coverage,
       };
     }
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const rows = conn.getDb().prepare(
         `SELECT principle_id,
@@ -422,7 +423,7 @@ export class ReceiptsConsoleModel {
         coverage: guard.coverage,
       };
     }
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteInterventionEvidenceStore(conn);
       const read = store.readAuditRelations(selector, { limit: 50, ...(cursor ? { cursor } : {}) });

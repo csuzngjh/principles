@@ -52,25 +52,30 @@ function ThresholdMark({ className }: { className?: string }) {
 }
 
 /**
- * Primary daily loop — the three pages an Owner actually visits day-to-day:
- * review pending decisions, browse active principles, and verify activation.
+ * The unified workbench's daily pages
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.2–§3.1.6): what to act on
+ * today, the pain signals behind it, the principle library, what is in
+ * effect, and whether anything is being collected at all. Each reads across
+ * every host of the scope the Owner picked at the top of the sidebar.
  */
 const primaryNavItems: SidebarNavItem[] = [
   { id: "focus", labelKey: "components.sidebar.focus", href: "/focus", icon: Focus },
+  { id: "pain", labelKey: "components.sidebar.pain", href: "/pain", icon: AlertTriangle },
   { id: "principles", labelKey: "components.sidebar.principles", href: "/principles", icon: BookOpen },
   { id: "activation", labelKey: "components.sidebar.activation", href: "/activation", icon: Zap },
+  { id: "ingestion-status", labelKey: "components.sidebar.ingestionStatus", href: "/ingestion-status", icon: Activity },
 ];
 
 /**
- * Deeper governance and diagnostic surfaces — kept one click away in a
- * structured, auto-expanding drawer so the daily path stays calm and scannable.
+ * Governance and diagnosis — kept one click away in a structured,
+ * auto-expanding drawer so the daily path stays calm and scannable.
  */
 const exploreNavItems: SidebarNavItem[] = [
-  { id: "pain", labelKey: "components.sidebar.pain", href: "/pain", icon: AlertTriangle },
   { id: "debt", labelKey: "components.sidebar.debt", href: "/debt", icon: Archive },
   { id: "intent", labelKey: "components.sidebar.intent", href: "/intent", icon: Compass },
   { id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: SlidersHorizontal },
-  { id: "ingestion-status", labelKey: "components.sidebar.ingestionStatus", href: "/ingestion-status", icon: Activity },
+  { id: "examiner", labelKey: "components.sidebar.examiner", href: "/examiner", icon: FlaskConical },
+  { id: "failed-tasks", labelKey: "components.sidebar.failedTasks", href: "/failed-tasks", icon: AlertCircle },
 ];
 
 /**
@@ -81,16 +86,6 @@ const utilityNavItems: SidebarNavItem[] = [
   { id: "settings", labelKey: "components.sidebar.settings", href: "/settings", icon: Settings },
   { id: "update", labelKey: "components.sidebar.update", href: "/update", icon: RefreshCw },
   { id: "report-problem", labelKey: "components.sidebar.reportProblem", href: "/report-problem", icon: MessageSquare },
-];
-
-/**
- * Engineering-facing surfaces stay reachable in a collapsed group so the
- * Owner's daily path stays quiet, while Updates stays directly visible next to
- * Settings so Owners can check and track releases without hunting inside Technical.
- */
-const technicalNavItems: SidebarNavItem[] = [
-  { id: "examiner", labelKey: "components.sidebar.examiner", href: "/examiner", icon: FlaskConical },
-  { id: "failed-tasks", labelKey: "components.sidebar.failedTasks", href: "/failed-tasks", icon: AlertCircle },
 ];
 
 /**
@@ -112,11 +107,6 @@ export function visibleExploreNavItems(): SidebarNavItem[] {
  */
 export function visibleUtilityNavItems(): SidebarNavItem[] {
   return utilityNavItems;
-}
-
-/** Engineering-facing entries stay reachable, in their own group. */
-export function visibleTechnicalNavItems(): SidebarNavItem[] {
-  return technicalNavItems;
 }
 
 function SidebarDisclosureGroup({
@@ -338,20 +328,12 @@ function SidebarContent({
           </div>
         </div>
 
-        {/* Expandable deeper governance & diagnostics + technical */}
+        {/* Expandable deeper governance & diagnostics */}
         <div className="pt-3 border-t border-line/70 space-y-1">
           <SidebarDisclosureGroup
             testId="nav-group-explore"
             label={t("components.sidebar.exploreGroup", { defaultValue: "治理与诊断" })}
             items={visibleExploreNavItems()}
-            isActive={isActive}
-            onNavigate={onNavigate}
-            touchTargets={touchTargets}
-          />
-          <SidebarDisclosureGroup
-            testId="nav-group-technical"
-            label={t("components.sidebar.technical", { defaultValue: "技术" })}
-            items={visibleTechnicalNavItems()}
             isActive={isActive}
             onNavigate={onNavigate}
             touchTargets={touchTargets}

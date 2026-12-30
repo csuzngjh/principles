@@ -3,6 +3,16 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/forward-observation-scope",
+      "symbol": "localObservationPause",
+      "kind": "value",
+      "addedIn": "SPEC-PD-LAB-CONTINUOUS-DATASET",
+      "expiresAt": "2027-12-11",
+      "consumers": ["packages/pd-console/src/server/routes/dataset-health.ts"],
+      "whyNotInternal": "The console needs the exact same workspace marker, environment override and path safety checks as the core host writers when pausing and resuming observation.",
+      "alternativeConsidered": "A separate console configuration switch would let the console show paused while native host writers continue recording observations."
+    },
+    {
       "entry": "./runtime/internalization/rule-policy-modes",
       "symbol": "normalizeDecisionRegistration",
       "kind": "value",

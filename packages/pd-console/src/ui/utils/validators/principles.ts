@@ -42,7 +42,8 @@ function isReadabilityWarningCode(value: unknown): value is ReadabilityWarningCo
   return isString(value) && (VALID_WARNING_CODES as readonly string[]).includes(value);
 }
 
-function validatePrincipleListItem(v: unknown): PrincipleListItemData | null {
+/** One principle of the library — also the per-row validator of the all-hosts library read. */
+export function validatePrincipleListItem(v: unknown): PrincipleListItemData | null {
   if (!isObject(v)) return null;
   if (!Object.hasOwn(v, 'id') || !isString(v.id)) return null;
   if (!Object.hasOwn(v, 'text') || !isString(v.text)) return null;

@@ -9,24 +9,42 @@
  * shell's own summary fetch is not threaded into the sidebar, and a second
  * cheap read beats prop-drilling through every layout variant).
  *
- * On an aggregate instance the selected target leads: its name above the path,
- * then its hosts and the way back to the choice.
+ * On an aggregate instance the read scope leads
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1.1): in the all-hosts scope
+ * the sidebar shows the host tabs instead of one workspace — no single
+ * workspace's identity stands for "all hosts". In the one-target view the
+ * selected target leads: its name above the path, then its hosts and the way
+ * back to all hosts and to the choice.
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { fetchConfigSummary } from "../../api.js";
 import type { ConfigSummaryWorkspaceIdentity } from "../../utils/validators.js";
-import { requestTargetChoice, useConsoleTargetState } from "../../utils/console-target-store.js";
+import { requestTargetChoice, selectHostKind, useConsoleTargetState } from "../../utils/console-target-store.js";
+import { scopeAddress } from "../../utils/console-target.js";
+import { HostScopeSwitcher } from "./host-scope-switcher.js";
+
+function backToAllHosts(): void {
+  selectHostKind(null);
+  try {
+    window.history.replaceState(null, "", scopeAddress(window.location.pathname, window.location.hash, null));
+  } catch {
+    // The address bar is a convenience, not a record; failing to write it costs a re-tap on reload.
+  }
+}
 
 export function WorkspaceIdentityBadge() {
   const { t } = useTranslation();
   const [identity, setIdentity] = React.useState<ConfigSummaryWorkspaceIdentity | null>(null);
-  // On an aggregate instance the badge also names the hosts of the selected
-  // target and offers the switch back to the choice (SPEC §3.1.1).
+  // On an aggregate instance the scope decides what this badge is: the host
+  // tabs of the all-hosts read scope, or the selected target's identity.
   const targetState = useConsoleTargetState();
-  const aggregateTarget = targetState.scopeMode === "aggregate" ? targetState.target : null;
+  const aggregate = targetState.scopeMode === "aggregate";
+  const allScope = aggregate && targetState.target === null;
+  const aggregateTarget = aggregate ? targetState.target : null;
 
   React.useEffect(() => {
+    if (allScope) return;
     let cancelled = false;
     fetchConfigSummary()
       .then((res) => {
@@ -43,8 +61,9 @@ export function WorkspaceIdentityBadge() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [allScope, aggregateTarget?.workspaceRef]);
 
+  if (allScope) return <HostScopeSwitcher />;
   if (identity === null) return null;
 
   return (
@@ -81,6 +100,14 @@ export function WorkspaceIdentityBadge() {
             className="text-[11px] text-gov underline underline-offset-2 hover:text-gov-2"
           >
             {t("components.consoleTarget.switchTarget")}
+          </button>
+          <button
+            type="button"
+            onClick={backToAllHosts}
+            data-testid="target-back-all"
+            className="text-[11px] text-gov underline underline-offset-2 hover:text-gov-2"
+          >
+            {t("components.scope.backToAll")}
           </button>
         </div>
       )}

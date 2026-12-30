@@ -74,8 +74,9 @@ afterEach(() => {
 });
 
 describe('pd trajectory migrate-v4 E0 migration boundary', () => {
-  it('refuses an unmarked v3 workspace even when the backup is valid', async () => {
+  it('refuses a disabled v3 workspace even when the backup is valid', async () => {
     const { workspaceDir, dbPath } = createV3Workspace({ authorized: false });
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-disabled'), '1\n');
     const backupPath = path.join(workspaceDir, 'backup.db');
     fs.copyFileSync(dbPath, backupPath);
 

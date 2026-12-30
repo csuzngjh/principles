@@ -6,6 +6,7 @@ import { ownerIdentityLockReasonKey, ownerReady } from '../reflection/reflection
 import { useTodayOpening } from '../today/TodayReading.js';
 import { approvalRouteId, isTodayReview, type ReviewItem } from '../review/review-items.js';
 import { isSessionForToday, readReviewSession } from '../review/review-session.js';
+import { useWorkspaceStamp } from '../../utils/scope-read.js';
 import { useTranslation } from "react-i18next";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
@@ -412,6 +413,8 @@ function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed
 function FullWorkbench() {
   const { t } = useTranslation();
   const location = useLocation();
+  // This page views one workspace; the day's route keys name it.
+  const stamp = useWorkspaceStamp();
   const quiet = isJudgmentPath(location);
   const params = new URLSearchParams(location.search);
   const selectedKey = params.getAll('review').length === 1 ? params.get('review') ?? '' : '';
@@ -691,7 +694,7 @@ function FullWorkbench() {
       .filter(record => record.status === 'pending' && `approval:${record.id}` === selectedKey)
       .map(record => ({ group, record })));
     const [approval] = matched;
-    const id = approvalRouteId(approval?.record.id ?? selectedKey.slice('approval:'.length));
+    const id = approvalRouteId(approval?.record.id ?? selectedKey.slice('approval:'.length), stamp);
     const daily = selectedKey.startsWith('approval:') && isTodayReview(location.state, id);
     const session = readReviewSession();
     const anotherInDay = isSessionForToday(session) && session.queueIds.some(key => key !== id
@@ -710,7 +713,7 @@ function FullWorkbench() {
         setCompletedMessage({ key: selectedKey, message }); void loadData();
       } } : undefined;
     return <WorkbenchJudgment key={location.key} item={item} approval={approval && matched.length === 1 ? {
-      id, kind: 'approval', title: approval.group.principleTitle, createdAt: approval.record.createdAt, approval,
+      id, kind: 'approval', title: approval.group.principleTitle, createdAt: approval.record.createdAt, source: stamp, approval,
     } : undefined}
       grouped={groupedData ?? undefined} selected={selectedKey} ready={!pendingSources.includes(source)} error={sourceError !== null}
       completed={completedMessage?.key === selectedKey ? completedMessage.message

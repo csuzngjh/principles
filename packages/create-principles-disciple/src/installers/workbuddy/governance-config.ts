@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { atomicReplaceTextFile, AtomicReplaceCleanupError } from '../../utils/config-file-io.js';
 import { generateConfigYamlContent, getConfigYamlPath, resolveDefaultModelForProvider, isValidHttpBaseUrl } from '../../mvp-config.js';
-import type { HostPluginStateSummary, HostStateSummaryResult } from '../../install-summary.js';
+import { workbuddyKeywordPainStatus, type HostPluginStateSummary, type HostStateSummaryResult } from '../../install-summary.js';
 import {
   WORKBUDDY_PLUGIN_KEY,
   isRecord,
@@ -27,8 +27,8 @@ export type FlagOverrideResult = { ok: true; configPath: string; enabled: boolea
 
 /**
  * Pinned mirror of the @principles/core flag-registry default
- * (DEFAULT_FEATURE_FLAGS) for `host.workbuddy` — the flag whose absent-key
- * resolution the read-only `status` projection reports. The runtime import
+ * (DEFAULT_FEATURE_FLAGS) for the WorkBuddy host and keyword gates — the
+ * defaults used by read-only status and existing sparse configurations. The runtime import
  * cannot exist: the packaged installer ships self-contained and
  * @principles/core is NOT in its dependencies (PRI-669 gate, see
  * codex-host-installer.ts). workbuddy-flag-default-parity.test.ts fails when
@@ -36,18 +36,16 @@ export type FlagOverrideResult = { ok: true; configPath: string; enabled: boolea
  * cannot leave the projection stale (review finding F1, 2026-12-23: it still
  * assumed "absent = OFF" after host.workbuddy went default-on).
  *
- * `workbuddy_live_keyword_pain` is deliberately NOT mirrored here: its
- * registry default is ON (2026-12-02), but this installer OWNS that flag and
- * writes `enabled: false` unconditionally (2026-11-05 Owner decision —
- * WorkBuddy has no persisted observation writer, so the summary must never
- * claim automatic keyword Pain as a live capability). `keywordPainEnabled`
- * below therefore stays explicit-true-only: an absent key is pre-normalization
- * residue the next install run materializes as false.
+ * The keyword gate is also mirrored: on existing workspaces a missing or
+ * malformed override inherits the runtime default. Only a newly created
+ * configuration materializes the fresh-install keyword default (OFF).
  */
 export const WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS: Readonly<{
   'host.workbuddy': boolean;
+  workbuddy_live_keyword_pain: boolean;
 }> = {
   'host.workbuddy': true,
+  workbuddy_live_keyword_pain: true,
 };
 
 /**
@@ -79,21 +77,17 @@ function explicitFlagEnabled(entry: unknown): boolean | undefined {
  * Both entries are validated and atomically committed in one file write;
  * an already-correct config is left byte-identical (no rewrite).
  *
- * 2026-11-05 (Owner decision): `workbuddy_live_keyword_pain` is written
- * `enabled: false` unconditionally. WorkBuddy has no persisted observation
- * writer, so the automatic keyword path can only end as `observation_only`
- * (an abandoned marker, never a Pain row). Leaving the flag ON made install
- * output claim an automatic capability that does not exist. The flag id stays
- * (it is part of the feature-flag contract and may exist in old configs), but
- * the installer never turns it on.
+ * Fresh configs keep the installer's keyword default OFF. An existing config
+ * keeps its explicit choice or inherited runtime default; an absent flag must
+ * not be manufactured as an explicit opt-out.
  */
 export function ensureWorkbuddyGovernanceEnabled(
   governanceDir: string,
-  options: { persist?: boolean; atomicReplace?: typeof atomicReplaceTextFile } = {},
+  options: { persist?: boolean; freshConfig?: boolean; atomicReplace?: typeof atomicReplaceTextFile } = {},
 ): FlagOverrideResult & {
   hostExplicitOff: boolean;
   keywordExplicitOff: boolean;
-  /** The keyword gate as it actually reads back after the migration. */
+  /** Effective keyword gate read from the resulting config, including inherited default. */
   keywordPainEnabled: boolean;
   changed: boolean;
   /** Exact content that became live (success OR committed-cleanup failure). */
@@ -138,36 +132,36 @@ export function ensureWorkbuddyGovernanceEnabled(
   const oldHost = raw.features['host.workbuddy'];
   const oldKeyword = raw.features.workbuddy_live_keyword_pain;
   const hostExplicitOff = isRecord(oldHost) && oldHost.enabled === false;
-  const keywordExplicitOff = isRecord(oldKeyword) && oldKeyword.enabled === false;
-  // Read-only mode (`status`): never write, and resolve the host gate the way
-  // the RUNTIME resolves it — an explicit boolean wins, and an absent/malformed
-  // key falls to the registry default (computeEffectiveFlags resolves defaults
-  // at READ time, so an upgraded install whose config lacks the key is ON
-  // since the 2026-12-22 default flip). hostExplicitOff stays an EXPLICIT
-  // `enabled: false` only. The keyword gate keeps its explicit-true-only
-  // projection: this installer owns that flag and always materializes
-  // enabled:false (2026-11-05 Owner decision, see
-  // WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS above).
+  const keywordOverride = explicitFlagEnabled(oldKeyword);
+  const keywordExplicitOff = keywordOverride === false;
+  const keywordEffective = keywordOverride ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS.workbuddy_live_keyword_pain;
+  // Read-only status reports the same explicit-or-registry-default values
+  // as the production resolver, without changing any bytes.
   if (!persist) {
     return {
       ok: true, configPath,
       enabled: explicitFlagEnabled(oldHost) ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS['host.workbuddy'],
-      hostExplicitOff, keywordExplicitOff,
-      keywordPainEnabled: explicitFlagEnabled(oldKeyword) === true,
+      hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordEffective,
       changed: false,
     };
   }
+  // Only a configuration proven freshly created by this install receives
+  // the historical installer default OFF. Existing missing/malformed rows
+  // inherit the registry value and remain implicit rather than being written
+  // as new Owner overrides; explicit booleans keep their existing value.
+  const materializeKeyword = options.freshConfig === true || keywordOverride !== undefined;
+  const keywordDesired = keywordOverride ?? (options.freshConfig === true ? false : keywordEffective);
   const alreadyCorrect = isRecord(oldHost) && oldHost.enabled === !hostExplicitOff && oldHost.category === WORKBUDDY_FLAG_CATEGORY
-    && isRecord(oldKeyword) && oldKeyword.enabled === false && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY;
+    && (!materializeKeyword || (isRecord(oldKeyword) && oldKeyword.enabled === keywordDesired && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY));
   if (alreadyCorrect) {
-    return { ok: true, configPath, enabled: !hostExplicitOff, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: false, changed: false };
+    return { ok: true, configPath, enabled: !hostExplicitOff, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordDesired, changed: false };
   }
 
-  // Line-targeted edits: only the two flag blocks change; every comment,
+  // Line-targeted edits: only the selected flag blocks change; every comment,
   // unknown feature and unrelated byte outside them is verified unchanged.
   const edits: { flagId: string; enabled: boolean }[] = [
     { flagId: 'host.workbuddy', enabled: !hostExplicitOff },
-    { flagId: 'workbuddy_live_keyword_pain', enabled: false },
+    ...(materializeKeyword ? [{ flagId: 'workbuddy_live_keyword_pain', enabled: keywordDesired }] : []),
   ];
   let next = rawText;
   for (const edit of edits) {
@@ -178,7 +172,7 @@ export function ensureWorkbuddyGovernanceEnabled(
       configPath,
     });
     if (!outcome.ok) {
-      return { ok: false, reason: outcome.reason, nextAction: outcome.nextAction, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: false, changed: false };
+      return { ok: false, reason: outcome.reason, nextAction: outcome.nextAction, hostExplicitOff, keywordExplicitOff, keywordPainEnabled: keywordDesired, changed: false };
     }
     ({ next } = outcome);
   }
@@ -189,7 +183,7 @@ export function ensureWorkbuddyGovernanceEnabled(
   const finalParsed: unknown = yaml.load(next);
   const finalFeatures = isRecord(finalParsed) ? finalParsed.features : undefined;
   const finalKeyword = isRecord(finalFeatures) ? finalFeatures.workbuddy_live_keyword_pain : undefined;
-  const keywordPainEnabled = isRecord(finalKeyword) && finalKeyword.enabled === true;
+  const keywordPainEnabled = explicitFlagEnabled(finalKeyword) ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS.workbuddy_live_keyword_pain;
 
   try {
     atomicReplace(configPath, next);
@@ -281,33 +275,27 @@ export function readWorkbuddyHostState(homeDir: string): HostStateSummaryResult 
   };
 }
 
-/**
- * PRI-1064 review: the install summary must state the governance gate
- * truthfully.
- *
- * 2026-11-05 (Owner decision): WorkBuddy has no persisted observation writer,
- * so automatic Pain detection is UNSUPPORTED there — every keyword candidate
- * ends as `observation_only` and is never persisted. The summary therefore
- * NEVER reports keyword Pain as ON; it states the actual intake path (the
- * explicit `PD记录痛苦：` prefix) instead. Reporting the keyword gate as ON was
- * a false capability claim of exactly the kind this change set out to remove.
- */
+/** Report the saved flag and host/plugin gate together, not November's retired
+ * unconditional manual-only claim. ON is configured eligibility, not proof of
+ * live hook delivery. Explicit marking remains independent of the keyword flag. */
 export function describeGovernanceDefaults(
-  state: { hostExplicitOff: boolean; keywordExplicitOff: boolean; changed: boolean } | null,
+  state: { hostExplicitOff: boolean; keywordExplicitOff: boolean; keywordPainEnabled: boolean; changed: boolean } | null,
   governanceDir: string,
+  plugin: HostPluginStateSummary,
 ): string {
   if (state === null) {
     return ` Governance flag state is UNKNOWN — no governance config exists at ${governanceDir} (run "pd runtime init --workspace ${governanceDir}", then re-run the installer).`;
   }
-  const manualIntake = 'Automatic Pain detection is not available in WorkBuddy; record pain with the explicit prefix "PD记录痛苦：".';
-  if (state.hostExplicitOff) {
-    return ` WorkBuddy governance is OFF — your explicit opt-out (features.host.workbuddy.enabled=false) was preserved; four-term keyword Pain detection is OFF${state.keywordExplicitOff ? ' (the OFF setting was preserved)' : ' (automatic detection is unavailable in WorkBuddy, so it is kept OFF)'}. ${manualIntake}`;
-  }
-  const hostState = ` WorkBuddy governance is ON${state.changed ? ' (enabled by this install)' : ' (already enabled)'} — this flag only acts through the plugin/hook channel, so it has no effect until the plugin is enabled in WorkBuddy`;
-  const keywordState = state.keywordExplicitOff
-    ? 'four-term keyword Pain detection is OFF — the OFF setting was preserved (an explicit Owner opt-out is never overridden)'
-    : 'four-term keyword Pain detection is OFF — automatic detection is unavailable in WorkBuddy, so it is kept OFF';
-  return `${hostState}; ${keywordState}. ${manualIntake}`;
+  const hostState = state.hostExplicitOff
+    ? ' WorkBuddy governance is OFF — your explicit opt-out (features.host.workbuddy.enabled=false) was preserved'
+    : ` WorkBuddy governance is ON${state.changed ? ' (enabled by this install)' : ' (already enabled)'} — this flag only acts through the plugin/hook channel, so it has no effect until the plugin is enabled in WorkBuddy`;
+  const keywordStatus = workbuddyKeywordPainStatus(!state.hostExplicitOff, state.keywordPainEnabled, plugin);
+  const suffix = keywordStatus === 'INACTIVE' ? ' (effective flag ON; governance or plugin is disabled)'
+    : keywordStatus === 'UNVERIFIED' ? ' (effective flag ON; plugin state could not be verified)'
+    : keywordStatus === 'ON' ? ' (effective flag ON; live hook delivery has not been verified)'
+    : state.keywordExplicitOff ? ' (the explicit OFF setting was preserved)' : ' (OFF by install default)';
+  const manualIntake = ' Use the explicit prefix "PD记录痛苦：" once governance and the plugin are enabled.';
+  return `${hostState}; four-term keyword Pain detection is ${keywordStatus}${suffix}.${manualIntake}`;
 }
 
 /**

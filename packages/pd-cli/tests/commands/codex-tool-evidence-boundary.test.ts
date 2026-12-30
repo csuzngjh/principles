@@ -21,7 +21,7 @@ function readSrc(relative: string): string {
 /** Extract the body of the Codex-scoped acquisition function. */
 function codexAcquisitionSource(): string {
   const source = readSrc('../../src/commands/build-trajectory-evidence.js'.replace('.js', '.ts'));
-  const start = source.indexOf('export function acquireCodexToolFailureEvidenceFromDb(');
+  const start = source.indexOf('export function acquireNativeToolFailureEvidence(');
   if (start < 0) return '';
   return source.slice(start);
 }
@@ -41,7 +41,8 @@ describe('PRI-941 Option A — Codex evidence boundary guard', () => {
     expect(fn).toContain('export function acquireCodexToolFailureEvidenceFromDb(');
     // The codex function itself never touches any evidence table — it
     // delegates to the shared reader.
-    expect(fn).toContain('readToolFailureEvidence(db, sessionId, workspaceDir)');
+    expect(fn).toContain('return acquireNativeToolFailureEvidence({stateDir,sessionId,workspaceDir})');
+    expect(fn).toContain('readToolFailureEvidence(db, sessionId, {workspaceDir, host})');
     expect(fn).not.toContain('user_turns');
     expect(fn).not.toContain('assistant_turns');
     // The shared reader queries ONLY failed tool_calls (never conversation

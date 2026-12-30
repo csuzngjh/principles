@@ -25,7 +25,7 @@ import {
   markFeedbackReportSent,
   request,
 } from "../../api.js";
-import { currentTargetHeaders, getConsoleTargetState } from "../../utils/console-target-store.js";
+import { getConsoleTargetState } from "../../utils/console-target-store.js";
 import { enumLabel } from "../../utils/enum-labels.js";
 import type { FeedbackChannelStatusData } from "../../utils/validators.js";
 import {
@@ -729,9 +729,9 @@ export function ReportProblemPage() {
     }
 
     // Bind the whole operation before any asynchronous diagnostic reads.
-    const { scopeMode, target } = getConsoleTargetState();
-    const headers = currentTargetHeaders("/api/feedback/reports");
-    if (scopeMode === "aggregate" && (target === null || Object.keys(headers).length === 0)) {
+    const { scopeMode, target: selected, impliedTarget } = getConsoleTargetState();
+    const target = impliedTarget ?? selected;
+    if (scopeMode === "aggregate" && target === null) {
       toast.error(t("pages.reportProblem.errors.createFailed"));
       return;
     }
@@ -739,9 +739,9 @@ export function ReportProblemPage() {
 
     try {
       const [configSettled, lifecycleSettled, healthSettled] = await Promise.allSettled([
-        fetchConfigSummary(headers),
-        request('/api/lifecycle/state', { headers }),
-        request('/api/health/workspace', { headers }),
+        fetchConfigSummary(target),
+        request('/api/lifecycle/state', { target: target ?? undefined }),
+        request('/api/health/workspace', { target: target ?? undefined }),
       ]);
       const diagnostics = buildFeedbackDiagnostics(
         configSettled,
@@ -749,7 +749,7 @@ export function ReportProblemPage() {
         healthSettled,
       );
 
-      const result = await createFeedbackReport(buildInput(), diagnostics, headers);
+      const result = await createFeedbackReport(buildInput(), diagnostics, target);
 
       if (!result.success) {
         toast.error(getErrorMessage(result, t("pages.reportProblem.errors.createFailed")));
@@ -769,7 +769,7 @@ export function ReportProblemPage() {
       }
       // A switch may unmount this form; never refresh the new workspace as
       // part of reporting successful completion of the old workspace action.
-      if (scopeMode === "aggregate" && getConsoleTargetState().target?.workspaceRef !== target?.workspaceRef) {
+      if (scopeMode === "aggregate" && (getConsoleTargetState().impliedTarget ?? getConsoleTargetState().target)?.workspaceRef !== target?.workspaceRef) {
         toast.success(t("pages.reportProblem.toast.draftCreatedInWorkspace", { workspace: target?.name ?? "" }));
         return;
       }

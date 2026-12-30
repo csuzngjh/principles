@@ -1,6 +1,7 @@
 import type { LifecycleDatasource } from '@principles/core/runtime';
 import type { LedgerTreeStore, ReplayReport, ArtifactLineageRecord } from '@principles/core/runtime';
-import { loadLedger } from '@principles/core/principle-tree-ledger';
+import { statSync } from "node:fs";
+import { LedgerIntegrityError, loadLedger } from '@principles/core/principle-tree-ledger';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage } from '../utils/response.js';
@@ -39,6 +40,9 @@ export class ConsoleLifecycleDatasource implements LifecycleDatasource {
   ) {}
 
   loadLedger(): LedgerTreeStore {
+    // Windows may report ENOENT instead of ENOTDIR for a child of a file.
+    const dir = statSync(this.stateDir, { throwIfNoEntry: false });
+    if (dir && !dir.isDirectory()) throw new LedgerIntegrityError('state_dir_invalid', this.stateDir);
     const { tree } = loadLedger(this.stateDir);
     // Runtime shape check: tree must be a non-null object with 'principles' record
     if (typeof tree !== 'object' || tree === null || !isRecord((tree as unknown as Record<string, unknown>).principles)) {

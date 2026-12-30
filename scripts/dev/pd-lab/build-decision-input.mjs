@@ -28,11 +28,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildAlignmentReport, mergeJudgments } from './alignment-report.mjs';
+import { assertQualificationScopeMatch } from '../../../experiment/prompt-v2/scripts/ab/ab-lib.mjs';
 
 const USAGE = [
   'usage: build-decision-input.mjs \\',
   '  --plan <plan.json> --judgments <judgments.json> [--arbitrations <arbitrations.json>] \\',
-  '  --blindmap <blindmap.json> --source-groups <source-groups.json> --out-dir <dir>',
+  '  --blindmap <blindmap.json> --source-groups <source-groups.json> [--qualification <qualification.json>] --out-dir <dir>',
 ].join('\n');
 
 function fail(message, code) {
@@ -42,7 +43,7 @@ function fail(message, code) {
 
 function parseArgs(argv) {
   const required = ['plan', 'judgments', 'blindmap', 'source-groups', 'out-dir'];
-  const optional = ['arbitrations'];
+  const optional = ['arbitrations', 'qualification'];
   const options = {};
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -91,6 +92,15 @@ function main() {
     : readJsonFile('arbitrations', options.arbitrations);
   const blindmap = readJsonFile('blindmap', options.blindmap);
   const sourceGroups = readJsonFile('source-groups', options['source-groups']);
+  // Dataset v0.2 S4 (§5.1): enforce qualification scope match when qualification is supplied.
+  if (options.qualification !== undefined) {
+    const qualification = readJsonFile('qualification', options.qualification);
+    try {
+      assertQualificationScopeMatch(qualification, plan?.requiredPaths);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error), 1);
+    }
+  }
 
   const merged = mergeJudgments({ plan, judgments, arbitrations, blindmap });
   const report = buildAlignmentReport({

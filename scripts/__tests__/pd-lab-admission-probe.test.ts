@@ -3736,13 +3736,14 @@ describe('D6 positive data-probe path (P1-6)', () => {
 // never a READY that a caller could manufacture.
 // ---------------------------------------------------------------------------
 
-describe('Phase 1.5: entry fail-closed gate (real_data_requires_d6_or_fixture_declaration)', () => {
-  it('a NON-redacted dataset with no D6 decision and no --fixture declaration is refused at the entry', () => {
+describe('Phase 1.5: entry mode (single-owner local default, --fixture, and bound --d6-decision)', () => {
+  it('a NON-redacted dataset with no D6 decision and no --fixture runs in single-owner local mode (RAN_LOCAL_OWNER)', () => {
     const world = buildHealthyWorld('p15-entry');
     const run = runProbeRaw(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
-    expect(run.status).toBe(1);
-    expect(stderrReason(run).reason).toBe('real_data_requires_d6_or_fixture_declaration');
-    expect(fs.existsSync(path.join(world.outDir, 'admission-report.json'))).toBe(false);
+    expect(run.status).toBe(0);
+    const report = readOut(world.outDir).report;
+    expect(report.realDataProbe.status).toBe('RAN_LOCAL_OWNER');
+    expect(report.probe.fixtureMode).toBe(false);
   });
 
   it('an explicit --fixture declaration unlocks the fixture-exercise mode (report records it as a limitation)', () => {

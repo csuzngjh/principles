@@ -444,14 +444,16 @@ type Degradation = { ok: false; reason: string; nextAction: string };
  * opened. Non-fatal degradations (journal_mode switch losing a race) are
  * reported through `warnings` instead of failing the write (rc-9).
  */
-function openStore(workspaceDir: string, factory?: ObservationDatabaseFactory): OpenStoreResult | Degradation {
+function openStore(workspaceDir: string, factory?: ObservationDatabaseFactory, readonly = false): OpenStoreResult | Degradation {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) {
     return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before enabling conversation ingestion' };
   }
   const warnings: string[] = [];
   try {
-    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), wal: false });
+    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), ...(readonly ? { readonly: true } : { wal: false }) });
+    // Health readers never initialize or migrate an observation store.
+    if (readonly) return { db, close: () => { try { db.close(); } catch { /* read completed */ } }, warnings };
     // Switching journal_mode takes an exclusive lock, and SQLITE_BUSY on this
     // pragma is NOT covered by busy_timeout. Two hooks that start at the same
     // moment can collide here; neither the mode nor the data is corrupted, and
@@ -1119,6 +1121,8 @@ export interface ListGovernanceCheckpointsArgs {
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   readonly databaseFactory?: ObservationDatabaseFactory;
+  /** Status readers may only inspect the existing schema, never converge it. */
+  readonly readonly?: true;
 }
 
 export interface GovernanceUncheckpointedSession {
@@ -1134,6 +1138,8 @@ export interface ListGovernanceUncheckpointedSessionsArgs {
   /** Bounded result size (default 50, hard cap 200); `truncated` reports overflow. */
   readonly limit?: number;
   readonly databaseFactory?: ObservationDatabaseFactory;
+  /** Status readers may only inspect the existing schema, never converge it. */
+  readonly readonly?: true;
 }
 
 export type ListGovernanceUncheckpointedSessionsResult =
@@ -1153,7 +1159,7 @@ export type ListGovernanceCheckpointsResult =
  */
 export function listGovernanceCheckpoints(args: ListGovernanceCheckpointsArgs): ListGovernanceCheckpointsResult {
   const { workspaceDir, hostKind, databaseFactory } = args;
-  const opened = openStore(workspaceDir, databaseFactory);
+  const opened = openStore(workspaceDir, databaseFactory, args.readonly === true);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {
@@ -1175,6 +1181,9 @@ export function listGovernanceCheckpoints(args: ListGovernanceCheckpointsArgs): 
       });
     }
     return { ok: true, checkpoints };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 160) : String(error);
+    return { ok: false, reason: `governance_checkpoints_failed:${detail}`, nextAction: 'Inspect the workspace trajectory.db; the health surface degraded without mutating anything.' };
   } finally {
     close();
   }
@@ -1191,7 +1200,7 @@ export function listGovernanceCheckpoints(args: ListGovernanceCheckpointsArgs): 
  */
 export function listGovernanceUncheckpointedSessions(args: ListGovernanceUncheckpointedSessionsArgs): ListGovernanceUncheckpointedSessionsResult {
   const { workspaceDir, hostKind, databaseFactory } = args;
-  const opened = openStore(workspaceDir, databaseFactory);
+  const opened = openStore(workspaceDir, databaseFactory, args.readonly === true);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {

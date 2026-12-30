@@ -342,6 +342,73 @@ describe('pd-hook Slice B admission (production executable, ingestion flag on)',
   });
 });
 
+describe('M6 TestDouble 全链 — 拒学 (refusal) and 失败恢复 (failure recovery), SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE §9', () => {
+  const TEXT_A = '不要自作主张,这是错的,我说过修改前先调查已有实现';
+  const TEXT_B = '又错了,撤销这个改动,我不允许不经确认就删文件';
+  const TURN_2 = '01a048ae-cafe-4b2a-9d10-112233445566';
+
+  it('拒学: a high-confidence NONE verdict creates no pain and does not poison the next real correction', async () => {
+    const ws = sliceBWorkspace();
+    await invokeHook(ws, userPromptPayload(ws, TEXT_A));
+    const refusal = await runStage2CorrectionCycle({
+      workspaceDir: ws.root,
+      classifier: async () => ({ is_feedback: false, type: 'none', confidence: 0.92, reason: 'ordinary conversation' }),
+    });
+    expect(refusal.ok).toBe(true);
+    if (refusal.ok) expect(refusal.resolvedNone).toBe(1);
+
+    const db = trajectoryOf(ws.root);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT decision FROM governance_signal_admissions").get()).toEqual({ decision: 'resolved_none' });
+    db.close();
+    if (fs.existsSync(path.join(ws.root, '.pd', 'state.db'))) {
+      const state = stateDbOf(ws.root);
+      expect(state.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind = 'diagnostician'").get()).toEqual({ n: 0 });
+      state.close();
+    }
+
+    // The refusal is per-candidate: a LATER genuine correction still admits.
+    await invokeHook(ws, userPromptPayload(ws, TEXT_B, TURN_2));
+    await settlePendingCorrections(ws);
+    const after = trajectoryOf(ws.root);
+    expect(after.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 1 });
+    after.close();
+    const state = stateDbOf(ws.root);
+    expect(state.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind = 'diagnostician'").get()).toEqual({ n: 1 });
+    state.close();
+  });
+
+  it('失败恢复: a classifier failure leaves the candidate pending with an attempt; the next cycle admits exactly once', async () => {
+    const ws = sliceBWorkspace();
+    await invokeHook(ws, userPromptPayload(ws, TEXT_A));
+    const failed = await runStage2CorrectionCycle({
+      workspaceDir: ws.root,
+      classifier: async () => { throw new Error('model unavailable'); },
+    });
+    // Never NONE, never abandoned on the first failure: pending with an attempt.
+    expect(failed.ok).toBe(true);
+    if (failed.ok) {
+      expect(failed.admitted).toBe(0);
+      expect(failed.stillPending).toBe(1);
+      expect(failed.abandoned).toBe(0);
+    }
+    const mid = trajectoryOf(ws.root);
+    expect(mid.prepare("SELECT decision FROM governance_signal_admissions").get()).toEqual({ decision: 'pending_llm_review' });
+    expect(mid.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 0 });
+    mid.close();
+
+    // Recovery: the next worker cycle (healthy classifier) settles the SAME candidate once.
+    await settlePendingCorrections(ws);
+    const after = trajectoryOf(ws.root);
+    expect(after.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 1 });
+    expect(after.prepare('SELECT COUNT(*) AS n FROM governance_signal_admissions').get()).toEqual({ n: 1 });
+    after.close();
+    const state = stateDbOf(ws.root);
+    expect(state.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind = 'diagnostician'").get()).toEqual({ n: 1 });
+    state.close();
+  });
+});
+
 // ── BDD (SPEC §18 scenarios 5/6/7 + live+transcript convergence) ───────────
 
 const registry = createStepRegistry();

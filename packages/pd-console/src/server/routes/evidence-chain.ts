@@ -61,7 +61,10 @@ export async function handleEvidenceChainRoute(
 
   try {
     const result = await model.getEvidenceChain();
-    sendSuccess(res, result);
+    const host = new URL(req.url ?? '/', 'http://localhost').searchParams.get('host');
+    sendSuccess(res, host === null ? result : {
+      ...result, records: result.records.filter(record => record.hostKind === host),
+    });
   } catch (err: unknown) {
     const message = errorMessage(err);
     sendError(res, 500, 'evidence_chain_error', message);

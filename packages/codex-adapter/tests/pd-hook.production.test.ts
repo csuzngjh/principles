@@ -91,12 +91,15 @@ describe('pd-hook executable shared MVP paths', () => {
     expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('UNIQUE_CODEX_PROMPT_DIRECTIVE_523') } });
   });
 
-  it('E0 scope gate: an ordinary production-shaped workspace without synthetic fixture authorization writes no forward rows', () => {
+  it('E0 scope gate: disabled or invalid-fixture workspaces write no forward rows', () => {
     const root = workspace(); trajectory(root);
     const scopeFile = path.join(root, '.state', 'forward-observation-authorization.json');
+    const disabledMarker = path.join(root, '.state', 'forward-observation-disabled');
     fs.rmSync(scopeFile);
+    fs.writeFileSync(disabledMarker, '1\n');
     const payload = { ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'unauthorized-forward.txt'), content: 'x' }, tool_use_id: 'call-unauthorized' };
     expect(invoke(payload).status).toBe(0);
+    fs.rmSync(disabledMarker);
     const validFixture = formatForwardObservationAuthorizationFixture(root, 'pri1333-e0-fixture-nonce-012345', '2099-01-01T00:00:00.000Z');
     fs.writeFileSync(scopeFile, validFixture.replace('pri1333-e0-fixture-nonce-012345', 'wrong-nonce-0123456789'));
     expect(invoke({ ...payload, tool_use_id: 'call-unauthorized-2' }).status).toBe(0);

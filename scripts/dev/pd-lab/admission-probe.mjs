@@ -2439,6 +2439,19 @@ function prefixCompletenessReasonFor(state, missingReferences) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
+import { nativeHostArgs } from './native-lineage.mjs';
+
+function nativeAnchorMatches(db, sample) {
+  const event = sample.sample.painEvent;
+  if (!nativeHostArgs(event)) return false;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_pain_lineage'").get()) return false;
+  const l = event.nativeLineage;
+  return Boolean(db.prepare(`SELECT 1 FROM native_pain_lineage n JOIN pain_events p ON p.id=n.pain_id
+    AND p.host_kind=n.host AND p.session_id=n.session_id AND p.created_at=n.created_at AND p.canonical_pain_id=n.pain
+    WHERE n.pain_id=? AND n.host=? AND n.session_id=? AND n.pain=? AND n.rollout=? AND n.turn=? AND n.key=?`)
+    .get(sample.painId,l.host,l.session,l.pain,l.rollout,l.turn,l.key));
+}
+
 function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext, environmentEvidence) {
   const codes = new Set(problems.map((p) => p.code));
   const hostKind = sample.hostKind;
@@ -3536,13 +3549,6 @@ function main() {
   const d6Grant = options['d6-decision']
     ? loadD6Decision(options['d6-decision'], dataset.sha256, studyPurpose, evaluatedAtMs, revocations)
     : null;
-  if (d6Grant === null && options.fixture !== true) {
-    structuralFailure('real_data_requires_d6_or_fixture_declaration', 'the snapshot can only be opened under a verified D6 owner decision or an explicit --fixture declaration — dataset redaction markers do not prove the SNAPSHOT is redacted, so they no longer exempt the entry (fail-closed; see PD-LAB-USAGE.md)', {
-      dataset: options.dataset,
-      datasetSha256: dataset.sha256,
-      hint: 'pass --fixture for synthetic fixture-exercise runs, or --d6-decision for an authorized real-data probe',
-    });
-  }
   const expectations = options.expectations ? loadExpectations(options.expectations, dataset) : null;
   const authorizations = options.authorizations ? loadAuthorizations(options.authorizations, dataset) : null;
   const crossSessionReview = options['cross-session-review'] ? loadCrossSessionReview(options['cross-session-review'], dataset) : null;
@@ -3843,7 +3849,7 @@ function main() {
     // openclaw). The raw host attribution is preserved in the report, never
     // converted; only PIPELINE_REPLAY consumes this code.
     const hostKindNormalized = sample.hostKind.trim().toLowerCase();
-    if (sample.sessionId.length > 0 && hostKindNormalized !== 'openclaw') {
+    if (sample.sessionId.length > 0 && hostKindNormalized !== 'openclaw' && !nativeAnchorMatches(db, sample)) {
       problems.push(
         makeProblem(
           'INGRESS_HOST_UNRESOLVABLE',
@@ -4231,12 +4237,14 @@ function main() {
               }
             : {}),
         }
-      : {
-          // Without Owner decision D6 (full-fidelity data authorization) this
-          // tool is only exercised on synthetic fixtures; a run over real
-          // snapshots flips this flag with the D6 reference.
-          status: 'NOT_RUN_WITHOUT_D6',
-        },
+      : options.fixture === true
+        ? {
+            status: 'NOT_RUN_WITHOUT_D6',
+          }
+        : {
+            status: 'RAN_LOCAL_OWNER',
+            result: 'local read-only admission probe executed in single-owner mode without D6 file',
+          },
     perSample,
   };
 

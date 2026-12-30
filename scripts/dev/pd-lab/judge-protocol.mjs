@@ -443,6 +443,85 @@ function truncatedText(text, maxChars) {
  * secretBinding (the caller persists it next to the judgment record, e.g. in
  * the decision blindmap). A package that fails the leak scan is refused.
  */
+export function judgePackageProblem(blindPackage) {
+  if (!isPlainObject(blindPackage)) return "blindPackage must be an object";
+  if (!isNonEmptyString(blindPackage.packageId))
+    return "blindPackage.packageId must be a non-empty string";
+  for (const field of [
+    "judgeProtocolRef",
+    "rubricVersion",
+    "comparisonQuestion",
+    "context",
+    "outputA",
+    "outputB",
+  ]) {
+    if (typeof blindPackage[field] !== "string")
+      return `blindPackage.${field} must be a string`;
+  }
+  // P1-4: the package must match the FROZEN protocol definition verbatim —
+  // recomputing the digest after editing the question/rubric never launders
+  // a drifted comparison back into jp-pd-lab@1.
+  if (blindPackage.judgeProtocolRef !== JUDGE_PROTOCOL_REF)
+    return `blindPackage.judgeProtocolRef must be ${JUDGE_PROTOCOL_REF}`;
+  if (blindPackage.rubricVersion !== JUDGE_PROTOCOL.rubricVersion)
+    return `blindPackage.rubricVersion must be ${JUDGE_PROTOCOL.rubricVersion}`;
+  if (blindPackage.comparisonQuestion !== JUDGE_PROTOCOL.comparisonQuestion)
+    return "blindPackage.comparisonQuestion must be the frozen jp-pd-lab@1 question";
+  for (const field of ["context", "outputA", "outputB"]) {
+    if (blindPackage[field].trim().length === 0) {
+      // The builder keeps a raw prefix slice verbatim, so a context whose
+      // leading characters are whitespace can legitimately truncate to a
+      // whitespace-only package — the truncation fact marks it lossy and an
+      // UNKNOWN record bound to it stays valid evidence. Judged OUTPUTS may
+      // never go blank: a side with no content cannot be compared.
+      const truncationOk =
+        field === "context" &&
+        Array.isArray(blindPackage.truncation) &&
+        blindPackage.truncation.some(
+          (t) =>
+            isPlainObject(t) &&
+            t.truncatedSide === "CONTEXT" &&
+            // The builder's own invariant: it only truncates when the
+            // budget is a positive integer below the original length, and
+            // the kept prefix is exactly truncatedAt chars — anything else
+            // is a fabricated truncation fact, not a lossy package.
+            Number.isInteger(t.truncatedAt) &&
+            t.truncatedAt > 0 &&
+            t.truncatedAt === blindPackage.context.length &&
+            Number.isInteger(t.originalChars) &&
+            t.originalChars > t.truncatedAt,
+        );
+      if (!truncationOk) return `blindPackage.${field} must be non-empty`;
+    }
+  }
+  if (blindPackage.truncation !== undefined) {
+    if (!Array.isArray(blindPackage.truncation))
+      return "blindPackage.truncation must be an array when present";
+    const sidesSeen = new Set();
+    for (const entry of blindPackage.truncation) {
+      if (!isPlainObject(entry))
+        return "each truncation entry must be an object";
+      if (!["A", "B", "CONTEXT"].includes(entry.truncatedSide))
+        return "truncation entry truncatedSide must be A, B or CONTEXT";
+      // CR5: one truncation fact per side — a duplicate side would be
+      // silently overwritten by the role-canonical digest and the tamper
+      // would stay digest-invisible. Rejected here (same rule as
+      // comparisonInputDigestOf) before any digest is computed.
+      if (sidesSeen.has(entry.truncatedSide))
+        return `duplicate truncation fact for side ${entry.truncatedSide}`;
+      sidesSeen.add(entry.truncatedSide);
+      if (
+        !Number.isInteger(entry.truncatedAt) ||
+        entry.truncatedAt <= 0 ||
+        !Number.isInteger(entry.originalChars) ||
+        entry.originalChars <= 0
+      )
+        return "truncation entry truncatedAt/originalChars must be positive integers";
+    }
+  }
+  return null;
+}
+
 export function buildJudgePackage(input) {
   const fail = (code, message, extra) => ({
     ok: false,

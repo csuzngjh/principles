@@ -524,16 +524,28 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
 export function linkPainToOpportunity(db: Database, input: NativeToolIdentity & { painReference: string; linkedAt?: string }): { status: 'linked' | 'not_linkable' } {
   const identity = opportunityTuple(input, true);
   if (identity.identityKey === null) return { status: 'not_linkable' };
+  const ref = typeof input.painReference === 'string' ? input.painReference.trim() : '';
+  if (ref.length === 0) return { status: 'not_linkable' };
   const row = db.prepare('SELECT opportunity_id, behavior_classification FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string; behavior_classification: string } | undefined;
   if (row === undefined) return { status: 'not_linkable' };
-  const painMatch = /^pain_events:(\d+)$/.exec(input.painReference);
+  const painMatch = /^pain_events:(\d+)$/.exec(ref);
+  let painExists: { session_id?: unknown; host_kind?: unknown } | undefined;
   if (painMatch !== null) {
-    const painExists = db.prepare('SELECT session_id, host_kind FROM pain_events WHERE rowid = ?').get(Number(painMatch[1])) as { session_id?: unknown; host_kind?: unknown } | undefined;
-    if (painExists === undefined) return { status: 'not_linkable' };
-    if ((typeof painExists.session_id === 'string' && painExists.session_id !== input.sessionId)
-      || (typeof painExists.host_kind === 'string' && painExists.host_kind !== input.hostKind)) {
+    painExists = db.prepare('SELECT session_id, host_kind FROM pain_events WHERE rowid = ?').get(Number(painMatch[1])) as { session_id?: unknown; host_kind?: unknown } | undefined;
+  } else {
+    // Fail-closed: canonical_pain_id references must exist in pain_events and
+    // belong to the same host and session. Legacy schemas without the column
+    // cannot prove ownership and stay not_linkable.
+    try {
+      painExists = db.prepare('SELECT session_id, host_kind FROM pain_events WHERE canonical_pain_id = ?').get(ref) as { session_id?: unknown; host_kind?: unknown } | undefined;
+    } catch {
       return { status: 'not_linkable' };
     }
+  }
+  if (painExists === undefined) return { status: 'not_linkable' };
+  if ((typeof painExists.session_id === 'string' && painExists.session_id !== input.sessionId)
+    || (typeof painExists.host_kind === 'string' && painExists.host_kind !== input.hostKind)) {
+    return { status: 'not_linkable' };
   }
   db.prepare(`UPDATE observation_opportunities SET pain_state = 'pain_linked_exact', pain_reference = ?,
     behavior_classification = CASE
@@ -541,12 +553,12 @@ export function linkPainToOpportunity(db: Database, input: NativeToolIdentity & 
       WHEN behavior_classification IN ('NO_PAIN_SIGNAL','NON_PAIN_CONFIRMED') THEN 'INVALIDATED'
       ELSE 'PAIN_CANDIDATE' END,
     invalid_reason = CASE WHEN behavior_classification IN ('NO_PAIN_SIGNAL','NON_PAIN_CONFIRMED') THEN 'late_exact_pain_invalidates_prior_no_pain' ELSE invalid_reason END,
-    updated_at = ? WHERE opportunity_id = ?`).run(input.painReference, input.linkedAt ?? new Date().toISOString(), row.opportunity_id);
+    updated_at = ? WHERE opportunity_id = ?`).run(ref, input.linkedAt ?? new Date().toISOString(), row.opportunity_id);
   return { status: 'linked' };
 }
 
 export function closeObservationOpportunity(db: Database, input: NativeToolIdentity & {
-  closeEvidenceKind: 'codex_stop_candidate' | 'workbuddy_stop_exact' | 'host_close_exact';
+  closeEvidenceKind: 'codex_stop_candidate' | 'workbuddy_stop_exact' | 'openclaw_stop_candidate' | 'host_close_exact';
   closedAt?: string;
   /** Fixture workspace whose valid synthetic authorization may approve a close rule. */
   workspaceDir?: string;
@@ -558,7 +570,8 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
   const row = db.prepare('SELECT opportunity_id, pain_state, close_state FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string; pain_state: string; close_state: string } | undefined;
   if (row === undefined) return { status: 'not_found' };
   const at = input.closedAt ?? new Date().toISOString();
-  const approvedExactClose = input.closeEvidenceKind !== 'codex_stop_candidate'
+  const isCandidateClose = input.closeEvidenceKind === 'codex_stop_candidate' || input.closeEvidenceKind === 'openclaw_stop_candidate';
+  const approvedExactClose = !isCandidateClose
     && input.workspaceDir !== undefined
     && input.closeRuleId !== undefined
     && forwardObservationCloseRuleApproved({ workspaceDir: input.workspaceDir, ruleId: input.closeRuleId, closeEvidenceKind: input.closeEvidenceKind, hostKind: input.hostKind });
@@ -590,7 +603,7 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
   }
   const reason = row.pain_state === 'ambiguous'
     ? 'pain_channel_unsettled'
-    : input.closeEvidenceKind === 'codex_stop_candidate'
+    : isCandidateClose
       ? 'candidate_close_not_reliable'
       : 'no_owner_approved_close_rule';
   db.prepare(`UPDATE observation_opportunities SET close_state = 'INDETERMINATE', close_evidence_kind = ?, close_reason = ?, updated_at = ?
@@ -682,7 +695,7 @@ export function markTurnCloseObserved(db: Database, input: {
   hostKind: string;
   sessionId: string;
   turnId: string;
-  closeEvidenceKind: 'codex_stop_candidate' | 'workbuddy_stop_exact';
+  closeEvidenceKind: 'codex_stop_candidate' | 'workbuddy_stop_exact' | 'openclaw_stop_candidate';
   observedAt?: string;
 }): { observed: number } {
   const rows = db.prepare(`SELECT opportunity_id, close_state FROM observation_opportunities

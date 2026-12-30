@@ -24,6 +24,7 @@ import { mintObservationKey, SqliteConnection, SqliteInterventionEvidenceStore }
 import { getInterventionEvidenceIngress } from '@principles/host-runtime';
 import { sendSuccess, sendError, sendMethodNotAllowed, sendBadRequest } from '../utils/response.js';
 import { readBody } from '../utils/request.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 const ALLOWED_BODY_KEYS: ReadonlySet<string> = new Set(['episodeKey', 'observationSummary', 'feedbackText']);
 
@@ -82,7 +83,7 @@ export interface EvidenceOutcomeRouteContext {
 function resolveEpisodeHostKind(workspaceDir: string, episodeKey: string): 'openclaw' | 'codex' | 'workbuddy' | null {
   let conn: SqliteConnection | null = null;
   try {
-    conn = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    conn = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     return new SqliteInterventionEvidenceStore(conn).findEpisodeHostKind(episodeKey);
   } catch {
     return null;

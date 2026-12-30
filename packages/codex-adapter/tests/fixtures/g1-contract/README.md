@@ -36,6 +36,7 @@ event.
 | `compacted-marker.jsonl` | real desktop archive | `compacted` record shape with `replacement_history` (all message texts replaced) |
 | `malformed-line.jsonl` | mutation of A | Permanently invalid middle line (documented transformation) |
 | `incomplete-tail.jsonl` | mutation of A | Final line cut mid-JSON, no trailing newline (retryable tail) |
+| `no-assistant-turn.jsonl` | subset of A (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE §9.1) | The turn-ended-but-assistant-never-arrived shape: A's records up to the first turn's `UserMessage` completion, verbatim — no assistant or tool records at all. Proves nothing is fabricated from `last_assistant_message` and that Stage-2 context hydrates `priorAssistantTurnCount: 0` as PROVEN none |
 
 ### `hook-runtime-contract.json`
 

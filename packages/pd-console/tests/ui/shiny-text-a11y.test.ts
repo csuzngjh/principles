@@ -28,7 +28,9 @@ function readSrc(relPath: string): string {
 const PAGES_WITH_TITLE = [
   "pages/today/TodayPage.tsx",
   "pages/review/ReviewPage.tsx",
-  "pages/activation/ActivationPage.tsx",
+  // The activation page's header — rendered by both of its views (one
+  // workspace's page and the overview across workspaces) — lives here.
+  "pages/activation/activation-panels.tsx",
   "pages/focus/FocusPage.tsx",
   "pages/pain/PainPage.tsx",
   "pages/principles/PrinciplesPage.tsx",

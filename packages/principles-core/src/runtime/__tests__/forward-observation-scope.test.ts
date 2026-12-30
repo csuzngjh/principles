@@ -8,6 +8,7 @@ import { closeObservationOpportunity, recordObservationOpportunity } from '../fo
 import {
   FORWARD_AUTHORIZATION_SCHEMA,
   FORWARD_REAL_SCOPE,
+  FORWARD_OBSERVATION_DISABLED_ENV,
   forwardObservationCloseRuleApproved,
   forwardObservationScopeAuthorized,
   forwardObservationWorkspaceDigest,
@@ -81,17 +82,37 @@ describe('forward observation real authorization scope', () => {
     }
   });
 
-  it('fails closed for copied, expired, not-yet-effective, withdrawn, and malformed real authorizations', () => {
+  it('defaults to local single-owner mode when absent or expired, and fails closed for disabled, copied, not-yet-effective, withdrawn, and malformed real authorizations', () => {
     const dir = workspace();
     const copied = workspace();
     try {
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: true,
+        mode: 'local_owner_default',
+        reason: 'local_owner_default_enabled',
+      });
+
+      const disabledMarker = path.join(dir, '.state', 'forward-observation-disabled');
+      fs.writeFileSync(disabledMarker, '1\n');
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: false,
+        mode: 'disabled',
+        reason: 'local_forward_observation_disabled',
+      });
+      fs.rmSync(disabledMarker);
+
       const valid = realAuthorization(dir);
       writeAuthorization(copied, valid);
       expect(forwardObservationScopeAuthorized(copied, 'codex')).toBe(false);
       expect(inspectForwardObservationAuthorization(copied, 'codex').reason).toBe('workspace_digest_mismatch');
 
-      writeAuthorization(dir, realAuthorization(dir, { expiresAt: '2000-01-01T00:00:00.000Z' }));
-      expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_expired');
+      writeAuthorization(dir, realAuthorization(dir, { closeRules: [{ ruleId: 'real-close-rule.v1', closeEvidenceKinds: ['host_close_exact'], painSettlement: 'close_boundary' }], expiresAt: '2000-01-01T00:00:00.000Z' }));
+      expect(forwardObservationCloseRuleApproved({ workspaceDir: dir, ruleId: 'real-close-rule.v1', closeEvidenceKind: 'host_close_exact', hostKind: 'codex' })).toBe(false);
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({
+        ok: true,
+        mode: 'local_owner_default',
+        reason: 'expired_pilot_fallback_local_owner',
+      });
 
       writeAuthorization(dir, realAuthorization(dir, { effectiveAt: '2099-01-01T00:00:00.000Z', expiresAt: '2099-01-02T00:00:00.000Z' }));
       expect(inspectForwardObservationAuthorization(dir, 'codex').reason).toBe('authorization_not_yet_effective');
@@ -134,6 +155,8 @@ describe('forward observation real authorization scope', () => {
       }));
       expect(forwardObservationCloseRuleApproved({ workspaceDir: dir, ruleId: 'real-close-rule.v1', closeEvidenceKind: 'host_close_exact', hostKind: 'codex' })).toBe(true);
       expect(forwardObservationCloseRuleApproved({ workspaceDir: dir, ruleId: 'real-close-rule.v1', closeEvidenceKind: 'host_close_exact', hostKind: 'workbuddy' })).toBe(false);
+      process.env[FORWARD_OBSERVATION_DISABLED_ENV] = '1';
+      try { expect(forwardObservationCloseRuleApproved({ workspaceDir: dir, ruleId: 'real-close-rule.v1', closeEvidenceKind: 'host_close_exact', hostKind: 'codex' })).toBe(false); } finally { delete process.env[FORWARD_OBSERVATION_DISABLED_ENV]; }
       const created = recordObservationOpportunity(db, {
         hostKind: 'codex', sessionId: 's1', turnId: 't1', toolCallId: 'call-1', toolName: 'Read', params: {}, preReceivedAt: '2026-01-01T00:00:00.000Z',
       });

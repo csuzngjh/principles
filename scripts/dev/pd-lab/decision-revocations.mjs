@@ -34,7 +34,21 @@ export function assertRevocationsFresh(registryPath, decisionRefs) {
   for (const ref of decisionRefs) {
     const hit = revoked.get(ref);
     if (hit) {
-      throw new Error(`research-send-authorization: decision ${ref} was revoked at ${hit.revokedAt}${hit.reason ? ` (${hit.reason})` : ''} — zero sends; isolate the batch and notify the Owner [nextAction: stop]`);
+      const err = new Error(`research-send-authorization: decision ${ref} was revoked at ${hit.revokedAt}${hit.reason ? ` (${hit.reason})` : ''} — zero sends; isolate the batch and notify the Owner [nextAction: stop]`);
+      err.code = 'DECISION_REVOKED';
+      err.decisionId = ref;
+      err.revokedAt = hit.revokedAt;
+      throw err;
     }
+  }
+}
+
+export function isDecisionRevokedInRegistry(registryPath, decisionId) {
+  try {
+    assertRevocationsFresh(registryPath, [decisionId]);
+    return false;
+  } catch (error) {
+    if (error && typeof error === 'object' && error.code === 'DECISION_REVOKED') return true;
+    throw error;
   }
 }
