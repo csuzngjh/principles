@@ -2448,6 +2448,7 @@ function prefixCompletenessReasonFor(state, missingReferences, logicalSlice) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
+import { buildTimePointDatabase } from './time-point-workspace.mjs';
 import { nativeHostArgs } from './native-lineage.mjs';
 
 function nativeAnchorMatches(db, sample) {
@@ -3912,6 +3913,33 @@ function main() {
 
     if (facts) {
       problems.push(...analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHashCache));
+    }
+
+    // The runner needs both databases. A digest alone cannot prove that
+    // mutable rows still represent the state visible at the decision point.
+    if (logicalSlice && !redaction.redacted && !snapshotIntegrityFailed
+      && !problems.some(p => BASE_BLOCKING_CODES.has(p.code) || p.code === 'INGRESS_HOST_UNRESOLVABLE')) {
+      const state = snapshotManifest.components.stateDb;
+      if (state.status !== 'CAPTURED') {
+        problems.push(makeProblem('SOURCE_GAP', 'snapshot:state.db', [`pain:${sample.painId}`],
+          'State snapshot is missing.', 'Capture state and trajectory for the same trigger.'));
+      } else {
+        const source = path.join(snapshotDir, state.path);
+        const root = mkdtempSync(path.join(tmpdir(), 'pd-lab-state-check-'));
+        try {
+          if (existsSync(source + '-wal')) throw new Error('unbound state WAL');
+          buildTimePointDatabase({ source, target: path.join(root, 'state.db'),
+            cutoff: sample.createdAt, eventSession: sample.sessionId });
+        } catch (error) {
+          const refused = error?.code === 'TIME_POINT_ISOLATION_IMPOSSIBLE';
+          problems.push(makeProblem('SOURCE_GAP', 'snapshot:state.db', [`pain:${sample.painId}`],
+            refused ? 'TIME_POINT_ISOLATION_IMPOSSIBLE: state cannot be projected to the trigger.'
+              : 'State projection could not be verified.',
+            'Use a verified contemporaneous state capture. Never substitute current task or run values.'));
+        } finally {
+          rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
     }
 
     const classification = classifySample(
