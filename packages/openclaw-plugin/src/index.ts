@@ -35,7 +35,7 @@ import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
 import { attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, isDecisionRegistrationEnabledForHost, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
-  evaluateTurnEndPolicies,
+  evaluateTurnEndPolicies, observeForwardTurnClose,
 } from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
 import { buildOpenClawRuleInputEnrichment, buildRuleContextIfEnabled, handleSharedRuleHostResult } from './hooks/gate.js';
@@ -922,6 +922,27 @@ const plugin = {
           turnEndSource: 'agent_end',
           hasActiveRun: false,
         });
+        // Match the native run identity used by before/after_tool_call, not a
+        // guessed session tail. An agent_end is only candidate close evidence:
+        // the shared writer leaves Pain settlement INDETERMINATE.
+        const contextRunId = typeof ctx.runId === 'string' && ctx.runId.trim() ? ctx.runId : undefined;
+        const eventRunId = typeof event.runId === 'string' && event.runId.trim() ? event.runId : undefined;
+        if (contextRunId !== undefined && eventRunId !== undefined && contextRunId !== eventRunId) {
+          api.logger.warn('[PD:agent_end] forward_close_incomplete:run_id_conflict');
+        } else {
+          const turnId = contextRunId ?? eventRunId;
+          try {
+            for (const warning of observeForwardTurnClose({
+              workspaceDir: wsResult.workspaceDir,
+              hostKind: 'openclaw',
+              sessionId: ctx.sessionId,
+              ...(turnId !== undefined ? { turnId } : {}),
+            })) api.logger.warn(`[PD:agent_end] ${warning}`);
+          } catch {
+            // Forward evidence is best-effort; preserve turn-end policy evaluation.
+            api.logger.warn('[PD:agent_end] forward close observation unavailable');
+          }
+        }
         try {
           const result = await evaluateTurnEndPolicies({
             workspaceDir: wsResult.workspaceDir,
