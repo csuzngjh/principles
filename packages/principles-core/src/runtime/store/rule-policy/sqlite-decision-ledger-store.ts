@@ -940,6 +940,17 @@ export class SqliteDecisionLedgerStore {
     return this.persistDecision(input, now, true);
   }
 
+  /** Original verdict for one physical call in this rule/mode; never infer identity from time. */
+  getPhysicalCallDecision(input: Pick<RecordDecisionInput, 'hostKind' | 'projectWorkspacePath' | 'hostSessionId' | 'toolCallId' | 'ruleId' | 'mode'>): PolicyDecisionRecord | null {
+    const session = checkSession(input.projectWorkspacePath, input.hostSessionId);
+    const existing: unknown = this.connection.getDb().prepare(`
+      SELECT * FROM policy_decisions
+      WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
+        AND tool_call_id = ? AND rule_id = ? AND mode = ?
+    `).get(input.hostKind, session.projectWorkspacePath, session.hostSessionId, input.toolCallId, input.ruleId, input.mode);
+    return existing === undefined ? null : parseDecisionRow(existing);
+  }
+
   private persistDecision(input: RecordDecisionInput, now: Date, count: boolean) {
     const decidedAt = checkClock(now);
     const session = checkSession(input.projectWorkspacePath, input.hostSessionId);
@@ -957,13 +968,8 @@ export class SqliteDecisionLedgerStore {
     const decisionId = randomUUID();
     return this.write(() => {
       const db = this.connection.getDb();
-      const existing: unknown = db.prepare(`
-        SELECT * FROM policy_decisions
-        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
-          AND tool_call_id = ? AND rule_id = ? AND mode = ?
-      `).get(input.hostKind, session.projectWorkspacePath, session.hostSessionId, input.toolCallId, input.ruleId, input.mode);
-      if (existing !== undefined) {
-        const record = parseDecisionRow(existing);
+      const record = this.getPhysicalCallDecision(input);
+      if (record !== null) {
         if (record.activationId !== input.activationId || record.artifactId !== input.artifactId
           || record.ruleLineageId !== input.ruleLineageId || record.exprResult !== input.exprResult
           || (count && record.conclusion !== input.conclusion) || JSON.stringify(record.facts) !== JSON.stringify(facts)) {

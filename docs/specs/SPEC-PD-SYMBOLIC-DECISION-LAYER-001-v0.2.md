@@ -48,7 +48,7 @@
 2. **零新增 I/O、零平行引擎**：直接复用 `fact-assembler.ts` 中 `deriveActivity(q)` 已有的一次性 `readActivity` 权威 `trajectory` 查询，绝不引入 `events_*.jsonl` 逆向扫描水合，不新建平行风险路由器。
 3. **提供可观测的内置 43% 连败刹车策略（默认 `shadow`，上线仅限 `remind`）**：
    - 默认以 `shadow` 模式运行并写入既有 `SqliteDecisionLedgerStore`，支持通过配置切换至 `remind`（非拦截刹车提醒）；
-   - 具备**自然退出衰减**（连续成功调用自动把旧失败挤出 15 步滑窗）、**跨天静默兜底**（12 小时无活动重置窗口）、**冷启动保护**（有效调用 `< 3` 次时返回 `unknown` 不误报）与**防刷屏冷却**（同一会话内至少间隔 5 次工具调用才再次提醒）。
+   - 具备**自然退出衰减**（连续成功调用自动把旧失败挤出 15 步滑窗）、**跨天静默兜底**（12 小时无活动重置窗口）、**冷启动保护**（有效调用 `< 3` 次时返回 `unknown` 不误报）与**防刷屏冷却**（同一宿主、项目和会话已确认送达提醒后，默认再完成 5 次工具调用才会建议下一次提醒）。
 4. **保持既有原则投递链零改动**：不修改 `sessionSelection`、`scorePrinciplesLexically`、OpenClaw 三槽位注入、`SIZE GUARD` 与 PRI-1150 核查链。
 
 ### 2.2 Non-Goals（明确不做项与归口去向）
@@ -80,8 +80,8 @@ flowchart LR
 
 | `FactId` | `FactType` | 中/英文通俗标签 | `numericBound` | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `'session.failRate15'` | `'number'` | `最近 15 次工具调用的失败率` / `failure rate over the last 15 tool calls` | 无（精确值） | `rows` 按时间倒序返回，最新 15 条永远位于头部，不受 `scanLimit` 截断影响 |
-| `'session.spiralRiskScore'` | `'number'` | `当前会话的连环失败风险分` / `session tool-failure spiral risk score` | `'lower'` | 仅在 `truncated === true`（超 2000 步极长会话）时深度为下界；日常会话为精确值 |
+| `'session.failRate15'` | `'number'` | `最近 15 次工具调用的失败率` / `failure rate over the last 15 tool calls` | 无（精确值） | `rows` 按时间倒序返回，截断时需已见满 15 次有效调用，或已找到活跃区间起点；否则返回 unknown |
+| `'session.spiralRiskScore'` | `'number'` | `当前会话的连环失败风险分` / `session tool-failure spiral risk score` | 无（精确值） | 深度不完整时返回 unknown；失败率低于阈值时，深度下界不能作为风险分下界 |
 
 向后兼容保证：
 - `packages/host-runtime/src/rule-policy-active.ts:190` 的校验条件为 `factCatalogVersion > FACT_CATALOG_VERSION`，因此版本从 `3` 升至 `4` 后，存量所有 `v1 / v2 / v3` 规则工件 **100% 无需迁移、直接兼容**。
@@ -186,7 +186,7 @@ export interface PdSpiralBrakeConfig {
    - `zh-CN`：`[刹车提醒] 最近 {windowCount} 次工具调用失败率已达 {failRatePct}%（{windowFailures}/{windowCount}）。请先停下重复试错，检查报错根因或换用诊断/只读手段确认状态后再继续修改或执行。`
    - `en`: `[Spiral Brake] Recent tool failure rate reached {failRatePct}% ({windowFailures}/{windowCount}). Pause repeated retries, inspect the root cause or verify state with read-only checks before executing again.`
 3. **无提醒通道时自动降级为观测**：当宿主 `advisoryChannelAvailable === false` 时，自动降级为 `shadow` 并记录 `policy_degraded` 观测事件，绝不退化为硬拦截。
-4. **跨进程冷却持久化**：为兼容 Codex / WorkBuddy 每轮独立进程模型，冷却计数直接从 `SqliteDecisionLedgerStore`（查询本会话最近一次 `ruleId === 'builtin:spiral_risk_brake'` 的 `remind` 记录之后的新增已执行工具数）推导，无需新建状态文件。
+4. **跨进程冷却持久化**：为兼容 Codex / WorkBuddy 每轮独立进程模型，冷却计数直接从 `SqliteDecisionLedgerStore`（只统计同一宿主、项目和会话内，最近一条宿主已确认送达的内置提醒之后完成的工具调用数）推导，无需新建状态文件。回执尚未写入时，不同并发调用仍可能各得到一条候选提醒；这不保证宿主恰好展示一次。同一物理调用的重放不会重复出提示。
 
 ---
 
@@ -208,7 +208,7 @@ export interface PdSpiralBrakeConfig {
 | **2. 连续失败期间每步重复提醒刷屏** | 模型处于高风险区连续 6 步调试时每步都收到刹车文案 | 强制 `cooldownCalls = 5`（基于 `DecisionLedger` 跨进程推导），恢复期间最多每 5 步提醒 1 次。 |
 | **3. 跨天/隔夜老失败残留误触发** | 昨天失败收尾的会话第二天继续执行 | `staleSessionGapMs = 12h` 自动切割活跃段，昨日失败不计入今日滑窗。 |
 | **4. 跨工作区 43.4% 拐点漂移** | 不同项目类型（如重测试仓库 vs 文档仓库）基础失败率不同 | 默认 `mode: 'shadow'` 写入 `SqliteDecisionLedgerStore` 并记录 `spiralRiskScoreV2`，支持工作区通过 `spiralBrake.riskThreshold` 微调，后续用真实账本复验跨工作区稳定性。 |
-| **5. `readActivity` 失败或被截断** | DB 锁或超 2000 步极长会话 | `readActivity` 异常时 fail-open 返回 `unknown` 不阻断调用；超 2000 步时最新 15 步仍在头部，`failRate15` 保持精确，`spiralRiskScore` 标注 `numericBound: 'lower'`。 |
+| **5. `readActivity` 失败或被截断** | DB 锁或超 2000 步极长会话 | `readActivity` 异常时 fail-open 返回 `unknown` 不阻断调用；扫描截断且活跃区间起点未知时，风险分返回 unknown，失败率仅在窗口内已见满 15 次有效调用时保持精确。 |
 
 ---
 

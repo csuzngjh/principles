@@ -19,7 +19,7 @@ import {
 import type { PdLocale } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import type { ReadSessionActivityRows, SessionActivityRow } from './fact-assembler.js';
+import { DEFAULT_SCAN_LIMIT, type ReadSessionActivityRows, type SessionActivityRow } from './fact-assembler.js';
 
 export const BUILTIN_SPIRAL_BRAKE_RULE_ID = 'builtin:spiral_risk_brake';
 export const BUILTIN_SPIRAL_BRAKE_LINEAGE_ID = 'builtin:spiral_risk_brake';
@@ -61,8 +61,6 @@ export interface SpiralBrakeEvaluationOutput {
   readonly ledgerError?: string;
 }
 
-const ACTIVITY_SCAN_LIMIT = 500;
-const COOLDOWN_LEDGER_LIMIT = 50;
 
 export function resolveSpiralBrakeConfig(workspaceDir: string): ResolvedSpiralBrakeConfig {
   const loaded = loadPdConfigForPlugin(workspaceDir);
@@ -106,33 +104,28 @@ function formatSpiralBrakeReminder(
 function isInRemindCooldown(
   store: SqliteDecisionLedgerStore,
   input: {
+    readonly hostKind: 'openclaw' | 'codex' | 'workbuddy';
+    readonly toolCallId: string;
     readonly projectRoot: string;
     readonly sessionId: string;
     readonly rowsNewestFirst: readonly SessionActivityRow[];
     readonly cooldownCalls: number;
   },
 ): boolean {
-  try {
-    const recent = store.listDecisionsForSession(input.projectRoot, input.sessionId, COOLDOWN_LEDGER_LIMIT);
-    const lastRemind = recent.find(
-      (record) => record.ruleId === BUILTIN_SPIRAL_BRAKE_RULE_ID && record.conclusion === 'remind',
-    );
-    if (!lastRemind) return false;
-    const lastRemindMs = Date.parse(lastRemind.decidedAt);
-    if (!Number.isFinite(lastRemindMs)) return false;
-
-    let executedAfter = 0;
-    for (const row of input.rowsNewestFirst) {
-      if (row.outcome !== 'success' && row.outcome !== 'failure') continue;
-      const rowMs = parseRowMs(row.createdAt);
-      if (rowMs !== null && rowMs > lastRemindMs) {
-        executedAfter += 1;
-      }
-    }
-    return executedAfter < input.cooldownCalls;
-  } catch {
-    return false;
+  const reminders = store.listRemindersForSession({
+    hostKind: input.hostKind, projectWorkspacePath: input.projectRoot,
+    hostSessionId: input.sessionId, beforeToolCallId: input.toolCallId,
+  });
+  const last = reminders[BUILTIN_SPIRAL_BRAKE_RULE_ID]?.at(-1);
+  if (last === undefined) return false;
+  const lastRemindMs = Date.parse(last);
+  let executedAfter = 0;
+  for (const row of input.rowsNewestFirst) {
+    if (row.outcome !== 'success' && row.outcome !== 'failure') continue;
+    const rowMs = parseRowMs(row.createdAt);
+    if (rowMs !== null && rowMs > lastRemindMs) executedAfter += 1;
   }
+  return executedAfter < input.cooldownCalls;
 }
 
 function normalizeLedgerHostKind(hostKind: GovernanceHostKind | undefined): 'openclaw' | 'codex' | 'workbuddy' | null {
@@ -149,30 +142,33 @@ export function evaluateSpiralRiskBrake(
   if (config.mode === 'off') return { triggered: false };
   if (input.sessionId.trim().length === 0 || !input.readActivity) return { triggered: false };
 
-  let rows: readonly SessionActivityRow[];
+  let activity: ReturnType<ReadSessionActivityRows>;
   try {
-    const { rows: fetchedRows } = input.readActivity(input.sessionId, input.now.toISOString(), ACTIVITY_SCAN_LIMIT);
-    rows = fetchedRows;
+    activity = input.readActivity(input.sessionId, input.now.toISOString(), DEFAULT_SCAN_LIMIT);
   } catch {
     return { triggered: false };
   }
 
+  const rows = activity.rows;
   const spiral = computeSessionSpiralRisk({
-    rowsNewestFirst: rows,
+    rowsNewestFirst: rows, truncated: activity.truncated,
     currentActionKind: input.canonicalKind,
     nowMs: input.now.getTime(),
   });
-  if (typeof spiral.spiralRiskScore !== 'number' || typeof spiral.failRate15 !== 'number') {
+  const { spiralRiskScore, failRate15 } = spiral;
+  if (typeof spiralRiskScore !== 'number' || typeof failRate15 !== 'number') {
     return { triggered: false };
   }
-  if (spiral.spiralRiskScore < config.riskThreshold) {
+  if (spiralRiskScore < config.riskThreshold) {
     return { triggered: false };
   }
 
-  const ledgerMode: SpiralBrakeLedgerMode = config.mode === 'remind' ? 'live' : 'shadow';
-  const toolCallId = input.toolCallId && input.toolCallId.trim().length > 0
-    ? input.toolCallId
-    : `spiral-brake:${input.sessionId}:${input.now.getTime()}`;
+  const ledgerMode: SpiralBrakeLedgerMode = config.mode === 'remind' && input.advisoryChannelAvailable ? 'live' : 'shadow';
+  const toolCallId = input.toolCallId;
+  if (!toolCallId?.trim()) {
+    return { triggered: true, ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID, mode: ledgerMode, conclusion: 'observe',
+      ledgerError: 'policy_ledger_skipped: spiral brake missing a physical toolCallId' };
+  }
 
   let conclusion: SpiralBrakeConclusion = 'observe';
   let advisoryText: string | undefined;
@@ -203,57 +199,64 @@ export function evaluateSpiralRiskBrake(
       bootstrapIfMissing: false,
     });
     const store = new SqliteDecisionLedgerStore(connection);
-    if (config.mode === 'remind' && input.advisoryChannelAvailable) {
-      if (!isInRemindCooldown(store, {
-        projectRoot: input.projectRoot,
-        sessionId: input.sessionId,
-        rowsNewestFirst: rows,
-        cooldownCalls: config.cooldownCalls,
-      })) {
-        conclusion = 'remind';
-        advisoryText = formatSpiralBrakeReminder(
-          input.locale,
-          spiral.diagnostics.windowCount,
-          spiral.diagnostics.windowFailures,
-        );
+    connection.getDb().transaction(() => {
+      if (store.getPhysicalCallDecision({
+        hostKind: ledgerHostKind, projectWorkspacePath: input.projectRoot, hostSessionId: input.sessionId,
+        toolCallId, ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID, mode: ledgerMode,
+      }) !== null) return; // A replay uses the original judgement, even after the activity window has moved.
+      if (config.mode === 'remind' && input.advisoryChannelAvailable) {
+        if (!isInRemindCooldown(store, {
+          hostKind: ledgerHostKind, toolCallId,
+          projectRoot: input.projectRoot,
+          sessionId: input.sessionId,
+          rowsNewestFirst: rows,
+          cooldownCalls: config.cooldownCalls,
+        })) {
+          conclusion = 'remind';
+          advisoryText = formatSpiralBrakeReminder(
+            input.locale,
+            spiral.diagnostics.windowCount,
+            spiral.diagnostics.windowFailures,
+          );
+        }
       }
-    }
 
-    const { inserted } = store.recordApplicable({
-      ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
-      ruleLineageId: BUILTIN_SPIRAL_BRAKE_LINEAGE_ID,
-      artifactId: BUILTIN_SPIRAL_BRAKE_ARTIFACT_ID,
-      activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
-      mode: ledgerMode,
-      hostKind: ledgerHostKind,
-      projectWorkspacePath: input.projectRoot,
-      hostSessionId: input.sessionId,
-      toolCallId,
-      exprResult: 'true',
-      conclusion,
-      missing: { acts: [], customChecks: [] },
-      trace: {
-        conditions: [],
-        unknownFacts: [],
-        notes: [
-          `spiralRiskScore=${spiral.spiralRiskScore.toFixed(4)}`,
-          `failRate15=${spiral.failRate15.toFixed(4)}`,
-          `threshold=${config.riskThreshold}`,
-          ...(spiral.diagnostics.spiralRiskScoreV2 !== null
-            ? [`spiralRiskScoreV2=${spiral.diagnostics.spiralRiskScoreV2.toFixed(4)}`]
-            : []),
-        ],
-      },
-      facts: {
-        'session.failRate15': spiral.failRate15,
-        'session.spiralRiskScore': spiral.spiralRiskScore,
-      },
-      advisoryDelivered: false,
-    }, input.now);
-    if (!inserted) {
-      conclusion = 'observe';
-      advisoryText = undefined;
-    }
+      const { inserted } = store.recordApplicable({
+        ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
+        ruleLineageId: BUILTIN_SPIRAL_BRAKE_LINEAGE_ID,
+        artifactId: BUILTIN_SPIRAL_BRAKE_ARTIFACT_ID,
+        activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+        mode: ledgerMode,
+        hostKind: ledgerHostKind,
+        projectWorkspacePath: input.projectRoot,
+        hostSessionId: input.sessionId,
+        toolCallId,
+        exprResult: 'true',
+        conclusion,
+        missing: { acts: [], customChecks: [] },
+        trace: {
+          conditions: [],
+          unknownFacts: [],
+          notes: [
+            `spiralRiskScore=${spiralRiskScore.toFixed(4)}`,
+            `failRate15=${failRate15.toFixed(4)}`,
+            `threshold=${config.riskThreshold}`,
+            ...(spiral.diagnostics.spiralRiskScoreV2 !== null
+              ? [`spiralRiskScoreV2=${spiral.diagnostics.spiralRiskScoreV2.toFixed(4)}`]
+              : []),
+          ],
+        },
+        facts: {
+          'session.failRate15': failRate15,
+          'session.spiralRiskScore': spiralRiskScore,
+        },
+        advisoryDelivered: false,
+      }, input.now);
+      if (!inserted) {
+        conclusion = 'observe';
+        advisoryText = undefined;
+      }
+    }).immediate();
   } catch (error: unknown) {
     // Fail closed to observe: never emit a reminder when ledger read/write fails
     // because cooldown state cannot be verified or persisted (prevents spam loops).

@@ -460,11 +460,15 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     const evalNow = options?.now?.() ?? new Date(args.startedAt);
     const evalBeforeKey = evalNow.toISOString();
 
-    const rawReadActivity = options?.createSessionActivityReader?.({
-      workspaceDir: args.workspaceDir,
-      sessionId: args.sessionId,
-      toolName: args.toolName,
-    });
+    let rawReadActivity: ReadSessionActivityRows | undefined;
+    try {
+      rawReadActivity = options?.createSessionActivityReader?.({
+        workspaceDir: args.workspaceDir, sessionId: args.sessionId, toolName: args.toolName,
+      });
+    } catch (error) {
+      warnings.push({ reason: `session_activity_reader_failed: ${errorText(error)}`,
+        nextAction: 'inspect session history collection; rules independent of history are still evaluated' });
+    }
     const cachedActivity = new Map<string, ReturnType<ReadSessionActivityRows>>();
     const readActivity: ReadSessionActivityRows | undefined = rawReadActivity === undefined
       ? undefined
@@ -630,7 +634,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
         kind: 'policy_degraded',
         ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
         activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
-        mode: 'live',
+        mode: spiralResult.mode ?? 'shadow',
         reason: spiralResult.degradedReason.slice(0, MAX_REASON),
         nextAction,
       });

@@ -145,6 +145,23 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
     expect(first.conclusion).toBe('remind');
     expect(first.advisoryText).toContain('[刹车提醒]');
 
+    // The host, not the evaluator, owns delivery confirmation. An undelivered
+    // advisory must not suppress the next real notification.
+    const secondTry = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir, projectRoot: tmpDir, sessionId: 'sess-remind', toolCallId: 'tc-undelivered-retry',
+      hostKind: 'codex', canonicalKind: 'execute', locale: 'zh-CN', advisoryChannelAvailable: true,
+      readActivity: () => ({ rows: highRiskRows, truncated: false }), now: new Date(t0 + 1),
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(secondTry.conclusion).toBe('remind');
+    const receiptConnection = new SqliteConnection({ workspaceDir: tmpDir, readonly: false, bootstrapIfMissing: false });
+    try {
+      expect(new SqliteDecisionLedgerStore(receiptConnection).markAdvisoryDelivered({
+        hostKind: 'codex', projectWorkspacePath: tmpDir, hostSessionId: 'sess-remind', toolCallId: 'tc-remind-1',
+        ruleIds: [BUILTIN_SPIRAL_BRAKE_RULE_ID],
+      })).toEqual([BUILTIN_SPIRAL_BRAKE_RULE_ID]);
+    } finally { receiptConnection.close(); }
+
     // Call 2: only 2 new executed calls after first reminder -> suppressed by cooldown
     const t1 = t0 + 30_000;
     const twoNewRows: SessionActivityRow[] = [
@@ -194,6 +211,7 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
     expect(res.conclusion).toBe('observe');
     expect(res.advisoryText).toBeUndefined();
     expect(res.degradedReason).toContain('advisory_channel_unavailable');
+    expect(res.mode).toBe('shadow');
   });
 
   it('does nothing when mode is off', () => {
@@ -249,13 +267,14 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
       canonicalKind: 'execute',
       locale: 'zh-CN',
       advisoryChannelAvailable: true,
-      readActivity: () => ({ rows, truncated: false }),
-      now,
+      readActivity: () => ({ rows: makeActivityRows(Array(15).fill('failure'), now.getTime() + 12000), truncated: false }),
+      now: new Date(now.getTime() + 12000),
       configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
     });
     expect(replay.triggered).toBe(true);
     expect(replay.conclusion).toBe('observe');
     expect(replay.advisoryText).toBeUndefined();
+    expect(replay.ledgerError).toBeUndefined();
   });
 
   it('skips ledger write and degrades to observe when hostKind is missing', () => {

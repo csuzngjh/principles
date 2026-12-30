@@ -42,6 +42,7 @@ export interface SpiralRiskActivitySample {
 
 export interface SpiralRiskInput {
   /** Session tool call rows strictly before current call, newest first. */
+  readonly truncated?: boolean;
   readonly rowsNewestFirst: readonly SpiralRiskActivitySample[];
   /** Canonical kind of the tool call currently being judged. */
   readonly currentActionKind: ActionKind;
@@ -115,12 +116,14 @@ export function computeSessionSpiralRisk(
   const activeSegment: ('success' | 'failure')[] = [];
   let newerTimestampMs: number | null = anchorMs;
 
+  let completeSegment = !input.truncated;
   for (const row of input.rowsNewestFirst) {
     if (!isExecutedOutcome(row.outcome)) continue;
     const rowMs = parseTimestampMs(row.createdAt);
     if (rowMs !== null && newerTimestampMs !== null) {
       const gapMs = newerTimestampMs - rowMs;
       if (gapMs > cfg.staleSessionGapMs) {
+        completeSegment = true;
         break;
       }
     }
@@ -133,8 +136,8 @@ export function computeSessionSpiralRisk(
   const executedCount = activeSegment.length;
   if (executedCount === 0) {
     return {
-      failRate15: { unknown: true, reason: 'no_tool_calls_in_session' },
-      spiralRiskScore: { unknown: true, reason: 'no_tool_calls_in_session' },
+      failRate15: { unknown: true, reason: completeSegment ? 'no_tool_calls_in_session' : 'scan_limit_reached' },
+      spiralRiskScore: { unknown: true, reason: completeSegment ? 'no_tool_calls_in_session' : 'scan_limit_reached' },
       diagnostics: {
         executedCountInSegment: 0,
         windowCount: 0,
@@ -169,10 +172,10 @@ export function computeSessionSpiralRisk(
     spiralRiskScoreV2 = (3 * failRate15 + accel - 1.433) * (safeNumeric + Math.log(Math.max(1, depth)));
   }
 
-  if (executedCount < cfg.minExecutedCalls) {
+  if (!completeSegment || executedCount < cfg.minExecutedCalls) {
     return {
-      failRate15,
-      spiralRiskScore: { unknown: true, reason: 'insufficient_tool_history' },
+      failRate15: !completeSegment && windowCount < cfg.windowSize ? { unknown: true, reason: 'scan_limit_reached' } : failRate15,
+      spiralRiskScore: { unknown: true, reason: completeSegment ? 'insufficient_tool_history' : 'scan_limit_reached' },
       diagnostics: {
         executedCountInSegment: executedCount,
         windowCount,
@@ -180,7 +183,7 @@ export function computeSessionSpiralRisk(
         failRate5,
         accel,
         safeExempt,
-        spiralRiskScoreV2,
+        spiralRiskScoreV2: completeSegment ? spiralRiskScoreV2 : null,
       },
     };
   }

@@ -161,7 +161,6 @@ const CATALOG: Record<FactId, FactDefinition> = {
     id: 'session.spiralRiskScore',
     type: 'number',
     label: label('当前会话的连环失败风险分', 'session tool-failure spiral risk score'),
-    numericBound: 'lower',
   },
   'session.previousHighImpactAt': {
     id: 'session.previousHighImpactAt',

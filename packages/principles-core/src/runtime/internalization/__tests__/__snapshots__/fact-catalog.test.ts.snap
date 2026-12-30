@@ -215,6 +215,14 @@ exports[`FACT_CATALOG > keeps the plain-language wording stable 1`] = `
     },
     "type": "text",
   },
+  "session.failRate15": {
+    "id": "session.failRate15",
+    "label": {
+      "en": "failure rate over the last 15 tool calls",
+      "zh-CN": "最近 15 次工具调用的失败率",
+    },
+    "type": "number",
+  },
   "session.hasWrites": {
     "id": "session.hasWrites",
     "label": {
@@ -238,6 +246,14 @@ exports[`FACT_CATALOG > keeps the plain-language wording stable 1`] = `
       "zh-CN": "上一次高影响操作的时间",
     },
     "type": "time",
+  },
+  "session.spiralRiskScore": {
+    "id": "session.spiralRiskScore",
+    "label": {
+      "en": "session tool-failure spiral risk score",
+      "zh-CN": "当前会话的连环失败风险分",
+    },
+    "type": "number",
   },
   "session.toolFailureStreak": {
     "id": "session.toolFailureStreak",

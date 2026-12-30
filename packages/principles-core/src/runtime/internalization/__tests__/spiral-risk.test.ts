@@ -3,12 +3,12 @@ import {
   FACT_CATALOG,
   FACT_CATALOG_VERSION,
   isFactId,
-} from '../fact-catalog.js';
+} from '../rule-policy/fact-catalog.js';
 import {
   SPIRAL_RISK_DEFAULTS,
   computeSessionSpiralRisk,
   type SpiralRiskActivitySample,
-} from '../spiral-risk.js';
+} from '../rule-policy/spiral-risk.js';
 
 function makeRows(
   outcomesNewestFirst: readonly string[],
@@ -28,7 +28,7 @@ describe('FACT_CATALOG v4 spiral risk facts', () => {
     expect(isFactId('session.spiralRiskScore')).toBe(true);
     expect(FACT_CATALOG['session.failRate15'].type).toBe('number');
     expect(FACT_CATALOG['session.spiralRiskScore'].type).toBe('number');
-    expect(FACT_CATALOG['session.spiralRiskScore'].numericBound).toBe('lower');
+    expect(FACT_CATALOG['session.spiralRiskScore'].numericBound).toBeUndefined();
   });
 });
 
@@ -44,6 +44,20 @@ describe('computeSessionSpiralRisk', () => {
     expect(result.failRate15).toEqual({ unknown: true, reason: 'no_tool_calls_in_session' });
     expect(result.spiralRiskScore).toEqual({ unknown: true, reason: 'no_tool_calls_in_session' });
     expect(result.diagnostics.executedCountInSegment).toBe(0);
+  });
+
+  it('returns unknown for a truncated incomplete segment without inventing a rate or one-sided bound', () => {
+    const sample = (count: number) => computeSessionSpiralRisk({
+      rowsNewestFirst: makeRows(Array(count).fill('failure'), nowMs), currentActionKind: 'execute', nowMs, truncated: true,
+    });
+    expect(sample(3).failRate15).toEqual({ unknown: true, reason: 'scan_limit_reached' });
+    expect(sample(15).failRate15).toBe(1);
+    expect(sample(15).spiralRiskScore).toEqual({ unknown: true, reason: 'scan_limit_reached' });
+    const isolated = computeSessionSpiralRisk({
+      rowsNewestFirst: [...makeRows(['failure','failure','failure'], nowMs), { createdAt: nowMs-86_400_000, outcome: 'failure' }],
+      currentActionKind: 'execute', nowMs, truncated: true,
+    });
+    expect(typeof isolated.spiralRiskScore).toBe('number');
   });
 
   it('enforces cold-start guard (< 3 executed calls) on spiralRiskScore while reporting failRate15', () => {

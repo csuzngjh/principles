@@ -311,6 +311,7 @@ function deriveActivity(q: FactQuery): ActivityFacts {
   const beforeMs = typeof q.beforeKey === 'number' ? q.beforeKey : Date.parse(q.beforeKey);
   const spiral = computeSessionSpiralRisk({
     rowsNewestFirst: typed,
+    truncated: cut,
     currentActionKind: q.current.kind,
     ...(Number.isFinite(beforeMs) ? { nowMs: beforeMs } : {}),
   });
