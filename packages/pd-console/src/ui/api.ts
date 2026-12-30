@@ -73,6 +73,12 @@ import {
   validateCredentialStatus,
   validateConnectionProbe,
 } from "./utils/validators.js";
+import {
+  validateAlwaysOnPinsView,
+  validateAlwaysOnPinMutation,
+  type AlwaysOnPinsViewData,
+  type AlwaysOnPinMutationData,
+} from "./utils/validators/workspace-config.js";
 import type { GovernanceExperienceSnapshot, OwnerGovernanceView, OwnerDecisionViewCore } from '@principles/core/runtime';
 import type {
   OwnerIdentityViewData,
@@ -607,6 +613,33 @@ async function updateOutputLanguage(outputLanguage: string): Promise<ApiResponse
     validateOutputLanguage,
   );
 }
+
+// ── Session Selection Always-On Pins (SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3) ──
+
+// Local config writes are normally synchronous server-side. Bound waiting on
+// the HTTP connection as well, and never equate a timeout with a refused write.
+const ALWAYS_ON_PIN_REQUEST_TIMEOUT_MS = 15_000;
+export function fetchAlwaysOnPins(target?: TargetAddress | null): Promise<ApiResponse<AlwaysOnPinsViewData>> {
+  return request<AlwaysOnPinsViewData>(
+    '/api/config/session-selection/always-on',
+    { target: target ?? undefined, signal: AbortSignal.timeout(ALWAYS_ON_PIN_REQUEST_TIMEOUT_MS) },
+    validateAlwaysOnPinsView,
+  );
+}
+
+export async function setPrincipleAlwaysOnPin(
+  principleId: string, pinned: boolean, target?: TargetAddress | null,
+): Promise<ApiResponse<AlwaysOnPinMutationData>> {
+  const signal = AbortSignal.timeout(ALWAYS_ON_PIN_REQUEST_TIMEOUT_MS);
+  const result = await request<AlwaysOnPinMutationData>(
+    `/api/config/session-selection/always-on/${encodeURIComponent(principleId)}`,
+    { method: 'PUT', body: JSON.stringify({ pinned }), target: target ?? undefined, signal },
+    validateAlwaysOnPinMutation,
+  );
+  return !result.success && signal.aborted ? { ...result, code: 'request_timeout' } : result;
+}
+
+export type { AlwaysOnPinsViewData, AlwaysOnPinMutationData };
 
 // ── Adaptive Activation (append-only, host-scoped: Codex / WorkBuddy) ────────
 

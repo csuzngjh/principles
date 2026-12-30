@@ -91,7 +91,10 @@ test('Work item types identify their real decision and remain clear without rely
 });
 
 test('The task scrollbar follows both themes outside runtime history', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 1024 });
+  // Earlier Owner tests consume approvals in the shared seeded workspace.
+  // A 1024px-tall desktop can fit the remaining items without a scrollbar.
+  // Keep the desktop width but exercise a shorter ordinary desktop viewport.
+  await page.setViewportSize({ width: 1440, height: 720 });
   await login(page);
   await expect(page.getByTestId('owner-work-item').first()).toBeVisible();
   const list = page.getByRole('navigation', { name: '待处理事项', exact: true });
@@ -104,8 +107,12 @@ test('The task scrollbar follows both themes outside runtime history', async ({ 
   const darkThumb = await list.evaluate(element => getComputedStyle(element, '::-webkit-scrollbar-thumb').backgroundColor);
   expect(darkThumb).not.toBe(lightThumb);
   expect(await list.evaluate(element => getComputedStyle(element, '::-webkit-scrollbar-track').backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+  // A keyboard scrolling test must first establish real overflow; CSS
+  // scrollbar styling alone does not guarantee that anything can scroll.
+  await expect.poll(() => list.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await list.focus();
-  await page.keyboard.press('End');
+  await expect(list).toBeFocused();
+  await list.press('End');
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await page.waitForTimeout(450);
   await list.screenshot({ path: resolve(shots, 'scrollbar-dark.png') });

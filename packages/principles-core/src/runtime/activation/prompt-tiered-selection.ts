@@ -71,6 +71,8 @@ export interface SelectPromptDirectivesByTierInput {
    * selection runs in explicit `'fallback_scan'` mode over `candidates`.
    */
   readonly relevanceScores?: ReadonlyMap<string, number>;
+  /** A completed local scorer's omitted entries are ineligible, not a cache miss. */
+  readonly completeScoreSet?: true;
   /** Minimum score required in `'scored_tiered'` mode (default 0.7). */
   readonly relevanceThreshold?: number;
   /**
@@ -164,8 +166,8 @@ export function selectPromptDirectivesByTier(
   // checking pass-through: for larger corpora (> passthroughMaxItems) with
   // usable relevance scores, budget is a ceiling, NOT a fill target.
   const hasUsableScores =
-    relevanceScores !== undefined &&
-    situationalCandidates.some((item) => isValidScore(relevanceScores.get(item.principle.activationId)));
+    relevanceScores !== undefined && (input.completeScoreSet === true ||
+      situationalCandidates.some((item) => isValidScore(relevanceScores.get(item.principle.activationId))));
 
   // Invariant 1 (scale-aware): Under-budget pass-through. If every fit-eligible
   // candidate fits simultaneously within `budgetChars`, keep them all ONLY when
@@ -185,7 +187,7 @@ export function selectPromptDirectivesByTier(
       truncated: false,
     };
   }
-  if (baseChars + allEligibleCost <= budgetChars && (!hasUsableScores || totalEligibleCount <= passthroughMaxItems)) {
+  if (baseChars + allEligibleCost <= budgetChars && (!hasUsableScores || (input.completeScoreSet !== true && totalEligibleCount <= passthroughMaxItems))) {
     const included = [
       ...alwaysOnCandidates.map((item) => item.principle),
       ...situationalCandidates.map((item) => item.principle),

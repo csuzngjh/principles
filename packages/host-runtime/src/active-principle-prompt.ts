@@ -28,6 +28,11 @@ import {
   computePrincipleCorpusFingerprint,
   type SessionPrincipleSelectionCoordinator,
 } from './session-async-principle-selection.js';
+import {
+  DEFAULT_LEXICAL_SCORING_CONFIG,
+  getDefaultLexicalContinuationTracker,
+  scorePrinciplesLexically,
+} from './local-lexical-principle-scorer.js';
 import type { AdaptiveSelectionModel } from './adaptive-selection.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 
@@ -128,22 +133,28 @@ export interface TieredSelectionReceipt {
   readonly cacheLookup: 'hit_ok' | 'hit_partial' | 'cold_start' | 'corpus_changed' | 'expired' | 'transient_input';
   readonly refreshScheduled: boolean;
   readonly refreshReason: string;
+  readonly scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly inheritedContinuation?: boolean;
   readonly alwaysOnIncludedIds: readonly string[];
   readonly alwaysOnOverflowIds: readonly string[];
   readonly withheld: readonly TieredWithheldEntry[];
 }
 
 export interface SessionSelectionOptions {
-  readonly coordinator: SessionPrincipleSelectionCoordinator;
+  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly coordinator?: SessionPrincipleSelectionCoordinator;
   readonly sessionId: string;
+  readonly hostKind?: string;
   readonly turnId?: string;
   /** Keep Always-On and Native tiers, but never reuse/write a session score without a bound instruction. */
   readonly transientInput?: true;
   readonly currentInstruction?: string;
+  readonly recentToolNames?: readonly string[];
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
   readonly passthroughMaxItems?: number;
+  readonly maxDynamicItems?: number;
   readonly requestTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   /** A synchronous host may end this wave sooner than the configured background budget. */
@@ -202,6 +213,12 @@ export async function readPromptActivationCandidates(input: {
    * busy wait. Only the adaptive revalidation read opts in.
    */
   noBusyWait?: boolean;
+  /**
+   * Opt-in enrichment for local lexical scoring: batch-read
+   * `principles.trigger_pattern` on the same read-only connection (fail-open
+   * to `applicability` if the table/column is missing or unreadable).
+   */
+  includeTriggerPatterns?: boolean;
 }): Promise<PromptActivationCandidates> {
   const warnings: string[] = [];
   const principles: ActivatedPrinciple[] = [];
@@ -309,6 +326,45 @@ export async function readPromptActivationCandidates(input: {
         }
       }
       principles.push(resolved.principle);
+    }
+
+    if (input.includeTriggerPatterns === true && principles.length > 0) {
+      const uniqueLowerIds = [
+        ...new Set(principles.map((p) => p.principleId.trim().toLowerCase()).filter((id) => id.length > 0)),
+      ];
+      if (uniqueLowerIds.length > 0) {
+        try {
+          const triggerPatternByLowerId = new Map<string, string>();
+          const db = connection.getDb();
+          const chunkSize = 500;
+          for (let offset = 0; offset < uniqueLowerIds.length; offset += chunkSize) {
+            const chunk = uniqueLowerIds.slice(offset, offset + chunkSize);
+            const placeholders = chunk.map(() => '?').join(', ');
+            const rows: unknown[] = db
+              .prepare(`SELECT id, trigger_pattern FROM principles WHERE lower(id) IN (${placeholders})`)
+              .all(...chunk);
+            for (const row of rows) {
+              if (row === null || typeof row !== 'object') continue;
+              const rawId: unknown = Object.getOwnPropertyDescriptor(row, 'id')?.value;
+              const rawPattern: unknown = Object.getOwnPropertyDescriptor(row, 'trigger_pattern')?.value;
+              const id = typeof rawId === 'string' ? rawId.trim().toLowerCase() : '';
+              const triggerPattern = typeof rawPattern === 'string' ? rawPattern.trim() : '';
+              if (id && triggerPattern.length > 0) {
+                triggerPatternByLowerId.set(id, triggerPattern);
+              }
+            }
+          }
+          for (const principle of principles) {
+            const triggerPattern = triggerPatternByLowerId.get(principle.principleId.trim().toLowerCase());
+            if (triggerPattern !== undefined) {
+              principle.triggerPattern = triggerPattern;
+            }
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(`trigger_pattern_lookup_unavailable: reason=${message}; nextAction=check_principles_table`);
+        }
+      }
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -582,7 +638,11 @@ export async function buildActivePrinciplePromptContext(input: {
   // fast-fail falls back to the native baseline, so waiting there would risk
   // the hook timeout for no injection benefit.
   const { principles, warnings, aborted, selfReportEnabled, lowRiskArtifactIds } =
-    await readPromptActivationCandidates({ workspaceDir: input.workspaceDir, includeAuthority: true });
+    await readPromptActivationCandidates({
+      workspaceDir: input.workspaceDir,
+      includeAuthority: true,
+      ...(input.sessionSelection?.backend === 'local_lexical' ? { includeTriggerPatterns: true } : {}),
+    });
   if (aborted) {
     return {
       additionalContext: '', principleIds: [], activationIds: [], artifactIds: [], warnings,
@@ -735,7 +795,8 @@ export async function buildActivePrinciplePromptContext(input: {
   if (requestedSessionSelection !== undefined && ss === undefined) {
     sessionSelectionWarnings.push('session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id');
   }
-  if (ss && principles.length > 0) {
+  const hasAlwaysOnPins = ss?.alwaysOnPrincipleIds !== undefined && ss.alwaysOnPrincipleIds.size > 0;
+  if (ss && principles.length > 0 && (ss.backend === 'local_lexical' || ss.coordinator !== undefined || hasAlwaysOnPins)) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
     const blockCharsByActivationId = new Map(
@@ -744,72 +805,191 @@ export async function buildActivePrinciplePromptContext(input: {
         measureSharedDirectiveBlockChars(principle, renderOptions),
       ] as const),
     );
-    const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
-    const lookup = ss.transientInput === true ? { hit: false as const, reason: 'transient_input' as const } : ss.coordinator.getCachedScoresForTurn({
-      workspaceDir: input.workspaceDir,
-      sessionId: ss.sessionId,
-      corpusFingerprint,
-    });
-    const tieredPlan = selectPromptDirectivesByTier({
-      candidates: nativeScanOrder,
-      budgetChars,
-      baseChars,
-      blockCharsByActivationId,
-      ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
-      ...(lookup.hit ? { relevanceScores: lookup.scores } : {}),
-      ...(ss.relevanceThreshold !== undefined ? { relevanceThreshold: ss.relevanceThreshold } : {}),
-      ...(ss.passthroughMaxItems !== undefined ? { passthroughMaxItems: ss.passthroughMaxItems } : {}),
-    });
 
-    const passthroughMaxItems =
-      typeof ss.passthroughMaxItems === 'number'
-      && Number.isInteger(ss.passthroughMaxItems)
-      && ss.passthroughMaxItems >= 0
-        ? ss.passthroughMaxItems
-        : 15;
-    const neverScoredCount = tieredPlan.withheld.filter(
-      (entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable',
-    ).length;
-    const fitEligibleCount = Math.max(0, principles.length - neverScoredCount);
+    let tieredPlan: ReturnType<typeof selectPromptDirectivesByTier>;
+    let receipt: TieredSelectionReceipt;
 
-    let refreshScheduled = false;
-    let refreshReason = 'under_budget_passthrough';
-    if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
-      if (ss.transientInput === true) {
-        refreshReason = 'transient_input';
-      } else if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
-        // Only what a score can change leaves the machine. An Always-On principle is packed by
-        // tier and never reads a score; an oversized / unmeasured directive can never be
-        // included. Every other directive of a non-passthrough plan IS score-dependent — it is
-        // ranked against the budget, held to the relevance threshold, and withheld as
-        // `unscored_while_scored_active` while any sibling has a score — so the set cannot be
-        // narrowed further. `candidates` stays the whole corpus: it is the cache identity.
-        const alwaysOnIds = ss.alwaysOnPrincipleIds;
-        const neverScored = new Set(
-          tieredPlan.withheld
-            .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
-            .map((entry) => entry.activationId),
+    if (ss.backend === 'local_lexical') {
+      const protectedIds = new Set([...(ss.alwaysOnPrincipleIds ?? []), ...(input.mandatoryPrincipleIds ?? [])]);
+      const relevanceThreshold = ss.relevanceThreshold ?? DEFAULT_LEXICAL_SCORING_CONFIG.relevanceThreshold;
+      const passthroughMaxItems = ss.passthroughMaxItems ?? 0;
+      const maxDynamicItems = ss.maxDynamicItems ?? DEFAULT_LEXICAL_SCORING_CONFIG.maxDynamicItems;
+      const skipLexical = typeof ss.currentInstruction !== 'string'
+        || ss.currentInstruction.trim().length === 0;
+
+      if (skipLexical) {
+        tieredPlan = selectPromptDirectivesByTier({
+          candidates: nativeScanOrder,
+          budgetChars,
+          baseChars,
+          blockCharsByActivationId,
+          alwaysOnPrincipleIds: protectedIds,
+          relevanceThreshold,
+          passthroughMaxItems,
+        });
+        receipt = {
+          mode: tieredPlan.mode,
+          cacheLookup: 'transient_input',
+          refreshScheduled: false,
+          refreshReason: 'local_lexical_skipped',
+          scorerBackend: 'local_lexical',
+          alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+          alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+          withheld: tieredPlan.withheld,
+        };
+      } else {
+        const tracker = getDefaultLexicalContinuationTracker();
+        const previous = ss.transientInput ? undefined : tracker.get({
+          workspaceDir: input.workspaceDir, sessionId: ss.sessionId, runId: ss.turnId, hostKind: ss.hostKind,
+        });
+        const scored = scorePrinciplesLexically(
+          {
+            currentInstruction: ss.currentInstruction ?? '',
+            candidates: nativeScanOrder,
+            ...(ss.recentToolNames !== undefined ? { recentToolNames: ss.recentToolNames } : {}),
+            ...(previous !== undefined ? {
+              previousDynamicActivationIds: previous.lastDynamicIds,
+              consecutiveContinuationDepth: previous.continuationDepth,
+            } : {}),
+            alwaysOnPrincipleIds: protectedIds,
+          },
+          { relevanceThreshold, maxDynamicItems },
         );
-        const scoringCandidates = principles.filter((principle) =>
-          (alwaysOnIds === undefined || !alwaysOnIds.has(principle.principleId))
-          && !neverScored.has(principle.activationId));
-        const scheduled = ss.coordinator.scheduleBackgroundRefresh({
+        tieredPlan = selectPromptDirectivesByTier({
+          candidates: nativeScanOrder,
+          budgetChars,
+          baseChars,
+          blockCharsByActivationId,
+          alwaysOnPrincipleIds: protectedIds,
+          relevanceScores: scored.scores,
+          completeScoreSet: true,
+          relevanceThreshold,
+          passthroughMaxItems,
+        });
+        const alwaysOnIds = protectedIds;
+        const dynamicActivationIds = tieredPlan.included
+          .filter((p) => !alwaysOnIds.has(p.principleId))
+          .sort((a, b) => (scored.scores.get(b.activationId) ?? 0) - (scored.scores.get(a.activationId) ?? 0))
+          .map((p) => p.activationId);
+        if (!ss.transientInput) tracker.record({
+          ...(ss.hostKind ? { hostKind: ss.hostKind } : {}),
           workspaceDir: input.workspaceDir,
           sessionId: ss.sessionId,
-          turnId: ss.turnId ?? 'turn-unknown',
-          currentInstruction: ss.currentInstruction,
-          candidates: principles,
-          scoringCandidates,
-          model: ss.model,
-          ...(ss.requestTimeoutMs !== undefined ? { requestTimeoutMs: ss.requestTimeoutMs } : {}),
-          ...(ss.outerDeadlineAt !== undefined ? { outerDeadlineAt: ss.outerDeadlineAt } : {}),
-          ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
+          ...(ss.turnId !== undefined ? { runId: ss.turnId } : {}),
+          dynamicActivationIds,
+          nextContinuationDepth: scored.nextContinuationDepth,
         });
-        refreshScheduled = scheduled.scheduled;
-        refreshReason = scheduled.reason;
-      } else {
-        refreshReason = !ss.model ? 'model_unconfigured' : 'instruction_absent';
+        receipt = {
+          mode: tieredPlan.mode,
+          cacheLookup: ss.transientInput ? 'transient_input' : 'hit_ok',
+          refreshScheduled: false,
+          refreshReason: 'local_lexical',
+          scorerBackend: 'local_lexical',
+          inheritedContinuation: scored.inheritedContinuation,
+          alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+          alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+          withheld: tieredPlan.withheld,
+        };
       }
+    } else if (ss.coordinator === undefined) {
+      // Always-on pins without a configured scorer backend: pack pinned principles
+      // first via selectPromptDirectivesByTier, then fill remaining budget in native scan order.
+      tieredPlan = selectPromptDirectivesByTier({
+        candidates: nativeScanOrder,
+        budgetChars,
+        baseChars,
+        blockCharsByActivationId,
+        ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+      });
+      receipt = {
+        mode: tieredPlan.mode,
+        cacheLookup: 'cold_start',
+        refreshScheduled: false,
+        refreshReason: 'always_on_only',
+        alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+        alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+        withheld: tieredPlan.withheld,
+      };
+    } else {
+      const { coordinator } = ss;
+      const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
+      const lookup = ss.transientInput === true ? { hit: false as const, reason: 'transient_input' as const } : coordinator.getCachedScoresForTurn({
+        workspaceDir: input.workspaceDir,
+        sessionId: ss.sessionId,
+        corpusFingerprint,
+      });
+      tieredPlan = selectPromptDirectivesByTier({
+        candidates: nativeScanOrder,
+        budgetChars,
+        baseChars,
+        blockCharsByActivationId,
+        ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+        ...(lookup.hit ? { relevanceScores: lookup.scores } : {}),
+        ...(ss.relevanceThreshold !== undefined ? { relevanceThreshold: ss.relevanceThreshold } : {}),
+        ...(ss.passthroughMaxItems !== undefined ? { passthroughMaxItems: ss.passthroughMaxItems } : {}),
+      });
+
+      const passthroughMaxItems =
+        typeof ss.passthroughMaxItems === 'number'
+        && Number.isInteger(ss.passthroughMaxItems)
+        && ss.passthroughMaxItems >= 0
+          ? ss.passthroughMaxItems
+          : 15;
+      const neverScoredCount = tieredPlan.withheld.filter(
+        (entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable',
+      ).length;
+      const fitEligibleCount = Math.max(0, principles.length - neverScoredCount);
+
+      let refreshScheduled = false;
+      let refreshReason = 'under_budget_passthrough';
+      if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
+        if (ss.transientInput === true) {
+          refreshReason = 'transient_input';
+        } else if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
+          // Only what a score can change leaves the machine. An Always-On principle is packed by
+          // tier and never reads a score; an oversized / unmeasured directive can never be
+          // included. Every other directive of a non-passthrough plan IS score-dependent — it is
+          // ranked against the budget, held to the relevance threshold, and withheld as
+          // `unscored_while_scored_active` while any sibling has a score — so the set cannot be
+          // narrowed further. `candidates` stays the whole corpus: it is the cache identity.
+          const alwaysOnIds = ss.alwaysOnPrincipleIds;
+          const neverScored = new Set(
+            tieredPlan.withheld
+              .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
+              .map((entry) => entry.activationId),
+          );
+          const scoringCandidates = principles.filter((principle) =>
+            (alwaysOnIds === undefined || !alwaysOnIds.has(principle.principleId))
+            && !neverScored.has(principle.activationId));
+          const scheduled = coordinator.scheduleBackgroundRefresh({
+            workspaceDir: input.workspaceDir,
+            sessionId: ss.sessionId,
+            turnId: ss.turnId ?? 'turn-unknown',
+            currentInstruction: ss.currentInstruction,
+            candidates: principles,
+            scoringCandidates,
+            model: ss.model,
+            ...(ss.requestTimeoutMs !== undefined ? { requestTimeoutMs: ss.requestTimeoutMs } : {}),
+            ...(ss.outerDeadlineAt !== undefined ? { outerDeadlineAt: ss.outerDeadlineAt } : {}),
+            ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
+          });
+          refreshScheduled = scheduled.scheduled;
+          refreshReason = scheduled.reason;
+        } else {
+          refreshReason = !ss.model ? 'model_unconfigured' : 'instruction_absent';
+        }
+      }
+
+      receipt = {
+        mode: tieredPlan.mode,
+        cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
+        refreshScheduled,
+        refreshReason,
+        ...(ss.backend !== undefined ? { scorerBackend: ss.backend } : {}),
+        alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+        alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+        withheld: tieredPlan.withheld,
+      };
     }
 
     const additionalContext = renderPrinciplesToDirectives(
@@ -835,21 +1015,18 @@ export async function buildActivePrinciplePromptContext(input: {
     };
     // `selectionPolicy` keeps naming the scan order the tiers walked (rotation / FIFO). A
     // dedicated `session_tiered_v1` policy value is a downstream-wide change of its own.
-    nativeResult = makeResult(nativePacking, principles, {
-      receipt: {
-        mode: tieredPlan.mode,
-        cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
-        refreshScheduled,
-        refreshReason,
-        alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
-        alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
-        withheld: tieredPlan.withheld,
-      },
-    });
+    nativeResult = makeResult(nativePacking, principles, { receipt });
   } else {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
+  // This explicitly selected backend owns relevance admission. Do not reintroduce withheld
+  // items or displace protected ones via an independent gap/priority repack.
+  if (ss?.backend === 'local_lexical') return nativeResult;
+  // Keep only pins that actually fit in the ordinary baseline. A pin that
+  // overflowed originally is not a reason to reject every adaptive plan.
+  const baselinePins = nativePacking.included.filter((p) => ss?.alwaysOnPrincipleIds?.has(p.principleId));
+  const baselinePinIds = new Set(baselinePins.map((p) => p.activationId));
   let gapPriority: Awaited<ReturnType<NonNullable<typeof input.selectNativeGap>>>;
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];
   let feasible: ActivatedPrinciple[] = [];
@@ -924,7 +1101,10 @@ export async function buildActivePrinciplePromptContext(input: {
     const targetPrincipleId = nativeTarget.principleId;
     const safePrinciples = principles.filter((principle) => principle.principleId !== targetPrincipleId);
     const safeScanOrder = nativeScanOrder.filter((principle) => principle.principleId !== targetPrincipleId);
-    const safePacking = pack(safeScanOrder);
+    const safePacking = pack([
+      ...baselinePins.filter((principle) => principle.principleId !== targetPrincipleId),
+      ...safeScanOrder.filter((principle) => !baselinePinIds.has(principle.activationId)),
+    ]);
     return makeResult(
       safePacking,
       safePrinciples,
@@ -995,7 +1175,12 @@ export async function buildActivePrinciplePromptContext(input: {
         ].slice(0, MAX_SHARED_DIAGNOSTIC_IDS),
         oversized: nativePacking.oversized,
       }
-    : pack([nativeTarget, ...nativeScanOrder.filter((principle) => principle.principleId !== nativeTarget.principleId)]);
+    : pack([
+        ...baselinePins,
+        nativeTarget,
+        ...nativeScanOrder.filter((principle) => principle.principleId !== nativeTarget.principleId
+          && !baselinePinIds.has(principle.activationId)),
+      ]);
   if (!prioritizedPacking.included.some((principle) => principle.principleId === nativeTarget.principleId)) {
     return { ...nativeResult, adaptivePacking: report('unavailable', 'target_does_not_fit') };
   }

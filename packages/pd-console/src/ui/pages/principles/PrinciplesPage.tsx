@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Link, Outlet, useLocation, useMatch, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { Button } from "../../components/ui/button.js";
 import { Skeleton } from "../../components/ui/skeleton.js";
@@ -25,6 +26,7 @@ import { readScoped, readTargets, useReadScopeKey, useWorkspaceStamp, type Stamp
 import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
 import { SourceChip } from "../../components/scope/source-chip.js";
 import { splitReadingTitleBody, truncateByCodePoints } from "../../utils/reading-layout.js";
+import { useAlwaysOnPins } from "./useAlwaysOnPins.js";
 import { PrinciplesViewNav } from "./PrinciplesViewNav.js";
 
 // ── Status types for the review page ────────────────────────────────────────
@@ -49,6 +51,45 @@ interface PrincipleCard {
   runtimeDeactivated?: boolean;
   updatedAt: string;
   createdAt: string;
+}
+
+function RowPin({ card, refreshVersion }: { card: PrincipleCard; refreshVersion: number }) {
+  const { t } = useTranslation("pages");
+  const { pinReady, pinnedIds, pinBusy, pinReadFailed, retryPinRead, togglePin } = useAlwaysOnPins(refreshVersion, card.source);
+  return (
+    <span className="relative z-10 flex shrink-0 items-center gap-1">
+    <button
+      type="button"
+      aria-pressed={pinReady ? pinnedIds.has(card.principleId) : undefined}
+      aria-label={t("principles.alwaysOnPinToggleAria", { title: card.title })}
+      data-testid={`principle-always-on-toggle-${card.principleId}`}
+      disabled={!pinReady || pinBusy}
+      onClick={(e) => {
+        e.stopPropagation();
+        void togglePin(card.principleId).catch((err) => {
+            toast.error(t("principles.alwaysOnPinFailed", { reason: err instanceof Error ? err.message : String(err) }));
+          });
+      }}
+      className={
+        "relative z-10 shrink-0 rounded-[3px] border px-2 py-0.5 text-caption transition-colors " +
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov disabled:opacity-50 " +
+        (pinnedIds.has(card.principleId)
+          ? "border-gov bg-gov text-paper"
+          : "border-line bg-surface text-ink-3 hover:border-line-2 hover:text-ink")
+      }
+    >
+      {!pinReady ? t("principles.alwaysOnUnknown") : pinnedIds.has(card.principleId)
+        ? t("principles.alwaysOnPin")
+        : t("principles.alwaysOnUnpin")}
+    </button>
+    {pinReadFailed && <button type="button" className="rounded-sm px-1 text-caption text-gov underline"
+      data-testid={`principle-always-on-retry-${card.principleId}`}
+      aria-label={`${t("principles.alwaysOnUnknown")} · ${t("principles.retry")}`}
+      onClick={event => { event.stopPropagation(); retryPinRead(); }}>
+      {t("principles.retry")}
+    </button>}
+    </span>
+  );
 }
 
 // ── Map principle status to review status ───────────────────────────────────
@@ -213,10 +254,11 @@ export function PrinciplesPage() {
   const [categories, setCategories] = useState<Record<string, number> | undefined>();
   // PRI-956 (F15, D3): runtime status cannot be confirmed when set
   const [revocationUnavailable, setRevocationUnavailable] = useState<string | null>(null);
-
   const requestEpoch = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const refreshCatalog = useCallback(() => setRefreshVersion((version) => version + 1), []);
+
+  const { pinnedIds, pinSoftLimit } = useAlwaysOnPins(refreshVersion);
 
   // Fetch data
   const loadData = useCallback(async () => {
@@ -382,6 +424,15 @@ export function PrinciplesPage() {
       {unread !== null && (
         <div className="mb-4">
           <ReadScopeNotice failed={unread.failed} read={unread.read} onRetry={() => { void loadData(); }} catalog={catalog} />
+        </div>
+      )}
+      {pinnedIds.size > pinSoftLimit && (
+        <div
+          role="status"
+          data-testid="principles-always-on-soft-limit-banner"
+          className="mb-4 rounded-[var(--radius-md)] border border-amber/40 bg-amber/10 p-3 text-sm text-ink"
+        >
+          {t("principles.alwaysOnSoftLimitBanner", { count: pinnedIds.size, limit: pinSoftLimit })}
         </div>
       )}
       {/* Header */}
@@ -629,6 +680,9 @@ export function PrinciplesPage() {
                       {card.title}
                     </Link>
                   </h3>
+                  {card.status === "approved" && card.runtimeDeactivated !== true && (
+                    <RowPin card={card} refreshVersion={refreshVersion} />
+                  )}
                   {/* Only a card IN the dominant state goes unbadged — a card with no decision state is not in any. */}
                   {suppressedDecisionState !== null && card.decisionState === suppressedDecisionState.state
                     ? null

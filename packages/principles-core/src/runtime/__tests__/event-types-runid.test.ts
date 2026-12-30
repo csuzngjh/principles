@@ -61,6 +61,19 @@ describe('PRI-750 receipt chain event fields (runId / toolCallId)', () => {
     })).toBe(false);
   });
 
+  it('accepts only the closed scorer backend set and boolean inheritance facts', () => {
+    const base = {
+      sessionId: 'sess-1', workspaceDir: '/ws', principleIds: [], activationIds: [], artifactIds: [],
+      injectedCount: 0, skippedWarnings: [], injectedCharCount: 0, budget: 2000,
+    };
+    expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, base)).toBe(true);
+    for (const scorerBackend of ['decisions', 'local_llm', 'local_lexical']) {
+      expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, { ...base, scorerBackend, inheritedContinuation: false })).toBe(true);
+    }
+    expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, { ...base, scorerBackend: 'unknown' })).toBe(false);
+    expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, { ...base, inheritedContinuation: 'true' })).toBe(false);
+  });
+
   it('PRI-904: diagnostic id lists are schema-bounded at 16 entries', () => {
     const base = {
       sessionId: 'sess-1',

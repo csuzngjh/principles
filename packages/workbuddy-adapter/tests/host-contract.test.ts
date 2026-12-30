@@ -80,6 +80,18 @@ describe('frozen fixture payloads decode with exact field mapping', () => {
     expect(event.context.turnId).toBe('01a130bb9b5c733996d17a9b5a775ac4');
   });
 
+  it('UserPromptSubmit without generation_id preserves the real instruction and does not fabricate a turn', () => {
+    const payload = payloadOf('user-prompt-submit.json');
+    // Keep this synthetic missing-ID case executable on both POSIX and Windows.
+    payload.cwd = '/proj';
+    delete payload.generation_id;
+    const event = decodeWorkbuddyInput(payload);
+    expect(event.kind).toBe('before_prompt_build');
+    expect(event.context.promptContent).toBe('say SECOND');
+    expect(event.context.turnId).toBeUndefined();
+    expect(event.context.transientPromptInput).toBeUndefined();
+  });
+
   for (const name of ['pre-tool-use-read.json', 'pre-tool-use-bash.json', 'pre-tool-use-write.json', 'pre-tool-use-write-denied.json']) {
     it(`${name}: before_tool_call with rawPayload.toolInput tuple for the shared gate`, () => {
       const payload = payloadOf(name);

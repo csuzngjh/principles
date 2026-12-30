@@ -1,5 +1,48 @@
 # create-principles-disciple
 
+## 1.161.7
+
+### Patch Changes
+
+- 2bd3734: @inquirer/prompts major-range bump 8.8.2 -> 10.0.2 in packages/create-principles-disciple (installer runtime dependency for interactive prompts). Verified API-compatible with every installer call site (select/confirm/input): full src and test typechecks pass unchanged against 10.x, so no code edit is required (unlike the tar 7->8 migration in #3356, which needed extractSync). Locks resynced across all tiers: root lock hoisted resolution 10.0.2, installer-nested lock 10.0.2, release-locks components re-resolved by the generator.
+- 2d3ea41: tar major bump 7.5.22 -> 8.2.1 in packages/create-principles-disciple (installer runtime dependency for archive extraction). tar 8 removed the `sync` extract option in favor of the dedicated `extractSync` function: the three release tests that extracted archives migrated to `extractSync` (same synchronous-completion semantics they relied on; no assertion weakened). The vestigial `@types/tar@7` stub devDep is dropped (tar ships its own type definitions since v7+; npm flagged the stub as unnecessary). Locks resynced across all tiers (root, installer-nested, release-locks) so every manifest/lock pair validates under npm ci.
+- 60d659e: undici 8.13.0 -> 8.14.1 in packages/principles-core and packages/create-principles-disciple (runtime dependency of both published packages). Patch-range dependency bump with no code change; the per-component release-locks already resolve 8.14.1, so only the manifests, root lockfile, and these declarations changed.
+- 350d946: Simplify Activation page and rule policy governance UX with plain-language copy, a "Needs attention" filter, search, status jump controls, and collapsible challenger details.
+- b598594: One Console for every workspace of an installation (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1/§4.0). `pd console open` with no `--workspace` — the Companion's entry — now opens the installation's aggregate Console instead of failing with `workspace_missing`. The launcher decides the scope before anything else (`--scope`, then `PD_CONSOLE_SCOPE`, then the default: aggregate in a normal install, single in an isolated one), reuses the running aggregate of this installation only after checking its installation, Owner, protocol, version and re-verified target list, starts one aggregate at a time under a per-installation launch lock, and records the instance's address so a later entry finds it whatever port it prefers. A `--workspace` opens that workspace's own target by a deep link (`/?workspaceRef=`); an instance that refuses to start has its reason and next step relayed instead of a bare exit code.
+  
+  The aggregate Console addresses every governance request to the workspace the request names (`x-pd-workspace-ref`, `x-pd-binding-revision` on writes) and serves none without one; the page that is opened offers the choice, enters a deep-linked target directly, and lets the Owner switch workspaces from the sidebar. An instance that names no workspace anchors at the first workspace it can verify, never the directory it was started from; with nothing verified it refuses to start. `@principles/install-layout` gains the opaque identities behind this (installation, workspace ref, binding revision, Owner scope) and the launcher ⇄ console protocol version.
+  
+  `pd console open --scope single` keeps the one-workspace behavior unchanged, exact-match reuse included.
+- a2aa433: 改善宿主管道健康重试与状态诊断：读取失败后可再次展开重试，成功仍按需读取；区分状态库缺失、不可读和缺表，不再把已有数据库误报为未初始化。补同一原则停用后批准新版本的 SQLite 投递回归验证；修正 Codex 原生时间证据归属，避免旧观测误留在后续时间窗口。
+- 09d431e: SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE PR C (M1/M2/M3/M6 + §8/§9.1 negatives):
+  
+  - WorkBuddy 实时纠正识别实际开关一致性：`isWorkbuddyLiveKeywordPainActive`（host-runtime）成为 hook 预检与准入闸门的唯一判定（原先两种极性并存）；安装器升级不再覆盖 Owner 的显式 `enabled: true`；采集健康区分对话记录与独立实时识别的真实状态；卡片提供「开启实时识别」单一入口（复用既有注册旗标 PATCH，宿主集成关闭时 409 拒绝并给出 nextAction）。
+  - Codex 卸载清理覆盖插件注册的每一个事件：`CODEX_EVENTS` 补上 `Stop`（修复卸载残留——PD 拥有的 Stop 组在卸载后仍每回合执行），并由「从真实插件清单生成夹具」的契约测试钉住。
+  - §9.1 负例自动化：缺助手轮次（Stop 已到、助手轮未达——只存用户轮，绝不从 last_assistant_message 伪造；Stage-2 上下文以 0 为已证无前序助手轮）、停用中在途任务（禁用不被在途任务阻塞；迟到完成不复活；重复禁用收敛 409）。
+  - M6 双宿主 TestDouble 全链：拒学（高置信 NONE 判定→resolved_none、零 Pain、不投毒后续纠正）与失败恢复（分类器失败→带尝试次数挂起→下一周期恰一次准入），两宿主各自经真实 hook+摄取+准入状态机验证。
+- b548916: Simplify interactive model setup: ask for a provider once when configuring a new workspace or an unconfigured canonical WorkBuddy profile, preserve existing configured bindings, and identify the correct workspace's Console when the installer cannot safely write its profile. Keep explicit configuration and final installation consent unchanged.
+- d672aa9: Support deterministic local principle selection, workspace-scoped always-on pins, and recoverable trigger-pattern backfill.
+- 09d431e: SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 PR D（§7.1 / §10 / M7 离线 / M8 回归钉住）：
+  
+  - 采集健康每宿主 16 环节可展开「管道链路」：每环节带 SPEC 五元组（最后成功时间/证据引用/当前原因/恢复动作/未验证提示），默认突出第一处断点；not_found 与 Owner 待决不算故障（§5.4）；工作区级事实显式标注 scope。`@principles/core` 的变更为 test-only（M7 离线三验），patch 声明仅用于通过发布意图守卫的显式声明。
+  - §10 数据集交接只读映射：每条正式 Pain 一行，按原生 ID 定位宿主/版本/轨迹顺序/任务尝试/候选/批准/LEDGER 原则/激活版本/投递/后续机会/缺口/演练标记；五项消费者不变量（ID 冲突/时间错位/缺项/同源重复/测试污染）由构建器自检强制。
+  - service-host 状态路由遵守 §7 单源预算（30s 串行等待 → 3s 有界，迟到值丢弃）。
+  - M8 四回归中三项（缺序/开关实际关闭/分类积压）经链路环节钉住，版本不支持由 codex 版本分类器既有测试覆盖。
+  
+  - 修正宿主链路统计归属、待证与成功时间口径、OpenClaw 原生观测、WorkBuddy 实际识别开关及只读健康收集；真实路由和页面回归覆盖。
+- 34d93d1: @radix-ui/react-alert-dialog 1.2.1 -> 1.2.6 in packages/pd-console (ships inside the create-principles-disciple installer payload). Dependency patch-range bump; the console release-lock already resolves 1.2.6, so only the pd-console manifest range and the root lockfile changed; no shipped-surface code edit.
+- 9f09650: @radix-ui/react-dialog 1.3.4 -> 1.3.6 in packages/pd-console (ships inside the create-principles-disciple installer payload). Dependency patch bump: the console release-lock already resolves 1.3.6, so only the pd-console manifest range and the root lockfile changed; no shipped-surface code edit.
+- e2c3b39: @radix-ui/react-slot range bump to ^1.5.4 (resolved 1.5.3 -> 1.5.4) in packages/pd-console (ships inside the create-principles-disciple installer payload). Dependency patch bump; the console release-lock already resolves 1.5.4, so only the pd-console manifest range and the root lockfile changed; no shipped-surface code edit.
+- 09d431e: Keep host-scoped evidence, failed-task pages and forward observation controls consistent across workspaces. Preserve native correction identity and candidate links during isolated PD Lab replay.
+- 2f2c8e9: Bridge the two WorkBuddy identity spaces and make a late-evidence correction recoverable (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1/§5.3). A live WorkBuddy keyword correction whose transcript record is not committed yet now waits as `awaiting_evidence` on a native trigger identity instead of being abandoned; the Stop hook or the worker catch-up proves the mapping and continues the same admission row onto the canonical observation identity, bounded by a 24h deadline, source revocation and ambiguity refusal. Host workers only claim diagnostician tasks of their own host (plus unattributed ones), Stage-2 correction review runs before the host tool declaration write in both workers, and `pd health codex` reports the size and next check of waiting corrections.
+  
+  `pd service status --json` now carries each workspace's binding evidence: every listing source (install manifest, or the claiming host and how the claim was established), the on-disk checks, the structured reason and next action of a non-authorized verdict, and the discovery sampling time (`discoverySampledAt`, absent when the manifest could not be read — then an empty list means "not sampled", never "no workspaces"). The Console status route verifies these rows field by field and refuses the whole document on an unknown value or an inconsistent binding instead of trusting `schemaVersion` alone.
+  
+  Independent-review fixes on the same surfaces. `pd service status` no longer drops why a Worker cycle was degraded (the executed row keeps a bounded reason and next action), prints each target's listing sources and, for a target that cannot be served, its reason and recovery; a manifest that cannot be read is a degraded witness and is printed as NOT SAMPLED. Evidence waits are attributed to their host: `pd health codex` reports the host split of the waits and counts the waits that ran out in the last 7 days (evidence never arrived — not recorded as pain), `pd health workbuddy` reports only WorkBuddy's own waits and expiries. A WorkBuddy catch-up whose wait list cannot be read still walks its checkpointed rollouts and reports the failure; the Stop-hook wake-up prefix closes the session element so one session no longer wakes the waits of a session whose id merely starts with its own.
+- 09d431e: 统一治理工作台（SPEC M5）：七个工作台页面跨工作区读取（合并列表 + 每库面板 + 逐库寻址写入）、逐库渐进式落定；修复聚合读取的单源锁忙失效（ERR-243：Console 全部只读打开带上 250 ms busy 上限，core 的 runtime state handle 透传 `busyTimeoutMs`）；无 Ledger 的工作区在合并读取中被命名为 `ledger_missing` 而非代答空列表；三处写入路径加双击重入护栏。
+- Updated dependencies [b598594]
+  - @principles/install-layout@0.13.0
+
 ## 1.161.6
 
 ### Patch Changes

@@ -59,6 +59,9 @@ import {
   createRuntimeProfile,
   updateRuntimeProfile,
   deleteRuntimeProfile,
+  getSessionSelectionAlwaysOnPins,
+  setPrincipleAlwaysOnPin,
+  validateAlwaysOnPinPayload,
 } from '../config/pd-config-store.js';
 import { AdaptiveActivationConsoleModel } from '../models/AdaptiveActivationConsoleModel.js';
 
@@ -938,6 +941,66 @@ export async function handleConfigRoute(
       consent: written.record,
       sweep,
       perception: buildPainPerceptionView(workspaceDir),
+    });
+    return;
+  }
+
+  // GET /session-selection/always-on — SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3
+  if (subPath === '/session-selection/always-on') {
+    if (method !== 'GET') {
+      sendMethodNotAllowed(res);
+      return;
+    }
+    const result = getSessionSelectionAlwaysOnPins(workspaceDir);
+    if (!result.ok) {
+      sendError(res, result.statusCode, result.error, result.message);
+      return;
+    }
+    sendSuccess(res, {
+      alwaysOnPrincipleIds: result.alwaysOnPrincipleIds,
+      softLimit: result.softLimit,
+    });
+    return;
+  }
+
+  // PUT /session-selection/always-on/:principleId — SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3
+  const alwaysOnMatch = /^\/session-selection\/always-on\/([^/]+)$/.exec(subPath);
+  if (alwaysOnMatch) {
+    if (method !== 'PUT') {
+      sendMethodNotAllowed(res);
+      return;
+    }
+    let principleId: string;
+    try {
+      principleId = decodeURIComponent(alwaysOnMatch[1] ?? '');
+    } catch {
+      sendBadRequest(res, 'Invalid principle ID encoding');
+      return;
+    }
+    let bodyText: string;
+    try {
+      bodyText = await readBody(req);
+    } catch {
+      sendBadRequest(res, 'Request body exceeds maximum allowed size');
+      return;
+    }
+    const body = safeParseBody(bodyText);
+    const bodyCheck = validateAlwaysOnPinPayload(body);
+    if (!bodyCheck.ok) {
+      sendError(res, 400, bodyCheck.error, bodyCheck.message);
+      return;
+    }
+    const result = await setPrincipleAlwaysOnPin(workspaceDir, principleId, bodyCheck.pinned);
+    if (!result.ok) {
+      sendError(res, result.statusCode, result.error, result.message);
+      return;
+    }
+    sendSuccess(res, {
+      principleId: result.principleId,
+      pinned: result.pinned,
+      alwaysOnPrincipleIds: result.alwaysOnPrincipleIds,
+      softLimit: result.softLimit,
+      softLimitExceeded: result.softLimitExceeded,
     });
     return;
   }

@@ -110,8 +110,12 @@ export interface HostEventContext {
   readonly toolOutput?: unknown;
   /** Prompt content for prompt events (before_prompt_build). */
   readonly promptContent?: string;
+  /** Recent tool call names (most recent up to 5) supplied by the host for local lexical principle scoring. */
+  readonly recentToolNames?: readonly string[];
   /** Host explicitly says this prompt has no bound raw user instruction/turn pair. Never use it for session-scoped remote scoring. */
   readonly transientPromptInput?: true;
+  /** A native current user instruction lacking a message ID. Never publish or persist it. */
+  readonly transientLocalInstruction?: string;
   /** Session start source (e.g. Codex SessionStart.source). */
   readonly source?: string;
   /**

@@ -22,12 +22,14 @@ import {
   validatePdConfig,
   computeEffectivePdConfig,
   computeFeatureFlagsFromConfig,
+  getDefaultPdConfig,
   redactPdConfig,
   checkAgentRuntimeReadiness,
   resolveAgentRuntimeBinding,
   INTERNAL_AGENT_NAMES,
   VALID_PROFILE_TYPES,
   VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
+  PD_CONFIG_DANGEROUS_KEYS,
   pdProviderCatalog,
 } from '@principles/core/runtime';
 import type {
@@ -2385,4 +2387,284 @@ export function checkReadiness(
     reason: readinessResult.reason,
     nextAction: readinessResult.nextAction,
   };
+}
+
+// ── Session Selection Always-On Pins (SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3) ──
+
+export const ALWAYS_ON_PIN_SOFT_LIMIT = 8;
+
+const ALLOWED_ALWAYS_ON_PIN_KEYS = new Set(['pinned']);
+
+/** Process-local per-workspace write queue to prevent lost updates on concurrent PUTs. */
+const alwaysOnPinWriteQueues = new Map<string, Promise<unknown>>();
+
+export interface AlwaysOnPinsResultOk {
+  ok: true;
+  alwaysOnPrincipleIds: string[];
+  softLimit: number;
+}
+
+export interface AlwaysOnPinsResultErr {
+  ok: false;
+  statusCode: number;
+  error: string;
+  message: string;
+}
+
+export type AlwaysOnPinsResult = AlwaysOnPinsResultOk | AlwaysOnPinsResultErr;
+
+export interface AlwaysOnPinMutationResultOk {
+  ok: true;
+  principleId: string;
+  pinned: boolean;
+  alwaysOnPrincipleIds: string[];
+  softLimit: number;
+  softLimitExceeded: boolean;
+}
+
+export interface AlwaysOnPinMutationResultErr {
+  ok: false;
+  statusCode: number;
+  error: string;
+  message: string;
+}
+
+export type AlwaysOnPinMutationResult = AlwaysOnPinMutationResultOk | AlwaysOnPinMutationResultErr;
+
+function normalizeAlwaysOnIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed.length > 0 && !PD_CONFIG_DANGEROUS_KEYS.has(trimmed)) {
+      seen.add(trimmed);
+    }
+  }
+  return Array.from(seen).sort();
+}
+
+function isValidPrinciplePinId(principleId: unknown): principleId is string {
+  if (typeof principleId !== 'string') return false;
+  const trimmed = principleId.trim();
+  return trimmed.length > 0 && !PD_CONFIG_DANGEROUS_KEYS.has(trimmed);
+}
+
+/**
+ * Validate PUT /api/config/session-selection/always-on/:principleId JSON body.
+ * Rejects non-objects, secret-like keys at any depth (ERR-045), unknown keys,
+ * and missing or non-boolean `pinned`.
+ */
+export function validateAlwaysOnPinPayload(
+  payload: unknown,
+): { ok: true; pinned: boolean } | { ok: false; error: string; message: string } {
+  if (!isRecord(payload)) {
+    return {
+      ok: false,
+      error: 'bad_request',
+      message: 'Body must be a JSON object with a boolean pinned field',
+    };
+  }
+  const secretPath = hasSecretLikeKeyDeep(payload);
+  if (secretPath !== null) {
+    return {
+      ok: false,
+      error: 'bad_request',
+      message: `Payload contains secret-like field '${secretPath}'. Remove secret fields from the request.`,
+    };
+  }
+  for (const key of Object.keys(payload)) {
+    if (!ALLOWED_ALWAYS_ON_PIN_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: 'bad_request',
+        message: `Payload contains unknown field '${key}'. Only 'pinned' is allowed.`,
+      };
+    }
+  }
+  if (!Object.hasOwn(payload, 'pinned')) {
+    return { ok: false, error: 'bad_request', message: 'Missing required field: pinned' };
+  }
+  if (typeof payload.pinned !== 'boolean') {
+    return { ok: false, error: 'bad_request', message: 'pinned must be a boolean' };
+  }
+  return { ok: true, pinned: payload.pinned };
+}
+
+/**
+ * Read `sessionSelection.alwaysOnPrincipleIds` from `.pd/config.yaml`.
+ * Fail-closed with 422 when an existing config file cannot be read, parsed, or validated.
+ */
+export function getSessionSelectionAlwaysOnPins(workspaceDir: string): AlwaysOnPinsResult {
+  const loadResult = loadPdConfig(workspaceDir);
+  if (!loadResult.ok) {
+    return {
+      ok: false,
+      statusCode: 422,
+      error: 'config_malformed',
+      message: `Cannot read always-on pins: existing .pd/config.yaml is invalid. ${loadResult.errors.map(e => e.reason).join('; ')}`,
+    };
+  }
+  const alwaysOnPrincipleIds = normalizeAlwaysOnIds(
+    loadResult.effective.config.sessionSelection?.alwaysOnPrincipleIds,
+  );
+  return {
+    ok: true,
+    alwaysOnPrincipleIds,
+    softLimit: ALWAYS_ON_PIN_SOFT_LIMIT,
+  };
+}
+
+function enqueueAlwaysOnWrite<T>(workspaceDir: string, task: () => T): Promise<T> {
+  const key = path.resolve(workspaceDir);
+  const previous = alwaysOnPinWriteQueues.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(() => task());
+  alwaysOnPinWriteQueues.set(key, next);
+  void next.finally(() => {
+    if (alwaysOnPinWriteQueues.get(key) === next) {
+      alwaysOnPinWriteQueues.delete(key);
+    }
+  });
+  return next;
+}
+
+function writePrincipleAlwaysOnPinSync(
+  workspaceDir: string,
+  principleId: string,
+  pinned: boolean,
+): AlwaysOnPinMutationResult {
+  const configPath = getPdConfigPath(workspaceDir);
+  let rawConfig: Record<string, unknown>;
+
+  if (fs.existsSync(configPath)) {
+    let rawContent: string;
+    try {
+      rawContent = fs.readFileSync(configPath, 'utf8');
+    } catch (err) {
+      const message = errorMessage(err);
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'config_malformed',
+        message: `Failed to read .pd/config.yaml: ${message}`,
+      };
+    }
+    let rawParsed: unknown;
+    try {
+      rawParsed = yaml.load(rawContent, { schema: yaml.JSON_SCHEMA });
+    } catch (err) {
+      const message = errorMessage(err);
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'config_malformed',
+        message: `Cannot update always-on pins: YAML parse error in .pd/config.yaml: ${message}`,
+      };
+    }
+    if (!isRecord(rawParsed)) {
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'config_malformed',
+        message: 'Cannot update always-on pins: .pd/config.yaml must be a YAML object',
+      };
+    }
+    const existingValidation = validatePdConfig(rawParsed);
+    if (!existingValidation.ok) {
+      return {
+        ok: false,
+        statusCode: 422,
+        error: 'config_malformed',
+        message: `Cannot update always-on pins: existing .pd/config.yaml is invalid. ${existingValidation.errors.map(e => e.reason).join('; ')}`,
+      };
+    }
+    rawConfig = { ...rawParsed };
+  } else {
+    const defaults = getDefaultPdConfig();
+    rawConfig = {
+      version: defaults.version,
+      features: {},
+      runtimeProfiles: { ...defaults.runtimeProfiles },
+      internalAgents: {
+        defaultRuntime: defaults.internalAgents.defaultRuntime,
+        agents: {},
+      },
+      ui: { diagnostics: { mode: defaults.ui.diagnostics.mode } },
+    };
+  }
+
+  const nextSessionSelection = isRecord(rawConfig.sessionSelection)
+    ? { ...rawConfig.sessionSelection }
+    : {};
+  const nextIdsSet = new Set<string>(normalizeAlwaysOnIds(nextSessionSelection.alwaysOnPrincipleIds));
+  if (pinned) {
+    nextIdsSet.add(principleId);
+  } else {
+    nextIdsSet.delete(principleId);
+  }
+  const alwaysOnPrincipleIds = Array.from(nextIdsSet).sort();
+  nextSessionSelection.alwaysOnPrincipleIds = alwaysOnPrincipleIds;
+  rawConfig.sessionSelection = nextSessionSelection;
+
+  const validation = validatePdConfig(rawConfig);
+  if (!validation.ok) {
+    return {
+      ok: false,
+      statusCode: 422,
+      error: 'validation_error',
+      message: `Updated config failed validation: ${validation.errors.map(e => e.reason).join('; ')}`,
+    };
+  }
+
+  try {
+    writeConfigAtomic(configPath, rawConfig);
+  } catch (err) {
+    const message = errorMessage(err);
+    return {
+      ok: false,
+      statusCode: 500,
+      error: 'write_error',
+      message: `Failed to write .pd/config.yaml: ${message}`,
+    };
+  }
+
+  return {
+    ok: true,
+    principleId,
+    pinned,
+    alwaysOnPrincipleIds,
+    softLimit: ALWAYS_ON_PIN_SOFT_LIMIT,
+    softLimitExceeded: alwaysOnPrincipleIds.length > ALWAYS_ON_PIN_SOFT_LIMIT,
+  };
+}
+
+/**
+ * Atomically add or remove a principle ID in `sessionSelection.alwaysOnPrincipleIds`.
+ * Serialized per `workspaceDir` within the current process to prevent concurrent PUT lost updates.
+ */
+export function setPrincipleAlwaysOnPin(
+  workspaceDir: string,
+  principleId: string,
+  pinned: boolean,
+): Promise<AlwaysOnPinMutationResult> {
+  if (!isValidPrinciplePinId(principleId)) {
+    return Promise.resolve({
+      ok: false,
+      statusCode: 400,
+      error: 'bad_request',
+      message: 'principleId must be a non-empty string and must not be a reserved key',
+    });
+  }
+  if (typeof pinned !== 'boolean') {
+    return Promise.resolve({
+      ok: false,
+      statusCode: 400,
+      error: 'bad_request',
+      message: 'pinned must be a boolean',
+    });
+  }
+  const trimmedId = principleId.trim();
+  return enqueueAlwaysOnWrite(workspaceDir, () =>
+    writePrincipleAlwaysOnPinSync(workspaceDir, trimmedId, pinned),
+  );
 }

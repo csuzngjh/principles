@@ -614,3 +614,53 @@ export function validateConfigReadiness(v: unknown): ConfigReadinessData | null 
   if (checks === null) return null;
   return { checks, generatedAt: v.generatedAt };
 }
+
+// ── Session Selection Always-On Pins (SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3) ──
+
+export interface AlwaysOnPinsViewData {
+  alwaysOnPrincipleIds: string[];
+  softLimit: number;
+}
+
+export function validateAlwaysOnPinsView(v: unknown): AlwaysOnPinsViewData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'alwaysOnPrincipleIds') || !Array.isArray(v.alwaysOnPrincipleIds)) return null;
+  const alwaysOnPrincipleIds = validateArray(v.alwaysOnPrincipleIds, (el): string | null =>
+    isString(el) && el.trim().length > 0 ? el.trim() : null,
+  );
+  if (alwaysOnPrincipleIds === null) return null;
+  if (!Object.hasOwn(v, 'softLimit') || !isNumber(v.softLimit) || !Number.isInteger(v.softLimit) || v.softLimit < 1) {
+    return null;
+  }
+  return { alwaysOnPrincipleIds, softLimit: v.softLimit };
+}
+
+export interface AlwaysOnPinMutationData {
+  principleId: string;
+  pinned: boolean;
+  alwaysOnPrincipleIds: string[];
+  softLimit: number;
+  softLimitExceeded: boolean;
+}
+
+export function validateAlwaysOnPinMutation(v: unknown): AlwaysOnPinMutationData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'principleId') || !isString(v.principleId) || v.principleId.trim().length === 0) return null;
+  if (!Object.hasOwn(v, 'pinned') || !isBoolean(v.pinned)) return null;
+  if (!Object.hasOwn(v, 'alwaysOnPrincipleIds') || !Array.isArray(v.alwaysOnPrincipleIds)) return null;
+  const alwaysOnPrincipleIds = validateArray(v.alwaysOnPrincipleIds, (el): string | null =>
+    isString(el) && el.trim().length > 0 ? el.trim() : null,
+  );
+  if (alwaysOnPrincipleIds === null) return null;
+  if (!Object.hasOwn(v, 'softLimit') || !isNumber(v.softLimit) || !Number.isInteger(v.softLimit) || v.softLimit < 1) {
+    return null;
+  }
+  if (!Object.hasOwn(v, 'softLimitExceeded') || !isBoolean(v.softLimitExceeded)) return null;
+  return {
+    principleId: v.principleId.trim(),
+    pinned: v.pinned,
+    alwaysOnPrincipleIds,
+    softLimit: v.softLimit,
+    softLimitExceeded: v.softLimitExceeded,
+  };
+}

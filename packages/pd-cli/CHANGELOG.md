@@ -1,5 +1,57 @@
 # @principles/pd-cli
 
+## 5.4.0
+
+### Minor Changes
+
+- b598594: One Console for every workspace of an installation (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.1/§4.0). `pd console open` with no `--workspace` — the Companion's entry — now opens the installation's aggregate Console instead of failing with `workspace_missing`. The launcher decides the scope before anything else (`--scope`, then `PD_CONSOLE_SCOPE`, then the default: aggregate in a normal install, single in an isolated one), reuses the running aggregate of this installation only after checking its installation, Owner, protocol, version and re-verified target list, starts one aggregate at a time under a per-installation launch lock, and records the instance's address so a later entry finds it whatever port it prefers. A `--workspace` opens that workspace's own target by a deep link (`/?workspaceRef=`); an instance that refuses to start has its reason and next step relayed instead of a bare exit code.
+  
+  The aggregate Console addresses every governance request to the workspace the request names (`x-pd-workspace-ref`, `x-pd-binding-revision` on writes) and serves none without one; the page that is opened offers the choice, enters a deep-linked target directly, and lets the Owner switch workspaces from the sidebar. An instance that names no workspace anchors at the first workspace it can verify, never the directory it was started from; with nothing verified it refuses to start. `@principles/install-layout` gains the opaque identities behind this (installation, workspace ref, binding revision, Owner scope) and the launcher ⇄ console protocol version.
+  
+  `pd console open --scope single` keeps the one-workspace behavior unchanged, exact-match reuse included.
+
+### Patch Changes
+
+- 09d431e: SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE PR C (M1/M2/M3/M6 + §8/§9.1 negatives):
+  
+  - WorkBuddy 实时纠正识别实际开关一致性：`isWorkbuddyLiveKeywordPainActive`（host-runtime）成为 hook 预检与准入闸门的唯一判定（原先两种极性并存）；安装器升级不再覆盖 Owner 的显式 `enabled: true`；采集健康区分对话记录与独立实时识别的真实状态；卡片提供「开启实时识别」单一入口（复用既有注册旗标 PATCH，宿主集成关闭时 409 拒绝并给出 nextAction）。
+  - Codex 卸载清理覆盖插件注册的每一个事件：`CODEX_EVENTS` 补上 `Stop`（修复卸载残留——PD 拥有的 Stop 组在卸载后仍每回合执行），并由「从真实插件清单生成夹具」的契约测试钉住。
+  - §9.1 负例自动化：缺助手轮次（Stop 已到、助手轮未达——只存用户轮，绝不从 last_assistant_message 伪造；Stage-2 上下文以 0 为已证无前序助手轮）、停用中在途任务（禁用不被在途任务阻塞；迟到完成不复活；重复禁用收敛 409）。
+  - M6 双宿主 TestDouble 全链：拒学（高置信 NONE 判定→resolved_none、零 Pain、不投毒后续纠正）与失败恢复（分类器失败→带尝试次数挂起→下一周期恰一次准入），两宿主各自经真实 hook+摄取+准入状态机验证。
+- 09d431e: SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 PR D（§7.1 / §10 / M7 离线 / M8 回归钉住）：
+  
+  - 采集健康每宿主 16 环节可展开「管道链路」：每环节带 SPEC 五元组（最后成功时间/证据引用/当前原因/恢复动作/未验证提示），默认突出第一处断点；not_found 与 Owner 待决不算故障（§5.4）；工作区级事实显式标注 scope。`@principles/core` 的变更为 test-only（M7 离线三验），patch 声明仅用于通过发布意图守卫的显式声明。
+  - §10 数据集交接只读映射：每条正式 Pain 一行，按原生 ID 定位宿主/版本/轨迹顺序/任务尝试/候选/批准/LEDGER 原则/激活版本/投递/后续机会/缺口/演练标记；五项消费者不变量（ID 冲突/时间错位/缺项/同源重复/测试污染）由构建器自检强制。
+  - service-host 状态路由遵守 §7 单源预算（30s 串行等待 → 3s 有界，迟到值丢弃）。
+  - M8 四回归中三项（缺序/开关实际关闭/分类积压）经链路环节钉住，版本不支持由 codex 版本分类器既有测试覆盖。
+  
+  - 修正宿主链路统计归属、待证与成功时间口径、OpenClaw 原生观测、WorkBuddy 实际识别开关及只读健康收集；真实路由和页面回归覆盖。
+- 09d431e: Keep host-scoped evidence, failed-task pages and forward observation controls consistent across workspaces. Preserve native correction identity and candidate links during isolated PD Lab replay.
+- 2f2c8e9: Bridge the two WorkBuddy identity spaces and make a late-evidence correction recoverable (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1/§5.3). A live WorkBuddy keyword correction whose transcript record is not committed yet now waits as `awaiting_evidence` on a native trigger identity instead of being abandoned; the Stop hook or the worker catch-up proves the mapping and continues the same admission row onto the canonical observation identity, bounded by a 24h deadline, source revocation and ambiguity refusal. Host workers only claim diagnostician tasks of their own host (plus unattributed ones), Stage-2 correction review runs before the host tool declaration write in both workers, and `pd health codex` reports the size and next check of waiting corrections.
+  
+  `pd service status --json` now carries each workspace's binding evidence: every listing source (install manifest, or the claiming host and how the claim was established), the on-disk checks, the structured reason and next action of a non-authorized verdict, and the discovery sampling time (`discoverySampledAt`, absent when the manifest could not be read — then an empty list means "not sampled", never "no workspaces"). The Console status route verifies these rows field by field and refuses the whole document on an unknown value or an inconsistent binding instead of trusting `schemaVersion` alone.
+  
+  Independent-review fixes on the same surfaces. `pd service status` no longer drops why a Worker cycle was degraded (the executed row keeps a bounded reason and next action), prints each target's listing sources and, for a target that cannot be served, its reason and recovery; a manifest that cannot be read is a degraded witness and is printed as NOT SAMPLED. Evidence waits are attributed to their host: `pd health codex` reports the host split of the waits and counts the waits that ran out in the last 7 days (evidence never arrived — not recorded as pain), `pd health workbuddy` reports only WorkBuddy's own waits and expiries. A WorkBuddy catch-up whose wait list cannot be read still walks its checkpointed rollouts and reports the failure; the Stop-hook wake-up prefix closes the session element so one session no longer wakes the waits of a session whose id merely starts with its own.
+- Updated dependencies [60d659e]
+- Updated dependencies [b598594]
+- Updated dependencies [645a9ea]
+- Updated dependencies [a2aa433]
+- Updated dependencies [09d431e]
+- Updated dependencies [fd9ef9e]
+- Updated dependencies [d672aa9]
+- Updated dependencies [09d431e]
+- Updated dependencies [09d431e]
+- Updated dependencies [e346a84]
+- Updated dependencies [09d431e]
+- Updated dependencies [2f2c8e9]
+- Updated dependencies [09d431e]
+  - @principles/core@14.8.0
+  - @principles/install-layout@0.13.0
+  - @principles/host-runtime@6.9.0
+  - @principles/codex-adapter@0.19.2
+  - @principles/workbuddy-adapter@0.13.2
+  - principles-disciple@8.4.2
+
 ## 5.3.1
 
 ### Patch Changes

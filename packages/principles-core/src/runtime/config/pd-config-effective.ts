@@ -226,6 +226,23 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
   // Context injection: resolve user partial over defaults
   const resolvedContextInjection = resolveContextInjection(userConfig.contextInjection);
 
+  const userSessionSelection = userConfig.sessionSelection;
+  const sessionSelection: NonNullable<PdConfig['sessionSelection']> =
+    userSessionSelection?.backend === 'local_lexical'
+      ? {
+          enabled: true,
+          persistentCache: true,
+          ...userSessionSelection,
+          relevanceThreshold: userSessionSelection.relevanceThreshold ?? 0.14,
+          passthroughMaxItems: userSessionSelection.passthroughMaxItems ?? 0,
+          maxDynamicItems: userSessionSelection.maxDynamicItems ?? 5,
+        }
+      : {
+          enabled: true,
+          persistentCache: true,
+          ...(userSessionSelection ?? {}),
+        };
+
   const config: PdConfig = {
     version: PD_CONFIG_VERSION,
     ...(userConfig.workspace ? { workspace: userConfig.workspace } : {}),
@@ -242,11 +259,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
     ...(userConfig.profile ? { profile: userConfig.profile } : {}),
     ...(userConfig.contextInjection ? { contextInjection: userConfig.contextInjection } : {}),
     ...(userConfig.idleAudit ? { idleAudit: userConfig.idleAudit } : {}),
-    sessionSelection: {
-      enabled: true,
-      persistentCache: true,
-      ...(userConfig.sessionSelection ?? {}),
-    },
+    sessionSelection,
   };
 
   return {

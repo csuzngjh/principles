@@ -1,7 +1,10 @@
+import fs from 'node:fs';
 import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
+import { openWorkspaceTrajectoryDatabase, safeCloseSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { classifyAdaptivePromptInput } from '../hooks/adaptive-prompt-input.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
@@ -104,6 +107,36 @@ function failOpenHostFact<T>(read: () => T): T | undefined {
     return read();
   } catch {
     return undefined;
+  }
+}
+
+const MAX_RECENT_TOOL_NAMES = 5;
+
+function readRecentToolNamesFailOpen(workspaceDir: string, sessionId: string | undefined): readonly string[] | undefined {
+  if (!sessionId || sessionId.trim().length === 0 || sessionId === 'openclaw:session-unavailable') {
+    return undefined;
+  }
+  let db: ReturnType<typeof openWorkspaceTrajectoryDatabase> | undefined;
+  try {
+    const trajectoryDbPath = resolvePdPath(workspaceDir, 'TRAJECTORY_DB');
+    if (!fs.existsSync(trajectoryDbPath)) return undefined;
+    db = openWorkspaceTrajectoryDatabase(workspaceDir, {
+      readonly: true, fileMustExist: true, busyTimeoutMs: 0,
+    });
+    const rows: unknown[] = db.prepare(
+      "SELECT tool_name FROM tool_calls WHERE session_id = ? AND (host_kind = 'openclaw' OR host_kind IS NULL) ORDER BY id DESC LIMIT ?",
+    ).all(sessionId, MAX_RECENT_TOOL_NAMES);
+    const names: string[] = [];
+    for (const row of rows.reverse()) {
+      if (row === null || typeof row !== 'object') continue;
+      const name: unknown = Object.getOwnPropertyDescriptor(row, 'tool_name')?.value;
+      if (typeof name === 'string' && name.trim()) names.push(name.trim());
+    }
+    return names.length > 0 ? names : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    safeCloseSqliteDatabase(db);
   }
 }
 
@@ -229,6 +262,9 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
     ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
     ...(options.sessionSelection ? { sessionSelection: options.sessionSelection } : {}),
+    recentToolNamesProvider(event) {
+      return readRecentToolNamesFailOpen(event.context.workspaceDir, event.context.sessionId);
+    },
     ...(options.roundKeyProvider ? {
       roundKeyProvider(event: HostEvent) {
         const payload = payloadFor(event);
@@ -346,15 +382,22 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       typeof pre.context.runId === 'string' && pre.context.runId.trim() && pre.context.runId === pre.event.runId &&
       typeof pre.context.toolCallId === 'string' && pre.context.toolCallId.trim() && pre.context.toolCallId === pre.event.toolCallId
       ? {sessionId:pre.context.sessionId,runId:pre.context.runId,toolCallId:pre.context.toolCallId} : undefined;
+    const adaptiveInput = promptEvent === undefined ? undefined : classifyAdaptivePromptInput(promptEvent, payload.context);
+    const promptContextFields: Partial<HostEventContext> = promptEvent !== undefined
+      ? {
+          ...(promptContent !== undefined ? { promptContent } : {}),
+          ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
+          ...(adaptiveInput?.kind === 'unidentified_instruction' ? { transientLocalInstruction: adaptiveInput.text } : {}),
+          ...(adaptiveInput?.kind !== 'identified_instruction'
+            ? { transientPromptInput: true as const } : {}),
+        }
+      : {};
     const event: HostEvent = {
       kind: payload.kind,
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
         ...(openClawPre ? {openClawPre,turnId:openClawPre.runId} : {}),
-        ...(promptContent !== undefined ? { promptContent } : {}),
-        ...(payload.kind === 'before_prompt_build' && classifyAdaptivePromptInput(payload.event, payload.context).kind !== 'identified_instruction'
-          ? { transientPromptInput: true as const } : {}),
-        ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
+        ...promptContextFields,
         ...(payload.kind === 'before_tool_call' ? {
           ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
             ? { toolCallId: payload.event.toolCallId }

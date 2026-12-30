@@ -49,6 +49,8 @@ export interface ActivatedPrinciple {
    * for downstream task-relevance selection; never alters rendered directives).
    */
   applicability?: readonly string[];
+  /** Optional trigger pattern from `principles.trigger_pattern` ("tool:t1,t2 | kw:k1,k2"), metadata only for local relevance scoring. */
+  triggerPattern?: string;
 }
 
 export interface PromptActivationReaderResult {
