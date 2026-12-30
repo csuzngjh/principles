@@ -348,6 +348,7 @@ function NotWiredHostCard({ host, row }: { host: HostKey; row: IngestionNotWired
       </div>
       <p className="text-sm text-ink-3">{presented.reason.text}</p>
       <p className="text-sm text-ink-2">{t('pages.ingestionStatus.nextAction')}: {presented.nextAction.text}</p>
+      <HostChainPanel host={host} />
       <TechnicalDetails testId={`ingestion-technical-${host}`}>
         <TechnicalRow label={t('pages.ingestionStatus.reason')} value={presented.reason.technical ?? ''} />
         <TechnicalRow label={t('pages.ingestionStatus.nextAction')} value={presented.nextAction.technical ?? ''} />

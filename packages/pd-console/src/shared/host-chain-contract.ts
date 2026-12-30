@@ -9,7 +9,7 @@
  *
  * Honesty rules encoded here:
  * - The SPEC's per-stage tuple is REQUIRED: 最后成功时间 (lastSuccessAt, null
- *   = never succeeded — distinct from a zero count), 证据引用 (evidenceRef, a
+ *   = no verified success timestamp — distinct from a zero count), 证据引用 (evidenceRef, a
  *   count/id summary string), 当前原因 (reasonCode), 恢复动作 (nextActionCode)
  *   and 未验证提示 (unverifiedHint).
  * - `not_collected` (this host never produces the fact) is NOT a breakpoint;
@@ -56,7 +56,7 @@ export type HostChainStageState = 'observed' | 'not_found' | 'not_collected' | '
 export interface HostChainStage {
   readonly id: HostChainStageId;
   readonly state: HostChainStageState;
-  /** 最后成功时间 — null when the stage never succeeded (≠ a zero count). */
+  /** 最后成功时间 — null when no verified stage success timestamp is available (≠ a zero count). */
   readonly lastSuccessAt: string | null;
   /** 证据引用 — a count/id summary (e.g. "pain_events:3"), never content. */
   readonly evidenceRef: string | null;

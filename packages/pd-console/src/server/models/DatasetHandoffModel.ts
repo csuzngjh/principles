@@ -282,6 +282,14 @@ function assemble(input: AssembleInput): HandoffSnapshot {
           CASE WHEN json_valid(diagnostic_json) THEN json_extract(diagnostic_json, '$.candidateId') END AS candidate_id
           FROM tasks ORDER BY task_id`).all();
       if (Array.isArray(rows)) {
+        const parents = new Map<string, string>();
+        for (const task of rows) {
+          if (!isRecord(task) || task.task_kind !== 'diagnostician') continue;
+          const id = str(task.task_id);
+          if (!id) continue;
+          const pain = painByRuntimeTask.get(id) ?? str(task.pain_id) ?? str(task.input_ref);
+          if (pain) parents.set(id, pain);
+        }
         for (const row of rows) {
           if (!isRecord(row)) continue;
           const taskId = str(row.task_id);
@@ -289,7 +297,8 @@ function assemble(input: AssembleInput): HandoffSnapshot {
           const fromRuntime = painByRuntimeTask.get(taskId);
           const fromSeed = str(row.pain_id);
           if (fromRuntime && fromSeed && fromRuntime !== fromSeed) throw new Error('handoff_task_source_conflict');
-          const painId = fromSeed ?? fromRuntime ?? str(row.input_ref);
+          const parent = ['diag_rootcause','diag_distiller','diag_router'].includes(str(row.task_kind) ?? '') ? parents.get(str(row.input_ref) ?? '') : undefined;
+          const painId = fromSeed ?? fromRuntime ?? parent ?? str(row.input_ref);
           if (!painId) continue;
           const seed = str(row.candidate_id);
           if (row.task_kind === 'dreamer' && seed !== null) seedByTask.set(taskId, seed);
@@ -371,7 +380,9 @@ function assemble(input: AssembleInput): HandoffSnapshot {
       }
     }
     if (tableExists(state, 'principle_candidates')) {
-      const rows: unknown = state.prepare('SELECT candidate_id, artifact_id, task_id FROM principle_candidates ORDER BY candidate_id').all();
+      const rows: unknown = state.prepare(`SELECT pc.candidate_id, pc.artifact_id, pc.task_id FROM principle_candidates pc
+        JOIN artifacts a ON a.artifact_id=pc.artifact_id AND a.task_id=pc.task_id AND a.run_id=pc.source_run_id
+        JOIN runs r ON r.run_id=pc.source_run_id AND r.task_id=pc.task_id ORDER BY pc.candidate_id`).all();
       if (Array.isArray(rows)) {
 
         for (const row of rows) {
@@ -457,6 +468,7 @@ function assemble(input: AssembleInput): HandoffSnapshot {
           followUpOpportunities: activations.reduce((sum,a) => sum + a.followUpOpportunities,0)});
       }
       if (!candidates.length) gaps.push('candidate_missing');
+      if (candidates.length > 1) gaps.push('candidate_ambiguous');
       const only = candidates.length === 1 ? candidates[0] : null;
       const activation = only?.activation ?? null;
       rows.push({

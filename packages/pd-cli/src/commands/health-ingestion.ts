@@ -417,7 +417,7 @@ function assessCodex(workspaceDir: string, locator: CodexLocator | null, codexHo
   };
   let checkpoints: HostIngestionHealth['checkpoints'];
   let liveOnly: HostIngestionHealth['liveOnly'];
-  const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex' });
+  const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex', readonly: true });
   if (listed.ok) {
     let baseReason: string | null = null;
     if (locator === null) baseReason = 'host_adapter_unavailable:@principles/codex-adapter';
@@ -436,7 +436,7 @@ function assessCodex(workspaceDir: string, locator: CodexLocator | null, codexHo
       nextAction: ADAPTER_NEXT_ACTION,
     };
   }
-  const live = listGovernanceUncheckpointedSessions({ workspaceDir, hostKind: 'codex', limit: MAX_LIVE_SESSIONS });
+  const live = listGovernanceUncheckpointedSessions({ workspaceDir, hostKind: 'codex', limit: MAX_LIVE_SESSIONS, readonly: true });
   liveOnly = live.ok ? { sessions: live.sessions, truncated: live.truncated } : { reason: live.reason, nextAction: live.nextAction };
   return {
     status: 'monitored',
@@ -485,7 +485,7 @@ function assessWorkbuddy(
     || locators.workbuddyValidate === null;
   let checkpoints: HostIngestionHealth['checkpoints'];
   let liveOnly: HostIngestionHealth['liveOnly'];
-  const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'workbuddy' });
+  const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'workbuddy', readonly: true });
   if (listed.ok) {
     let baseReason: string | null = null;
     if (locators.workbuddy === null || projectsRoot === null) {
@@ -512,7 +512,7 @@ function assessWorkbuddy(
         nextAction: ADAPTER_NEXT_ACTION,
       };
   }
-  const live = listGovernanceUncheckpointedSessions({ workspaceDir, hostKind: 'workbuddy', limit: MAX_LIVE_SESSIONS });
+  const live = listGovernanceUncheckpointedSessions({ workspaceDir, hostKind: 'workbuddy', limit: MAX_LIVE_SESSIONS, readonly: true });
   liveOnly = live.ok ? { sessions: live.sessions, truncated: live.truncated } : { reason: live.reason, nextAction: live.nextAction };
   return {
     status: 'monitored',

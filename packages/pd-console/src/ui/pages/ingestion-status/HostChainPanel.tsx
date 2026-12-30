@@ -79,7 +79,7 @@ function HostChainRow({ stage, isFirstBreakpoint }: { stage: HostChainStage; isF
         <span className="text-ink-4"> · {t(`pages.ingestionStatus.chain.nextAction.${stage.nextActionCode}`, { defaultValue: stage.nextActionCode })}</span>
       )}
       {stage.unverifiedHint !== undefined && (
-        <span className="text-ink-4"> · {t('pages.ingestionStatus.chain.unverified', { defaultValue: stage.unverifiedHint })}</span>
+        <span className="text-ink-4"> · {t('pages.ingestionStatus.chain.unverified')}: {stage.unverifiedHint}</span>
       )}
     </li>
   );
