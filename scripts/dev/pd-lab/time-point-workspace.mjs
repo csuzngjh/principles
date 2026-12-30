@@ -243,7 +243,9 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession, f
       if (object.type === 'table' && /^CREATE\s+VIRTUAL\s+TABLE/i.test(object.sql)) virtualTables.add(object.name);
       dst.exec(object.sql);
     }
-    dst.exec('BEGIN');
+    // Schema order can put runs before tasks. Validate all relationships
+    // at COMMIT, after applying the same time boundary to both tables.
+    dst.exec('BEGIN; PRAGMA defer_foreign_keys = ON');
     for (const table of objects.filter((o) => o.type === 'table')) {
       if (virtualTables.has(table.name) || [...virtualTables].some((v) => table.name.startsWith(`${v}_`))) continue;
       const columns = src.prepare(`PRAGMA table_info(${ident(table.name)})`).all().map((c) => c.name);
