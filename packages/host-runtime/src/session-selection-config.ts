@@ -102,6 +102,7 @@ export function resetConfigSessionSelectionCoordinators(): void {
 export function resolveSessionSelectionFromConfig(
   workspaceDir: string,
   config: PdConfig,
+  filterUnscoredWorkBuddyTurn = false,
 ): ResolvedConfigSessionSelection | undefined {
   const cfg = config.sessionSelection;
   // Default ON: only an explicit `enabled: false` disables session selection.
@@ -123,6 +124,18 @@ export function resolveSessionSelectionFromConfig(
 
   const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
   const modelId = cfg?.model?.trim() || envModel;
+  // Without a selector WorkBuddy would send every fitting directive even
+  // for unrelated requests. Reject zero overlap only. Explicit lexical
+  // configuration keeps its stricter threshold and dynamic item limit.
+  if (!modelId && filterUnscoredWorkBuddyTurn && cfg?.backend === undefined && cfg?.enabled === true) {
+    return {
+      backend: 'local_lexical',
+      relevanceThreshold: cfg.relevanceThreshold ?? Number.EPSILON,
+      passthroughMaxItems: 0,
+      maxDynamicItems: cfg.maxDynamicItems ?? Number.MAX_SAFE_INTEGER,
+      ...pinOnly,
+    };
+  }
   if (!modelId) return pinOnly;
 
   const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';
