@@ -1,5 +1,37 @@
 # @principles/workbuddy-adapter
 
+## 0.13.2
+
+### Patch Changes
+
+- 09d431e: SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE PR C (M1/M2/M3/M6 + §8/§9.1 negatives):
+  
+  - WorkBuddy 实时纠正识别实际开关一致性：`isWorkbuddyLiveKeywordPainActive`（host-runtime）成为 hook 预检与准入闸门的唯一判定（原先两种极性并存）；安装器升级不再覆盖 Owner 的显式 `enabled: true`；采集健康区分对话记录与独立实时识别的真实状态；卡片提供「开启实时识别」单一入口（复用既有注册旗标 PATCH，宿主集成关闭时 409 拒绝并给出 nextAction）。
+  - Codex 卸载清理覆盖插件注册的每一个事件：`CODEX_EVENTS` 补上 `Stop`（修复卸载残留——PD 拥有的 Stop 组在卸载后仍每回合执行），并由「从真实插件清单生成夹具」的契约测试钉住。
+  - §9.1 负例自动化：缺助手轮次（Stop 已到、助手轮未达——只存用户轮，绝不从 last_assistant_message 伪造；Stage-2 上下文以 0 为已证无前序助手轮）、停用中在途任务（禁用不被在途任务阻塞；迟到完成不复活；重复禁用收敛 409）。
+  - M6 双宿主 TestDouble 全链：拒学（高置信 NONE 判定→resolved_none、零 Pain、不投毒后续纠正）与失败恢复（分类器失败→带尝试次数挂起→下一周期恰一次准入），两宿主各自经真实 hook+摄取+准入状态机验证。
+- 2f2c8e9: Bridge the two WorkBuddy identity spaces and make a late-evidence correction recoverable (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1/§5.3). A live WorkBuddy keyword correction whose transcript record is not committed yet now waits as `awaiting_evidence` on a native trigger identity instead of being abandoned; the Stop hook or the worker catch-up proves the mapping and continues the same admission row onto the canonical observation identity, bounded by a 24h deadline, source revocation and ambiguity refusal. Host workers only claim diagnostician tasks of their own host (plus unattributed ones), Stage-2 correction review runs before the host tool declaration write in both workers, and `pd health codex` reports the size and next check of waiting corrections.
+  
+  `pd service status --json` now carries each workspace's binding evidence: every listing source (install manifest, or the claiming host and how the claim was established), the on-disk checks, the structured reason and next action of a non-authorized verdict, and the discovery sampling time (`discoverySampledAt`, absent when the manifest could not be read — then an empty list means "not sampled", never "no workspaces"). The Console status route verifies these rows field by field and refuses the whole document on an unknown value or an inconsistent binding instead of trusting `schemaVersion` alone.
+  
+  Independent-review fixes on the same surfaces. `pd service status` no longer drops why a Worker cycle was degraded (the executed row keeps a bounded reason and next action), prints each target's listing sources and, for a target that cannot be served, its reason and recovery; a manifest that cannot be read is a degraded witness and is printed as NOT SAMPLED. Evidence waits are attributed to their host: `pd health codex` reports the host split of the waits and counts the waits that ran out in the last 7 days (evidence never arrived — not recorded as pain), `pd health workbuddy` reports only WorkBuddy's own waits and expiries. A WorkBuddy catch-up whose wait list cannot be read still walks its checkpointed rollouts and reports the failure; the Stop-hook wake-up prefix closes the session element so one session no longer wakes the waits of a session whose id merely starts with its own.
+- Updated dependencies [60d659e]
+- Updated dependencies [b598594]
+- Updated dependencies [645a9ea]
+- Updated dependencies [a2aa433]
+- Updated dependencies [09d431e]
+- Updated dependencies [fd9ef9e]
+- Updated dependencies [d672aa9]
+- Updated dependencies [09d431e]
+- Updated dependencies [09d431e]
+- Updated dependencies [e346a84]
+- Updated dependencies [09d431e]
+- Updated dependencies [2f2c8e9]
+- Updated dependencies [09d431e]
+  - @principles/core@14.8.0
+  - @principles/install-layout@0.13.0
+  - @principles/host-runtime@6.9.0
+
 ## 0.13.1
 
 ### Patch Changes

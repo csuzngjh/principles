@@ -1,5 +1,33 @@
 # Changelog
 
+## 14.8.0
+
+### Minor Changes
+
+- 09d431e: Implement PD-Lab continuous dataset v0.2 contracts and remediate all 17 self-review defects (trigger boundary anchor persistence, S3 event-slice export with state/blobs and byte-exact datasetSha256, S4 offline consumption guards wired into lab:run/lab:card, DiagRootCauseRunner opt-in payload bounding, truthful model/template metadata, OpenClaw candidate close path, and judge protocol bundle swap alignment).
+
+### Patch Changes
+
+- 60d659e: undici 8.13.0 -> 8.14.1 in packages/principles-core and packages/create-principles-disciple (runtime dependency of both published packages). Patch-range dependency bump with no code change; the per-component release-locks already resolve 8.14.1, so only the manifests, root lockfile, and these declarations changed.
+- a2aa433: 改善宿主管道健康重试与状态诊断：读取失败后可再次展开重试，成功仍按需读取；区分状态库缺失、不可读和缺表，不再把已有数据库误报为未初始化。补同一原则停用后批准新版本的 SQLite 投递回归验证；修正 Codex 原生时间证据归属，避免旧观测误留在后续时间窗口。
+- d672aa9: Support deterministic local principle selection, workspace-scoped always-on pins, and recoverable trigger-pattern backfill.
+- 09d431e: SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 PR D（§7.1 / §10 / M7 离线 / M8 回归钉住）：
+  
+  - 采集健康每宿主 16 环节可展开「管道链路」：每环节带 SPEC 五元组（最后成功时间/证据引用/当前原因/恢复动作/未验证提示），默认突出第一处断点；not_found 与 Owner 待决不算故障（§5.4）；工作区级事实显式标注 scope。`@principles/core` 的变更为 test-only（M7 离线三验），patch 声明仅用于通过发布意图守卫的显式声明。
+  - §10 数据集交接只读映射：每条正式 Pain 一行，按原生 ID 定位宿主/版本/轨迹顺序/任务尝试/候选/批准/LEDGER 原则/激活版本/投递/后续机会/缺口/演练标记；五项消费者不变量（ID 冲突/时间错位/缺项/同源重复/测试污染）由构建器自检强制。
+  - service-host 状态路由遵守 §7 单源预算（30s 串行等待 → 3s 有界，迟到值丢弃）。
+  - M8 四回归中三项（缺序/开关实际关闭/分类积压）经链路环节钉住，版本不支持由 codex 版本分类器既有测试覆盖。
+  
+  - 修正宿主链路统计归属、待证与成功时间口径、OpenClaw 原生观测、WorkBuddy 实际识别开关及只读健康收集；真实路由和页面回归覆盖。
+- e346a84: Prompt diagnostician Stage C to emit lightweight `tool:<...> | kw:<...>` `triggerPattern` tags for new principle recommendations.
+- 09d431e: Keep host-scoped evidence, failed-task pages and forward observation controls consistent across workspaces. Preserve native correction identity and candidate links during isolated PD Lab replay.
+- 2f2c8e9: Bridge the two WorkBuddy identity spaces and make a late-evidence correction recoverable (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §5.1.1/§5.3). A live WorkBuddy keyword correction whose transcript record is not committed yet now waits as `awaiting_evidence` on a native trigger identity instead of being abandoned; the Stop hook or the worker catch-up proves the mapping and continues the same admission row onto the canonical observation identity, bounded by a 24h deadline, source revocation and ambiguity refusal. Host workers only claim diagnostician tasks of their own host (plus unattributed ones), Stage-2 correction review runs before the host tool declaration write in both workers, and `pd health codex` reports the size and next check of waiting corrections.
+  
+  `pd service status --json` now carries each workspace's binding evidence: every listing source (install manifest, or the claiming host and how the claim was established), the on-disk checks, the structured reason and next action of a non-authorized verdict, and the discovery sampling time (`discoverySampledAt`, absent when the manifest could not be read — then an empty list means "not sampled", never "no workspaces"). The Console status route verifies these rows field by field and refuses the whole document on an unknown value or an inconsistent binding instead of trusting `schemaVersion` alone.
+  
+  Independent-review fixes on the same surfaces. `pd service status` no longer drops why a Worker cycle was degraded (the executed row keeps a bounded reason and next action), prints each target's listing sources and, for a target that cannot be served, its reason and recovery; a manifest that cannot be read is a degraded witness and is printed as NOT SAMPLED. Evidence waits are attributed to their host: `pd health codex` reports the host split of the waits and counts the waits that ran out in the last 7 days (evidence never arrived — not recorded as pain), `pd health workbuddy` reports only WorkBuddy's own waits and expiries. A WorkBuddy catch-up whose wait list cannot be read still walks its checkpointed rollouts and reports the failure; the Stop-hook wake-up prefix closes the session element so one session no longer wakes the waits of a session whose id merely starts with its own.
+- 09d431e: 统一治理工作台（SPEC M5）：七个工作台页面跨工作区读取（合并列表 + 每库面板 + 逐库寻址写入）、逐库渐进式落定；修复聚合读取的单源锁忙失效（ERR-243：Console 全部只读打开带上 250 ms busy 上限，core 的 runtime state handle 透传 `busyTimeoutMs`）；无 Ledger 的工作区在合并读取中被命名为 `ledger_missing` 而非代答空列表；三处写入路径加双击重入护栏。
+
 ## 14.7.2
 
 ### Patch Changes

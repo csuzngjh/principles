@@ -14,7 +14,7 @@
     "check:release-version": "node scripts/check-release-version-consistency.mjs"
   },
   "dependencies": {
-    "@principles/install-layout": "^0.12.2"
+    "@principles/install-layout": "^0.13.0"
   },
   "devDependencies": {
     "@electron/asar": "4.3.4",
