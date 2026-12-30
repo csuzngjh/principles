@@ -192,7 +192,19 @@ describe('console server — how an aggregate instance boots', () => {
     // a different entry so the one served tells which one that is.
     writeHistory(alpha, 'anchor-alpha-only');
     writeHistory(beta, 'beta-only');
-    statusRuntime.current = statusRuntimeOf([boundRow(alpha, ['codex']), boundRow(beta, ['openclaw', 'workbuddy'])]);
+    const defaultHint = (dir: string, exists: boolean) => ({
+      ...boundRow(dir, ['openclaw']),
+      sources: [{ source: 'claim', host: 'openclaw', via: 'default', path: dir }],
+      discoveryVerdict: 'discovered',
+      checks: { directory: exists ? 'present' : 'missing', stateDir: exists ? 'missing' : 'unchecked', realpathResolved: exists },
+      reason: exists ? 'pd_state_dir_not_initialized' : 'default_location_not_created_yet',
+    });
+    // Real HTTP catalog must exclude never-initialized default hints, even
+    // when one path exists. These status rows mirror the Service Host producer.
+    statusRuntime.current = statusRuntimeOf([
+      boundRow(alpha, ['codex']), boundRow(beta, ['openclaw', 'workbuddy']),
+      defaultHint(alpha + '-clawd', false), defaultHint(alpha + '-default', true),
+    ]);
 
     booted = await boot(['--scope', 'aggregate']);
     expect(booted.lines.join('\n')).toContain(`[pd-console] No --workspace flag; anchored at verified workspace '${path.basename(alpha)}' (codex).`);
