@@ -276,6 +276,20 @@ describe('pd health --host codex — §15 ready semantics', () => {
     },
   );
 
+  it.each(['[features]\ncodex_hooks = false', '[features] # global settings\nhooks = false'])(
+    'does not let historic review records override disabled hooks: %s', async featureConfig => {
+      const previousRead = mockReadFileSync.getMockImplementation()!;
+      mockReadFileSync.mockImplementation((file: string | Buffer) => {
+        const value = previousRead(file);
+        return String(file).endsWith('config.toml') ? featureConfig + '\n' + value : value;
+      });
+      const report = await runJson();
+      expect(report.hooksTrust).toMatchObject({ detectable: true, trusted: false, reason: 'hooks_disabled' });
+      expect(report.ready).toBe(false);
+      expect(process.exitCode).toBe(1);
+    },
+  );
+
   it('untrusted hooks ⇒ not ready with blocker and exit 1', async () => {
     mockExistsSync.mockImplementation((candidate: string | Buffer) => String(candidate).endsWith('config.toml') || String(candidate).endsWith('.codex'));
     mockReadFileSync.mockImplementation((candidate: string | Buffer) => (String(candidate).endsWith('config.toml') ? '[features]\nhooks = false\n' : ''));

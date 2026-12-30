@@ -220,7 +220,7 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
     for (const rawLine of raw.split('\n')) {
       const line = rawLine.trim();
       if (line.startsWith('[')) section = line;
-      if (section === '[features]' && /^hooks\s*=\s*false\s*(?:#.*)?$/.test(line)) disabled = true;
+      if (/^\[features\]\s*(?:#.*)?$/.test(section) && /^(?:codex_)?hooks\s*=\s*false\s*(?:#.*)?$/.test(line)) disabled = true;
       const match = /^\[hooks\.state\.(["'])principles-disciple@principles:hooks\/hooks\.json:([a-z_]+):0:0\1\]$/.exec(section);
       if (!match?.[2]) continue;
       if (/^enabled\s*=\s*false\s*(?:#.*)?$/.test(line)) disabled = true;
