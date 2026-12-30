@@ -4,7 +4,7 @@ import { countExpressionNodes, selectParetoChampion } from '../rule-policy/polic
 
 describe('policy-pareto (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 2)', () => {
   it('counts AST expression nodes accurately across leaf and composite operators', () => {
-    const simple: Expr = { cmp: '>=', left: { fact: 'session.recentFailureCount' }, right: { const: 2 } };
+    const simple: Expr = { cmp: '>=', left: { fact: 'session.toolFailureStreak' }, right: { const: 2 } };
     expect(countExpressionNodes(simple)).toBe(3);
 
     const complex: Expr = {
