@@ -1048,6 +1048,41 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     expect(gap).not.toHaveBeenCalled();
   });
 
+  it('validates SQLite trigger-pattern rows independently and still scores a valid sibling', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'First directive alpha.', approved: true },
+      { statement: 'Second directive beta.', approved: true },
+    ]);
+    seedPrinciplesTable(workspaceDir, [
+      { id: pids[0]!, triggerPattern: 'kw:bad' },
+      { id: pids[1]!, triggerPattern: 'kw:database-migration' },
+    ]);
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
+    try {
+      // SQLite's TEXT affinity can still return a BLOB, not a JavaScript string.
+      conn.getDb().prepare('UPDATE principles SET trigger_pattern = ? WHERE id = ?')
+        .run(Buffer.from('kw:database-migration'), pids[0]);
+    } finally {
+      conn.close();
+    }
+    const { principles, warnings } = await readPromptActivationCandidates({ workspaceDir, includeTriggerPatterns: true });
+    expect(principles.find((principle) => principle.principleId === pids[0])?.triggerPattern).toBeUndefined();
+    expect(principles.find((principle) => principle.principleId === pids[1])?.triggerPattern).toBe('kw:database-migration');
+    expect(warnings.some((warning) => warning.startsWith('trigger_pattern_lookup_unavailable:'))).toBe(false);
+    const result = await buildActivePrinciplePromptContext({
+      workspaceDir,
+      promptBudget: { ...resolvePromptBudget(), budgetChars: 10_000 },
+      sessionSelection: {
+        backend: 'local_lexical',
+        sessionId: 'sess-invalid-pattern',
+        turnId: 'turn-1',
+        currentInstruction: 'database-migration',
+      },
+    });
+    expect(result.principleIds).toEqual([pids[1]]);
+  });
+
   it('fail-opens with trigger_pattern_lookup_unavailable warning and falls back to applicability when principles table is missing', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivationSet(workspaceDir, [

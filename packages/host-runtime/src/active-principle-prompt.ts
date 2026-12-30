@@ -340,12 +340,15 @@ export async function readPromptActivationCandidates(input: {
           for (let offset = 0; offset < uniqueLowerIds.length; offset += chunkSize) {
             const chunk = uniqueLowerIds.slice(offset, offset + chunkSize);
             const placeholders = chunk.map(() => '?').join(', ');
-            const rows = db
+            const rows: unknown[] = db
               .prepare(`SELECT id, trigger_pattern FROM principles WHERE lower(id) IN (${placeholders})`)
-              .all(...chunk) as Record<string, unknown>[];
+              .all(...chunk);
             for (const row of rows) {
-              const id = typeof row.id === 'string' ? row.id.trim().toLowerCase() : '';
-              const triggerPattern = typeof row.trigger_pattern === 'string' ? row.trigger_pattern.trim() : '';
+              if (row === null || typeof row !== 'object') continue;
+              const rawId: unknown = Object.getOwnPropertyDescriptor(row, 'id')?.value;
+              const rawPattern: unknown = Object.getOwnPropertyDescriptor(row, 'trigger_pattern')?.value;
+              const id = typeof rawId === 'string' ? rawId.trim().toLowerCase() : '';
+              const triggerPattern = typeof rawPattern === 'string' ? rawPattern.trim() : '';
               if (id && triggerPattern.length > 0) {
                 triggerPatternByLowerId.set(id, triggerPattern);
               }
