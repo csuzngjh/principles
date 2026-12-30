@@ -69,7 +69,7 @@ function principleModeOutput(decision: 'approve_rollout' | 'needs_revision' | 'r
     review: {
       decision, confidence: 0.88,
       summary: decision === 'approve_rollout' ? 'principle 忠实于诊断证据且范围诚实' : 'statement 过度泛化',
-      requiredChanges: decision === 'approve_rollout' ? [] : ['收窄 applicability 到 config-edit 场景'],
+      requiredChanges: decision === 'needs_revision' ? ['收窄 applicability 到 config-edit 场景'] : [],
       rolloutRisks: ['可能误伤相邻 shell 工具场景'],
       safetyChecks: ['观察首次激活是否 over-blocking'],
     },
@@ -297,6 +297,8 @@ describe('RolloutReviewer principle semantic mode — fresh run', () => {
   it.each([
     { ...principleModeOutput('approve_rollout').review, requiredChanges: ['must fix material exception'] },
     { ...principleModeOutput('needs_revision').review, requiredChanges: [] },
+    { ...principleModeOutput('needs_revision').review, requiredChanges: ['   '] },
+    { ...principleModeOutput('reject').review, requiredChanges: ['not a revision'] },
   ])('contradictory raw semantic judgments never activate or persist a successful artifact ($decision)', async review => {
     const artifacts = makeArtifacts();
     const h = makeHarness({

@@ -329,6 +329,26 @@ describe('privacy boundary (SPEC §12)', () => {  it('hidden reasoning and devel
     expect(decoded.warnings).toHaveLength(0); // world_state is silently dropped, not warned
   });
 
+  it('keeps only user text from desktop image messages without shifting malformed kind arrays', () => {
+    const decode = (kinds: unknown[]) => decodeWindow(JSON.stringify({ordinal:1,type:'response_item',payload:{
+      type:'message',role:'user',content:[{type:'input_text',text:'please retry\n'},
+        {type:'input_text',text:'<image>'},{type:'input_image'},{type:'input_text',text:'</image>'}],
+      internal_chat_message_metadata_passthrough:{turn_id:'t1',content_item_kinds:kinds},
+    }})+'\n');
+    expect(decode(['user.text','images.wrapper','user.image','images.wrapper']).observations[0]?.visibleText).toBe('please retry\n');
+    expect(decode([null,'user.text','user.image','images.wrapper']).observations).toHaveLength(0);
+  });
+
+  it('does not replace a prompt with the desktop questionnaire sharing its turn id', () => {
+    const decode = (text:string) => decodeWindow(JSON.stringify({ordinal:1,type:'event_msg',payload:{
+      type:'item_completed',turn_id:'t',item:{type:'UserMessage',content:[{type:'text',text}]},
+    }})+'\n');
+    const systemReply='<send_user_message_question_reply>[{"questionItemId":"a","question":"q","answer":"yes"}]</send_user_message_question_reply>';
+    expect(decode(systemReply).observations).toHaveLength(0);
+    expect(decode('Please fix '+systemReply).observations).toHaveLength(1);
+    expect(decode(systemReply.replace('"yes"','null')).observations).toHaveLength(1);
+  });
+
   it('a user message without turn identity is skipped with a bounded warning (identity before content)', () => {
     const orphan = JSON.stringify({ timestamp: '2026-08-28T14:00:00.000Z', ordinal: 9, type: 'response_item', payload: { type: 'message', id: 'msg_orphan', role: 'user', content: [{ type: 'input_text', text: 'orphan text' }], internal_chat_message_metadata_passthrough: { content_item_kinds: ['user.text'] } } });
     const decoded = decodeWindow(`${orphan}\n`);

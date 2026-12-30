@@ -95,16 +95,22 @@ function contentItemKinds(payload: Record<string, unknown>): readonly string[] {
   if (!isRecord(passthrough)) return [];
   const kinds = own(passthrough, 'content_item_kinds');
   if (!Array.isArray(kinds)) return [];
-  return kinds.filter((kind): kind is string => typeof kind === 'string');
+  return kinds.every(kind => typeof kind === 'string') ? kinds : [];
 }
 
-function joinContentText(payload: Record<string, unknown>, type: string): string | null {
+function joinContentText(payload: Record<string, unknown>, kinds: readonly string[]): string | null {
   const content = own(payload, 'content');
   if (!Array.isArray(content)) return null;
   const parts: string[] = [];
-  for (const item of content) {
-    if (!isRecord(item)) continue;
-    if (own(item, 'type') === type && typeof own(item, 'text') === 'string') parts.push(own(item, 'text') as string);
+  // Keep the host's position mapping intact. Image wrappers are transport
+  // markup, absent from both UserPromptSubmit and item_completed.
+  if (content.length !== kinds.length) return null;
+  for (const [index,item] of content.entries()) {
+    if (kinds[index] !== 'user.text') continue;
+    if (!isRecord(item) || own(item,'type') !== 'input_text') return null;
+    const text = own(item,'text');
+    if (typeof text !== 'string') return null;
+    parts.push(text);
   }
   return parts.length > 0 ? parts.join('') : null;
 }
@@ -163,6 +169,21 @@ function applySessionMeta(context: DecodeContext, payload: Record<string, unknow
       context.meta.parentRolloutIdentity = forkedFrom;
     }
   }
+}
+
+// Desktop answers to structured questions reuse the active turn id.
+// They do not replace the original prompt or constitute a new user turn.
+function isQuestionReply(text: string | null): boolean {
+  const body = text?.trim();
+  const start = '<send_user_message_question_reply>';
+  const end = '</send_user_message_question_reply>';
+  if (!body?.startsWith(start) || !body.endsWith(end)) return false;
+  try {
+    const replies: unknown = JSON.parse(body.slice(start.length, -end.length));
+    return Array.isArray(replies) && replies.length > 0 && replies.every((entry:unknown) =>
+      isRecord(entry) && typeof own(entry,'questionItemId') === 'string'
+      && typeof own(entry,'question') === 'string' && typeof own(entry,'answer') === 'string');
+  } catch { return false; }
 }
 
 function joinItemText(item: Record<string, unknown>): string | null {
@@ -303,7 +324,8 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
         warnBounded(context, `observation_skipped_missing_identity:${ordinal}`);
         return;
       }
-      const text = joinContentText(payload, 'input_text');
+      const text = joinContentText(payload, kinds);
+      if (isQuestionReply(text)) { warnBounded(context, 'desktop_question_reply_skipped'); return; }
       context.observations.push({
         ...observationBase(context, turnId),
         kind: 'user_turn',
@@ -345,6 +367,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
           return;
         }
         const text = joinItemText(item);
+        if (isQuestionReply(text)) { warnBounded(context, 'desktop_question_reply_skipped'); return; }
         context.observations.push({
           ...observationBase(context, turnId),
           kind: 'user_turn',

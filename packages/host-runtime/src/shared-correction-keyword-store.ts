@@ -76,6 +76,10 @@ export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, numb
  */
 export const AMBIGUOUS_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
   ['我说的是', 0.9],
+  ['我要求的是', 0.6],
+  ['你漏掉了', 0.6],
+  ['不要再只', 0.6],
+  ['你只给了', 0.5],
   ['都说了', 0.8],
   // 2026-11-13 真实宿主回归（P1-1）：Owner「这种没有数据支撑的激进改动我不
   // 接受。以后改配置参数前，先说明依据和影响，等我确认后再动手。」在零命中

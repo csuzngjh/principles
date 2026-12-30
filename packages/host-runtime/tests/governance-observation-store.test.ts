@@ -142,6 +142,15 @@ describe('governance observation store — admission degradations', () => {
 });
 
 describe('live + transcript convergence (SPEC §10 source precedence)', () => {
+  it.each(['fix the login bug\n','\nfix the login bug\n'])('converges native message framing %j', visibleText => {
+    const key={kind:'user_turn',hostTurnId:'t1',logicalObservationKey:'codex|rollout-uuid-1|t1|user'} as const;
+    ingest({observations:[observation({...key,visibleText:'fix the login bug',source:'live_hook'})]});
+    const replay = observation({...key,visibleText,transcriptRecordKey:'codex|rollout-uuid-1|8'});
+    expect(ingest({observations:[replay]})).toMatchObject({ok:true,enriched:1});
+    expect(ingest({observations:[replay]})).toMatchObject({ok:true});
+    expect(ingest({observations:[{...replay,visibleText:'fix the  login bug\n'}]})).toMatchObject({ok:false});
+  });
+
   it('a live user observation is enriched, not duplicated, by the transcript replay', () => {
     expect(ingest({ observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'fix the login bug', source: 'live_hook' })] })).toMatchObject({ ok: true, inserted: 1 });
     const replay = ingest({ observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'fix the login bug', transcriptRecordKey: 'codex|rollout-uuid-1|8' })] });
@@ -228,6 +237,24 @@ describe('live + transcript convergence (SPEC §10 source precedence)', () => {
 });
 
 describe('bounded retention (SPEC §11)', () => {
+  it('counts WorkBuddy conversations by user boundaries, not reasoning message ids', () => {
+    const message = (i: number, user: boolean) => observation({
+      hostKind:'workbuddy', rolloutIdentity:'wb', rootSessionId:'wb', hostTurnId:'r'+i,
+      kind:user?'user_turn':'reasoning', logicalObservationKey:'wb|wb|r'+i,
+      visibleText:user?'owner correction':undefined,
+    });
+    const first = message(0,true);
+    expect(ingest({observations:[first,...Array.from({length:80},(_,i)=>message(i+1,false))]}).ok).toBe(true);
+    const read = () => {
+      const result = listGovernanceObservations({workspaceDir});
+      if (!result.ok) throw new Error('read failed');
+      return result.observations.find(row=>row.logicalKey===first.logicalObservationKey);
+    };
+    expect(read()?.retentionClass).toBe('operational');
+    expect(ingest({observations:Array.from({length:32},(_,i)=>message(i+81,true))}).ok).toBe(true);
+    expect(read()?.retentionClass).toBe('expired');
+  });
+
   it('keeps only the latest 32 conversational turns per rollout — a multi-observation turn consumes one slot', () => {
     const observations: GovernanceObservationInput[] = [];
     for (let index = 0; index < 40; index += 1) {

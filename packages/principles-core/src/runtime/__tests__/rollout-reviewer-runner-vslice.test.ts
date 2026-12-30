@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { PDRuntimeError } from '../error-categories.js';
 import { RolloutReviewerRunner } from '../internalization/rollout-reviewer-runner.js';
 import type { RolloutReviewerRunnerDeps } from '../internalization/rollout-reviewer-runner.js';
 import type { PIArtifactStore, PIArtifactRecord } from '../internalization/pi-artifact.js';
@@ -414,6 +415,23 @@ describe('RolloutReviewerRunner (vertical slice)', () => {
     const result = await runner.run(ROLLOUT_REVIEWER_TASK_ID);
     expect(result.status).toBe('failed');
     expect(deps.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
+  });
+
+  it('reports only allowlisted schema paths on exhausted review repair', async () => {
+    const store = new MemoryPIArtifactStore();
+    await store.upsertArtifact(makeEvaluatorArtifact());
+    const deps = createMockDeps({artifactStore:store});
+    vi.mocked(deps.runtimeAdapter.startRun).mockRejectedValue(new PDRuntimeError('output_invalid','private data',{
+      evidencePack:{schemaRef:'rollout-reviewer-output',finalFailureReason:'repair_exhausted',
+        validationErrors:[{path:'/review/confidence',actualPreview:'private data'},{path:'/private data'}]},
+    }));
+    const result = await new RolloutReviewerRunner(deps,{
+      owner:'test',runtimeKind:'rollout_reviewer',pollIntervalMs:10,timeoutMs:1000,
+    }).run(ROLLOUT_REVIEWER_TASK_ID);
+    expect(result.status).toBe('failed');
+    expect(result.failureReason).toContain('repair_exhausted');
+    expect(result.failureReason).toContain('/review/confidence');
+    expect(result.failureReason).not.toContain('private data');
   });
 
   it('output_invalid results in permanent failure', async () => {

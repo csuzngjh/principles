@@ -636,6 +636,18 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
 
   const existingId = rowField(existing, 'id');
   const existingText = rowField(existing, 'visible_text');
+  // Desktop UserMessage wraps the live prompt with a terminal newline and,
+  // for attachments, an initial newline. Compare only within the same
+  // authenticated turn. Preserve the original text and all inner whitespace.
+  const matchesUserText = typeof existingText === 'string' && typeof input.visibleText === 'string' && (
+    boundVisibleText(input.visibleText) === existingText ||
+    (input.hostKind === 'codex' && input.kind === 'user_turn' && input.source === 'transcript'
+      && existing.host_kind === input.hostKind && existing.kind === input.kind
+      && existing.rollout_row_id === rolloutRowId && existing.root_session_id === input.rootSessionId
+      && existing.host_turn_id === input.hostTurnId && existingText.length > 0
+      && input.visibleText.endsWith('\n')
+      && boundVisibleText(input.visibleText.replace(/^\r?\n|\r?\n$/g, '')) === existingText)
+  );
   // Source precedence (SPEC §10): user rows created live are enriched by the
   // transcript with identity/ordering; tool rows created live are enriched or
   // no-op'd by tool_use_id; assistant content comes only from the transcript.
@@ -646,7 +658,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     && input.source === 'transcript'
     && input.visibleText !== undefined
     && typeof existingText === 'string'
-    && boundVisibleText(input.visibleText) !== existingText) {
+    && !matchesUserText) {
     db.prepare("UPDATE governance_observations SET completeness = 'partial' WHERE id = ?").run(existingId);
     return { disposition: 'conflict', stopByteStart: input.recordByteStart };
   }
@@ -718,7 +730,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     && rowField(existing, 'host_turn_id') === input.hostTurnId
     && existingRecordKey === null && input.transcriptRecordKey !== undefined
     && typeof existingText === 'string' && typeof input.visibleText === 'string'
-    && boundVisibleText(input.visibleText) === existingText
+    && matchesUserText
     && typeof nativeTime === 'string' && nativeTime === input.observedAt
     && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(nativeTime)
     && Number.isFinite(nativeMs)
@@ -831,8 +843,23 @@ function pruneRetention(db: Database.Database, rolloutRowId: number | null, now:
   if (rolloutRowId === null) return;
   const turns = listTurnsInSourceOrder(db, rolloutRowId);
   if (turns.length <= GOVERNANCE_RETENTION_MAX_TURNS) return;
+  // WorkBuddy message ids identify individual reasoning/tool records. A
+  // single user request can yield hundreds of them. Retain the ordered
+  // conversation starting at the oldest of the last 32 user boundaries.
+  // Keep the ordinary bound for orphan records before any user message.
+  const boundaries = db.prepare(`SELECT host_turn_id FROM governance_observations
+    WHERE rollout_row_id = ? AND host_kind = 'workbuddy' AND kind = 'user_turn'
+      AND retention_class = 'operational'`).all(rolloutRowId);
+  const users = new Set(boundaries.map(row => rowField(row, 'host_turn_id')));
+  let expireBefore = turns.length - GOVERNANCE_RETENTION_MAX_TURNS;
+  if (users.size) {
+    const starts = turns.flatMap((turn, index) => users.has(turn.hostTurnId) ? [index] : []);
+    const firstKept = starts[Math.max(0, starts.length - GOVERNANCE_RETENTION_MAX_TURNS)];
+    if (firstKept === undefined) throw new Error('workbuddy_retention_boundary_missing');
+    expireBefore = starts.length > GOVERNANCE_RETENTION_MAX_TURNS ? firstKept : Math.min(firstKept, expireBefore);
+  }
   const expiredIds: number[] = [];
-  for (const turn of turns.slice(0, turns.length - GOVERNANCE_RETENTION_MAX_TURNS)) {
+  for (const turn of turns.slice(0, expireBefore)) {
     expiredIds.push(...turnObservationIds(db, rolloutRowId, turn.hostTurnId));
   }
   expireRows(db, expiredIds, { now: nowIso, klass: 'expired' });
@@ -1162,6 +1189,8 @@ export interface GovernanceUncheckpointedSession {
 }
 
 export interface ListGovernanceUncheckpointedSessionsArgs {
+  /** Only active root prompts supplied by the Codex live hook can start catch-up. */
+  readonly codexLiveRootsOnly?: true;
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   /** Bounded result size (default 50, hard cap 200); `truncated` reports overflow. */
@@ -1239,6 +1268,11 @@ export function listGovernanceUncheckpointedSessions(args: ListGovernanceUncheck
           COUNT(*) AS observation_count
         FROM governance_observations o
         WHERE o.host_kind = ?
+          ${args.codexLiveRootsOnly ? `AND o.host_kind='codex' AND o.source='live_hook'
+            AND o.kind='user_turn' AND o.completeness='complete'
+            AND o.retention_class IN ('operational','promoted')
+            AND o.root_session_id=o.rollout_identity
+            AND o.logical_key=('codex|' || o.rollout_identity || '|' || o.host_turn_id || '|user')` : ''}
           AND o.rollout_identity NOT IN (
             SELECT c.rollout_identity FROM governance_transcript_checkpoints c WHERE c.host_kind = ?
           )

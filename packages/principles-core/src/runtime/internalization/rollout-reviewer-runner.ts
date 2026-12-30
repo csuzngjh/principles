@@ -153,6 +153,29 @@ export interface RolloutRevisionRoutingInput {
   readonly sourceArtifactId: string;
 }
 
+// Do not surface model text, arbitrary JSON keys, or repair prompts in CLI
+// output or task events. Paths are taken only from this review contract.
+function reviewFailureHint(error: unknown): string {
+  if (!(error instanceof PDRuntimeError) || error.category !== 'output_invalid') return '';
+  const pack = error.details?.evidencePack;
+  if (!pack || typeof pack !== 'object' || !Object.hasOwn(pack,'schemaRef')
+    || Reflect.get(pack,'schemaRef') !== 'rollout-reviewer-output') return '';
+  const reason: unknown = Reflect.get(pack,'finalFailureReason');
+  if (reason !== 'repair_exhausted' && reason !== 'repair_skipped') return '';
+  const errors: unknown = Reflect.get(pack,'validationErrors');
+  const paths = new Set<string>();
+  if (Array.isArray(errors)) {
+    for (const entry of errors.slice(0,10)) {
+      if (!entry || typeof entry !== 'object' || !Object.hasOwn(entry,'path')) continue;
+      const path: unknown = Reflect.get(entry,'path');
+      if (typeof path === 'string' && /^\/(?:risks|review(?:\/(?:decision|summary|confidence|requiredChanges|rolloutRisks|safetyChecks))?)(?:\/\d{1,4})?$/.test(path)) {
+        paths.add(path);
+      }
+    }
+  }
+  return ` ${reason}. Check rollout-reviewer-output fields: ${[...paths].join(', ') || 'review, risks'}.`;
+}
+
 interface FailureContext {
   readonly taskId: string;
   readonly task: TaskRecord;
@@ -1747,12 +1770,12 @@ export class RolloutReviewerRunner {
     });
 
     // The adapter may include provider response text in a thrown error. Only
-    // the classified code needs to cross the durable/telemetry boundary.
+    // classified codes and validated schema paths cross the telemetry boundary.
     return this.retryOrFail({
       taskId,
       task,
       errorCategory: category,
-      failureReason: `Rollout reviewer attempt failed (${category}).`,
+      failureReason: `Rollout reviewer attempt failed (${category}).${reviewFailureHint(error)}`,
     });
   }
 

@@ -367,7 +367,7 @@ export interface CodexTranscriptFromPathArgs {
  * hook payload. The path is re-authorized through the same
  * `validateCodexTranscriptPath` containment + post-open identity contract the
  * hook path uses (SPEC §9) — callers MUST only pass paths resolved from
- * previously-authenticated rollouts (checkpoints), never discovered sessions.
+ * previously-authenticated rollouts (checkpoints or validated live root prompts), never discovered sessions.
  */
 export function ingestCodexTranscriptFromPath(args: CodexTranscriptFromPathArgs): CodexIngestionOutcome {
   return ingestTranscriptDelta({
