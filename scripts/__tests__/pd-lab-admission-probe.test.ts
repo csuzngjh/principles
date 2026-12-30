@@ -629,10 +629,12 @@ describe('retention discrimination (DT-07)', () => {
     manifest.components.stateDb.sha256 = sha256File(state);
     manifest.components.blobStore.reason = 'logical_slice_not_full_fidelity_capture';
     fs.writeFileSync(file, JSON.stringify(manifest));
-    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--authorizations', writeJson(world.root, 'auth.json', healthyAuthorizations()), ...d6FixtureArgs(world)]);
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', writeJson(world.root, 'auth.json', healthyAuthorizations()), ...d6FixtureArgs(world)]);
     expect(run.status).toBe(0);
     const sample = readOut(world.outDir).report.perSample[0];
     expect(sample.pathReadiness.PIPELINE_REPLAY, JSON.stringify(sample.pathBlockers)).toBe(rewritten ? 'BLOCKED' : 'READY');
+    expect(sample.pathReadiness.EXPECTATION_LABELING).toBe('READY');
     expect(sha256File(state)).toBe(manifest.components.stateDb.sha256);
   });
 

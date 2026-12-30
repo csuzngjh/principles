@@ -2462,6 +2462,12 @@ function nativeAnchorMatches(db, sample) {
     .get(sample.painId,l.host,l.session,l.pain,l.rollout,l.turn,l.key));
 }
 
+// Only replay consumes historical tasks/runs; a state-only gap is not
+// missing trajectory or environment evidence for the other two paths.
+function isReplayStateGap(problem) {
+  return problem.code === 'SOURCE_GAP' && problem.fieldOrRef === 'snapshot:state.db';
+}
+
 function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext, environmentEvidence) {
   const codes = new Set(problems.map((p) => p.code));
   const hostKind = sample.hostKind;
@@ -2554,7 +2560,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   // beyond the broken snapshot; only readiness/executable are overridden.
   // (The early-return version erased sample-specific blockers.)
 
-  const blockersFor = (blocking) => blocking.filter((code) => codes.has(code));
+  const nonReplayCodes = new Set(problems.filter(p => !isReplayStateGap(p)).map(p => p.code));
+  const blockersFor = (blocking, evidence = codes) => blocking.filter(code => evidence.has(code));
 
   // PIPELINE_REPLAY: the snapshot must contain everything the production
   // entry would read — the UNBOUNDED session turn lists
@@ -2583,8 +2590,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   if (analysis.dependsOnToolOutput && codes.has('TOOL_RESULT_MISSING')) {
     expectationBlocking.push('TOOL_RESULT_MISSING');
   }
-  pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking).length > 0 ? 'BLOCKED' : 'READY';
-  pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking);
+  pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking, nonReplayCodes).length > 0 ? 'BLOCKED' : 'READY';
+  pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking, nonReplayCodes);
 
   // BEHAVIOR_BRANCH: legacy snapshots without an environment table keep the
   // historical ENVIRONMENT_UNAVAILABLE/BLOCKED boundary. Forward-shape rows
@@ -2597,8 +2604,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
     const behaviorBlocking = environmentEvidence.status === 'legacy_unavailable'
       ? [...BASE_BLOCKING_CODES, 'ENVIRONMENT_UNAVAILABLE']
       : [...BASE_BLOCKING_CODES];
-    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking).length > 0 ? 'BLOCKED' : 'READY';
-    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking);
+    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking, nonReplayCodes).length > 0 ? 'BLOCKED' : 'READY';
+    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking, nonReplayCodes);
   }
 
   if (snapshotIntegrityDown) {
@@ -2904,8 +2911,8 @@ function buildRemediationQueue(perSample) {
       queue.push({
         caseId: entry.caseId,
         problemCode: problem.code,
-        missingEvidenceType: policy.missingEvidenceType,
-        affectedPaths: affectedPathsFor(problem.code, entry.expectationDependsOnToolOutput),
+        missingEvidenceType: isReplayStateGap(problem) ? 'historical_state' : policy.missingEvidenceType,
+        affectedPaths: isReplayStateGap(problem) ? ['PIPELINE_REPLAY'] : affectedPathsFor(problem.code, entry.expectationDependsOnToolOutput),
         nextAction: problem.nextAction,
         authorizationStatus: entry.authorizationStatus,
         remediable: policy.remediable,
