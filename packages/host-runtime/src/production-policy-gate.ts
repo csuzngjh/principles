@@ -53,6 +53,11 @@ import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from './rule-policy-ho
 import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
 import type { ActivePolicy, PolicyMode } from './rule-policy-active.js';
 import { unavailableSessionWriteTargets } from './session-write-targets.js';
+import {
+  BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+  BUILTIN_SPIRAL_BRAKE_RULE_ID,
+  evaluateSpiralRiskBrake,
+} from './spiral-brake-evaluator.js';
 
 type LedgerRecordInput = Parameters<SqliteDecisionLedgerStore['recordDecision']>[0];
 
@@ -571,13 +576,66 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       now: options?.now?.() ?? new Date(),
     }, duplicates);
     const collectedAdvisory = collectAdvisory(live.filter(outcome => !duplicates.has(outcome)));
-    const advisory = collectedAdvisory?.text;
-    const advisoryRuleIds = collectedAdvisory?.ruleIds ?? [];
+    let advisory = collectedAdvisory?.text;
+    const advisoryRuleIds = [...(collectedAdvisory?.ruleIds ?? [])];
     for (const { reason: failure, subject } of ledgerFailures) {
       const nextAction = 'check the host call identity and the governance ledger before relying on this verdict as evidence';
       warnings.push({ reason: `policy_ledger_write_failed: ${failure}`, nextAction });
       observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
     }
+
+    const spiralResult = evaluateSpiralRiskBrake({
+      workspaceDir: args.workspaceDir,
+      projectRoot: args.projectRoot,
+      sessionId: args.sessionId,
+      ...(args.toolCallId !== undefined ? { toolCallId: args.toolCallId } : {}),
+      hostKind,
+      canonicalKind: args.canonicalKind,
+      locale,
+      advisoryChannelAvailable: options?.advisoryChannelAvailable !== false,
+      readActivity: options?.createSessionActivityReader?.({
+        workspaceDir: args.workspaceDir,
+        sessionId: args.sessionId,
+        toolName: args.toolName,
+      }),
+      now: options?.now?.() ?? new Date(),
+    });
+    if (spiralResult.degradedReason !== undefined) {
+      const nextAction = 'the spiral brake reminder was not delivered because this host lacks a non-blocking advisory channel; it was recorded as observe';
+      warnings.push({ reason: spiralResult.degradedReason, nextAction });
+      recordDegradedEnforcement(args.workspaceDir, spiralResult.degradedReason.slice(0, MAX_REASON));
+      observations.push({
+        kind: 'policy_degraded',
+        ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
+        activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+        mode: 'live',
+        reason: spiralResult.degradedReason.slice(0, MAX_REASON),
+        nextAction,
+      });
+    }
+    if (spiralResult.ledgerError !== undefined) {
+      const nextAction = 'check the governance ledger before relying on spiral brake telemetry';
+      warnings.push({ reason: `policy_ledger_write_failed: ${spiralResult.ledgerError}`, nextAction });
+      observations.push({
+        kind: 'policy_ledger_write_failed',
+        ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
+        activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+        mode: spiralResult.mode ?? 'shadow',
+        reason: spiralResult.ledgerError.slice(0, MAX_REASON),
+        nextAction,
+      });
+    }
+    if (spiralResult.advisoryText !== undefined) {
+      const combined = advisory ? `${advisory}${ADVISORY_SEPARATOR}${spiralResult.advisoryText}` : spiralResult.advisoryText;
+      if (combined.length <= RULE_HOST_ADVISORY_MAX) {
+        advisory = combined;
+        advisoryRuleIds.push(BUILTIN_SPIRAL_BRAKE_RULE_ID);
+      } else if (!advisory) {
+        advisory = spiralResult.advisoryText.slice(0, RULE_HOST_ADVISORY_MAX);
+        advisoryRuleIds.push(BUILTIN_SPIRAL_BRAKE_RULE_ID);
+      }
+    }
+
     return { outcomes, errors, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory, advisoryRuleIds };
   };
 

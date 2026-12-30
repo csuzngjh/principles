@@ -38,6 +38,7 @@ import {
   type ActivePolicy,
 } from './rule-policy-active.js';
 import { observeRulePolicySafety } from './rule-policy-safety-circuit.js';
+import { isSpiralBrakeActiveForWorkspace } from './spiral-brake-evaluator.js';
 
 const WARNING_LIMIT = 500;
 const MAX_WARNINGS = 16;
@@ -608,7 +609,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
       // A policy problem is a warning and an observation, never a thrown error: it must not take the
       // RuleCode path down with it.
       let policyRun: PolicyRun | undefined;
-      if (policyCandidates.length > 0) {
+      if (policyCandidates.length > 0 || isSpiralBrakeActiveForWorkspace(event.context.workspaceDir)) {
         policyRun = policyRuntime.evaluate({
           candidates: policyCandidates,
           hostInput,
