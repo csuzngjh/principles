@@ -82,6 +82,12 @@ export function useAlwaysOnPins(refreshToken: unknown, rowTarget?: TargetAddress
     try {
       const res = await setPrincipleAlwaysOnPin(id, pinned, target);
       if (epoch !== entry.epoch) return false;
+      if (!res.success && res.code === 'request_timeout') {
+        // The server may have committed. Do not infer failure or immediately
+        // reread a potentially pre-commit state; let the Owner retry the read.
+        publish(entry, { ...initial, failed: true });
+        return false;
+      }
       if (!res.success || !res.data) throw new Error(res.success ? 'No pin state returned' : res.error);
       display(entry, res.data);
       return entry.listeners.size > 0;

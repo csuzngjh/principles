@@ -638,6 +638,10 @@ export function createProductionHostRuntime(
                   ...(effectiveSessionSelection.backend === 'local_lexical' && options.hostKind === 'openclaw'
                     && typeof event.context.transientLocalInstruction === 'string'
                     ? { currentInstruction: event.context.transientLocalInstruction } : {}),
+                  ...(effectiveSessionSelection.backend === 'local_lexical' && options.hostKind === 'workbuddy'
+                    && !event.context.turnId && event.context.transientPromptInput !== true
+                    && typeof event.context.promptContent === 'string'
+                    ? { currentInstruction: event.context.promptContent } : {}),
                 }
               : {
                 ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),

@@ -71,6 +71,28 @@ describe('workspace-scoped always-on pins', () => {
     await act(async () => { await reopened.result.current.togglePin('p'); });
     expect(setPrincipleAlwaysOnPin).toHaveBeenLastCalledWith('p', false, { workspaceRef: 'A', bindingRevision: '1' });
   });
+  it('after a timed-out PUT, rereads the committed state only on explicit retry', async () => {
+    pick('A');
+    vi.mocked(fetchAlwaysOnPins).mockResolvedValue(ok([]));
+    const panel = renderHook(() => useAlwaysOnPins(0));
+    await waitFor(() => expect(panel.result.current.pinReady).toBe(true));
+    vi.mocked(setPrincipleAlwaysOnPin).mockResolvedValueOnce({
+      success: false, code: 'request_timeout', error: 'Timed out waiting for response',
+    });
+    // The server committed, but the client did not receive its response.
+    vi.mocked(fetchAlwaysOnPins).mockResolvedValue(ok(['p']));
+    await act(async () => { expect(await panel.result.current.togglePin('p')).toBe(false); });
+    expect(fetchAlwaysOnPins).toHaveBeenCalledTimes(1);
+    expect(panel.result.current.pinBusy).toBe(false);
+    expect(panel.result.current.pinReady).toBe(false);
+    expect(panel.result.current.pinReadFailed).toBe(true);
+    expect(await panel.result.current.togglePin('p')).toBe(false);
+    expect(setPrincipleAlwaysOnPin).toHaveBeenCalledTimes(1);
+    await act(async () => { panel.result.current.retryPinRead(); });
+    expect(panel.result.current.pinReady).toBe(true);
+    expect(panel.result.current.pinnedIds.has('p')).toBe(true);
+    expect(setPrincipleAlwaysOnPin).toHaveBeenCalledTimes(1);
+  });
   it('unknown state cannot toggle after the read fails', async () => {
     pick('unreadable');
     vi.mocked(fetchAlwaysOnPins).mockResolvedValue({success:false, error:'offline'});

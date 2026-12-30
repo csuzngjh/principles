@@ -1076,6 +1076,60 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     expect(gap).not.toHaveBeenCalled();
   });
 
+  it('locally scores genuine WorkBuddy submissions without generation ID, never storing transient history', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'Review migrations.', approved: true },
+      { statement: 'Review typography.', approved: true },
+    ]);
+    seedPrinciplesTable(workspaceDir, [
+      { id: pids[0]!, triggerPattern: 'kw:migration' },
+      { id: pids[1]!, triggerPattern: 'kw:typography' },
+    ]);
+    writeConfigWithSessionSelection(workspaceDir, { enabled: true, backend: 'local_lexical' });
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'workbuddy',
+      beforePromptBuild(event, prompt) {
+        observed.push(prompt);
+        return prompt.additionalContext
+          ? { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }
+          : { decision: 'allow', source: event.source };
+      },
+    });
+    const event = (promptContent: string, turnId?: string, transientPromptInput?: true): HostEvent => ({
+      kind: 'before_prompt_build', source: 'workbuddy:user_prompt_submit', rawPayload: {},
+      context: { workspaceDir, sessionId: 'wb-session', promptContent, turnId, transientPromptInput,
+        modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' } },
+    });
+    await runtime.dispatch(event('migration'));
+    expect(observed.at(-1)?.principleIds).toEqual([pids[0]]);
+    expect(observed.at(-1)?.tieredSelection).toMatchObject({
+      cacheLookup: 'transient_input', refreshReason: 'local_lexical', refreshScheduled: false,
+    });
+    expect(fs.existsSync(path.join(workspaceDir, '.state', 'session-selection-cache.db'))).toBe(false);
+    await runtime.dispatch(event('typography', 'r1'));
+    expect(observed.at(-1)?.principleIds).toEqual([pids[1]]);
+    await runtime.dispatch(event('migration'));
+    expect(observed.at(-1)?.principleIds).toEqual([pids[0]]);
+    await runtime.dispatch(event('继续', 'r2'));
+    expect(observed.at(-1)?.principleIds).toEqual([pids[1]]);
+    expect(observed.at(-1)?.tieredSelection?.inheritedContinuation).toBe(true);
+    await runtime.dispatch(event('explicitly excluded context', undefined, true));
+    expect(observed.at(-1)?.tieredSelection?.refreshReason).toBe('local_lexical_skipped');
+
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const schedule = vi.spyOn(coordinator, 'scheduleBackgroundRefresh');
+    const lookup = vi.spyOn(coordinator, 'getCachedScoresForTurn');
+    const fetchImpl = vi.fn(async () => new Response('', { status: 500 }));
+    await createProductionHostRuntime({
+      hostKind: 'workbuddy', sessionSelection: { coordinator, model: TEST_MODEL, fetchImpl },
+    }).dispatch(event('migration'));
+    expect(schedule).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('inherits the latest delivery after an OpenClaw same-turn tool re-score, without advancing replay depth', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivationSet(workspaceDir, [

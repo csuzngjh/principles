@@ -124,7 +124,7 @@ function readRecentToolNamesFailOpen(workspaceDir: string, sessionId: string | u
       readonly: true, fileMustExist: true, busyTimeoutMs: 0,
     });
     const rows: unknown[] = db.prepare(
-      'SELECT tool_name FROM tool_calls WHERE session_id = ? ORDER BY id DESC LIMIT ?',
+      "SELECT tool_name FROM tool_calls WHERE session_id = ? AND (host_kind = 'openclaw' OR host_kind IS NULL) ORDER BY id DESC LIMIT ?",
     ).all(sessionId, MAX_RECENT_TOOL_NAMES);
     const names: string[] = [];
     for (const row of rows.reverse()) {
