@@ -8,6 +8,7 @@ import {
   DEFAULT_SYMBOLIC_SCORER_FORMULA,
   loadSymbolicScorerFormula,
   readPrincipleAuditStatsFromTrajectory,
+  readSessionSpiralRiskFromTrajectory,
   scorePrinciplesSymbolically,
 } from '../src/symbolic-principle-scorer.js';
 import { resolveSessionSelectionFromConfig } from '../src/session-selection-config.js';
@@ -128,6 +129,37 @@ describe('symbolic-principle-scorer (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3
 
       const stats = readPrincipleAuditStatsFromTrajectory(tmpDir);
       expect(stats.get('P-1')).toEqual({ followed: 2, violated: 1, notApplicable: 1 });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads recent session spiral risk fail-open from trajectory.db tool_calls', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sym-spiral-'));
+    try {
+      expect(readSessionSpiralRiskFromTrajectory(tmpDir, 'sess-1')).toBe(0);
+
+      const stateDir = path.join(tmpDir, '.state');
+      fs.mkdirSync(stateDir, { recursive: true });
+      const db = new Database(path.join(stateDir, 'trajectory.db'));
+      db.exec(`
+        CREATE TABLE tool_calls (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id TEXT NOT NULL,
+          outcome TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO tool_calls (session_id, outcome, created_at) VALUES
+          ('sess-1', 'failure', '2026-12-30T10:00:01.000Z'),
+          ('sess-1', 'failure', '2026-12-30T10:00:02.000Z'),
+          ('sess-1', 'failure', '2026-12-30T10:00:03.000Z'),
+          ('sess-1', 'success', '2026-12-30T10:00:04.000Z'),
+          ('sess-2', 'failure', '2026-12-30T10:00:05.000Z');
+      `);
+      db.close();
+
+      expect(readSessionSpiralRiskFromTrajectory(tmpDir, 'sess-1')).toBeCloseTo(0.6, 5);
+      expect(readSessionSpiralRiskFromTrajectory(tmpDir, 'sess-2')).toBeCloseTo(0.2, 5);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

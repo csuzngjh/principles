@@ -16,10 +16,17 @@ import {
   type RulePolicyV2,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { loadActivePolicies } from './rule-policy-active.js';
-import { readPolicyReplaySessionTimelines } from './rule-policy-replay-evidence.js';
+import {
+  readPolicyReplaySessionTimelines,
+  readPolicyReplayTrajectoryRows,
+} from './rule-policy-replay-evidence.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
-import { deriveImplicitPolicySamples, type ImplicitSessionTimeline } from './rule-policy-implicit-labels.js';
+import {
+  deriveImplicitPolicySamples,
+  type ImplicitSessionTimeline,
+  type ImplicitTimelineEvent,
+} from './rule-policy-implicit-labels.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function nonEmptyString(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
@@ -203,20 +210,48 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         let implicitTimelines: readonly ImplicitSessionTimeline[] | undefined;
         if (decisions.length > 0 && labels.length < 20) {
           try {
-            const replay = readPolicyReplaySessionTimelines(workspaceDir, active.policy);
-            implicitTimelines = replay.timelines.map((timeline) => ({
-              hostSessionId: timeline.sessionId,
-              events: timeline.calls.map((call) => {
-                const rawAt = call.facts['session.lastWriteAt'];
-                const rawKind = call.facts['action.kind'];
-                const rawTool = call.facts['action.tool'];
-                return {
-                  at: typeof rawAt === 'string' ? rawAt : '',
-                  kind: typeof rawKind === 'string' ? rawKind : 'tool',
-                  ...(typeof rawTool === 'string' ? { tool: rawTool } : {}),
+            const { rows } = readPolicyReplayTrajectoryRows(workspaceDir, {
+              since: since.toISOString(),
+              maxRows: 5000,
+            });
+            const grouped = new Map<string, {
+              readonly hostKind: string;
+              readonly projectWorkspacePath: string;
+              readonly hostSessionId: string;
+              readonly events: ImplicitTimelineEvent[];
+            }>();
+            for (const row of rows) {
+              const key = `${row.hostKind}\0${row.projectDir}\0${row.sessionId}`;
+              let bucket = grouped.get(key);
+              if (bucket === undefined) {
+                bucket = {
+                  hostKind: row.hostKind,
+                  projectWorkspacePath: row.projectDir,
+                  hostSessionId: row.sessionId,
+                  events: [],
                 };
-              }),
-            }));
+                grouped.set(key, bucket);
+              }
+              let command: string | undefined;
+              try {
+                const parsed: unknown = JSON.parse(row.paramsJson);
+                if (isRecord(parsed)) {
+                  const { command: rawCommand, cmd: rawCmd } = parsed;
+                  if (typeof rawCommand === 'string') command = rawCommand;
+                  else if (typeof rawCmd === 'string') command = rawCmd;
+                }
+              } catch {
+                // Ignore malformed paramsJson when extracting optional shell command.
+              }
+              bucket.events.push({
+                at: row.createdAt,
+                kind: 'tool',
+                tool: row.toolName,
+                outcome: row.outcome,
+                ...(command !== undefined ? { command } : {}),
+              });
+            }
+            implicitTimelines = [...grouped.values()];
           } catch {
             // Fail-open: implicit sample enrichment is best-effort and never blocks refinement.
           }

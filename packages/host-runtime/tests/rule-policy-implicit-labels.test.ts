@@ -24,7 +24,7 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
           projectWorkspacePath: '/ws',
           hostSessionId: 'sess-1',
           events: [
-            { at: '2026-12-30T10:00:10.000Z', kind: 'tool', tool: 'vitest', outcome: 'success' },
+            { at: '2026-12-30T10:00:10.000Z', kind: 'tool', tool: 'bash', command: 'npx vitest run', outcome: 'success' },
           ],
         },
       ],
@@ -36,7 +36,7 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
     expect(samples[0]?.decisionId).toBe('dec-1');
   });
 
-  it('derives weak implicit_negative when waiver is filed and rest of session has zero failures', () => {
+  it('derives weak implicit_negative when waiver is filed and rest of session succeeds with zero failures', () => {
     const samples = deriveImplicitPolicySamples({
       decisions: [
         {
@@ -77,8 +77,8 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
     expect(samples[0]?.confidence).toBe('weak_implicit');
   });
 
-  it('does not derive implicit_negative when subsequent actions fail after a waiver', () => {
-    const samples = deriveImplicitPolicySamples({
+  it('does not derive implicit_negative when subsequent actions fail or have missing outcome', () => {
+    const failedSamples = deriveImplicitPolicySamples({
       decisions: [
         {
           decisionId: 'dec-3',
@@ -112,7 +112,147 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
         },
       ],
     });
+    expect(failedSamples).toHaveLength(0);
 
-    expect(samples).toHaveLength(0);
+    const missingOutcomeSamples = deriveImplicitPolicySamples({
+      decisions: [
+        {
+          decisionId: 'dec-4',
+          hostKind: 'openclaw',
+          projectWorkspacePath: '/ws',
+          hostSessionId: 'sess-4',
+          decidedAt: '2026-12-30T12:00:00.000Z',
+          exprResult: 'true',
+          conclusion: 'block',
+          advisoryDelivered: false,
+          facts: {},
+        },
+      ],
+      appeals: [
+        {
+          appealedAt: '2026-12-30T12:00:02.000Z',
+          hostKind: 'openclaw',
+          projectWorkspacePath: '/ws',
+          hostSessionId: 'sess-4',
+          reason: 'skipping check',
+        },
+      ],
+      timelines: [
+        {
+          hostKind: 'openclaw',
+          projectWorkspacePath: '/ws',
+          hostSessionId: 'sess-4',
+          events: [
+            { at: '2026-12-30T12:00:20.000Z', kind: 'tool', tool: 'bash' },
+          ],
+        },
+      ],
+    });
+    expect(missingOutcomeSamples).toHaveLength(0);
+  });
+
+  it('compares timezone-offset timestamps numerically and isolates scoped timelines across projects', () => {
+    const samples = deriveImplicitPolicySamples({
+      decisions: [
+        {
+          decisionId: 'dec-tz',
+          hostKind: 'openclaw',
+          projectWorkspacePath: '/ws-a',
+          hostSessionId: 'shared-sess',
+          // 10:00:00 UTC = 18:00:00+08:00
+          decidedAt: '2026-12-30T18:00:00.000+08:00',
+          exprResult: 'true',
+          conclusion: 'block',
+          advisoryDelivered: false,
+          facts: {},
+        },
+      ],
+      appeals: [],
+      timelines: [
+        // Different project with same sessionId must not match
+        {
+          hostKind: 'openclaw',
+          projectWorkspacePath: '/ws-b',
+          hostSessionId: 'shared-sess',
+          events: [
+            { at: '2026-12-30T10:01:00.000Z', kind: 'tool', tool: 'vitest', outcome: 'success' },
+          ],
+        },
+        // Same project with UTC timestamp strictly after +08:00 decision
+        {
+          hostKind: 'openclaw',
+          projectWorkspacePath: '/ws-a',
+          hostSessionId: 'shared-sess',
+          events: [
+            { at: '2026-12-30T10:00:30.000Z', kind: 'tool', tool: 'vitest', outcome: 'success' },
+          ],
+        },
+      ],
+    });
+
+    expect(samples).toHaveLength(1);
+    expect(samples[0]?.decisionId).toBe('dec-tz');
+  });
+
+  it('prefers newest decisions and balances positive/negative quotas', () => {
+    const decisions = [
+      // 3 older positives
+      ...(['p1', 'p2', 'p3'] as const).map((id, idx) => ({
+        decisionId: id,
+        hostKind: 'openclaw',
+        projectWorkspacePath: '/ws',
+        hostSessionId: `sess-${id}`,
+        decidedAt: `2026-12-30T10:0${idx}:00.000Z`,
+        exprResult: 'true',
+        conclusion: 'block',
+        advisoryDelivered: false,
+        facts: {},
+      })),
+      // 2 negatives
+      ...(['n1', 'n2'] as const).map((id, idx) => ({
+        decisionId: id,
+        hostKind: 'openclaw',
+        projectWorkspacePath: '/ws',
+        hostSessionId: `sess-${id}`,
+        decidedAt: `2026-12-30T11:0${idx}:00.000Z`,
+        exprResult: 'true',
+        conclusion: 'block',
+        advisoryDelivered: false,
+        facts: {},
+      })),
+    ];
+
+    const appeals = (['n1', 'n2'] as const).map((id, idx) => ({
+      appealedAt: `2026-12-30T11:0${idx}:05.000Z`,
+      hostKind: 'openclaw',
+      projectWorkspacePath: '/ws',
+      hostSessionId: `sess-${id}`,
+      reason: 'ok',
+    }));
+
+    const timelines = decisions.map((d) => ({
+      hostKind: 'openclaw',
+      projectWorkspacePath: '/ws',
+      hostSessionId: d.hostSessionId,
+      events: [
+        {
+          at: new Date(Date.parse(d.decidedAt) + 10_000).toISOString(),
+          kind: 'tool',
+          tool: d.decisionId.startsWith('p') ? 'vitest' : 'write_file',
+          outcome: 'success',
+        },
+      ],
+    }));
+
+    const samples = deriveImplicitPolicySamples({
+      decisions,
+      appeals,
+      timelines,
+      maxSamples: 4,
+    });
+
+    expect(samples).toHaveLength(4);
+    expect(samples.filter((s) => s.kind === 'implicit_positive').map((s) => s.decisionId)).toEqual(['p3', 'p2']);
+    expect(samples.filter((s) => s.kind === 'implicit_negative').map((s) => s.decisionId)).toEqual(['n2', 'n1']);
   });
 });

@@ -6,14 +6,16 @@
  *   - Stage 1 pure lexical + tool relevance (`scorePrinciplesLexically`)
  *   - Historical adoption / compliance rate (`followed / (followed + violated)`)
  *     and non-applicable / ignore rate (`not_applicable / total`) read fail-open
- *     from `idle_audit_principle_verdicts` in `trajectory.db`
+ *     from `idle_audit_principle_verdicts` in `trajectory.db` (cached with TTL + mtime)
+ *   - Recent session tool-failure spiral risk read fail-open from `tool_calls`
  *   - Optional offline-evolved formula parameters loaded from `.pd/symbolic-scorer.json`
- *     (pure JSON coefficients — zero `eval`, zero `new Function`).
+ *     (pure JSON coefficients — zero `eval`, zero `new Function`, cached with TTL + mtime).
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import type { ActivatedPrinciple } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   scorePrinciplesLexically,
   DEFAULT_LEXICAL_SCORING_CONFIG,
@@ -76,6 +78,38 @@ export interface SymbolicPrincipleScoreResult {
 
 const RISK_PRINCIPLE_PATTERN = /(失败|报错|重试|验证|测试|回滚|检查|error|fail|retry|verify|test|rollback|guard)/iu;
 
+const FORMULA_CACHE_TTL_MS = 30_000;
+const AUDIT_CACHE_TTL_MS = 30_000;
+const SPIRAL_CACHE_TTL_MS = 10_000;
+const MAX_CACHE_ENTRIES = 64;
+const RECENT_TOOL_WINDOW = 5;
+
+interface CachedEntry<T> {
+  readonly value: T;
+  readonly expiresAt: number;
+  readonly mtimeMs: number;
+}
+
+const formulaCache = new Map<string, CachedEntry<SymbolicScorerFormula>>();
+const auditStatsCache = new Map<string, CachedEntry<Map<string, PrincipleAuditStats>>>();
+const spiralRiskCache = new Map<string, CachedEntry<number>>();
+
+function setBoundedCache<T>(map: Map<string, CachedEntry<T>>, key: string, entry: CachedEntry<T>): void {
+  if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, entry);
+}
+
+function safeMtimeMs(filePath: string): number {
+  try {
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   if (value <= 0) return 0;
@@ -90,55 +124,83 @@ function isFiniteInRange(value: unknown, min: number, max: number): value is num
 /**
  * Validates and loads an optional offline-evolved symbolic formula from
  * `<workspaceDir>/.pd/symbolic-scorer.json`. Never throws; falls back to
- * `DEFAULT_SYMBOLIC_SCORER_FORMULA` if missing or invalid.
+ * `DEFAULT_SYMBOLIC_SCORER_FORMULA` if missing or invalid. Cached by TTL + mtime.
  */
 export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerFormula {
   const filePath = path.join(workspaceDir, '.pd', 'symbolic-scorer.json');
-  try {
-    if (!fs.existsSync(filePath)) return DEFAULT_SYMBOLIC_SCORER_FORMULA;
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return DEFAULT_SYMBOLIC_SCORER_FORMULA;
-    }
-    const record = parsed as Record<string, unknown>;
-    const formulaId =
-      typeof record.formulaId === 'string' && record.formulaId.trim().length > 0
-        ? record.formulaId.trim().slice(0, 64)
-        : DEFAULT_SYMBOLIC_SCORER_FORMULA.formulaId;
-    if (record.version !== 1) return DEFAULT_SYMBOLIC_SCORER_FORMULA;
-    if (
-      !isFiniteInRange(record.adoptionBonus, 0, 1)
-      || !isFiniteInRange(record.ignorePenalty, 0, 1)
-      || !isFiniteInRange(record.spiralRiskBoost, 0, 1)
-      || !isFiniteInRange(record.minAuditSamples, 1, 100)
-    ) {
-      return DEFAULT_SYMBOLIC_SCORER_FORMULA;
-    }
-    return {
-      formulaId,
-      version: 1,
-      adoptionBonus: record.adoptionBonus,
-      ignorePenalty: record.ignorePenalty,
-      spiralRiskBoost: record.spiralRiskBoost,
-      minAuditSamples: Math.trunc(record.minAuditSamples),
-    };
-  } catch {
-    return DEFAULT_SYMBOLIC_SCORER_FORMULA;
+  const now = Date.now();
+  const mtimeMs = safeMtimeMs(filePath);
+  const cached = formulaCache.get(filePath);
+  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+    return cached.value;
   }
+
+  let resolved: SymbolicScorerFormula = DEFAULT_SYMBOLIC_SCORER_FORMULA;
+  if (mtimeMs >= 0) {
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const formulaId =
+          typeof record.formulaId === 'string' && record.formulaId.trim().length > 0
+            ? record.formulaId.trim().slice(0, 64)
+            : DEFAULT_SYMBOLIC_SCORER_FORMULA.formulaId;
+        if (
+          record.version === 1
+          && isFiniteInRange(record.adoptionBonus, 0, 1)
+          && isFiniteInRange(record.ignorePenalty, 0, 1)
+          && isFiniteInRange(record.spiralRiskBoost, 0, 1)
+          && isFiniteInRange(record.minAuditSamples, 1, 100)
+        ) {
+          resolved = {
+            formulaId,
+            version: 1,
+            adoptionBonus: record.adoptionBonus,
+            ignorePenalty: record.ignorePenalty,
+            spiralRiskBoost: record.spiralRiskBoost,
+            minAuditSamples: Math.trunc(record.minAuditSamples),
+          };
+        }
+      }
+    } catch {
+      resolved = DEFAULT_SYMBOLIC_SCORER_FORMULA;
+    }
+  }
+
+  setBoundedCache(formulaCache, filePath, {
+    value: resolved,
+    expiresAt: now + FORMULA_CACHE_TTL_MS,
+    mtimeMs,
+  });
+  return resolved;
 }
 
 /**
  * Fail-open read of historical principle verdict counts from
- * `idle_audit_principle_verdicts` in `<workspaceDir>/.state/trajectory.db`.
- * Returns an empty map on cold start, missing DB, or missing table.
+ * `idle_audit_principle_verdicts` in the workspace trajectory DB.
+ * Cached by TTL + file mtime to keep hot-path prompt assembly near 0 ms.
  */
 export function readPrincipleAuditStatsFromTrajectory(
   workspaceDir: string,
 ): Map<string, PrincipleAuditStats> {
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  const now = Date.now();
+  const mtimeMs = safeMtimeMs(dbPath);
+  const cached = auditStatsCache.get(dbPath);
+  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+    return cached.value;
+  }
+
   const stats = new Map<string, PrincipleAuditStats>();
-  const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
-  if (!fs.existsSync(dbPath)) return stats;
+  if (mtimeMs < 0) {
+    setBoundedCache(auditStatsCache, dbPath, {
+      value: stats,
+      expiresAt: now + AUDIT_CACHE_TTL_MS,
+      mtimeMs,
+    });
+    return stats;
+  }
 
   let db: Database.Database | undefined;
   try {
@@ -146,30 +208,30 @@ export function readPrincipleAuditStatsFromTrajectory(
     const tableExists = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_principle_verdicts'")
       .get();
-    if (!tableExists) return stats;
+    if (tableExists) {
+      const rows = db.prepare(`
+        SELECT
+          principle_id,
+          SUM(CASE WHEN verdict = 'followed' THEN 1 ELSE 0 END) AS followed_cnt,
+          SUM(CASE WHEN verdict = 'violated' THEN 1 ELSE 0 END) AS violated_cnt,
+          SUM(CASE WHEN verdict = 'not_applicable' THEN 1 ELSE 0 END) AS na_cnt
+        FROM idle_audit_principle_verdicts
+        GROUP BY principle_id
+      `).all() as {
+        principle_id?: unknown;
+        followed_cnt?: unknown;
+        violated_cnt?: unknown;
+        na_cnt?: unknown;
+      }[];
 
-    const rows = db.prepare(`
-      SELECT
-        principle_id,
-        SUM(CASE WHEN verdict = 'followed' THEN 1 ELSE 0 END) AS followed_cnt,
-        SUM(CASE WHEN verdict = 'violated' THEN 1 ELSE 0 END) AS violated_cnt,
-        SUM(CASE WHEN verdict = 'not_applicable' THEN 1 ELSE 0 END) AS na_cnt
-      FROM idle_audit_principle_verdicts
-      GROUP BY principle_id
-    `).all() as {
-      principle_id?: unknown;
-      followed_cnt?: unknown;
-      violated_cnt?: unknown;
-      na_cnt?: unknown;
-    }[];
-
-    for (const row of rows) {
-      if (typeof row.principle_id !== 'string' || row.principle_id.length === 0) continue;
-      stats.set(row.principle_id, {
-        followed: typeof row.followed_cnt === 'number' ? row.followed_cnt : 0,
-        violated: typeof row.violated_cnt === 'number' ? row.violated_cnt : 0,
-        notApplicable: typeof row.na_cnt === 'number' ? row.na_cnt : 0,
-      });
+      for (const row of rows) {
+        if (typeof row.principle_id !== 'string' || row.principle_id.length === 0) continue;
+        stats.set(row.principle_id, {
+          followed: typeof row.followed_cnt === 'number' ? row.followed_cnt : 0,
+          violated: typeof row.violated_cnt === 'number' ? row.violated_cnt : 0,
+          notApplicable: typeof row.na_cnt === 'number' ? row.na_cnt : 0,
+        });
+      }
     }
   } catch {
     // Fail-open: cold-start or unreadable trajectory DB falls back to neutral stats.
@@ -180,7 +242,73 @@ export function readPrincipleAuditStatsFromTrajectory(
       // Ignore close errors on read-only handles.
     }
   }
+
+  setBoundedCache(auditStatsCache, dbPath, {
+    value: stats,
+    expiresAt: now + AUDIT_CACHE_TTL_MS,
+    mtimeMs,
+  });
   return stats;
+}
+
+/**
+ * Fail-open read of normalized [0, 1] recent tool-failure spiral risk for the
+ * active session from `tool_calls` in the workspace trajectory DB.
+ * Cached by TTL + file mtime.
+ */
+export function readSessionSpiralRiskFromTrajectory(
+  workspaceDir: string,
+  sessionId: string | undefined,
+): number {
+  if (typeof sessionId !== 'string' || sessionId.trim().length === 0) return 0;
+  const dbPath = resolveTrajectoryDbPath(workspaceDir);
+  const cacheKey = `${dbPath}\0${sessionId}`;
+  const now = Date.now();
+  const mtimeMs = safeMtimeMs(dbPath);
+  const cached = spiralRiskCache.get(cacheKey);
+  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+    return cached.value;
+  }
+
+  let risk = 0;
+  if (mtimeMs >= 0) {
+    let db: Database.Database | undefined;
+    try {
+      db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      const tableExists = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'")
+        .get();
+      if (tableExists) {
+        const rows = db.prepare(`
+          SELECT outcome
+          FROM tool_calls
+          WHERE session_id = ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT ?
+        `).all(sessionId, RECENT_TOOL_WINDOW) as { outcome?: unknown }[];
+        let failures = 0;
+        for (const row of rows) {
+          if (row.outcome === 'failure') failures += 1;
+        }
+        risk = clamp01(failures / RECENT_TOOL_WINDOW);
+      }
+    } catch {
+      risk = 0;
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close errors on read-only handles.
+      }
+    }
+  }
+
+  setBoundedCache(spiralRiskCache, cacheKey, {
+    value: risk,
+    expiresAt: now + SPIRAL_CACHE_TTL_MS,
+    mtimeMs,
+  });
+  return risk;
 }
 
 /**
@@ -189,7 +317,7 @@ export function readPrincipleAuditStatsFromTrajectory(
  * Stage 1 uses pure lexical + tool relevance (`scorePrinciplesLexically`) so
  * idle/unrelated turns stay silent and short-continuation inheritance works
  * identically. Stage 2 applies the symbolic formula over historical adoption
- * rate, ignore rate, and optional session spiral risk to re-rank passing items.
+ * rate, ignore rate, and session spiral risk to re-rank passing items.
  */
 export function scorePrinciplesSymbolically(
   input: SymbolicPrincipleScoreInput,

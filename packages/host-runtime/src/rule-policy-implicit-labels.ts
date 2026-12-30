@@ -3,8 +3,8 @@
  * (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 2).
  *
  * Solves `policy_labels = 0` cold-start by deriving strictly tagged
- * `weak_implicit` samples from already-recorded decisions, waivers, and replay
- * session timelines. Never masquerades as Owner explicit labels.
+ * `weak_implicit` samples from already-recorded decisions, waivers, and
+ * trajectory session timelines. Never masquerades as Owner explicit labels.
  */
 
 export interface ImplicitDecisionRecord {
@@ -31,6 +31,7 @@ export interface ImplicitTimelineEvent {
   readonly at: string;
   readonly kind: string;
   readonly tool?: string;
+  readonly command?: string;
   readonly outcome?: string;
 }
 
@@ -62,22 +63,28 @@ function sessionKey(value: {
   return `${value.hostKind}\0${value.projectWorkspacePath}\0${value.hostSessionId}`;
 }
 
+function parseTimestampMs(value: string): number {
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
 function isVerificationEvent(event: ImplicitTimelineEvent): boolean {
   if (event.kind === 'test' || event.kind === 'verification') return true;
   if (typeof event.tool === 'string' && VERIFICATION_TOOL_PATTERN.test(event.tool)) return true;
+  if (typeof event.command === 'string' && VERIFICATION_TOOL_PATTERN.test(event.command)) return true;
   return false;
 }
 
 /**
- * Derives bounded implicit weak positive/negative samples from triggered
- * decisions, waivers, and post-trigger session timelines:
+ * Derives bounded, class-balanced implicit weak positive/negative samples from
+ * triggered decisions, waivers, and post-trigger session timelines:
  *
  * - `implicit_positive`: rule blocked/reminded, no waiver was filed after the
  *   trigger, and a subsequent verification/test action in the same session
- *   succeeded.
+ *   completed with `outcome === 'success'`.
  * - `implicit_negative`: rule triggered, agent filed a waiver/appeal after the
- *   trigger, and all subsequent tool events in the session completed with zero
- *   failures.
+ *   trigger, at least one subsequent action completed with `outcome === 'success'`,
+ *   and zero subsequent actions failed (`outcome === 'failure'`).
  */
 export function deriveImplicitPolicySamples(input: {
   readonly decisions: readonly ImplicitDecisionRecord[];
@@ -91,12 +98,20 @@ export function deriveImplicitPolicySamples(input: {
   }
 
   const timelinesByFullKey = new Map<string, ImplicitSessionTimeline>();
-  const timelinesBySessionId = new Map<string, ImplicitSessionTimeline>();
+  const unscopedTimelinesBySessionId = new Map<string, ImplicitSessionTimeline>();
   for (const timeline of input.timelines) {
     if (timeline.hostKind !== undefined && timeline.projectWorkspacePath !== undefined) {
-      timelinesByFullKey.set(sessionKey({ hostKind: timeline.hostKind, projectWorkspacePath: timeline.projectWorkspacePath, hostSessionId: timeline.hostSessionId }), timeline);
+      timelinesByFullKey.set(
+        sessionKey({
+          hostKind: timeline.hostKind,
+          projectWorkspacePath: timeline.projectWorkspacePath,
+          hostSessionId: timeline.hostSessionId,
+        }),
+        timeline,
+      );
+    } else {
+      unscopedTimelinesBySessionId.set(timeline.hostSessionId, timeline);
     }
-    timelinesBySessionId.set(timeline.hostSessionId, timeline);
   }
 
   const appealsBySession = new Map<string, ImplicitAppealRecord[]>();
@@ -107,35 +122,54 @@ export function deriveImplicitPolicySamples(input: {
     else bucket.push(appeal);
   }
 
-  const samples: ImplicitPolicySample[] = [];
+  // Prefer the most recent decisions first so fresh evidence isn't starved by old rows.
+  const orderedDecisions = [...input.decisions].sort((left, right) => {
+    const rightMs = parseTimestampMs(right.decidedAt);
+    const leftMs = parseTimestampMs(left.decidedAt);
+    if (Number.isFinite(rightMs) && Number.isFinite(leftMs) && rightMs !== leftMs) {
+      return rightMs - leftMs;
+    }
+    return right.decidedAt.localeCompare(left.decidedAt);
+  });
+
+  const positives: ImplicitPolicySample[] = [];
+  const negatives: ImplicitPolicySample[] = [];
   const seenDecisionIds = new Set<string>();
 
-  for (const decision of input.decisions) {
-    if (samples.length >= maxSamples) break;
+  for (const decision of orderedDecisions) {
+    if (positives.length >= maxSamples && negatives.length >= maxSamples) break;
     if (seenDecisionIds.has(decision.decisionId)) continue;
     const isActionableTrigger =
       decision.exprResult === 'true'
       && (decision.conclusion === 'block' || (decision.conclusion === 'remind' && decision.advisoryDelivered));
     if (!isActionableTrigger) continue;
 
+    const decidedMs = parseTimestampMs(decision.decidedAt);
+    if (!Number.isFinite(decidedMs)) continue;
+
     const key = sessionKey(decision);
-    const timeline = timelinesByFullKey.get(key) ?? timelinesBySessionId.get(decision.hostSessionId);
+    const timeline = timelinesByFullKey.get(key) ?? unscopedTimelinesBySessionId.get(decision.hostSessionId);
     if (timeline === undefined) continue;
 
-    const afterTrigger = timeline.events.filter((ev) => ev.at > decision.decidedAt);
+    const afterTrigger = timeline.events.filter((ev) => {
+      const evMs = parseTimestampMs(ev.at);
+      return Number.isFinite(evMs) && evMs > decidedMs;
+    });
     if (afterTrigger.length === 0) continue;
 
-    const sessionAppeals = (appealsBySession.get(key) ?? []).filter(
-      (appeal) => appeal.appealedAt >= decision.decidedAt,
-    );
+    const sessionAppeals = (appealsBySession.get(key) ?? []).filter((appeal) => {
+      const appealMs = parseTimestampMs(appeal.appealedAt);
+      return Number.isFinite(appealMs) && appealMs >= decidedMs;
+    });
 
     if (sessionAppeals.length === 0) {
+      if (positives.length >= maxSamples) continue;
       const passedVerification = afterTrigger.some(
         (ev) => isVerificationEvent(ev) && ev.outcome === 'success',
       );
       if (passedVerification) {
         seenDecisionIds.add(decision.decisionId);
-        samples.push({
+        positives.push({
           kind: 'implicit_positive',
           confidence: 'weak_implicit',
           decisionId: decision.decisionId,
@@ -147,10 +181,12 @@ export function deriveImplicitPolicySamples(input: {
         });
       }
     } else {
+      if (negatives.length >= maxSamples) continue;
       const hadSubsequentFailure = afterTrigger.some((ev) => ev.outcome === 'failure');
-      if (!hadSubsequentFailure) {
+      const hadSubsequentSuccess = afterTrigger.some((ev) => ev.outcome === 'success');
+      if (!hadSubsequentFailure && hadSubsequentSuccess) {
         seenDecisionIds.add(decision.decisionId);
-        samples.push({
+        negatives.push({
           kind: 'implicit_negative',
           confidence: 'weak_implicit',
           decisionId: decision.decisionId,
@@ -164,5 +200,20 @@ export function deriveImplicitPolicySamples(input: {
     }
   }
 
-  return samples;
+  // Balance positive and negative quotas first, then fill any remaining slots.
+  const halfQuota = Math.ceil(maxSamples / 2);
+  const selectedPos = positives.slice(0, halfQuota);
+  const selectedNeg = negatives.slice(0, Math.min(maxSamples - selectedPos.length, halfQuota));
+  const combined: ImplicitPolicySample[] = [...selectedPos, ...selectedNeg];
+
+  if (combined.length < maxSamples) {
+    const remainingPos = positives.slice(selectedPos.length);
+    const remainingNeg = negatives.slice(selectedNeg.length);
+    for (const item of [...remainingPos, ...remainingNeg]) {
+      if (combined.length >= maxSamples) break;
+      combined.push(item);
+    }
+  }
+
+  return combined;
 }

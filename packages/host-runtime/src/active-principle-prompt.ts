@@ -36,6 +36,7 @@ import {
 import {
   loadSymbolicScorerFormula,
   readPrincipleAuditStatsFromTrajectory,
+  readSessionSpiralRiskFromTrajectory,
   scorePrinciplesSymbolically,
 } from './symbolic-principle-scorer.js';
 import type { AdaptiveSelectionModel } from './adaptive-selection.js';
@@ -867,6 +868,7 @@ export async function buildActivePrinciplePromptContext(input: {
               {
                 ...scorerInput,
                 auditStatsByPrincipleId: readPrincipleAuditStatsFromTrajectory(input.workspaceDir),
+                sessionSpiralRisk: readSessionSpiralRiskFromTrajectory(input.workspaceDir, ss.sessionId),
               },
               {
                 relevanceThreshold,
