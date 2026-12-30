@@ -135,11 +135,11 @@ function isInRemindCooldown(
   }
 }
 
-function normalizeLedgerHostKind(hostKind: GovernanceHostKind | undefined): 'openclaw' | 'codex' | 'workbuddy' {
+function normalizeLedgerHostKind(hostKind: GovernanceHostKind | undefined): 'openclaw' | 'codex' | 'workbuddy' | null {
   if (hostKind === 'codex' || hostKind === 'workbuddy' || hostKind === 'openclaw') {
     return hostKind;
   }
-  return 'openclaw';
+  return null;
 }
 
 export function evaluateSpiralRiskBrake(
@@ -183,6 +183,18 @@ export function evaluateSpiralRiskBrake(
     degradedReason = `advisory_channel_unavailable: host ${input.hostKind ?? 'unknown'} has no non-blocking reminder channel, so ${BUILTIN_SPIRAL_BRAKE_RULE_ID} was judged as observe`;
   }
 
+  const ledgerHostKind = normalizeLedgerHostKind(input.hostKind);
+  if (ledgerHostKind === null) {
+    return {
+      triggered: true,
+      ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
+      mode: ledgerMode,
+      conclusion: 'observe',
+      ...(degradedReason !== undefined ? { degradedReason } : {}),
+      ledgerError: 'policy_ledger_skipped: spiral brake cannot attribute decisions without a supported hostKind (openclaw, codex, workbuddy)',
+    };
+  }
+
   let connection: SqliteConnection | undefined;
   try {
     connection = new SqliteConnection({
@@ -207,13 +219,13 @@ export function evaluateSpiralRiskBrake(
       }
     }
 
-    store.recordDecision({
+    const { inserted } = store.recordApplicable({
       ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
       ruleLineageId: BUILTIN_SPIRAL_BRAKE_LINEAGE_ID,
       artifactId: BUILTIN_SPIRAL_BRAKE_ARTIFACT_ID,
       activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
       mode: ledgerMode,
-      hostKind: normalizeLedgerHostKind(input.hostKind),
+      hostKind: ledgerHostKind,
       projectWorkspacePath: input.projectRoot,
       hostSessionId: input.sessionId,
       toolCallId,
@@ -238,16 +250,16 @@ export function evaluateSpiralRiskBrake(
       },
       advisoryDelivered: false,
     }, input.now);
-  } catch (error: unknown) {
-    ledgerError = error instanceof Error ? error.message : String(error);
-    if (config.mode === 'remind' && input.advisoryChannelAvailable && advisoryText === undefined) {
-      conclusion = 'remind';
-      advisoryText = formatSpiralBrakeReminder(
-        input.locale,
-        spiral.diagnostics.windowCount,
-        spiral.diagnostics.windowFailures,
-      );
+    if (!inserted) {
+      conclusion = 'observe';
+      advisoryText = undefined;
     }
+  } catch (error: unknown) {
+    // Fail closed to observe: never emit a reminder when ledger read/write fails
+    // because cooldown state cannot be verified or persisted (prevents spam loops).
+    ledgerError = error instanceof Error ? error.message : String(error);
+    conclusion = 'observe';
+    advisoryText = undefined;
   } finally {
     connection?.close();
   }

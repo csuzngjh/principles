@@ -12,6 +12,7 @@ import {
   BUILTIN_SPIRAL_BRAKE_RULE_ID,
   evaluateSpiralRiskBrake,
 } from '../src/spiral-brake-evaluator.js';
+import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import { unavailableSessionWriteTargets } from '../src/session-write-targets.js';
 
 function makeActivityRows(
@@ -214,5 +215,190 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
     });
     expect(res.triggered).toBe(false);
     expect(readCalled).toBe(false);
+  });
+
+  it('suppresses duplicate reminder on idempotent replay of the same toolCallId', () => {
+    const now = new Date(Date.UTC(2026, 11, 30, 12, 0, 0));
+    const rows = makeActivityRows([
+      ...Array<'failure'>(8).fill('failure'),
+      ...Array<'success'>(7).fill('success'),
+    ], now.getTime());
+
+    const first = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-replay',
+      toolCallId: 'tc-replay-1',
+      hostKind: 'openclaw',
+      canonicalKind: 'execute',
+      locale: 'zh-CN',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(first.conclusion).toBe('remind');
+    expect(first.advisoryText).toContain('[刹车提醒]');
+
+    const replay = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-replay',
+      toolCallId: 'tc-replay-1',
+      hostKind: 'openclaw',
+      canonicalKind: 'execute',
+      locale: 'zh-CN',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(replay.triggered).toBe(true);
+    expect(replay.conclusion).toBe('observe');
+    expect(replay.advisoryText).toBeUndefined();
+  });
+
+  it('skips ledger write and degrades to observe when hostKind is missing', () => {
+    const now = new Date(Date.UTC(2026, 11, 30, 12, 0, 0));
+    const rows = makeActivityRows([
+      ...Array<'failure'>(8).fill('failure'),
+      ...Array<'success'>(7).fill('success'),
+    ], now.getTime());
+
+    const res = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-no-host',
+      toolCallId: 'tc-no-host-1',
+      hostKind: undefined,
+      canonicalKind: 'execute',
+      locale: 'zh-CN',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(res.triggered).toBe(true);
+    expect(res.conclusion).toBe('observe');
+    expect(res.advisoryText).toBeUndefined();
+    expect(res.ledgerError).toContain('policy_ledger_skipped');
+
+    const conn = new SqliteConnection({ workspaceDir: tmpDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const store = new SqliteDecisionLedgerStore(conn);
+      expect(store.listDecisionsForSession(tmpDir, 'sess-no-host', 10)).toHaveLength(0);
+    } finally {
+      conn.close();
+    }
+  });
+
+  it('degrades to observe without emitting reminder when ledger DB is unavailable', () => {
+    const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-spiral-broken-'));
+    try {
+      const now = new Date(Date.UTC(2026, 11, 30, 12, 0, 0));
+      const rows = makeActivityRows([
+        ...Array<'failure'>(8).fill('failure'),
+        ...Array<'success'>(7).fill('success'),
+      ], now.getTime());
+
+      const res = evaluateSpiralRiskBrake({
+        workspaceDir: brokenDir,
+        projectRoot: brokenDir,
+        sessionId: 'sess-broken-ledger',
+        toolCallId: 'tc-broken-1',
+        hostKind: 'openclaw',
+        canonicalKind: 'execute',
+        locale: 'zh-CN',
+        advisoryChannelAvailable: true,
+        readActivity: () => ({ rows, truncated: false }),
+        now,
+        configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+      });
+      expect(res.triggered).toBe(true);
+      expect(res.conclusion).toBe('observe');
+      expect(res.advisoryText).toBeUndefined();
+      expect(res.ledgerError).toBeDefined();
+    } finally {
+      fs.rmSync(brokenDir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes non-blocking advisory through createProductionRuleHostGate even with zero user rules', async () => {
+    const now = new Date(Date.UTC(2026, 11, 30, 12, 0, 0));
+    fs.writeFileSync(
+      path.join(tmpDir, '.pd', 'config.yaml'),
+      [
+        'version: 1',
+        'features:',
+        '  prompt: { category: core, enabled: true }',
+        '  code_tool_hook: { category: core, enabled: true }',
+        '  defer_archive: { category: core, enabled: true }',
+        '  correction_observer: { category: quiet, enabled: true }',
+        '  gfi: { category: quiet, enabled: false }',
+        '  nocturnal: { category: gone, enabled: false }',
+        'runtimeProfiles:',
+        '  openclaw.default: { type: openclaw, source: default }',
+        'internalAgents:',
+        '  defaultRuntime: openclaw.default',
+        '  agents:',
+        '    diagnostician: { enabled: true }',
+        '    dreamer: { enabled: true }',
+        '    scribe: { enabled: true }',
+        '    artificer: { enabled: true }',
+        '    philosopher: { enabled: false }',
+        '    evaluator: { enabled: false }',
+        '    rolloutReviewer: { enabled: false }',
+        '    correctionObserver: { enabled: false }',
+        '    signalCollector: { enabled: false }',
+        'ui:',
+        '  diagnostics: { mode: simple }',
+        'spiralBrake:',
+        '  mode: remind',
+        '  riskThreshold: 0',
+        '  cooldownCalls: 5',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const rows = makeActivityRows([
+      ...Array<'failure'>(8).fill('failure'),
+      ...Array<'success'>(7).fill('success'),
+    ], now.getTime());
+    const built = buildToolSemanticRegistry([
+      { rawToolName: 'exec', canonicalKind: 'execute' },
+    ]);
+    if (!built.ok) throw new Error('test registry invalid');
+
+    const gate = createProductionRuleHostGate({
+      projectDir: tmpDir,
+      hostKind: 'openclaw',
+      toolSemantics: built.registry,
+      rulePolicy: {
+        locale: 'zh-CN',
+        advisoryChannelAvailable: true,
+        now: () => now,
+        createSessionActivityReader: () => () => ({ rows, truncated: false }),
+      },
+    });
+
+    const result = await gate({
+      source: 'openclaw',
+      context: {
+        workspaceDir: tmpDir,
+        sessionId: 'sess-e2e',
+        toolName: 'exec',
+        toolCallId: 'tc-e2e-1',
+      },
+      rawPayload: {
+        toolInput: {
+          toolName: 'exec',
+          params: { command: 'npm test' },
+        },
+      },
+    } as never);
+
+    expect(result.decision).toBe('allow');
+    expect(result.metadata?.advisory).toContain('[刹车提醒]');
+    expect(result.metadata?.advisoryRuleIds).toEqual([BUILTIN_SPIRAL_BRAKE_RULE_ID]);
   });
 });
