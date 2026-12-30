@@ -19,6 +19,7 @@ import { loadActivePolicies } from './rule-policy-active.js';
 import { readPolicyReplaySessionTimelines } from './rule-policy-replay-evidence.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
+import { deriveImplicitPolicySamples, type ImplicitSessionTimeline } from './rule-policy-implicit-labels.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function nonEmptyString(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
@@ -104,6 +105,7 @@ function buildRefinerSamples(input: {
   }[];
   readonly labels: readonly { readonly labelId: string; readonly targetId: string; readonly label: string; readonly note: string | null }[];
   readonly labelCases: readonly { readonly labelId: string; readonly facts: Readonly<Record<string, unknown>>; readonly description: string }[];
+  readonly timelines?: readonly ImplicitSessionTimeline[];
 }): readonly unknown[] {
   const samples: unknown[] = [];
   const decisionsById = new Map(input.decisions.map((decision) => [decision.decisionId, decision]));
@@ -147,6 +149,16 @@ function buildRefinerSamples(input: {
     const testCase = input.labelCases.find((item) => item.labelId === label.labelId);
     samples.push({ kind: 'missed', labelId: label.labelId, note: label.note, targetId: label.targetId, facts: testCase?.facts ?? null, description: testCase?.description ?? null });
   }
+  const remainingSlots = Math.max(0, 20 - samples.length);
+  if (remainingSlots > 0 && input.timelines && input.timelines.length > 0) {
+    const implicitSamples = deriveImplicitPolicySamples({
+      decisions: input.decisions,
+      appeals: input.appeals,
+      timelines: input.timelines,
+      maxSamples: Math.min(remainingSlots, 8),
+    });
+    samples.push(...implicitSamples);
+  }
   return samples.slice(0, 20);
 }
 
@@ -188,6 +200,27 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         });
         const inputContract = isRecord(artifact.content.inputContract) ? artifact.content.inputContract : {};
         const strictness = loadPdConfigForPlugin(workspaceDir).effective.config.workspace?.strictness ?? 'medium';
+        let implicitTimelines: readonly ImplicitSessionTimeline[] | undefined;
+        if (decisions.length > 0 && labels.length < 20) {
+          try {
+            const replay = readPolicyReplaySessionTimelines(workspaceDir, active.policy);
+            implicitTimelines = replay.timelines.map((timeline) => ({
+              hostSessionId: timeline.sessionId,
+              events: timeline.calls.map((call) => {
+                const rawAt = call.facts['session.lastWriteAt'];
+                const rawKind = call.facts['action.kind'];
+                const rawTool = call.facts['action.tool'];
+                return {
+                  at: typeof rawAt === 'string' ? rawAt : '',
+                  kind: typeof rawKind === 'string' ? rawKind : 'tool',
+                  ...(typeof rawTool === 'string' ? { tool: rawTool } : {}),
+                };
+              }),
+            }));
+          } catch {
+            // Fail-open: implicit sample enrichment is best-effort and never blocks refinement.
+          }
+        }
         return {
           currentArtifactId: artifactId,
           ruleLineageId: active.ruleLineageId,
@@ -201,7 +234,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
           currentInputContract: artifact.content.inputContract,
           host: readHostCapabilities(artifact.content.inputContract),
           metrics,
-          samples: buildRefinerSamples({ decisions, appeals, labels, labelCases: cases }),
+          samples: buildRefinerSamples({ decisions, appeals, labels, labelCases: cases, ...(implicitTimelines ? { timelines: implicitTimelines } : {}) }),
           rejectionReasons: readOwnerRejectionReasons(connection, active.ruleLineageId),
           labelCases: cases.map((testCase) => ({
             caseId: testCase.caseId,

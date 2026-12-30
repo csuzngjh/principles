@@ -584,14 +584,17 @@ export function createProductionHostRuntime(
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
       const effectiveSessionSelection = options.sessionSelection
         ?? resolveSessionSelectionFromConfig(event.context.workspaceDir, loadedPromptConfig.effective.config);
+      const isLocalScorerBackend =
+        effectiveSessionSelection?.backend === 'local_lexical'
+        || effectiveSessionSelection?.backend === 'local_symbolic';
       let { recentToolNames } = event.context;
-      if (effectiveSessionSelection?.backend === 'local_lexical' && recentToolNames === undefined) {
+      if (isLocalScorerBackend && recentToolNames === undefined) {
         try { recentToolNames = options.recentToolNamesProvider?.(event); }
         catch { /* Optional host facts never block prompt assembly. */ }
       }
       let adaptivePriority: Awaited<ReturnType<NonNullable<typeof options.adaptivePriorityProvider>>>;
       let skippedPriority: typeof adaptivePriority;
-      if (options.adaptivePriorityProvider && effectiveSessionSelection?.backend !== 'local_lexical') {
+      if (options.adaptivePriorityProvider && !isLocalScorerBackend) {
         try {
           adaptivePriority = await options.adaptivePriorityProvider(event);
           if (adaptivePriority && (typeof adaptivePriority.artifactId !== 'string' || !adaptivePriority.artifactId.trim()
@@ -635,10 +638,10 @@ export function createProductionHostRuntime(
             ...(recentToolNames !== undefined ? { recentToolNames } : {}),
             ...(event.context.transientPromptInput === true || (options.hostKind === 'workbuddy' && !event.context.turnId)
               ? { transientInput: true as const,
-                  ...(effectiveSessionSelection.backend === 'local_lexical' && options.hostKind === 'openclaw'
+                  ...(isLocalScorerBackend && options.hostKind === 'openclaw'
                     && typeof event.context.transientLocalInstruction === 'string'
                     ? { currentInstruction: event.context.transientLocalInstruction } : {}),
-                  ...(effectiveSessionSelection.backend === 'local_lexical' && options.hostKind === 'workbuddy'
+                  ...(isLocalScorerBackend && options.hostKind === 'workbuddy'
                     && !event.context.turnId && event.context.transientPromptInput !== true
                     && typeof event.context.promptContent === 'string'
                     ? { currentInstruction: event.context.promptContent } : {}),

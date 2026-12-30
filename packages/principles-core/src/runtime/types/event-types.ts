@@ -734,7 +734,7 @@ export interface RuntimePromptActivationsInjectedEventData {
   /** PRI-904: budget-packing policy that produced this injection. */
   selectionPolicy?: PromptSelectionPolicy;
   /** Optional facts from the delivered tiered pack; old events omit them. */
-  scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical';
+  scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical' | 'local_symbolic';
   inheritedContinuation?: boolean;
   /** PRI-904: candidates that reached the budget selector (post eligibility + dedup). */
   eligibleCount?: number;

@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import Database from 'better-sqlite3';
+import type { ActivatedPrinciple } from '@principles/core/runtime';
+import {
+  DEFAULT_SYMBOLIC_SCORER_FORMULA,
+  loadSymbolicScorerFormula,
+  readPrincipleAuditStatsFromTrajectory,
+  scorePrinciplesSymbolically,
+} from '../src/symbolic-principle-scorer.js';
+import { resolveSessionSelectionFromConfig } from '../src/session-selection-config.js';
+
+function makeCandidate(id: string, text: string, keywords: string[]): ActivatedPrinciple {
+  return {
+    activationId: `act-${id}`,
+    principleId: id,
+    artifactId: `art-${id}`,
+    text,
+    triggerPattern: { keywords, tools: [] },
+  } as unknown as ActivatedPrinciple;
+}
+
+describe('symbolic-principle-scorer (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3)', () => {
+  it('boosts high-adoption principles and penalizes high-ignore principles using audit verdicts', () => {
+    const cHighAdoption = makeCandidate(
+      'P-HIGH',
+      'Always run vitest before pushing migration changes.',
+      ['vitest', 'migration', 'push'],
+    );
+    const cHighIgnore = makeCandidate(
+      'P-IGNORE',
+      'Always run vitest before pushing migration changes.',
+      ['vitest', 'migration', 'push'],
+    );
+
+    const auditStats = new Map([
+      ['P-HIGH', { followed: 9, violated: 1, notApplicable: 0 }],
+      ['P-IGNORE', { followed: 1, violated: 2, notApplicable: 17 }],
+    ]);
+
+    const result = scorePrinciplesSymbolically({
+      currentInstruction: 'Please run vitest on the migration changes before push',
+      candidates: [cHighAdoption, cHighIgnore],
+      auditStatsByPrincipleId: auditStats,
+    });
+
+    const highScore = result.scores.get('act-P-HIGH') ?? 0;
+    const ignoreScore = result.scores.get('act-P-IGNORE') ?? 0;
+    expect(result.usedAuditStatsCount).toBe(2);
+    expect(highScore).toBeGreaterThan(ignoreScore);
+  });
+
+  it('stays silent on unrelated idle chat even when sessionSpiralRisk is elevated', () => {
+    const candidate = makeCandidate(
+      'P-SQL',
+      'Check SQL rollback script before running database migration.',
+      ['sql', 'migration', 'rollback'],
+    );
+
+    const result = scorePrinciplesSymbolically({
+      currentInstruction: '早安，今天天气不错',
+      candidates: [candidate],
+      sessionSpiralRisk: 0.9,
+    });
+
+    expect(result.scores.get('act-P-SQL')).toBe(0);
+  });
+
+  it('loads valid .pd/symbolic-scorer.json and falls back safely on invalid files', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sym-formula-'));
+    try {
+      expect(loadSymbolicScorerFormula(tmpDir)).toEqual(DEFAULT_SYMBOLIC_SCORER_FORMULA);
+
+      const pdDir = path.join(tmpDir, '.pd');
+      fs.mkdirSync(pdDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(pdDir, 'symbolic-scorer.json'),
+        JSON.stringify({
+          formulaId: 'pysr-gen-4',
+          version: 1,
+          adoptionBonus: 0.42,
+          ignorePenalty: 0.18,
+          spiralRiskBoost: 0.25,
+          minAuditSamples: 5,
+        }),
+        'utf8',
+      );
+      const loaded = loadSymbolicScorerFormula(tmpDir);
+      expect(loaded.formulaId).toBe('pysr-gen-4');
+      expect(loaded.adoptionBonus).toBe(0.42);
+      expect(loaded.minAuditSamples).toBe(5);
+
+      // Invalid out-of-range payload safely falls back to default
+      fs.writeFileSync(
+        path.join(pdDir, 'symbolic-scorer.json'),
+        JSON.stringify({ version: 1, adoptionBonus: 99 }),
+        'utf8',
+      );
+      expect(loadSymbolicScorerFormula(tmpDir)).toEqual(DEFAULT_SYMBOLIC_SCORER_FORMULA);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads idle_audit_principle_verdicts fail-open from trajectory.db', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sym-audit-'));
+    try {
+      expect(readPrincipleAuditStatsFromTrajectory(tmpDir).size).toBe(0);
+
+      const stateDir = path.join(tmpDir, '.state');
+      fs.mkdirSync(stateDir, { recursive: true });
+      const db = new Database(path.join(stateDir, 'trajectory.db'));
+      db.exec(`
+        CREATE TABLE idle_audit_principle_verdicts (
+          idempotency_key TEXT NOT NULL,
+          principle_id TEXT NOT NULL,
+          verdict TEXT NOT NULL,
+          PRIMARY KEY (idempotency_key, principle_id)
+        );
+        INSERT INTO idle_audit_principle_verdicts VALUES ('k1', 'P-1', 'followed');
+        INSERT INTO idle_audit_principle_verdicts VALUES ('k2', 'P-1', 'followed');
+        INSERT INTO idle_audit_principle_verdicts VALUES ('k3', 'P-1', 'violated');
+        INSERT INTO idle_audit_principle_verdicts VALUES ('k4', 'P-1', 'not_applicable');
+      `);
+      db.close();
+
+      const stats = readPrincipleAuditStatsFromTrajectory(tmpDir);
+      expect(stats.get('P-1')).toEqual({ followed: 2, violated: 1, notApplicable: 1 });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves local_symbolic backend without requiring external model or API key', () => {
+    const resolved = resolveSessionSelectionFromConfig('/tmp/ws', {
+      version: 1,
+      sessionSelection: { backend: 'local_symbolic' },
+    } as never);
+    expect(resolved?.backend).toBe('local_symbolic');
+    expect(resolved?.relevanceThreshold).toBe(0.14);
+    expect(resolved?.maxDynamicItems).toBe(5);
+  });
+});

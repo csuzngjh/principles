@@ -23,7 +23,7 @@ const MAX_COORDINATORS = 32;
 const coordinatorPool = new Map<string, SessionPrincipleSelectionCoordinator>();
 
 export interface ResolvedConfigSessionSelection {
-  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical' | 'local_symbolic';
   readonly coordinator?: SessionPrincipleSelectionCoordinator;
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
@@ -111,9 +111,9 @@ export function resolveSessionSelectionFromConfig(
     ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
     : undefined;
 
-  if (cfg?.backend === 'local_lexical') {
+  if (cfg?.backend === 'local_lexical' || cfg?.backend === 'local_symbolic') {
     return {
-      backend: 'local_lexical',
+      backend: cfg.backend,
       relevanceThreshold: cfg.relevanceThreshold ?? 0.14,
       passthroughMaxItems: cfg.passthroughMaxItems ?? 0,
       maxDynamicItems: cfg.maxDynamicItems ?? 5,
