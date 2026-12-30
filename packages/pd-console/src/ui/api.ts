@@ -72,6 +72,12 @@ import {
   validateCredentialStatus,
   validateConnectionProbe,
 } from "./utils/validators.js";
+import {
+  validateAlwaysOnPinsView,
+  validateAlwaysOnPinMutation,
+  type AlwaysOnPinsViewData,
+  type AlwaysOnPinMutationData,
+} from "./utils/validators/workspace-config.js";
 import type { GovernanceExperienceSnapshot, OwnerGovernanceView, OwnerDecisionViewCore } from '@principles/core/runtime';
 import type {
   OwnerIdentityViewData,
@@ -603,6 +609,32 @@ async function updateOutputLanguage(outputLanguage: string): Promise<ApiResponse
     validateOutputLanguage,
   );
 }
+
+// ── Session Selection Always-On Pins (SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3) ──
+
+export async function fetchAlwaysOnPins(): Promise<ApiResponse<AlwaysOnPinsViewData>> {
+  return request<AlwaysOnPinsViewData>(
+    '/api/config/session-selection/always-on',
+    undefined,
+    validateAlwaysOnPinsView,
+  );
+}
+
+export async function setPrincipleAlwaysOnPin(
+  principleId: string,
+  pinned: boolean,
+): Promise<ApiResponse<AlwaysOnPinMutationData>> {
+  return request<AlwaysOnPinMutationData>(
+    `/api/config/session-selection/always-on/${encodeURIComponent(principleId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ pinned }),
+    },
+    validateAlwaysOnPinMutation,
+  );
+}
+
+export type { AlwaysOnPinsViewData, AlwaysOnPinMutationData };
 
 // ── Adaptive Activation (append-only, host-scoped: Codex / WorkBuddy) ────────
 

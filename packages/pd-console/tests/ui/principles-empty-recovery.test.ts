@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   fetchPrinciples: vi.fn(),
   fetchApprovalsGrouped: vi.fn(),
   fetchOwnerDecisionLibrary: vi.fn(),
+  fetchAlwaysOnPins: vi.fn(),
+  setPrincipleAlwaysOnPin: vi.fn(),
 }));
 
 vi.mock('../../src/ui/api.js', () => api);
@@ -50,6 +52,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   api.fetchApprovalsGrouped.mockResolvedValue({ success: true, data: { groups: [] } });
   api.fetchOwnerDecisionLibrary.mockResolvedValue({ success: true, data: { entries: {} } });
+  api.fetchAlwaysOnPins.mockResolvedValue({ success: true, data: { alwaysOnPrincipleIds: [], softLimit: 8 } });
 });
 
 afterEach(() => {

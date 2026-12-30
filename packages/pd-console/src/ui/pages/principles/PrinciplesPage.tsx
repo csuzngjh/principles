@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Link, Outlet, useLocation, useMatch, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { Button } from "../../components/ui/button.js";
 import { Skeleton } from "../../components/ui/skeleton.js";
@@ -9,6 +10,8 @@ import {
   fetchPrinciples,
   fetchApprovalsGrouped,
   fetchOwnerDecisionLibrary,
+  fetchAlwaysOnPins,
+  setPrincipleAlwaysOnPin,
 } from "../../api.js";
 import type {
   ApprovalGroup,
@@ -182,10 +185,55 @@ export function PrinciplesPage() {
   const [ownerDecisionLibrary, setOwnerDecisionLibrary] = useState<OwnerDecisionLibraryData | null>(null);
   // PRI-956 (F15, D3): runtime status cannot be confirmed when set
   const [revocationUnavailable, setRevocationUnavailable] = useState<string | null>(null);
+  // SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3: always-on pin state (fail-open on read error)
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(() => new Set());
+  const [pinSoftLimit, setPinSoftLimit] = useState(8);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
 
   const requestEpoch = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const refreshCatalog = useCallback(() => setRefreshVersion((version) => version + 1), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAlwaysOnPins()
+      .then((res) => {
+        if (cancelled || !res.success || !res.data) return;
+        setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
+        setPinSoftLimit(res.data.softLimit);
+      })
+      .catch(() => {
+        // fail-open: never block principle list display if always-on pins cannot load
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshVersion]);
+
+  const handleToggleAlwaysOn = useCallback(async (principleId: string) => {
+    if (pinBusyId !== null) return;
+    const nextPinned = !pinnedIds.has(principleId);
+    setPinBusyId(principleId);
+    try {
+      const res = await setPrincipleAlwaysOnPin(principleId, nextPinned);
+      if (!res.success) {
+        toast.error(t("principles.alwaysOnPinFailed", { reason: res.error }));
+        return;
+      }
+      if (!res.data) {
+        toast.error(t("principles.alwaysOnPinFailed", { reason: "" }));
+        return;
+      }
+      setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
+      setPinSoftLimit(res.data.softLimit);
+    } catch (err) {
+      toast.error(t("principles.alwaysOnPinFailed", {
+        reason: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setPinBusyId(null);
+    }
+  }, [pinBusyId, pinnedIds, t]);
 
   // Fetch data
   const loadData = useCallback(async () => {
@@ -322,6 +370,15 @@ export function PrinciplesPage() {
       {revocationUnavailable && (
         <div className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-[var(--radius-md)] text-sm text-amber-800">
           {t("principles.revocationStatusUnknown")}
+        </div>
+      )}
+      {pinnedIds.size > pinSoftLimit && (
+        <div
+          role="status"
+          data-testid="principles-always-on-soft-limit-banner"
+          className="mb-4 rounded-[var(--radius-md)] border border-amber/40 bg-amber/10 p-3 text-sm text-ink"
+        >
+          {t("principles.alwaysOnSoftLimitBanner", { count: pinnedIds.size, limit: pinSoftLimit })}
         </div>
       )}
       {/* Header */}
@@ -565,6 +622,30 @@ export function PrinciplesPage() {
                       {card.title}
                     </Link>
                   </h3>
+                  {card.status === "approved" && card.runtimeDeactivated !== true && (
+                    <button
+                      type="button"
+                      aria-pressed={pinnedIds.has(card.principleId)}
+                      aria-label={t("principles.alwaysOnPinToggleAria", { title: card.title })}
+                      data-testid={`principle-always-on-toggle-${card.principleId}`}
+                      disabled={pinBusyId === card.principleId}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleToggleAlwaysOn(card.principleId);
+                      }}
+                      className={
+                        "relative z-10 shrink-0 rounded-[3px] border px-2 py-0.5 text-caption transition-colors " +
+                        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov disabled:opacity-50 " +
+                        (pinnedIds.has(card.principleId)
+                          ? "border-gov bg-gov text-paper"
+                          : "border-line bg-surface text-ink-3 hover:border-line-2 hover:text-ink")
+                      }
+                    >
+                      {pinnedIds.has(card.principleId)
+                        ? t("principles.alwaysOnPin")
+                        : t("principles.alwaysOnUnpin")}
+                    </button>
+                  )}
                   {card.decisionState === suppressedDecisionState?.state
                     ? null
                     : <span className={`shrink-0 rounded-[3px] border px-2 py-0.5 text-caption ${STATUS_TEXT[card.status]}`}>{card.decisionState !== undefined ? t(`principles.ownerDecision.state.${card.decisionState}`, { defaultValue: card.decisionState }) : t(decision.labelKey)}</span>}

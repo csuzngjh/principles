@@ -18,6 +18,8 @@ import {
   fetchEvidenceAudit,
   fetchOwnerDecisionView,
   disableActivation,
+  fetchAlwaysOnPins,
+  setPrincipleAlwaysOnPin,
 } from "../../api.js";
 import { ApprovalSubjectReading } from "../focus/ApprovalSubjectReading.js";
 import type { PrincipleReceiptsData, EvidenceAuditData } from "../../api.js";
@@ -302,6 +304,52 @@ export function PrincipleDetailPage() {
   // Evidence ID copy state (Wave 6: stop showing raw UUIDs as primary content)
   const [evidenceCopied, setEvidenceCopied] = useState(false);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
+  // SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3: always-on pin state (fail-open on read error)
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(() => new Set());
+  const [pinSoftLimit, setPinSoftLimit] = useState(8);
+  const [pinBusy, setPinBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAlwaysOnPins()
+      .then((res) => {
+        if (cancelled || !res.success || !res.data) return;
+        setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
+        setPinSoftLimit(res.data.softLimit);
+      })
+      .catch(() => {
+        // fail-open: never block detail view if always-on pins cannot load
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const handleToggleAlwaysOn = useCallback(async () => {
+    if (!id || pinBusy) return;
+    const nextPinned = !pinnedIds.has(id);
+    setPinBusy(true);
+    try {
+      const res = await setPrincipleAlwaysOnPin(id, nextPinned);
+      if (!res.success) {
+        toast.error(t("principles.alwaysOnPinFailed", { reason: res.error }));
+        return;
+      }
+      if (!res.data) {
+        toast.error(t("principles.alwaysOnPinFailed", { reason: "" }));
+        return;
+      }
+      setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
+      setPinSoftLimit(res.data.softLimit);
+      refreshCatalog?.();
+    } catch (err) {
+      toast.error(t("principles.alwaysOnPinFailed", {
+        reason: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setPinBusy(false);
+    }
+  }, [id, pinBusy, pinnedIds, refreshCatalog, t]);
 
   // Fetch data
   const loadData = useCallback(async () => {
@@ -576,6 +624,22 @@ export function PrincipleDetailPage() {
         <Button variant="ghost" onClick={() => navigate(returnTo)} className="-ml-2">
           {t("principles.detail.backToList")}
         </Button>
+        {principle.status === 'active' && (
+          <Button
+            type="button"
+            variant={pinnedIds.has(principle.id) ? "default" : "outline"}
+            size="sm"
+            aria-pressed={pinnedIds.has(principle.id)}
+            aria-label={t("principles.alwaysOnPinToggleAria", { title: headlineLayout.title })}
+            disabled={pinBusy}
+            data-testid="principle-detail-always-on-toggle"
+            onClick={() => { void handleToggleAlwaysOn(); }}
+          >
+            {pinnedIds.has(principle.id)
+              ? t("principles.alwaysOnPin")
+              : t("principles.alwaysOnUnpin")}
+          </Button>
+        )}
         {/* SPEC-PD-EXAMINER-001 §8.1: verification entry FROM the principle.
             The Examiner page reads the ?principle= prefill (offline-stub only).
             Phase A1: available in production builds, but only for the status
@@ -601,6 +665,16 @@ export function PrincipleDetailPage() {
           </span>
         )}
       </div>
+
+      {pinnedIds.size > pinSoftLimit && (
+        <div
+          role="status"
+          data-testid="principle-detail-always-on-soft-limit-banner"
+          className="mb-4 rounded-[var(--radius-md)] border border-amber/40 bg-amber/10 p-3 text-sm text-ink"
+        >
+          {t("principles.alwaysOnSoftLimitBanner", { count: pinnedIds.size, limit: pinSoftLimit })}
+        </div>
+      )}
 
       {/* ── Layer 1: Conclusion ─────────────────────────────────────────── */}
       <section className="principle-reading-intro mb-8 border-b border-line pb-6">
