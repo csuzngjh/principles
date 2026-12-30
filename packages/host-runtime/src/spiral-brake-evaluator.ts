@@ -149,7 +149,7 @@ export function evaluateSpiralRiskBrake(
     return { triggered: false };
   }
 
-  const rows = activity.rows;
+  const { rows } = activity;
   const spiral = computeSessionSpiralRisk({
     rowsNewestFirst: rows, truncated: activity.truncated,
     currentActionKind: input.canonicalKind,
@@ -164,7 +164,7 @@ export function evaluateSpiralRiskBrake(
   }
 
   const ledgerMode: SpiralBrakeLedgerMode = config.mode === 'remind' && input.advisoryChannelAvailable ? 'live' : 'shadow';
-  const toolCallId = input.toolCallId;
+  const { toolCallId } = input;
   if (!toolCallId?.trim()) {
     return { triggered: true, ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID, mode: ledgerMode, conclusion: 'observe',
       ledgerError: 'policy_ledger_skipped: spiral brake missing a physical toolCallId' };
