@@ -156,7 +156,9 @@ function openClawHooks(workspaceDir: string, sessionId: string) {
 }
 
 it('OpenClaw agent_end records only the same native run as candidate close evidence', async () => {
-  const world = createGoldenPainWorkspace();
+  // The workspace must be a real child of the experiment root; the native
+  // resolver deliberately rejects the root itself as a workspace.
+  const world = createGoldenPainWorkspace('openclaw');
   const { workspaceDir, root } = world;
   const nonce = 'openclaw-agent-end-regression-012345';
   vi.stubEnv('PD_EXPERIMENT_ROOT', root);
