@@ -1,10 +1,10 @@
 # SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 v0.4
 
-**Title**: 零嵌入本地相关性原则投递系统（复用 `sessionSelection` 分层管线 + 存量同义词回填 + 控制台常驻钉选）架构与实施规格  
-**Status**: Ready for Implementation（v0.4 定稿 — 经 5 阶段 EGM 评审收口，对齐主干 `sessionSelection` 既有管线并完成最小可行拆分）  
-**Date**: 2026-12-30  
-**Owner**: Principles Disciple  
-**Supersedes**: `SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001-v0.3.md`  
+**Title**: 零嵌入本地相关性原则投递系统（复用 `sessionSelection` 分层管线 + 存量同义词回填 + 控制台常驻钉选）架构与实施规格
+**Status**: Ready for Implementation（v0.4 定稿 — 经 5 阶段 EGM 评审收口，对齐主干 `sessionSelection` 既有管线并完成最小可行拆分）
+**Date**: 2026-12-30
+**Owner**: Principles Disciple
+**Supersedes**: `SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001-v0.3.md`
 **Related**:
 - [SPEC-PD-IDLE-AUDIT-THREE-STATE-001-v0.4.md](./SPEC-PD-IDLE-AUDIT-THREE-STATE-001-v0.4.md)（已合入 `main`：PR #3362）— 离线检查者三态判卷表 `idle_audit_principle_verdicts`（位于 `trajectory.db`）
 - [0027-principle-intervention-evidence-and-delivery-contract.md](../adr/0027-principle-intervention-evidence-and-delivery-contract.md)（`ADR-0027`）— 原则干预取证、可观测回执与投递契约
@@ -190,12 +190,13 @@ export function scorePrinciplesLexically(
      - `backend?: 'decisions' | 'local_llm' | 'local_lexical'`；
      - 当 `backend === 'local_lexical'` 时**无需配置 `model` / `endpoint` / `apiKeyEnv`**，`resolveSessionSelectionFromConfig` 直接返回本地词法打分解析结果，默认 `relevanceThreshold = 0.14`、`passthroughMaxItems = 0`（使 33 条规模下即使未超字符预算也走阈值过滤，而非 passthrough 全量放行）；
      - 新增可选字段 `maxDynamicItems?: number`（正整数，范围 `1..20`，默认 `5`）；
+     - 显式选择本地词法后，以该后端的阈值/配额作为本轮最终准入，不让另一个自适应优先级提供者再加入被排除项；调用方明确的必选原则与用户常驻原则优先保留。
      - 保留现有 `enabled`、`alwaysOnPrincipleIds`、`relevanceThreshold`、`passthroughMaxItems`。
    - 同步更新 `pd-config-validate.ts`、`pd-config-effective.ts` 与 `pd-config-redaction.ts`：任何非法 `backend`、不在 `[0, 1]` 的 `relevanceThreshold`、非法 `maxDynamicItems` 均由 `validatePdConfig` 拒绝加载（fail-closed），热路径安全回退为普通 Native 打包并在 `warnings` 中记录原因。
-2. **多宿主重入幂等与内存短续接状态**：
+2. **多宿主重入幂等与短续接缓存**：
    - 本地打分函数 `scorePrinciplesLexically` 为无状态纯函数，本身支持同一轮多次安全重入。
    - OpenClaw 沿用现网 `(sessionIdentity, runId)` 去重（允许同一用户轮内多步工具调用根据最新 `recentToolNames` 重新打分）；Codex / WorkBuddy 沿用既有 `turnId`。
-   - 内存维护一个有界 `Map<sessionKey, { lastDynamicIds: string[]; continuationDepth: number; lastRunId?: string }>`（上限 128 个会话，LRU 淘汰），按 `(sessionKey, runId)` 避免同一 `runId` 重试重复累加 `continuationDepth`；进程重启后冷启动从空状态重新积累，不引入 `events_*.jsonl` 逆向扫描水合。
+   - 有原生轮次标识时，复用可丢弃的 `.state/session-selection-cache.db`，只缓存宿主、会话、轮次及当前/上一轮激活 ID 和深度，最多 128 个会话。重复轮次读取前一快照，不累加。锁冲突或缓存缺失按冷启动处理，不逆向扫描事件，不保存原始指令。拿到真实当前指令但无消息 ID 时只允许本轮本地评分，不读取或写入续接缓存。
 3. **可观测与审计透明（`ADR-0027`）**：
    - 复用 `ActivePrinciplePromptResult.tieredSelection`（`TieredSelectionReceipt`），新增只读观测字段 `scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical'` 与 `inheritedContinuation?: boolean`，透出至既有事件日志，保持 `PromptSelectionPolicy` 枚举不变。
 
@@ -237,7 +238,7 @@ export function scorePrinciplesLexically(
   - `[Modify]` `packages/principles-core/src/runtime/config/pd-config-effective.ts` — 解析 `'local_lexical'` 默认值（`relevanceThreshold = 0.14`、`passthroughMaxItems = 0`、`maxDynamicItems = 5`）。
   - `[Modify]` `packages/principles-core/src/runtime/config/pd-config-redaction.ts` — 确保新字段在脱敏视图中透明透出（无密钥字段）。
   - `[Modify]` `packages/principles-core/src/runtime/activation/prompt-activation-reader-contract.ts` — `ActivatedPrinciple` 新增可选 `triggerPattern?: string`；`TieredSelectionReceipt` 新增可选 `scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical'` 与 `inheritedContinuation?: boolean`。
-  - `[Create]` `packages/host-runtime/src/local-lexical-principle-scorer.ts` — 实现 `parseTriggerPattern`、`scorePrinciplesLexically`、`DEFAULT_LEXICAL_SCORING_CONFIG`、有界短续接内存状态跟踪（上限 128 会话，按 `(sessionKey, runId)` 幂等）及中英文 2-gram / IDF 绝对归一化打分。
+  - `[Create]` `packages/host-runtime/src/local-lexical-principle-scorer.ts` — 实现 `parseTriggerPattern`、`scorePrinciplesLexically`、`DEFAULT_LEXICAL_SCORING_CONFIG`、有界短续接缓存（上限 128 会话，按宿主、会话与原生轮次幂等）及中英文 2-gram / IDF 绝对归一化打分。
   - `[Modify]` `packages/host-runtime/src/session-selection-config.ts` — `resolveSessionSelectionFromConfig` 支持 `backend === 'local_lexical'`（免 `model`/`endpoint`/`apiKeyEnv` 校验），返回 `backend: 'local_lexical'` 与 `maxDynamicItems`。
   - `[Modify]` `packages/host-runtime/src/active-principle-prompt.ts` — ① `readPromptActivationCandidates` 批量读取 `principles.trigger_pattern` 并 fail-open 挂到 `ActivatedPrinciple`；② `sessionSelection` 分支在 `backend === 'local_lexical'` 时调用 `scorePrinciplesLexically` 并喂入 `selectPromptDirectivesByTier`；保持 `additionalContext` 与 `injectedExpectations`/`injectedExpectationsOverflow` 逻辑零变更。
   - `[Modify]` `packages/host-runtime/src/index.ts` — 导出 `scorePrinciplesLexically`、`parseTriggerPattern`，并将宿主传入的 `recentToolNames` 透传至 `buildActivePrinciplePromptContext`。

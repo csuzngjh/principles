@@ -474,7 +474,11 @@ export async function handleConfigRoute(
       })
       : updateFeatureFlag(workspaceDir, featureName, body.enabled);
     if (!result.ok) {
-      sendError(res, result.statusCode, result.error, result.message);
+      // CodeRabbit #3368: the config layer's refusal carries a recovery
+      // nextAction (e.g. "enable host.workbuddy first") — forward it into the
+      // HTTP body, or the card can only show the refusal, never the way out.
+      sendError(res, result.statusCode, result.error, result.message,
+        result.nextAction !== undefined ? { nextAction: result.nextAction } : undefined);
       return;
     }
     sendSuccess(res, { feature: result.feature, enabled: result.enabled });

@@ -83,7 +83,7 @@ describe('Today reads one moment without taking over the queue', () => {
     expect(screen.queryByText('Proposal first')).toBeNull();
     expect(screen.queryByTestId('today-reflection')).toBeNull();
     expect(screen.queryByText('Original words last')).toBeNull();
-    expect(api.fetchApprovalReview.mock.calls).toEqual([['first']]);
+    expect(api.fetchApprovalReview.mock.calls).toEqual([['first', null]]);
     expect(api.fetchApprovalsGrouped).toHaveBeenCalledTimes(1);
     expect(api.fetchAssistantTurn).not.toHaveBeenCalled();
     expect(api.fetchPainPerceptionConfig).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ describe('Today reads one moment without taking over the queue', () => {
       decisions: [], lastSeenAt: now.toISOString() });
     await renderToday();
     await screen.findByText('Original words last');
-    expect(api.fetchApprovalReview.mock.calls).toEqual([['last']]);
+    expect(api.fetchApprovalReview.mock.calls).toEqual([['last', null]]);
     expect(screen.getByTestId('today-continue')).toBeTruthy();
     fireEvent.click(screen.getByTestId('today-continue'));
     expect(selection()).toMatchObject({ search: '?review=approval%3Alast&from=reflection',
@@ -156,7 +156,7 @@ describe('Today reads one moment without taking over the queue', () => {
       state: { reflectionReview: { approvalId: 'first', artifactId: 'artifact-first', artifactDigest: 'digest-first' },
         source: JSON.stringify(['principle-first', 'codex', 'first', 'pain-first', 'task-first']) },
     });
-    expect(api.fetchApprovalReview.mock.calls).toEqual([['first']]);
+    expect(api.fetchApprovalReview.mock.calls).toEqual([['first', null]]);
     expect(readReviewSession()).toEqual(before);
     expect(rememberReviewAction('defer', 'a:first', ids).session.skippedIds).toEqual(['a:removed', 'a:last', 'a:first']);
     const after = rememberReviewAction('reject', 'a:first', ids).session;

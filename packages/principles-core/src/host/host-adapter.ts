@@ -114,6 +114,8 @@ export interface HostEventContext {
   readonly recentToolNames?: readonly string[];
   /** Host explicitly says this prompt has no bound raw user instruction/turn pair. Never use it for session-scoped remote scoring. */
   readonly transientPromptInput?: true;
+  /** A native current user instruction lacking a message ID. Never publish or persist it. */
+  readonly transientLocalInstruction?: string;
   /** Session start source (e.g. Codex SessionStart.source). */
   readonly source?: string;
   /**

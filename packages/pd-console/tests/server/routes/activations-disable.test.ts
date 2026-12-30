@@ -25,7 +25,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { handleActivationsRoute, disposeActivationsModels } from '../../../src/server/routes/activations.js';
-import { SqliteConnection } from '@principles/core/runtime';
+import { RuntimeStateManager, SqliteConnection } from '@principles/core/runtime';
 
 // ── Test utilities ───────────────────────────────────────────────────────────
 
@@ -322,6 +322,87 @@ describe('Activation disable route', () => {
       });
       expect(res.statusCode).toBe(200);
       expect(parseResponseBody<{ data: { status: string; affectedActivationIds: string[] } }>(res).data).toMatchObject({ status: 'paused', affectedActivationIds: ['act-pause'] });
+    });
+  });
+
+  // ── §9.1 停用中在途任务 — deactivation with an in-flight source task ─────
+
+  describe('POST /api/activations/:id/disable — §9.1 停用中在途任务', () => {
+    function seedLiveActivationWithInFlightTask(): void {
+      const conn = new SqliteConnection({ workspaceDir: tempDir, readonly: false });
+      const db = conn.getDb();
+      const now = '2026-12-29T08:00:00.000Z';
+      // The activation is live while its source task is STILL PENDING — the
+      // worker completes it only AFTER the Owner's disable lands. State and
+      // actual effect must be checked separately: the disable may proceed, and
+      // the late task completion must never resurrect the activation.
+      db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-inflight', 'diagnosis', 'pending', ?, ?)").run(now, now);
+      db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES ('artifact-inflight', 'rule', 'task-inflight', '[]', 'validated', '{}', ?, ?)`).run(now, now);
+      db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at) VALUES ('act-inflight', 'idem-inflight', 'artifact-inflight', 'code_tool_hook', 'code_tool_hook_live_activate', 'impl://rule-inflight', ?, NULL)`).run(now);
+      db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-inflight', 'eligible', 1, ?)`).run(now);
+      conn.close();
+    }
+
+    const disable = async (): Promise<ServerResponse & { _body: string; statusCode: number }> => {
+      const req = createMockRequest('POST', { body: { confirmed: true }, subPath: '/act-inflight/disable' });
+      const res = createMockResponse();
+      await handleActivationsRoute(req, res, tempDir, '/act-inflight/disable');
+      return res;
+    };
+
+    const listActivations = async (): Promise<{ activations: { activationId: string; status?: string }[] }> => {
+      const req = createMockRequest('GET', { subPath: '/' });
+      const res = createMockResponse();
+      await handleActivationsRoute(req, res, tempDir, '/');
+      return parseResponseBody<{ success: boolean; data: { activations: { activationId: string; status?: string }[] } }>(res).data;
+    };
+
+    it('disables while the source task is in flight; the late task completion converges without resurrecting', async () => {
+      seedLiveActivationWithInFlightTask();
+
+      // 1) The disable is NOT blocked by the in-flight source task.
+      const first = await disable();
+      expect(first.statusCode).toBe(200);
+      const firstBody = parseResponseBody<{ success: boolean; data: { activationId: string; status: string } }>(first);
+      expect(firstBody.success).toBe(true);
+      expect(firstBody.data.activationId).toBe('act-inflight');
+
+      // 2) The worker finishes the task AFTER the disable (late convergence)
+      //    through the REAL fenced completion path — lease acquisition mints
+      //    the fence + run, markTaskSucceeded performs the CAS'd
+      //    leased→succeeded transition and closes the run in one transaction.
+      //    A hand-written status UPDATE is not a completion: 'completed' is
+      //    not even a valid task status, and a raw write bypasses the flow
+      //    whose side effects this case exists to watch (CodeRabbit #3368).
+      const stateManager = new RuntimeStateManager({ workspaceDir: tempDir });
+      await stateManager.initialize();
+      try {
+        const leased = await stateManager.acquireLeaseDetailed({
+          taskId: 'task-inflight',
+          owner: 'test-late-completion',
+          runtimeKind: 'pi-ai',
+        });
+        const fence = { taskId: 'task-inflight', owner: 'test-late-completion', leaseGeneration: leased.leaseGeneration };
+        await stateManager.markTaskSucceeded('task-inflight', 'diagnostician://late-completion', fence, leased.runId);
+        // The real flow really ran: the task is terminal-succeeded, not mutated by hand.
+        expect((await stateManager.getTask('task-inflight'))?.status).toBe('succeeded');
+      } finally {
+        await stateManager.close();
+      }
+
+      // 3) State stays terminal: the late completion did not reactivate.
+      expect(await listActivations()).toMatchObject({ activations: [{ activationId: 'act-inflight', status: 'deactivated' }] });
+
+      // 4) A second disable converges to the same terminal state (409 with
+      //    reason + nextAction, never a second mutation).
+      const second = await disable();
+      expect(second.statusCode).toBe(409);
+      const secondBody = parseResponseBody<{ success: boolean; error: string; message: string; nextAction: string }>(second);
+      expect(secondBody.success).toBe(false);
+      expect(secondBody.message).toContain('already inactive');
+      expect(typeof secondBody.nextAction).toBe('string');
+      expect(secondBody.nextAction.length).toBeGreaterThan(0);
+      expect(await listActivations()).toMatchObject({ activations: [{ activationId: 'act-inflight', status: 'deactivated' }] });
     });
   });
 

@@ -356,6 +356,7 @@ async function captureRequest(stage, input, prior = null) {
     registry:CORE_PRINCIPLES.map(({id,layer,name,nameZh,statement,statementZh}) => ({id,layer,name,nameZh,statement,statementZh})),
     priorArtifactId:prior ? prior.artifactId : null,priorSha256:prior ? prior.sha256 : null};
   fs.appendFileSync(file,JSON.stringify(request)+'\n');
+  return request;
 }
 
 // A persisted upstream artifact as this call consumes it: id, content digest
@@ -381,7 +382,8 @@ async function diagnoseRun() {
   // Deterministic failure injection (T5 control): the FIRST diagnose attempt
   // for a matching unit fails; every later attempt succeeds. This is what
   // lets the suite drive the real resume path without any environment flag.
-  await captureRequest('rootcause',state.reason);
+  const fixtureRootRequest = await captureRequest('rootcause',
+    controlMatches(control.evidenceDriftArms, marker, armHint) ? state.reason + ' [synthetic evidence drift]' : state.reason);
   const shouldFail = controlMatches(control.failDiagnoseOnce, marker, armHint)
     && !state.failedDiagnoseTasks.includes(taskId);
   if (shouldFail) {
@@ -458,6 +460,15 @@ async function diagnoseRun() {
 
   const rootCauseRunId = stagePublish(stageTaskIds.rootcause, 'diag_rootcause',
     rootCausePayload(stageTaskIds.rootcause), [], 0);
+  // These are explicitly synthetic transport receipts for testing the real
+  // Lab's read boundary, not evidence of a provider call. Keep first receipt.
+  const digest = (v) => `sha256:${createHash('sha256').update(JSON.stringify(v),'utf8').digest('hex')}`;
+  const rendered = JSON.parse(fixtureRootRequest.message);
+  const shared = { diagnosisTarget: rendered.diagnosisTarget, conversationWindow: rendered.conversationWindow, sourceRefs: rendered.sourceRefs };
+  db.prepare('UPDATE runs SET input_payload = ? WHERE run_id = ? AND input_payload IS NULL').run(JSON.stringify({
+    timePointProjectionDigest: digest(shared), sharedEvidenceDigest: digest(shared),
+    finalRequestDigest: digest(fixtureRootRequest),
+  }), rootCauseRunId);
   const rootCauseArtifactId = `pi-art-${stageTaskIds.rootcause}-${rootCauseRunId}`;
   // The distiller call consumes the PERSISTED root-cause artifact: it is
   // captured once that artifact exists and is bound to its id + digest.

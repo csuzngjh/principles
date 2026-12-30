@@ -70,6 +70,23 @@ afterAll(() => {
 const EVENT = 'sess-past';
 const buildTo = (name, eventSession = EVENT) => buildTimePointDatabase({ source: sourceDb, target: path.join(tmpRoot, name), cutoff: CUTOFF, eventSession });
 const built = (name) => path.join(tmpRoot, name);
+
+it('rebuilds runs before tasks but refuses an orphan after cutoff filtering', () => {
+  const source = built('runs-before-tasks.db');
+  const db = new Database(source);
+  try {
+    db.exec(`CREATE TABLE runs(task_id TEXT REFERENCES tasks(task_id), created_at TEXT);
+      CREATE TABLE tasks(task_id TEXT PRIMARY KEY, created_at TEXT);
+      INSERT INTO tasks VALUES ('t','2025-12-01T00:00:00Z');
+      INSERT INTO runs VALUES ('t','2025-12-02T00:00:00Z');`);
+    const rebuild = target => buildTimePointDatabase({source, target, cutoff:CUTOFF, eventSession:null});
+    expect(rebuild(built('valid-links.db')).kept).toBe(2);
+    db.exec("UPDATE tasks SET created_at='2026-02-01T00:00:00Z'");
+    const target = built('invalid-links.db');
+    expect(() => rebuild(target)).toThrow(/FOREIGN KEY/);
+    expect(fs.existsSync(target)).toBe(false);
+  } finally { db.close(); }
+});
 const table = (dbFile, sql) => {
   const db = new Database(dbFile, { readonly: true });
   try { return db.prepare(sql).all(); } finally { db.close(); }

@@ -1,9 +1,11 @@
+import type { TargetAddress } from "./utils/console-target.js";
 /**
  * Pain Perception, Ingestion Flow Status, and Pain Inbox Console UI API client
  * extracted from `ui/api.ts` (PRI-1359 P2-5).
  */
 import type { ApiResponse } from '../types.js';
 import { isPlainRecord, request } from './api-client.js';
+import type { ItemSource } from './utils/console-target.js';
 
 // ── Pain Perception, Flow Status & Pain Inbox APIs (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R1–R3) ──
 
@@ -119,6 +121,12 @@ export interface IngestionFlowStatusData {
 
 export interface PainInboxItemData {
   readonly itemId: string;
+  /**
+   * The workspace this signal is a record of — stamped by the all-hosts read
+   * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.2), so the row's own action
+   * names that workspace. Absent from what one workspace answers on its own.
+   */
+  readonly workspace?: ItemSource | null;
   readonly source: string;
   readonly hostKind: PainInboxHostKind;
   readonly signalKind: string;
@@ -351,7 +359,8 @@ function parseFlowMetrics(raw: unknown): IngestionFlowMetricsData | null {
   } as IngestionFlowMetricsData;
 }
 
-function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
+/** The flow status of ONE workspace — also the per-workspace validator of the Today rail's reads. */
+export function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
   if (!isPlainRecord(raw)) return null;
   if (
     typeof raw.generatedAt !== 'string' ||
@@ -382,7 +391,8 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
 }
 
 
-function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
+/** One inbox signal — also the per-row validator of the all-hosts inbox read. */
+export function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   if (!isPlainRecord(raw)) return null;
   if (
     typeof raw.id !== 'string' ||
@@ -416,7 +426,8 @@ function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   };
 }
 
-function parsePainInboxList(raw: unknown): PainInboxListData | null {
+/** The inbox of ONE workspace — also the per-workspace validator of the all-hosts inbox read. */
+export function parsePainInboxList(raw: unknown): PainInboxListData | null {
   if (!isPlainRecord(raw) || !Array.isArray(raw.items)) return null;
   const items: PainInboxItemData[] = [];
   for (const entry of raw.items) {
@@ -477,29 +488,28 @@ export async function fetchPainInbox(
   return request<PainInboxListData>(`/api/pain-inbox${qs}`, undefined, parsePainInboxList);
 }
 
-export async function snoozePainInboxItem(itemId: string, preset: PainInboxSnoozePreset): Promise<ApiResponse<PainInboxSnoozeResult>> {
+export async function snoozePainInboxItem(itemId: string, preset: PainInboxSnoozePreset, target?: TargetAddress | null): Promise<ApiResponse<PainInboxSnoozeResult>> {
   return request(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/snooze`,
-    { method: 'POST', body: JSON.stringify({ preset }) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify({ preset }) },
     (raw) => parseSnoozeResult(raw, 'snooze'),
   );
 }
 
-export async function unsnoozePainInboxItem(itemId: string): Promise<ApiResponse<PainInboxSnoozeResult>> {
+export async function unsnoozePainInboxItem(itemId: string, target?: TargetAddress | null): Promise<ApiResponse<PainInboxSnoozeResult>> {
   return request(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/unsnooze`,
-    { method: 'POST' },
+    { target: target ?? undefined, method: 'POST' },
     (raw) => parseSnoozeResult(raw, 'unsnooze'),
   );
 }
 
 export async function approvePainInboxItem(
   itemId: string,
-  opts?: { readonly ownerNote?: string; readonly acknowledgeOnly?: boolean },
-): Promise<ApiResponse<PainInboxApproveResultData>> {
+  opts?: { readonly ownerNote?: string; readonly acknowledgeOnly?: boolean }, target?: TargetAddress | null): Promise<ApiResponse<PainInboxApproveResultData>> {
   return request<PainInboxApproveResultData>(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/approve`,
-    { method: 'POST', body: JSON.stringify(opts ?? {}) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify(opts ?? {}) },
     (raw) => {
       if (!isPlainRecord(raw) || typeof raw.ok !== 'boolean' || typeof raw.disposition !== 'string') return null;
       return {
@@ -514,11 +524,10 @@ export async function approvePainInboxItem(
 
 export async function dismissPainInboxItem(
   itemId: string,
-  reason?: string,
-): Promise<ApiResponse<PainInboxDismissResultData>> {
+  reason?: string, target?: TargetAddress | null): Promise<ApiResponse<PainInboxDismissResultData>> {
   return request<PainInboxDismissResultData>(
     `/api/pain-inbox/${encodeURIComponent(itemId)}/dismiss`,
-    { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
+    { target: target ?? undefined, method: 'POST', body: JSON.stringify(reason ? { reason } : {}) },
     (raw) => {
       if (!isPlainRecord(raw) || typeof raw.ok !== 'boolean' || typeof raw.disposition !== 'string') return null;
       return { ok: raw.ok, disposition: raw.disposition };

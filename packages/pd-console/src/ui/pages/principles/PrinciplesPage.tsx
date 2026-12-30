@@ -10,9 +10,6 @@ import {
   fetchPrinciples,
   fetchApprovalsGrouped,
   fetchOwnerDecisionLibrary,
-  fetchAlwaysOnPins,
-  setPrincipleAlwaysOnPin,
-  subscribeAlwaysOnPinsChanged,
 } from "../../api.js";
 import type {
   ApprovalGroup,
@@ -21,7 +18,15 @@ import type {
   ApprovalsGroupedData,
   OwnerDecisionLibraryData,
 } from "../../api.js";
+import { validateOwnerDecisionLibrary } from "../../utils/validators.js";
+import { validatePrincipleListItem } from "../../utils/validators/principles.js";
+import type { ItemSource, MergedSource } from "../../utils/console-target.js";
+import { useConsoleTargetState } from "../../utils/console-target-store.js";
+import { readScoped, readTargets, useReadScopeKey, useWorkspaceStamp, type StampedRow } from "../../utils/scope-read.js";
+import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
+import { SourceChip } from "../../components/scope/source-chip.js";
 import { splitReadingTitleBody, truncateByCodePoints } from "../../utils/reading-layout.js";
+import { useAlwaysOnPins } from "./useAlwaysOnPins.js";
 import { PrinciplesViewNav } from "./PrinciplesViewNav.js";
 
 // ── Status types for the review page ────────────────────────────────────────
@@ -29,6 +34,11 @@ type ReviewStatus = "pending" | "candidate" | "approved" | "rejected" | "parked"
 
 // ── Merged principle + approval data ────────────────────────────────────────
 interface PrincipleCard {
+  /** Route key: the principle id, preceded by its workspace when there is more than one. */
+  key: string;
+  /** `''` on a single-workspace instance; else the workspace the principle is a record of. */
+  ref: string;
+  source: ItemSource | null;
   principleId: string;
   title: string;
   searchText: string;
@@ -41,6 +51,37 @@ interface PrincipleCard {
   runtimeDeactivated?: boolean;
   updatedAt: string;
   createdAt: string;
+}
+
+function RowPin({ card, refreshVersion }: { card: PrincipleCard; refreshVersion: number }) {
+  const { t } = useTranslation();
+  const { pinReady, pinnedIds, pinBusy, togglePin } = useAlwaysOnPins(refreshVersion, card.source);
+  return (
+    <button
+      type="button"
+      aria-pressed={pinReady ? pinnedIds.has(card.principleId) : undefined}
+      aria-label={t("principles.alwaysOnPinToggleAria", { title: card.title })}
+      data-testid={`principle-always-on-toggle-${card.principleId}`}
+      disabled={!pinReady || pinBusy}
+      onClick={(e) => {
+        e.stopPropagation();
+        void togglePin(card.principleId).catch((err) => {
+            toast.error(t("principles.alwaysOnPinFailed", { reason: err instanceof Error ? err.message : String(err) }));
+          });
+      }}
+      className={
+        "relative z-10 shrink-0 rounded-[3px] border px-2 py-0.5 text-caption transition-colors " +
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov disabled:opacity-50 " +
+        (pinnedIds.has(card.principleId)
+          ? "border-gov bg-gov text-paper"
+          : "border-line bg-surface text-ink-3 hover:border-line-2 hover:text-ink")
+      }
+    >
+      {!pinReady ? t("principles.alwaysOnUnknown") : pinnedIds.has(card.principleId)
+        ? t("principles.alwaysOnPin")
+        : t("principles.alwaysOnUnpin")}
+    </button>
+  );
 }
 
 // ── Map principle status to review status ───────────────────────────────────
@@ -140,12 +181,34 @@ function validateApprovalsGrouped(data: unknown): ApprovalsGroupedData | null {
   return data as unknown as ApprovalsGroupedData;
 }
 
+const refOf = (source: ItemSource | null): string => source?.workspaceRef ?? "";
+
+/** A count per category as the merged read sums it — only the entries that really are numbers. */
+function countMap(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const counts: Record<string, number> = {};
+  for (const [name, count] of Object.entries(value)) if (typeof count === "number") counts[name] = count;
+  return counts;
+}
+
 // ── Component ───────────────────────────────────────────────────────────────
 export function PrinciplesPage() {
   const { t } = useTranslation("pages");
+  const { catalog } = useConsoleTargetState();
+  // The library is the SCOPE's catalog. Its reader pane views one workspace
+  // (the link names it) — that does not narrow the catalog, so the reads
+  // below are `across` and follow the scope's own workspaces alone.
+  const scopeKey = useReadScopeKey(true);
+  // The workspace the reader pane views — the card of the principle there is the open one.
+  const viewedRef = refOf(useWorkspaceStamp());
 
-  const [principles, setPrinciples] = useState<PrincipleListItem[]>([]);
-  const [approvalGroups, setApprovalGroups] = useState<ApprovalGroup[]>([]);
+  const [rows, setRows] = useState<readonly StampedRow<PrincipleListItem>[]>([]);
+  // Each workspace's own approval groups (by principle) and decision library:
+  // a principle is judged inside the workspace that holds it.
+  const [approvalGroupsByWorkspace, setApprovalGroupsByWorkspace] = useState<ReadonlyMap<string, ReadonlyMap<string, ApprovalGroup>>>(new Map());
+  const [decisionsOf, setDecisionsOf] = useState<ReadonlyMap<string, OwnerDecisionLibraryData>>(new Map());
+  // What the reads could not see across the scope (all-hosts scope only).
+  const [unread, setUnread] = useState<{ failed: readonly MergedSource<unknown>[]; read: { ok: number; total: number } | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -181,66 +244,13 @@ export function PrinciplesPage() {
   const filterMode = searchParams.get('mode') === 'actionable' ? 'actionable' : 'all';
   const setFilterMode = (value: 'actionable' | 'all') => updateQuery('mode', value);
   const [categories, setCategories] = useState<Record<string, number> | undefined>();
-  // Owner Decision Experience v1: backend semantic titles + decision states
-  // (display-only — the page never re-derives decision qualification).
-  const [ownerDecisionLibrary, setOwnerDecisionLibrary] = useState<OwnerDecisionLibraryData | null>(null);
   // PRI-956 (F15, D3): runtime status cannot be confirmed when set
   const [revocationUnavailable, setRevocationUnavailable] = useState<string | null>(null);
-  // SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3: always-on pin state (fail-open on read error)
-  const [pinnedIds, setPinnedIds] = useState<Set<string>>(() => new Set());
-  const [pinSoftLimit, setPinSoftLimit] = useState(8);
-  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
-
   const requestEpoch = useRef(0);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const refreshCatalog = useCallback(() => setRefreshVersion((version) => version + 1), []);
 
-  useEffect(() => {
-    let cancelled = false;
-    void fetchAlwaysOnPins()
-      .then((res) => {
-        if (cancelled || !res.success || !res.data) return;
-        setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
-        setPinSoftLimit(res.data.softLimit);
-      })
-      .catch(() => {
-        // fail-open: never block principle list display if always-on pins cannot load
-      });
-    const unsubscribe = subscribeAlwaysOnPinsChanged(({ alwaysOnPrincipleIds, softLimit }) => {
-      if (cancelled) return;
-      setPinnedIds(new Set(alwaysOnPrincipleIds));
-      setPinSoftLimit(softLimit);
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [refreshVersion]);
-
-  const handleToggleAlwaysOn = useCallback(async (principleId: string) => {
-    if (pinBusyId !== null) return;
-    const nextPinned = !pinnedIds.has(principleId);
-    setPinBusyId(principleId);
-    try {
-      const res = await setPrincipleAlwaysOnPin(principleId, nextPinned);
-      if (!res.success) {
-        toast.error(t("principles.alwaysOnPinFailed", { reason: res.error }));
-        return;
-      }
-      if (!res.data) {
-        toast.error(t("principles.alwaysOnPinFailed", { reason: "" }));
-        return;
-      }
-      setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
-      setPinSoftLimit(res.data.softLimit);
-    } catch (err) {
-      toast.error(t("principles.alwaysOnPinFailed", {
-        reason: err instanceof Error ? err.message : String(err),
-      }));
-    } finally {
-      setPinBusyId(null);
-    }
-  }, [pinBusyId, pinnedIds, t]);
+  const { pinnedIds, pinSoftLimit } = useAlwaysOnPins(refreshVersion);
 
   // Fetch data
   const loadData = useCallback(async () => {
@@ -248,33 +258,53 @@ export function PrinciplesPage() {
     setLoading(true);
     setError(null);
     try {
-      const [pResult, aResult, dResult] = await Promise.all([
-        fetchPrinciples(filterMode),
-        fetchApprovalsGrouped(),
-        fetchOwnerDecisionLibrary(),
+      // Across the scope in the all-hosts scope — every principle stamped with
+      // the workspace it is a record of — else the one workspace's own answers
+      // through the route's own fetchers. Approvals and the decision library
+      // are read per workspace: a principle is judged inside its own.
+      const [pRead, aRead, dReads] = await Promise.all([
+        readScoped<PrinciplesListData, PrincipleListItem>(`/api/principles?filter=${filterMode}`, validatePrinciplesData,
+          { list: { field: "principles", validateItem: validatePrincipleListItem }, one: () => fetchPrinciples(filterMode), across: true }),
+        readScoped<ApprovalsGroupedData>("/api/approvals/grouped", validateApprovalsGrouped, { one: fetchApprovalsGrouped, across: true }),
+        readTargets<OwnerDecisionLibraryData>("/api/principles/owner-decision-library", validateOwnerDecisionLibrary, { one: fetchOwnerDecisionLibrary, across: true }),
       ]);
 
       if (epoch !== requestEpoch.current) return;
-      setOwnerDecisionLibrary(dResult.success && dResult.data ? dResult.data : null);
 
-      if (!pResult.success) {
-        setError(pResult.error ?? "Failed to load principles");
+      if (pRead.failure !== null) {
+        setError(pRead.failure.message ?? "Failed to load principles");
         return;
       }
-
-      const pData = validatePrinciplesData(pResult.data);
-      if (!pData) {
-        setError("Invalid principles data received");
-        return;
+      setRows(pRead.rows);
+      setApprovalGroupsByWorkspace(new Map(aRead.answered.map((answer) => [refOf(answer.source), new Map(answer.data.groups.map((g) => [g.principleId, g]))])));
+      setDecisionsOf(new Map(dReads.flatMap((read): [string, OwnerDecisionLibraryData][] => (read.status === "ok" && read.data !== null ? [[read.target?.workspaceRef ?? "", read.data]] : []))));
+      // A workspace that did not answer one of the reads is named — never
+      // counted as empty, and the notice counts workspaces, not only the
+      // merged lists: a workspace whose decision library alone was not read
+      // did not answer either.
+      const failures = new Map<string, MergedSource<unknown>>();
+      const note = (source: MergedSource<unknown>): void => { if (!failures.has(source.workspaceRef)) failures.set(source.workspaceRef, source); };
+      const covered = new Set([...pRead.answered, ...aRead.answered].map((answer) => refOf(answer.source)));
+      for (const source of [...pRead.failed, ...aRead.failed]) { covered.add(source.workspaceRef); note(source); }
+      for (const read of dReads) {
+        const target = read.target;
+        if (target === null) continue;
+        covered.add(target.workspaceRef);
+        if (read.status === "ok") continue;
+        note({ workspaceRef: target.workspaceRef, bindingRevision: target.bindingRevision, workspaceName: target.name, workspaceHostKinds: [...target.hostKinds],
+          status: read.status === "timeout" ? "timeout" : "error", at: read.at ?? "", durationMs: 0, reason: read.error ?? "unread", message: null, nextAction: read.nextAction ?? null, data: null });
       }
-      setPrinciples(pData.principles);
-      // PRI-330: Store categories for UI display
-      setCategories(pData.categories);
-      // PRI-956 (F15, D3): propagate revocation check unavailability
-      setRevocationUnavailable(pData.revocationCheckUnavailable ?? null);
+      const failed = [...failures.values()];
+      const total = covered.size;
+      setUnread(failed.length === 0 ? null : { failed, read: { ok: total - failed.length, total } });
 
-      const aData = aResult.success ? validateApprovalsGrouped(aResult.data) : null;
-      setApprovalGroups(aData?.groups ?? []);
+      // PRI-330: Store categories for UI display — the merge's own sums across the scope.
+      setCategories(countMap(pRead.counts.categories) ?? pRead.answered[0]?.data.categories);
+      // PRI-956 (F15, D3): propagate revocation check unavailability, each workspace's own
+      setRevocationUnavailable(pRead.answered.flatMap((answer): string[] => {
+        const reason = answer.data.revocationCheckUnavailable;
+        return reason ? [answer.source === null ? reason : `${answer.source.workspaceName}: ${reason}`] : [];
+      }).join("; ") || null);
     } catch (err) {
       if (epoch !== requestEpoch.current) return;
       setError(err instanceof Error ? err.message : "Unknown error");
@@ -286,21 +316,19 @@ export function PrinciplesPage() {
   useEffect(() => {
     void loadData();
     return () => { requestEpoch.current++; };
-  }, [loadData, refreshVersion]);
+  }, [loadData, refreshVersion, scopeKey]);
 
-  // Build approval lookup
-  const approvalByPrinciple = new Map<string, ApprovalGroup>();
-  for (const g of approvalGroups) {
-    approvalByPrinciple.set(g.principleId, g);
-  }
-
-  // Merge principle + approval data into cards
-  const cards: PrincipleCard[] = principles.map((p) => {
-    const ag = approvalByPrinciple.get(p.id);
+  // One entry per principle record, stamped with the workspace it is a record
+  // of — approvals and decision states paired inside its own workspace, where
+  // the same id means the same principle.
+  const principles: readonly StampedRow<PrincipleListItem>[] = rows;
+  const cards: PrincipleCard[] = principles.map(({ row: p, source }) => {
+    const ref = refOf(source);
+    const ag = approvalGroupsByWorkspace.get(ref)?.get(p.id);
     // Owner Decision Experience v1 (SPEC §10/§11.2): the card title comes
     // from the backend Semantic Selector; when no readable principle exists
     // the card shows a NEUTRAL placeholder — original material stays available in the reader.
-    const decision = ownerDecisionLibrary?.entries[p.id];
+    const decision = decisionsOf.get(ref)?.entries[p.id];
     const semanticTitle = decision?.learnedPrinciple.status === 'known' ? decision.learnedPrinciple.text : undefined;
 
     // PRI-332: Determine display title with bounded fallback for unreadable titles
@@ -316,6 +344,9 @@ export function PrinciplesPage() {
     }
 
     return {
+      key: source === null ? p.id : `${ref}.${p.id}`,
+      ref,
+      source,
       principleId: p.id,
       title: splitReadingTitleBody(displayTitle).title,
       searchText: semanticTitle ?? rawTitle,
@@ -327,6 +358,8 @@ export function PrinciplesPage() {
       createdAt: p.createdAt,
     };
   });
+  // The card open in the reader: the principle of that id in the workspace the reader views.
+  const isSelected = (card: PrincipleCard): boolean => card.principleId === selectedId && card.ref === viewedRef;
 
   // Filter + sort
   const filtered = cards
@@ -377,6 +410,12 @@ export function PrinciplesPage() {
       {revocationUnavailable && (
         <div className="mb-4 p-3 bg-amber-50 border border-amber-300 rounded-[var(--radius-md)] text-sm text-amber-800">
           {t("principles.revocationStatusUnknown")}
+        </div>
+      )}
+      {/* What could not be read across the scope, before anything counted over it. */}
+      {unread !== null && (
+        <div className="mb-4">
+          <ReadScopeNotice failed={unread.failed} read={unread.read} onRetry={() => { void loadData(); }} catalog={catalog} />
         </div>
       )}
       {pinnedIds.size > pinSoftLimit && (
@@ -530,7 +569,8 @@ export function PrinciplesPage() {
         </div>
       )}
 
-      {!loading && !error && filtered.length === 0 && principles.length === 0 && (() => {
+      {/* A workspace that did not answer is named above — not counted as holding nothing. */}
+      {!loading && !error && unread === null && filtered.length === 0 && principles.length === 0 && (() => {
         const hasHiddenCategories =
           filterMode === 'actionable' &&
           categories !== undefined &&
@@ -597,10 +637,12 @@ export function PrinciplesPage() {
           <span className="absolute left-[12.5px] top-3 bottom-3 w-px bg-line" aria-hidden="true" />
           {filtered.map((card) => {
             const decision = GOV_DECISION[card.status];
+            // The reader opens this principle in this workspace: the link says which.
+            const detailSearch = card.source === null ? searchParams.toString() : `${searchParams.toString()}${searchParams.toString() ? "&" : ""}workspaceRef=${encodeURIComponent(card.ref)}`;
             return (
               <article
-                key={card.principleId}
-                data-selected={card.principleId === selectedId ? '' : undefined}
+                key={card.key}
+                data-selected={isSelected(card) ? '' : undefined}
                 className={
                   "relative bg-panel border border-line rounded-[var(--radius-md)] px-4 py-2 " +
                   "border-l-[3px] " +
@@ -620,40 +662,21 @@ export function PrinciplesPage() {
                 />
                 {/* One row shows the principle and the decision state. The reader owns the details. */}
                 <div className="flex min-w-0 items-center gap-3">
+                  {card.source !== null && <SourceChip source={card.source} className="shrink-0" />}
                   <h3 className="min-w-0 flex-1 truncate text-body font-medium leading-6 text-ink">
                     <Link
                       className="rounded-sm after:absolute after:inset-0 after:content-[''] hover:text-gov focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov"
-                      to={{ pathname: `/principles/${encodeURIComponent(card.principleId)}`, search: searchParams.toString() }}
-                      aria-current={card.principleId === selectedId ? 'page' : undefined}
+                      to={{ pathname: `/principles/${encodeURIComponent(card.principleId)}`, search: detailSearch }}
+                      aria-current={isSelected(card) ? 'page' : undefined}
                     >
                       {card.title}
                     </Link>
                   </h3>
                   {card.status === "approved" && card.runtimeDeactivated !== true && (
-                    <button
-                      type="button"
-                      aria-pressed={pinnedIds.has(card.principleId)}
-                      aria-label={t("principles.alwaysOnPinToggleAria", { title: card.title })}
-                      data-testid={`principle-always-on-toggle-${card.principleId}`}
-                      disabled={pinBusyId === card.principleId}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleToggleAlwaysOn(card.principleId);
-                      }}
-                      className={
-                        "relative z-10 shrink-0 rounded-[3px] border px-2 py-0.5 text-caption transition-colors " +
-                        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov disabled:opacity-50 " +
-                        (pinnedIds.has(card.principleId)
-                          ? "border-gov bg-gov text-paper"
-                          : "border-line bg-surface text-ink-3 hover:border-line-2 hover:text-ink")
-                      }
-                    >
-                      {pinnedIds.has(card.principleId)
-                        ? t("principles.alwaysOnPin")
-                        : t("principles.alwaysOnUnpin")}
-                    </button>
+                    <RowPin card={card} refreshVersion={refreshVersion} />
                   )}
-                  {card.decisionState === suppressedDecisionState?.state
+                  {/* Only a card IN the dominant state goes unbadged — a card with no decision state is not in any. */}
+                  {suppressedDecisionState !== null && card.decisionState === suppressedDecisionState.state
                     ? null
                     : <span className={`shrink-0 rounded-[3px] border px-2 py-0.5 text-caption ${STATUS_TEXT[card.status]}`}>{card.decisionState !== undefined ? t(`principles.ownerDecision.state.${card.decisionState}`, { defaultValue: card.decisionState }) : t(decision.labelKey)}</span>}
                 </div>

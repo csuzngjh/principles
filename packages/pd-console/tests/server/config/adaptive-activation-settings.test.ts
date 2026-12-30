@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
-import { SqliteActivationStateStore, SqliteConnection, getDefaultPdConfig } from '@principles/core/runtime';
+import { pdProviderCredentials, SqliteActivationStateStore, SqliteConnection, getDefaultPdConfig } from '@principles/core/runtime';
 import {
   loadPdConfig,
   updateAdaptiveActivationSettings,
@@ -132,6 +132,9 @@ describe('updateAdaptiveActivationSettings', () => {
   });
 
   it('enables the existing Codex flag only when a complete section exists', () => {
+    // An installed personal classifier can satisfy discovery without a section.
+    // Exercise the missing-service case independently of the machine's providers.
+    vi.spyOn(pdProviderCredentials, 'resolve').mockReturnValue({value:null,source:'none'});
     const workspace = makeWorkspace('enable-guard');
     writeConfig(workspace);
     const refused = updateAdaptiveActivationSettings(workspace, { enabled: true });

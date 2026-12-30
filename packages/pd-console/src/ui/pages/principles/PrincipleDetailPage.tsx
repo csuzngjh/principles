@@ -1,3 +1,4 @@
+import { useAlwaysOnPins } from './useAlwaysOnPins.js';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useNavigate, useLocation, useOutletContext, Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -18,9 +19,6 @@ import {
   fetchEvidenceAudit,
   fetchOwnerDecisionView,
   disableActivation,
-  fetchAlwaysOnPins,
-  setPrincipleAlwaysOnPin,
-  subscribeAlwaysOnPinsChanged,
 } from "../../api.js";
 import { ApprovalSubjectReading } from "../focus/ApprovalSubjectReading.js";
 import type { PrincipleReceiptsData, EvidenceAuditData } from "../../api.js";
@@ -305,58 +303,18 @@ export function PrincipleDetailPage() {
   // Evidence ID copy state (Wave 6: stop showing raw UUIDs as primary content)
   const [evidenceCopied, setEvidenceCopied] = useState(false);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
-  // SPEC-PD-EVOLUTIONARY-PRINCIPLE-DELIVERY-001 §6.3: always-on pin state (fail-open on read error)
-  const [pinnedIds, setPinnedIds] = useState<Set<string>>(() => new Set());
-  const [pinSoftLimit, setPinSoftLimit] = useState(8);
-  const [pinBusy, setPinBusy] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    void fetchAlwaysOnPins()
-      .then((res) => {
-        if (cancelled || !res.success || !res.data) return;
-        setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
-        setPinSoftLimit(res.data.softLimit);
-      })
-      .catch(() => {
-        // fail-open: never block detail view if always-on pins cannot load
-      });
-    const unsubscribe = subscribeAlwaysOnPinsChanged(({ alwaysOnPrincipleIds, softLimit }) => {
-      if (cancelled) return;
-      setPinnedIds(new Set(alwaysOnPrincipleIds));
-      setPinSoftLimit(softLimit);
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [id]);
-
-  const handleToggleAlwaysOn = useCallback(async () => {
-    if (!id || pinBusy) return;
-    const nextPinned = !pinnedIds.has(id);
-    setPinBusy(true);
+  const { pinnedIds, pinSoftLimit, pinBusy, pinReady, togglePin } = useAlwaysOnPins(id);
+  const handleToggleAlwaysOn = async () => {
+    if (!id) return;
     try {
-      const res = await setPrincipleAlwaysOnPin(id, nextPinned);
-      if (!res.success) {
-        toast.error(t("principles.alwaysOnPinFailed", { reason: res.error }));
-        return;
-      }
-      if (!res.data) {
-        toast.error(t("principles.alwaysOnPinFailed", { reason: "" }));
-        return;
-      }
-      setPinnedIds(new Set(res.data.alwaysOnPrincipleIds));
-      setPinSoftLimit(res.data.softLimit);
-      refreshCatalog?.();
+      if (await togglePin(id)) refreshCatalog?.();
     } catch (err) {
       toast.error(t("principles.alwaysOnPinFailed", {
         reason: err instanceof Error ? err.message : String(err),
       }));
-    } finally {
-      setPinBusy(false);
     }
-  }, [id, pinBusy, pinnedIds, refreshCatalog, t]);
+  };
 
   // Fetch data
   const loadData = useCallback(async () => {
@@ -636,13 +594,13 @@ export function PrincipleDetailPage() {
             type="button"
             variant={pinnedIds.has(principle.id) ? "default" : "outline"}
             size="sm"
-            aria-pressed={pinnedIds.has(principle.id)}
+            aria-pressed={pinReady ? pinnedIds.has(principle.id) : undefined}
             aria-label={t("principles.alwaysOnPinToggleAria", { title: headlineLayout.title })}
-            disabled={pinBusy}
+            disabled={!pinReady || pinBusy}
             data-testid="principle-detail-always-on-toggle"
             onClick={() => { void handleToggleAlwaysOn(); }}
           >
-            {pinnedIds.has(principle.id)
+            {!pinReady ? t("principles.alwaysOnUnknown") : pinnedIds.has(principle.id)
               ? t("principles.alwaysOnPin")
               : t("principles.alwaysOnUnpin")}
           </Button>

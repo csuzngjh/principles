@@ -88,7 +88,10 @@ export const SIZE_BUDGETS = {
     // Same-machine forensics measured origin/main 918,035 and this PR 928,067
     // (+10,032 output bytes; production 107,126 -> 108,251, +1,125), with zero
     // node_modules input changes. The +10% max follows the precedent above.
-    development: { baseline: 928067, max: 1020874 },
+    // #3370 CI 52642275056 measured 1,022,856 with inline source maps
+    // after the observation scope and trajectory changes. Keep production
+    // limits and the dependency checks unchanged.
+    development: { baseline: 1022856, max: 1125142 },
   },
 };
 

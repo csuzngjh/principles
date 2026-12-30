@@ -288,7 +288,7 @@ describe('ActivationPage — global pause belongs to the workspace', () => {
     await waitFor(() => expect(mockFetchAllActivations).toHaveBeenCalledTimes(2));
     expect(releaseRuleCodePause).toHaveBeenCalledExactlyOnceWith('current', expect.objectContaining({
       expectedVersion: 3, reasonCode: 'owner_releases_global_latch', idempotencyKey: expect.stringMatching(/^release-/),
-    }));
+    }), null);
     await screen.findByTestId('activation-card-act-1');
     expect(screen.queryByTestId('activation-release-global')).toBeNull();
     expect(ruleCodeDecision).not.toHaveBeenCalled();

@@ -584,7 +584,7 @@ export function createProductionHostRuntime(
         ?? resolveSessionSelectionFromConfig(event.context.workspaceDir, loadedPromptConfig.effective.config);
       let adaptivePriority: Awaited<ReturnType<NonNullable<typeof options.adaptivePriorityProvider>>>;
       let skippedPriority: typeof adaptivePriority;
-      if (options.adaptivePriorityProvider) {
+      if (options.adaptivePriorityProvider && effectiveSessionSelection?.backend !== 'local_lexical') {
         try {
           adaptivePriority = await options.adaptivePriorityProvider(event);
           if (adaptivePriority && (typeof adaptivePriority.artifactId !== 'string' || !adaptivePriority.artifactId.trim()
@@ -622,11 +622,16 @@ export function createProductionHostRuntime(
         ...(effectiveSessionSelection ? {
           sessionSelection: {
             ...effectiveSessionSelection,
+            hostKind: options.hostKind,
             ...(options.sessionSelectionDeadlineAt !== undefined ? { outerDeadlineAt: Math.min(options.sessionSelectionDeadlineAt, options.sessionSelection?.outerDeadlineAt ?? Infinity) } : {}),
             sessionId: event.context.sessionId,
             ...(event.context.recentToolNames !== undefined ? { recentToolNames: event.context.recentToolNames } : {}),
             ...(event.context.transientPromptInput === true || (options.hostKind === 'workbuddy' && !event.context.turnId)
-              ? { transientInput: true as const }
+              ? { transientInput: true as const,
+                  ...(effectiveSessionSelection.backend === 'local_lexical' && options.hostKind === 'openclaw'
+                    && typeof event.context.transientLocalInstruction === 'string'
+                    ? { currentInstruction: event.context.transientLocalInstruction } : {}),
+                }
               : {
                 ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
                 ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),

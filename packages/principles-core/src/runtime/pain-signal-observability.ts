@@ -27,7 +27,7 @@ import { sanitizeString } from './evidence-sanitizer.js';
 import { DEFAULT_PAIN_SCORE } from './pain-severity.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from './trajectory-schema.js';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from './forward-evidence.js';
-import { forwardObservationScopeAuthorized } from './forward-observation-scope.js';
+import { forwardObservationScopeAuthorized, inspectForwardObservationAuthorization } from './forward-observation-scope.js';
 
 export interface PainSignalObservabilityResult {
   eventLogPath?: string;
@@ -292,9 +292,13 @@ export function restoreOriginalMcpPainProjection(input: {
             && Reflect.get(existing, 'text') === originalDisplay
             && Reflect.get(existing, 'created_at') === input.createdAt ? 'present' : 'conflict';
         }
-        // The normal writer also claims first-writer provenance for a forward
-        // pilot. Do not preempt that broader writer from this repair path.
-        if (input.sessionId !== null && forwardObservationScopeAuthorized(input.workspaceDir, 'codex')) return 'deferred';
+        // The normal writer also claims first-writer provenance for an explicit
+        // forward pilot. Do not preempt that broader writer from this repair path,
+        // while keeping single-owner local default workspaces restorable.
+        if (input.sessionId !== null) {
+          const auth = inspectForwardObservationAuthorization(input.workspaceDir, 'codex');
+          if (auth.ok && (auth.mode === 'real_pilot' || auth.mode === 'synthetic_fixture')) return 'deferred';
+        }
         writeTrajectorySession(db, {
           sessionId: input.sessionId ?? 'cli', timestamp: input.createdAt, preserveExisting: true,
         });

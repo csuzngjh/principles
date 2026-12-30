@@ -99,6 +99,18 @@ export interface PainDetectedData {
   /** Step 3: deterministic timestamp of the reviewed tool call or host response. */
   decisionBoundaryAt?: string;
   /**
+   * Dataset v0.2 §4.1: the t2 acceptance instant. Persisted into diagnosticJson
+   * as `trigger_boundary_anchor` so a delayed context assembly can never read
+   * session turns that appeared after the correction/trigger was accepted.
+   * The accepting bridge stamps its entry time if the producer did not provide one.
+   */
+  triggerBoundaryAt?: string;
+  /**
+   * Dataset v0.2 §4.1: optional native turn index upper bound at t2 acceptance.
+   * Persisted alongside triggeredAt inside `trigger_boundary_anchor`.
+   */
+  triggerBoundaryMaxTurnIndex?: number;
+  /**
    * SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §5.6: the principle a
    * `principle_deviation` deviated from. Persisted into diagnosticJson so the
    * diagnosis names the principle the Owner's rule actually is, instead of

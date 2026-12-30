@@ -19,9 +19,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
 import { assessIngestionHealth, formatIngestionHealthLines } from '../../src/commands/health-ingestion.js';
 import {
   ingestGovernanceObservations,
+  ensureGovernanceSchema,
   recordConversationIngestionConsent,
   type GovernanceObservationInput,
 } from '@principles/host-runtime';
@@ -35,7 +37,9 @@ let home: string;
 beforeEach(() => {
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ingest-health-'));
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
+  const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  ensureGovernanceSchema(db);
+  db.close();
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ingest-home-'));
 });
 
@@ -114,6 +118,58 @@ describe('three-host ingestion health contract (ticket ⑦)', () => {
       expect(section[host].checkpoints).toMatchObject({ total: 0, checkpointOffset: null, lastSuccessAt: null });
       expect(section[host].liveOnly).toMatchObject({ sessions: [], truncated: false });
     }
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+    [true, true],
+    [false, false],
+  ] as const)('WorkBuddy recording=%s and live recognition=%s are separately resolved', async (recording, recognition) => {
+    const config = getDefaultPdConfig();
+    config.features['host.workbuddy'].enabled = true;
+    config.features['workbuddy_conversation_ingestion'].enabled = recording;
+    config.features['workbuddy_live_keyword_pain'].enabled = recognition;
+    writeConfig({ ...config });
+    const section = await assessIngestionHealth({ workspaceDir, home });
+    expect(section.workbuddy.ingestionFlag.state).toBe(recording ? 'ENABLED' : 'DISABLED');
+    expect(section.workbuddy.liveKeywordFlag).toMatchObject({
+      state: recognition ? 'ENABLED' : 'DISABLED', source: section.workbuddy.ingestionFlag.source,
+    });
+    expect(section.codex.liveKeywordFlag).toBeUndefined();
+    // The TEXT surface carries the third switch too (cli-6: one glance, all
+    // three facts); codex rows never show a liveKeyword segment.
+    const text = formatIngestionHealthLines(section).join('\n');
+    expect(text).toContain(recognition ? 'liveKeyword=ENABLED' : 'liveKeyword=DISABLED');
+    expect(text.split('codex:')[1]?.split('\n')[0]).not.toContain('liveKeyword');
+  });
+
+  it('reads an uninitialized store without creating governance tables or pretending they are empty', async () => {
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    db.exec('DROP TABLE governance_transcript_checkpoints');
+    const before = db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all();
+    const section = await assessIngestionHealth({ workspaceDir, home });
+    expect(section.codex.checkpoints).toMatchObject({ reason: expect.stringContaining('governance_checkpoints_failed') });
+    expect(section.codex.hostFlag.state).toBe('ENABLED');
+    expect(section.workbuddy.liveOnly).toMatchObject({ reason: expect.stringContaining('governance_live_sessions_failed') });
+    expect(db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all()).toEqual(before);
+    db.close();
+  });
+
+  it('reports WorkBuddy recognition separately from the recording switch', async () => {
+    const config = getDefaultPdConfig();
+    config.features['workbuddy_conversation_ingestion'].enabled = false;
+    config.features['workbuddy_live_keyword_pain'].enabled = true;
+    writeConfig(config as unknown as Record<string, unknown>);
+    const section = await assessIngestionHealth({ workspaceDir, home });
+    expect(section.workbuddy.ingestionFlag.state).toBe('DISABLED');
+    expect(section.workbuddy.liveKeywordFlag?.state).toBe('ENABLED');
+    config.features['workbuddy_conversation_ingestion'].enabled = true;
+    config.features['workbuddy_live_keyword_pain'].enabled = false;
+    writeConfig(config as unknown as Record<string, unknown>);
+    const flipped = await assessIngestionHealth({ workspaceDir, home });
+    expect(flipped.workbuddy.ingestionFlag.state).toBe('ENABLED');
+    expect(flipped.workbuddy.liveKeywordFlag?.state).toBe('DISABLED');
   });
 
   it('surfaces flag_on_without_grant from the production consent reader (rc-9)', async () => {

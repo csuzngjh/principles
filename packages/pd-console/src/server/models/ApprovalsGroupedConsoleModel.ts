@@ -33,6 +33,7 @@ import {
 } from './artifact-principle-resolver.js';
 import { resolveLedgerPrincipleId } from './principle-id-resolution.js';
 import type { PromptInjectionBudgetStatus } from '../../shared/prompt-injection-contract.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -396,7 +397,7 @@ export class ApprovalsGroupedConsoleModel {
       return { groups: [], generatedAt: new Date().toISOString(), note: 'state.db not found — workspace may not be initialized' };
     }
 
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const store = new SqliteApprovalQueueStore(conn);
       const queue = new ApprovalQueue(store);

@@ -1018,6 +1018,36 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     });
   });
 
+  it('scores genuine unidentified OpenClaw text locally without saving it as history', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'Review data migrations.', approved: true }, { statement: 'Review typography.', approved: true },
+    ]);
+    seedPrinciplesTable(workspaceDir, [{ id: pids[0]!, triggerPattern: 'kw:migration' }, { id: pids[1]!, triggerPattern: 'kw:typography' }]);
+    writeConfigWithSessionSelection(workspaceDir, { enabled: true, backend: 'local_lexical' });
+    const observed: ActivePrinciplePromptResult[] = [];
+    const priority = vi.fn();
+    const gap = vi.fn();
+    const runtime = createProductionHostRuntime({ hostKind: 'openclaw', adaptivePriorityProvider: priority, adaptiveGapProvider: gap, beforePromptBuild: (event, prompt) => {
+      observed.push(prompt);
+      return prompt.additionalContext ? { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }
+        : { decision: 'allow', source: event.source };
+    } });
+    const event: HostEvent = { kind: 'before_prompt_build', source: 'openclaw:before_prompt_build', rawPayload: {},
+      context: { workspaceDir, sessionId: 'native-session', transientPromptInput: true,
+        transientLocalInstruction: 'migration', modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' } } };
+    await runtime.dispatch(event);
+    expect(observed[0]?.tieredSelection).toMatchObject({ cacheLookup: 'transient_input', refreshScheduled: false, scorerBackend: 'local_lexical' });
+    expect(observed[0]?.principleIds).toEqual([pids[0]]);
+    await runtime.dispatch({ kind: 'before_prompt_build', source: 'openclaw:before_prompt_build', rawPayload: {},
+      context: { workspaceDir, sessionId: 'native-session', turnId: 'real-turn', promptContent: '继续',
+        modelContext: { contextTokenBudget: 200_000, contextWindowSource: 'model' } } });
+    expect(observed[1]?.tieredSelection?.inheritedContinuation).toBe(false);
+    expect(observed[1]?.principleIds).toEqual([]);
+    expect(priority).not.toHaveBeenCalled();
+    expect(gap).not.toHaveBeenCalled();
+  });
+
   it('fail-opens with trigger_pattern_lookup_unavailable warning and falls back to applicability when principles table is missing', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivationSet(workspaceDir, [

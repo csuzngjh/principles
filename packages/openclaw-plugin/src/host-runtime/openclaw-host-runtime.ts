@@ -376,12 +376,14 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       typeof pre.context.runId === 'string' && pre.context.runId.trim() && pre.context.runId === pre.event.runId &&
       typeof pre.context.toolCallId === 'string' && pre.context.toolCallId.trim() && pre.context.toolCallId === pre.event.toolCallId
       ? {sessionId:pre.context.sessionId,runId:pre.context.runId,toolCallId:pre.context.toolCallId} : undefined;
+    const adaptiveInput = promptEvent === undefined ? undefined : classifyAdaptivePromptInput(promptEvent, payload.context);
     const promptContextFields: Partial<HostEventContext> = promptEvent !== undefined
       ? {
           ...(promptContent !== undefined ? { promptContent } : {}),
           ...(recentToolNames !== undefined ? { recentToolNames } : {}),
           ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
-          ...(classifyAdaptivePromptInput(payload.event, payload.context).kind !== 'identified_instruction'
+          ...(adaptiveInput?.kind === 'unidentified_instruction' ? { transientLocalInstruction: adaptiveInput.text } : {}),
+          ...(adaptiveInput?.kind !== 'identified_instruction'
             ? { transientPromptInput: true as const } : {}),
         }
       : {};

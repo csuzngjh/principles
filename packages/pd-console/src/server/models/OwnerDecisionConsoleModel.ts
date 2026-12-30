@@ -22,6 +22,7 @@ import type { OwnerDecisionReviewSnapshot, TaskRecord, TaskStoreFilter } from '@
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import type { PIArtifactStore } from '@principles/core/runtime';
 import { ActivationsConsoleModel } from './ActivationsConsoleModel.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 import {
   createArtifactPrincipleResolutionDeps,
   resolveArtifactPrincipleId,
@@ -333,7 +334,7 @@ export class OwnerDecisionConsoleModel {
     if (!fs.existsSync(stateDbPath)) {
       return { items: [], total: 0, generatedAt: new Date().toISOString(), readIssues: [] };
     }
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const db = conn.getDb();
       const artifactStore: PIArtifactStore = new SqlitePIArtifactStore(conn);
@@ -503,7 +504,7 @@ export class OwnerDecisionConsoleModel {
   async ownerDecisionRequiredTaskIds(): Promise<Set<string>> {
     const stateDbPath = resolveStateDbPath(this.workspaceDir);
     if (!fs.existsSync(stateDbPath)) return new Set();
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const db = conn.getDb();
       const artifactStore: PIArtifactStore = new SqlitePIArtifactStore(conn);

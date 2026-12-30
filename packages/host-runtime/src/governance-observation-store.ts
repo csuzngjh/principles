@@ -110,6 +110,8 @@ export interface GovernanceObservationInput {
   readonly source: GovernanceObservationSource;
   readonly completeness: GovernanceObservationCompleteness;
   readonly observedAt: string;
+  /** Original Codex user-message record timestamp, never the decoder's clock fallback. */
+  readonly nativeUserMessageTime?: string;
 }
 
 export interface GovernanceCheckpointInput {
@@ -444,14 +446,16 @@ type Degradation = { ok: false; reason: string; nextAction: string };
  * opened. Non-fatal degradations (journal_mode switch losing a race) are
  * reported through `warnings` instead of failing the write (rc-9).
  */
-function openStore(workspaceDir: string, factory?: ObservationDatabaseFactory): OpenStoreResult | Degradation {
+function openStore(workspaceDir: string, factory?: ObservationDatabaseFactory, readonly = false): OpenStoreResult | Degradation {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) {
     return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before enabling conversation ingestion' };
   }
   const warnings: string[] = [];
   try {
-    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), wal: false });
+    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), ...(readonly ? { readonly: true } : { wal: false }) });
+    // Health readers never initialize or migrate an observation store.
+    if (readonly) return { db, close: () => { try { db.close(); } catch { /* read completed */ } }, warnings };
     // Switching journal_mode takes an exclusive lock, and SQLITE_BUSY on this
     // pragma is NOT covered by busy_timeout. Two hooks that start at the same
     // moment can collide here; neither the mode nor the data is corrupted, and
@@ -695,6 +699,33 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   const replayRowActive = replayRetentionClass === 'operational' || replayRetentionClass === 'promoted';
   if (replayRowActive) {
     fill('visible_text', input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null);
+  }
+  // A live Codex prompt was stamped when received, not when the user spoke.
+  // The first matching transcript record supplies the original time just as it
+  // supplies transcript position. Never use the decoder's fallback clock,
+  // another session's record, or a replay of an already positioned row.
+  const nativeTime = input.nativeUserMessageTime;
+  const nativeMs = typeof nativeTime === 'string' ? Date.parse(nativeTime) : NaN;
+  if (replayRowActive
+    && input.hostKind === 'codex' && input.kind === 'user_turn'
+    && input.source === 'transcript' && input.completeness === 'complete'
+    && rowField(existing, 'source') === 'live_hook'
+    && rowField(existing, 'kind') === 'user_turn'
+    && rowField(existing, 'host_kind') === input.hostKind
+    && rowField(existing, 'rollout_row_id') === rolloutRowId
+    && rowField(existing, 'rollout_identity') === input.rolloutIdentity
+    && rowField(existing, 'root_session_id') === input.rootSessionId
+    && rowField(existing, 'host_turn_id') === input.hostTurnId
+    && existingRecordKey === null && input.transcriptRecordKey !== undefined
+    && typeof existingText === 'string' && typeof input.visibleText === 'string'
+    && boundVisibleText(input.visibleText) === existingText
+    && typeof nativeTime === 'string' && nativeTime === input.observedAt
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(nativeTime)
+    && Number.isFinite(nativeMs)
+    && new Date(nativeMs).toISOString().slice(0, 19) === nativeTime.slice(0, 19)
+    && nativeTime !== rowField(existing, 'observed_at')) {
+    updates.push('observed_at = ?');
+    values.push(nativeTime);
   }
   const incomingFacts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
   // Cross-window tool completion (P1): the call row is partial and the result
@@ -1119,6 +1150,8 @@ export interface ListGovernanceCheckpointsArgs {
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   readonly databaseFactory?: ObservationDatabaseFactory;
+  /** Status readers may only inspect the existing schema, never converge it. */
+  readonly readonly?: true;
 }
 
 export interface GovernanceUncheckpointedSession {
@@ -1134,6 +1167,8 @@ export interface ListGovernanceUncheckpointedSessionsArgs {
   /** Bounded result size (default 50, hard cap 200); `truncated` reports overflow. */
   readonly limit?: number;
   readonly databaseFactory?: ObservationDatabaseFactory;
+  /** Status readers may only inspect the existing schema, never converge it. */
+  readonly readonly?: true;
 }
 
 export type ListGovernanceUncheckpointedSessionsResult =
@@ -1153,7 +1188,7 @@ export type ListGovernanceCheckpointsResult =
  */
 export function listGovernanceCheckpoints(args: ListGovernanceCheckpointsArgs): ListGovernanceCheckpointsResult {
   const { workspaceDir, hostKind, databaseFactory } = args;
-  const opened = openStore(workspaceDir, databaseFactory);
+  const opened = openStore(workspaceDir, databaseFactory, args.readonly === true);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {
@@ -1175,6 +1210,9 @@ export function listGovernanceCheckpoints(args: ListGovernanceCheckpointsArgs): 
       });
     }
     return { ok: true, checkpoints };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 160) : String(error);
+    return { ok: false, reason: `governance_checkpoints_failed:${detail}`, nextAction: 'Inspect the workspace trajectory.db; the health surface degraded without mutating anything.' };
   } finally {
     close();
   }
@@ -1191,7 +1229,7 @@ export function listGovernanceCheckpoints(args: ListGovernanceCheckpointsArgs): 
  */
 export function listGovernanceUncheckpointedSessions(args: ListGovernanceUncheckpointedSessionsArgs): ListGovernanceUncheckpointedSessionsResult {
   const { workspaceDir, hostKind, databaseFactory } = args;
-  const opened = openStore(workspaceDir, databaseFactory);
+  const opened = openStore(workspaceDir, databaseFactory, args.readonly === true);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {

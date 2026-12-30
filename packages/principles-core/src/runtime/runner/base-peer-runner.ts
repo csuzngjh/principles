@@ -19,6 +19,7 @@
  * @see Linear PRI-302
  */
 
+import { createHash } from 'node:crypto';
 import type { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import type {
   PDRuntimeAdapter,
@@ -156,6 +157,86 @@ function resolvePeerRunnerOptions(
  * TContext — the type returned by buildContext(). Must include contextHash.
  * TOutput — the type of the validated LLM output.
  */
+export const MAX_RUN_INPUT_PAYLOAD_BYTES = 256 * 1024;
+export const MAX_FULL_INPUT_PAYLOAD_ATTEMPTS = 3;
+
+export function boundInvocationInputPayload(
+  rawPayload: string,
+  attemptNumber: number,
+  maxAttempts: number,
+): string {
+  const originalBytes = Buffer.byteLength(rawPayload, 'utf8');
+  const degradedRawPayloadDigest = `sha256:${createHash('sha256').update(rawPayload, 'utf8').digest('hex')}`;
+  const isOverBudget = originalBytes > MAX_RUN_INPUT_PAYLOAD_BYTES;
+  const isIntermediateRetry = attemptNumber > MAX_FULL_INPUT_PAYLOAD_ATTEMPTS
+    && Number.isFinite(maxAttempts)
+    && attemptNumber < maxAttempts;
+  if (!isOverBudget && !isIntermediateRetry) return rawPayload;
+  let orderedEvidenceIds: string[] | undefined;
+  let exclusionReasons: string[] | undefined;
+  let triggerBoundaryAnchor: unknown;
+  let requestDigest: string | undefined;
+  let timePointProjectionDigest: string | undefined;
+  let sharedEvidenceDigest: string | undefined;
+  let finalRequestDigest: string | undefined;
+  try {
+    const parsed: unknown = JSON.parse(rawPayload);
+    const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!isRecord(parsed)) throw new Error('run input metadata is not an object');
+    const {
+      orderedEvidenceIds: parsedOrderedEvidenceIds,
+      exclusionReasons: parsedExclusionReasons,
+      triggerBoundaryAnchor: parsedTriggerBoundaryAnchor,
+      requestDigest: parsedRequestDigest,
+      timePointProjectionDigest: parsedTimePointProjectionDigest,
+      sharedEvidenceDigest: parsedSharedEvidenceDigest,
+      finalRequestDigest: parsedFinalRequestDigest,
+    } = parsed;
+    if (Array.isArray(parsedOrderedEvidenceIds)) {
+      orderedEvidenceIds = parsedOrderedEvidenceIds.filter((id): id is string => typeof id === 'string');
+    }
+    if (Array.isArray(parsedExclusionReasons)) exclusionReasons = parsedExclusionReasons.filter((r): r is string => typeof r === 'string');
+    if (parsedTriggerBoundaryAnchor !== undefined) {
+      triggerBoundaryAnchor = parsedTriggerBoundaryAnchor;
+    }
+    const isDigest = (v: unknown): v is string => typeof v === 'string' && /^sha256:[0-9a-f]{64}$/u.test(v);
+    if (isDigest(parsedRequestDigest)) requestDigest = parsedRequestDigest;
+    if (isDigest(parsedTimePointProjectionDigest)) timePointProjectionDigest = parsedTimePointProjectionDigest;
+    if (isDigest(parsedSharedEvidenceDigest)) sharedEvidenceDigest = parsedSharedEvidenceDigest;
+    if (isDigest(parsedFinalRequestDigest)) finalRequestDigest = parsedFinalRequestDigest;
+  } catch {
+    // Non-JSON payload degrades cleanly with digest only.
+  }
+  const reason = isOverBudget ? 'input_payload_exceeds_256kib' : 'intermediate_retry_body_omitted';
+  const metadata = {
+    schemaVersion: 'pd-run-input-degraded.v1',
+    degraded: true,
+    reason,
+    nextAction: isOverBudget
+      ? 'inspect_source_context_size_or_truncation_warnings'
+      : 'full_body_preserved_in_first_3_and_final_attempts',
+    attemptNumber,
+    originalBytes,
+    maxBytes: MAX_RUN_INPUT_PAYLOAD_BYTES,
+    degradedRawPayloadDigest,
+    ...(requestDigest !== undefined ? { requestDigest } : {}),
+    ...(timePointProjectionDigest !== undefined ? { timePointProjectionDigest } : {}),
+    ...(sharedEvidenceDigest !== undefined ? { sharedEvidenceDigest } : {}),
+    ...(finalRequestDigest !== undefined ? { finalRequestDigest } : {}),
+    ...(orderedEvidenceIds !== undefined ? { orderedEvidenceIds } : {}),
+    ...(exclusionReasons !== undefined ? { exclusionReasons } : {}),
+    ...(triggerBoundaryAnchor !== undefined ? { triggerBoundaryAnchor } : {}),
+  };
+  const encoded = JSON.stringify(metadata);
+  if (Buffer.byteLength(encoded, 'utf8') <= MAX_RUN_INPUT_PAYLOAD_BYTES) return encoded;
+  // A pathological evidence-id list or anchor may itself exceed the cap.
+  // Do not silently truncate IDs or claim they are complete.
+  const { orderedEvidenceIds: omittedIds, triggerBoundaryAnchor: omittedAnchor, exclusionReasons: omittedReasons, ...bounded } = metadata;
+  return JSON.stringify({ ...bounded, evidenceMetadataOmitted: true,
+    orderedEvidenceIdsOmitted: omittedIds !== undefined, triggerBoundaryAnchorOmitted: omittedAnchor !== undefined,
+    exclusionReasonsOmitted: omittedReasons !== undefined });
+}
+
 export abstract class BasePeerRunner<TContext extends { contextHash: string }, TOutput, TWait extends 'waiting' = never> {
   // ── Shared dependencies (protected for subclass access) ──
   protected readonly stateManager: RuntimeStateManager;
@@ -259,6 +340,17 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
   protected getInvocationInputPayload(_context: TContext): string | undefined {
     return undefined;
+  }
+
+  /**
+   * Dataset v0.2 S1: opt-in size/attempt guard for the persisted input payload.
+   * Default false — receipts that must be re-verifiable from the EXACT submitted
+   * message (PRI-1146 P2-01) are never degraded. Only runners whose payload is
+   * diagnostic evidence (not a verification receipt) opt in.
+   */
+  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
+  protected boundsInvocationInputPayload(): boolean {
+    return false;
   }
 
   /** Validate the LLM output. Receives untrusted data — must perform runtime validation. */
@@ -471,7 +563,14 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
       this.phase = RunnerPhase.Invoking;
       this.assertParentBudget('before runtime invocation');
       const runHandle = await this.invokeRuntime(taskId, context);
-      const invocationInputPayload = this.getInvocationInputPayload(context);
+      const rawInvocationInputPayload = this.getInvocationInputPayload(context);
+      const invocationInputPayload = rawInvocationInputPayload !== undefined && this.boundsInvocationInputPayload()
+        ? boundInvocationInputPayload(
+            rawInvocationInputPayload,
+            leasedTask.attemptCount,
+            leasedTask.maxAttempts,
+          )
+        : rawInvocationInputPayload;
       if (invocationInputPayload !== undefined) {
         try {
           await this.stateManager.runStore.updateRun(storeRunId, { inputPayload: invocationInputPayload });

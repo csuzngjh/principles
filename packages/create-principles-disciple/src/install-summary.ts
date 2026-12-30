@@ -60,6 +60,18 @@ function governanceText(governance: HostGovernanceSummary, withDefaultNote: bool
   return governance.explicitOptOut ? 'OFF (your explicit opt-out was preserved)' : 'OFF';
 }
 
+/** The saved keyword flag is independent of the host/plugin gates. */
+export function workbuddyKeywordPainStatus(
+  governanceEnabled: boolean,
+  keywordEnabled: boolean,
+  plugin: HostPluginStateSummary,
+): 'ON' | 'OFF' | 'INACTIVE' | 'UNVERIFIED' {
+  if (!keywordEnabled) return 'OFF';
+  if (!governanceEnabled || plugin.enabled === false || (plugin.registryReadable && !plugin.registered)) return 'INACTIVE';
+  if (!plugin.registryReadable || plugin.enabled === null) return 'UNVERIFIED';
+  return 'ON';
+}
+
 function workbuddyLines(host: HostStateSummaryResult, state: HostPluginStateSummary): string[] {
   const lines = [`  WorkBuddy plugin ................. ${pluginStateText(state)}`];
 
@@ -69,12 +81,15 @@ function workbuddyLines(host: HostStateSummaryResult, state: HostPluginStateSumm
       lines.push(`             reason: ${host.governance.unreadableReason ?? 'the governance config could not be read'}`);
     }
     if (host.governance.readable !== false && host.governance.keywordPainEnabled !== undefined) {
-      lines.push(`  Automatic keyword Pain ........... ${host.governance.keywordPainEnabled ? 'ON' : 'OFF'}`);
+      lines.push(`  Automatic keyword Pain ........... ${workbuddyKeywordPainStatus(host.governance.enabled, host.governance.keywordPainEnabled, state)}`);
     }
-    // Manual entry is a SEPARATE fact from automatic detection: the prefix is
-    // available regardless of the keyword gate, but only once the plugin (and
-    // therefore the hook that delivers the prompt) is enabled.
-    lines.push(`  Manual PD记录痛苦：............... ${state.enabled === true ? 'available' : 'available once the plugin is enabled'}`);
+    // Manual entry does not depend on the keyword flag, but still requires
+    // the governance and plugin gates.
+    const manualState = host.governance.readable === false ? 'unverified (governance config unreadable)'
+      : !host.governance.enabled ? 'inactive while governance is OFF'
+      : state.registryReadable && state.registered && state.enabled === true ? 'available'
+      : 'available once the plugin is enabled';
+    lines.push(`  Manual PD记录痛苦：............... ${manualState}`);
     if (host.governance.readable !== false && !host.governance.enabled) {
       const target = host.governance.configPath ?? 'the governance workspace .pd/config.yaml';
       lines.push(`             to enable: in ${target}, inside the existing "features:" block set host.workbuddy: {enabled: true}`);

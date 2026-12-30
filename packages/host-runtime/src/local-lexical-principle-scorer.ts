@@ -5,8 +5,7 @@
  * `isShortContinuation` from `session-async-principle-selection.ts` so there is
  * a single source of truth for short-continuation detection.
  */
-import fs from 'node:fs';
-import path from 'node:path';
+import { readLexicalSelection, writeLexicalSelection } from './session-selection-cache-store.js';
 import type { ActivatedPrinciple } from '@principles/core/runtime';
 import { isShortContinuation } from './session-async-principle-selection.js';
 
@@ -274,6 +273,32 @@ interface PreparedCandidate {
   readonly matchedQueryTokens: readonly string[];
 }
 
+// Tokenization is independent of the query/config. Rows are re-materialized by SQLite on each
+// invocation, so match the values (not object identity). Keep no user prompts or durable index.
+interface CandidateLexicon {
+  readonly text: string; readonly pattern?: string;
+  readonly applicability: readonly string[];
+  readonly tools: readonly string[]; readonly keywords: readonly string[]; readonly tokens: ReadonlySet<string>;
+}
+const lexicons = new Map<string, CandidateLexicon>();
+function lexiconFor(p: ActivatedPrinciple): CandidateLexicon {
+  const app = p.applicability ?? [];
+  const old = lexicons.get(p.activationId);
+  if (old && old.text === p.text && old.pattern === p.triggerPattern &&
+      old.applicability.length === app.length && app.every((v, i) => v === old.applicability[i])) return old;
+  const parsed = parseTriggerPattern(p.triggerPattern);
+  const keywords = parsed.keywords.length ? parsed.keywords : normalizeApplicability(app);
+  const tokens = tokenizeToSet(p.text);
+  for (const kw of keywords) addTokensToSet(kw, tokens);
+  const entry = { text: p.text, pattern: p.triggerPattern, applicability: [...app], tools: parsed.tools, keywords, tokens };
+  if (!old && lexicons.size >= 512) {
+    const first = lexicons.keys().next();
+    if (!first.done) lexicons.delete(first.value);
+  }
+  lexicons.set(p.activationId, entry);
+  return entry;
+}
+
 function prepareCandidates(
   input: LexicalScoringInput,
   cfg: LexicalScoringConfig,
@@ -283,31 +308,17 @@ function prepareCandidates(
   const queryDf = new Map<string, number>();
   const queryTokenList = queryTokens.size > 0 ? [...queryTokens] : [];
   const prepared: PreparedCandidate[] = [];
-  const scratchTokens = new Set<string>();
 
   for (let index = 0; index < input.candidates.length; index += 1) {
     const principle = input.candidates[index];
     if (!principle) continue;
     const isAlwaysOn = alwaysOnIds !== undefined && alwaysOnIds.has(principle.principleId);
-    const parsed = parseTriggerPattern(principle.triggerPattern);
-    const effectiveTools = parsed.tools.length === 0
-      ? []
-      : parsed.tools.filter((tool) => !cfg.excludedGenericTools.has(tool));
-    const keywords = parsed.keywords.length > 0
-      ? parsed.keywords
-      : normalizeApplicability(principle.applicability);
-
-    scratchTokens.clear();
-    addTokensToSet(principle.text, scratchTokens);
-    for (let k = 0; k < keywords.length; k += 1) {
-      const kw = keywords[k];
-      if (kw) addTokensToSet(kw, scratchTokens);
-    }
-
+    const { tools, keywords, tokens } = lexiconFor(principle);
+    const effectiveTools = tools.filter((tool) => !cfg.excludedGenericTools.has(tool));
     let matchedQueryTokens: string[] = [];
     for (let q = 0; q < queryTokenList.length; q += 1) {
       const token = queryTokenList[q];
-      if (!token || !scratchTokens.has(token)) continue;
+      if (!token || !tokens.has(token)) continue;
       queryDf.set(token, (queryDf.get(token) ?? 0) + 1);
       if (matchedQueryTokens.length === 0) matchedQueryTokens = [token];
       else matchedQueryTokens.push(token);
@@ -318,7 +329,7 @@ function prepareCandidates(
       isAlwaysOn,
       effectiveTools,
       keywords,
-      tokenCount: scratchTokens.size,
+      tokenCount: tokens.size,
       matchedQueryTokens,
     });
   }
@@ -362,7 +373,7 @@ function applyContinuationFallback(
   );
   let rank = 0;
   for (const id of previousIds) {
-    if (rank >= cfg.continuationInheritMax) break;
+    if (rank >= Math.min(cfg.continuationInheritMax, cfg.maxDynamicItems)) break;
     if (!eligibleIds.has(id) || seen.has(id)) continue;
     seen.add(id);
     const inheritedScore = Math.max(
@@ -484,44 +495,16 @@ export interface RecordLexicalContinuationInput {
   readonly workspaceDir: string;
   readonly sessionId: string;
   readonly runId?: string;
+  readonly hostKind?: string;
   readonly dynamicActivationIds: readonly string[];
   readonly nextContinuationDepth: number;
 }
 
 export const DEFAULT_MAX_CONTINUATION_SESSIONS = 128;
 
-const CONTINUATION_STATE_FILENAME = 'lexical-continuation-state.json';
-
-function parsePersistedEntry(raw: unknown): InternalContinuationEntry | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-  const obj = raw as Record<string, unknown>;
-  const toStringList = (val: unknown): string[] =>
-    Array.isArray(val) ? val.filter((item): item is string => typeof item === 'string' && item.length > 0) : [];
-  const depth = typeof obj.continuationDepth === 'number' && Number.isFinite(obj.continuationDepth)
-    ? Math.max(0, Math.trunc(obj.continuationDepth))
-    : 0;
-  const prevDepth = typeof obj.previousContinuationDepth === 'number' && Number.isFinite(obj.previousContinuationDepth)
-    ? Math.max(0, Math.trunc(obj.previousContinuationDepth))
-    : 0;
-  const lastRunId = typeof obj.lastRunId === 'string' && obj.lastRunId.length > 0 ? obj.lastRunId : undefined;
-  return {
-    lastDynamicIds: toStringList(obj.lastDynamicIds),
-    continuationDepth: depth,
-    ...(lastRunId !== undefined ? { lastRunId } : {}),
-    previousDynamicIds: toStringList(obj.previousDynamicIds),
-    previousContinuationDepth: prevDepth,
-  };
-}
-
-/**
- * Bounded LRU tracker for short-continuation protection with fail-open disk
- * persistence under `<workspace>/.pd/lexical-continuation-state.json` so
- * short-lived CLI hosts (Codex / WorkBuddy) preserve previous-turn state
- * across processes. Idempotent per `(sessionKey, runId)`.
- */
+// In-memory fallback for anonymous, in-process invocations only.
 export class LexicalContinuationTracker {
   private readonly entries = new Map<string, InternalContinuationEntry>();
-  private readonly hydratedWorkspaces = new Set<string>();
   private readonly maxSessions: number;
 
   constructor(maxSessions: number = DEFAULT_MAX_CONTINUATION_SESSIONS) {
@@ -532,69 +515,14 @@ export class LexicalContinuationTracker {
     return `${workspaceDir}\0${sessionId}`;
   }
 
-  private static stateFilePath(workspaceDir: string): string {
-    return path.join(workspaceDir, '.pd', CONTINUATION_STATE_FILENAME);
-  }
-
-  private hydrateWorkspaceFromDisk(workspaceDir: string): void {
-    if (this.hydratedWorkspaces.has(workspaceDir)) return;
-    this.hydratedWorkspaces.add(workspaceDir);
-    try {
-      const filePath = LexicalContinuationTracker.stateFilePath(workspaceDir);
-      if (!fs.existsSync(filePath)) return;
-      const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-      const { sessions } = parsed as Record<string, unknown>;
-      if (sessions === null || typeof sessions !== 'object' || Array.isArray(sessions)) return;
-      for (const [sessionId, rawEntry] of Object.entries(sessions as Record<string, unknown>)) {
-        if (!sessionId) continue;
-        const entry = parsePersistedEntry(rawEntry);
-        if (!entry) continue;
-        const key = LexicalContinuationTracker.makeSessionKey(workspaceDir, sessionId);
-        if (!this.entries.has(key)) {
-          this.entries.set(key, entry);
-        }
-      }
-      while (this.entries.size > this.maxSessions) {
-        const oldestKey = this.entries.keys().next().value;
-        if (typeof oldestKey !== 'string') break;
-        this.entries.delete(oldestKey);
-      }
-    } catch {
-      // Fail-open: corrupt or unreadable continuation cache never blocks prompt assembly.
-    }
-  }
-
-  private persistWorkspaceToDisk(workspaceDir: string): void {
-    try {
-      const pdDir = path.join(workspaceDir, '.pd');
-      if (!fs.existsSync(pdDir)) return;
-      const prefix = `${workspaceDir}\0`;
-      const sessions: Record<string, InternalContinuationEntry> = {};
-      for (const [key, entry] of this.entries) {
-        if (!key.startsWith(prefix)) continue;
-        const sessionId = key.slice(prefix.length);
-        if (sessionId) sessions[sessionId] = entry;
-      }
-      const filePath = path.join(pdDir, CONTINUATION_STATE_FILENAME);
-      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify({ version: 1, sessions }), 'utf8');
-      fs.renameSync(tmpPath, filePath);
-    } catch {
-      // Fail-open: disk persistence errors never disrupt hot-path prompt assembly.
-    }
-  }
-
   /**
    * Returns the prior state to feed into `scorePrinciplesLexically`.
    * When `runId` matches the last recorded run for this session, returns the
    * pre-run snapshot so retries evaluate identically.
    */
-  get(workspaceDir: string, sessionId: string, runId?: string): LexicalContinuationState | undefined {
+  get(workspaceDir: string, sessionId: string, runId?: string, hostKind?: string): LexicalContinuationState | undefined {
+    if (hostKind) return runId ? readLexicalSelection(workspaceDir, hostKind, sessionId, runId) : undefined;
     const key = LexicalContinuationTracker.makeSessionKey(workspaceDir, sessionId);
-    if (!this.entries.has(key)) {
-      this.hydrateWorkspaceFromDisk(workspaceDir);
-    }
     const existing = this.entries.get(key);
     if (!existing) return undefined;
     this.entries.delete(key);
@@ -614,7 +542,10 @@ export class LexicalContinuationTracker {
   }
 
   record(input: RecordLexicalContinuationInput): void {
-    this.hydrateWorkspaceFromDisk(input.workspaceDir);
+    if (input.hostKind) {
+      if (input.runId) writeLexicalSelection(input.workspaceDir, input.hostKind, input.sessionId, input.runId, input.dynamicActivationIds, input.nextContinuationDepth, this.maxSessions);
+      return;
+    }
     const key = LexicalContinuationTracker.makeSessionKey(input.workspaceDir, input.sessionId);
     const existing = this.entries.get(key);
     const normalizedRunId = typeof input.runId === 'string' && input.runId.length > 0 ? input.runId : undefined;
@@ -644,7 +575,6 @@ export class LexicalContinuationTracker {
       if (typeof oldestKey !== 'string') break;
       this.entries.delete(oldestKey);
     }
-    this.persistWorkspaceToDisk(input.workspaceDir);
   }
 
   get size(): number {
@@ -653,7 +583,6 @@ export class LexicalContinuationTracker {
 
   clear(): void {
     this.entries.clear();
-    this.hydratedWorkspaces.clear();
   }
 }
 

@@ -1695,6 +1695,21 @@ export function updateFeatureFlag(
     }
   }
 
+  // 5c. SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §3.2 / M1: enabling WorkBuddy
+  //     live keyword recognition while its host integration is off would be an
+  //     inert write the runtime's one predicate refuses anyway — refuse it here
+  //     with the reason (the Adaptive entry's precedent, its own error code).
+  if (featureName === 'workbuddy_live_keyword_pain' && enabled === true
+      && computeFeatureFlagsFromConfig(computeEffectivePdConfig(rawRead.config)).flags['host.workbuddy']?.enabled !== true) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'workbuddy_host_disabled',
+      message: 'WorkBuddy integration is disabled for this workspace, so live keyword recognition cannot be turned on.',
+      nextAction: 'Enable the WorkBuddy host integration (host.workbuddy) first, then turn on live keyword recognition.',
+    };
+  }
+
   // 6. Merge: update features[featureName].enabled, preserving other flags
   const existingFeatures = { ...featuresSection };
   const existingEntry = Object.hasOwn(existingFeatures, featureName)

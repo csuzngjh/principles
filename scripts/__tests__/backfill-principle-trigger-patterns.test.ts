@@ -124,6 +124,32 @@ afterEach(() => {
 });
 
 describe('backfill-principle-trigger-patterns', () => {
+  it('rolls back every staged change when the recovery file cannot be written', async () => {
+    const workspaceDir = createTempWorkspace();
+    const dbPath = seedStateDb(workspaceDir, [{ id: 'one', text: 'test', triggerPattern: null, version: 1 }]);
+    fs.writeFileSync(path.join(workspaceDir, '.tmp'), 'not a directory');
+    const before = readDbSnapshot(dbPath);
+    await expect(runTriggerPatternBackfill({
+      workspaceDir, apply: true, dfThreshold: 1, generateKeywords: async () => ['回归测试'],
+    })).rejects.toThrow();
+    expect(readDbSnapshot(dbPath)).toEqual(before);
+  });
+
+  it('filters the terms actually stored and rejects rollback against a different workspace', async () => {
+    const workspaceDir = createTempWorkspace();
+    const otherWorkspace = createTempWorkspace();
+    const row = { id: 'one', text: 'test', triggerPattern: null, version: 1 };
+    const dbPath = seedStateDb(workspaceDir, [row]);
+    const otherDb = seedStateDb(otherWorkspace, [{ ...row, triggerPattern: 'kw:回归测试' }]);
+    const result = await runTriggerPatternBackfill({
+      workspaceDir, apply: true, dfThreshold: 1,
+      generateKeywords: async () => ['回归测试, 代码；文件', 'wrong | tool:fake'],
+    });
+    expect(readDbSnapshot(dbPath).principles[0]?.trigger_pattern).toBe('kw:回归测试');
+    expect(() => rollbackTriggerPatternBackfill({workspaceDir: otherWorkspace, snapshotPath: result.snapshotPath!})).toThrow(/another workspace/);
+    expect(readDbSnapshot(otherDb).principles[0]?.trigger_pattern).toBe('kw:回归测试');
+  });
+
   it('parses CLI args and enforces mode/threshold/concurrency constraints', () => {
     expect(parseCliArgs(['--workspace', '/tmp/ws'])).toMatchObject({
       mode: 'dry-run',

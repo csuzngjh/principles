@@ -9,6 +9,7 @@
 import { isObject, isString, validateArray } from './primitives.js';
 import { validateIntentTension } from './intent-decisions.js';
 import type { IntentTensionData } from './intent-decisions.js';
+import type { ItemSource } from '../console-target.js';
 
 // ── Evidence Chain (PRI-331) ──────────────────────────────────────────────────
 
@@ -51,6 +52,13 @@ export type EvidenceChainStateData =
 
 export interface EvidenceChainRecordData {
   id: string;
+  /**
+   * The workspace this record is a record of — stamped by the all-hosts read
+   * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 §4.2), so the card and every
+   * request made from it name that workspace. Absent from what one workspace
+   * answers on its own.
+   */
+  workspace?: ItemSource | null;
   sourceKind: string;
   observedAt: string;
   state: EvidenceChainStateData;
@@ -176,7 +184,8 @@ function isEvidenceChainProvenance(value: unknown): value is EvidenceChainProven
   return typeof value === 'string' && EVIDENCE_CHAIN_PROVENANCE_VALUES.has(value);
 }
 
-function validateEvidenceChainRecord(v: unknown): EvidenceChainRecordData | null {
+/** One evidence record — also the per-row validator of the all-hosts evidence read. */
+export function validateEvidenceChainRecord(v: unknown): EvidenceChainRecordData | null {
   if (!isObject(v)) return null;
   // Required fields (ERR-009: fail loud when missing)
   if (!Object.hasOwn(v, 'id') || !isString(v.id)) return null;

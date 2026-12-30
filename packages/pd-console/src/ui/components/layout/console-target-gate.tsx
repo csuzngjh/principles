@@ -1,17 +1,18 @@
 /**
- * The single entry's landing decision (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-
- * 001 §3.1.1, §4.0.2, §4.1): before any page loads, the shell asks the
- * instance which scope it serves.
+ * The single entry's landing decision (SPEC-PD-MULTI-HOST-GOVERNANCE-
+ * CONSOLE-001 §3.1.1, §4.0.2, §4.1): before any page loads, the shell asks
+ * the instance which scope it serves.
  *
  * - a single-workspace instance (or one that does not say) renders the app
  *   exactly as before — nothing is addressed, nothing is asked;
- * - an aggregate instance serves several workspaces and answers a business
- *   request only for a named target, so one must be selected first: a deep
- *   link (`/?workspaceRef=`) enters its target when that is readable, a lone
- *   readable target is entered, and otherwise the Owner chooses here.
- *
- * A link that no longer resolves never falls back to another workspace; the
- * Owner is told and chooses again.
+ * - an aggregate instance lands in the all-hosts read scope: every page reads
+ *   every readable workspace and merges what they answer. Nothing is asked,
+ *   because there was nothing to pick;
+ * - a deep link (`/?workspaceRef=`) enters the one-target view it names. A
+ *   link that no longer resolves, or names a workspace that cannot be read,
+ *   never falls back to another workspace: the Owner is told and chooses again
+ *   — all hosts, or one of the listed workspaces;
+ * - with nothing readable at all, the Owner is told why for each one.
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -24,7 +25,10 @@ import {
   decideStartupTarget,
   parseConsoleCatalog,
   parseInstanceScope,
+  readRequestedHostKind,
   readRequestedTargetRef,
+  scopeAddress,
+  scopeTargets,
   targetAddress,
   type ConsoleCatalog,
   type ConsoleTarget,
@@ -34,6 +38,7 @@ import {
   applyConsoleCatalog,
   onTargetProblem,
   selectConsoleTarget,
+  selectHostKind,
   setConsoleScopeMode,
   useConsoleTargetState,
 } from "../../utils/console-target-store.js";
@@ -61,6 +66,21 @@ function rememberInAddressBar(target: ConsoleTarget): void {
   } catch {
     // The address bar is a convenience, not a record; failing to write it costs a re-select on reload.
   }
+}
+
+/** Puts the all-hosts scope (optionally narrowed to a host) in the address bar; a stale target link is dropped from it. */
+function rememberScopeInAddressBar(hostKind: string | null): void {
+  try {
+    window.history.replaceState(null, "", scopeAddress(window.location.pathname, window.location.hash, hostKind));
+  } catch {
+    // Same as above: the address bar is a convenience, not a record.
+  }
+}
+
+/** The host a link narrows the all-hosts scope to — only when some target is bound to it; an unbound host reads every host. */
+function requestedScopeHost(catalog: ConsoleCatalog): string | null {
+  const requested = readRequestedHostKind(window.location.search);
+  return requested !== null && catalog.targets.some((target) => target.hostKinds.includes(requested)) ? requested : null;
 }
 
 function ChooseReason({ decision }: { decision: ChooseDecision }) {
@@ -109,6 +129,12 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
     setPhase({ kind: "enter" });
   }, []);
 
+  const enterAll = React.useCallback((hostKind: string | null) => {
+    selectHostKind(hostKind);
+    rememberScopeInAddressBar(hostKind);
+    setPhase({ kind: "enter" });
+  }, []);
+
   const probe = React.useCallback(async () => {
     setPhase({ kind: "probing" });
     const health = await request("/api/health");
@@ -137,8 +163,12 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
       enter(decision.target);
       return;
     }
+    if (decision.kind === "all") {
+      enterAll(requestedScopeHost(result.data));
+      return;
+    }
     setPhase({ kind: "choose", decision });
-  }, [enter, readCatalog]);
+  }, [enter, enterAll, readCatalog]);
 
   React.useEffect(() => {
     void probe();
@@ -147,9 +177,10 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
   // A later sample may drop the selected target (a binding moved, a directory
   // went away). The page that was on screen was serving it; the Owner is asked
   // again instead of being served another workspace silently — with the same
-  // decision a fresh opening would make, so the reason is the true one. And a
-  // switch asked for from inside the app always shows the choice, whatever
-  // the address bar still names.
+  // decision a fresh opening would make, so the reason is the true one. In the
+  // all-hosts scope there is nothing to drop: it narrows by itself, and only a
+  // sample with nothing readable ends it. And a switch asked for from inside
+  // the app always shows the choice, whatever the address bar still names.
   React.useEffect(() => {
     if (targetState.scopeMode !== "aggregate" || targetState.catalog === null) return;
     if (targetState.choiceRequested) {
@@ -220,6 +251,21 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
             <p className="mt-3 text-[12px] text-ink-3" data-testid="target-catalog-unavailable">
               {catalog.nextAction ?? t("components.consoleTarget.unavailableNote")}
             </p>
+          )}
+          {catalog !== null && scopeTargets(catalog, null).length > 0 && (
+            <button
+              type="button"
+              onClick={() => enterAll(null)}
+              data-testid="console-scope-all"
+              className="mb-3 w-full rounded-[6px] border border-line bg-paper px-4 py-3 text-left hover:border-gov focus-visible:outline-2 focus-visible:outline-gov"
+            >
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="text-[14px] font-medium text-ink">{t("components.scope.allHosts")}</span>
+                <span className="text-[12px] text-ink-3">
+                  {t("components.scope.connected", { ok: scopeTargets(catalog, null).length, total: catalog.targets.length })}
+                </span>
+              </span>
+            </button>
           )}
           <ul className="mt-4 space-y-2" aria-label={t("components.consoleTarget.listLabel")}>
             {catalog?.targets.map((target) => {

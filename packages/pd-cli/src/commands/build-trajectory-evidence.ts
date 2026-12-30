@@ -63,7 +63,7 @@ const PLACEHOLDER_SOURCE_REFS = new Set([
 function readToolFailureEvidence(
   db: Database.Database,
   sessionId: string,
-  workspaceDir?: string,
+  {workspaceDir, host}: {workspaceDir?: string; host?: 'workbuddy'},
 ): { entries: PainEvidenceEntry[]; readFailed: boolean } {
   const entries: PainEvidenceEntry[] = [];
   let readFailed = false;
@@ -73,7 +73,7 @@ function readToolFailureEvidence(
         FROM (
           SELECT tool_name, error_type, exit_code, result_preview, created_at
           FROM tool_calls
-          WHERE session_id = ? AND outcome = 'failure'
+          WHERE session_id = ? AND outcome = 'failure' ${host === 'workbuddy' ? "AND host_kind = 'workbuddy'" : ''}
           ORDER BY created_at DESC
           LIMIT 3
         )
@@ -202,7 +202,7 @@ function collectEvidenceFromDb(
 
   // PRI-358: Try to read failed tool_calls (last 3 failures, chronological order)
   try {
-    const toolFailure = readToolFailureEvidence(db, sessionId, workspaceDir);
+    const toolFailure = readToolFailureEvidence(db, sessionId, {workspaceDir});
     for (const entry of toolFailure.entries) {
       if (evidence.length >= MAX_EVIDENCE_ENTRIES) break;
       evidence.push(entry);
@@ -345,12 +345,12 @@ export function acquireTrajectoryEvidenceFromDb(
 }
 
 /**
- * PRI-941 Option A (Owner-approved) — Codex-scoped evidence acquisition for
- * `pd pain record --host codex`.
+ * PRI-941 Option A (Owner-approved) — tool-only evidence acquisition for
+ * `pd pain record --host codex` and WorkBuddy.
  *
  * Boundary discipline (PRI-940/941 audits): this function reads ONLY the
  * `tool_calls` failure rows (the already-authorized PRI-624 tool-governance
- * evidence surface) for the caller-supplied Codex root session. Conversation
+ * evidence surface) for the caller-supplied native session. Conversation
  * tables (`user_turns` / `assistant_turns`) are NEVER queried here — they
  * remain ingestion-exclusive behind the G2A consent boundary — and rollout
  * transcript files are never opened. Binding authority stays with the
@@ -364,11 +364,9 @@ export function acquireTrajectoryEvidenceFromDb(
  *  - `empty_trajectory`     — DB readable, zero failure rows for the session
  *                             (detail: `codex_tool_calls_empty`).
  */
-export function acquireCodexToolFailureEvidenceFromDb(
-  stateDir: string,
-  sessionId: string | undefined,
-  workspaceDir?: string,
-): TrajectoryEvidenceAcquisition {
+export function acquireNativeToolFailureEvidence({stateDir,sessionId,workspaceDir,host}: {
+  stateDir:string; sessionId:string | undefined; workspaceDir?:string; host?:'workbuddy';
+}): TrajectoryEvidenceAcquisition {
   if (!sessionId || sessionId === 'cli' || sessionId === 'unknown') {
     return {
       status: 'unavailable',
@@ -401,7 +399,7 @@ export function acquireCodexToolFailureEvidenceFromDb(
   }
 
   try {
-    const toolFailure = readToolFailureEvidence(db, sessionId, workspaceDir);
+    const toolFailure = readToolFailureEvidence(db, sessionId, {workspaceDir, host});
     // PRI-941 review F2 (rc-9 precision): a missing/unreadable tool_calls
     // table is a DIFFERENT fact from "zero failure rows" — report it as
     // evidence_read_failed, mirroring the sibling OpenClaw acquisition.
@@ -409,7 +407,7 @@ export function acquireCodexToolFailureEvidenceFromDb(
       return {
         status: 'unavailable',
         reasonCode: 'evidence_read_failed',
-        detail: 'codex_tool_calls_unreadable',
+        detail: `${host ?? 'codex'}_tool_calls_unreadable`,
         binding: 'unverified',
       };
     }
@@ -417,7 +415,7 @@ export function acquireCodexToolFailureEvidenceFromDb(
       return {
         status: 'unavailable',
         reasonCode: 'empty_trajectory',
-        detail: 'codex_tool_calls_empty',
+        detail: `${host ?? 'codex'}_tool_calls_empty`,
         binding: 'unverified',
       };
     }
@@ -425,4 +423,12 @@ export function acquireCodexToolFailureEvidenceFromDb(
   } finally {
     db.close();
   }
+}
+
+export function acquireCodexToolFailureEvidenceFromDb(
+  stateDir: string,
+  sessionId: string | undefined,
+  workspaceDir?: string,
+): TrajectoryEvidenceAcquisition {
+  return acquireNativeToolFailureEvidence({stateDir,sessionId,workspaceDir});
 }

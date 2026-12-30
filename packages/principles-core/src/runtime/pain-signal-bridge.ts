@@ -457,6 +457,7 @@ export class PainSignalBridge {
 
   private async onPainDetectedInner(data: PainDetectedData): Promise<PainSignalBridgeResult> {
     const { painId } = data;
+    const acceptedAt = data.triggerBoundaryAt ?? new Date().toISOString();
     const taskId = data.taskId ?? createDiagnosticianTaskId(painId);
     const provenance = data.provenance ?? inferProvenance(data);
 
@@ -486,7 +487,7 @@ export class PainSignalBridge {
     if (this.capabilityDisabled !== undefined) {
       const existing = await this.stateManager.getTask(taskId);
       if (existing === null) {
-        await this.submitPainSignal(data);
+        await this.submitPainSignal({ ...data, triggerBoundaryAt: acceptedAt });
       } else if (existing.status === 'succeeded') {
         return this.buildExistingResult({ painId, taskId });
       }
@@ -550,7 +551,10 @@ export class PainSignalBridge {
         }, { transitionAuthority: 'pain_retrigger' });
       }
     } else {
-      const diagnosticJson = buildDiagnosticJson(data, this.workspaceDir);
+      const diagnosticJson = buildDiagnosticJson(
+        { ...data, triggerBoundaryAt: acceptedAt },
+        this.workspaceDir,
+      );
       await this.stateManager.createTask({
         taskId,
         taskKind: 'diagnostician',

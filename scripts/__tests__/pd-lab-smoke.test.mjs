@@ -464,6 +464,19 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     expect(s2Base.status).toBe('done-admission-refused');
     expect(s2Cand.status).toBe('failed');
     expect(s2Cand.errorCategory).toBe('diagnose_failed');
+    // The actual lab:run consumer reads and exposes persisted synthetic
+    // request receipts. It never substitutes grid IDs for actual requests.
+    expect(s1Base.sharedEvidenceParity).toBe('MATCHED');
+    expect(s1Cand.sharedEvidenceParity).toBe('MATCHED');
+    expect(s2Cand.sharedEvidenceParity).toBe('NOT_EVALUATED');
+    expect(s1Base.fourWayDigests.sharedEvidenceDigest).toBe(s1Cand.fourWayDigests.sharedEvidenceDigest);
+    for (const record of [s1Base, s1Cand, s2Base]) {
+      const request = fs.readFileSync(path.join(expRoot, 'workspaces', record.workspaceName, 'fixture-requests.jsonl'), 'utf8')
+        .trim().split('\n').map(JSON.parse).find((r) => r.stage === 'rootcause');
+      expect(record.fourWayDigests.finalRequestDigest).toBe(`sha256:${createHash('sha256').update(JSON.stringify(request), 'utf8').digest('hex')}`);
+      expect(record.requestEvidenceReceipts).toHaveLength(1);
+    }
+
     expect(COMPLETED_TERMINAL_STATUSES).toContain(s1Base.status);
     expect(COMPLETED_TERMINAL_STATUSES).toContain(s1Cand.status);
     expect(COMPLETED_TERMINAL_STATUSES).toContain(s2Base.status);
@@ -638,6 +651,9 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     expect(resumed.verification.ok).toBe(true);
     expect(resumed.resumedFromTaskId).toBe(priorFailed.newTaskId);
     expect(resumed.newTaskId).toBe(priorFailed.newTaskId);
+    const recoveryManifests = fs.readdirSync(runDir).filter((f) => f.startsWith('run-manifest.'));
+    const currentParity = recoveryManifests.map((f) => readJson(path.join(runDir, f)).evidenceParity?.['smoke-s2:0']).find(Boolean);
+    expect(currentParity?.status).toBe('MATCHED');
     const afterTrace = await verifyTrace([first,{record:resumed,prior:priorFailed}],'after-retry');
     expect(afterTrace.judgments).toHaveLength(4);
     expect(afterTrace.receipts.some(r => r.attempt===2)).toBe(true);
@@ -1337,4 +1353,67 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     fs.writeFileSync(gridPath, gridBefore);
     expectOk(runEntry('experiment/prompt-v2/scripts/ab/ab-metrics.mjs', ['--config', configPath, '--run-id', RUN_ID]), 'lab:metrics after identity restore');
   }, 180_000);
+  it('lab:run blocks a pair whose actual fixture request evidence differs, retaining the failed records', () => {
+    const controlPath = path.join(expRoot, 'workspaces', 't5-fixture-control.json');
+    const prior = fs.existsSync(controlPath) ? fs.readFileSync(controlPath) : null;
+    const driftRun = 'smoke-evidence-drift';
+    try {
+      writeJson(controlPath, { evidenceDriftArms: [{ marker: 'smoke-s1', arm: CANDIDATE_ARM }] });
+      const result = runEntry('experiment/prompt-v2/scripts/ab/ab-grid.mjs',
+        ['--config', configPath, '--run-id', driftRun, '--parallel', '2']);
+      expect(result.status).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('SHARED_EVIDENCE_MISMATCH');
+      const runRoot = path.join(expRoot, 'runs', driftRun);
+      expect(readJson(path.join(runRoot, 'grid-manifest.json')).ok).toBe(false);
+      const pair = [BASELINE_ARM, CANDIDATE_ARM].map((arm) =>
+        readJson(path.join(runRoot, 'records', `smoke-s1.${arm}.json`)));
+      expect(pair[0].fourWayDigests.sharedEvidenceDigest).not.toBe(pair[1].fourWayDigests.sharedEvidenceDigest);
+      for (const record of pair) {
+        expect(record.sharedEvidenceParity).toBe('MISMATCH');
+        expect(record.status).toBe('failed');
+        expect(record.errorCategory).toBe('shared_evidence_parity_failed');
+      }
+    } finally {
+      if (prior !== null) fs.writeFileSync(controlPath, prior);
+      else fs.rmSync(controlPath, { force: true });
+    }
+  }, 180_000);
+
+  it('lab:run accepts formal pipeline-only qualification and rejects stale expectedVersion before creating runs', () => {
+    const beforeConfig = fs.readFileSync(configPath);
+    const cfg = JSON.parse(beforeConfig);
+    const datasetPath = cfg.dataset.file;
+    const beforeDataset = fs.readFileSync(datasetPath);
+    const controlPath = path.join(expRoot, 'workspaces', 't5-fixture-control.json');
+    const prior = fs.existsSync(controlPath) ? fs.readFileSync(controlPath) : null;
+    try {
+      const doc = JSON.parse(beforeDataset);
+      doc.datasetVersion = 'synthetic-v2';
+      writeJson(datasetPath, doc);
+      cfg.dataset.sha256 = sha256Buf(fs.readFileSync(datasetPath));
+      cfg.dataset.expectedVersion = 'synthetic-stale';
+      cfg.requiredPaths = ['PIPELINE_REPLAY'];
+      cfg.qualification = { status: 'EXPLORATORY_ONLY', qualificationScope: 'PIPELINE_ONLY_EXPLORATORY', requiredPaths: ['PIPELINE_REPLAY'] };
+      writeJson(configPath, cfg);
+      const staleRun = 'smoke-stale-dataset';
+      const stale = runEntry('experiment/prompt-v2/scripts/ab/ab-grid.mjs',
+        ['--config', configPath, '--run-id', staleRun]);
+      expect(stale.status).not.toBe(0);
+      expect(stale.stdout + stale.stderr).toContain('STALE_DATASET_VERSION');
+      expect(fs.existsSync(path.join(expRoot, 'runs', staleRun))).toBe(false);
+      cfg.dataset.expectedVersion = 'synthetic-v2';
+      writeJson(configPath, cfg);
+      writeJson(controlPath, {});
+      const qualified = runEntry('experiment/prompt-v2/scripts/ab/ab-grid.mjs',
+        ['--config', configPath, '--run-id', 'smoke-qualified-pipeline', '--parallel', '2']);
+      expect(qualified.status, qualified.stdout + qualified.stderr).toBe(0);
+      expect(qualified.stdout).toContain('GRID OK');
+    } finally {
+      fs.writeFileSync(configPath, beforeConfig);
+      fs.writeFileSync(datasetPath, beforeDataset);
+      if (prior !== null) fs.writeFileSync(controlPath, prior);
+      else fs.rmSync(controlPath, { force: true });
+    }
+  }, 180_000);
+
 });

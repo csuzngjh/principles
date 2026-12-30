@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   bootstrapConfigContext, loadDataset, experimentRoot, gitHead, armWorktree,
   currentConfig, configArms, validateRunId, preflightChecks,
+  assertQualificationScopeMatch, verifyOfflineConsumptionBounds,
 } from './ab-lib.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..', '..', '..');
@@ -52,6 +53,7 @@ const armsOpt = getOpt('--arms', null);
 const simulateFailureIndex = getOpt('--simulate-failure', null);
 const repsOpt = getOpt('--reps', null);
 const formationDepthOpt = getOpt('--formation-depth', null);
+const qualificationOpt = getOpt('--qualification', null);
 if (!runId) throw new Error('--run-id required');
 if (!Number.isInteger(parallel) || parallel < 1 || parallel > 8) throw new Error('--parallel must be 1..8');
 // Budget flags are forwarded verbatim to every shard child (PRI-1284 —
@@ -83,6 +85,17 @@ if (!preflight.ok) {
   for (const c of preflight.checks.filter((x) => !x.ok)) console.error(`  - ${c.name}: ${JSON.stringify(c.detail).slice(0, 400)}`);
   process.exit(1);
 }
+const cfg = currentConfig();
+// Dataset v0.2 S4 (§5.1): enforce qualification scope match BEFORE any side effect.
+if (qualificationOpt !== null && cfg.qualification) throw new Error('QUALIFICATION_SCOPE_MISMATCH: specify qualification in config or CLI, not both');
+const qualPath = qualificationOpt;
+if (qualPath) {
+  const qualDoc = JSON.parse(fs.readFileSync(path.resolve(qualPath), 'utf8'));
+  assertQualificationScopeMatch(qualDoc, cfg.requiredPaths);
+} else if (cfg.qualification && typeof cfg.qualification === 'object' && cfg.qualification.status !== undefined) {
+  assertQualificationScopeMatch(cfg.qualification, cfg.requiredPaths);
+}
+
 const dataset = loadDataset();
 const ids = dataset.samples.map((s) => s.experimentPainId);
 const shards = [];
@@ -90,8 +103,14 @@ const per = Math.ceil(ids.length / parallel);
 for (let i = 0; i < ids.length; i += per) shards.push(ids.slice(i, i + per));
 
 const runDirPath = validateRunId(runId); // TECH §4.5 runId checks BEFORE mkdir
+// Dataset v0.2 S4 (§5.2): verify offline consumption bounds and four-way digests.
+verifyOfflineConsumptionBounds({
+  datasetVersion: dataset.datasetVersion,
+  expectedDatasetVersion: cfg.dataset?.expectedVersion,
+  workspaceDir: runDirPath,
+  productionPaths: [path.join(repoRoot, '.state'), path.join(repoRoot, '.pd')],
+});
 fs.mkdirSync(runDirPath, { recursive: true });
-const cfg = currentConfig();
 const gridManifest = {
   runId, parallel: shards.length, arms,
   roles: { baseline: cfg.baselineArm, candidate: cfg.candidateArm },
@@ -100,6 +119,7 @@ const gridManifest = {
   preregistrationStatus: cfg.verification.preregistrationStatus,
   preregistrationSha256: cfg.verification.preregistrationSha256,
   datasetSha256: cfg.dataset.sha256,
+  evidenceDigestSource: "per-unit Stage A adapter request receipt",
   snapshot: { dir: cfg.snapshot.dir, sha256: cfg.snapshot.sha256 },
   simulateFailure: simulateFailureIndex === null ? null : Number(simulateFailureIndex),
   armsHeads: Object.fromEntries(configuredArms.map((armId) => [armId, gitHead(armWorktree(armId))])),
@@ -152,6 +172,7 @@ const children = shards.map((shard, i) => new Promise((resolve) => {
   // with dataset repeatRunPicks and unbounded formation depth (PRI-1284).
   if (reps !== null) childArgs.push('--reps', String(reps));
   if (formationDepth !== null) childArgs.push('--formation-depth', String(formationDepth));
+  if (qualPath !== null || cfg.qualification) childArgs.push('--require-request-digests');
   if (simulateFailureIndex !== null && Number(simulateFailureIndex) === i) {
     // Deliberate failure hook (Gate 0): exit non-zero without side effects.
     resolve({ index: i, code: 42, simulated: true });

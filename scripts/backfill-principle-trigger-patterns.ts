@@ -17,6 +17,7 @@
  *   - `--rollback <snapshot.json>` atomically restores exact `oldTriggerPattern` values (including `NULL`).
  */
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -381,7 +382,7 @@ export function filterCandidateKeywords(
   }
 
   const seenCandidates = new Set<string>();
-  for (const rawCandidate of input.candidates) {
+  for (const rawCandidate of input.candidates.flatMap(splitPatternItems)) {
     const norm = normalizeToken(rawCandidate);
     if (norm.length === 0 || seenAccepted.has(norm) || seenCandidates.has(norm)) continue;
     seenCandidates.add(norm);
@@ -559,11 +560,11 @@ function formatSnapshotTimestamp(date: Date): string {
 function writeSnapshotAtomic(workspaceDir: string, snapshot: BackfillSnapshot): string {
   const tmpDir = path.join(workspaceDir, '.tmp');
   fs.mkdirSync(tmpDir, { recursive: true });
-  const fileName = `trigger-pattern-backfill-snapshot-${formatSnapshotTimestamp(new Date(snapshot.createdAt))}.json`;
+  const fileName = `trigger-pattern-backfill-snapshot-${formatSnapshotTimestamp(new Date(snapshot.createdAt))}-${randomUUID()}.json`;
   const snapshotPath = path.join(tmpDir, fileName);
   const stagingPath = `${snapshotPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeFileSync(stagingPath, JSON.stringify(snapshot, null, 2), 'utf8');
+    fs.writeFileSync(stagingPath, JSON.stringify(snapshot, null, 2), { encoding: 'utf8', flush: true });
     fs.renameSync(stagingPath, snapshotPath);
   } catch (error) {
     try {
@@ -602,7 +603,7 @@ async function generateWithBoundedConcurrency(
       if (!principle) return;
       try {
         const keywords = await generateKeywords(principle);
-        generatedById.set(principle.id, Array.isArray(keywords) ? keywords : []);
+        generatedById.set(principle.id, Array.isArray(keywords) ? keywords.flatMap(splitPatternItems).filter((kw) => !kw.includes('|')) : []);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         failures.push({ id: principle.id, reason });
@@ -709,6 +710,15 @@ export async function runTriggerPatternBackfill(
             conflictedIds.push(entry.id);
           }
         }
+        // The rollback point must exist before SQLite commits. A filesystem
+        // error throws through the transaction and undoes these staged CAS writes.
+        if (appliedEntries.length > 0) {
+          snapshotPath = writeSnapshotAtomic(options.workspaceDir, {
+            workspaceDir: path.resolve(options.workspaceDir),
+            createdAt: nowDate.toISOString(),
+            entries: appliedEntries,
+          });
+        }
         return { appliedEntries, conflictedIds };
       });
       const outcome = applyTransaction(updates);
@@ -719,14 +729,7 @@ export async function runTriggerPatternBackfill(
           `trigger_pattern_concurrent_edit_skipped: id=${conflictedId}; nextAction=re-run backfill after inspecting manual edit`,
         );
       }
-      if (outcome.appliedEntries.length > 0) {
-        const snapshot: BackfillSnapshot = {
-          workspaceDir: path.resolve(options.workspaceDir),
-          createdAt: nowDate.toISOString(),
-          entries: outcome.appliedEntries,
-        };
-        snapshotPath = writeSnapshotAtomic(options.workspaceDir, snapshot);
-      }
+
     }
 
     const failedCount = generation.failures.length;
@@ -790,6 +793,9 @@ function parseSnapshotFile(snapshotPath: string): BackfillSnapshot {
 export function rollbackTriggerPatternBackfill(options: RollbackOptions): RollbackResult {
   const snapshotPath = path.resolve(options.snapshotPath);
   const snapshot = parseSnapshotFile(snapshotPath);
+  if (path.relative(path.resolve(options.workspaceDir), path.resolve(snapshot.workspaceDir)) !== '') {
+    throw new Error('Rollback snapshot belongs to another workspace; nextAction=use the original workspace');
+  }
   const stateDbPath = resolveStateDbPath(options.workspaceDir);
   if (!fs.existsSync(stateDbPath)) {
     throw new Error(`State database not found at '${stateDbPath}'; nextAction=verify --workspace points to an initialized PD workspace`);

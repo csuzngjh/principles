@@ -158,7 +158,7 @@ describe('status — WorkBuddy plugin state is read, not inferred', () => {
     // status projection must agree with the runtime, not with a stale
     // "absent = OFF" registry memory (review finding F1, 2026-12-23).
     expect(lines).toContain('  WorkBuddy governance ............. ON');
-    expect(lines).toContain('  Automatic keyword Pain ........... OFF');
+    expect(lines).toContain('  Automatic keyword Pain ........... ON');
     expect(lines.join('\n')).not.toContain('explicit opt-out');
     // An effectively-ON gate must not render the "to enable:" enable hint.
     expect(lines.join('\n')).not.toContain('to enable:');
@@ -197,6 +197,17 @@ describe('status — WorkBuddy plugin state is read, not inferred', () => {
     const lines = statusLines();
 
     expect(lines).toContain('  Automatic keyword Pain ........... ON');
+  });
+
+  it('does not report active keyword recognition when the configured keyword flag is ON but governance or plugin is OFF', () => {
+    writeRegistry(true);
+    writeSettings(true);
+    writeGovernanceConfig(false, true);
+    expect(statusLines().join('\n')).toContain('Automatic keyword Pain ........... INACTIVE');
+    expect(statusLines().join('\n')).toContain('Manual PD记录痛苦：............... inactive while governance is OFF');
+    writeGovernanceConfig(true, true);
+    writeSettings(false);
+    expect(statusLines().join('\n')).toContain('Automatic keyword Pain ........... INACTIVE');
   });
 
   it('unreadable governance config: UNKNOWN with the real reason, gates never guessed', () => {

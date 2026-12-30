@@ -219,7 +219,7 @@ export function summarizeTouchedHosts(
  * legal.
  */
 export function resolveCodexHostWorkspace(
-  options: InstallOptions,
+  options: Pick<InstallOptions, 'workspaceDir'>,
   notes: string[] = [],
 ): string {
   const explicit = path.resolve(options.workspaceDir);

@@ -40,6 +40,7 @@ import {
   type GovernanceAuditWriter,
 } from 'principles-disciple/governance-audit';
 import type { ApprovedRuleRevisionRequest } from '../../shared/approved-rule-revision-contract.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 /**
  * Type guard for parsed JSON objects (rc-2-no-as-bypass).
@@ -504,7 +505,7 @@ export class ActivationsConsoleModel {
   }
 
   async previewApprovedRuleRevision(activationId: string) {
-    const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+    const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const ledger = new PrincipleTreeLedgerAdapter({ stateDir: path.join(this.workspaceDir, '.state') });
       return await previewApprovedRuleRevision({ stateManager: handle.stateManager,
@@ -552,7 +553,7 @@ export class ActivationsConsoleModel {
       return { activations: [], status: 'degraded', reason: 'state.db not found — workspace may not be initialized', nextAction: 'Run pd runtime diagnostics to check workspace state', reasonCode: 'state_db_missing', enforcement };
     }
 
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     const controls: Pick<ActivationsResponse, 'globalPause'> = {};
     try {
       const safetyStore = new SqliteActivationSafetyStore(conn);
@@ -849,7 +850,7 @@ export class ActivationsConsoleModel {
   }
 
   async getOwnerReview(activationId: string, ownerIdentityConfigured = false, options?: { ownerActor?: OwnerPromotionActor; routeContext?: { servedThroughAuthenticatedConsoleRoute: boolean } }): Promise<RuleCodeOwnerReview> {
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
     try {
       const activationStore = new SqliteActivationStateStore(conn);
       const artifactStore = new SqlitePIArtifactStore(conn);
@@ -1158,7 +1159,7 @@ export class ActivationsConsoleModel {
       ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
       safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
       readPromotionReceipt: async value => {
-        const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+        const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
         try { return await new SqliteActivationSafetyStore(conn).readPromotionReceipt(value); }
         finally { conn.close(); }
       },

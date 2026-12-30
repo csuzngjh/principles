@@ -4,7 +4,7 @@
  * controls, and collapsible 7-day deduplicated Pain Perception Flow Status
  * (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R3 / TD §2.4 & §3).
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
@@ -35,6 +35,8 @@ import { formatDate } from '../../utils/format-date.js';
 
 interface PainFlowStatusPanelProps {
   readonly showFlowSummary?: boolean;
+  /** A successful setting change on the same page refreshes this projection too. */
+  readonly refreshVersion?: number;
 }
 
 const HOST_ORDER: readonly PainInboxHostKind[] = ['openclaw', 'codex', 'workbuddy'];
@@ -106,7 +108,7 @@ function ConsentBadge({ decision }: { readonly decision: string }) {
   );
 }
 
-export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPanelProps) {
+export function PainFlowStatusPanel({ showFlowSummary = true, refreshVersion = 0 }: PainFlowStatusPanelProps) {
   const { t, i18n } = useTranslation();
   const [data, setData] = useState<IngestionFlowStatusData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -115,11 +117,14 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [disclosureHost, setDisclosureHost] = useState<PainInboxHostKind | null>(null);
   const [revokeHost, setRevokeHost] = useState<PainInboxHostKind | null>(null);
+  const readGeneration = useRef(0);
 
   const load = useCallback(async () => {
+    const generation = ++readGeneration.current;
     setLoading(true);
     setError(null);
     const res = await fetchIngestionFlowStatus();
+    if (generation !== readGeneration.current) return;
     if (!res.success) {
       setError(res.error);
       setLoading(false);
@@ -131,7 +136,8 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
 
   useEffect(() => {
     void load();
-  }, [load]);
+    return () => { readGeneration.current += 1; };
+  }, [load, refreshVersion]);
 
   const handleToggleFlag = async (flagId: string, nextEnabled: boolean) => {
     setBusyKey(flagId);

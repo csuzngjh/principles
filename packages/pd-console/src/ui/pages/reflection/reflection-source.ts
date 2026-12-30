@@ -3,6 +3,7 @@ import type { EvidenceChainRecordData, ApprovalsGroupedData, ApprovalGroupRecord
 import type { ActivationsData } from '../../utils/validators/activation.js';
 import type { ApprovalReviewData } from '../../utils/approval-review.js';
 import type { DecisionAction } from '../../utils/approval-readiness.js';
+import type { ItemSource } from '../../utils/console-target.js';
 import { isObject } from '../../utils/validators/primitives.js';
 import { approvalRouteId } from '../review/review-items.js';
 import { showsUnlinkedCandidateNote } from '../focus/focus-validation.js';
@@ -41,12 +42,17 @@ export function noReflectionReason(queue: ApprovalsGroupedData, chainFailure: st
   return 'empty' as const;
 }
 
-export function reflectionChoices(grouped: ApprovalsGroupedData, evidence: EvidenceChainRecordData[], deferred: string[]) {
+/**
+ * `parked.ids` are the route keys a daily session put aside, and `parked.source`
+ * is the workspace these approvals belong to — a route key names it, so a
+ * record parked in another workspace is never taken for a held one here.
+ */
+export function reflectionChoices(grouped: ApprovalsGroupedData, evidence: EvidenceChainRecordData[], parked: { readonly ids: readonly string[]; readonly source: ItemSource | null }) {
   const choices = grouped.groups.flatMap(group => {
     if (group.status !== 'pending' || !group.principleId || group.artifactUnavailable || showsUnlinkedCandidateNote(group)) return [];
     const episode = exactEpisode(evidence, group.principleId);
     return group.records.filter(record => record.status === 'pending' && record.channel === 'prompt' && record.id && record.artifactId)
-      .map(record => ({ group, record, episode, held: deferred.includes(approvalRouteId(record.id)) }));
+      .map(record => ({ group, record, episode, held: parked.ids.includes(approvalRouteId(record.id, parked.source)) }));
   });
   return choices.sort((a, b) => Number(a.held) - Number(b.held) || Number(!!b.episode) - Number(!!a.episode)
     || (Date.parse(b.record.createdAt) || 0) - (Date.parse(a.record.createdAt) || 0));

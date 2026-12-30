@@ -282,7 +282,7 @@ describe('review queue order (B2-01)', () => {
       decision({ reviewKey: 'a', createdAt: todayMorning, title: '今天早' }),
       decision({ reviewKey: 'b', createdAt: yesterday, title: '昨天' }),
       decision({ reviewKey: 'c', createdAt: todayNoon, title: '今天晚' }),
-    ], null);
+    ], null, null);
     const queue = splitReviewQueue(items, now);
     expect(queue.ordered.map((item) => item.title)).toEqual(['今天早', '今天晚', '昨天']);
   });
@@ -300,7 +300,7 @@ describe('review queue order (B2-01)', () => {
         kind: 'rulecode_decision',
         createdAt: '2026-11-12T09:30:00.000Z',
       }),
-    ], { groups: [approvalGroup()], generatedAt: '2026-11-12T09:00:00.000Z' });
+    ], { groups: [approvalGroup()], generatedAt: '2026-11-12T09:00:00.000Z' }, null);
     expect(items).toHaveLength(1);
     expect(items[0]!.kind).toBe('approval');
     expect(items[0]!.approval?.record.id).toBe('apr-1');

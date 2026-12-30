@@ -3,4 +3,5 @@ export {
   buildForwardObservationRealAuthorization,
   forwardObservationScopeAuthorized,
   inspectForwardObservationAuthorization,
+  localObservationPause,
 } from './forward-observation-scope.js';

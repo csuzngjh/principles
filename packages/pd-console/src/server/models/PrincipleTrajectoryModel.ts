@@ -23,6 +23,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage } from '../utils/response.js';
+import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 // ── Output types ─────────────────────────────────────────────────────────────
 
@@ -147,7 +148,7 @@ export class PrincipleTrajectoryModel {
 
     if (fs.existsSync(stateDbPath)) {
       try {
-        conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+        conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
         db = conn.getDb();
         stateDbAvailable = true;
       } catch (err) {

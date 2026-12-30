@@ -61,6 +61,7 @@ export interface IngestionMonitoredHostData {
   status: 'monitored';
   hostFlag: IngestionFlagViewData;
   ingestionFlag: IngestionFlagViewData;
+  liveKeywordFlag?: IngestionFlagViewData;
   consent: IngestionConsentViewData;
   checkpoints: IngestionCheckpointSummaryData | { reason: string; nextAction: string };
   liveOnly: IngestionLiveOnlyData | { reason: string; nextAction: string };
@@ -195,7 +196,10 @@ function ingestionHostRowData(v: unknown): IngestionMonitoredHostData | Ingestio
   const checkpoints = checkpointSummaryData(v.checkpoints);
   const liveOnly = liveOnlyViewData(v.liveOnly);
   if (hostFlag === null || ingestionFlag === null || consent === null || checkpoints === null || liveOnly === null) return null;
-  return { status: 'monitored', hostFlag, ingestionFlag, consent, checkpoints, liveOnly };
+  const liveKeywordFlag = Object.hasOwn(v, 'liveKeywordFlag') ? ingestionFlagViewData(v.liveKeywordFlag) : undefined;
+  if (liveKeywordFlag === null) return null;
+  return { status: 'monitored', hostFlag, ingestionFlag, consent, checkpoints, liveOnly,
+    ...(liveKeywordFlag !== undefined ? { liveKeywordFlag } : {}) };
 }
 
 export function validateIngestionHealth(v: unknown): IngestionHealthResultData | null {

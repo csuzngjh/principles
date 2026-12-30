@@ -351,18 +351,19 @@ describe('scorePrinciplesLexically', () => {
 
   it('stays under 5ms P99 for both N=33 and N=500 corpora', () => {
     const measureP99 = (corpus: ActivatedPrinciple[], prompt: string): number => {
-      // Warmup
-      for (let i = 0; i < 10; i += 1) {
+      // Warm up both corpus sizes before measuring the steady-state hot path.
+      for (let i = 0; i < 100; i += 1) {
         scorePrinciplesLexically({ currentInstruction: prompt, candidates: corpus, recentToolNames: ['custom_tool_3'] });
       }
       const durations: number[] = [];
-      for (let i = 0; i < 80; i += 1) {
+      // 80 samples made P99 equal to the maximum, not a meaningful tail distribution.
+      for (let i = 0; i < 1000; i += 1) {
         const start = performance.now();
         scorePrinciplesLexically({ currentInstruction: prompt, candidates: corpus, recentToolNames: ['custom_tool_3'] });
         durations.push(performance.now() - start);
       }
       durations.sort((a, b) => a - b);
-      return durations[Math.min(durations.length - 1, Math.floor(durations.length * 0.99))]!;
+      return durations[Math.ceil(durations.length * 0.99) - 1]!;
     };
 
     const p99At33 = measureP99(buildRealisticCorpus33(), '请帮我检查数据库迁移脚本并确认回滚方案');
@@ -426,26 +427,59 @@ describe('scorePrinciplesLexically', () => {
     expect(tiered.included.map((p) => p.activationId)).toEqual(['act-1']);
   });
 
-  it('persists LexicalContinuationTracker state to .pd/ across separate tracker instances (cross-process CLI turns)', () => {
-    const tmpWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-lexical-cont-'));
-    try {
-      fs.mkdirSync(path.join(tmpWorkspace, '.pd'), { recursive: true });
-      const process1 = new LexicalContinuationTracker();
-      process1.record({
-        workspaceDir: tmpWorkspace,
-        sessionId: 'codex-session-1',
-        runId: 'turn-1',
-        dynamicActivationIds: ['act-1', 'act-3'],
-        nextContinuationDepth: 0,
-      });
+  it('refreshes tokenization when the same activation changes, including applicability fallback', () => {
+    const withText = (text: string, applicability: string[]) => makePrinciple(1, { text, triggerPattern: '', applicability });
+    const score = (p: ActivatedPrinciple) => scorePrinciplesLexically({ currentInstruction: 'migration',
+      candidates: [p] }).scores.get(p.activationId);
+    expect(score(withText('red', ['migration']))).toBeGreaterThan(0);
+    expect(score(withText('red', ['typography']))).toBe(0);
+    expect(score(withText('migration', ['typography']))).toBeGreaterThan(0);
+  });
 
-      const process2 = new LexicalContinuationTracker();
-      const restored = process2.get(tmpWorkspace, 'codex-session-1', 'turn-2');
-      expect(restored).toBeDefined();
-      expect(restored?.lastDynamicIds).toEqual(['act-1', 'act-3']);
-      expect(restored?.continuationDepth).toBe(0);
-    } finally {
-      fs.rmSync(tmpWorkspace, { recursive: true, force: true });
-    }
+  it('keeps over-budget scored winners withheld instead of filling with rejected candidates at threshold zero', () => {
+    const corpus = Array.from({ length: 7 }, (_, i) => makePrinciple(i + 1, { text: 'alpha', triggerPattern: 'kw:alpha' }));
+    const protectedIds = new Set([corpus[6]!.principleId]);
+    const result = scorePrinciplesLexically({ currentInstruction: 'alpha', candidates: corpus, alwaysOnPrincipleIds: protectedIds },
+      { relevanceThreshold: 0, maxDynamicItems: 2 });
+    const plan = selectPromptDirectivesByTier({ candidates: corpus, budgetChars: 100, baseChars: 10,
+      blockCharsByActivationId: new Map(corpus.map((p, i) => [p.activationId, i < 2 ? 110 : 10] as const)),
+      relevanceScores: result.scores, completeScoreSet: true, relevanceThreshold: 0, alwaysOnPrincipleIds: protectedIds, passthroughMaxItems: 5 });
+    expect(plan.included.map(p => p.principleId)).toEqual([corpus[6]!.principleId]);
+    expect(plan.withheld).toHaveLength(6);
+  });
+
+  it('respects a reduced cap when inheriting at a high threshold', () => {
+    const corpus = Array.from({ length: 5 }, (_, i) => makePrinciple(i + 1, { text: 'alpha', triggerPattern: 'kw:alpha' }));
+    const result = scorePrinciplesLexically({ currentInstruction: '继续', candidates: corpus,
+      previousDynamicActivationIds: corpus.slice(0, 3).map(p => p.activationId), consecutiveContinuationDepth: 2 },
+      { relevanceThreshold: 0.7, maxDynamicItems: 2 });
+    const plan = selectPromptDirectivesByTier({ candidates: corpus, budgetChars: 100, baseChars: 10,
+      blockCharsByActivationId: new Map(corpus.map(p => [p.activationId, 10])), relevanceScores: result.scores,
+      completeScoreSet: true, relevanceThreshold: 0.7 });
+    expect(result.nextContinuationDepth).toBe(3);
+    expect(plan.included.map(p => p.activationId)).toEqual(['act-1','act-2']);
+    const fourth = scorePrinciplesLexically({ currentInstruction: '继续', candidates: corpus,
+      previousDynamicActivationIds: ['act-1','act-2'], consecutiveContinuationDepth: 3 }, { relevanceThreshold: 0.7, maxDynamicItems: 2 });
+    expect(fourth.inheritedContinuation).toBe(false);
+  });
+
+  it('uses independent disposable SQLite rows across long- and short-lived hosts, without replay increments', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-lexical-cont-'));
+    try {
+      const a = new LexicalContinuationTracker();
+      const b = new LexicalContinuationTracker();
+      const write = (tracker: LexicalContinuationTracker, hostKind: string, sessionId: string, runId: string, id: string, depth: number) =>
+        tracker.record({ workspaceDir, hostKind, sessionId, runId, dynamicActivationIds: [id], nextContinuationDepth: depth });
+      write(a, 'codex', 'same', 'r1', 'x', 0);
+      write(b, 'codex', 'other', 'r1', 'y', 0);
+      write(b, 'openclaw', 'same', 'r1', 'z', 0);
+      write(a, 'codex', 'same', 'r2', 'x', 1);
+      write(b, 'codex', 'same', 'r2', 'ignored-replay', 2);
+      expect(b.get(workspaceDir, 'same', 'r2', 'codex')).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 0 });
+      expect(b.get(workspaceDir, 'same', 'r3', 'codex')).toMatchObject({ lastDynamicIds: ['x'], continuationDepth: 1 });
+      expect(a.get(workspaceDir, 'other', 'r2', 'codex')?.lastDynamicIds).toEqual(['y']);
+      expect(a.get(workspaceDir, 'same', 'r2', 'openclaw')?.lastDynamicIds).toEqual(['z']);
+      expect(fs.existsSync(path.join(workspaceDir, '.pd', 'lexical-continuation-state.json'))).toBe(false);
+    } finally { fs.rmSync(workspaceDir, { recursive: true, force: true }); }
   });
 });

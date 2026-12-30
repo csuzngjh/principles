@@ -283,6 +283,9 @@ function main() {
     `${JSON.stringify({
       ok: true,
       status: result.status,
+      qualificationScope: result.qualificationScope,
+      requiredPaths: result.requiredPaths,
+      pathScopeStatus: result.pathScopeStatus,
       blockedReasons: result.blockedReasons,
       unmetCriteria: result.unmetCriteria,
       disclosures: result.disclosures,

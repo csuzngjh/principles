@@ -1,5 +1,8 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { request } from "../../api.js";
+import type { RequestOptions } from "../../api-client.js";
+import type { ApiResponse } from "../../../types.js";
+import type { ItemSource } from "../../utils/console-target.js";
 
 interface Example { id: number; classes: string[]; tool: string; at: string; result: string }
 interface DetailItem extends Example { paramsPreview: string }
@@ -30,8 +33,19 @@ function validateDetailResponse(value: unknown) {
   return { detail: value.detail };
 }
 
-export function BehaviorEvidenceReview({ taskId, t }: { taskId: string; t: (key: string) => string }) {
+export function BehaviorEvidenceReview({ taskId, address = null, t }: {
+  taskId: string;
+  /** The workspace the task is a record of: every request of this review reaches it. */
+  address?: ItemSource | null;
+  t: (key: string) => string;
+}) {
   const text = (key: string) => t("pages.failedTasks.behaviorEvidence." + key);
+  // Inside the workspace that holds the task, whatever scope the page is shown in.
+  const send = useCallback(
+    <T,>(path: string, options: RequestOptions | undefined, validate: (value: unknown) => T | null): Promise<ApiResponse<T>> =>
+      request<T>(path, { ...options, target: address ?? undefined }, validate),
+    [address],
+  );
   const [data, setData] = useState<ReturnType<typeof validate>>(null);
   const [details, setDetails] = useState<Record<number, ExampleDetail>>({});
   const [openDetails, setOpenDetails] = useState<Record<number, boolean>>({});
@@ -58,7 +72,7 @@ export function BehaviorEvidenceReview({ taskId, t }: { taskId: string; t: (key:
     setDetails({});
     setOpenDetails({});
     setBusy(true);
-    const result = await request(url, undefined, validate);
+    const result = await send(url, undefined, validate);
     setBusy(false);
     if (result.success) setData(result.data);
     else setMessage(text("error") + " " + result.error);
@@ -73,7 +87,7 @@ export function BehaviorEvidenceReview({ taskId, t }: { taskId: string; t: (key:
       return;
     }
     setBusy(true);
-    const result = await request(url + "?toolCallId=" + encodeURIComponent(String(id)), undefined, validateDetailResponse);
+    const result = await send(url + "?toolCallId=" + encodeURIComponent(String(id)), undefined, validateDetailResponse);
     setBusy(false);
     if (result.success) {
       setDetails(prev => ({ ...prev, [id]: result.data.detail }));
@@ -84,6 +98,7 @@ export function BehaviorEvidenceReview({ taskId, t }: { taskId: string; t: (key:
     if (!data) return;
     setBusy(true);
     const response = await request(url, {
+      target: address ?? undefined,
       method: "POST",
       body: JSON.stringify({ action, revision: data.revision, confirm: action !== "preview",
         ...(action === "resume" ? {} : { negative, positives, outcome, digest }) }),

@@ -144,6 +144,7 @@ export interface SessionSelectionOptions {
   readonly backend?: 'decisions' | 'local_llm' | 'local_lexical';
   readonly coordinator?: SessionPrincipleSelectionCoordinator;
   readonly sessionId: string;
+  readonly hostKind?: string;
   readonly turnId?: string;
   /** Keep Always-On and Native tiers, but never reuse/write a session score without a bound instruction. */
   readonly transientInput?: true;
@@ -806,11 +807,11 @@ export async function buildActivePrinciplePromptContext(input: {
     let receipt: TieredSelectionReceipt;
 
     if (ss.backend === 'local_lexical') {
+      const protectedIds = new Set([...(ss.alwaysOnPrincipleIds ?? []), ...(input.mandatoryPrincipleIds ?? [])]);
       const relevanceThreshold = ss.relevanceThreshold ?? DEFAULT_LEXICAL_SCORING_CONFIG.relevanceThreshold;
       const passthroughMaxItems = ss.passthroughMaxItems ?? 0;
       const maxDynamicItems = ss.maxDynamicItems ?? DEFAULT_LEXICAL_SCORING_CONFIG.maxDynamicItems;
-      const skipLexical = ss.transientInput === true
-        || typeof ss.currentInstruction !== 'string'
+      const skipLexical = typeof ss.currentInstruction !== 'string'
         || ss.currentInstruction.trim().length === 0;
 
       if (skipLexical) {
@@ -819,7 +820,7 @@ export async function buildActivePrinciplePromptContext(input: {
           budgetChars,
           baseChars,
           blockCharsByActivationId,
-          ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+          alwaysOnPrincipleIds: protectedIds,
           relevanceThreshold,
           passthroughMaxItems,
         });
@@ -835,7 +836,7 @@ export async function buildActivePrinciplePromptContext(input: {
         };
       } else {
         const tracker = getDefaultLexicalContinuationTracker();
-        const previous = tracker.get(input.workspaceDir, ss.sessionId, ss.turnId);
+        const previous = ss.transientInput ? undefined : tracker.get(input.workspaceDir, ss.sessionId, ss.turnId, ss.hostKind);
         const scored = scorePrinciplesLexically(
           {
             currentInstruction: ss.currentInstruction ?? '',
@@ -845,7 +846,7 @@ export async function buildActivePrinciplePromptContext(input: {
               previousDynamicActivationIds: previous.lastDynamicIds,
               consecutiveContinuationDepth: previous.continuationDepth,
             } : {}),
-            ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+            alwaysOnPrincipleIds: protectedIds,
           },
           { relevanceThreshold, maxDynamicItems },
         );
@@ -854,17 +855,19 @@ export async function buildActivePrinciplePromptContext(input: {
           budgetChars,
           baseChars,
           blockCharsByActivationId,
-          ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+          alwaysOnPrincipleIds: protectedIds,
           relevanceScores: scored.scores,
+          completeScoreSet: true,
           relevanceThreshold,
           passthroughMaxItems,
         });
-        const alwaysOnIds = ss.alwaysOnPrincipleIds;
+        const alwaysOnIds = protectedIds;
         const dynamicActivationIds = tieredPlan.included
-          .filter((p) => alwaysOnIds === undefined || !alwaysOnIds.has(p.principleId))
+          .filter((p) => !alwaysOnIds.has(p.principleId))
           .sort((a, b) => (scored.scores.get(b.activationId) ?? 0) - (scored.scores.get(a.activationId) ?? 0))
           .map((p) => p.activationId);
-        tracker.record({
+        if (!ss.transientInput) tracker.record({
+          ...(ss.hostKind ? { hostKind: ss.hostKind } : {}),
           workspaceDir: input.workspaceDir,
           sessionId: ss.sessionId,
           ...(ss.turnId !== undefined ? { runId: ss.turnId } : {}),
@@ -873,7 +876,7 @@ export async function buildActivePrinciplePromptContext(input: {
         });
         receipt = {
           mode: tieredPlan.mode,
-          cacheLookup: 'hit_ok',
+          cacheLookup: ss.transientInput ? 'transient_input' : 'hit_ok',
           refreshScheduled: false,
           refreshReason: 'local_lexical',
           scorerBackend: 'local_lexical',
@@ -1012,6 +1015,9 @@ export async function buildActivePrinciplePromptContext(input: {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
+  // This explicitly selected backend owns relevance admission. Do not reintroduce withheld
+  // items or displace protected ones via an independent gap/priority repack.
+  if (ss?.backend === 'local_lexical') return nativeResult;
   let gapPriority: Awaited<ReturnType<NonNullable<typeof input.selectNativeGap>>>;
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];
   let feasible: ActivatedPrinciple[] = [];
