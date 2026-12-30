@@ -583,7 +583,11 @@ export function createProductionHostRuntime(
         ? undefined
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
       const effectiveSessionSelection = options.sessionSelection
-        ?? resolveSessionSelectionFromConfig(event.context.workspaceDir, loadedPromptConfig.effective.config);
+        ?? resolveSessionSelectionFromConfig(
+          event.context.workspaceDir,
+          loadedPromptConfig.effective.config,
+          options.adaptivePriorityProvider ? undefined : options.hostKind,
+        );
       let { recentToolNames } = event.context;
       if (effectiveSessionSelection?.backend === 'local_lexical' && recentToolNames === undefined) {
         try { recentToolNames = options.recentToolNamesProvider?.(event); }
