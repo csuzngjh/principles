@@ -102,7 +102,7 @@ export function resetConfigSessionSelectionCoordinators(): void {
 export function resolveSessionSelectionFromConfig(
   workspaceDir: string,
   config: PdConfig,
-  hostKind?: string,
+  filterUnscoredWorkBuddyTurn = false,
 ): ResolvedConfigSessionSelection | undefined {
   const cfg = config.sessionSelection;
   // Default ON: only an explicit `enabled: false` disables session selection.
@@ -127,7 +127,7 @@ export function resolveSessionSelectionFromConfig(
   // Without a selector WorkBuddy would send every fitting directive even
   // for unrelated requests. Reject zero overlap only. Explicit lexical
   // configuration keeps its stricter threshold and dynamic item limit.
-  if (!modelId && hostKind === 'workbuddy' && cfg?.backend === undefined && cfg?.enabled === true) {
+  if (!modelId && filterUnscoredWorkBuddyTurn && cfg?.backend === undefined && cfg?.enabled === true) {
     return {
       backend: 'local_lexical',
       relevanceThreshold: cfg.relevanceThreshold ?? Number.EPSILON,

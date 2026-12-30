@@ -365,6 +365,9 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     await wb.dispatch(makeEvent('wb-2', principles[0]!.text));
     expect(wbObserved[1]?.activationIds).toContain(principles[0]!.activationId);
 
+    await wb.dispatch(makeEvent('wb-3', 'verify'));
+    expect(wbObserved[2]?.activationIds).toContain(principles[0]!.activationId);
+
     // 2. Setting ONLY `model` in .pd/config.yaml activates local_llm + persistentCache by default
     //    (no need to specify `enabled: true` or `backend`) — zero code changes in host adapter!
     const enabledCfg = {

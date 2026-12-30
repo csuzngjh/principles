@@ -47,6 +47,7 @@ import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudg
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
+import { isShortContinuation } from './session-async-principle-selection.js';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
@@ -586,7 +587,9 @@ export function createProductionHostRuntime(
         ?? resolveSessionSelectionFromConfig(
           event.context.workspaceDir,
           loadedPromptConfig.effective.config,
-          options.adaptivePriorityProvider ? undefined : options.hostKind,
+          options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider
+            && typeof event.context.promptContent === 'string'
+            && !isShortContinuation(event.context.promptContent),
         );
       let { recentToolNames } = event.context;
       if (effectiveSessionSelection?.backend === 'local_lexical' && recentToolNames === undefined) {
