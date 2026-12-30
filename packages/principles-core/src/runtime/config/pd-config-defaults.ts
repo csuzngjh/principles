@@ -109,6 +109,7 @@ export const DEFAULT_UI: UiConfig = {
 export const DEFAULT_CONTEXT_INJECTION: ContextInjectionConfig = {
   thinkingOs: false,
   projectFocus: 'off',
+  dualSlotAppendContext: 'on',
 };
 
 // ── Full Default Config ─────────────────────────────────────────────────────

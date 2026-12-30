@@ -398,12 +398,21 @@ export interface ContextInjectionConfig {
    * only by the Adaptive selector after explicit authorization.
    */
   projectFocus: ProjectFocusMode;
+  /**
+   * OpenClaw dual-slot prompt layering (SPEC-PD-OPENCLAW-DUAL-SLOT-CONTEXT-001):
+   * - 'on' (default): keep alwaysOn principles in prependSystemContext and route
+   *   per-turn dynamic principles to appendContext to preserve KV-cache prefix.
+   * - 'shadow': keep single-slot output while logging dual-slot split telemetry.
+   * - 'off': legacy single-slot output in prependSystemContext.
+   */
+  dualSlotAppendContext?: 'off' | 'shadow' | 'on';
 }
 
 /** Partial context injection config — for user input, defaults resolved in effective config. */
 export type PartialContextInjectionConfig = {
   thinkingOs?: boolean;
   projectFocus?: ProjectFocusMode;
+  dualSlotAppendContext?: 'off' | 'shadow' | 'on';
 };
 
 // ── Top-Level Config ────────────────────────────────────────────────────────

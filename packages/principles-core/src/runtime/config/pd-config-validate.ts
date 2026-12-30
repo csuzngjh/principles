@@ -821,11 +821,28 @@ function validateContextInjectionConfig(
     }
   }
 
+  const dualSlotAppendContext = readOwn(raw, 'dualSlotAppendContext');
+  if (dualSlotAppendContext !== undefined) {
+    if (
+      dualSlotAppendContext !== 'off' &&
+      dualSlotAppendContext !== 'shadow' &&
+      dualSlotAppendContext !== 'on'
+    ) {
+      errors.push(err(
+        `${path}.dualSlotAppendContext`,
+        `contextInjection.dualSlotAppendContext must be one of: off, shadow, on, got ${safePreview(dualSlotAppendContext)}`,
+        'Set contextInjection.dualSlotAppendContext to one of: off, shadow, on',
+      ));
+    } else {
+      result.dualSlotAppendContext = dualSlotAppendContext;
+    }
+  }
+
   // Reject unknown keys. `evolutionContext` stays a known key only as a
   // tolerated legacy no-op (PRI-772): prompt assembly never consumed it, so
   // accepting it keeps old configs loading — the warning keeps the tolerance
   // observable (rc-9) instead of letting a dead key look live.
-  const knownKeys = new Set(['thinkingOs', 'projectFocus', 'evolutionContext']);
+  const knownKeys = new Set(['thinkingOs', 'projectFocus', 'dualSlotAppendContext', 'evolutionContext']);
   for (const key of Object.keys(raw)) {
     if (DANGEROUS_KEYS.has(key)) continue;
     if (knownKeys.has(key)) continue;

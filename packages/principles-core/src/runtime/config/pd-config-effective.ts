@@ -43,6 +43,8 @@ function resolveContextInjection(
   return {
     thinkingOs: userPartial.thinkingOs ?? DEFAULT_CONTEXT_INJECTION.thinkingOs,
     projectFocus: userPartial.projectFocus ?? DEFAULT_CONTEXT_INJECTION.projectFocus,
+    dualSlotAppendContext:
+      userPartial.dualSlotAppendContext ?? DEFAULT_CONTEXT_INJECTION.dualSlotAppendContext ?? 'on',
   };
 }
 
