@@ -1670,7 +1670,7 @@ function validatePainAnchor(db, sample) {
   return { ok: true, problem: null, row };
 }
 
-function analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences) {
+function analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences, logicalSlice) {
   const problems = [];
   const { session, userTurns, assistantTurns, toolCalls } = facts;
   const sessionId = sample.sessionId;
@@ -1805,7 +1805,15 @@ function analyzeSession(sample, facts, startExplanation, prefixCompleteness, pre
   //     snapshot, so PATH readiness is judged on the ACTUAL observed inputs
   //     (gapReasons below), never on the unprovable prefix.
   //   Real observed gaps (gapReasons) → SOURCE_GAP (DT-07 unchanged).
-  if (prefixCompleteness === 'PROVEN_INCOMPLETE') {
+  if (prefixCompleteness === 'PROVEN_INCOMPLETE' && logicalSlice) {
+    problems.push(makeProblem(
+      'SOURCE_GAP',
+      `session:${sessionId}`,
+      evidence,
+      `${prefixCompletenessReasonFor(prefixCompleteness, prefixMissingReferences, logicalSlice)}. ${gapObserved ?? ''}`.trim(),
+      'Check the referenced rows against the authorized source and export cutoff. Re-export a complete prefix without adding later turns.',
+    ));
+  } else if (prefixCompleteness === 'PROVEN_INCOMPLETE') {
     const referenceDetail = prefixMissingReferences.length > 0
       ? prefixMissingReferences.map((m) => `${m.reference} ×${m.count}`).join(', ')
       : null;
@@ -2427,10 +2435,11 @@ function analyzeEnvironmentEvidence(db, sample) {
  * positive deletion evidence; PROVEN_COMPLETE stays structurally unreachable
  * (FIRST_WRITER_IDENTITY_PROVENANCE_AVAILABLE = false) and gets no reason.
  */
-function prefixCompletenessReasonFor(state, missingReferences) {
+function prefixCompletenessReasonFor(state, missingReferences, logicalSlice) {
   if (state === 'PROVEN_INCOMPLETE') {
     const total = missingReferences.reduce((sum, m) => sum + m.count, 0);
     const sources = missingReferences.map((m) => `${m.reference}×${m.count}`).join(', ');
+    if (logicalSlice) return `Incomplete logical slice: ${total} dangling reference(s) (${sources}). Source deletion is unproven`;
     return `positive vanished-row evidence found: ${total} dangling reference(s) from immortal tables (${sources}) point at trajectory rows that no longer exist`;
   }
   if (state === 'UNKNOWN') {
@@ -3573,6 +3582,10 @@ function main() {
   // NOT_EVALUATED, while a FULL_FIDELITY declaration still requires the full
   // blob contract.
   const snapshotManifest = loadSnapshotManifest(snapshotDir, options['snapshot-manifest']);
+  // Event export projects rows through a time cutoff. A dangling reference
+  // proves the projection is incomplete, not that the source was swept.
+  const logicalSlice = snapshotManifest.fidelityMode === 'DB_ONLY'
+    && snapshotManifest.components.blobStore.reason === 'logical_slice_not_full_fidelity_capture';
   // PD Phase 1.5 (review round 2 — WAL binding): a committed trajectory row
   // can live in the -wal sidecar without ever reaching the main file, so the
   // manifest-bound main-db digest alone does NOT bind what this probe will
@@ -3776,7 +3789,7 @@ function main() {
     }
 
     const sessionAnalysis = facts !== null
-      ? analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences)
+      ? analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences, logicalSlice)
       : { problems: [], blobRefs: [], blobRefCount: 0, previewOnlyRows: [], session: null, userTurns: [], assistantTurns: [], toolCalls: [] };
 
     // TURN_BLOB_MISSING / DIGEST_MISMATCH against the snapshot's manifest,
@@ -3874,6 +3887,15 @@ function main() {
       );
     }
 
+    // A logical export shares the earliest trigger prefix across the group.
+    // A later anchor needs its own prefix even if the primary is replayable.
+    if (logicalSlice && db.prepare(
+      'SELECT 1 FROM pain_events WHERE session_id = ? AND julianday(created_at) < julianday(?) LIMIT 1',
+    ).get(sample.sessionId, sample.createdAt) && !sessionAnalysis.problems.some(p => p.code === 'SOURCE_GAP')) {
+      problems.push(makeProblem('SOURCE_GAP', `session:${sample.sessionId}`, [`pain:${sample.painId}`],
+        'This logical slice stops at an earlier pain in the same session.',
+        'Export this trigger with its own time-point prefix before replay.'));
+    }
     problems.push(...sessionAnalysis.problems);
 
     const expectationAnalysis = analyzeExpectations(sample, expectations);
@@ -3924,7 +3946,7 @@ function main() {
       authorizationStatus: authorizationAnalysis.status,
       sessionStartExplanation: facts !== null ? startExplanation : 'NOT_APPLICABLE',
       prefixCompleteness: facts !== null ? prefixCompleteness : 'UNKNOWN',
-      prefixCompletenessReason: facts !== null ? prefixCompletenessReasonFor(prefixCompleteness, prefixMissingReferences) : null,
+      prefixCompletenessReason: facts !== null ? prefixCompletenessReasonFor(prefixCompleteness, prefixMissingReferences, logicalSlice) : null,
       prefixMissingReferenceCount: facts !== null ? prefixMissingReferences.reduce((sum, m) => sum + m.count, 0) : 0,
       expectationBasis: expectationAnalysis.basis,
       expectationDependsOnToolOutput: expectationAnalysis.dependsOnToolOutput,

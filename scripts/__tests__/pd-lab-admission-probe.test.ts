@@ -611,6 +611,31 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
 // ---------------------------------------------------------------------------
 
 describe('retention discrimination (DT-07)', () => {
+  it('logical slice missing a referenced reply blocks replay without claiming deletion', () => {
+    const world = buildWorld('slice-reference', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [{ sessionId: 'sess-slice', startedAt: T0, userTurns: [{ turnIndex: 0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-slice', evidenceRefs: ['session:sess-slice'] }],
+    });
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      db.pragma('foreign_keys = OFF');
+      db.prepare('UPDATE user_turns SET references_assistant_turn_id = 987654').run();
+    } finally { db.close(); }
+    world.refreshSnapshotManifest();
+    const file = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    manifest.components.blobStore.reason = 'logical_slice_not_full_fidelity_capture';
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(codesOf(out, 'S01')).not.toContain('SOURCE_RETENTION_EXPIRED');
+    expect(codesOf(out, 'S01')).toContain('SOURCE_GAP');
+    expect(out.report.perSample[0].prefixCompletenessReason).toContain('logical slice');
+    expect(out.report.counts.paths.PIPELINE_REPLAY.READY).toBe(0);
+  });
+
   it('healthy session: no SOURCE_* problem at all', () => {
     const world = buildHealthyWorld('ret-ok');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
