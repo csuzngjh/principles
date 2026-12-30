@@ -584,7 +584,7 @@ export function createProductionHostRuntime(
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
       const effectiveSessionSelection = options.sessionSelection
         ?? resolveSessionSelectionFromConfig(event.context.workspaceDir, loadedPromptConfig.effective.config);
-      let recentToolNames = event.context.recentToolNames;
+      let { recentToolNames } = event.context;
       if (effectiveSessionSelection?.backend === 'local_lexical' && recentToolNames === undefined) {
         try { recentToolNames = options.recentToolNamesProvider?.(event); }
         catch { /* Optional host facts never block prompt assembly. */ }
