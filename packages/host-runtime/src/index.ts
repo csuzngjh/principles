@@ -586,6 +586,7 @@ export function createProductionHostRuntime(
       const openclawAdaptiveGapEnabled =
         options.hostKind === 'openclaw'
           ? loadedPromptConfig.effective.config.features?.['host.openclaw.adaptive_activation']?.enabled === true
+            && loadedPromptConfig.effective.config.adaptiveActivation !== undefined
           : true;
       const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined && openclawAdaptiveGapEnabled;
       const configSessionSelection = resolveSessionSelectionFromConfig(
