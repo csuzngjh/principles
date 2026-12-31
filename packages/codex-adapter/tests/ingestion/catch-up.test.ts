@@ -498,3 +498,11 @@ it('S4-E: a different statement for the same known live key is not an authorized
   expect(result,JSON.stringify(result)).toMatchObject({status:'degraded',rollouts:[{outcome:{reason:expect.stringContaining('conflict')}}]});
   expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toBeNull();
 });
+
+it('S4-A: unreadable authorized input cannot report a clean empty workspace', async () => {
+  fs.writeFileSync(path.join(workspaceDir,'.state','trajectory.db'), 'SYNTHETIC_INVALID_DATABASE');
+  const result=await catchUpCodexIngestion({workspaceDir,env:{CODEX_HOME:codexHome}});
+  expect(result).toMatchObject({status:'degraded',rollouts:[],scanDegradation:{reason:expect.any(String)}});
+  expect(summarizeCodexCatchUpFailures(result)).toHaveLength(1);
+  expect(JSON.stringify(summarizeCodexCatchUpFailures(result))).not.toContain('SYNTHETIC_INVALID_DATABASE');
+});

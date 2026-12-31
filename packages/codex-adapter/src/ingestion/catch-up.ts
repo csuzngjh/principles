@@ -87,6 +87,14 @@ export function summarizeCodexCatchUpFailures(result: CodexCatchUpResult): { rea
   return failures;
 }
 
+function unavailableScan(reason: string, nextAction: string): CodexCatchUpResult {
+  // This workspace authorized a read but no page could be verified. Do not
+  // conflate it with an intentionally disabled or declined operation.
+  const code = /^([a-z][a-z0-9_]{0,79})(?:[: ]|$)/i.exec(reason)?.[1] ?? 'catch_up_scan_failed';
+  return { status:'degraded',rollouts:[],remainingLagRollouts:[],unexaminedRollouts:[],
+    scanDegradation:{reason:code,nextAction} };
+}
+
 const DEFAULT_MAX_ROLLOUTS = 8;
 
 const ADMISSION_DEGRADATION_NEXT_ACTION = 'Inspect the PD workspace governance admission state; observations and checkpoint are committed and retry is safe.';
@@ -131,7 +139,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   }
   const consent = readConversationIngestionConsent(workspaceDir, 'codex');
   if (!consent.ok) {
-    return { status: 'skipped', reason: `consent_unreadable:${consent.reason}`, nextAction: consent.nextAction };
+    return unavailableScan('consent_unreadable', 'Inspect the workspace consent record before resuming. No transcripts were read.');
   }
   const consentDecision = consent.record?.decision ?? 'not_present';
   if (consentDecision !== 'granted') {
@@ -143,10 +151,10 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   }
 
   const home = resolveCodexHome(options.env);
-  if (!home.ok) return { status: 'skipped', reason: home.reason, nextAction: home.nextAction };
+  if (!home.ok) return unavailableScan(home.reason, 'Check the authorized Codex home location and its availability. No transcript was read.');
 
   const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex' });
-  if (!listed.ok) return { status: 'skipped', reason: listed.reason, nextAction: listed.nextAction };
+  if (!listed.ok) return unavailableScan(listed.reason, 'Inspect the workspace trajectory.db before retrying the checkpoint scan.');
 
   const maxRollouts = Math.max(1, Math.min(options.maxRollouts ?? DEFAULT_MAX_ROLLOUTS, 32));
   // Reopen the existing state.db each cycle: --once is a fresh worker process.
@@ -175,7 +183,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   } catch { scanDegradation = cursorFailure('read'); }
   let live = readPage(lastPosition);
   if (live.ok && live.sessions.length === 0 && lastPosition) live = readPage('');
-  if (!live.ok) return {status:'skipped',reason:live.reason,nextAction:live.nextAction};
+  if (!live.ok) return unavailableScan(live.reason, 'Inspect the workspace trajectory.db before retrying the live-root scan.');
   const pending = live.sessions.map(({rolloutIdentity}) => ({rolloutIdentity,rootSessionId:rolloutIdentity,initial:true}));
   const existing = listed.checkpoints.map(c=>({...c,initial:false}));
   const shared = maxRollouts === 1 && pending.length > 0 && existing.length > 0;
