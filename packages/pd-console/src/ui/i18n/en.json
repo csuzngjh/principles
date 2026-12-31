@@ -3095,6 +3095,22 @@
         "sectionCount": "{{count}} / 5 sections filled",
         "ariaLabel": "Intent content status"
       },
+      "telemetry": {
+        "ariaLabel": "7-day intent injection and audit observations",
+        "noHosts": "No host activity observed in 7d",
+        "injections": "{{count}} injections (7d)",
+        "noLogs": "No injection logs yet",
+        "degradedLogs": "Injection logs degraded",
+        "auditSummary": "Aligned {{aligned}} / Drifted {{drifted}}",
+        "noAuditDb": "No audit records yet",
+        "degradedAudit": "Audit read degraded"
+      },
+      "preview": {
+        "toggle": "Preview intent text (~{{tokens}} tokens; hosts may truncate it)",
+        "fileLabel": "Effective file: {{file}}",
+        "runtimeFileMismatch": "Note: runtime currently prioritizes {{file}}.",
+        "empty": "No intent text to preview. Add content to a recognized section."
+      },
       "sectionStates": {
         "authored": "Filled",
         "placeholder": "Template placeholder",

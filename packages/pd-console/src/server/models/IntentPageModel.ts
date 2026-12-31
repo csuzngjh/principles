@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   INTENT_MAX_BYTES,
+  buildIntentFrictionBlock,
   getIntentFilename,
   createIntentTemplate,
   parseIntentDocSections,
@@ -17,7 +18,14 @@ import {
   type IntentLang,
   type IntentSectionState,
 } from '@principles/core/runtime';
-import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import {
+  readIntentInjectionEvidence,
+  resolveHostIntentLang,
+  type IntentInjectionEvidenceStatus,
+} from '@principles/host-runtime';
+import { atomicWriteFileSync } from '@principles/host-runtime/atomic-write-file';
+import { openSqliteDatabase, safeCloseSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { errorMessage } from '../utils/response.js';
 import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
@@ -32,6 +40,27 @@ export type IntentContentReadiness = 'template_only' | 'incomplete' | 'configure
 
 /** Per-section classification (SPEC §11.4) — Core's states, projected as-is. */
 export type IntentSectionStateDto = Record<string, IntentSectionState>;
+
+export interface IntentTelemetrySummary {
+  windowDays: 7;
+  telemetryStatus: IntentInjectionEvidenceStatus;
+  auditStatus: 'available' | 'no_db' | 'degraded';
+  injectionsTotal: number;
+  injectionsByHost: { openclaw: number; codex: number; workbuddy: number };
+  auditAligned: number;
+  auditDrifted: number;
+  auditNotApplicable: number;
+  auditUncertain: number;
+}
+
+export interface IntentInjectionPreview {
+  text: string;
+  estimatedTokens: number;
+  effectiveLang: IntentLang;
+  effectiveFile: string;
+  runtimeEffectiveFile?: string;
+  observedHosts: readonly ('openclaw' | 'codex' | 'workbuddy')[];
+}
 
 export interface IntentPageResult {
   ok: boolean;
@@ -62,6 +91,10 @@ export interface IntentPageResult {
   sections?: Record<string, string>;
   reason?: string;
   nextAction?: string;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §4.6 */
+  workspaceName?: string;
+  telemetry?: IntentTelemetrySummary;
+  injectionPreview?: IntentInjectionPreview;
 }
 
 export interface IntentInitResult {
@@ -199,6 +232,71 @@ function recordVersion(args: {
   }
 }
 
+function readIntentTelemetry(workspaceDir: string): {
+  telemetry: IntentTelemetrySummary;
+  observedHosts: readonly ('openclaw' | 'codex' | 'workbuddy')[];
+} {
+  const injection = readIntentInjectionEvidence({
+    stateDir: path.join(workspaceDir, '.state'),
+    workspaceDir,
+    windowDays: 7,
+  });
+
+  let auditStatus: IntentTelemetrySummary['auditStatus'] = 'no_db';
+  let auditAligned = 0;
+  let auditDrifted = 0;
+  let auditNotApplicable = 0;
+  let auditUncertain = 0;
+
+  const trajectoryPath = resolveTrajectoryDbPath(workspaceDir);
+  if (fs.existsSync(trajectoryPath)) {
+    let db: ReturnType<typeof openSqliteDatabase> | undefined;
+    try {
+      db = openSqliteDatabase(trajectoryPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
+      const table = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_intent_verdicts'")
+        .get();
+      if (!table) {
+        auditStatus = 'no_db';
+      } else {
+        auditStatus = 'available';
+        const cutoffIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+        const rawRows: unknown[] = db
+          .prepare('SELECT verdict, COUNT(*) AS cnt FROM idle_audit_intent_verdicts WHERE audited_at >= ? GROUP BY verdict')
+          .all(cutoffIso);
+        for (const rawRow of rawRows) {
+          if (typeof rawRow !== 'object' || rawRow === null || Array.isArray(rawRow)) continue;
+          const row = rawRow as Record<string, unknown>;
+          const count = typeof row.cnt === 'number' && Number.isFinite(row.cnt) ? row.cnt : 0;
+          if (row.verdict === 'aligned') auditAligned = count;
+          else if (row.verdict === 'drifted') auditDrifted = count;
+          else if (row.verdict === 'not_applicable') auditNotApplicable = count;
+          else if (row.verdict === 'uncertain') auditUncertain = count;
+        }
+      }
+    } catch {
+      auditStatus = 'degraded';
+    } finally {
+      safeCloseSqliteDatabase(db);
+    }
+  }
+
+  return {
+    telemetry: {
+      windowDays: 7,
+      telemetryStatus: injection.status,
+      auditStatus,
+      injectionsTotal: injection.injectionsTotal,
+      injectionsByHost: { ...injection.injectionsByHost },
+      auditAligned,
+      auditDrifted,
+      auditNotApplicable,
+      auditUncertain,
+    },
+    observedHosts: injection.observedHosts,
+  };
+}
+
 export class IntentPageModel {
   private readonly workspaceDir: string;
 
@@ -207,7 +305,19 @@ export class IntentPageModel {
   }
 
   async getSummary(lang: IntentLang): Promise<IntentPageResult> {
+    const effectiveFile = `${INTENT_DIR}/${getIntentFilename(lang)}`;
+    const runtimeEffectiveFile = `${INTENT_DIR}/${getIntentFilename(resolveHostIntentLang(this.workspaceDir))}`;
     const filePath = path.join(this.workspaceDir, INTENT_DIR, getIntentFilename(lang));
+    const workspaceName = path.basename(this.workspaceDir) || this.workspaceDir;
+    const { telemetry, observedHosts } = readIntentTelemetry(this.workspaceDir);
+    const emptyPreview: IntentInjectionPreview = {
+      text: '',
+      estimatedTokens: 0,
+      effectiveLang: lang,
+      effectiveFile,
+      runtimeEffectiveFile,
+      observedHosts,
+    };
 
     try {
       let read: ReturnType<typeof readIntentFileBounded>;
@@ -227,6 +337,9 @@ export class IntentPageModel {
           warnings: [],
           reason: 'not_found',
           nextAction: `Create .principles/${getIntentFilename(lang)} using "pd intent init".`,
+          workspaceName,
+          telemetry,
+          injectionPreview: emptyPreview,
         };
       }
       if ('oversized' in read) {
@@ -240,6 +353,9 @@ export class IntentPageModel {
           warnings: [],
           reason: 'oversized',
           nextAction: `${getIntentFilename(lang)} exceeds ${INTENT_MAX_BYTES} bytes (${read.oversized} bytes). Reduce content.`,
+          workspaceName,
+          telemetry,
+          injectionPreview: emptyPreview,
         };
       }
 
@@ -269,6 +385,10 @@ export class IntentPageModel {
         sectionStates[analysis.key] = analysis.state;
       }
 
+      const previewText = usableSectionCount > 0
+        ? buildIntentFrictionBlock({ rawIntentMd: raw, lang })
+        : '';
+
       return {
         ok: true,
         found: true,
@@ -282,6 +402,16 @@ export class IntentPageModel {
         contentHash,
         lastEditedAt: new Date(read.mtimeMs).toISOString(),
         sections: sectionRecord,
+        workspaceName,
+        telemetry,
+        injectionPreview: {
+          text: previewText,
+          estimatedTokens: Math.ceil(previewText.length / 4),
+          effectiveLang: lang,
+          effectiveFile,
+          runtimeEffectiveFile,
+          observedHosts,
+        },
       };
     } catch (err) {
       console.error(`[IntentPageModel] failed to read ${getIntentFilename(lang)}:`, err);
@@ -295,6 +425,9 @@ export class IntentPageModel {
         warnings: [],
         reason: 'read_error',
         nextAction: `Check filesystem permissions for .principles/${getIntentFilename(lang)}.`,
+        workspaceName,
+        telemetry,
+        injectionPreview: emptyPreview,
       };
     }
   }
@@ -381,7 +514,11 @@ export class IntentPageModel {
     }
   }
 
-  async saveContent(content: unknown, lang: IntentLang): Promise<IntentSaveResult> {
+  async saveContent(
+    content: unknown,
+    lang: IntentLang,
+    expectedContentHash?: string,
+  ): Promise<IntentSaveResult> {
     if (typeof content !== 'string') {
       return {
         ok: false,
@@ -414,11 +551,35 @@ export class IntentPageModel {
     const filePath = path.join(dirPath, getIntentFilename(lang));
 
     try {
+      if (typeof expectedContentHash === 'string' && expectedContentHash.length > 0) {
+        try {
+          const existing = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
+          if (!('raw' in existing) || computeIntentContentHash(existing.raw) !== expectedContentHash) {
+            return {
+              ok: false,
+              saved: false,
+              reason: 'content_hash_mismatch',
+              nextAction: 'Reload the latest intent document before saving.',
+            };
+          }
+        } catch (err) {
+          if (isNotFound(err)) {
+            return {
+              ok: false,
+              saved: false,
+              reason: 'content_hash_mismatch',
+              nextAction: 'Reload the latest intent document before saving.',
+            };
+          }
+          throw err;
+        }
+      }
+
       if (!fs.existsSync(dirPath)) {
         fs.mkdirSync(dirPath, { recursive: true });
       }
 
-      fs.writeFileSync(filePath, content, 'utf8');
+      atomicWriteFileSync(filePath, content);
 
       const sections = parseIntentDocSections(content);
       const warnings = validateIntentDocSections(sections);

@@ -148,11 +148,11 @@ export function truncateInjectionToBudget(
     return buildResult(true);
   }
 
-  // Step 1.5 — strip intent_block (PRI-467: always stripped, not gated on diag mode)
-  // INTENT block is injected in the regular prompt hook path, so it must be
-  // strippable without diagnosticianMode. The block spans <intent_anchor>…
-  // </intent_friction> (three sub-tags). Exact-match replacement when content is
-  // provided; regex fallback from <intent_anchor> to </intent_friction>.
+  // Step 1.5 — strip intent_block (PRI-467 / INTENT-ACTIVATION-V2 §4.2: always
+  // strippable, not gated on diag mode). Exact-match replacement when content
+  // is provided; fallback spans <intent_anchor>…</intent_friction> (legacy) or
+  // <intent_anchor>…</intent_doc> (compact) and records truncation only when
+  // text was actually removed.
   if (blocks?.intentBlockContent && ac.includes('<intent_anchor>')) {
     if (ac.includes(blocks.intentBlockContent)) {
       ac = ac.replace(blocks.intentBlockContent, '[stripped: intent_block]');
@@ -160,13 +160,17 @@ export function truncateInjectionToBudget(
       totalSize = computeTotal();
     }
   } else if (ac.includes('<intent_anchor>')) {
-    ac = replaceFirstDelimitedBlock(ac, {
+    const closeTag = ac.includes('</intent_friction>') ? '</intent_friction>' : '</intent_doc>';
+    const nextAc = replaceFirstDelimitedBlock(ac, {
       open: '<intent_anchor>',
-      close: '</intent_friction>',
+      close: closeTag,
       replacement: '[stripped: intent_block]',
     });
-    truncationLog.push('intent_block');
-    totalSize = computeTotal();
+    if (nextAc !== ac) {
+      ac = nextAc;
+      truncationLog.push('intent_block');
+      totalSize = computeTotal();
+    }
   }
 
   if (totalSize <= budget) {

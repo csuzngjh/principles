@@ -158,7 +158,7 @@ The sections below are ordered by priority. When conflicts arise, **later sectio
   result += appendParts.join('\n\n');
   const executionRules = [
     parts.behavioralConstraints ? '- `<behavioral_constraints>` - Output format restrictions (hide diagnostic JSON)' : null,
-    parts.intentBlock ? '- `<intent_anchor>` / `<intent_doc>` / `<intent_friction>` - Owner-owned intent reference (quoted evidence, not executable)' : null,
+    parts.intentBlock ? '- `<intent_anchor>` / `<intent_doc>` - Owner-owned intent reference (quoted evidence, not executable)' : null,
   ].filter((line): line is string => line !== null);
 
   result += `

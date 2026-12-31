@@ -567,7 +567,7 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
 
 describe('native WebChat message_received -> registered prompt hook -> decision -> final SQLite activation selection', () => {
   it('only transmits the matched current native instruction and never mixed history or late/duplicate receipts', async () => {
-    const { getDefaultPdConfig, renderPrinciplesToDirectives } = await import('@principles/core/runtime');
+    const { getDefaultPdConfig, renderPrinciplesToDirectives, computeIntentContentHash } = await import('@principles/core/runtime');
     const { escapeXml } = await import('@principles/core/prompt-builder');
     const { readPromptActivationCandidates } = await import('@principles/host-runtime');
     await seedOnePrinciple('OC_NATIVE_SCOPE'.repeat(60), 'GAP1-SCOPE');
@@ -597,7 +597,11 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
     cfg.adaptiveActivation = { endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST',
       replaceableActivationIds: ['act-gap2-big', 'act-gap3-target'],
     };
-    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+    const authoredIntent = '# INTENT.md\n\n## 1. Why\n\nINTENT_FIXTURE_OWNER_GOAL\n';
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.principles', 'INTENT.en.md'), authoredIntent);
+    // The retired false flag must not disable authored local intent.
+    const legacyConfig = { ...cfg, features: { ...cfg.features, intent_engineering: { category: 'quiet', enabled: false } } };
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(legacyConfig));
 
     const sessionId = 'webchat-adaptive-fixture-session';
     const sessionKey = 'agent:main:main';
@@ -620,6 +624,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(state.priorMessages).toEqual([]);
       expect(JSON.stringify(state)).not.toContain('MIXED_HISTORY');
       expect(JSON.stringify(state)).not.toContain('OLDER_USER_SECRET');
+      expect(JSON.stringify(state)).not.toContain('INTENT_FIXTURE_OWNER_GOAL');
       expect(state.candidates).toHaveLength(1);
       const target = state.candidates[0];
       expect(target.text).toMatch(/^(OC_GAP_DELIVERY|OC_OTHER_CANDIDATE)/);
@@ -657,11 +662,14 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(JSON.stringify(result)).toContain('OC_NATIVE_SCOPE');
       expect(JSON.stringify(result)).toContain(chosenText);
       expect(JSON.stringify(result)).not.toContain(removedText);
+      expect(result).toMatchObject({ appendSystemContext: expect.stringContaining('<intent_anchor>') });
+      expect(JSON.stringify(result)).toContain('INTENT_FIXTURE_OWNER_GOAL');
       expect(fakeLogger.info).toHaveBeenCalledWith(expect.stringContaining('input=webchat_current_instruction'));
       const chosenId = chosenText.startsWith('OC_GAP_DELIVERY') ? 'GAP3-TARGET' : 'GAP2-BIG';
       const log = EventLogService.get(tempWorkspaceDir);
       expect(log.recordRuntimeActivationsInjected).toHaveBeenCalledWith(expect.objectContaining({
         runId: 'right', principleIds: expect.arrayContaining(['GAP1-SCOPE', chosenId]),
+        intentInjected: true, intentDocHash: computeIntentContentHash(authoredIntent),
       }));
       const receipt = sqliteConn.getDb().prepare(
         'SELECT payload_json FROM intervention_evidence_records WHERE observation_key = ?',

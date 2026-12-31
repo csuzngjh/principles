@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPromptInjectionTargetHost } from './prompt-injection-projection.js';
+import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
 
 /**
  * PD_PROMPT_CAPACITY_V1 Phase C / AC-12: read-model over the EXISTING
@@ -301,4 +302,187 @@ export function readAdaptiveInjectionRecords(input: {
     return a.ts < b.ts ? 1 : -1;
   });
   return {filesRead, lines, parseFailures, records: records.slice(0, limit)};
+}
+
+// ── Event-level INTENT injection read model (SPEC-PD-INTENT-ACTIVATION-V2-001 §4.6) ──
+
+export type IntentInjectionEvidenceStatus = 'available' | 'no_logs' | 'degraded';
+
+export interface IntentInjectionEvidenceReport {
+  readonly status: IntentInjectionEvidenceStatus;
+  readonly windowDays: number;
+  readonly injectionsTotal: number;
+  readonly injectionsByHost: {
+    readonly openclaw: number;
+    readonly codex: number;
+    readonly workbuddy: number;
+  };
+  readonly observedHosts: readonly ('openclaw' | 'codex' | 'workbuddy')[];
+  readonly filesRead: readonly string[];
+  readonly omittedFiles: readonly string[];
+  readonly parseFailures: number;
+}
+
+const DEFAULT_INTENT_EVIDENCE_MAX_FILE_BYTES = 16 * 1024 * 1024;
+const EVENT_DATE_FILENAME_RE = /^events_(\d{4}-\d{2}-\d{2})\.jsonl$/;
+const INTENT_HOST_ORDER: readonly ('openclaw' | 'codex' | 'workbuddy')[] = ['openclaw', 'codex', 'workbuddy'];
+
+function utcDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Event-level 7-day read model counting `data.intentInjected === true` across
+ * `runtime_v2_prompt_activations_injected` events for a single workspace.
+ * Independent of `activationIds.length` so zero-principle workspaces still
+ * report real intent injections honestly (NO logs ≠ 0 injections).
+ */
+export function readIntentInjectionEvidence(input: {
+  readonly stateDir: string;
+  readonly workspaceDir: string;
+  readonly windowDays?: number;
+  readonly now?: Date;
+  readonly maxFileBytes?: number;
+}): IntentInjectionEvidenceReport {
+  const windowDays = Math.max(1, Math.trunc(input.windowDays ?? 7));
+  const nowMs = (input.now ?? new Date()).getTime();
+  const cutoffMs = nowMs - windowDays * 86_400_000;
+  const maxFileBytes = Math.max(1024, Math.trunc(input.maxFileBytes ?? DEFAULT_INTENT_EVIDENCE_MAX_FILE_BYTES));
+  const logsRoot = path.resolve(input.stateDir, 'logs');
+
+  const emptyCounts = { openclaw: 0, codex: 0, workbuddy: 0 };
+  if (!fs.existsSync(logsRoot)) {
+    return {
+      status: 'no_logs',
+      windowDays,
+      injectionsTotal: 0,
+      injectionsByHost: emptyCounts,
+      observedHosts: [],
+      filesRead: [],
+      omittedFiles: [],
+      parseFailures: 0,
+    };
+  }
+
+  const allowedDateKeys = new Set<string>();
+  for (let dayOffset = 0; dayOffset <= windowDays + 1; dayOffset += 1) {
+    allowedDateKeys.add(utcDateKey(nowMs - dayOffset * 86_400_000));
+  }
+
+  let allNames: string[];
+  try {
+    allNames = fs.readdirSync(logsRoot)
+      .filter((name) => name.startsWith('events_') && name.endsWith('.jsonl'))
+      .sort();
+  } catch {
+    return {
+      status: 'degraded',
+      windowDays,
+      injectionsTotal: 0,
+      injectionsByHost: emptyCounts,
+      observedHosts: [],
+      filesRead: [],
+      omittedFiles: [],
+      parseFailures: 0,
+    };
+  }
+
+  const targetWorkspaceKey = canonicalizeWorkspacePath(input.workspaceDir);
+  const filesRead: string[] = [];
+  const omittedFiles: string[] = [];
+  const counts = { openclaw: 0, codex: 0, workbuddy: 0 };
+  const seen = new Set<string>();
+  let parseFailures = 0;
+  let degraded = false;
+
+  for (const name of allNames) {
+    const dateMatch = EVENT_DATE_FILENAME_RE.exec(name);
+    if (dateMatch && dateMatch[1] !== undefined && !allowedDateKeys.has(dateMatch[1])) {
+      continue;
+    }
+    const filePath = path.resolve(logsRoot, name);
+    if (!filePath.startsWith(logsRoot + path.sep) || path.basename(name) !== name) {
+      continue;
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      omittedFiles.push(filePath);
+      degraded = true;
+      continue;
+    }
+    if (stat.size > maxFileBytes) {
+      omittedFiles.push(filePath);
+      degraded = true;
+      continue;
+    }
+    let raw: string;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      omittedFiles.push(filePath);
+      degraded = true;
+      continue;
+    }
+    filesRead.push(filePath);
+    for (const line of raw.split('\n')) {
+      if (line.trim().length === 0) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        parseFailures += 1;
+        degraded = true;
+        continue;
+      }
+      if (!isRecord(parsed)) {
+        parseFailures += 1;
+        degraded = true;
+        continue;
+      }
+      if (nonEmptyString(parsed.type) !== 'runtime_v2_prompt_activations_injected') continue;
+      const tsStr = nonEmptyString(parsed.ts);
+      if (tsStr === undefined) continue;
+      const tsMs = Date.parse(tsStr);
+      if (!Number.isFinite(tsMs) || tsMs < cutoffMs) continue;
+      const { data } = parsed;
+      if (!isRecord(data)) {
+        parseFailures += 1;
+        degraded = true;
+        continue;
+      }
+      if (data.intentInjected !== true) continue;
+      const eventWorkspace = nonEmptyString(data.workspaceDir);
+      if (eventWorkspace === undefined || canonicalizeWorkspacePath(eventWorkspace) !== targetWorkspaceKey) {
+        continue;
+      }
+      const rawHost = data.hostKind;
+      if (!isPromptInjectionTargetHost(rawHost)) continue;
+      const eventId = nonEmptyString(data.eventId);
+      const sessionId = nonEmptyString(data.sessionId) ?? nonEmptyString(parsed.sessionId) ?? '';
+      const runId = nonEmptyString(data.runId) ?? null;
+      const docHash = nonEmptyString(data.intentDocHash) ?? null;
+      const dedupeKey = eventId !== undefined
+        ? JSON.stringify(['intent_event', rawHost, eventId])
+        : JSON.stringify(['intent_legacy', rawHost, targetWorkspaceKey, sessionId, runId, tsStr, docHash]);
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      counts[rawHost] += 1;
+    }
+  }
+
+  const observedHosts = INTENT_HOST_ORDER.filter((host) => counts[host] > 0);
+  const injectionsTotal = counts.openclaw + counts.codex + counts.workbuddy;
+  const hasAnyLogs = filesRead.length > 0 || omittedFiles.length > 0;
+  return {
+    status: !hasAnyLogs ? 'no_logs' : (degraded ? 'degraded' : 'available'),
+    windowDays,
+    injectionsTotal,
+    injectionsByHost: counts,
+    observedHosts,
+    filesRead,
+    omittedFiles,
+    parseFailures,
+  };
 }

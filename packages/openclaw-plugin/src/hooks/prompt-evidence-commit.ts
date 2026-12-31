@@ -21,6 +21,7 @@ export interface CommitOpenClawRuntimeEvidenceInput {
   skippedWarnings: string[];
   adaptiveInvocationId?: string;
   selection: NonNullable<BuildRuntimeActivationsInjectedEventInput['selectionOverrides']>;
+  intent?: BuildRuntimeActivationsInjectedEventInput['intent'];
 }
 
 /** Commit the four independent fail-open Runtime evidence side channels for one final prompt state. */
@@ -37,6 +38,7 @@ export function commitOpenClawRuntimeEvidence(input: CommitOpenClawRuntimeEviden
     skippedWarnings,
     adaptiveInvocationId,
     selection,
+    intent,
   } = input;
   if (!sharedPrompt) return;
 
@@ -54,6 +56,7 @@ export function commitOpenClawRuntimeEvidence(input: CommitOpenClawRuntimeEviden
       selectionRoundSource: 'session_user_turn_ordinal',
       selectionOverrides: selection,
       includeEmptySkipReason: true,
+      ...(intent !== undefined ? { intent } : {}),
     }));
   } catch (logErr) {
     logger?.warn?.(`[PD:Runtime] Failed to emit activation observability event: ${String(logErr)}`);

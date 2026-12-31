@@ -77,4 +77,22 @@ describe('truncateInjectionToBudget 4-slot appendContext support', () => {
     expect(result.prependSystemContext).toBe(staticSys);
     expect(result.truncationLog).toContain('append_context_dynamic');
   });
+
+  it('strips compact <intent_anchor>...</intent_doc> block in fallback mode', () => {
+    const compactIntent = `<intent_anchor>\nOwner-owned project intent.\n</intent_anchor>\n\n<intent_doc>\n${'x'.repeat(200)}\n</intent_doc>`;
+    const result = truncateInjectionToBudget('sys', '', compactIntent, {
+      totalBudgetChars: 80,
+    });
+    expect(result.truncated).toBe(true);
+    expect(result.truncationLog).toContain('intent_block');
+    expect(result.appendSystemContext).toBe('[stripped: intent_block]');
+  });
+
+  it('does not log intent_block when <intent_anchor> has no closing tag', () => {
+    const broken = `<intent_anchor>\nunclosed intent block ${'y'.repeat(120)}`;
+    const result = truncateInjectionToBudget('sys', '', broken, {
+      totalBudgetChars: 40,
+    });
+    expect(result.truncationLog).not.toContain('intent_block');
+  });
 });

@@ -939,9 +939,9 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         emitBackgroundFact(backgroundTurnKey, {resultCode: 'background:spawn_failed', scored: false, budget: 0, injectedCharCount: 0});
         backgroundDiagnostics.push(diagnostic('adaptive_background_spawn_failed:native_assembly_missing', 'The Native body was still encoded and sent; the background decision was skipped for this turn.'));
       } else {
-        const output = encoded as { hookSpecificOutput?: { additionalContext?: string } };
-        const nativeText = output.hookSpecificOutput?.additionalContext;
-        const nativeChars = typeof nativeText === 'string' ? nativeText.length : injection.injectedCharCount;
+        // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: use principle-only char count
+        // so prepended INTENT.md / situation guidance never starves Codex Adaptive budget.
+        const nativeChars = injection.injectedCharCount;
         try {
           if (turnStartedNow === 'exists') {
             // A retried/replayed UserPromptSubmit for the same turn must not

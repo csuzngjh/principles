@@ -549,13 +549,13 @@ const plugin = {
         webchatInputs.delete(context);
         return resolveOpenClawNativeGap(event, context, hostEvent, candidates, gapOptions, api as Parameters<typeof handleBeforePromptBuild>[1]['api'], recovered);
       },
-      beforePromptBuild: async (event, context, activePrinciplePrompt) =>
+      beforePromptBuild: async (event, context, activePrinciplePrompt, activeIntentPrompt) =>
         handleBeforePromptBuild(event, {
           ...context,
           // Fix-A: full plugin entry (with hooks) rides the api object for the
           // capture-authorization gate (PromptHookApi.pluginEntry).
           api: Object.assign({}, api, { pluginEntry: getPluginEntry(api.config, api.id) }) as Parameters<typeof handleBeforePromptBuild>[1]['api'],
-        }, activePrinciplePrompt),
+        }, activePrinciplePrompt, activeIntentPrompt),
       ruleContextProvider: (_event, context, request) => buildRuleContextIfEnabled(
         WorkspaceContext.fromHookContext({ ...context, workspaceDir: context.workspaceDir }),
         request.targetPath,
