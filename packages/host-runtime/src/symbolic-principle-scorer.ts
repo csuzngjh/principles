@@ -93,7 +93,7 @@ const RECENT_TOOL_WINDOW = 5;
 interface CachedEntry<T> {
   readonly value: T;
   readonly expiresAt: number;
-  readonly mtimeMs: number;
+  readonly fileIdentity: string | null;
 }
 
 const formulaCache = new Map<string, CachedEntry<SymbolicScorerFormula>>();
@@ -108,11 +108,12 @@ function setBoundedCache<T>(map: Map<string, CachedEntry<T>>, key: string, entry
   map.set(key, entry);
 }
 
-function safeMtimeMs(filePath: string): number {
+function safeFileIdentity(filePath: string): string | null {
   try {
-    return fs.statSync(filePath).mtimeMs;
+    const stat = fs.statSync(filePath, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   } catch {
-    return -1;
+    return null;
   }
 }
 
@@ -135,14 +136,14 @@ function isFiniteInRange(value: unknown, min: number, max: number): value is num
 export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerFormula {
   const filePath = path.join(workspaceDir, '.pd', 'symbolic-scorer.json');
   const now = Date.now();
-  const mtimeMs = safeMtimeMs(filePath);
+  const fileIdentity = safeFileIdentity(filePath);
   const cached = formulaCache.get(filePath);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+  if (cached !== undefined && cached.fileIdentity === fileIdentity && now < cached.expiresAt) {
     return cached.value;
   }
 
   let resolved: SymbolicScorerFormula = DEFAULT_SYMBOLIC_SCORER_FORMULA;
-  if (mtimeMs >= 0) {
+  if (fileIdentity !== null) {
     try {
       const raw = fs.readFileSync(filePath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
@@ -184,7 +185,7 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
   setBoundedCache(formulaCache, filePath, {
     value: resolved,
     expiresAt: now + FORMULA_CACHE_TTL_MS,
-    mtimeMs,
+    fileIdentity,
   });
   return resolved;
 }
@@ -192,25 +193,25 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
 /**
  * Fail-open read of historical principle verdict counts from
  * `idle_audit_principle_verdicts` in the workspace trajectory DB.
- * Cached by TTL + file mtime to keep hot-path prompt assembly near 0 ms.
+ * Cached by TTL + file identity to keep hot-path prompt assembly near 0 ms.
  */
 export function readPrincipleAuditStatsFromTrajectory(
   workspaceDir: string,
 ): Map<string, PrincipleAuditStats> {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   const now = Date.now();
-  const mtimeMs = safeMtimeMs(dbPath);
+  const fileIdentity = safeFileIdentity(dbPath);
   const cached = auditStatsCache.get(dbPath);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+  if (cached !== undefined && cached.fileIdentity === fileIdentity && now < cached.expiresAt) {
     return cached.value;
   }
 
   const stats = new Map<string, PrincipleAuditStats>();
-  if (mtimeMs < 0) {
+  if (fileIdentity === null) {
     setBoundedCache(auditStatsCache, dbPath, {
       value: stats,
       expiresAt: now + AUDIT_CACHE_TTL_MS,
-      mtimeMs,
+      fileIdentity,
     });
     return stats;
   }
@@ -222,7 +223,7 @@ export function readPrincipleAuditStatsFromTrajectory(
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_principle_verdicts'")
       .get();
     if (tableExists) {
-      const rows = db.prepare(`
+      const rawRows: unknown[] = db.prepare(`
         SELECT
           principle_id,
           SUM(CASE WHEN verdict = 'followed' THEN 1 ELSE 0 END) AS followed_cnt,
@@ -230,14 +231,10 @@ export function readPrincipleAuditStatsFromTrajectory(
           SUM(CASE WHEN verdict = 'not_applicable' THEN 1 ELSE 0 END) AS na_cnt
         FROM idle_audit_principle_verdicts
         GROUP BY principle_id
-      `).all() as {
-        principle_id?: unknown;
-        followed_cnt?: unknown;
-        violated_cnt?: unknown;
-        na_cnt?: unknown;
-      }[];
+      `).all();
 
-      for (const row of rows) {
+      for (const row of rawRows) {
+        if (!isRecord(row)) continue;
         if (typeof row.principle_id !== 'string' || row.principle_id.length === 0) continue;
         stats.set(row.principle_id, {
           followed: typeof row.followed_cnt === 'number' ? row.followed_cnt : 0,
@@ -255,7 +252,7 @@ export function readPrincipleAuditStatsFromTrajectory(
   setBoundedCache(auditStatsCache, dbPath, {
     value: stats,
     expiresAt: now + AUDIT_CACHE_TTL_MS,
-    mtimeMs,
+    fileIdentity,
   });
   return stats;
 }
@@ -263,7 +260,7 @@ export function readPrincipleAuditStatsFromTrajectory(
 /**
  * Fail-open read of normalized [0, 1] recent tool-failure spiral risk for the
  * active session from `tool_calls` in the workspace trajectory DB.
- * Cached by TTL + file mtime.
+ * Cached by TTL + file identity.
  */
 export function readSessionSpiralRiskFromTrajectory(
   workspaceDir: string,
@@ -273,14 +270,14 @@ export function readSessionSpiralRiskFromTrajectory(
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   const cacheKey = `${dbPath}\0${sessionId}`;
   const now = Date.now();
-  const mtimeMs = safeMtimeMs(dbPath);
+  const fileIdentity = safeFileIdentity(dbPath);
   const cached = spiralRiskCache.get(cacheKey);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+  if (cached !== undefined && cached.fileIdentity === fileIdentity && now < cached.expiresAt) {
     return cached.value;
   }
 
   let risk = 0;
-  if (mtimeMs >= 0) {
+  if (fileIdentity !== null) {
     let db: ReturnType<typeof openSqliteDatabase> | undefined;
     try {
       db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: 100 });
@@ -288,16 +285,16 @@ export function readSessionSpiralRiskFromTrajectory(
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'")
         .get();
       if (tableExists) {
-        const rows = db.prepare(`
+        const rawRows: unknown[] = db.prepare(`
           SELECT outcome
           FROM tool_calls
           WHERE session_id = ?
           ORDER BY created_at DESC, id DESC
           LIMIT ?
-        `).all(sessionId, RECENT_TOOL_WINDOW) as { outcome?: unknown }[];
+        `).all(sessionId, RECENT_TOOL_WINDOW);
         let failures = 0;
-        for (const row of rows) {
-          if (row.outcome === 'failure') failures += 1;
+        for (const row of rawRows) {
+          if (isRecord(row) && row.outcome === 'failure') failures += 1;
         }
         risk = clamp01(failures / RECENT_TOOL_WINDOW);
       }
@@ -311,7 +308,7 @@ export function readSessionSpiralRiskFromTrajectory(
   setBoundedCache(spiralRiskCache, cacheKey, {
     value: risk,
     expiresAt: now + SPIRAL_CACHE_TTL_MS,
-    mtimeMs,
+    fileIdentity,
   });
   return risk;
 }
