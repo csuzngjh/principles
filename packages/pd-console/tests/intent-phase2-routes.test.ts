@@ -6,7 +6,17 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import Database from 'better-sqlite3';
 import * as yaml from 'js-yaml';
-import { RuntimeStateManager, computeIntentContentHash } from '@principles/core/runtime';
+import {
+  CandidateIntakeService,
+  PainSignalBridge,
+  PrincipleTreeLedgerAdapter,
+  RuntimeStateManager,
+  SqliteConnection,
+  SqliteDiagnosticianCommitter,
+  computeIntentContentHash,
+  pickDiagnosticianCandidate,
+  type DiagnosticianOutputV2,
+} from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { captureExplicitOwnerIntentProposal } from '@principles/host-runtime';
 import { IntentPageModel } from '../src/server/models/IntentPageModel.js';
@@ -269,7 +279,44 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       { workspaceDir: tmpDir, subPath: `/proposals/${slowCap.proposalId}/apply` },
     );
     expect(applyRes.status).toBe(200);
-    expect(fs.readFileSync(intentPath, 'utf8')).toContain('禁止在主分支强推');
+    expect((applyRes.json().data as Record<string, unknown>).mergeMode).toBe('append');
+    const updatedAfterSlowApply = fs.readFileSync(intentPath, 'utf8');
+    // P0-1: list-style nonNegotiables must preserve existing redlines and append the new item
+    expect(updatedAfterSlowApply).toContain('不要静默吞错。');
+    expect(updatedAfterSlowApply).toContain('- 禁止在主分支强推');
+
+    // Explicit mergeMode='replace' replaces the section when requested; invalid mergeMode returns 400
+    const stopCap = captureExplicitOwnerIntentProposal({
+      workspaceDir: tmpDir,
+      hostKind: 'openclaw',
+      sessionId: 's3',
+      userPrompt: 'PD记录叫停: 涉及删表必须停止',
+    });
+    const badModeRes = makeRes();
+    await handleIntentRoute(
+      makeReq('POST', `/api/intent/proposals/${stopCap.proposalId}/apply`, {
+        lang: 'zh-CN',
+        mergeMode: 'overwrite',
+      }),
+      badModeRes,
+      { workspaceDir: tmpDir, subPath: `/proposals/${stopCap.proposalId}/apply` },
+    );
+    expect(badModeRes.status).toBe(400);
+
+    const replaceRes = makeRes();
+    await handleIntentRoute(
+      makeReq('POST', `/api/intent/proposals/${stopCap.proposalId}/apply`, {
+        lang: 'zh-CN',
+        mergeMode: 'replace',
+      }),
+      replaceRes,
+      { workspaceDir: tmpDir, subPath: `/proposals/${stopCap.proposalId}/apply` },
+    );
+    expect(replaceRes.status).toBe(200);
+    expect((replaceRes.json().data as Record<string, unknown>).mergeMode).toBe('replace');
+    const updatedAfterReplace = fs.readFileSync(intentPath, 'utf8');
+    expect(updatedAfterReplace).toContain('涉及删表必须停止');
+    expect(updatedAfterReplace).not.toContain('涉及生产变更时停止升级。');
   });
 
   it('surfaces >=2 drifted verdicts and seeds idempotent RuleHost escalation task', async () => {
@@ -463,5 +510,139 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     });
     expect(retryEsc.enqueued).toBe(true);
     expect(retryEsc.taskId).not.toBe(firstEsc.taskId);
+  });
+
+  it('escalated RuleHost task is picked by pickDiagnosticianCandidate and succeeds through PainSignalBridge.executePendingDiagnosis', async () => {
+    writeConfig(tmpDir, { codeRuleEnabled: true });
+    fs.mkdirSync(path.join(tmpDir, '.principles'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'), DOC_V1, 'utf8');
+
+    const initManager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: true });
+    await initManager.initialize();
+    await initManager.close();
+
+    const escRes = makeRes();
+    await handleIntentRoute(
+      makeReq('POST', '/api/intent/escalate-rulehost', {
+        sectionKey: 'nonNegotiables',
+        lang: 'zh-CN',
+        excerpt: '禁止跳过测试直接推送到 main 分支',
+        driftedVerdictIds: ['v-drift-1', 'v-drift-2'],
+      }),
+      escRes,
+      { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
+    );
+    expect(escRes.status).toBe(200);
+    const escData = escRes.json().data as { enqueued: boolean; taskId: string };
+    expect(escData.enqueued).toBe(true);
+    expect(escData.taskId).toBeTruthy();
+
+    // Verify end-to-end: pickDiagnosticianCandidate -> PainSignalBridge.executePendingDiagnosis
+    // even when automatic_pain_submission is OFF (Owner-initiated escalation must NOT be classified as automatic_hook).
+    const manager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: false });
+    await manager.initialize();
+    try {
+      const picked = await pickDiagnosticianCandidate(manager, 10, new Date().toISOString());
+      expect(picked).not.toBeNull();
+      expect(picked?.taskId).toBe(escData.taskId);
+
+      const stateDir = path.join(tmpDir, '.state');
+      const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
+      const intakeService = new CandidateIntakeService({ stateManager: manager, ledgerAdapter });
+      const committerConn = new SqliteConnection({ workspaceDir: tmpDir, readonly: false });
+      const committer = new SqliteDiagnosticianCommitter(committerConn);
+      try {
+        const bridge = new PainSignalBridge({
+          stateManager: manager,
+          workspaceDir: tmpDir,
+          intakeService,
+          ledgerAdapter,
+          isAutoPainSubmissionAuthorized: () => false,
+          runner: {
+            run: async (taskId: string) => {
+              const output: DiagnosticianOutputV2 = {
+                valid: true,
+                diagnosisId: `diag_${taskId}`,
+                summary: 'Owner escalated non-negotiable redline to hard RuleHost enforcement',
+                rootCause: 'People: Agent bypassed mandatory test verification before pushing to main',
+                violatedPrinciples: [],
+                evidence: [
+                  {
+                    sourceRef: 'intent:nonNegotiables',
+                    note: 'Owner explicitly escalated repeated drift on nonNegotiables redline',
+                  },
+                ],
+                recommendations: [
+                  {
+                    kind: 'principle',
+                    recommendationRef: 'rec-p1',
+                    description: 'Require verification tests to pass before pushing to main',
+                    abstractedPrinciple: 'Never push to main without passing the required verification suite.',
+                  },
+                  {
+                    kind: 'rule',
+                    recommendationRef: 'rec-rule-1',
+                    description: 'Block direct git push to main when tests have not passed',
+                    triggerPattern: 'git push.*main',
+                    action: 'Block push and require verification gate',
+                    principleAssociation: {
+                      status: 'linked',
+                      relation: 'implements',
+                      target: { type: 'recommendation_ref', recommendationRef: 'rec-p1' },
+                      rationale: 'Implements the Owner non-negotiable redline',
+                      evidenceRefs: ['intent:nonNegotiables'],
+                    },
+                  },
+                ],
+                confidence: 0.92,
+                schemaVersion: 'diagnostician-output-v2',
+              };
+              const leased = await manager.acquireLeaseDetailed({
+                taskId,
+                owner: 'test-diagnostician',
+                leaseDurationMs: 60_000,
+                runtimeKind: 'openclaw',
+              });
+              const commit = await committer.commit({
+                runId: leased.runId,
+                taskId,
+                output,
+                idempotencyKey: `commit_${taskId}`,
+              });
+              committerConn.getDb()
+                .prepare('UPDATE runs SET output_payload = ? WHERE run_id = ?')
+                .run(JSON.stringify(output), leased.runId);
+              await manager.markTaskSucceeded(
+                taskId,
+                commit.artifactId,
+                { taskId, owner: 'test-diagnostician', leaseGeneration: leased.leaseGeneration },
+                leased.runId,
+              );
+              return {
+                status: 'succeeded',
+                taskId,
+                runId: leased.runId,
+                attemptCount: 1,
+                artifactId: commit.artifactId,
+                commitId: commit.commitId,
+                output,
+              };
+            },
+          },
+        });
+
+        const executed = await bridge.executePendingDiagnosis({ taskId: escData.taskId });
+        expect(executed, JSON.stringify(executed, null, 2)).toMatchObject({ status: 'succeeded' });
+        expect(executed.taskId).toBe(escData.taskId);
+        expect(executed.candidateIds.length).toBeGreaterThanOrEqual(2);
+        expect(executed.ledgerEntryIds.length).toBeGreaterThanOrEqual(1);
+        const seededTasks = await manager.listTasks({ limit: 50 });
+        expect(seededTasks.some((t) => t.taskKind !== 'diagnostician')).toBe(true);
+      } finally {
+        committerConn.close();
+      }
+    } finally {
+      await manager.close();
+    }
   });
 });

@@ -1025,6 +1025,7 @@ async function applyIntentProposal(
     reason?: string;
     expectedContentHash?: string;
     confirmCooldownOverride?: boolean;
+    mergeMode?: 'append' | 'replace';
   },
 ): Promise<ApiResponse<IntentProposalActionData>> {
   return request<IntentProposalActionData>(

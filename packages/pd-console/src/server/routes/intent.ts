@@ -369,6 +369,20 @@ export async function handleIntentRoute(
           : undefined;
       const confirmCooldownOverride =
         Object.hasOwn(bodyObj, 'confirmCooldownOverride') && bodyObj.confirmCooldownOverride === true;
+      let mergeMode: 'append' | 'replace' | undefined;
+      if (Object.hasOwn(bodyObj, 'mergeMode') && bodyObj.mergeMode !== undefined) {
+        const { mergeMode: rawMergeMode } = bodyObj;
+        if (rawMergeMode !== 'append' && rawMergeMode !== 'replace') {
+          sendStructuredError(res, {
+            statusCode: 400,
+            error: 'bad_request',
+            reason: 'invalid_merge_mode',
+            nextAction: 'mergeMode must be "append" or "replace" when provided.',
+          });
+          return;
+        }
+        mergeMode = rawMergeMode;
+      }
 
       const model = getModel(workspaceDir);
       const result = await model.applyProposal({
@@ -376,6 +390,7 @@ export async function handleIntentRoute(
         lang: effectiveLang,
         ...(reason !== undefined ? { reason } : {}),
         ...(applyExpectedHash !== undefined ? { expectedContentHash: applyExpectedHash } : {}),
+        ...(mergeMode !== undefined ? { mergeMode } : {}),
         confirmCooldownOverride,
       });
       if (!result.ok) {

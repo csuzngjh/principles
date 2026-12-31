@@ -482,6 +482,7 @@ export function IntentEditor({ initialContent, expectedContentHash, slowLayerCoo
   });
   const [saving, setSaving] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  const [showDraftOverwriteConfirm, setShowDraftOverwriteConfirm] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [pendingCooldown, setPendingCooldown] = useState<SlowLayerCooldownData | null>(null);
   const firstTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -505,12 +506,20 @@ export function IntentEditor({ initialContent, expectedContentHash, slowLayerCoo
     return false;
   }, [sections, initialSections]);
 
+  const hasAuthoredContent = useMemo(() => SECTION_STEPS.some((step) => {
+    const key = STEP_TO_KEY[step];
+    const value = (sections[key] ?? "").trim();
+    if (value.length === 0) return false;
+    return classifyIntentSectionContent(key, value, lang).state === 'authored';
+  }), [sections, lang]);
+
   function handleSectionChange(key: keyof IntentDocSections, value: string) {
     setSections((prev) => ({ ...prev, [key]: value }));
   }
 
-  async function handleGenerateDraft() {
+  async function runGenerateDraft(mode: 'fill_empty' | 'replace_all') {
     if (drafting || saving) return;
+    setShowDraftOverwriteConfirm(false);
     setDrafting(true);
     const result = await generateIntentDraft(lang, 30);
     setDrafting(false);
@@ -520,18 +529,35 @@ export function IntentEditor({ initialContent, expectedContentHash, slowLayerCoo
         : t("pages.intent.draft.failed"));
       return;
     }
-    setSections((prev) => ({
-      why: result.data.sections.why ?? prev.why ?? "",
-      desiredOutcome: result.data.sections.desiredOutcome ?? prev.desiredOutcome ?? "",
-      nonNegotiables: result.data.sections.nonNegotiables ?? prev.nonNegotiables ?? "",
-      stopEscalation: result.data.sections.stopEscalation ?? prev.stopEscalation ?? "",
-      currentStrategicFocus: result.data.sections.currentStrategicFocus ?? prev.currentStrategicFocus ?? "",
-    }));
+    setSections((prev) => {
+      const next: IntentDocSections = { ...prev };
+      for (const step of SECTION_STEPS) {
+        const key = STEP_TO_KEY[step];
+        const incoming = result.data.sections[key];
+        const currentVal = (prev[key] ?? "").trim();
+        const currentIsAuthored =
+          currentVal.length > 0 && classifyIntentSectionContent(key, currentVal, lang).state === 'authored';
+        if (mode === 'fill_empty' && currentIsAuthored) {
+          continue;
+        }
+        next[key] = incoming ?? prev[key] ?? "";
+      }
+      return next;
+    });
     toast.success(
       result.data.source === 'llm'
         ? t("pages.intent.draft.successLlm")
         : t("pages.intent.draft.successFallback"),
     );
+  }
+
+  function handleGenerateDraftClick() {
+    if (drafting || saving) return;
+    if (hasAuthoredContent) {
+      setShowDraftOverwriteConfirm(true);
+      return;
+    }
+    void runGenerateDraft('replace_all');
   }
 
   async function submitSave(confirmCooldownOverride = false) {
@@ -605,7 +631,7 @@ export function IntentEditor({ initialContent, expectedContentHash, slowLayerCoo
         <button
           type="button"
           data-testid="intent-generate-draft"
-          onClick={() => { void handleGenerateDraft(); }}
+          onClick={handleGenerateDraftClick}
           disabled={drafting || saving}
           className="border border-line bg-surface text-ink-2 rounded-[4px] px-3 py-1.5 text-[12px] hover:border-gov hover:text-gov transition-colors disabled:opacity-50"
         >
@@ -675,6 +701,54 @@ export function IntentEditor({ initialContent, expectedContentHash, slowLayerCoo
         </div>
       </details>
 
+      {/* Draft overwrite confirmation modal */}
+      {showDraftOverwriteConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-sm"
+          role="alertdialog"
+          aria-modal="true"
+          data-testid="intent-draft-overwrite-modal"
+          onClick={() => setShowDraftOverwriteConfirm(false)}
+        >
+          <div
+            className="bg-surface border border-line rounded-[8px] p-5 max-w-[460px] w-full mx-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-ink text-[14px] font-semibold mb-1.5">
+              {t("pages.intent.draft.overwriteTitle")}
+            </p>
+            <p className="text-ink-2 text-[13px] leading-relaxed mb-4">
+              {t("pages.intent.draft.overwriteBody")}
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDraftOverwriteConfirm(false)}
+                className="border border-line bg-surface text-ink-2 rounded-[4px] px-3 py-1.5 text-[12px] hover:border-line-2 transition-colors"
+              >
+                {t("pages.intent.cooldown.cancel")}
+              </button>
+              <button
+                type="button"
+                data-testid="intent-draft-fill-empty"
+                onClick={() => { void runGenerateDraft('fill_empty'); }}
+                className="border border-gov/50 bg-gov/10 text-gov rounded-[4px] px-3 py-1.5 text-[12px] font-medium hover:bg-gov/20 transition-colors"
+              >
+                {t("pages.intent.draft.fillEmptyOnly")}
+              </button>
+              <button
+                type="button"
+                data-testid="intent-draft-replace-all"
+                onClick={() => { void runGenerateDraft('replace_all'); }}
+                className="bg-gov text-paper rounded-[4px] px-3 py-1.5 text-[12px] hover:bg-gov-dark transition-colors"
+              >
+                {t("pages.intent.draft.replaceAll")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Slow-layer cooldown confirmation modal */}
       {pendingCooldown && (
         <div
@@ -688,10 +762,24 @@ export function IntentEditor({ initialContent, expectedContentHash, slowLayerCoo
             className="bg-surface border border-line rounded-[8px] p-5 max-w-[440px] w-full mx-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <p className="text-ink text-[14px] leading-relaxed mb-4">
+            <p className="text-ink text-[14px] leading-relaxed mb-2">
               {t("pages.intent.cooldown.confirm", { daysAgo: pendingCooldown.daysAgo ?? 0 })}
             </p>
-            <div className="flex items-center justify-end gap-2">
+            {pendingCooldown.changedSections.length > 0 && (
+              <p className="text-ink-2 text-[12px] leading-relaxed mb-2" data-testid="intent-cooldown-sections">
+                {t("pages.intent.cooldown.changedSections", {
+                  sections: pendingCooldown.changedSections
+                    .map((key) => t(`pages.intent.sections.${key}`))
+                    .join(lang === 'zh-CN' ? '、' : ', '),
+                })}
+              </p>
+            )}
+            {pendingCooldown.externalDiskDrift && (
+              <p className="text-amber text-[12px] leading-relaxed mb-3" data-testid="intent-cooldown-disk-drift">
+                {t("pages.intent.cooldown.externalDiskDrift")}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 mt-3">
               <button
                 type="button"
                 onClick={() => setPendingCooldown(null)}

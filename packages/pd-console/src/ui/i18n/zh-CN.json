@@ -3247,10 +3247,16 @@
         "successLlm": "已基于当前原则与近期问题生成草稿（尚未写入磁盘）",
         "successFallback": "已使用确定性模板生成草稿（尚未写入磁盘）",
         "inFlight": "草稿正在生成中，请稍候",
-        "failed": "草稿生成失败，请稍后重试"
+        "failed": "草稿生成失败，请稍后重试",
+        "overwriteTitle": "编辑器中已有已填写内容",
+        "overwriteBody": "可以选择仅填充空白章节以保留现有文字，或用新草案替换全部章节（均不会自动写入磁盘）。",
+        "fillEmptyOnly": "仅填充空白章节",
+        "replaceAll": "覆盖全部章节"
       },
       "cooldown": {
         "confirm": "{{daysAgo}} 天前刚调整过核心目标/红线，高频变动会导致已有原则失焦，确认继续吗？",
+        "changedSections": "上次修改的章节：{{sections}}",
+        "externalDiskDrift": "注意：检测到磁盘上的 INTENT 文件曾在控制台外被手动修改。",
         "cancel": "取消",
         "proceed": "确认继续"
       },
@@ -3260,9 +3266,15 @@
         "layerFast": "快变量策略",
         "existingLabel": "当前生效意图",
         "proposedLabel": "新提议内容",
+        "mergeModeLabel": "应用方式：",
+        "mergeAppend": "追加到末尾（保留已有条目）",
+        "mergeReplace": "替换整段",
+        "modeBadgeAppend": "将追加一条",
+        "modeBadgeReplace": "将替换整段",
         "reasonPlaceholder": "修改核心章程/红线时请填写调整原因",
         "reasonRequired": "应用慢变量章程提议时必须填写原因",
         "dismissOneOff": "仅本次破例",
+        "applyAppend": "追加到意图",
         "applyUpdate": "阶段确已切换，更新意图",
         "dismissed": "已记录为仅本次破例，INTENT 未修改",
         "applied": "已更新意图并写入版本历史",

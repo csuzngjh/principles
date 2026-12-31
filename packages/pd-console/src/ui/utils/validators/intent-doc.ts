@@ -108,6 +108,7 @@ export interface IntentProposalActionData {
   ok: boolean;
   proposalId: string;
   status?: string;
+  mergeMode?: 'append' | 'replace';
   versionId?: string;
   contentHash?: string;
 }
@@ -576,6 +577,10 @@ export function validateIntentProposalAction(v: unknown): IntentProposalActionDa
   if (Object.hasOwn(v, 'status') && v.status !== undefined) {
     if (!isString(v.status)) return null;
     out.status = v.status;
+  }
+  if (Object.hasOwn(v, 'mergeMode') && v.mergeMode !== undefined) {
+    if (v.mergeMode !== 'append' && v.mergeMode !== 'replace') return null;
+    out.mergeMode = v.mergeMode;
   }
   if (Object.hasOwn(v, 'versionId') && v.versionId !== undefined) {
     if (!isString(v.versionId)) return null;

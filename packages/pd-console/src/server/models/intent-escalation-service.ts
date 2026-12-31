@@ -1,8 +1,12 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
+  CandidateIntakeService,
+  PainSignalBridge,
+  PrincipleTreeLedgerAdapter,
   RuntimeStateManager,
-  createPITaskDiagnosticJson,
+  evaluatePainIngress,
   isRecord,
   type IntentDocSections,
 } from '@principles/core/runtime';
@@ -226,8 +230,45 @@ export async function escalateIntentToRulehostForWorkspace(args: {
     };
   }
 
+  const driftedIds = [...new Set(args.driftedVerdictIds ?? [])].slice(0, 20);
+  const reasonSummary = driftedIds.length > 0
+    ? `[intent:${sectionKey}] Escalate Owner intent redline to RuleHost (code_tool_hook; ${driftedIds.length} drifted audit verdict(s): ${driftedIds.slice(0, 5).join(', ')}): ${trimmedExcerpt.slice(0, 400)}`
+    : `[intent:${sectionKey}] Escalate Owner intent redline to RuleHost (code_tool_hook): ${trimmedExcerpt.slice(0, 400)}`;
+  const ingress = evaluatePainIngress({
+    identity: { kind: 'manual_pain_id', painId: idemKey },
+    painType: 'principle_deviation',
+    source: 'manual',
+    reason: reasonSummary,
+    score: 90,
+    origin: { kind: 'owner_manual', channel: 'external_cli_unbound' },
+    correlation: { status: 'unbound', reason: 'external_cli' },
+    evidence: { status: 'unavailable', reason: 'not_applicable_unbound' },
+  });
+  if (ingress.action !== 'submit' && ingress.action !== 'degrade') {
+    return {
+      ok: false,
+      enqueued: false,
+      reason: 'ingress_refused',
+      nextAction: ingress.action === 'refuse'
+        ? ingress.warning
+        : 'Could not construct a valid Owner escalation signal.',
+    };
+  }
+
+  const stateDir = path.join(workspaceDir, '.state');
   const baseTaskHash = crypto.createHash('sha256').update(idemKey).digest('hex').slice(0, 24);
   const manager = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
+  const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
+  const intakeService = new CandidateIntakeService({ stateManager: manager, ledgerAdapter });
+  const submitBridge = new PainSignalBridge({
+    stateManager: manager,
+    runner: {
+      run: () => Promise.reject(new Error('submit_only_bridge_cannot_run_diagnosis')),
+    },
+    intakeService,
+    ledgerAdapter,
+    workspaceDir,
+  });
   try {
     await manager.initialize();
     const outcome = await manager.withWriteTransaction(async () => {
@@ -240,33 +281,27 @@ export async function escalateIntentToRulehostForWorkspace(args: {
       const taskId = matching.length === 0
         ? `intent_rh_${baseTaskHash}`
         : `intent_rh_${baseTaskHash}_${matching.length + 1}`;
-      const baseParsed: unknown = JSON.parse(
-        createPITaskDiagnosticJson({
-          dependencyTaskIds: [],
-          channel: 'code_tool_hook',
-          timeoutMs: 300_000,
-          inputArtifactRefs: [],
-          outputArtifactRefs: [],
-        }),
-      );
-      const baseFields = isRecord(baseParsed) ? baseParsed : {};
-      const diagnosticJson = JSON.stringify({
-        ...baseFields,
-        targetChannel: 'code_tool_hook',
-        source: 'intent_drift_escalation',
-        sectionKey,
-        intentDocHash,
-        excerpt: trimmedExcerpt.slice(0, 600),
-        driftedVerdictIds: [...new Set(args.driftedVerdictIds ?? [])].slice(0, 20),
-      });
-      await manager.createTask({
+      const nowIso = new Date().toISOString();
+      await submitBridge.submitPainSignal({
+        painId: idemKey,
         taskId,
-        taskKind: 'diagnostician',
-        inputRef: idemKey,
-        status: 'pending',
-        attemptCount: 0,
-        maxAttempts: 3,
-        diagnosticJson,
+        painType: 'principle_deviation',
+        source: 'manual',
+        reason: reasonSummary,
+        score: 90,
+        provenance: ingress.legacy.provenance,
+        painIngress: ingress.painIngress,
+        anchor: {
+          type: 'owner_expectation',
+          ref: `intent:${sectionKey}:${intentDocHash.slice(0, 16)}`,
+        },
+        correctionEvidence: {
+          text: trimmedExcerpt.slice(0, 1500),
+          occurredAt: nowIso,
+          classification: 'owner_statement',
+          channel: 'cli_owner_statement',
+          visibility: 'post_hoc_owner_clarification',
+        },
       });
       return { enqueued: true as const, taskId };
     });

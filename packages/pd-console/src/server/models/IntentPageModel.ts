@@ -142,10 +142,24 @@ export interface IntentProposalsListResult {
   slowLayerCooldown: SlowLayerCooldownSummary;
 }
 
+export type IntentProposalMergeMode = 'append' | 'replace';
+
+const LIST_STYLE_INTENT_SECTIONS = new Set<keyof IntentDocSections>([
+  'nonNegotiables',
+  'stopEscalation',
+]);
+
+function formatAppendedIntentItem(text: string): string {
+  const trimmed = text.trim();
+  if (/^(?:[-*+]|\d+[.)])\s+/.test(trimmed)) return trimmed;
+  return `- ${trimmed}`;
+}
+
 export interface IntentProposalActionResult {
   ok: boolean;
   proposalId: string;
   status?: IntentProposalRecord['status'];
+  mergeMode?: IntentProposalMergeMode;
   versionId?: string;
   contentHash?: string;
   cooldown?: SlowLayerCooldownSummary;
@@ -901,6 +915,7 @@ export class IntentPageModel {
     reason?: string;
     expectedContentHash?: string;
     confirmCooldownOverride?: boolean;
+    mergeMode?: IntentProposalMergeMode;
   }): Promise<IntentProposalActionResult> {
     const lookup = lookupIntentProposalById(this.workspaceDir, args.proposalId);
     if (!lookup.ok) {
@@ -978,7 +993,16 @@ export class IntentPageModel {
     }
 
     const mergedSections = parseIntentDocSections(currentRaw);
-    mergedSections[proposal.sectionKey] = proposal.proposedText;
+    const analyses = analyzeIntentDocSections(mergedSections, args.lang);
+    const existingAnalysis = analyses.find((a) => a.key === proposal.sectionKey);
+    const existingValue = (mergedSections[proposal.sectionKey] ?? '').trim();
+    const hasAuthoredExisting = existingAnalysis?.state === 'authored' && existingValue.length > 0;
+    const effectiveMergeMode: IntentProposalMergeMode =
+      args.mergeMode ?? (LIST_STYLE_INTENT_SECTIONS.has(proposal.sectionKey) && hasAuthoredExisting ? 'append' : 'replace');
+    mergedSections[proposal.sectionKey] =
+      effectiveMergeMode === 'append' && hasAuthoredExisting
+        ? `${existingValue}\n${formatAppendedIntentItem(proposal.proposedText)}`
+        : proposal.proposedText;
     const nextContent = assembleIntentDoc(mergedSections);
     const nextBytes = Buffer.byteLength(nextContent, 'utf8');
     if (nextBytes > INTENT_MAX_BYTES) {
@@ -1013,6 +1037,7 @@ export class IntentPageModel {
       ok: true,
       proposalId: proposal.proposalId,
       status: 'applied',
+      mergeMode: effectiveMergeMode,
       versionId,
       contentHash: computeIntentContentHash(nextContent),
     };

@@ -617,10 +617,23 @@ export function IntentPage() {
   // Phase 2: pending conversational proposals & actions
   const [proposals, setProposals] = useState<IntentProposalItemData[]>([]);
   const [proposalReasons, setProposalReasons] = useState<Record<string, string>>({});
+  const [proposalMergeModes, setProposalMergeModes] = useState<Record<string, 'append' | 'replace'>>({});
   const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [escalatingKey, setEscalatingKey] = useState<string | null>(null);
   const [pendingApplyProposal, setPendingApplyProposal] = useState<IntentProposalItemData | null>(null);
+
+  const resolveProposalMergeMode = useCallback((proposal: IntentProposalItemData): 'append' | 'replace' => {
+    const explicit = proposalMergeModes[proposal.proposalId];
+    if (explicit) return explicit;
+    if (
+      proposal.conflictsWithExisting
+      && (proposal.sectionKey === 'nonNegotiables' || proposal.sectionKey === 'stopEscalation')
+    ) {
+      return 'append';
+    }
+    return 'replace';
+  }, [proposalMergeModes]);
 
   // Map raw backend reason codes to localized labels for the version history panel.
   // Unknown reasons fall back to the raw string (observability over silent masking).
@@ -674,9 +687,11 @@ export function IntentPage() {
       toast.error(t("pages.intent.proposals.reasonRequired"));
       return;
     }
+    const mergeMode = resolveProposalMergeMode(proposal);
     setProposalBusyId(proposal.proposalId);
     const res = await applyIntentProposal(proposal.proposalId, {
       lang,
+      mergeMode,
       ...(reason.length > 0 ? { reason } : {}),
       ...(data?.contentHash ? { expectedContentHash: data.contentHash } : {}),
       confirmCooldownOverride,
@@ -693,7 +708,7 @@ export function IntentPage() {
     setPendingApplyProposal(null);
     toast.success(t("pages.intent.proposals.applied"));
     void loadData();
-  }, [data?.contentHash, data?.slowLayerCooldown?.daysAgo, lang, loadData, proposalReasons, t]);
+  }, [data?.contentHash, lang, loadData, proposalReasons, resolveProposalMergeMode, t]);
 
   const handleRollbackVersion = useCallback(async (versionId: string) => {
     setRollingBackId(versionId);
@@ -994,25 +1009,59 @@ export function IntentPage() {
                           <h3 className="text-body font-semibold text-ink">
                             {t("pages.intent.proposals.title", { count: proposals.length })}
                           </h3>
-                          {proposals.map((proposal) => (
+                          {proposals.map((proposal) => {
+                            const mergeMode = resolveProposalMergeMode(proposal);
+                            return (
                             <div key={proposal.proposalId} className="rounded-[6px] border border-line bg-panel p-4 space-y-2.5">
                               <div className="flex flex-wrap items-center justify-between gap-2 text-caption font-mono text-ink-3">
                                 <span>{t(`pages.intent.sections.${proposal.sectionKey}`)}</span>
-                                <span>
-                                  {proposal.layer === 'slow_charter'
-                                    ? t("pages.intent.proposals.layerSlow")
-                                    : t("pages.intent.proposals.layerFast")}
-                                </span>
+                                <div className="flex items-center gap-2">
+                                  {proposal.conflictsWithExisting && (
+                                    <span className="rounded-[2px] border border-gov/40 bg-gov/5 px-1.5 py-0.5 text-gov">
+                                      {mergeMode === 'append'
+                                        ? t("pages.intent.proposals.modeBadgeAppend")
+                                        : t("pages.intent.proposals.modeBadgeReplace")}
+                                    </span>
+                                  )}
+                                  <span>
+                                    {proposal.layer === 'slow_charter'
+                                      ? t("pages.intent.proposals.layerSlow")
+                                      : t("pages.intent.proposals.layerFast")}
+                                  </span>
+                                </div>
                               </div>
                               {proposal.conflictsWithExisting && proposal.existingExcerpt && (
-                                <div className="grid gap-2 md:grid-cols-2 text-body">
-                                  <div className="rounded-[4px] border border-line bg-surface p-2.5">
-                                    <p className="text-caption font-mono text-ink-3 mb-1">{t("pages.intent.proposals.existingLabel")}</p>
-                                    <p className="whitespace-pre-wrap text-ink-2">{proposal.existingExcerpt}</p>
+                                <div className="space-y-2">
+                                  <div className="grid gap-2 md:grid-cols-2 text-body">
+                                    <div className="rounded-[4px] border border-line bg-surface p-2.5">
+                                      <p className="text-caption font-mono text-ink-3 mb-1">{t("pages.intent.proposals.existingLabel")}</p>
+                                      <p className="whitespace-pre-wrap text-ink-2">{proposal.existingExcerpt}</p>
+                                    </div>
+                                    <div className="rounded-[4px] border border-gov/40 bg-gov/5 p-2.5">
+                                      <p className="text-caption font-mono text-gov mb-1">{t("pages.intent.proposals.proposedLabel")}</p>
+                                      <p className="whitespace-pre-wrap text-ink">{proposal.proposedText}</p>
+                                    </div>
                                   </div>
-                                  <div className="rounded-[4px] border border-gov/40 bg-gov/5 p-2.5">
-                                    <p className="text-caption font-mono text-gov mb-1">{t("pages.intent.proposals.proposedLabel")}</p>
-                                    <p className="whitespace-pre-wrap text-ink">{proposal.proposedText}</p>
+                                  <div className="flex flex-wrap items-center gap-3 text-caption text-ink-2">
+                                    <span className="font-mono text-ink-3">{t("pages.intent.proposals.mergeModeLabel")}</span>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                                      <input
+                                        type="radio"
+                                        name={`merge-mode-${proposal.proposalId}`}
+                                        checked={mergeMode === 'append'}
+                                        onChange={() => setProposalMergeModes((prev) => ({ ...prev, [proposal.proposalId]: 'append' }))}
+                                      />
+                                      <span>{t("pages.intent.proposals.mergeAppend")}</span>
+                                    </label>
+                                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                                      <input
+                                        type="radio"
+                                        name={`merge-mode-${proposal.proposalId}`}
+                                        checked={mergeMode === 'replace'}
+                                        onChange={() => setProposalMergeModes((prev) => ({ ...prev, [proposal.proposalId]: 'replace' }))}
+                                      />
+                                      <span>{t("pages.intent.proposals.mergeReplace")}</span>
+                                    </label>
                                   </div>
                                 </div>
                               )}
@@ -1045,11 +1094,14 @@ export function IntentPage() {
                                   onClick={() => { void handleApplyProposal(proposal); }}
                                   className="rounded-[4px] bg-gov px-3 py-1.5 text-caption font-medium text-paper hover:bg-gov-dark disabled:opacity-50"
                                 >
-                                  {t("pages.intent.proposals.applyUpdate")}
+                                  {mergeMode === 'append' && proposal.conflictsWithExisting
+                                    ? t("pages.intent.proposals.applyAppend")
+                                    : t("pages.intent.proposals.applyUpdate")}
                                 </button>
                               </div>
                             </div>
-                          ))}
+                            );
+                          })}
                         </section>
                       )}
                     </div>
@@ -1151,10 +1203,24 @@ export function IntentPage() {
               className="bg-surface border border-line rounded-[8px] p-5 max-w-[440px] w-full mx-4"
               onClick={(e) => e.stopPropagation()}
             >
-              <p className="text-ink text-[14px] leading-relaxed mb-4">
+              <p className="text-ink text-[14px] leading-relaxed mb-2">
                 {t("pages.intent.cooldown.confirm", { daysAgo: data?.slowLayerCooldown?.daysAgo ?? 0 })}
               </p>
-              <div className="flex items-center justify-end gap-2">
+              {(data?.slowLayerCooldown?.changedSections?.length ?? 0) > 0 && (
+                <p className="text-ink-2 text-[12px] leading-relaxed mb-2" data-testid="intent-proposal-cooldown-sections">
+                  {t("pages.intent.cooldown.changedSections", {
+                    sections: (data?.slowLayerCooldown?.changedSections ?? [])
+                      .map((key) => t(`pages.intent.sections.${key}`))
+                      .join(lang === 'zh-CN' ? '、' : ', '),
+                  })}
+                </p>
+              )}
+              {data?.slowLayerCooldown?.externalDiskDrift && (
+                <p className="text-amber text-[12px] leading-relaxed mb-3" data-testid="intent-proposal-cooldown-disk-drift">
+                  {t("pages.intent.cooldown.externalDiskDrift")}
+                </p>
+              )}
+              <div className="flex items-center justify-end gap-2 mt-3">
                 <button
                   type="button"
                   onClick={() => setPendingApplyProposal(null)}

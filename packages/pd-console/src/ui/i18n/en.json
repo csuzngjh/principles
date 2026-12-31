@@ -3247,10 +3247,16 @@
         "successLlm": "Draft generated from active principles and recent pains (not saved yet)",
         "successFallback": "Draft synthesized with deterministic template fallback (not saved yet)",
         "inFlight": "A draft generation request is already in progress",
-        "failed": "Failed to generate draft. Please try again."
+        "failed": "Failed to generate draft. Please try again.",
+        "overwriteTitle": "Editor already contains authored text",
+        "overwriteBody": "Choose whether to fill only blank sections or replace all sections with the generated draft (nothing is saved to disk automatically).",
+        "fillEmptyOnly": "Fill empty sections only",
+        "replaceAll": "Replace all sections"
       },
       "cooldown": {
         "confirm": "Core charter/redlines were edited {{daysAgo}} day(s) ago. Frequent changes can destabilize active principles. Continue anyway?",
+        "changedSections": "Previously edited sections: {{sections}}",
+        "externalDiskDrift": "Note: The INTENT file on disk was also edited outside Console.",
         "cancel": "Cancel",
         "proceed": "Continue anyway"
       },
@@ -3260,9 +3266,15 @@
         "layerFast": "Fast Tactical",
         "existingLabel": "Current intent",
         "proposedLabel": "Proposed statement",
+        "mergeModeLabel": "Apply mode:",
+        "mergeAppend": "Append to list (keep existing items)",
+        "mergeReplace": "Replace entire section",
+        "modeBadgeAppend": "Will append item",
+        "modeBadgeReplace": "Will replace section",
         "reasonPlaceholder": "Required reason when updating Slow Charter",
         "reasonRequired": "A reason is required to apply a Slow Charter proposal",
         "dismissOneOff": "One-off exception",
+        "applyAppend": "Append to intent",
         "applyUpdate": "Phase shifted — update intent",
         "dismissed": "Marked as one-off exception; INTENT unchanged",
         "applied": "Intent updated and version recorded",
