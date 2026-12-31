@@ -161,21 +161,28 @@ const fakeProfile = { provider:'sensenova', model:'deepseek-v4.1-flash', apiKeyE
 const wire=vi.hoisted(()=>({fetch:null as FetchFunction|null}));
 vi.mock('@principles/core/runtime',async importActual=>{
   const actual=await importActual<typeof import('@principles/core/runtime')>();
-  const RealAdapter=actual.PiAiRuntimeAdapter;
-  return {
-    ...actual,
-    PiAiRuntimeAdapter: class TestWirePiAiRuntimeAdapter extends RealAdapter {
-      constructor(config: ConstructorParameters<typeof RealAdapter>[0]) {
-        super({
-          ...config,
-          fetch: (input, init) => {
-            if (!wire.fetch) throw new Error('test wire unavailable');
-            return wire.fetch(input, init);
-          },
-        });
-      }
-    },
+  const proto=actual.PiAiRuntimeAdapter.prototype as unknown as {
+    fetchForApi: (api: string | undefined) => FetchFunction;
   };
+  const origFetchForApi=proto.fetchForApi;
+  proto.fetchForApi=function(this:{config:{fetch?:FetchFunction}},api:string|undefined):FetchFunction{
+    const prevConfig=this.config;
+    if(wire.fetch){
+      this.config={
+        ...prevConfig,
+        fetch:(input,init)=>{
+          if(!wire.fetch)throw new Error('test wire unavailable');
+          return wire.fetch(input,init);
+        },
+      };
+    }
+    try{
+      return origFetchForApi.call(this,api);
+    }finally{
+      this.config=prevConfig;
+    }
+  };
+  return actual;
 });
 function seedRealAudit(session='audit-1') {
   const w=createWorkspace(true);
