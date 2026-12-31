@@ -49,6 +49,10 @@ const mockGetArtifact = vi.fn().mockResolvedValue(null);
     initialize = vi.fn().mockResolvedValue(undefined);
     close = vi.fn().mockResolvedValue(undefined);
     getTask = mockGetTask;
+    recoverFailedDiagnosticianFamilyAtomic = vi.fn(async (taskId: string, force: boolean) => {
+      const result = await Promise.all([taskId, ...['diag_rootcause', 'diag_distiller', 'diag_router'].map(kind => `${kind}-${taskId}`)].map(id => mockRecoverFailedTask(this, id, force)));
+      return result.filter(row => row !== null);
+    });
     getCandidatesByTaskId = mockGetCandidatesByTaskId;
     updateCandidateStatus = mockUpdateCandidateStatus;
     getRunsByTask = mockGetRunsByTask;

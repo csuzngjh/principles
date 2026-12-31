@@ -47,7 +47,8 @@ import { DefaultRecoverySweep } from './lifecycle/recovery-sweep.js';
 import { SqliteCommitStore } from './commit/sqlite-commit-store.js';
 import { SqliteCandidateStore } from './candidate/sqlite-candidate-store.js';
 import { SqliteReconciliationCursorStore } from './reconciliation-cursor-store.js';
-import { reopenDiagnosticianFamilyInConnection } from './task/sqlite-family-reopen.js';
+import { reopenDiagnosticianFamilyInConnection, recoverFailedDiagnosticianFamilyInConnection } from './task/sqlite-family-reopen.js';
+import type { FailedTaskRecoveryResult } from '../recovery-sweep-service.js';
 import { SqliteArtifactStore } from './artifact/sqlite-artifact-store.js';
 import { SqlitePIArtifactStore } from './artifact/sqlite-pi-artifact-store.js';
 import { SqlitePainDiagnosisStore } from './pain-diagnosis/sqlite-pain-diagnosis-store.js';
@@ -962,6 +963,11 @@ export class RuntimeStateManager {
     this.assertInitialized();
     // Store-owned SQL (PRI-47): the manager delegates, no inline SQL here.
     return reopenDiagnosticianFamilyInConnection(this._connection, input);
+  }
+
+  async recoverFailedDiagnosticianFamilyAtomic(parentTaskId: string, force: boolean, allowRetryWait = false): Promise<FailedTaskRecoveryResult[]> {
+    this.assertInitialized();
+    return recoverFailedDiagnosticianFamilyInConnection(this._connection, { parentTaskId, force, allowRetryWait });
   }
 
   /** SPEC §9.1 fair-share service cursor (same reconciliation_cursor authority, scoped). */

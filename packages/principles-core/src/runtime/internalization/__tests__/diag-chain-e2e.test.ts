@@ -652,11 +652,12 @@ describe('Diag chain e2e', () => {
     expect(committer.commit).not.toHaveBeenCalled();
   });
 
-  it('split pipeline end-to-end boundary integration (real SQLite + Bridge + Committer + Intake + Ledger)', async () => {
+  it.each([false, true])('split pipeline end-to-end boundary integration (real SQLite + Bridge + Committer + Intake + Ledger, retry router=%s)', async recoverRouter => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const os = await import('node:os');
     const { RuntimeStateManager } = await import('../../store/runtime-state-manager.js');
+    const { createRecoverySweepService } = await import('../../recovery-sweep-service.js');
     const { SqliteDiagnosticianCommitter } = await import('../../store/commit/diagnostician-committer.js');
     const { SqliteContextAssembler } = await import('../../store/context/sqlite-context-assembler.js');
     const { SqliteHistoryQuery } = await import('../../store/history/sqlite-history-query.js');
@@ -668,7 +669,7 @@ describe('Diag chain e2e', () => {
     const { SplitDiagnosticianRunner: SplitDiagnosticianRunnerImpl } = await import('../split-diagnostician-runner.js');
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-split-e2e-boundary-'));
-    const stateManager = new RuntimeStateManager({ workspaceDir: tmpDir });
+    const stateManager = new RuntimeStateManager({ workspaceDir: tmpDir, retryPolicyConfig: { baseDelayMs: 10, maxDelayMs: 20, jitterFactor: 0 } });
     try {
       await stateManager.initialize();
 
@@ -693,6 +694,7 @@ describe('Diag chain e2e', () => {
       runtimeAdapter.pollRun.mockImplementation(async (handle: Record<string, unknown>) => {
         return { status: 'succeeded', runId: handle.runId };
       });
+      let routerUnavailable = recoverRouter;
       let fetchCallCount = 0;
       runtimeAdapter.fetchOutput.mockImplementation(async () => {
         fetchCallCount++;
@@ -704,6 +706,7 @@ describe('Diag chain e2e', () => {
           const stageAArtifactId = artifactsA[0]?.artifactId ?? ROOTCAUSE_ARTIFACT_ID;
           return { payload: makeDistillerOutput({ taskId: 'diag_distiller-diagnosis_pain-e2e-boundary', sourceRootCauseArtifactId: stageAArtifactId }) };
         }
+        if (routerUnavailable) throw new Error('fixture: provider model unavailable (404)');
         return { payload: makeRouterOutput() };
       });
 
@@ -765,6 +768,7 @@ describe('Diag chain e2e', () => {
         intakeService,
         ledgerAdapter: ledgerAdapter,
         autoIntakeEnabled: true,
+        diagnosisPersistenceEnabled: recoverRouter,
         workspaceDir: tmpDir,
         isAutoPainSubmissionAuthorized: () => true,
       });
@@ -777,7 +781,42 @@ describe('Diag chain e2e', () => {
         evidence: [{ sourceRef: 'owner_reported:cli', note: 'some evidence note' }],
       };
 
-      const bridgeResult = await bridge.onPainDetected(painSignal);
+      let bridgeResult = await bridge.onPainDetected(painSignal);
+      if (recoverRouter) {
+        const parentId = `diagnosis_${painSignal.painId}`;
+        const stageA = `diag_rootcause-${parentId}`, stageB = `diag_distiller-${parentId}`, stageC = `diag_router-${parentId}`;
+        expect(bridgeResult.status).toBe('failed');
+        expect(await stateManager.getTask(parentId)).toMatchObject({ status: 'failed' });
+        expect(await stateManager.getTask(stageC)).toMatchObject({ status: 'failed', attemptCount: 3 });
+        const artifactsA = await stateManager.piArtifactStore.listBySourceTaskId(stageA);
+        const artifactsB = await stateManager.piArtifactStore.listBySourceTaskId(stageB);
+        expect(artifactsA).toHaveLength(1);
+        expect(artifactsB).toHaveLength(1);
+        expect(await stateManager.getCandidatesByTaskId(parentId)).toHaveLength(0);
+        const callsBeforeRetry = runCount;
+        const recovery = await createRecoverySweepService({ workspaceDir: tmpDir });
+        try {
+          expect(await recovery.service.recoverFailedTask(parentId, true)).toMatchObject({ newStatus: 'pending', forceApplied: true });
+          expect(await recovery.service.recoverFailedTask(parentId, true)).toBeNull();
+        } finally {
+          await recovery.close();
+        }
+        routerUnavailable = false;
+        bridgeResult = await bridge.executePendingDiagnosis({ taskId: parentId });
+        expect(runCount).toBe(callsBeforeRetry + 1);
+        expect(await stateManager.piArtifactStore.listBySourceTaskId(stageA)).toEqual(artifactsA);
+        expect(await stateManager.piArtifactStore.listBySourceTaskId(stageB)).toEqual(artifactsB);
+        const candidates = await stateManager.getCandidatesByTaskId(parentId);
+        expect(candidates.length).toBeGreaterThan(0);
+        expect(candidates.length).toBeLessThanOrEqual(makeRouterOutput().recommendations.length);
+        const diagnoses = stateManager.connection.getDb().prepare('SELECT diagnosis_id FROM pain_diagnoses WHERE task_id = ?').all(parentId);
+        expect(diagnoses).toHaveLength(1);
+        // Replaying the consumer entry point after success is read-only.
+        await bridge.executePendingDiagnosis({ taskId: parentId });
+        expect(runCount).toBe(callsBeforeRetry + 1);
+        expect(await stateManager.getCandidatesByTaskId(parentId)).toEqual(candidates);
+        expect(stateManager.connection.getDb().prepare('SELECT diagnosis_id FROM pain_diagnoses WHERE task_id = ?').all(parentId)).toEqual(diagnoses);
+      }
 
       // Verify successful e2e execution status. The R6 fixture yields an
       // `implementation` candidate (skill channel is MVP-disabled), so the
