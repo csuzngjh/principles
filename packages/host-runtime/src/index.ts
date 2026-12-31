@@ -144,6 +144,8 @@ export {
   createWorkerLogger,
   directoryExists,
   finalizeWorkerLiveness,
+  settleTerminatedWorkerInvocation,
+  withWorkerCycleLiveness,
   invocationIdLivenessPatch,
   isPlainRecord,
   readWorkerLiveness,
@@ -152,6 +154,7 @@ export {
 } from './worker-liveness.js';
 export type {
   WorkerCycleDriver,
+  WorkerCycleLiveness,
   WorkerLivenessMode,
   WorkerLivenessSettlement,
   WorkerLivenessStage,

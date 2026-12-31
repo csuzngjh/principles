@@ -57,13 +57,12 @@ import {
   resolveWorkspacePipelineHostDeps,
   saveHostToolDeclaration,
   HOST_TOOL_DECLARATION_VERSION,
-  WORKER_LIVENESS_STAGE_DEADLINE_MS,
   createWorkerLogger,
   directoryExists,
-  finalizeWorkerLiveness,
   readWorkerLiveness,
   resolveWorkerCycleDriver,
-  writeWorkerLiveness,
+  withWorkerCycleLiveness,
+  type WorkerCycleLiveness,
   type InternalizationConsumerCycleOutcome,
   type ConsumerCycleLogger,
   type ReconcileGovernanceContinuationResult,
@@ -176,24 +175,6 @@ export function readCodexWorkerLiveness(workspaceDir: string): Record<string, un
   return readWorkerLiveness(workspaceDir, LIVENESS_FILE);
 }
 
-/**
- * F9 review fix: finalize the liveness record for EARLY returns (consumer
- * pause, structured degradations). Without this, a cycle that stopped after
- * the `catch_up`/`post_processing` stage write leaves a stale
- * `runningStage` + deadline behind and liveness readers report the
- * finished cycle as still mid-stage.
- */
-function finalizeLiveness(
-  workspaceDir: string,
-  cycleStartedAt: Date,
-  settlement: { mode: 'ready' | 'paused' | 'degraded'; reason?: string },
-): void {
-  finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
-    cycleStartedAt,
-    ...settlement,
-  });
-}
-
 function workerCycleNextAction(error: unknown, fallback: string): string {
   if (
     error instanceof PDRuntimeError
@@ -226,11 +207,14 @@ function workerCycleNextAction(error: unknown, fallback: string): string {
  * every failure becomes a structured degraded result with a nextAction.
  */
 export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOptions): Promise<CodexWorkerCycleResult> {
+  return withWorkerCycleLiveness(path.resolve(options.workspaceDir), LIVENESS_FILE, new Date(), (liveness) => runCycle(options, liveness));
+}
+
+async function runCycle(options: CodexWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<CodexWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((_event: string, _payload: string) => undefined);
   const base = { workspaceDir };
-  const cycleStartedAt = new Date();
 
   // Step 1 — Workspace eligibility.
   if (!directoryExists(workspaceDir)) {
@@ -254,31 +238,14 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     // stalled — guidance no restart could ever fix, because the pause is
     // config-intentional. The workspace directory and config were already
     // proven readable above (CR-08 ordering), so the write is legitimate.
-    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
-      runningStage: 'paused',
-      // Explicit null: a paused state has no in-flight stage, and the merge
-      // must not leave the PRE-pause cycle's deadline behind.
-      stageDeadline: null,
-      lastCycleStartedAt: cycleStartedAt.toISOString(),
-      lastCycleDriver: resolveWorkerCycleDriver(),
-    });
+    liveness.stage('paused');
     // PRI-1063 (review fix): single-line flow mapping — see catch-up.ts.
     return { ...base, mode: 'paused', reason: 'host.codex_disabled', nextAction: 'Enable Codex PD behavior in the Workspace .pd/config.yaml — in the existing "features:" block set host.codex: {enabled: true} (one flat key, not nested).' };
   }
 
   // CR-08: liveness bookkeeping starts only after the workspace proved
   // eligible — writing into a missing workspace directory would fabricate it.
-  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
-    lastCycleStartedAt: cycleStartedAt.toISOString(),
-    runningStage: 'catch_up',
-    stageDeadline: new Date(cycleStartedAt.getTime() + WORKER_LIVENESS_STAGE_DEADLINE_MS.catch_up).toISOString(),
-    // PRI-1264: record WHO drove this cycle. `pd codex worker --status` reads
-    // the marker so the Owner can tell a Service-Host-driven cycle (a bounded
-    // worker spawned by the OS-scheduled Service Host, expected to recur on
-    // its interval) from a manual one-shot — "registered" alone says nothing
-    // about whether a driver is actually alive.
-    lastCycleDriver: resolveWorkerCycleDriver(),
-  });
+  liveness.stage('catch_up');
 
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
 
@@ -455,7 +422,6 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
       const reason = `diagnostician_execution_failed:${detail}`;
       // F9: settle the liveness record — a degraded early return must not
       // leave a stale mid-stage runningStage behind.
-      finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
       return {
         ...base,
         mode: 'degraded',
@@ -475,7 +441,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // (SPEC §9.1: each eligible class served within 3 full cycles).
   let postProcessing: CodexWorkerPostProcessingReport | null = null;
   let postProcessingError: string | undefined;
-  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'post_processing', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.post_processing).toISOString() });
+  liveness.stage('post_processing');
   if (!diagnosticianDisabled) {
     try {
       if (typeof hostRuntime.runSucceededDiagnosisPostProcessing !== 'function') {
@@ -491,7 +457,6 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     } catch (error) {
       const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
       const reason = `post_processing_continuation_failed:${detail}`;
-      finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
       return {
         ...base,
         mode: 'degraded',
@@ -549,7 +514,6 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     // and falsely pass host-liveness checks for a Codex activation. Degrade
     // this cycle instead; the next cycle retries the declaration first.
     const reason = `host_tool_declaration_persist_failed:${declared.reason}`;
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
     return {
       ...base,
       mode: 'degraded',
@@ -560,7 +524,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
       report: { catchUp, reconcile, postProcessing, diagnostician, stage2, downstream: null, ...(postProcessingError !== undefined ? { postProcessingError } : {}), ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
     };
   }
-  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.downstream_cycle).toISOString() });
+  liveness.stage('downstream_cycle');
   const downstream = await runInternalizationConsumerCycle(workspaceDir, {
     owner: WORKER_OWNER,
     logLabel: 'CodexWorker',
@@ -611,10 +575,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     : postProcessingError;
   // PRI-1264: driver of the last COMPLETED cycle — the stall verdict reads
   // this so a no_recent_cycle report names WHO stopped driving.
-  finalizeLiveness(workspaceDir, cycleStartedAt, {
-    mode: degradedReason !== undefined ? 'degraded' : 'ready',
-    ...(degradedReason !== undefined ? { reason: degradedReason } : {}),
-  });
+  liveness.settle(degradedReason !== undefined ? 'degraded' : 'ready', degradedReason);
   // Optional optimization is outside the outcome/heartbeat calculation.
   // An eligible one-shot worker awaits only its bounded tail, so a late model
   // response cannot strand the main cycle or degrade liveness.

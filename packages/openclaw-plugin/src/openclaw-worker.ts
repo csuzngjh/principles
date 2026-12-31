@@ -54,14 +54,12 @@ import {
   discoverOpenclawAgentDbs,
   countOpenclawTranscriptUserTurns,
   readSourceMaterialAuthorization,
-  WORKER_LIVENESS_STAGE_DEADLINE_MS,
   createWorkerLogger,
   directoryExists,
-  finalizeWorkerLiveness,
-  invocationIdLivenessPatch,
   readWorkerLiveness,
   resolveWorkerCycleDriver,
-  writeWorkerLiveness,
+  withWorkerCycleLiveness,
+  type WorkerCycleLiveness,
 } from '@principles/host-runtime';
 import {
   getInstallLayoutPathsFromPdHome,
@@ -231,26 +229,6 @@ export function readOpenClawWorkerLiveness(workspaceDir: string): Record<string,
   return readWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE);
 }
 
-function beginStage(workspaceDir: string, stage: OpenClawWorkerStage): void {
-  writeWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE, {
-    runningStage: stage,
-    stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS[stage]).toISOString(),
-    lastCycleStartedAt: new Date().toISOString(),
-    lastCycleDriver: resolveWorkerCycleDriver(),
-    ...invocationIdLivenessPatch(),
-  });
-}
-
-function finalizeLiveness(
-  workspaceDir: string,
-  cycleStartedAt: Date,
-  settlement: { mode: OpenClawWorkerMode; reason?: string },
-): void {
-  finalizeWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE, {
-    cycleStartedAt,
-    ...settlement,
-  });
-}
 
 // ─── Ownership gate ──────────────────────────────────────────────────────────
 
@@ -465,10 +443,13 @@ const WORKER_OWNER = 'service-host-worker';
 export async function runOpenClawWorkspaceWorkerCycle(
   options: OpenClawWorkerCycleOptions,
 ): Promise<OpenClawWorkerCycleResult> {
+  return withWorkerCycleLiveness(path.resolve(options.workspaceDir), OPENCLAW_WORKER_LIVENESS_FILE, options.now ?? new Date(), (liveness) => runCycle(options, liveness));
+}
+
+async function runCycle(options: OpenClawWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<OpenClawWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((event: string, payloadJson: string) => SystemLogger.log(workspaceDir, event, payloadJson));
-  const cycleStartedAt = options.now ?? new Date();
 
   if (!directoryExists(workspaceDir)) {
     return {
@@ -480,7 +461,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   }
 
   // ── Ownership gate (§8.4): only service_host_owned is consumable. ──
-  beginStage(workspaceDir, 'ownership_check');
+  liveness.stage('ownership_check');
   const ownership = options.ownership ? options.ownership() : readOpenClawWorkspaceOwnership(workspaceDir);
   if (ownership.status === 'manifest_unreadable') {
     const result: OpenClawWorkerCycleResult = {
@@ -489,7 +470,6 @@ export async function runOpenClawWorkspaceWorkerCycle(
       reason: `openclaw_owner_marker_unreadable:${ownership.reason}`,
       nextAction: ownership.nextAction,
     };
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason: result.reason });
     return result;
   }
   if (ownership.status !== 'service_host_owned') {
@@ -499,14 +479,13 @@ export async function runOpenClawWorkspaceWorkerCycle(
       reason: `openclaw_workspace_not_service_host_owned:${ownership.status}`,
       nextAction: 'Provision or repair this workspace with the PD installer (npx create-principles-disciple) so it is marked service_host_owned, then verify pd service status. Manual worker invocation does not consume non-Service-Host-owned workspaces.',
     };
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'paused', reason: result.reason });
     return result;
   }
 
   // ── Declaration: persist (host fact from code constants, codex-worker
   // pattern) then load + validate — a worker whose declaration cannot land
   // must degrade instead of running host-neutral consumers without it. ──
-  beginStage(workspaceDir, 'declaration');
+  liveness.stage('declaration');
   const declarationReport: OpenClawWorkerCycleStepReport['declaration'] = { persisted: false, validated: false };
   try {
     const persisted = saveHostToolDeclaration(workspaceDir, {
@@ -552,7 +531,6 @@ export async function runOpenClawWorkspaceWorkerCycle(
         diagnostician: { served: false, status: 'skipped', reason: 'declaration_unavailable' },
       },
     };
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
     return result;
   }
 
@@ -560,7 +538,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   // OpenClaw host facts: catalog, semantics, hostKinds, the SystemLogger
   // event stream. PRI-1278: this worker is now the ONLY driver of that
   // cycle for OpenClaw workspaces — the Gateway consumer is deleted. ──
-  beginStage(workspaceDir, 'downstream_cycle');
+  liveness.stage('downstream_cycle');
   let outcome: InternalizationConsumerCycleOutcome | undefined;
   let cycleError: Error | undefined;
   try {
@@ -594,7 +572,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   // — recovered, skipped, terminal — is a structured witness; nothing is
   // silent, and no pain may rest in an undocumented middle state (Owner
   // directive 2026-12-07: automation is the product, pains never suspend).
-  beginStage(workspaceDir, 'pain_evidence_recovery');
+  liveness.stage('pain_evidence_recovery');
   const patrolReport: Record<string, unknown> = { scanned: 0, incomplete: 0, recovered: 0, skipped: 0, terminal: 0, errors: [] as string[] };
   try {
     const trajectoryDbPath = path.join(workspaceDir, '.state', 'trajectory.db');
@@ -874,7 +852,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
 
   // ── L3 — one bounded diagnosis per cycle (flag + capability + consent
   // checks live inside). ──
-  beginStage(workspaceDir, 'diagnosis_execution');
+  liveness.stage('diagnosis_execution');
   let diagnostician: PendingDiagnosticianRunResult | undefined;
   let diagnosticianFailed = false;
   try {
@@ -894,7 +872,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
     && diagnostician.reason !== 'capability_disabled' && diagnostician.reason !== 'service_not_running') {
     const config = loadPdConfigForPlugin(workspaceDir);
     if (config.ok) {
-      beginStage(workspaceDir, 'post_processing');
+      liveness.stage('post_processing');
       if (typeof hostRuntime.runSucceededDiagnosisPostProcessing !== 'function') {
         postProcessingFailure = 'post_processing_runtime_requires_update';
       } else {
@@ -965,12 +943,10 @@ export async function runOpenClawWorkspaceWorkerCycle(
       nextAction: 'Inspect the SystemLogger INTERNALIZATION_CONSUMER_* events for this workspace; the task state is durable and the next cycle retries.',
       report,
     };
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason: result.reason });
     return result;
   }
 
   if (postProcessingFailure !== undefined) {
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason: postProcessingFailure });
     return { workspaceDir, mode: 'degraded', reason: postProcessingFailure,
       nextAction: postProcessingFailure === 'post_processing_runtime_requires_update'
         ? 'Update PD Host Runtime and its host adapters together, then let the worker retry post-processing.'
@@ -981,6 +957,5 @@ export async function runOpenClawWorkspaceWorkerCycle(
   // ready: the bounded cycle completed. `ran=false` is a legal empty cycle —
   // business progress evidence comes from the task-state diff, not from
   // process success (FR-10 / pd.worker-adapter.v1 semantics).
-  finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'ready' });
   return { workspaceDir, mode: 'ready', report };
 }

@@ -22,7 +22,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getInstallLayoutPaths, getPdCliEntry } from '@principles/install-layout';
-import { collectWorkspaceCredentialEnvNames, loadPdConfigForPlugin } from '@principles/host-runtime';
+import { collectWorkspaceCredentialEnvNames, loadPdConfigForPlugin, settleTerminatedWorkerInvocation } from '@principles/host-runtime';
 import type { InstallIdentity } from './install-identity.js';
 import type { ActiveReleaseFacts } from './status/service-run-status.js';
 import type { WorkspaceDiscoveryVerdict } from './workspace-discovery.js';
@@ -477,6 +477,11 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
         timeoutMs: Math.max(1, Math.floor(remainingBudgetMs())),
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
       });
+
+      if (proc.terminationConfirmed === true && (proc.timedOut || proc.cancelled || proc.termSignal != null || proc.exitCode !== 0)) {
+        const reason = proc.timedOut ? 'worker_timeout' : proc.cancelled ? 'worker_cancelled' : 'worker_abnormal_exit';
+        settleTerminatedWorkerInvocation(workspaceDir, config.livenessFileName, input.invocationId, reason);
+      }
 
       const worker: AdapterCycleResult['worker'] = {
         cliEntry: entry.entry,

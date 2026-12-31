@@ -12,6 +12,7 @@ import {
   readWorkerLiveness,
   resolveWorkerCycleDriver,
   writeWorkerLiveness,
+  withWorkerCycleLiveness,
 } from '../src/worker-liveness.js';
 
 const LIVENESS_FILE = 'test-worker-liveness.json';
@@ -215,5 +216,44 @@ describe('worker-liveness helpers', () => {
       lastInvocationId: null,
     });
     expect(Object.hasOwn(record ?? {}, 'lastDegradedReason')).toBe(false);
+  });
+});
+
+describe('S4-C: invocation ownership', () => {
+  it('never lets a late stage or completion, including same-ms cycles, erase a later invocation', async () => {
+    const at = new Date();
+    let resume!: () => void;
+    const oldGate = new Promise<void>((resolve) => { resume = resolve; });
+    let finishNew!: () => void;
+    const newGate = new Promise<void>((resolve) => { finishNew = resolve; });
+    const old = withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (cycle) => {
+      cycle.stage('catch_up');
+      await oldGate;
+      cycle.stage('post_processing');
+      return { mode: 'ready' };
+    });
+    const newer = withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (cycle) => {
+      cycle.stage('reconcile');
+      await newGate;
+      return { mode: 'ready' };
+    });
+    const active = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.activeCycleId;
+    resume();
+    await old;
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: at, mode: 'ready' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ activeCycleId: active, runningStage: 'reconcile' });
+    finishNew();
+    await newer;
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ activeCycleId: null, runningStage: null, lastCycleMode: 'ready' });
+  });
+
+  it('settles exceptions without claiming success or recording exception text', async () => {
+    await expect(withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, new Date(), async (cycle) => {
+      cycle.stage('diagnosis_execution');
+      throw new Error('sensitive upstream details');
+    })).rejects.toThrow('sensitive upstream details');
+    const actual = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    expect(actual).toMatchObject({ runningStage: null, stageDeadline: null, lastCycleMode: 'degraded', lastDegradedReason: 'worker_cycle_exception' });
+    expect(JSON.stringify(actual)).not.toContain('sensitive upstream details');
   });
 });

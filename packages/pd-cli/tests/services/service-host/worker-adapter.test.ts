@@ -1285,3 +1285,22 @@ describe('final-remediation review — sanitizeWorkerText (P2-04)', () => {
     expect(long.length).toBeLessThanOrEqual(100);
   });
 });
+
+
+it.each([
+  [true, 'inv-owner', null], [false, 'inv-owner', 'reconcile'], [true, 'inv-newer', 'reconcile'],
+] as const)('S4-C: cancel only settles confirmed and matching invocations (%s, %s)', async (confirmed, activeId, expectedStage) => {
+  const workspace = await workspaceWithStore();
+  const file = path.join(workspace, '.state', 'codex-worker-liveness.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ activeCycleId: activeId, lastCycleStartedAt: new Date().toISOString(), lastCycleDriver: 'service_host', runningStage: 'reconcile' }));
+  const result = await createCodexWorkerAdapter().executeOnce({
+    workspaceDir: workspace, activeRelease: { present: true, readable: true, valid: true, verdict: 'ok' },
+    invocationId: 'inv-owner', timeoutMs: 5_000, identity: sandboxIdentity(),
+    probes: { ...FIXTURE_ENTRY_PROBE, spawnWorkerProcess: async () => procResult({ cancelled: true, exitCode: null, stdout: '', terminationConfirmed: confirmed }) },
+  });
+  expect(result.cycleOutcome).toBe('cancelled');
+  expect(JSON.parse(readFileSync(file, 'utf8')).runningStage).toBe(expectedStage);
+  expect(result.health.runningStage).toBe(expectedStage);
+  if (expectedStage === null) expect(result.health.lastCycleMode).toBe('degraded');
+});

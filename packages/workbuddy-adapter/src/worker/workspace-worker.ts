@@ -61,13 +61,12 @@ import {
   resolveWorkspacePipelineHostDeps,
   saveHostToolDeclaration,
   HOST_TOOL_DECLARATION_VERSION,
-  WORKER_LIVENESS_STAGE_DEADLINE_MS,
   createWorkerLogger,
   directoryExists,
-  finalizeWorkerLiveness,
   readWorkerLiveness,
   resolveWorkerCycleDriver,
-  writeWorkerLiveness,
+  withWorkerCycleLiveness,
+  type WorkerCycleLiveness,
   type InternalizationConsumerCycleOutcome,
   type ConsumerCycleLogger,
   type ReconcileGovernanceContinuationResult,
@@ -166,22 +165,6 @@ export function readWorkbuddyWorkerLiveness(workspaceDir: string): Record<string
   return readWorkerLiveness(workspaceDir, LIVENESS_FILE);
 }
 
-/**
- * F9 review fix: settle the liveness record for EARLY returns (consumer
- * pause, structured degradations). A cycle that stops after the `catch_up`
- * stage write must not leave a stale runningStage + deadline behind —
- * liveness readers would report the finished cycle as still mid-stage.
- */
-function finalizeLiveness(
-  workspaceDir: string,
-  cycleStartedAt: Date,
-  settlement: { mode: 'ready' | 'paused' | 'degraded'; reason?: string },
-): void {
-  finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
-    cycleStartedAt,
-    ...settlement,
-  });
-}
 
 /**
  * PRI-1275 review round (CR-2): the candidate pick delegates to the SHARED
@@ -213,11 +196,14 @@ async function pickNextDiagnosticianCandidate(
  * nextAction.
  */
 export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerCycleOptions): Promise<WorkbuddyWorkerCycleResult> {
+  return withWorkerCycleLiveness(path.resolve(options.workspaceDir), LIVENESS_FILE, new Date(), (liveness) => runCycle(options, liveness));
+}
+
+async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<WorkbuddyWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((_event: string, _payload: string) => undefined);
   const base = { workspaceDir };
-  const cycleStartedAt = new Date();
 
   // Step 1 — Workspace eligibility.
   if (!directoryExists(workspaceDir)) {
@@ -233,24 +219,14 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   if (flags['host.workbuddy']?.enabled !== true) {
     // Same PRI-1264 discipline as Codex: an intentional CONFIG pause keeps
     // the heartbeat alive — the worker IS cycling, deliberately idle.
-    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
-      runningStage: 'paused',
-      stageDeadline: null,
-      lastCycleStartedAt: cycleStartedAt.toISOString(),
-      lastCycleDriver: resolveWorkerCycleDriver(),
-    });
+    liveness.stage('paused');
     // PRI-1063 (review fix): single-line flow mapping — see pd-hook.ts.
     return { ...base, mode: 'paused', reason: 'host.workbuddy_disabled', nextAction: 'Enable WorkBuddy PD behavior in the governance workspace .pd/config.yaml — in the existing "features:" block set host.workbuddy: {enabled: true} (one flat key, not nested).' };
   }
 
   // Liveness bookkeeping starts only after eligibility (CR-08 ordering —
   // writing into a missing workspace directory would fabricate it).
-  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
-    lastCycleStartedAt: cycleStartedAt.toISOString(),
-    runningStage: 'catch_up',
-    stageDeadline: new Date(cycleStartedAt.getTime() + WORKER_LIVENESS_STAGE_DEADLINE_MS.catch_up).toISOString(),
-    lastCycleDriver: resolveWorkerCycleDriver(),
-  });
+  liveness.stage('catch_up');
 
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
 
@@ -400,7 +376,6 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
       const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
       const reason = `diagnostician_execution_failed:${detail}`;
       // F9: settle the liveness record on the degraded early return.
-      finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
       return {
         ...base,
         mode: 'degraded',
@@ -414,7 +389,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   let postProcessing: DiagnosisPostProcessingReport | null = null;
   let postProcessingFailure: string | undefined;
   if (!diagnosticianDisabled) {
-    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'post_processing', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.post_processing).toISOString() });
+    liveness.stage('post_processing');
     if (typeof hostRuntime.runSucceededDiagnosisPostProcessing !== 'function') {
       postProcessingFailure = 'post_processing_runtime_requires_update';
     } else {
@@ -471,7 +446,6 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     logger.warn?.(`[PD:WorkbuddyWorker] Failed to persist WorkBuddy tool declaration: ${declared.reason} — host-neutral consumers will not find it (rc-9)`);
     const reason = `host_tool_declaration_persist_failed:${declared.reason}`;
     // F9: settle the liveness record on the degraded early return.
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
     return {
       ...base,
       mode: 'degraded',
@@ -482,7 +456,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
       report: { catchUp, reconcile, diagnostician, stage2, postProcessing, ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }), downstream: null, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
     };
   }
-  writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.downstream_cycle).toISOString() });
+  liveness.stage('downstream_cycle');
   const downstream = await runInternalizationConsumerCycle(workspaceDir, {
     owner: WORKER_OWNER,
     logLabel: 'WorkbuddyWorker',
@@ -521,10 +495,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     : !stage2.ok ? `stage2:${stage2.reason ?? 'failed'}`
     : !awaitingResume.ok ? `awaiting_resume:${awaitingResume.reason ?? 'failed'}`
     : undefined;
-  finalizeLiveness(workspaceDir, cycleStartedAt, {
-    mode: degradedReason !== undefined ? 'degraded' : 'ready',
-    ...(degradedReason !== undefined ? { reason: degradedReason } : {}),
-  });
+  liveness.settle(degradedReason !== undefined ? 'degraded' : 'ready', degradedReason);
   // Optional optimization is outside the outcome/heartbeat calculation.
   // An eligible one-shot worker awaits only its bounded tail, so a late model
   // response cannot strand the main cycle or degrade liveness.
