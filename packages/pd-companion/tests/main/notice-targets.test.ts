@@ -78,13 +78,13 @@ it('a target-specific launch does not retire the other workspace baseline; a ver
 });
 
 it('never sends or advances on failed persistence; retries exactly the unread item after storage recovers', () => {
-  const baseline=acceptReadings(defaultCompanionState(),rows([],[]),launch,()=>true);
-  const lost=acceptReadings(baseline.state,rows(['unsaved'],[]),launch,()=>false);
+  const baseline=acceptReadings({state:defaultCompanionState(),readings:rows([],[]),scope:launch,save:()=>true});
+  const lost=acceptReadings({state:baseline.state,readings:rows(['unsaved'],[]),scope:launch,save:()=>false});
   expect(lost.failed).toBe(true); expect(lost.fresh).toEqual([]); expect(lost.state).toBe(baseline.state);
-  const retry=acceptReadings(lost.state,rows(['unsaved'],[]),launch,()=>true);
+  const retry=acceptReadings({state:lost.state,readings:rows(['unsaved'],[]),scope:launch,save:()=>true});
   expect(retry.fresh).toMatchObject([{kind:'approval',ids:['unsaved']}]);
   const restored = parseCompanionState(JSON.parse(JSON.stringify(retry.state)));
-  expect(acceptReadings(restored,rows(['unsaved'],[]),launch,()=>true).fresh).toEqual([]);
+  expect(acceptReadings({state:restored,readings:rows(['unsaved'],[]),scope:launch,save:()=>true}).fresh).toEqual([]);
 });
 
 it('only runs one batch and discards a delayed result after the same port serves a replacement instance', async () => {

@@ -33,6 +33,34 @@ function toStringArray(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string');
 }
 
+/** Keyed by installation plus target binding, not merely a local approval ID or pathname. */
+export interface NoticeBaseline {
+  approvals?: { count: number; ids?: string[] };
+  rules?: { cursor: string; eventKeys: string[] };
+}
+
+function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const entries: Record<string, NoticeBaseline> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!/^inst_[a-f0-9]{24}\/(?:ws_[a-f0-9]{24}\/bind_[a-f0-9]{24}|single\/[a-f0-9]{64})$/.test(key) || !isRecord(value)) continue;
+    const next: NoticeBaseline = {};
+    const { approvals, rules } = value;
+    if (isRecord(approvals) && typeof approvals.count === 'number' && Number.isSafeInteger(approvals.count) && approvals.count >= 0) {
+      const { ids } = approvals;
+      if (approvals.count > NOTIFIED_IDS_CAP && ids === undefined) next.approvals = { count: approvals.count };
+      else if (Array.isArray(ids) && ids.length === approvals.count && ids.length <= NOTIFIED_IDS_CAP
+        && ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0) && new Set(ids).size === ids.length)
+        next.approvals = { count: approvals.count, ids };
+    }
+    if (isRecord(rules) && isDigest(rules.cursor) && Array.isArray(rules.eventKeys) && rules.eventKeys.length <= NOTIFIED_IDS_CAP
+      && rules.eventKeys.every(isDigest) && new Set(rules.eventKeys).size === rules.eventKeys.length)
+      next.rules = { cursor: rules.cursor, eventKeys: rules.eventKeys };
+    if (next.approvals || next.rules) entries[key] = next;
+  }
+  return entries;
+}
+
 /** Parse untrusted JSON file content (rc-1/rc-4): drop invalid fields, keep valid ones. */
 export function parseCompanionState(raw: unknown): CompanionState {
   const state = defaultCompanionState();
@@ -58,32 +86,4 @@ export function parseCompanionState(raw: unknown): CompanionState {
 export function markUpdateNotified(state: CompanionState, version: string): CompanionState {
   if (state.notifiedUpdateVersions.includes(version)) return state;
   return { ...state, notifiedUpdateVersions: [...state.notifiedUpdateVersions, version] };
-}
-
-/** Keyed by installation plus target binding, not merely a local approval ID or pathname. */
-export interface NoticeBaseline {
-  approvals?: { count: number; ids?: string[] };
-  rules?: { cursor: string; eventKeys: string[] };
-}
-function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | undefined {
-  if (!isRecord(raw)) return undefined;
-  const entries: Record<string, NoticeBaseline> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (!/^inst_[a-f0-9]{24}\/(?:ws_[a-f0-9]{24}\/bind_[a-f0-9]{24}|single\/[a-f0-9]{64})$/.test(key) || !isRecord(value)) continue;
-    const next: NoticeBaseline = {};
-    const approvals = value.approvals;
-    if (isRecord(approvals) && typeof approvals.count === 'number' && Number.isSafeInteger(approvals.count) && approvals.count >= 0) {
-      const ids = approvals.ids;
-      if (approvals.count > NOTIFIED_IDS_CAP && ids === undefined) next.approvals = { count: approvals.count };
-      else if (Array.isArray(ids) && ids.length === approvals.count && ids.length <= NOTIFIED_IDS_CAP
-        && ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0) && new Set(ids).size === ids.length)
-        next.approvals = { count: approvals.count, ids };
-    }
-    const rules = value.rules;
-    if (isRecord(rules) && isDigest(rules.cursor) && Array.isArray(rules.eventKeys) && rules.eventKeys.length <= NOTIFIED_IDS_CAP
-      && rules.eventKeys.every(isDigest) && new Set(rules.eventKeys).size === rules.eventKeys.length)
-      next.rules = { cursor: rules.cursor, eventKeys: rules.eventKeys };
-    if (next.approvals || next.rules) entries[key] = next;
-  }
-  return entries;
 }

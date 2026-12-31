@@ -107,8 +107,13 @@ export function applyReadings(previous: Record<string, NoticeBaseline>, readings
 }
 
 // Only durable baselines may produce a system notification. A failed save is retryable.
-export function acceptReadings(state: CompanionState, readings: TargetReading[], scope: ConsoleOpenResult,
-  save: (state: CompanionState) => boolean) {
+export function acceptReadings(input: {
+  state: CompanionState;
+  readings: TargetReading[];
+  scope: ConsoleOpenResult;
+  save: (state: CompanionState) => boolean;
+}) {
+  const { state, readings, scope, save } = input;
   const {next, fresh, currentRules, partialRules} = applyReadings(state.noticeBaselines ?? {}, readings, scope);
   if (JSON.stringify(next) === JSON.stringify(state.noticeBaselines))
     return {state, fresh:[], currentRules, partialRules, failed:false};
@@ -127,7 +132,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
     return active() ? noticeTargets(launch, health.body, catalog?.body) : undefined;
   }
   return {
-    async poll(onResult: (items: TargetReading[], scope: ConsoleOpenResult) => void, onHealth: (refused: boolean) => void, unavailable: () => void = () => {}) {
+    async poll(onResult: (items: TargetReading[], scope: ConsoleOpenResult) => void, onHealth: (refused: boolean) => void, unavailable: () => void = () => undefined) {
       if (!active() || busy || launch.url !== `http://127.0.0.1:${launch.port}`) return;
       busy = true;
       try {

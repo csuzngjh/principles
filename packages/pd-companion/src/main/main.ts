@@ -751,8 +751,8 @@ async function pollTick(binding: NonNullable<typeof ruleBinding>): Promise<void>
   // Release monitoring and transport liveness do not depend on a business snapshot.
   watchInstalledRelease();
   await binding.poll((items, scope) => {
-    const result = acceptReadings(state, items, scope, saveState);
-    state = result.state;
+    const result = acceptReadings({ state, readings: items, scope, save: saveState });
+    ({ state } = result);
     ruleNotices = result.currentRules;
     rulesPartial = result.partialRules;
     rebuildTrayMenu();
