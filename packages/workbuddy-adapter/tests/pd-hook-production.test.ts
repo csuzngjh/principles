@@ -117,7 +117,7 @@ describe('three MVP paths through the real production runtime', () => {
     };
     fs.writeFileSync(path.join(governance, '.pd', 'config.yaml'), JSON.stringify(config));
     // A different machine service must win over the configured workspace model.
-    const selected = { endpoint: 'https://shared.test/decisions', model: 'selected:free', apiKeyEnv: 'PD_WB_ADAPTIVE_TEST' };
+    const selected = { endpoint: 'https://shared.test/decisions', model: 'perplexity/pplx-decider-flash-v1.3:free', apiKeyEnv: 'PD_WB_ADAPTIVE_TEST' };
     if (plan === 'append') saveSharedDecisionModel(selected, { HOME: home, USERPROFILE: home });
     const project = makeProjectDir(home, 'adaptive-gap');
     const payload = fixturePayload('user-prompt-submit.json', {cwd: project, generation_id: 'wb-current', prompt: 'Please verify delivery'});

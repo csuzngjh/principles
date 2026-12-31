@@ -112,8 +112,8 @@ async function call(
 describe('one machine-wide choice, independent workspaces', () => {
   it('adopts a custom model from the selected workspace, preserves all workspace files and never silently selects another remote', async () => {
     vi.stubEnv('PD_EXPERIMENT_ROOT', tmpDir);
-    const owner = { model: 'user-selected:free', apiKeyEnv: 'PD_SYNTHETIC_DECIDER', endpoint: 'https://owner.test/decisions' };
-    const other = { ...owner, model: 'other:free', apiKeyEnv: 'OTHER_SYNTHETIC_KEY' };
+    const owner = { model: 'perplexity/pplx-decider-flash-v1.3:free', apiKeyEnv: 'PD_SYNTHETIC_DECIDER', endpoint: 'https://owner.test/decisions' };
+    const other = { ...owner, model: 'respan/span-01-lite:free', apiKeyEnv: 'OTHER_SYNTHETIC_KEY' };
     const file = (workspace: string) => path.join(workspace, '.pd', 'config.yaml');
     writeConfig(workspaceA, config => { config.adaptiveActivation = owner; });
     writeConfig(workspaceB, config => { config.adaptiveActivation = { ...other, sendPrincipleContext: true }; });
@@ -122,6 +122,21 @@ describe('one machine-wide choice, independent workspaces', () => {
     const workspaces = [workspaceA, workspaceB, third];
     const files = workspaces.map(ws => fs.readFileSync(file(ws), 'utf8'));
     try {
+      vi.stubEnv('OPENROUTER_API_KEY', 'synthetic-test-only');
+      const flags = ['host.openclaw.adaptive_activation', 'host.codex.adaptive_activation', 'host.workbuddy.adaptive_activation'] as const;
+      const actualModel = (workspace: string, flag: typeof flags[number]) => {
+        const state = loadPdConfig(workspace);
+        if (!state.ok) throw new Error('invalid upgrade fixture');
+        const cfg = state.effective.config;
+        const resolution = resolveAdaptiveSelectionModel({
+          ...cfg, features: { ...cfg.features, [flag]: {category:'quiet', enabled:true} },
+        }, { ...process.env, [owner.apiKeyEnv]:'fake', [other.apiKeyEnv]:'fake' }, flag);
+        return resolution.ok ? resolution.model.model : null;
+      };
+      expect(workspaces.map((ws,i) => actualModel(ws,flags[i]!))).toEqual([owner.model,other.model,other.model]);
+      for (const ws of workspaces) {
+        expect(okData<{sharedModelState:string}>(await call('GET',ws)).sharedModelState).toBe('unselected');
+      }
       const id = 'workspace:' + decisionServiceId(owner);
       expect((await call('PATCH', workspaceA, JSON.stringify({ sharedModelId: id }))).statusCode).toBe(200);
       for (const [i, ws] of workspaces.entries()) {
@@ -129,6 +144,7 @@ describe('one machine-wide choice, independent workspaces', () => {
         expect(view).toMatchObject({ sharedModelState: 'selected', service: { model: owner.model }, sendPrincipleContext: false });
         expect(view.availablePresets[0]).toMatchObject({ id: 'shared:' + decisionServiceId(owner), model: owner.model });
         expect(fs.readFileSync(file(ws), 'utf8')).toBe(files[i]);
+        expect(actualModel(ws,flags[i]!)).toBe(owner.model);
       }
       expect((await call('PATCH', workspaceB, JSON.stringify({ timing: 'sync' }))).statusCode).toBe(200);
       expect(yaml.load(fs.readFileSync(file(workspaceB), 'utf8'))).toMatchObject({ adaptiveActivation: { ...other, timing: 'sync', sendPrincipleContext: true } });

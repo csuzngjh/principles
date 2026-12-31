@@ -319,9 +319,9 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
     expect(baseline.stderr.join('')).not.toContain('adaptive_selection');
   });
 
-  it('sends the real admitted input only to the explicitly selected machine service, not the workspace model', async () => {
+  it.each(['ok', 'rate_limited', 'timeout'] as const)('sends the real admitted input only to the explicitly selected machine service (%s)', async outcome => {
     const root = await fixture({ label: 'shared-choice', adaptive: true, budgetChars: await nativeMissesDelivery() });
-    const shared = { endpoint: 'https://shared.test/decisions', model: 'selected:free', apiKeyEnv: API_KEY_ENV };
+    const shared = { endpoint: 'https://shared.test/decisions', model: 'perplexity/pplx-decider-flash-v1.3:free', apiKeyEnv: API_KEY_ENV };
     const testHome = path.join(root, 'isolated-home');
     vi.stubEnv('HOME', testHome);
     vi.stubEnv('USERPROFILE', testHome);
@@ -330,13 +330,26 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
       const { saveSharedDecisionModel } = await import('@principles/host-runtime');
       saveSharedDecisionModel(shared);
       const calls: { url: string; model: string }[] = [];
-      await processHookInvocation(input(root), { ...envFor(root), HOME:testHome, USERPROFILE:testHome }, root, {
+      const native = await processHookInvocation(input(root), { ...envFor(root), HOME: testHome, USERPROFILE: testHome }, root, {
         fetchImpl: async (url, init) => {
-          calls.push({ url: String(url), model: JSON.parse(String(init?.body)).model });
-          return new Response(null, { status: 503 });
+          const body = JSON.parse(String(init?.body));
+          calls.push({ url: String(url), model: body.model });
+          if (outcome === 'rate_limited') return new Response(null, { status: 429 });
+          if (outcome === 'timeout') {
+            return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort',
+              () => reject(new DOMException('aborted', 'AbortError')), {once:true}));
+          }
+          const state = JSON.parse(body.state);
+          const ref = state.candidates.find((item:{text:string}) => item.text === TEXT.DELIVERY).ref;
+          return Response.json({model:body.model, answers:Object.fromEntries(
+            Object.keys(body.questions).map(id=>[id,{type:'noul',noul:id==='candidate_'+ref ? 0.98 : 0.01}])
+          )});
         },
       });
       expect(calls).toEqual([{ url: shared.endpoint, model: shared.model }]);
+      expect(additionalContext(native)).toContain(TEXT.SCOPE);
+      if (outcome === 'ok') expect(additionalContext(native)).toContain(TEXT.DELIVERY);
+      else expect(additionalContext(native)).not.toContain(TEXT.DELIVERY);
     } finally { vi.unstubAllEnvs(); }
   });
 
