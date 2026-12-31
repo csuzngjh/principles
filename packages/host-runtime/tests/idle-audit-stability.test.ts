@@ -159,12 +159,23 @@ import type { FetchFunction } from '@earendil-works/pi-ai';
 const fixtureNow = new Date('2026-12-03T11:00:00.000Z');
 const fakeProfile = { provider:'sensenova', model:'deepseek-v4.1-flash', apiKeyEnv:'S5A_OFFLINE_DUMMY_KEY', timeoutMs:5_000,baseUrl:'https://s5a.invalid/v1' };
 const wire=vi.hoisted(()=>({fetch:null as FetchFunction|null}));
-vi.mock('../../principles-core/src/runtime/adapter/pi-ai-http-transport.js',async importActual=>{
-  const actual=await importActual<Record<string,unknown>>();
-  return {...actual,getPiAiFetchForApi:()=>((input:Parameters<FetchFunction>[0],init?:Parameters<FetchFunction>[1])=>{
-    if(!wire.fetch)throw new Error('test wire unavailable');
-    return wire.fetch(input,init);
-  })};
+vi.mock('@principles/core/runtime',async importActual=>{
+  const actual=await importActual<typeof import('@principles/core/runtime')>();
+  const RealAdapter=actual.PiAiRuntimeAdapter;
+  return {
+    ...actual,
+    PiAiRuntimeAdapter: class TestWirePiAiRuntimeAdapter extends RealAdapter {
+      constructor(config: ConstructorParameters<typeof RealAdapter>[0]) {
+        super({
+          ...config,
+          fetch: (input, init) => {
+            if (!wire.fetch) throw new Error('test wire unavailable');
+            return wire.fetch(input, init);
+          },
+        });
+      }
+    },
+  };
 });
 function seedRealAudit(session='audit-1') {
   const w=createWorkspace(true);

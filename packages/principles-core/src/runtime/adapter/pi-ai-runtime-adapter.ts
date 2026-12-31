@@ -663,19 +663,19 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
   private modelResponseObserved = false;
   private requestDispatched = false;
   private fetchForApi(api: string | undefined): FetchFunction {
-    const fetch = this.config.fetch ?? getPiAiFetchForApi(api);
+    const transport = this.config.fetch ?? getPiAiFetchForApi(api);
     const observe = this.config.onTransportAttempt;
-    if (!observe) return fetch;
+    if (!observe) return transport;
     const emit = (event: 'attempt' | 'unobservable') => {
       try { observe(event); } catch { /* diagnostics never alter the request */ }
     };
     if (!supportsCustomFetchTransport(api)) {
       emit('unobservable');
-      return fetch;
+      return transport;
     }
     return (input, init) => {
       emit('attempt');
-      return fetch(input, init);
+      return transport(input, init);
     };
   }
 
