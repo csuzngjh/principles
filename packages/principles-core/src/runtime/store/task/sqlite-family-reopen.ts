@@ -116,8 +116,9 @@ export function buildFailedRecoveryPatch(
  * been reset in the same immediate transaction.
  */
 export function recoverFailedDiagnosticianFamilyInConnection(
-  connection: SqliteConnection, parentTaskId: string, force: boolean, allowRetryWait = false,
+  connection: SqliteConnection, input: { parentTaskId: string; force: boolean; allowRetryWait?: boolean },
 ): FailedTaskRecoveryResult[] {
+  const { parentTaskId, force, allowRetryWait = false } = input;
   const db = connection.getDb();
   const rowSchema = Type.Object({
     task_id: TaskRecordSchema.properties.taskId,
