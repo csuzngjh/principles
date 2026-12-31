@@ -356,3 +356,19 @@ describe('privacy boundary (SPEC §12)', () => {  it('hidden reasoning and devel
     expect(decoded.warnings[0]).toContain('observation_skipped_missing_identity');
   });
 });
+
+it('decodes 0.180.0 stable CLI messages without phase and excludes reasoning', () => {
+  const items = [
+    { type: 'UserMessage', id: 'u', content: [{ type: 'text', text: 'Read the file' }] },
+    { type: 'Reasoning', id: 'r', raw_content: ['private'], summary_text: [] },
+    { type: 'AgentMessage', id: 'a', content: [{ type: 'Text', text: 'Unverified' }] },
+  ];
+  const records = items.map((item, ordinal) => JSON.stringify({
+    type: 'event_msg', ordinal, timestamp: '2026-12-30T10:00:00.000Z',
+    payload: { type: 'item_completed', thread_id: 'r', turn_id: 'turn', item },
+  }));
+  const decoded = decodeWindow(records.join('\n') + '\n', { fallbackRootSessionId: 'r' });
+  expect(decoded.observations.map(o => [o.kind, o.visibleText])).toEqual([
+    ['user_turn', 'Read the file'], ['assistant_turn', 'Unverified'],
+  ]);
+});

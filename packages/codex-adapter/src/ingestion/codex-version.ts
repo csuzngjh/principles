@@ -52,7 +52,7 @@ function compareSemver(a: Semver, b: Semver): number {
 }
 
 /**
- * Desktop builds ABOVE the contiguous baseline. Each entry was verified on a
+ * Codex builds ABOVE the contiguous baseline. Each entry was verified on a
  * real device rollout before being listed — never a range guess:
  *
  * - `0.178.0-alpha.5`, `0.179.0-alpha.5.1` — Windows desktop probe, 2026-12-21.
@@ -66,14 +66,17 @@ function compareSemver(a: Semver, b: Semver): number {
  *   exec_command`) and a new top-level `token_usage_record` appears; neither
  *   carries governance evidence and the decoder handles both. Sanitized
  *   capture: tests/fixtures/g1-contract/transcripts/v0.180.0-alpha.5.1-visible.jsonl.
+ * - Stable CLI 0.180.0, four isolated Windows transcripts, 2026-12-30:
+ *   item_completed UserMessage and phase-less AgentMessage, optional
+ *   Reasoning and CommandExecution records. Transcript scope only.
  */
-const PROBED_DESKTOP_BUILDS = ['0.178.0-alpha.5', '0.179.0-alpha.5.1', '0.180.0-alpha.5', '0.180.0-alpha.5.1'] as const;
+const PROBED_BUILDS = ['0.178.0-alpha.5', '0.179.0-alpha.5.1', '0.180.0-alpha.5', '0.180.0-alpha.5.1', '0.180.0'] as const;
 
 export function classifyCodexVersion(cliVersion: string | null | undefined): CodexVersionClassification {
   if (typeof cliVersion !== 'string' || cliVersion.trim().length === 0) {
     return { status: 'unknown', reason: 'codex_version_unverified' };
   }
-  if ((PROBED_DESKTOP_BUILDS as readonly string[]).includes(cliVersion)) return { status: 'supported' };
+  if ((PROBED_BUILDS as readonly string[]).includes(cliVersion)) return { status: 'supported' };
   const version = parseSemver(cliVersion);
   const min = parseSemver(CODEX_INGESTION_MIN_VERSION);
   const verified = parseSemver(CODEX_INGESTION_VERIFIED_VERSION);
