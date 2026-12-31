@@ -8,7 +8,10 @@
  */
 import type { SqliteConnection } from '../sqlite-connection.js';
 import { assertStatusTransitionLegal } from './task-status-transitions.js';
-import type { PDTaskStatus } from '../../task-status.js';
+import type { PDTaskStatus, TaskRecord } from '../../task-status.js';
+import type { TaskStoreUpdatePatch } from './task-store.js';
+import type { FailedTaskRecoveryResult } from '../../recovery-sweep-service.js';
+import { PDRuntimeError } from '../../error-categories.js';
 
 interface FamilyReopenInput {
   readonly parentTaskId: string;
@@ -70,4 +73,91 @@ export function reopenDiagnosticianFamilyInConnection(
   });
   const reopened = apply.immediate();
   return { reopened, leased };
+}
+
+/**
+ * ONE patch builder for the failed→pending reset — the legacy batch path and
+ * the strict single-task path share this so the mutation content has exactly
+ * one authority (P4). Budget semantics: exhausted + reset → maxAttempts =
+ * max(maxAttempts, attemptCount) + 3, attemptCount 0; otherwise maxAttempts
+ * unchanged, attemptCount 0. lastError / lease / resultRef cleared; runs,
+ * artifacts are NEVER touched. The strict path additionally injects the
+ * durable audit fact via `diagnosticJson` (P1-03) — the batch path keeps the
+ * metadata payload untouched.
+ */
+export function buildFailedRecoveryPatch(
+  task: Pick<TaskRecord, 'attemptCount' | 'maxAttempts'>,
+  resetBudget: boolean,
+): { isExhausted: boolean; newMaxAttempts: number; patch: TaskStoreUpdatePatch } {
+  const isExhausted = task.attemptCount >= task.maxAttempts;
+  const newMaxAttempts = isExhausted && resetBudget
+    ? Math.max(task.maxAttempts, task.attemptCount) + 3
+    : task.maxAttempts;
+  return {
+    isExhausted,
+    newMaxAttempts,
+    patch: {
+      status: 'pending',
+      attemptCount: 0,
+      maxAttempts: newMaxAttempts,
+      lastError: null,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      resultRef: null,
+    },
+  };
+}
+
+/** Same-evidence retry: successful stages and their artifacts are authoritative.
+ * Do not use the owner-statement reopen above, which intentionally reruns them.
+ * The parent becomes eligible for leasing only after all failed children have
+ * been reset in the same immediate transaction.
+ */
+export function recoverFailedDiagnosticianFamilyInConnection(
+  connection: SqliteConnection, parentTaskId: string, force: boolean,
+): FailedTaskRecoveryResult[] {
+  const db = connection.getDb();
+  type Row = { task_id: string; task_kind: string; input_ref: string | null;
+    status: PDTaskStatus; attempt_count: number; max_attempts: number; lease_expires_at: string | null };
+  const read = db.prepare('SELECT task_id, task_kind, input_ref, status, attempt_count, max_attempts, lease_expires_at FROM tasks WHERE task_id = ?');
+  return db.transaction(() => {
+    const parent = read.get(parentTaskId) as Row | undefined;
+    if (!parent || parent.task_kind !== 'diagnostician' ||
+        (parent.status !== 'failed' && parent.status !== 'retry_wait')) return [];
+    const family = [parent];
+    for (const kind of ['diag_rootcause', 'diag_distiller', 'diag_router']) {
+      const child = read.get(`${kind}-${parentTaskId}`) as Row | undefined;
+      if (!child) continue;
+      // ID alone is not sufficient to mutate another task.
+      if (child.task_kind !== kind || child.input_ref !== parentTaskId) {
+        throw new PDRuntimeError('lease_conflict', `Diagnosis stage ${child.task_id} is not bound to this parent`);
+      }
+      if (child.status === 'leased' || child.status === 'needs_human_review' || child.status === 'cancelled') {
+        throw new PDRuntimeError('lease_conflict', `Diagnosis stage ${child.task_id} is ${child.status}; family not recovered`);
+      }
+      family.push(child);
+    }
+    const failed = family.filter(row => row.status === 'failed');
+    const nowIso = new Date().toISOString();
+    const recovered: FailedTaskRecoveryResult[] = [];
+    for (const row of failed) {
+      const { isExhausted, newMaxAttempts, patch } = buildFailedRecoveryPatch({
+        attemptCount: row.attempt_count, maxAttempts: row.max_attempts,
+      }, force);
+      if (isExhausted && !force) {
+        throw new PDRuntimeError('input_invalid',
+          `Task ${row.task_id} has exhausted max attempts (${row.attempt_count}/${row.max_attempts}). Use force to recover.`);
+      }
+      assertStatusTransitionLegal(row.status, 'pending', { authority: 'failed_task_recovery',
+        context: `recoverFailedDiagnosticianFamily(${row.task_id})` });
+      // This writer owns BEGIN IMMEDIATE: failed budget and identity cannot
+      // change between the reads and writes, and any throw rolls back all.
+      db.prepare("UPDATE tasks SET status = ?, attempt_count = ?, max_attempts = ?, last_error = ?, lease_owner = ?, lease_expires_at = ?, result_ref = ?, updated_at = ? WHERE task_id = ?")
+        .run(patch.status, patch.attemptCount, newMaxAttempts, patch.lastError, patch.leaseOwner, patch.leaseExpiresAt, patch.resultRef, nowIso, row.task_id);
+      recovered.push({ taskId: row.task_id, previousStatus: row.status, newStatus: 'pending',
+        attemptCount: 0, maxAttempts: newMaxAttempts, forceApplied: isExhausted && force,
+        previousAttemptCount: row.attempt_count, previousMaxAttempts: row.max_attempts });
+    }
+    return recovered;
+  }).immediate();
 }

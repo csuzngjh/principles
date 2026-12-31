@@ -193,6 +193,27 @@ describe('failed tasks across workspaces', () => {
     expect([addressedTo(post), post?.headers[BINDING_REVISION_HEADER], scopeOf(post)]).toEqual([REF_B, 'bind_bb-v1', undefined]);
   });
 
+  it('one diagnosis-family confirmation authorizes an exhausted failed child even when the parent still has attempts', async () => {
+    const calls = installFetch((call) => {
+      if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'POST') return { success: true, data: { taskId: SAME_ID, previousStatus: 'failed', newStatus: 'pending', result: 'recovered', forceApplied: true } };
+      return call.url === LIST_PATH ? merged([
+        { of: ALPHA, data: { tasks: [task(SAME_ID, 'alpha')], total: 1, pipeline: pipeline('healthy') } },
+        { of: BETA, data: { tasks: [{ ...task(SAME_ID, 'beta'), taskKind: 'diagnostician' }], total: 1, pipeline: pipeline('backlogged') } },
+      ]) : undefined;
+    });
+    await act(async () => { mountPage(); });
+    await waitFor(() => { expect(toggleOf(REF_B)).toBeTruthy(); });
+    await act(async () => { fireEvent.click(within(toggleOf(REF_B).closest('.grid') as HTMLElement).getByText('pages.failedTasks.recover')); });
+    expect(await screen.findByText('pages.failedTasks.recoverDiagnosisImpactDesc')).toBeTruthy();
+    const confirm = await screen.findByText('pages.failedTasks.recoverConfirmButton');
+    await act(async () => { fireEvent.click(confirm); });
+    await waitFor(() => { expect(calls.filter(call => call.method === 'POST')).toHaveLength(1); });
+    expect(calls.find(call => call.method === 'POST')).toMatchObject({
+      url: `/api/failed-tasks/${SAME_ID}/recover`, body: JSON.stringify({ force: true }),
+      headers: { [WORKSPACE_REF_HEADER]: REF_B, [BINDING_REVISION_HEADER]: 'bind_bb-v1' },
+    });
+  });
+
   it('a link naming a workspace opens that workspace\'s task of that id', async () => {
     const calls = installFetch((call) => (call.url === LIST_PATH ? TWO_WORKSPACES() : undefined));
     await act(async () => { mountPage(`/failed-tasks?taskId=${SAME_ID}&workspaceRef=${REF_A}`); });

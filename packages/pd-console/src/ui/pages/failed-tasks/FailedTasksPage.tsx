@@ -581,6 +581,7 @@ function FailedTasksPageContent() {
   // Exhausted targets recover with force: the dialog warns first and the
   // action button becomes 强制恢复 (server refuses force=false for these).
   const recoverExhausted = recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
+  const recoverDiagnosisFamily = recoverTarget?.taskKind === 'diagnostician' && recoverTarget.status === 'failed';
   let recoverConfirmLabel = t("pages.failedTasks.recoverConfirmButton");
   if (recoverLoading) {
     recoverConfirmLabel = t("common.loading");
@@ -674,7 +675,7 @@ function FailedTasksPageContent() {
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
       const target = recoverTarget;
-      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source });
+      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted || recoverDiagnosisFamily, target: target.source });
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
         setRecoverTarget(null);
@@ -849,8 +850,10 @@ function FailedTasksPageContent() {
                 </div>
                 <div>
                   <span className="font-medium">{t("pages.failedTasks.recoverConfirmImpactLabel")}:</span>{" "}
-                  {recoverExhausted
-                    ? t("pages.failedTasks.recoverConfirmForceImpactDesc")
+                  {recoverDiagnosisFamily
+                    ? t("pages.failedTasks.recoverDiagnosisImpactDesc")
+                    : recoverExhausted
+                      ? t("pages.failedTasks.recoverConfirmForceImpactDesc")
                     : t("pages.failedTasks.recoverConfirmImpactDesc")}
                 </div>
               </div>

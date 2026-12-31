@@ -941,6 +941,7 @@ describe('handleFailedTasksRoute', () => {
     async function seedTask(opts: {
       taskId: string;
       taskKind?: string;
+      inputRef?: string;
       status: 'pending' | 'leased' | 'succeeded' | 'retry_wait' | 'failed' | 'needs_human_review';
       attemptCount?: number;
       maxAttempts?: number;
@@ -950,6 +951,7 @@ describe('handleFailedTasksRoute', () => {
       await stateManager.createTask({
         taskId: opts.taskId,
         taskKind: opts.taskKind ?? 'artificer',
+        inputRef: opts.inputRef,
         status: opts.status,
         attemptCount: opts.attemptCount ?? 1,
         maxAttempts: opts.maxAttempts ?? 3,
@@ -976,6 +978,64 @@ describe('handleFailedTasksRoute', () => {
 
     afterEach(async () => {
       await stateManager.close();
+    });
+
+    async function seedFailedFamily(parentId: string, childStatus: 'failed' | 'leased' | 'needs_human_review' = 'failed') {
+      await seedTask({ taskId: parentId, taskKind: 'diagnostician', status: 'failed' });
+      for (const kind of ['diag_rootcause', 'diag_distiller']) {
+        await seedTask({ taskId: `${kind}-${parentId}`, taskKind: kind, inputRef: parentId, status: 'succeeded' });
+      }
+      await seedTask({ taskId: `diag_router-${parentId}`, taskKind: 'diag_router', inputRef: parentId,
+        status: childStatus, attemptCount: 3, maxAttempts: 3 });
+    }
+
+    async function recoverFamilyViaRoute(parentId: string, force: boolean) {
+      const req = createMockPostRequest(`/api/failed-tasks/${parentId}/recover`, JSON.stringify({ force }));
+      const res = createMockResponse();
+      await handleFailedTasksRoute(req, res, { workspaceDir, subPath: `/${parentId}/recover`, featureFlags: RECOVERY_FLAGS });
+      return res;
+    }
+
+    it('diagnosis recovery preserves succeeded stages and atomically reopens an exhausted router', async () => {
+      const id = 'diagnosis_family';
+      await seedFailedFamily(id);
+      const rootId = `diag_rootcause-${id}`, distillId = `diag_distiller-${id}`, routerId = `diag_router-${id}`;
+      const root = await stateManager.getTask(rootId), distill = await stateManager.getTask(distillId);
+      const router = await stateManager.getTask(routerId), parent = await stateManager.getTask(id);
+      const refused = await recoverFamilyViaRoute(id, false);
+      expect(refused.statusCode).toBe(409);
+      expect(await stateManager.getTask(id)).toEqual(parent);
+      expect(await stateManager.getTask(routerId)).toEqual(router);
+      const responses = await Promise.all([recoverFamilyViaRoute(id, true), recoverFamilyViaRoute(id, true)]);
+      expect(responses.map(r => r.statusCode).sort()).toEqual([200, 409]);
+      expect(okEnvelope(responses.find(r => r.statusCode === 200)!)).toMatchObject({ forceApplied: true });
+      expect(await stateManager.getTask(id)).toMatchObject({ status: 'pending', attemptCount: 0, maxAttempts: 3 });
+      expect(await stateManager.getTask(routerId)).toMatchObject({ status: 'pending', attemptCount: 0, maxAttempts: 6 });
+      expect(await stateManager.getTask(rootId)).toEqual(root);
+      expect(await stateManager.getTask(distillId)).toEqual(distill);
+      expect(listRecoveryActions(workspaceDir, { taskId: id })).toHaveLength(1);
+    });
+
+    it.each(['leased', 'needs_human_review'] as const)('does not reopen a parent while its router is %s', async status => {
+      const id = 'diagnosis_busy';
+      await seedFailedFamily(id, status);
+      const parent = await stateManager.getTask(id);
+      const router = await stateManager.getTask(`diag_router-${id}`);
+      expect((await recoverFamilyViaRoute(id, true)).statusCode).toBe(409);
+      expect(await stateManager.getTask(id)).toEqual(parent);
+      expect(await stateManager.getTask(`diag_router-${id}`)).toEqual(router);
+      expect(listRecoveryActions(workspaceDir, { taskId: id })).toEqual([]);
+    });
+
+    it('does not reopen a coincidentally named unrelated task', async () => {
+      const id = 'diagnosis_mismatch';
+      await seedTask({ taskId: id, taskKind: 'diagnostician', status: 'failed' });
+      const otherId = `diag_router-${id}`;
+      await seedTask({ taskId: otherId, taskKind: 'diag_router', inputRef: 'different-parent', status: 'failed', attemptCount: 3 });
+      const before = await stateManager.getTask(otherId);
+      expect((await recoverFamilyViaRoute(id, true)).statusCode).toBe(409);
+      expect(await stateManager.getTask(otherId)).toEqual(before);
+      expect(await stateManager.getTask(id)).toMatchObject({ status: 'failed' });
     });
 
     it('404 task_not_found for an unknown task id', async () => {

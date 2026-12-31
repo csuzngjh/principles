@@ -339,6 +339,12 @@ async function dispatchRecovery(
         };
       }
     } catch (err) {
+      if (err instanceof PDRuntimeError && err.category === 'lease_conflict') {
+        return { ok: false, failure: {
+          httpStatus: 409, errorCode: 'task_not_recoverable', message: err.message,
+          nextAction: 'Resolve the blocked diagnosis stage or wait for its active execution before recovering.',
+        } };
+      }
       if (err instanceof PDRuntimeError && err.category === 'input_invalid') {
         // Attempt budget exhausted and the request carried no force — either
         // the client sent force:false or its row snapshot went stale between
