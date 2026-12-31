@@ -64,6 +64,41 @@ describe('DiagRootCauseRunner V-slice', () => {
     expect(a.payload.sharedEvidenceDigest).not.toBe(changedEvidence.payload.sharedEvidenceDigest);
     expect(a.payload.timePointProjectionDigest).not.toBe(changedEvidence.payload.timePointProjectionDigest);
   });
+  it.each(['copy', 'wrong-role', 'guessed-prefix'])('binds actual rendered row citations through Stage A (%s)', async (mode) => {
+    const h = createDiagRunnerHarness('rootcause');
+    const ts = '2026-01-01T00:00:00Z';
+    h.deps._contextAssembler.assemble.mockResolvedValue({
+      sourceRefs: ['ref-1'], diagnosisTarget: { evidence: [] },
+      conversationWindow: [{ role: 'user', ts, text: 'Please fix the actual error' }],
+    });
+    (h.deps._runtimeAdapter.fetchOutput as MockFn).mockImplementation(async () => {
+      const req = vi.mocked(h.deps.runtimeAdapter.startRun).mock.calls[0]?.[0];
+      const input = JSON.parse(req?.inputPayload ?? '{}');
+      expect(input).not.toHaveProperty('context');
+      const copied = input.conversationWindow[0]?.sourceRef;
+      expect(copied).toBe(`owner_message:${ts}`);
+      const ref = mode === 'copy' ? copied : mode === 'wrong-role' ? `agent_turn:${ts}` : `user_message:${ts}`;
+      return { payload: h.makeOutput({
+        evidence: [{ sourceRef: ref, note: 'recorded user correction' }],
+        causalChain: [{ why: 1, statement: 'recorded error', evidenceRefs: [ref] }],
+      }) };
+    });
+    const result = await h.runner.run(ROOTCAUSE_TASK_ID);
+    const artifacts = await h.deps.artifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID);
+    if (mode === 'copy') {
+      expect(result.status).toBe('succeeded');
+      expect(artifacts).toHaveLength(1);
+      const update = vi.mocked(h.deps.stateManager.runStore.updateRun).mock.calls.find(([, patch]) => typeof patch.inputPayload === 'string');
+      const recorded = JSON.parse(update?.[1]?.inputPayload ?? '{}');
+      expect(recorded.orderedEvidenceIds).toContain(`owner_message:${ts}`);
+      expect(recorded.conversationWindow[0].sourceRef).toBe(`owner_message:${ts}`);
+      expect(recorded.timePointProjectionDigest).toBe(recorded.sharedEvidenceDigest);
+    } else {
+      expect(result.failureReason).toContain('evidence_ref_unbound');
+      expect(artifacts).toHaveLength(0);
+    }
+  });
+
   it('lease → succeed → writes PIArtifact', async () => {
     const h = createDiagRunnerHarness('rootcause');
 

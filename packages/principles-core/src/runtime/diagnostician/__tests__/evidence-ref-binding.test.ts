@@ -56,6 +56,23 @@ describe('evidence reference binding (PRI-1059)', () => {
     ]);
   });
 
+  it('never trusts an ambiguous implicit role/timestamp pair or a guessed prefix', () => {
+    const ts = '2026-10-30T13:22:00Z';
+    const payload = makePayload({
+      sourceRefs: [], diagnosisTarget: { evidence: [] },
+      conversationWindow: [
+        { role: 'user', ts, text: 'first' },
+        { role: 'user', ts, text: 'second' },
+        { role: 'assistant', ts, text: 'actual reply' },
+      ],
+    });
+    expect([...collectTrustedEvidenceRefs(payload)]).toEqual([`agent_turn:${ts}`]);
+    for (const ref of [`owner_message:${ts}`, `user_message:${ts}`, `agent_turn:missing`]) {
+      expect(findUnboundEvidenceRefs(makeOutput(ref, [ref]), collectTrustedEvidenceRefs(payload))).toHaveLength(2);
+    }
+    expect(findUnboundEvidenceRefs(makeOutput(`agent_turn:${ts}`, [`agent_turn:${ts}`]), collectTrustedEvidenceRefs(payload))).toEqual([]);
+  });
+
   it('accepts refs that are present in the real diagnosis context', () => {
     const payload = makePayload();
     const trusted = collectTrustedEvidenceRefs(payload);

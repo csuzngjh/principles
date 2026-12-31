@@ -37,6 +37,7 @@ import {
   summarizeConversationWindow,
 } from '../diagnostician-prompt-builder.js';
 import type { PromptInput } from '../diagnostician-prompt-builder.js';
+import { conversationEvidenceRefs } from './evidence-ref-binding.js';
 
 // ── Options ──────────────────────────────────────────────────────────────────
 
@@ -347,8 +348,11 @@ export function buildRootCauseProtocolInstruction(
 PHASE 1 — Evidence Review:
 Review the provided sourceRefs, diagnosisTarget.evidence entries, and conversationWindow
 entries from the context payload. Do NOT read any files or call any tools.
-Record all evidence by referencing the sourceRef identifiers and conversation
-entries already present in the context. Each evidence item must cite its source.
+Record evidence by copying the exact sourceRef identifiers supplied beside each
+conversation row, in diagnosisTarget.evidence, or in sourceRefs. Copy these
+identifiers verbatim into evidence and causalChain.evidenceRefs. Do not invent
+a prefix, infer an identifier from a timestamp, or cite a conversation row
+without a supplied sourceRef. Each evidence item must cite its source.
 Pay special attention to diagnosisTarget.evidence — these are the primary behavioral
 evidence (owner messages and agent actions) that the root cause analysis must address.
 
@@ -399,8 +403,7 @@ CONSTRAINTS:
   Output confidence < 0.3 and set ambiguityNotes to include "Insufficient evidence".
 - If diagnosisTarget.evidence is empty but the conversationWindow DOES contain readable user/assistant
   turns, those turns are the recorded interaction for this pain (authorized host context).
-  Cite them as evidence with sourceRef 'owner_message:<ts>' or 'agent_turn:<ts>' using the exact
-  timestamps shown in the window, and calibrate confidence by the normal calibration rules —
+  Cite them via the exact sourceRef supplied beside each citable row, and calibrate confidence by the normal calibration rules —
   do not apply the insufficient-evidence cap, because the interaction is directly recorded.
 - evidence: list all evidence items that support your analysis. If sourceRefs or diagnosisTarget.evidence
   were provided in the input, you MUST reference them here. Only leave empty if the input genuinely
@@ -506,12 +509,6 @@ export class RootCausePromptBuilder {
       return entry;
     });
 
-    // Build compact context — replace conversationWindow with truncated version
-    const compactContext: DiagnosticianContextPayload = {
-      ...payload,
-      conversationWindow,
-    };
-
     const diagnosticInstruction = this.buildRootCauseInstruction({
       outputLanguage,
       coreGrounding,
@@ -526,58 +523,46 @@ export class RootCausePromptBuilder {
       decisionChainEvidence: payload.decisionChainEvidence,
     });
 
-    // DPB-04: Explicit top-level fields at the prompt level
-    // PRI-468: Only include `intentDoc` when intentGrounding is on AND a doc
-    // was successfully read. When absent, the prompt is byte-identical to
-    // the pre-PRI-468 prompt (EP-03: no silent fallback).
-    // PRI-633: the diagnostic instruction is the base-layer systemPrompt and
-    // no longer rides inside the message payload.
-    const promptInput: PromptInput = {
-      taskId: payload.taskId,
-      contextHash: payload.contextHash,
-      diagnosisTarget: payload.diagnosisTarget,
-      conversationWindow,
-      sourceRefs: payload.sourceRefs,
-      context: compactContext,
-      ...(truncationWarnings.length > 0 ? { truncationWarnings } : {}),
-      ...(intentGrounding && intentDoc ? { intentDoc } : {}),
+    // Render one copy of the evidence. Recompute labels after each size-based
+    // drop so the model and validator share exactly the final retained rows.
+    let entries = conversationWindow;
+    let warnings = truncationWarnings;
+    let renderedContext: DiagnosticianContextPayload = { ...payload, conversationWindow: entries };
+    const buildInput = (): PromptInput => {
+      renderedContext = { ...payload, conversationWindow: entries };
+      const refs = conversationEvidenceRefs(entries);
+      return {
+        ...renderedContext,
+        conversationWindow: entries.map((entry, i) => ({ ...entry, sourceRef: refs[i] })),
+        ...(warnings.length > 0 ? { truncationWarnings: warnings } : {}),
+        ...(intentGrounding && intentDoc ? { intentDoc } : {}),
+      };
     };
-
-    // DPB-02: Output is ONLY JSON — no markdown, no file ops, no tool calls
+    let promptInput = buildInput();
     let message = JSON.stringify(promptInput);
 
-    // PRI-633 review fix (P1): the instruction no longer rides in the message,
-    // so the overflow budget must bound the ACTUAL payload. Shrink the most
-    // compressible payload part — drop conversationWindow entries from the
-    // oldest end for pinned replies, otherwise the tail (consistent with the
-    // slice above) from BOTH the top-level field and the nested context copy
-    // until the serialized message fits. The systemPrompt is an independent
-    // channel and stays byte-intact. If even an empty window cannot fit
-    // (non-window fields alone exceed the limit), ship with an honest
-    // truncation warning instead of failing silently.
+    // The independent systemPrompt is byte-intact. Prefer keeping the named
+    // OpenClaw correction reply last when shrinking the actual wire payload.
+    let dropped = 0;
+    while (message.length > limits.maxMessageChars && entries.length > 0) {
+      entries = pinnedReply ? entries.slice(1) : entries.slice(0, -1);
+      dropped += 1;
+      warnings = [
+        ...truncationWarnings,
+        `payload truncated due to size (dropped ${dropped} conversationWindow entries; limit ${limits.maxMessageChars} chars)`,
+      ];
+      promptInput = buildInput();
+      message = JSON.stringify(promptInput);
+    }
     if (message.length > limits.maxMessageChars) {
-      let entries = [...conversationWindow];
-      let dropped = 0;
-      const serializeWithOverflowWarning = (droppedCount: number): string => {
-        promptInput.conversationWindow = entries;
-        promptInput.context = { ...compactContext, conversationWindow: entries };
-        promptInput.truncationWarnings = [
-          ...truncationWarnings,
-          droppedCount > 0
-            ? `payload truncated due to size (dropped ${droppedCount} conversationWindow entries; limit ${limits.maxMessageChars} chars)`
-            : `payload exceeds maxMessageChars (${message.length} > ${limits.maxMessageChars} chars); no conversationWindow entries left to drop`,
-        ];
-        return JSON.stringify(promptInput);
-      };
-      do {
-        if (entries.length > 0) {
-          entries = pinnedReply ? entries.slice(1) : entries.slice(0, -1);
-          dropped += 1;
-        }
-        message = serializeWithOverflowWarning(dropped);
-      } while (entries.length > 0 && message.length > limits.maxMessageChars);
+      warnings = [
+        ...warnings,
+        `payload exceeds maxMessageChars (${message.length} > ${limits.maxMessageChars} chars); no conversationWindow entries left to drop`,
+      ];
+      promptInput = buildInput();
+      message = JSON.stringify(promptInput);
     }
 
-    return { message, promptInput, systemPrompt: diagnosticInstruction };
+    return { message, promptInput, renderedContext, systemPrompt: diagnosticInstruction };
   }
 }
