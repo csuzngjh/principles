@@ -668,58 +668,6 @@ export function updateDefaultRuntime(
   };
 }
 
-export type FallbackRuntimeProfilesUpdateResult =
-  | { ok: true; fallbackRuntimeProfiles: string[] }
-  | { ok: false; statusCode: number; error: string; message: string };
-
-/** Saving an ordered backup list does not rebind agents or mutate credentials. */
-export function updateFallbackRuntimeProfiles(
-  workspaceDir: string,
-  payload: unknown,
-): FallbackRuntimeProfilesUpdateResult {
-  if (!isRecord(payload) || !Object.hasOwn(payload, 'fallbackRuntimeProfiles') || !Array.isArray(payload.fallbackRuntimeProfiles)) {
-    return { ok: false, statusCode: 400, error: 'bad_request', message: 'fallbackRuntimeProfiles must be an array of profile IDs' };
-  }
-  const list: string[] = [];
-  for (const item of payload.fallbackRuntimeProfiles) {
-    if (typeof item !== 'string' || item.length === 0 || list.includes(item)) {
-      return { ok: false, statusCode: 400, error: 'bad_request', message: 'fallbackRuntimeProfiles must contain unique, non-empty profile IDs' };
-    }
-    list.push(item);
-  }
-  if (list.length > 3) {
-    return { ok: false, statusCode: 400, error: 'bad_request', message: 'At most three fallback runtime profiles are supported' };
-  }
-  const loaded = loadPdConfig(workspaceDir);
-  if (!loaded.ok) {
-    return { ok: false, statusCode: 409, error: 'conflict', message: 'Existing config is malformed; fix it before changing backup models' };
-  }
-  const { effective, configPath } = loaded;
-  for (const id of list) {
-    if (id === effective.config.internalAgents.defaultRuntime ||
-        !Object.hasOwn(effective.config.runtimeProfiles, id) ||
-        effective.config.runtimeProfiles[id]?.type !== 'pi-ai') {
-      return { ok: false, statusCode: 400, error: 'bad_request', message: 'Each backup must be an existing pi-ai profile other than the default' };
-    }
-  }
-  const raw = readRawConfig(configPath);
-  const internalAgents = isRecord(raw.internalAgents) ? raw.internalAgents : {};
-  const updated = {
-    ...raw,
-    internalAgents: { ...internalAgents, fallbackRuntimeProfiles: list },
-  };
-  const validation = validatePdConfig(updated);
-  if (!validation.ok) {
-    return { ok: false, statusCode: 400, error: 'bad_request', message: validation.errors.map(e => e.reason).join('; ') };
-  }
-  try {
-    writeConfigAtomic(configPath, updated);
-  } catch (err) {
-    return { ok: false, statusCode: 500, error: 'write_error', message: errorMessage(err) };
-  }
-  return { ok: true, fallbackRuntimeProfiles: list };
-}
-
 // ── Workspace RulePolicy strictness (PRI-1338) ─────────────────────────────
 
 export type WorkspaceStrictnessWriteLevel = 'loose' | 'medium' | 'strict';
@@ -1995,6 +1943,58 @@ function readRawConfig(configPath: string): Record<string, unknown> {
     return { ...rawParsed };
   }
   return {};
+}
+
+export type FallbackRuntimeProfilesUpdateResult =
+  | { ok: true; fallbackRuntimeProfiles: string[] }
+  | { ok: false; statusCode: number; error: string; message: string };
+
+/** Saving an ordered backup list does not rebind agents or mutate credentials. */
+export function updateFallbackRuntimeProfiles(
+  workspaceDir: string,
+  payload: unknown,
+): FallbackRuntimeProfilesUpdateResult {
+  if (!isRecord(payload) || !Object.hasOwn(payload, 'fallbackRuntimeProfiles') || !Array.isArray(payload.fallbackRuntimeProfiles)) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: 'fallbackRuntimeProfiles must be an array of profile IDs' };
+  }
+  const list: string[] = [];
+  for (const item of payload.fallbackRuntimeProfiles) {
+    if (typeof item !== 'string' || item.length === 0 || list.includes(item)) {
+      return { ok: false, statusCode: 400, error: 'bad_request', message: 'fallbackRuntimeProfiles must contain unique, non-empty profile IDs' };
+    }
+    list.push(item);
+  }
+  if (list.length > 3) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: 'At most three fallback runtime profiles are supported' };
+  }
+  const loaded = loadPdConfig(workspaceDir);
+  if (!loaded.ok) {
+    return { ok: false, statusCode: 409, error: 'conflict', message: 'Existing config is malformed; fix it before changing backup models' };
+  }
+  const { effective, configPath } = loaded;
+  for (const id of list) {
+    if (id === effective.config.internalAgents.defaultRuntime ||
+        !Object.hasOwn(effective.config.runtimeProfiles, id) ||
+        effective.config.runtimeProfiles[id]?.type !== 'pi-ai') {
+      return { ok: false, statusCode: 400, error: 'bad_request', message: 'Each backup must be an existing pi-ai profile other than the default' };
+    }
+  }
+  const raw = readRawConfig(configPath);
+  const internalAgents = isRecord(raw.internalAgents) ? raw.internalAgents : {};
+  const updated = {
+    ...raw,
+    internalAgents: { ...internalAgents, fallbackRuntimeProfiles: list },
+  };
+  const validation = validatePdConfig(updated);
+  if (!validation.ok) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: validation.errors.map(e => e.reason).join('; ') };
+  }
+  try {
+    writeConfigAtomic(configPath, updated);
+  } catch (err) {
+    return { ok: false, statusCode: 500, error: 'write_error', message: errorMessage(err) };
+  }
+  return { ok: true, fallbackRuntimeProfiles: list };
 }
 
 // Keys that resolve through the object prototype chain instead of the profile

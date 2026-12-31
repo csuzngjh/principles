@@ -201,6 +201,17 @@ export interface ConfigSummaryWorkspaceIdentity {
   hasConversationActivity: boolean | null;
 }
 
+export interface FallbackRuntimeProfilesUpdateData {
+  fallbackRuntimeProfiles: string[];
+}
+
+export function validateFallbackRuntimeProfilesUpdate(v: unknown): FallbackRuntimeProfilesUpdateData | null {
+  if (!isObject(v) || !Object.hasOwn(v, 'fallbackRuntimeProfiles') || !Array.isArray(v.fallbackRuntimeProfiles)) return null;
+  const ids = validateArray(v.fallbackRuntimeProfiles, (item): string | null => typeof item === 'string' && item.length > 0 ? item : null);
+  if (ids === null || ids.length > 3 || new Set(ids).size !== ids.length) return null;
+  return { fallbackRuntimeProfiles: ids };
+}
+
 export interface ConfigSummaryData {
   version: number;
   source: ConfigSource;
@@ -360,17 +371,6 @@ export function validateDefaultRuntimeUpdate(v: unknown): DefaultRuntimeUpdateDa
   if (!isObject(v)) return null;
   if (!Object.hasOwn(v, 'defaultRuntime') || !isString(v.defaultRuntime)) return null;
   return { defaultRuntime: v.defaultRuntime };
-}
-
-export interface FallbackRuntimeProfilesUpdateData {
-  fallbackRuntimeProfiles: string[];
-}
-
-export function validateFallbackRuntimeProfilesUpdate(v: unknown): FallbackRuntimeProfilesUpdateData | null {
-  if (!isObject(v) || !Object.hasOwn(v, 'fallbackRuntimeProfiles') || !Array.isArray(v.fallbackRuntimeProfiles)) return null;
-  const ids = validateArray(v.fallbackRuntimeProfiles, (item): string | null => typeof item === 'string' && item.length > 0 ? item : null);
-  if (ids === null || ids.length > 3 || new Set(ids).size !== ids.length) return null;
-  return { fallbackRuntimeProfiles: ids };
 }
 
 // ── Runtime Profile mutation (POST/PATCH/DELETE /api/config/profiles) ──────

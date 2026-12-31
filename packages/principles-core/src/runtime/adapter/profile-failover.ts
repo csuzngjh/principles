@@ -79,7 +79,7 @@ export async function runConfiguredProfileFailover(args: {
   // Reserve at most 25% (and no more than 60 seconds for each backup) of the
   // original invocation budget. Healthy local models retain most of their time.
   const reserve = Math.min(Math.floor(args.timeoutMs / 4), backups.length * 60_000);
-  let lastFailure: unknown;
+  let lastFailure: PDRuntimeError | undefined;
   for (let i = 0; i <= backups.length; i++) {
     const backup = i === 0 ? undefined : backups[i - 1];
     const target = backup ?? args.primary;
@@ -104,7 +104,7 @@ export async function runConfiguredProfileFailover(args: {
       return handle;
     } catch (error) {
       const reason = profileAvailabilityFailure(error);
-      if (!reason) throw error;
+      if (!reason || !(error instanceof PDRuntimeError)) throw error;
       lastFailure = error;
       observe({ ...event, status: 'unavailable', reason });
     }
