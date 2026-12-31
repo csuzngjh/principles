@@ -196,6 +196,7 @@ export function redactPdConfig(effective: EffectivePdConfig): RedactedPdConfigSu
     ...(config.decisionRegistration
       ? { decisionRegistration: { enabledHosts: [...config.decisionRegistration.enabledHosts] } }
       : {}),
+    ...(config.spiralBrake ? { spiralBrake: { ...config.spiralBrake } } : {}),
     warnings,
   };
 }

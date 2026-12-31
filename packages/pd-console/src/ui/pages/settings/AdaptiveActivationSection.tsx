@@ -570,7 +570,7 @@ export function AdaptiveActivationSection() {
           ) : (
             <button
               type="button"
-              disabled={pending || loading || (shared === undefined && replacementMode) || !activePreset || activePreset.id.startsWith("shared:")}
+              disabled={pending || loading || (shared === undefined ? replacementMode : !activePreset || activePreset.id.startsWith("shared:"))}
               onClick={() => {
                 if (shared !== undefined && activePreset) {
                   void mutate({ sharedModelId: activePreset.id });

@@ -15,6 +15,7 @@
 import { classifyBashRisk, type BashRiskLevel } from '@principles/core/runtime/internalization/bash-risk';
 import {
   classifyCommand,
+  computeSessionSpiralRisk,
   type CommandClass,
   type FactId,
   type FactValue,
@@ -156,6 +157,8 @@ type ActivityFactId =
   | 'session.lastWriteAt'
   | 'session.toolFailureStreak'
   | 'session.toolFailureStreakStartAt'
+  | 'session.failRate15'
+  | 'session.spiralRiskScore'
   | 'session.previousHighImpactAt';
 
 const ACTIVITY_FACT_IDS: readonly ActivityFactId[] = [
@@ -163,6 +166,8 @@ const ACTIVITY_FACT_IDS: readonly ActivityFactId[] = [
   'session.lastWriteAt',
   'session.toolFailureStreak',
   'session.toolFailureStreakStartAt',
+  'session.failRate15',
+  'session.spiralRiskScore',
   'session.previousHighImpactAt',
 ];
 
@@ -175,6 +180,8 @@ function allActivityUnknown(reason: string): ActivityFacts {
     'session.lastWriteAt': value,
     'session.toolFailureStreak': value,
     'session.toolFailureStreakStartAt': value,
+    'session.failRate15': value,
+    'session.spiralRiskScore': value,
     'session.previousHighImpactAt': value,
   };
 }
@@ -301,11 +308,21 @@ function deriveActivity(q: FactQuery): ActivityFacts {
   }
   previousHighImpactAt ??= unknownFact(cut ? 'scan_limit_reached' : 'no_previous_high_impact');
 
+  const beforeMs = typeof q.beforeKey === 'number' ? q.beforeKey : Date.parse(q.beforeKey);
+  const spiral = computeSessionSpiralRisk({
+    rowsNewestFirst: typed,
+    truncated: cut,
+    currentActionKind: q.current.kind,
+    ...(Number.isFinite(beforeMs) ? { nowMs: beforeMs } : {}),
+  });
+
   return {
     'session.hasWrites': hasWrites,
     'session.lastWriteAt': lastWriteAt,
     'session.toolFailureStreak': toolFailureStreak,
     'session.toolFailureStreakStartAt': toolFailureStreakStartAt,
+    'session.failRate15': spiral.failRate15,
+    'session.spiralRiskScore': spiral.spiralRiskScore,
     'session.previousHighImpactAt': previousHighImpactAt,
   };
 }

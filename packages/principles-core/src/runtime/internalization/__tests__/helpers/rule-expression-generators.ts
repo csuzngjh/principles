@@ -42,6 +42,8 @@ export const FACT_TABLE: Readonly<Record<FactId, FactSpec>> = {
   'session.lastWriteAt': { kind: 'time' },
   'session.toolFailureStreak': { kind: 'number' },
   'session.toolFailureStreakStartAt': { kind: 'time' },
+  'session.failRate15': { kind: 'number' },
+  'session.spiralRiskScore': { kind: 'number' },
   'session.previousHighImpactAt': { kind: 'time' },
   'mode.latestSituationClass': { kind: 'text', values: SITUATIONS },
   'designGate.resolution': { kind: 'text', values: GATES },

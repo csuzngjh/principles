@@ -96,6 +96,16 @@ function confirmDelivery(event: HostEvent, ruleId: string): void {
 }
 
 describe('RulePolicyV2 in the production RuleHost gate', () => {
+  it('keeps enforcing live rules independent of history when the activity reader cannot open', async () => {
+    await arm({ ruleId: 'healthy', action: LIVE, enforcement: BLOCK });
+    const result = await run(createProductionRuleHostGate({
+      hostKind: 'codex', projectDir: workspace.project,
+      rulePolicy: { createSessionActivityReader: () => { throw new Error('history unavailable'); } },
+    }));
+    expect(result.decision).toBe('deny');
+    expect(result.warnings?.join(' ')).toContain('session_activity_reader_failed');
+  });
+
   it('isolates a shadow larger than 512 KiB from a healthy live deny', async () => {
     await arm({ ruleId: 'huge', action: SHADOW, enforcement: BLOCK, rewriteContent: c => ({ ...c, extra: 'x'.repeat(524288) }) });
     await arm({ ruleId: 'healthy', action: LIVE, enforcement: BLOCK });

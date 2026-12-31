@@ -11,3 +11,7 @@ export { classifyCommand } from '../command-class.js';
 export type { CommandClass } from '../command-class.js';
 export type { FactId, FactValue } from './fact-catalog.js';
 export type { HistoryRow } from './rule-expression.js';
+export {
+  SPIRAL_RISK_DEFAULTS,
+  computeSessionSpiralRisk,
+} from './spiral-risk.js';
