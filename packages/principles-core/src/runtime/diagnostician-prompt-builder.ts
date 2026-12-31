@@ -6,15 +6,13 @@
  *
  * ## Output Structure (DPB-06)
  *
- * PromptInput has explicit top-level fields (taskId, contextHash, diagnosisTarget,
- * conversationWindow, sourceRefs) plus nested `context: DiagnosticianContextPayload`.
+ * PromptInput carries the rendered context exactly once, with copyable conversation citations.
  *
  * (Note: monolithic DiagnosticianPromptBuilder and buildDiagnosticProtocolInstruction have been deleted per PRI-373).
  */
 import type {
   DiagnosticianContextPayload,
   HistoryQueryEntry,
-  DiagnosisTarget,
 } from './context-payload.js';
 import type { OutputLanguage } from './language-directive.js';
 
@@ -51,28 +49,11 @@ export interface BuildPromptOptions {
 /**
  * PromptInput — the JSON message sent to openclaw agent via --message flag.
  *
- * Per DPB-06: Explicit top-level fields make LLM's job clearer and easier to validate.
- * The DiagnosticianContextPayload is nested under `context` for backward compatibility.
- *
- * @see DEFAULT_LIMITS for size constraints applied during buildPrompt()
+ * The context facts occur once, at the top level. Conversation citations are
+ * derived from the retained rows by the program, not supplied by upstream text.
  */
-export interface PromptInput {
-  /** Task being diagnosed */
-  taskId: string;
-  /** Hash of the context for integrity verification */
-  contextHash: string;
-  /** What to diagnose (pain event, failure mode, etc.) */
-  diagnosisTarget: DiagnosisTarget;
-  /**
-   * Conversation window summary (may be truncated if too large).
-   * Full HistoryQueryEntry[] is available in context.conversationWindow;
-   * this field may contain a condensed version for the LLM prompt.
-   */
-  conversationWindow: HistoryQueryEntry[];
-  /** Source references for the diagnosis */
-  sourceRefs: string[];
-  /** Full DiagnosticianContextPayload for backward compatibility */
-  context: DiagnosticianContextPayload;
+export interface PromptInput extends DiagnosticianContextPayload {
+  conversationWindow: (HistoryQueryEntry & { sourceRef?: string })[];
   /** Warnings added during truncation (e.g., conversationWindow entries removed) */
   truncationWarnings?: string[];
   /**
@@ -124,6 +105,9 @@ export interface PromptBuildResult {
   readonly message: string;
   /** The PromptInput object that was serialized to JSON */
   readonly promptInput: PromptInput;
+  /** Exact rendered facts, without presentation-only citation labels; used by
+   * the runner for validation and shared-evidence (rather than request) digests. */
+  readonly renderedContext: DiagnosticianContextPayload;
   /** PRI-633: base-layer system prompt (role + protocol instructions). */
   readonly systemPrompt: string;
 }

@@ -2775,7 +2775,8 @@ describe('PRI-1364 — OpenClaw correction window', () => {
       const input = JSON.parse(new RootCausePromptBuilder().buildPrompt(context, {
         limits: { maxConversationEntries: 30, maxEntryTextChars: 2000, maxMessageChars: 6000 },
       }).message);
-      expect(input.conversationWindow).toEqual(input.context.conversationWindow);
+      expect(input).not.toHaveProperty('context');
+      expect(input.conversationWindow.at(-1)?.sourceRef).toBe(`agent_turn:${stamp(target)}`);
       expect(input.conversationWindow.slice(-2).map((row: {text: string}) => row.text)).toEqual(['original request', 'original reply']);
       expect(context.conversationWindow.every(row => row.ts <= stamp(target))).toBe(true);
       expect(input.diagnosisTarget.correctionEvidence.text).toBe('same text');

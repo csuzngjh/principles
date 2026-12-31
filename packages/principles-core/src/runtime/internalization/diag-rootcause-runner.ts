@@ -70,6 +70,7 @@ import {
 import { RootCausePromptBuilder } from '../diagnostician/rootcause-prompt-builder.js';
 import {
   collectTrustedEvidenceRefs,
+  conversationEvidenceRefs,
   findUnboundEvidenceRefs,
   formatUnboundEvidenceRefErrors,
 } from '../diagnostician/evidence-ref-binding.js';
@@ -519,7 +520,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       : undefined;
 
     const builder = new RootCausePromptBuilder();
-    const { message, systemPrompt, promptInput } = builder.buildPrompt(context.painPayload, {
+    const { message, systemPrompt, promptInput, renderedContext } = builder.buildPrompt(context.painPayload, {
       outputLanguage: this.resolvedOptions.outputLanguage,
       coreGrounding,
       intentGrounding: intentSnapshot !== undefined,
@@ -533,7 +534,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       // The assembler places the named reply last. Both entry clipping and
       // total-message limits can still remove evidence during rendering.
       const original = context.painPayload.conversationWindow.at(-1);
-      const rendered = promptInput.conversationWindow.at(-1);
+      const rendered = renderedContext.conversationWindow.at(-1);
       if (original?.role !== 'assistant' || !original.text?.trim()
         || rendered?.role !== 'assistant' || rendered.ts !== original.ts || rendered.text !== original.text) {
         throw new PDRuntimeError('context_assembly_failed',
@@ -602,9 +603,9 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       };
     };
     this.invocations.set(context, {
-      message, payload: promptInput.context,
+      message, payload: renderedContext,
       timePointProjectionDigest: digest(evidence(context.painPayload)),
-      sharedEvidenceDigest: digest(evidence(promptInput.context)),
+      sharedEvidenceDigest: digest(evidence(renderedContext)),
       finalRequestDigest: digest(request),
       truncationWarnings: promptInput.truncationWarnings ?? [],
     });
@@ -625,24 +626,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       const parsed: unknown = JSON.parse(message);
       const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
       if (isRecord(parsed)) {
-        const seen = new Set<string>();
-        const orderedEvidenceIds: string[] = [];
-        const refs = Array.isArray(parsed.sourceRefs) ? parsed.sourceRefs : [];
-        for (const ref of refs) {
-          if (typeof ref === 'string' && ref.length > 0 && !seen.has(ref)) {
-            seen.add(ref);
-            orderedEvidenceIds.push(ref);
-          }
-        }
-        const ctxRefs = isRecord(parsed.context) && Array.isArray(parsed.context.sourceRefs)
-          ? parsed.context.sourceRefs
-          : [];
-        for (const ref of ctxRefs) {
-          if (typeof ref === 'string' && ref.length > 0 && !seen.has(ref)) {
-            seen.add(ref);
-            orderedEvidenceIds.push(ref);
-          }
-        }
+        const orderedEvidenceIds = [...collectTrustedEvidenceRefs(entry.payload)];
         const notes = Array.isArray(entry.payload.ambiguityNotes) ? entry.payload.ambiguityNotes : [];
         const exclusionReasons = [...new Set([...notes.filter((n) => typeof n === 'string' && (n.includes('truncat') || n.includes('excluded') || n.includes('boundary'))), ...(entry.truncationWarnings ?? [])])];
         const requestDigest = `sha256:${createHash('sha256').update(message, 'utf8').digest('hex')}`;
@@ -840,9 +824,12 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // carries a credibly Owner-authored correction. Re-deriving from role +
     // timestamp alone used to label ordinary user turns as Owner
     // clarifications and run-history stubs as decision-time evidence.
-    for (const turn of painPayload?.conversationWindow ?? []) {
+    const window = painPayload?.conversationWindow ?? [];
+    const refs = conversationEvidenceRefs(window);
+    for (const [i, turn] of window.entries()) {
+      const bindingRef = refs[i];
       const turnTs = parseIsoTimestampMs(turn.ts) !== null ? turn.ts.trim() : undefined;
-      if (turnTs === undefined || turn.visibility === undefined) continue;
+      if (bindingRef === undefined || turnTs === undefined || turn.visibility === undefined) continue;
       const roleSourceKind: EvidenceSourceKind =
         turn.role === 'user' ? 'user_turn'
           : turn.role === 'assistant' ? 'assistant_turn'
@@ -854,11 +841,6 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
         turn.visibility === 'post_hoc_owner_clarification' && roleSourceKind === 'user_turn'
           ? 'owner_correction'
           : roleSourceKind;
-      const bindingRef =
-        turn.role === 'user' ? `owner_message:${turnTs}`
-          : turn.role === 'assistant' ? `agent_turn:${turnTs}`
-            : turn.role === 'tool' ? `tool_call:${turnTs}`
-              : `system_event:${turnTs}`;
       const recordEntry: DeterministicEvidenceVisibilityEntry = {
         visibility: turn.visibility,
         capturedAt: turnTs,

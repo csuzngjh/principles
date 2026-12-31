@@ -145,6 +145,46 @@ describe('RootCausePromptBuilder — oversize overflow (PRI-633)', () => {
     };
   }
 
+  it('renders the facts once, with exact program-provided labels and no prompt-only fields in evidence digests', () => {
+    const payload = makeOversizePayload();
+    payload.conversationWindow = payload.conversationWindow.slice(0, 2).map((row, i) => ({
+      ...row, role: i === 0 ? 'user' : 'assistant',
+    }));
+    const { message, renderedContext, systemPrompt } = new RootCausePromptBuilder().buildPrompt(payload);
+    const parsed = JSON.parse(message);
+    expect(parsed).not.toHaveProperty('context');
+    expect(parsed.diagnosisTarget).toEqual(payload.diagnosisTarget);
+    expect(parsed.sourceRefs).toEqual(payload.sourceRefs);
+    expect(parsed.conversationWindow).toEqual(payload.conversationWindow.map((row, i) => ({
+      ...row, sourceRef: `${i === 0 ? 'owner_message' : 'agent_turn'}:${row.ts}`,
+    })));
+    expect(renderedContext).toEqual(payload);
+    const formerMessage = JSON.stringify({
+      taskId: payload.taskId, contextHash: payload.contextHash, diagnosisTarget: payload.diagnosisTarget,
+      conversationWindow: payload.conversationWindow, sourceRefs: payload.sourceRefs, context: payload,
+    });
+    expect(message.length).toBeLessThan(formerMessage.length * 0.6);
+    expect(systemPrompt).toContain('Copy these');
+    expect(systemPrompt).not.toContain("using the exact timestamps");
+  });
+
+  it('labels only retained and unambiguous conversation facts', () => {
+    const payload = makeOversizePayload();
+    payload.conversationWindow = [
+      { ts: 'a', role: 'user', text: 'first' },
+      { ts: 'a', role: 'user', text: 'different user turn' },
+      { ts: 'a', role: 'assistant', text: 'reply in the same instant' },
+      { ts: 'b', role: 'tool', toolName: 'bash' },
+      { ts: 'c', role: 'system', text: 'dropped' },
+    ];
+    const { promptInput } = new RootCausePromptBuilder().buildPrompt(payload, {
+      limits: { maxConversationEntries: 4, maxEntryTextChars: 2000, maxMessageChars: 4000 },
+    });
+    expect(promptInput.conversationWindow.map(row => row.sourceRef)).toEqual([
+      undefined, undefined, 'agent_turn:a', 'tool_call:b',
+    ]);
+  });
+
   it('shrinks the actual payload (conversationWindow) under maxMessageChars and keeps systemPrompt intact', () => {
     const builder = new RootCausePromptBuilder();
     // Baseline: same payload WITHOUT the bulk window — no overflow, instruction intact.
@@ -163,10 +203,11 @@ describe('RootCausePromptBuilder — oversize overflow (PRI-633)', () => {
     // The systemPrompt channel stays byte-intact — no instruction loss.
     expect(truncated.systemPrompt).toBe(full.systemPrompt);
 
-    // The top-level window and the nested context copy shrink consistently.
+    // The wire window and runner evidence have the same retained rows.
     const parsed = JSON.parse(truncated.message);
     expect(parsed.conversationWindow).toEqual([]);
-    expect(parsed.context.conversationWindow).toEqual([]);
+    expect(parsed).not.toHaveProperty('context');
+    expect(truncated.renderedContext.conversationWindow).toEqual([]);
   });
 });
 
