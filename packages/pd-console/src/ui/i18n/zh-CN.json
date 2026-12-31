@@ -2553,6 +2553,11 @@
         "unregistered": "已注销拥有者身份。"
       },
       "adaptiveActivation": {
+        "sharedModelTitle": "本机共用的决策模型",
+        "sharedModelSelected": "已统一。OpenClaw、Codex 和 WorkBuddy 都使用当前保存的决策模型。",
+        "sharedModelUnselected": "还未统一。选择并保存一次后，三个宿主将只使用同一个决策模型。",
+        "sharedModelInvalid": "共享模型配置无法读取。不会切到其它模型，请重新选择。",
+        "sharedModelSave": "为三个宿主保存模型",
         "title": "自适应原则注入",
         "intro": "按当前工作区显示。第一版只做追加：一条已生效、对当前任务适用、Native 漏掉且仍放得下的原则，会在同一轮补进去，原有原则与顺序保持不变。",
         "workspaceLabel": "当前工作区",
