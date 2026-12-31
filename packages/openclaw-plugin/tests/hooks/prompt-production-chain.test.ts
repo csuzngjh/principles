@@ -611,6 +611,8 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
     };
     let chosenText = '';
     let removedText = '';
+    let transportMode: 'ok' | 'rate_limit' | 'timeout' = 'ok';
+    let timeoutAborted = false;
     const fetchFixture = vi.fn(async (_url, init) => {
       const body = JSON.parse(String(init?.body));
       const state = JSON.parse(body.state);
@@ -624,6 +626,16 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(target.replaces).toMatch(/^(OC_GAP_DELIVERY|OC_OTHER_CANDIDATE)/);
       chosenText = target.text;
       removedText = target.replaces;
+      if (transportMode === 'rate_limit') return new Response('rate limited', { status: 429 });
+      if (transportMode === 'timeout') {
+        const signal = init?.signal as AbortSignal;
+        expect(signal).toBeInstanceOf(AbortSignal);
+        return await new Promise<Response>((_resolve, reject) => {
+          const abort = () => { timeoutAborted = true; reject(new DOMException('aborted', 'AbortError')); };
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        });
+      }
       const targetId = 'candidate_' + target.ref;
       return Response.json({model: 'fixture-model', answers: Object.fromEntries(Object.keys(body.questions).map(key => [key, {
         type: 'noul', noul: [targetId, targetId + '_value', targetId + '_safety'].includes(key) ? 0.97 : 0.01,
@@ -675,6 +687,23 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
       await hook?.({...prepared}, native('no-gap'));
       expect(fetchFixture).toHaveBeenCalledTimes(2);
+
+      // A failed decision is NOT a second decision-model attempt. The actual
+      // registered host keeps its Native directives and consumes the receipt.
+      for (const mode of ['rate_limit', 'timeout'] as const) {
+        transportMode = mode;
+        const before = fetchFixture.mock.calls.length;
+        await observe(mode);
+        const failed = await hook?.({...prepared}, native(mode));
+        expect(fetchFixture).toHaveBeenCalledTimes(before + 1);
+        expect(JSON.stringify(failed)).toContain('OC_NATIVE_SCOPE');
+        expect(JSON.stringify(failed)).toContain(removedText);
+        expect(JSON.stringify(failed)).not.toContain(chosenText);
+        if (mode === 'timeout') expect(timeoutAborted).toBe(true);
+        await observe(mode);
+        await hook?.({...prepared}, native(mode));
+        expect(fetchFixture).toHaveBeenCalledTimes(before + 1);
+      }
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
