@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { SqliteConnection } from '@principles/core/runtime';
 import os from 'node:os';
 import path from 'node:path';
 import { ingestCodexConversation, catchUpCodexIngestion, setCodexTranscriptPortForTest } from '../../src/index.js';
-import { admissionDegradationsFromWarnings } from '../../src/ingestion/catch-up.js';
-import { listGovernanceCheckpoints, listGovernanceTurnTexts, readGovernanceCheckpoint } from '@principles/host-runtime';
+import { admissionDegradationsFromWarnings, summarizeCodexCatchUpFailures } from '../../src/ingestion/catch-up.js';
+import { ingestGovernanceObservations, listGovernanceCheckpoints, listGovernanceTurnTexts, readGovernanceCheckpoint } from '@principles/host-runtime';
 import { locateCodexTranscriptByRolloutIdentity } from '../../src/ingestion/transcript-locate.js';
 import { writeCodexConsent, writeGrantedCodexConsent } from '../helpers/consent.js';
 import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
@@ -422,4 +424,77 @@ describe('catchUpCodexIngestion', () => {
     expect(outcome.warnings.join(' ')).not.toContain('transcript_record_skipped_oversized');
     expect(cp()).toBe(oversizeStart);
   });
+});
+
+it('S4-B: capacity one at fixed two-minute cadence serves 201 tied live roots and the checkpoint after restart', async () => {
+  const env = { CODEX_HOME: codexHome };
+  const now = new Date('2026-09-01T00:00:00.000Z');
+  expect(ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env })).toMatchObject({status:'ok'});
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).not.toBeNull();
+  const ids = Array.from({length:201}, (_,i) => '11111111-2222-3333-4444-' + String(i).padStart(12,'0'));
+  const seeded = ingestGovernanceObservations({ workspaceDir, now, observations: ids.map(id => ({
+    hostKind:'codex', rolloutIdentity:id, rootSessionId:id, hostTurnId:'turn', kind:'user_turn',
+    logicalObservationKey:`codex|${id}|turn|user`, source:'live_hook', completeness:'complete',
+    observedAt:now.toISOString(),visibleText:'Synthetic fixture',
+  }))});
+  expect(seeded.ok).toBe(true);
+  const seen = new Set<string>();
+  let checkpointed = 0;
+  for(let round=0;round<402;round++){
+    const when = new Date(+now + round * 120_000);
+    const result = round === 201
+      ? JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
+        "import { catchUpCodexIngestion } from './dist/ingestion/catch-up.js'; const [workspaceDir,home,when] = process.argv.slice(1); const r = await catchUpCodexIngestion({workspaceDir,env:{CODEX_HOME:home},maxRollouts:1,now:new Date(when)}); console.log(JSON.stringify(r));",
+        workspaceDir, codexHome, when.toISOString()], {cwd: new URL('../../', import.meta.url), encoding:'utf8', timeout:30_000}).trim()) as Awaited<ReturnType<typeof catchUpCodexIngestion>>
+      : await catchUpCodexIngestion({workspaceDir,env,maxRollouts:1,now:when});
+    expect(result.status).not.toBe('skipped');
+    if(result.status==='skipped') throw new Error(result.reason);
+    const [work] = result.rollouts;
+    expect(work).toBeDefined();
+    if(work!.rolloutIdentity===ROLLOUT_UUID) checkpointed++;
+    else {seen.add(work!.rolloutIdentity); expect(work!.outcome).toMatchObject({status:'degraded',reason:'catch_up_transcript_missing'});}
+    if(round%2===1) expect(checkpointed).toBe((round+1)/2);
+  }
+  expect(seen).toEqual(new Set(ids));
+},120_000);
+
+it('S4-E: cursor write failure reports degradation without claiming a missing transcript was ingested', async () => {
+  const env = { CODEX_HOME: codexHome };
+  expect(ingestCodexConversation({ ...stopPayload(), hook_event_name: 'UserPromptSubmit', prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE' },
+    'before_prompt_build', { workspaceDir, env })).toMatchObject({status:'ok'});
+  const target = transcriptPath + '.away'; fs.renameSync(transcriptPath, target);
+  const state = new SqliteConnection({workspaceDir,bootstrapIfMissing:false});
+  try {
+    state.getDb().exec("CREATE TRIGGER test_scan_write BEFORE INSERT ON reconciliation_cursor BEGIN SELECT RAISE(ABORT,'fixture'); END");
+    const first = await catchUpCodexIngestion({workspaceDir,env,maxRollouts:1});
+    expect(first).toMatchObject({status:'degraded',scanDegradation:{reason:'catch_up_scan_cursor_write_failed'},
+      rollouts:[{rolloutIdentity:ROLLOUT_UUID,outcome:{status:'degraded',reason:'catch_up_transcript_missing'}}]});
+    expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toBeNull();
+    state.getDb().exec('DROP TRIGGER test_scan_write');
+    fs.renameSync(target,transcriptPath);
+    const resumed = await catchUpCodexIngestion({workspaceDir,env,maxRollouts:1});
+    expect(resumed, JSON.stringify(resumed)).toMatchObject({status:'ok'});
+    expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
+  } finally {state.close();}
+});
+
+it('S4-A: lag and unexamined rows never supply a failure reason, in either order', () => {
+  const second='11111111-2222-3333-4444-555555555555';
+  const good = {rolloutIdentity:'lag',outcome:{status:'ok' as const,inserted:0,enriched:0,duplicates:0,warnings:[],lagBytes:20,admissionCandidates:[],rolloutIdentity:'lag'},admissionDegradations:[]};
+  const bad = (id:string, reason:string) => ({rolloutIdentity:id,outcome:{status:'degraded' as const,reason,nextAction:'private payload',warnings:[]},admissionDegradations:[]});
+  const failures = [bad(ROLLOUT_UUID,'catch_up_transcript_missing'),bad(second,'logical_key_content_conflict:sensitive')];
+  for (const rows of [[good,...failures],[...failures,good]]) {
+    const summary = summarizeCodexCatchUpFailures({status:'degraded',rollouts:rows,remainingLagRollouts:['lag',ROLLOUT_UUID,second],unexaminedRollouts:['not-read']});
+    expect(summary.map(s => s.reason)).toEqual([`${ROLLOUT_UUID}:catch_up_transcript_missing`,`${second}:logical_key_content_conflict`]);
+    expect(JSON.stringify(summary)).not.toMatch(/sensitive|private payload|not-read/);
+  }
+});
+
+it('S4-E: a different statement for the same known live key is not an authorized repair', async () => {
+  const env = {CODEX_HOME:codexHome};
+  expect(ingestCodexConversation({...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'A genuinely different statement'},
+    'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  const result = await catchUpCodexIngestion({workspaceDir,env});
+  expect(result,JSON.stringify(result)).toMatchObject({status:'degraded',rollouts:[{outcome:{reason:expect.stringContaining('conflict')}}]});
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toBeNull();
 });

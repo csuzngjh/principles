@@ -1191,6 +1191,8 @@ export interface GovernanceUncheckpointedSession {
 export interface ListGovernanceUncheckpointedSessionsArgs {
   /** Only active root prompts supplied by the Codex live hook can start catch-up. */
   readonly codexLiveRootsOnly?: true;
+  /** Cursor scans use an immutable unique key, not the mutable newest-observation timestamp. */
+  readonly afterRolloutIdentity?: string;
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   /** Bounded result size (default 50, hard cap 200); `truncated` reports overflow. */
@@ -1263,6 +1265,7 @@ export function listGovernanceUncheckpointedSessions(args: ListGovernanceUncheck
   const { db, close } = opened;
   try {
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
+    const byIdentity = args.codexLiveRootsOnly && args.afterRolloutIdentity !== undefined;
     const rows = db.prepare(`SELECT o.rollout_identity AS rollout_identity,
           MAX(o.observed_at) AS last_observed_at,
           COUNT(*) AS observation_count
@@ -1276,9 +1279,10 @@ export function listGovernanceUncheckpointedSessions(args: ListGovernanceUncheck
           AND o.rollout_identity NOT IN (
             SELECT c.rollout_identity FROM governance_transcript_checkpoints c WHERE c.host_kind = ?
           )
+          ${byIdentity ? 'AND o.rollout_identity > ?' : ''}
         GROUP BY o.rollout_identity
-        ORDER BY last_observed_at DESC
-        LIMIT ?`).all(hostKind, hostKind, limit + 1);
+        ORDER BY ${byIdentity ? 'o.rollout_identity ASC' : 'last_observed_at DESC, o.rollout_identity ASC'}
+        LIMIT ?`).all(hostKind, hostKind, ...(byIdentity ? [args.afterRolloutIdentity] : []), limit + 1);
     const sessions: GovernanceUncheckpointedSession[] = [];
     for (const raw of rows.slice(0, limit)) {
       if (!isRecord(raw)) continue;
