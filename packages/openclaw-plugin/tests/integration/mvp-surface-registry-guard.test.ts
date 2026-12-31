@@ -260,7 +260,12 @@ describe('MVP Surface Registry Guard (PRI-289)', () => {
     });
 
     it('all registry hooks other than the retained PRI-1150 compatibility entry are registered', () => {
-      const actualIds = registrations.map(r => r.surfaceId).sort();
+      // WebChat's inbound receipt is a companion input to the existing
+      // before_prompt_build surface, not another independent feature switch.
+      // Keep exact coverage for every other registered hook.
+      expect(registrations.filter(r => r.event === 'message_received').map(r => r.surfaceId))
+        .toEqual(['hook:before_prompt_build']);
+      const actualIds = registrations.filter(r => r.event !== 'message_received').map(r => r.surfaceId).sort();
       const expectedIds = PLUGIN_SURFACE_REGISTRY
         .filter(s => s.kind === 'hook' && s.id !== 'hook:llm_input_presence')
         .map(s => s.id).sort();
