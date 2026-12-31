@@ -8,13 +8,13 @@ type SourceRuleForwardScope = {generationDigest:string;effectiveAtMs:number;expi
 
 /** Use the grant that authorized this write, not one installed while the hook was settling. */
 export function sourceRuleForwardScopeForGrant(grant: ObservationGrant, hostKind: string | undefined): SourceRuleForwardScope | null {
-  if (hostKind !== 'codex' && hostKind !== 'workbuddy') return null;
+  if (hostKind !== 'codex' && hostKind !== 'workbuddy' && hostKind !== 'openclaw') return null;
   if (!grant.ok || !grant.generationDigest || !grant.expiresAt) return null;
   if (grant.mode !== 'real_pilot' || grant.purpose !== FORWARD_QUALITY_PURPOSE || !grant.effectiveAt) return null;
   return { generationDigest: grant.generationDigest, effectiveAtMs: Date.parse(grant.effectiveAt), expiresAtMs: Date.parse(grant.expiresAt) };
 }
 
 export function currentSourceRuleForwardScope(workspaceDir: string, hostKind: string | undefined): SourceRuleForwardScope | null {
-  if (hostKind !== 'codex' && hostKind !== 'workbuddy') return null;
+  if (hostKind !== 'codex' && hostKind !== 'workbuddy' && hostKind !== 'openclaw') return null;
   return sourceRuleForwardScopeForGrant(inspectForwardObservationAuthorization(workspaceDir, hostKind), hostKind);
 }

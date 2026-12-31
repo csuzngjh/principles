@@ -63,6 +63,7 @@ import {
 } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 import { loadFeatureFlagFromConfig } from './pd-config.js';
+import { createWorkspaceSourceRuleEvidence } from './workspace-source-rule-evidence.js';
 import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 import { briefReader } from './owner-brief.js';
 import { createPolicyRefinerEvidenceProvider } from './rule-policy-refiner-evidence.js';
@@ -125,7 +126,7 @@ export interface SelectedRolloutGovernanceDeps {
 export type ExecuteSelectedInternalizationTaskInput =
   | ({ readonly taskKind: 'dreamer' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({ readonly taskKind: 'philosopher' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
-  | ({ readonly taskKind: 'scribe'; readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
+  | ({ readonly taskKind: 'scribe'; readonly sourceRuleDraftQuality?: (fact:SourceRuleAssociationFact)=>'independent'|'standard_replay'|null } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({
       readonly taskKind: 'artificer';
       /** 仅 preflight 通过的入口传入 (consumer evidence ready)；run-once 无此能力则缺省。 */
@@ -259,10 +260,8 @@ export async function executeSelectedInternalizationTask(
           // (resolveForCandidate / isAvailable / listForCandidate)。
           ledgerIdentity,
           sourceMaterialAuthorization,
-          ...(input.qualifiesSourceRuleDraft===undefined?{}:{
-            qualifiesSourceRuleDraft:input.qualifiesSourceRuleDraft,
-            isSourceRuleDraftCapabilityEnabled:()=>loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
-          }),
+          sourceRuleDraftQuality:input.sourceRuleDraftQuality??createWorkspaceSourceRuleEvidence(workspaceDir,stateManager.connection).draftQuality,
+          isSourceRuleDraftCapabilityEnabled:()=>loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
         },
         runnerOptions,
       ).run(taskId);

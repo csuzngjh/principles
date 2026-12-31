@@ -1,11 +1,13 @@
 import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type Database from 'better-sqlite3';
 import { openWorkspaceTrajectoryDatabase } from './workspace-database.js';
 import {
   sourceRuleOwnerReview,sourceRuleWorkerRuntime,
   type GovernanceHostKind,type SqliteConnection,type ToolSemanticRegistry,
 } from '@principles/core/runtime';
-import {evaluatePolicy} from '@principles/core/runtime/internalization/rule-policy-gate';
+import {evaluatePolicy,FACT_CATALOG,referencedFactIds,simulatePolicyReplay,type RulePolicyV2} from '@principles/core/runtime/internalization/rule-policy-gate';
+import {inspectForwardObservationAuthorization} from '@principles/core/runtime/forward-observation-scope';
 import {createConsentLedgerSourceMaterialAuthorization} from './source-material-authorization.js';
 import {resolveWorkspaceHostToolSemantics} from './host-tool-semantic-resolver.js';
 import {replayNativeDecisionPointFromRows,readPolicyReplayTrajectoryRows,type PolicyReplayTrajectoryRow} from './rule-policy-replay-evidence.js';
@@ -167,6 +169,55 @@ function readFrozenSession(db:Database.Database,host:GovernanceHostKind,toolCall
   return typeof sessionId==='string'&&sessionId.length>0&&typeof projectDir==='string'&&projectDir.length>0?{sessionId,projectDir}:null;
 }
 
+/** Ordinary product evidence is the exact native source, not a pilot case or a guessed ID. */
+function readUniqueNativeSource(workspaceDir:string,host:GovernanceHostKind,id:number):PolicyReplayTrajectoryRow|null{
+  const [row]=readPolicyReplayTrajectoryRows(workspaceDir,{hostKinds:[host],toolCallId:id}).rows;
+  if(!row||!row.toolUseId||!row.projectDir||!row.sessionId||row.sessionId==='openclaw:session-unavailable'||!canonicalInstant(row.createdAt))return null;
+  const db=openWorkspaceTrajectoryDatabase(workspaceDir,{readonly:true,busyTimeoutMs:100});
+  try{
+    const copies=db.prepare('SELECT count(*) FROM tool_calls WHERE host_kind=? AND session_id=? AND tool_use_id=?')
+      .pluck().get(host,row.sessionId,row.toolUseId);
+    if(copies!==1)return null;
+    // If the producer has a native opportunity, never ignore an observed conflict.
+    // Missing forward observations are not invented; the ordinary source replay
+    // uses the native tool row, not an independently proven Pre/Post interval.
+    const conflicts=db.prepare(`SELECT count(*) FROM observation_opportunities
+      WHERE host_kind=? AND host_session_id=? AND native_tool_call_id=?
+        AND (conflict_count<>0 OR invalid_reason IS NOT NULL OR correlation_status IN ('ambiguous','evidence_withdrawn'))`)
+      .pluck().get(host,row.sessionId,row.toolUseId);
+    return conflicts===0?row:null;
+  }finally{db.close();}
+}
+
+const allSourceFacts=new Set(Object.values(FACT_CATALOG).map(fact=>fact.id));
+
+function standardSourceDigest(input:{workspaceDir:string;host:GovernanceHostKind;id:number;policy:RulePolicyV2}):string|null{
+  const {workspaceDir,host,id,policy}=input;
+  const source=readUniqueNativeSource(workspaceDir,host,id);
+  if(!source)return null;
+  const semantics=resolveWorkspaceHostToolSemantics(workspaceDir);
+  if(!semantics.ok)return null;
+  const {rows}=readPolicyReplayTrajectoryRows(workspaceDir,{hostKinds:[host],projectDir:source.projectDir,
+    sessionId:source.sessionId,timeWindow:{fromMs:0,throughMs:Date.parse(source.createdAt)},maxRows:10_000});
+  if(rows.length===10_000||!isDeepStrictEqual(rows.find(row=>row.id===id),source))return null;
+  const replay=replayNativeDecisionPointFromRows({rows,toolCallId:id,policy,
+    options:{toolSemantics:semantics.registry,neededFactIds:allSourceFacts}});
+  if(!replay)return null;
+  const sourceTests=policy.tests.filter(test=>test.origin==='source');
+  if(!sourceTests.length||sourceTests.some(test=>test.expect!=='trigger'||!isDeepStrictEqual(test.facts,replay.facts)))return null;
+  for(const key of referencedFactIds(policy)){
+    const value=replay.facts[key];
+    if(value===undefined||(typeof value==='object'&&!Array.isArray(value)&&value!==null&&Object.hasOwn(value,'unknown')))return null;
+  }
+  // Use the exact ordinary generation replay semantics (simulation, not
+  // a new actual observation or claim of an independent Pre/Post oracle).
+  const report=simulatePolicyReplay(policy,[{sessionId:source.sessionId,calls:[replay]}],
+    {locale:'en',platform:process.platform,ruleId:'source-rule-standard',effectiveExemptPrefixes:replay.effectiveExemptPrefixes??[]});
+  return report.sourceCaseTriggered&&report.sourceCaseMissingFactIds.length===0
+    &&report.judgementTriggerApplicableJudgements===1&&report.judgementTriggerTriggeredJudgements===1
+    &&report.unknownJudgements===0?sha(JSON.stringify(['standard-source-replay-v1',source,replay.facts])):null;
+}
+
 function caseRowId(ref:string):number|null{
   const match=/^native-trajectory-v1:([1-9]\d*):[a-f0-9]{64}$/.exec(ref);
   const rowId=Number(match?.[1]);
@@ -174,16 +225,31 @@ function caseRowId(ref:string):number|null{
 }
 
 export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection:SqliteConnection):
-  IndependentNativeRuleEvidenceReader & {hasCurrentReviewedBoundary:(fact:SourceRuleAssociationFact)=>boolean} {
+  IndependentNativeRuleEvidenceReader & {draftQuality:(fact:SourceRuleAssociationFact)=>ReturnType<Advance['qualify']>} {
   const authorization=createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   return {
     readCurrentForwardScopeGeneration:host=>currentSourceRuleForwardScope(workspaceDir,host)?.generationDigest??null,
-    hasCurrentReviewedBoundary(fact){
+    draftQuality(fact){
       try{
         const {nativeSource,reference}=sourceRuleWorkerRuntime.readObservationBoundary(connection,fact,fact);
-        return nativeSource!==null&&authorization.isHostSourceMaterialAuthorized(nativeSource.host).authorized
-          &&currentSourceRuleForwardScope(workspaceDir,nativeSource.host)!==null&&reference!==null;
-      }catch{return false;}
+        if(!nativeSource||!authorization.isHostSourceMaterialAuthorized(nativeSource.host).authorized)return null;
+        const {host,toolCallId}=nativeSource;
+        if(currentSourceRuleForwardScope(workspaceDir,host)!==null)return reference===null?null:'independent';
+        const ordinary=inspectForwardObservationAuthorization(workspaceDir,host);
+        return ordinary.ok&&ordinary.mode==='local_owner_default'&&readUniqueNativeSource(workspaceDir,host,toolCallId)!==null
+          ?'standard_replay':null;
+      }catch{return null;}
+    },
+    readStandardSourceEvidence(input){
+      try{
+        if(input.workspaceDir!==workspaceDir||input.allowedHosts.length!==1)return null;
+        const [host]=input.allowedHosts;
+        const id=sourceToolCallForPrivatePolicy(input.sourceEvidenceRefs);
+        if(!host||id===null||!authorization.isHostSourceMaterialAuthorized(host).authorized)return null;
+        const ordinary=inspectForwardObservationAuthorization(workspaceDir,host);
+        if(!ordinary.ok||ordinary.mode!=='local_owner_default')return null;
+        return standardSourceDigest({workspaceDir,host,id,policy:input.policy});
+      }catch{return null;}
     },
     read(input){
       const observedAt=input.caseOccurrenceIds===undefined?undefined:new Date().toISOString();
