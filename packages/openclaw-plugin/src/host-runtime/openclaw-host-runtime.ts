@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { resolvePdPath } from '@principles/core/runtime/storage-paths';
-import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
+import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActiveIntentPromptResult, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
 import { openWorkspaceTrajectoryDatabase, safeCloseSqliteDatabase } from '@principles/host-runtime/workspace-database';
@@ -36,7 +36,7 @@ export interface OpenClawHostRuntimeOptions {
     context: PluginHookAgentContext,
     ...args: Parameters<import('@principles/host-runtime').AdaptivePriorityProvider>
   ): ReturnType<import('@principles/host-runtime').AdaptivePriorityProvider>;
-  beforePromptBuild(event: PluginHookBeforePromptBuildEvent, context: PluginHookAgentContext, prompt: ActivePrinciplePromptResult): Promise<PluginHookBeforePromptBuildResult | void>;
+  beforePromptBuild(event: PluginHookBeforePromptBuildEvent, context: PluginHookAgentContext, prompt: ActivePrinciplePromptResult, intent?: ActiveIntentPromptResult): Promise<PluginHookBeforePromptBuildResult | void>;
   /**
    * PRI-1137: the OpenClaw prompt ROUND authority, supplied by the plugin
    * adapter (`nextSessionTurnOrdinal` after its pre-selection signal
@@ -300,10 +300,10 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       if (!payload || payload.kind !== 'before_tool_call') throw new Error('OpenClaw rule enrichment request has a mismatched native payload');
       return options.ruleInputEnrichmentProvider?.(payload.event, payload.context, request);
     },
-    async beforePromptBuild(event, prompt) {
+    async beforePromptBuild(event, prompt, intent) {
       const payload = payloadFor(event);
       if (payload.kind !== 'before_prompt_build') throw new Error('OpenClaw prompt payload mismatch');
-      const value = await options.beforePromptBuild(payload.event, payload.context, prompt);
+      const value = await options.beforePromptBuild(payload.event, payload.context, prompt, intent);
       return recordResult(event, { kind: payload.kind, value }, value ? 'modify' : 'allow');
     },
     painEnrichmentProvider(event) {

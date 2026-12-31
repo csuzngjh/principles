@@ -20,12 +20,10 @@ import { nextSessionTurnOrdinal } from '@principles/core/trajectory-store';
 import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
-import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized, resolveHostIntentLang, applyCueVerdictToRecordedDetection, openClawBatchCueEvidenceRef, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
+import type { ActiveIntentPromptResult, ActivePrinciplePromptResult } from '@principles/host-runtime';
+import { buildActiveIntentPrompt, buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized, resetHostIntentDocCacheForTest, applyCueVerdictToRecordedDetection, openClawBatchCueEvidenceRef, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
 import { hasBackReference, resolveCorrectionAnchor, type CorrectionAnchorResult } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
-import { buildIntentFrictionBlock } from '@principles/core/runtime';
 import { isMinimalTrigger } from '@principles/core/prompt-builder';
 import {
   resolveCurrentUserMessage,
@@ -287,10 +285,10 @@ function claimedSignalRunOrdinal(workspaceDir: string, sessionIdentity: string, 
 export function resetPromptStateForTest(workspaceDir?: string): void {
   if (workspaceDir) {
     _processedSignalRunKeys.delete(normalizeWorkspaceKey(workspaceDir));
-    resetIntentDocCacheForTest(workspaceDir);
+    resetHostIntentDocCacheForTest(workspaceDir);
   } else {
     _processedSignalRunKeys.clear();
-    resetIntentDocCacheForTest();
+    resetHostIntentDocCacheForTest();
   }
   // CodeRabbit #6: 清理 host 缓存,避免 rate-limit/classifier 状态跨测试泄漏
   _signalCollectorHosts.clear();
@@ -618,6 +616,7 @@ export async function handleBeforePromptBuild(
   event: PluginHookBeforePromptBuildEvent,
   ctx: PluginHookAgentContext & { api?: PromptHookApi },
   sharedActivePrinciplePrompt?: ActivePrinciplePromptResult,
+  sharedActiveIntentPrompt?: ActiveIntentPromptResult,
 ): Promise<PluginHookBeforePromptBuildResult | void> {
   const {workspaceDir} = ctx;
   const adaptiveStartedAt = Date.now();
@@ -915,26 +914,16 @@ export async function handleBeforePromptBuild(
     logger?.warn?.(`[PD:Runtime] Failed to read Runtime V2 prompt activations: ${String(e)}`);
   }
 
-  // ── PRI-467: Intent Engineering — INTENT.md friction block injection ──
-  // SPEC §13.1: inject when INTENT.md exists and safeReadIntentDoc ok=true.
-  // SPEC §14.1 Mode A: prompt-only — no output-hook capture, no check_emitted counter.
+  // ── PRI-467 / INTENT-ACTIVATION-V2 §4.3: Shared Intent Anchor injection ──
+  let activeIntent: ActiveIntentPromptResult | undefined = sharedActiveIntentPrompt;
   let intentBlockContent: string | undefined;
   try {
-    const intentLang = resolveHostIntentLang(workspaceDir);
-    const intentResult = safeReadIntentDoc(workspaceDir, intentLang, { logger });
-    if (intentResult.ok && intentResult.doc) {
-      // Same deterministic section classification as Stage A: template /
-      // blank sections never reach the prompt as strategic instructions.
-      const block = buildIntentFrictionBlock({ rawIntentMd: intentResult.doc.raw, lang: intentLang });
-      if (block.length > 0) {
-        intentBlockContent = block;
-      }
-    } else if (!intentResult.ok && intentResult.reason !== 'not_found') {
-      // SPEC §13.1: missing file is silent (no debug noise). Other degraded
-      // paths (oversized, read_error) log a debug reason.
-      logger?.debug?.(
-        `[PD:Intent] INTENT.md injection skipped: reason=${intentResult.reason ?? 'unknown'}, nextAction=${intentResult.nextAction ?? 'none'}`
-      );
+    if (activeIntent === undefined) {
+      // Fail-open standalone fallback (e.g. unit tests calling prompt.ts directly).
+      activeIntent = buildActiveIntentPrompt(workspaceDir);
+    }
+    if (activeIntent.injected && activeIntent.block.length > 0) {
+      intentBlockContent = activeIntent.block;
     }
   } catch (intentErr) {
     // ERR-002 — fail-open: never let INTENT injection break the prompt hook.
@@ -1086,6 +1075,12 @@ export async function handleBeforePromptBuild(
 
   // Commit only a completed selection after any late fallback. A pre-render
   // failure can leave the original shared candidate populated but unrendered.
+  const finalIntentInjected = Boolean(
+    activeIntent?.injected &&
+    intentBlockContent &&
+    typeof appendSystemContext === 'string' &&
+    appendSystemContext.includes(intentBlockContent),
+  );
   try {
     if (runtimeSelectionResolved) commitOpenClawRuntimeEvidence({
       wctx,
@@ -1098,6 +1093,13 @@ export async function handleBeforePromptBuild(
       runtimePrinciplesContent,
       skippedWarnings: v2ResultWarnings,
       adaptiveInvocationId,
+      intent: {
+        injected: finalIntentInjected,
+        ...(finalIntentInjected ? {
+          docHash: activeIntent?.contentHash,
+          sectionCount: activeIntent?.authoredSectionCount,
+        } : {}),
+      },
       selection: {
         selectionPolicy: v2SelectionPolicy,
         eligibleCount: v2EligibleCount,
