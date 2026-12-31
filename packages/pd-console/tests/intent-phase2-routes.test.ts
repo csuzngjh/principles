@@ -499,6 +499,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     await manager.initialize();
     await manager.createTask({taskId:'old-unknown-language',taskKind:'diagnostician',status:'pending',inputRef:'intent_rulehost:nonNegotiables:'+hash,attemptCount:0,maxAttempts:3});
     await manager.close();
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(tmpDir)),{recursive:true});
     const traj = new Database(resolveTrajectoryDbPath(tmpDir));
     try {
       traj.exec("CREATE TABLE IF NOT EXISTS idle_audit_intent_verdicts(idempotency_key TEXT PRIMARY KEY,host_kind TEXT,session_id TEXT,intent_doc_hash TEXT,verdict TEXT,section_keys_json TEXT,audited_at TEXT,coverage_json TEXT)");
