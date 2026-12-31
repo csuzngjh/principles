@@ -351,7 +351,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1985,
+      "count": 1986,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2206,6 +2206,7 @@
         "previewRuleSourceCorrection",
         "probeProviderConnection",
         "probeRuntime",
+        "projectRecoveryRecordsOnce",
         "promptBudgetCharsForContextWindow",
         "proposalNeedsDecision",
         "readDiagnosticianOutputFromEnvelope",
