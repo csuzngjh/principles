@@ -18,6 +18,7 @@ import { isRecord, type ActivatedPrinciple } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   scorePrinciplesLexically,
+  tokenizeToSet,
   DEFAULT_LEXICAL_SCORING_CONFIG,
 } from './local-lexical-principle-scorer.js';
 
@@ -30,6 +31,8 @@ export interface SymbolicScorerFormula {
   readonly ignorePenalty: number;
   /** Additive boost for risk-relevant principles during elevated tool-failure streaks. */
   readonly spiralRiskBoost: number;
+  /** Additive re-rank boost for principles overlapping authored INTENT focus text. */
+  readonly intentFocusBoost: number;
   /** Minimum idle-audit verdicts before historical adoption/ignore adjusts score. */
   readonly minAuditSamples: number;
 }
@@ -40,6 +43,7 @@ export const DEFAULT_SYMBOLIC_SCORER_FORMULA: SymbolicScorerFormula = Object.fre
   adoptionBonus: 0.35,
   ignorePenalty: 0.25,
   spiralRiskBoost: 0.2,
+  intentFocusBoost: 0.15,
   minAuditSamples: 3,
 });
 
@@ -60,6 +64,8 @@ export interface SymbolicPrincipleScoreInput {
   readonly auditStatsByPrincipleId?: ReadonlyMap<string, PrincipleAuditStats>;
   /** Optional normalized [0, 1] session spiral risk signal. */
   readonly sessionSpiralRisk?: number;
+  /** Optional authored INTENT focus text (currentStrategicFocus + nonNegotiables) for re-ranking. */
+  readonly intentFocusText?: string;
 }
 
 export interface SymbolicPrincipleScoreOptions {
@@ -146,12 +152,18 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
           typeof record.formulaId === 'string' && record.formulaId.trim().length > 0
             ? record.formulaId.trim().slice(0, 64)
             : DEFAULT_SYMBOLIC_SCORER_FORMULA.formulaId;
+        const hasIntentFocusBoost =
+          Object.hasOwn(record, 'intentFocusBoost') && record.intentFocusBoost !== undefined;
+        const resolvedIntentFocusBoost = hasIntentFocusBoost
+          ? (isFiniteInRange(record.intentFocusBoost, 0, 0.5) ? record.intentFocusBoost : null)
+          : DEFAULT_SYMBOLIC_SCORER_FORMULA.intentFocusBoost;
         if (
           record.version === 1
           && isFiniteInRange(record.adoptionBonus, 0, 1)
           && isFiniteInRange(record.ignorePenalty, 0, 1)
           && isFiniteInRange(record.spiralRiskBoost, 0, 1)
           && isFiniteInRange(record.minAuditSamples, 1, 100)
+          && resolvedIntentFocusBoost !== null
         ) {
           resolved = {
             formulaId,
@@ -159,6 +171,7 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
             adoptionBonus: record.adoptionBonus,
             ignorePenalty: record.ignorePenalty,
             spiralRiskBoost: record.spiralRiskBoost,
+            intentFocusBoost: resolvedIntentFocusBoost,
             minAuditSamples: Math.trunc(record.minAuditSamples),
           };
         }
@@ -338,6 +351,8 @@ export function scorePrinciplesSymbolically(
   );
 
   const spiralRisk = clamp01(input.sessionSpiralRisk ?? 0);
+  const rawFocusText = typeof input.intentFocusText === 'string' ? input.intentFocusText.trim() : '';
+  const focusTokens = rawFocusText.length > 0 ? tokenizeToSet(rawFocusText) : null;
   const scores = new Map<string, number>();
   let usedAuditStatsCount = 0;
 
@@ -364,9 +379,29 @@ export function scorePrinciplesSymbolically(
 
     const isRiskPrinciple = RISK_PRINCIPLE_PATTERN.test(candidate.text);
     const riskTerm = spiralRisk > 0 && isRiskPrinciple ? formula.spiralRiskBoost * spiralRisk : 0;
+    // SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.1: apply intentFocusBoost ONLY
+    // as a re-rank term on candidates that already passed relevanceThreshold.
+    let intentTerm = 0;
+    if (
+      baseRel >= relevanceThreshold
+      && formula.intentFocusBoost > 0
+      && focusTokens !== null
+      && focusTokens.size > 0
+    ) {
+      const candTokens = tokenizeToSet(candidate.text);
+      let overlap = 0;
+      for (const token of candTokens) {
+        if (focusTokens.has(token)) overlap += 1;
+      }
+      if (overlap > 0) {
+        const focusOverlap = overlap / Math.max(1, Math.min(8, candTokens.size));
+        intentTerm = formula.intentFocusBoost * focusOverlap;
+      }
+    }
     const adjusted = clamp01(
       baseRel * (1 + (formula.adoptionBonus * adoptionDelta) - (formula.ignorePenalty * ignoreRate))
-      + riskTerm,
+      + riskTerm
+      + intentTerm,
     );
     const inherited = lexical.inheritedContinuation && input.previousDynamicActivationIds?.includes(candidate.activationId)
       && baseRel >= relevanceThreshold;

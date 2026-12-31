@@ -212,7 +212,7 @@ function addTokensToSet(text: string, tokens: Set<string>): void {
   }
 }
 
-function tokenizeToSet(text: string): Set<string> {
+export function tokenizeToSet(text: string): Set<string> {
   const tokens = new Set<string>();
   addTokensToSet(text, tokens);
   return tokens;

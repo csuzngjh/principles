@@ -171,6 +171,10 @@ export interface SourceRevocationSweepCounts {
   trajectorySignalConfirmationRows: number;
   /** SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.3: cue-feedback contributions removed with their revoked source. */
   cueFeedbackRows: number;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2: implicit intent proposal observations removed with their revoked source. */
+  intentProposalObservations: number;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2: unresolved repeated-session proposals removed when remaining observations drop below threshold. */
+  intentProposals: number;
 }
 
 export interface SourceRevocationSweepHostReport {
@@ -254,6 +258,8 @@ function emptyCounts(): SourceRevocationSweepCounts {
     trajectoryBlobFiles: 0,
     trajectorySignalConfirmationRows: 0,
     cueFeedbackRows: 0,
+    intentProposalObservations: 0,
+    intentProposals: 0,
   };
 }
 
@@ -521,6 +527,82 @@ function sweepTrajectoryDb(args: {
         })();
       } else if (feedbackKeys.length > 0) {
         counts.cueFeedbackRows = feedbackKeys.length;
+      }
+    }
+
+    // 1a-intent. SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2: purge implicit intent
+    // proposal observations from the revoked host, and remove unresolved
+    // repeated_sessions proposals whose remaining distinct observations drop
+    // below 2. Explicit Owner commands and applied proposals are preserved.
+    if (!tableExists('intent_proposal_observations')) {
+      notApplicable.push('intent_proposal_observations');
+    } else {
+      const rawObsRows: unknown[] = db.prepare(
+        'SELECT observation_id, section_key, fingerprint FROM intent_proposal_observations WHERE host_kind = ?',
+      ).all(hostKind);
+      const obsRows: { observation_id: string; section_key: string; fingerprint: string }[] = [];
+      for (const raw of rawObsRows) {
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+        const rec = raw as Record<string, unknown>;
+        if (
+          typeof rec.observation_id === 'string'
+          && typeof rec.section_key === 'string'
+          && typeof rec.fingerprint === 'string'
+        ) {
+          obsRows.push({
+            observation_id: rec.observation_id,
+            section_key: rec.section_key,
+            fingerprint: rec.fingerprint,
+          });
+        }
+      }
+      const impactedPairs = new Map<string, { sectionKey: string; fingerprint: string }>();
+      for (const row of obsRows) {
+        impactedPairs.set(`${row.section_key}\0${row.fingerprint}`, {
+          sectionKey: row.section_key,
+          fingerprint: row.fingerprint,
+        });
+      }
+      if (apply && obsRows.length > 0) {
+        db.transaction((): void => {
+          const delObs = db.prepare('DELETE FROM intent_proposal_observations WHERE observation_id = ?');
+          for (const row of obsRows) {
+            if (delObs.run(row.observation_id).changes === 1) counts.intentProposalObservations += 1;
+          }
+          if (tableExists('intent_proposals')) {
+            const countRemaining = db.prepare(
+              'SELECT COUNT(DISTINCT session_id) AS cnt FROM intent_proposal_observations WHERE section_key = ? AND fingerprint = ?',
+            );
+            const delProposal = db.prepare(
+              "DELETE FROM intent_proposals WHERE status = 'pending' AND trigger_kind = 'repeated_sessions' AND section_key = ? AND fingerprint = ?",
+            );
+            for (const pair of impactedPairs.values()) {
+              const rem = countRemaining.get(pair.sectionKey, pair.fingerprint) as { cnt?: unknown } | undefined;
+              const remCount = typeof rem?.cnt === 'number' ? rem.cnt : 0;
+              if (remCount < 2) {
+                counts.intentProposals += delProposal.run(pair.sectionKey, pair.fingerprint).changes;
+              }
+            }
+          }
+        })();
+      } else if (obsRows.length > 0) {
+        counts.intentProposalObservations = obsRows.length;
+        if (tableExists('intent_proposals')) {
+          const countRemainingOther = db.prepare(
+            'SELECT COUNT(DISTINCT session_id) AS cnt FROM intent_proposal_observations WHERE section_key = ? AND fingerprint = ? AND host_kind != ?',
+          );
+          const countPending = db.prepare(
+            "SELECT COUNT(*) AS cnt FROM intent_proposals WHERE status = 'pending' AND trigger_kind = 'repeated_sessions' AND section_key = ? AND fingerprint = ?",
+          );
+          for (const pair of impactedPairs.values()) {
+            const rem = countRemainingOther.get(pair.sectionKey, pair.fingerprint, hostKind) as { cnt?: unknown } | undefined;
+            const remCount = typeof rem?.cnt === 'number' ? rem.cnt : 0;
+            if (remCount < 2) {
+              const p = countPending.get(pair.sectionKey, pair.fingerprint) as { cnt?: unknown } | undefined;
+              counts.intentProposals += typeof p?.cnt === 'number' ? p.cnt : 0;
+            }
+          }
+        }
       }
     }
 

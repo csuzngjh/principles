@@ -33,6 +33,7 @@ import {
   getDefaultLexicalContinuationTracker,
   scorePrinciplesLexically,
 } from './local-lexical-principle-scorer.js';
+import { buildActiveIntentPrompt } from './intent-doc-reader.js';
 import {
   loadSymbolicScorerFormula,
   readPrincipleAuditStatsFromTrajectory,
@@ -874,6 +875,15 @@ export async function buildActivePrinciplePromptContext(input: {
           } : {}),
           alwaysOnPrincipleIds: protectedIds,
         };
+        let intentFocusText: string | undefined;
+        if (localBackend === 'local_symbolic') {
+          try {
+            intentFocusText = buildActiveIntentPrompt(input.workspaceDir).intentFocusText || undefined;
+          } catch (err) {
+            console.warn(`[PD:ActivePrompt] intentFocusText unavailable (fail-open): ${String(err).slice(0, 200)}`);
+            intentFocusText = undefined;
+          }
+        }
         const scored = localBackend === 'local_symbolic'
           ? scorePrinciplesSymbolically(
               {
@@ -884,6 +894,7 @@ export async function buildActivePrinciplePromptContext(input: {
                 }),
                 auditStatsByPrincipleId: readPrincipleAuditStatsFromTrajectory(input.workspaceDir),
                 sessionSpiralRisk: readSessionSpiralRiskFromTrajectory(input.workspaceDir, ss.sessionId),
+                ...(intentFocusText !== undefined ? { intentFocusText } : {}),
               },
               {
                 relevanceThreshold,

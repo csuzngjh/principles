@@ -45,6 +45,12 @@ import {
 } from './idle-audit-evidence.js';
 import { extractVerificationFacts, type SessionVerificationFacts } from './verification-evidence-facts.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
+import {
+  detectIntentConflict,
+  ensureIntentProposalSchema,
+  recordImplicitIntentObservation,
+  type IntentConflictDetection,
+} from './intent-proposal-capture.js';
 import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
 import type { IntentDocSections } from '@principles/core/runtime';
 
@@ -274,9 +280,15 @@ export interface IdleAuditIntentVerdictFinding {
   readonly intentDocHash: string;
 }
 
+export interface IdleAuditIntentPreferenceCandidate {
+  readonly sectionKey: keyof IntentDocSections;
+  readonly normalizedStatement: string;
+}
+
 export interface IdleAuditLlmFinding {
   readonly judgments?: readonly IdleAuditPrincipleJudgment[];
   readonly intentVerdict?: IdleAuditIntentVerdictFinding;
+  readonly intentPreferenceCandidate?: IdleAuditIntentPreferenceCandidate;
   readonly failure?:
     | 'invalid_output'
     | 'llm_failed'
@@ -406,6 +418,7 @@ export function ensureIdleAuditSchema(db: Database.Database): void {
   for (const stmt of IDLE_AUDIT_SCHEMA_STATEMENTS) {
     db.exec(stmt);
   }
+  ensureIntentProposalSchema(db);
 }
 
 function recordIdleAuditOutcome(args: { db: Database.Database; key: string; outcome: string; now: Date }): void {
@@ -1428,6 +1441,16 @@ async function runSingleIdleTurnAuditStep(
             ? 'inconclusive:uncertain_judgments'
             : 'no_finding'));
 
+  // Pre-compute disk conflict OUTSIDE the SQLite write transaction lock.
+  let precomputedIntentConflict: IntentConflictDetection | undefined;
+  if (finding.intentPreferenceCandidate !== undefined) {
+    precomputedIntentConflict = detectIntentConflict({
+      workspaceDir: input.workspaceDir,
+      sectionKey: finding.intentPreferenceCandidate.sectionKey,
+      proposedText: finding.intentPreferenceCandidate.normalizedStatement,
+    });
+  }
+
   // Persist outcome, zero-text principle verdicts, and optional Inbox-only
   // candidate atomically inside a single BEGIN IMMEDIATE transaction.
   let writeDb: Database.Database | null = null;
@@ -1525,6 +1548,24 @@ async function runSingleIdleTurnAuditStep(
             displayWindowTruncated ? 1 : 0,
             nowIso,
           );
+      }
+      if (finding.intentPreferenceCandidate !== undefined) {
+        try {
+          recordImplicitIntentObservation({
+            db: conn,
+            workspaceDir: input.workspaceDir,
+            hostKind: candidate.hostKind,
+            sessionId: candidate.sessionId,
+            sectionKey: finding.intentPreferenceCandidate.sectionKey,
+            normalizedStatement: finding.intentPreferenceCandidate.normalizedStatement,
+            now,
+            ...(precomputedIntentConflict !== undefined ? { conflict: precomputedIntentConflict } : {}),
+            skipSchemaEnsure: true,
+          });
+        } catch (err) {
+          // Fail open: proposal observation errors MUST NOT roll back R5 principle audits.
+          console.warn(`[PD:IdleAudit] implicit intent observation failed (fail-open): ${String(err).slice(0, 200)}`);
+        }
       }
 
       let admitted = 0;

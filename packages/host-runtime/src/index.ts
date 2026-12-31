@@ -47,6 +47,7 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildActiveIntentPrompt, INTENT_INJECT_MAX_CHARS_PER_TURN, type ActiveIntentPromptResult } from './intent-doc-reader.js';
+import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
 import { INTENT_INJECT_MAX_CHARS, getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { isShortContinuation } from './session-async-principle-selection.js';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
@@ -732,6 +733,27 @@ export function createProductionHostRuntime(
       // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: assemble INTENT independently
       // from principle selection and budgets (never inside additionalContext
       // of buildActivePrinciplePromptContext).
+      // §5.2 Channel 1: capture explicit Owner intent command strictly from
+      // verified user-turn promptContent (never tool/assistant output).
+      if (
+        (options.hostKind === 'openclaw' || options.hostKind === 'codex' || options.hostKind === 'workbuddy')
+        && typeof event.context.promptContent === 'string'
+        && typeof event.context.sessionId === 'string'
+      ) {
+        try {
+          const captured = captureExplicitOwnerIntentProposal({
+            workspaceDir: event.context.workspaceDir,
+            hostKind: options.hostKind,
+            sessionId: event.context.sessionId,
+            userPrompt: event.context.promptContent,
+          });
+          if (captured.matched && !captured.captured && captured.reason) {
+            emissionWarnings.push(`intent_proposal_skipped:${captured.reason}`);
+          }
+        } catch (err) {
+          emissionWarnings.push(`intent_proposal_capture_failed:${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}`);
+        }
+      }
       const intentMaxChars = options.hostKind === 'openclaw'
         ? INTENT_INJECT_MAX_CHARS
         : INTENT_INJECT_MAX_CHARS_PER_TURN;
@@ -803,6 +825,24 @@ export * from './adaptive-behavior-linkage.js';
 // shared by PD CLI (pain record / diagnose / pain retry) and governance
 // admission. Business semantics stay in Core; this is the I/O adapter only.
 export * from './intent-doc-reader.js';
+export {
+  SLOW_CHARTER_SECTIONS,
+  FAST_TACTICAL_SECTIONS,
+  parseExplicitIntentCommand,
+  captureExplicitOwnerIntentProposal,
+  listPendingIntentProposals,
+  getIntentProposalById,
+  lookupIntentProposalById,
+  markIntentProposalDismissed,
+  markIntentProposalApplied,
+  detectIntentConflict,
+  type IntentProposalRecord,
+  type IntentProposalLayer,
+  type IntentProposalTriggerKind,
+  type IntentProposalStatus,
+  type IntentConflictDetection,
+  type IntentProposalLookupResult,
+} from './intent-proposal-capture.js';
 export * from './auto-pain-authorization.js';
 
 // Host-neutral correction learning; adapters own timers and their confirmation queues.

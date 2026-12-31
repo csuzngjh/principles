@@ -33,6 +33,7 @@ import { createHostIntentDocReader, resolveHostIntentLang } from './intent-doc-r
 import {
   isDisplayWindowTruncatedEffective,
   readSessionInjectionEvents,
+  type IdleAuditIntentPreferenceCandidate,
   type IdleAuditIntentVerdict,
   type IdleAuditIntentVerdictFinding,
   type IdleAuditLlmFinding,
@@ -41,6 +42,10 @@ import {
   type IdleAuditSessionCandidate,
   type IdleTurnAuditor,
 } from './idle-turn-audit.js';
+import {
+  isValidIntentSectionKey,
+  MAX_IMPLICIT_INTENT_STATEMENT_CHARS,
+} from './intent-proposal-capture.js';
 import {
   extractVerificationFacts,
   type SessionVerificationFacts,
@@ -231,6 +236,7 @@ function buildAuditPrompt(args: {
             'Emit an intentVerdict object with verdict in ("aligned", "drifted", "not_applicable", "uncertain"), sectionKeys (subset of canonical camelCase keys: why, desiredOutcome, nonNegotiables, stopEscalation, currentStrategicFocus), and optional ASCII snake_case reasonCode (<= 64 chars).',
           ]
         : []),
+      'If the Owner explicitly stated a durable preference or constraint for the project, you may optionally include intentPreferenceCandidate: { sectionKey, normalizedStatement (<= 300 chars) }. Omit if none.',
       'Return exactly one JSON object matching outputShape (no top-level detected field and no markdown).',
     ],
     outputShape: {
@@ -252,6 +258,7 @@ function buildAuditPrompt(args: {
             },
           }
         : {}),
+      intentPreferenceCandidate: 'optional { sectionKey: canonical camelCase key, normalizedStatement: string (<= 300 chars) }',
     },
     session: {
       hostKind: args.candidate.hostKind,
@@ -480,9 +487,29 @@ function parseJudgments(args: {
     console.warn('[PD:IdleAudit] IDLE_AUDIT_INTENT_VERDICT_INVALID: malformed intentVerdict dropped in mixed audit');
   }
 
+  let intentPreferenceCandidate: IdleAuditIntentPreferenceCandidate | undefined;
+  if (payload.intentPreferenceCandidate !== undefined) {
+    if (
+      isRecord(payload.intentPreferenceCandidate)
+      && isValidIntentSectionKey(payload.intentPreferenceCandidate.sectionKey)
+      && typeof payload.intentPreferenceCandidate.normalizedStatement === 'string'
+      && payload.intentPreferenceCandidate.normalizedStatement.trim().length > 0
+    ) {
+      intentPreferenceCandidate = {
+        sectionKey: payload.intentPreferenceCandidate.sectionKey,
+        normalizedStatement: Array.from(payload.intentPreferenceCandidate.normalizedStatement.trim())
+          .slice(0, MAX_IMPLICIT_INTENT_STATEMENT_CHARS)
+          .join(''),
+      };
+    } else {
+      console.warn('[PD:IdleAudit] IDLE_AUDIT_INTENT_PREFERENCE_INVALID: malformed intentPreferenceCandidate dropped');
+    }
+  }
+
   return {
     judgments,
     ...(intentVerdict !== undefined ? { intentVerdict } : {}),
+    ...(intentPreferenceCandidate !== undefined ? { intentPreferenceCandidate } : {}),
   };
 }
 
