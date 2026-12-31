@@ -78,6 +78,17 @@ function routingOf(output: SignalCollectorOutput): 'strong' | 'ambiguous' | 'non
 }
 
 describe('2A · shared admission entry (evaluateCorrectionSignal) yields candidates beside the §6.2.2 candidate-only routing', () => {
+  it.each([
+    ['不要再只完成一部分就结束', 'ambiguous'],
+    ['我要求的是实际验收，你只给了测试结果', 'ambiguous'],
+    ['你漏掉了我要求的验证', 'ambiguous'],
+    ['为什么我看不到原则？', 'none'],
+    ['请帮我评审一下代码', 'none'],
+  ])('screens corrective feedback without promoting it to Pain: %s', (text, expected) => {
+    const result = evaluateCorrectionSignal({workspaceDir:UNUSED_WORKSPACE,text,sessionId:'s',detectedAt:DETECTED_AT,store:resolveSharedCorrectionKeywordStoreForDetection(UNUSED_WORKSPACE)});
+    expect(routingOf(result.output)).toBe(expected);
+  });
+
   it('the whole output equals the collectSync output plus the attribution; every hit routes ambiguous; ruleVersion is untouched', () => {
     for (const testCase of CASES) {
       const detection = evaluateCorrectionSignal({
