@@ -136,31 +136,29 @@ export type ExplicitIntentCommandParse =
     };
 
 const EXPLICIT_PREFIX_SPECS: readonly {
-  readonly prefix: string;
-  readonly caseInsensitive: boolean;
+  readonly pattern: RegExp;
   readonly sectionKey: keyof IntentDocSections;
 }[] = [
-  { prefix: 'PD记录意图：', caseInsensitive: false, sectionKey: 'currentStrategicFocus' },
-  { prefix: 'PD intent:', caseInsensitive: true, sectionKey: 'currentStrategicFocus' },
-  { prefix: 'PD记录红线：', caseInsensitive: false, sectionKey: 'nonNegotiables' },
-  { prefix: 'PD redline:', caseInsensitive: true, sectionKey: 'nonNegotiables' },
-  { prefix: 'PD记录叫停：', caseInsensitive: false, sectionKey: 'stopEscalation' },
-  { prefix: 'PD stop:', caseInsensitive: true, sectionKey: 'stopEscalation' },
+  { pattern: /^PD\s*记录意图\s*[:：]/iu, sectionKey: 'currentStrategicFocus' },
+  { pattern: /^PD\s+intent\s*[:：]/iu, sectionKey: 'currentStrategicFocus' },
+  { pattern: /^PD\s*记录红线\s*[:：]/iu, sectionKey: 'nonNegotiables' },
+  { pattern: /^PD\s+redline\s*[:：]/iu, sectionKey: 'nonNegotiables' },
+  { pattern: /^PD\s*记录叫停\s*[:：]/iu, sectionKey: 'stopEscalation' },
+  { pattern: /^PD\s+stop\s*[:：]/iu, sectionKey: 'stopEscalation' },
 ];
 
 /**
  * Deterministic prefix parser for verified Owner user-turn prompts ONLY.
  * Mirrors `explicit-owner-statement-prefix.ts`.
+ * Accepts both full-width (`：`) and half-width (`:`) colons with optional whitespace.
  */
 export function parseExplicitIntentCommand(prompt: unknown): ExplicitIntentCommandParse {
   if (typeof prompt !== 'string') return { matched: false };
   const trimmedStart = prompt.trimStart();
   for (const spec of EXPLICIT_PREFIX_SPECS) {
-    const matched = spec.caseInsensitive
-      ? trimmedStart.slice(0, spec.prefix.length).toLowerCase() === spec.prefix.toLowerCase()
-      : trimmedStart.startsWith(spec.prefix);
-    if (!matched) continue;
-    const remainder = trimmedStart.slice(spec.prefix.length).trim();
+    const match = spec.pattern.exec(trimmedStart);
+    if (!match) continue;
+    const remainder = trimmedStart.slice(match[0].length).trim();
     const layer = classifyIntentSectionLayer(spec.sectionKey);
     if (remainder.length === 0) {
       return { matched: true, sectionKey: spec.sectionKey, layer, text: null, reason: 'statement_empty' };
@@ -178,43 +176,64 @@ export interface IntentConflictDetection {
   readonly existingExcerpt: string | null;
 }
 
+interface ParsedIntentConflictSnapshot {
+  readonly parsed: IntentDocSections;
+  readonly authoredKeys: ReadonlySet<keyof IntentDocSections>;
+}
+
+function loadParsedIntentSnapshot(
+  workspaceDir: string,
+  explicitLang?: IntentLang,
+): ParsedIntentConflictSnapshot | null {
+  try {
+    const lang = explicitLang ?? resolveHostIntentLang(workspaceDir);
+    const read = createHostIntentDocReader({ workspaceDir, lang }).readIntentDoc();
+    if (!read.ok || !read.doc) return null;
+    const parsed = parseIntentDocSections(read.doc.raw);
+    const analyses = analyzeIntentDocSections(parsed, lang);
+    const authoredKeys = new Set<keyof IntentDocSections>();
+    for (const analysis of analyses) {
+      if (analysis.state === 'authored') authoredKeys.add(analysis.key);
+    }
+    return { parsed, authoredKeys };
+  } catch (err) {
+    console.warn(`[PD:IntentProposal] conflict detection failed: ${String(err).slice(0, 200)}`);
+    return null;
+  }
+}
+
+function detectIntentConflictFromSnapshot(
+  snapshot: ParsedIntentConflictSnapshot | null,
+  sectionKey: keyof IntentDocSections,
+  proposedText: string,
+): IntentConflictDetection {
+  if (!snapshot || !snapshot.authoredKeys.has(sectionKey)) {
+    return { conflictsWithExisting: false, existingExcerpt: null };
+  }
+  const existingRaw = (snapshot.parsed[sectionKey] ?? '').trim();
+  if (existingRaw.length === 0) {
+    return { conflictsWithExisting: false, existingExcerpt: null };
+  }
+  const normExisting = normalizeIntentStatementForComparison(existingRaw);
+  const normProposed = normalizeIntentStatementForComparison(proposedText);
+  if (normExisting === normProposed) {
+    return { conflictsWithExisting: false, existingExcerpt: null };
+  }
+  const codePoints = Array.from(existingRaw);
+  const excerpt = codePoints.length > MAX_EXISTING_EXCERPT_CHARS
+    ? `${codePoints.slice(0, MAX_EXISTING_EXCERPT_CHARS - 1).join('')}…`
+    : existingRaw;
+  return { conflictsWithExisting: true, existingExcerpt: excerpt };
+}
+
 export function detectIntentConflict(args: {
   readonly workspaceDir: string;
   readonly sectionKey: keyof IntentDocSections;
   readonly proposedText: string;
   readonly lang?: IntentLang;
 }): IntentConflictDetection {
-  const { workspaceDir, sectionKey, proposedText, lang: explicitLang } = args;
-  try {
-    const lang = explicitLang ?? resolveHostIntentLang(workspaceDir);
-    const read = createHostIntentDocReader({ workspaceDir, lang }).readIntentDoc();
-    if (!read.ok || !read.doc) {
-      return { conflictsWithExisting: false, existingExcerpt: null };
-    }
-    const parsed = parseIntentDocSections(read.doc.raw);
-    const analyses = analyzeIntentDocSections(parsed, lang);
-    const analysis = analyses.find((a) => a.key === sectionKey);
-    if (!analysis || analysis.state !== 'authored') {
-      return { conflictsWithExisting: false, existingExcerpt: null };
-    }
-    const existingRaw = (parsed[sectionKey] ?? '').trim();
-    if (existingRaw.length === 0) {
-      return { conflictsWithExisting: false, existingExcerpt: null };
-    }
-    const normExisting = normalizeIntentStatementForComparison(existingRaw);
-    const normProposed = normalizeIntentStatementForComparison(proposedText);
-    if (normExisting === normProposed) {
-      return { conflictsWithExisting: false, existingExcerpt: null };
-    }
-    const codePoints = Array.from(existingRaw);
-    const excerpt = codePoints.length > MAX_EXISTING_EXCERPT_CHARS
-      ? `${codePoints.slice(0, MAX_EXISTING_EXCERPT_CHARS - 1).join('')}…`
-      : existingRaw;
-    return { conflictsWithExisting: true, existingExcerpt: excerpt };
-  } catch (err) {
-    console.warn(`[PD:IntentProposal] conflict detection failed: ${String(err).slice(0, 200)}`);
-    return { conflictsWithExisting: false, existingExcerpt: null };
-  }
+  const snapshot = loadParsedIntentSnapshot(args.workspaceDir, args.lang);
+  return detectIntentConflictFromSnapshot(snapshot, args.sectionKey, args.proposedText);
 }
 
 export interface IntentProposalRecord {
@@ -536,16 +555,16 @@ export function listPendingIntentProposals(
     const rows: unknown[] = db
       .prepare("SELECT * FROM intent_proposals WHERE status = 'pending' ORDER BY created_at DESC")
       .all();
+    const snapshot = rows.length > 0 ? loadParsedIntentSnapshot(workspaceDir, lang) : null;
     const out: IntentProposalRecord[] = [];
     for (const raw of rows) {
       const mapped = mapProposalRow(raw);
       if (!mapped) continue;
-      const conflict = detectIntentConflict({
-        workspaceDir,
-        sectionKey: mapped.sectionKey,
-        proposedText: mapped.proposedText,
-        lang,
-      });
+      const conflict = detectIntentConflictFromSnapshot(
+        snapshot,
+        mapped.sectionKey,
+        mapped.proposedText,
+      );
       out.push({
         ...mapped,
         conflictsWithExisting: conflict.conflictsWithExisting,

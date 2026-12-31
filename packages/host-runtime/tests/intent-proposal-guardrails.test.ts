@@ -57,6 +57,31 @@ describe('intent-proposal-capture & anti-whiplash guardrails (§5.2)', () => {
       layer: 'fast_tactical',
       text: '本周优先完成 Phase 2',
     });
+    expect(parseExplicitIntentCommand('PD记录意图: 这周优先修稳定性')).toEqual({
+      matched: true,
+      sectionKey: 'currentStrategicFocus',
+      layer: 'fast_tactical',
+      text: '这周优先修稳定性',
+    });
+    expect(parseExplicitIntentCommand('PD记录红线 : 禁止直接 push 到 main 分支')).toEqual({
+      matched: true,
+      sectionKey: 'nonNegotiables',
+      layer: 'slow_charter',
+      text: '禁止直接 push 到 main 分支',
+    });
+    expect(parseExplicitIntentCommand('PD记录叫停: 涉及数据库迁移先问我')).toEqual({
+      matched: true,
+      sectionKey: 'stopEscalation',
+      layer: 'fast_tactical',
+      text: '涉及数据库迁移先问我',
+    });
+    expect(parseExplicitIntentCommand('PD intent：Full-width colon English command')).toEqual({
+      matched: true,
+      sectionKey: 'currentStrategicFocus',
+      layer: 'fast_tactical',
+      text: 'Full-width colon English command',
+    });
+    expect(parseExplicitIntentCommand('PD记录意图不是这个意思')).toEqual({ matched: false });
     expect(parseExplicitIntentCommand('pd redline: Never mutate prod DB directly')).toEqual({
       matched: true,
       sectionKey: 'nonNegotiables',
