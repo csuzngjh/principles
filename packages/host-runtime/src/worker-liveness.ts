@@ -6,7 +6,7 @@
  * (CR-08 §9.3), never governance truth.
  */
 import { randomUUID } from 'node:crypto';
-import { tryAcquireExclusiveLockSync, releaseExclusiveLock } from './product-telemetry/control-state-lock.js';
+import { tryAcquireExclusiveLockSync, acquireExclusiveLock, releaseExclusiveLock, ownsExclusiveLock, type ExclusiveLockHandle } from './product-telemetry/control-state-lock.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from './atomic-write-file.js';
@@ -121,12 +121,20 @@ export function writeWorkerLiveness(
   workspaceDir: string,
   fileName: string,
   patch: Record<string, unknown>,
-  accepts: (current: Record<string, unknown>) => boolean = () => true,
 ): void {
+  updateWorkerLiveness(workspaceDir, fileName, patch, () => true);
+}
+
+type WriteResult = 'written' | 'superseded' | 'unavailable';
+
+function updateWorkerLiveness(
+  workspaceDir: string, fileName: string, patch: Record<string, unknown>,
+  accepts: (current: Record<string, unknown>) => boolean, held?: ExclusiveLockHandle,
+): WriteResult {
   const resolved = resolveLivenessFilePath(workspaceDir, fileName);
-  if (resolved === null) return;
-  const lock = tryAcquireExclusiveLockSync(resolved.file);
-  if (!lock) return;
+  if (resolved === null) return 'unavailable';
+  const lock = held ?? tryAcquireExclusiveLockSync(resolved.file);
+  if (!lock) return 'unavailable';
   try {
     let current: Record<string, unknown> = {};
     try {
@@ -135,14 +143,19 @@ export function writeWorkerLiveness(
     } catch {
       current = {};
     }
-    if (!accepts(current)) return;
+    if (!accepts(current)) return 'superseded';
     const merged = { ...current, ...patch, updatedAt: new Date().toISOString() };
-    atomicWriteFileSync(resolved.file, JSON.stringify(merged), { mode: 0o600 });
+    atomicWriteFileSync(resolved.file, JSON.stringify(merged), {
+      mode: 0o600,
+      beforeCommit: () => { if (!ownsExclusiveLock(lock)) throw new Error('worker_liveness_lock_lost'); },
+    });
+    return 'written';
   } catch {
     // Liveness bookkeeping must never break the cycle (rc-9: the cycle report
     // remains the observable degradation channel).
+    return 'unavailable';
   } finally {
-    releaseExclusiveLock(lock);
+    if (held === undefined) releaseExclusiveLock(lock);
   }
 }
 
@@ -156,23 +169,23 @@ export function finalizeWorkerLiveness(
   settlement: WorkerLivenessSettlement,
 ): void {
   writeCycleSettlement(workspaceDir, fileName, settlement, resolveWorkerCycleDriver(), invocationIdLivenessPatch(), false,
-    (current) => current.activeCycleId == null &&
+    (current) => !Object.hasOwn(current, 'cycleId') &&
       (typeof current.lastCycleStartedAt !== 'string' || current.lastCycleStartedAt === settlement.cycleStartedAt.toISOString()));
 }
 
 function writeCycleSettlement(
   workspaceDir: string, fileName: string, settlement: WorkerLivenessSettlement,
   driver: WorkerCycleDriver, invocation: Record<string, unknown>, paused: boolean,
-  accepts: (current: Record<string, unknown>) => boolean,
-): void {
-  writeWorkerLiveness(workspaceDir, fileName, {
-    activeCycleId: null, runningStage: paused && settlement.mode === 'paused' ? 'paused' : null,
+  accepts: (current: Record<string, unknown>) => boolean, held?: ExclusiveLockHandle,
+): WriteResult {
+  return updateWorkerLiveness(workspaceDir, fileName, {
+    runningStage: paused && settlement.mode === 'paused' ? 'paused' : null,
     stageDeadline: null, lastCycleCompletedAt: new Date().toISOString(),
     lastCycleDurationMs: Math.max(0, Date.now() - settlement.cycleStartedAt.getTime()),
     lastCycleMode: settlement.mode, lastCycleDriver: driver,
     ...(settlement.reason === undefined ? {} : { lastDegradedReason: settlement.reason }),
     ...invocation,
-  }, accepts);
+  }, accepts, held);
 }
 
 export interface WorkerCycleLiveness {
@@ -190,55 +203,78 @@ export async function withWorkerCycleLiveness<T extends { mode: WorkerLivenessMo
   const driver = resolveWorkerCycleDriver();
   const invocation = invocationIdLivenessPatch();
   const id = typeof invocation.lastInvocationId === 'string' ? invocation.lastInvocationId : randomUUID();
-  let entered = false;
+  // Keep the occurrence identity in the same record after settlement. Timestamp
+  // equality alone cannot distinguish two manual cycles starting in the same ms.
+  let previousId: unknown;
+  let attempted = false;
+  let claimed = false;
   let paused = false;
   let settled = false;
+  const accepts = (current: Record<string, unknown>): boolean => claimed
+    ? current.cycleId === id && current.lastCycleStartedAt === started && current.runningStage != null
+    : current.cycleId === previousId && (typeof current.lastCycleStartedAt !== 'string' || current.lastCycleStartedAt <= started);
+  const close = (mode: WorkerLivenessMode, reason?: string, held?: ExclusiveLockHandle): WriteResult => {
+    if (!attempted || settled) return 'superseded';
+    const result = writeCycleSettlement(workspaceDir, fileName,
+      { cycleStartedAt: startedAt, mode, ...(reason === undefined ? {} : { reason }) },
+      driver, { ...invocation, cycleId: id, lastCycleStartedAt: started }, paused, accepts, held);
+    settled = result !== 'unavailable';
+    return result;
+  };
+  const closeAfterReturn = async (mode: WorkerLivenessMode, reason?: string): Promise<void> => {
+    if (close(mode, reason) !== 'unavailable') return;
+    const resolved = resolveLivenessFilePath(workspaceDir, fileName);
+    if (!resolved) return;
+    const lock = await acquireExclusiveLock(resolved.file, { timeoutMs: 250 });
+    if (lock.ok) {
+      try { close(mode, reason, lock.handle); } finally { releaseExclusiveLock(lock.handle); }
+    }
+  };
   const cycle: WorkerCycleLiveness = {
     stage(stage) {
       if (settled) return;
-      const first = !entered;
-      entered = true;
+      if (!attempted) previousId = readWorkerLiveness(workspaceDir, fileName)?.cycleId;
+      attempted = true;
       paused = stage === 'paused';
-      writeWorkerLiveness(workspaceDir, fileName, {
-        activeCycleId: id,
-        runningStage: stage,
+      const result = updateWorkerLiveness(workspaceDir, fileName, {
+        cycleId: id, runningStage: stage,
         stageDeadline: stage === 'paused' ? null : new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS[stage]).toISOString(),
-        lastCycleStartedAt: started,
-        lastCycleDriver: driver,
-      }, (current) => first
-        ? typeof current.lastCycleStartedAt !== 'string' || current.lastCycleStartedAt <= started
-        : current.activeCycleId === id && current.lastCycleStartedAt === started);
+        lastCycleStartedAt: started, lastCycleDriver: driver,
+      }, accepts);
+      if (result === 'written') claimed = true;
+      if (result === 'superseded') settled = true;
     },
-    settle(mode, reason) {
-      if (!entered || settled) return;
-      settled = true;
-      writeCycleSettlement(workspaceDir, fileName,
-        { cycleStartedAt: startedAt, mode, ...(reason === undefined ? {} : { reason }) },
-        driver, invocation, paused, (current) => current.activeCycleId === id && current.lastCycleStartedAt === started);
-    },
+    settle(mode, reason) { close(mode, reason); },
   };
   try {
     const result = await run(cycle);
-    cycle.settle(result.mode === 'manual_action_required' ? 'paused' : result.mode, result.reason);
+    await closeAfterReturn(result.mode === 'manual_action_required' ? 'paused' : result.mode, result.reason);
     return result;
   } catch (error) {
-    cycle.settle('degraded', 'worker_cycle_exception');
+    await closeAfterReturn('degraded', 'worker_cycle_exception');
     throw error;
   }
 }
 
 /** A killed child cannot execute its finally block. Only its supervisor, after
  * observing close, can finish its recorded invocation; never infer a task outcome. */
-export function settleTerminatedWorkerInvocation(
+export async function settleTerminatedWorkerInvocation(
   workspaceDir: string, fileName: string, invocationId: string, reason: string,
-): void {
+): Promise<void> {
   const current = readWorkerLiveness(workspaceDir, fileName);
-  if (!current || current.activeCycleId !== invocationId || typeof current.lastCycleStartedAt !== 'string') return;
+  if (!current || current.cycleId !== invocationId || current.runningStage == null || current.runningStage === 'paused' || typeof current.lastCycleStartedAt !== 'string') return;
   const started = current.lastCycleStartedAt;
   const startMs = Date.parse(started);
   if (!Number.isFinite(startMs)) return;
-  writeCycleSettlement(workspaceDir, fileName,
-    { cycleStartedAt: new Date(startMs), mode: 'degraded', reason },
-    'service_host', { lastInvocationId: invocationId }, false,
-    (latest) => latest.activeCycleId === invocationId && latest.lastCycleStartedAt === started && latest.lastCycleDriver === 'service_host');
+  const resolved = resolveLivenessFilePath(workspaceDir, fileName);
+  if (!resolved) return;
+  const lock = await acquireExclusiveLock(resolved.file, { timeoutMs: 250 });
+  if (!lock.ok) return;
+  try {
+    writeCycleSettlement(workspaceDir, fileName,
+      { cycleStartedAt: new Date(startMs), mode: 'degraded', reason },
+      'service_host', { lastInvocationId: invocationId }, false,
+      (latest) => latest.cycleId === invocationId && latest.lastCycleStartedAt === started &&
+        latest.runningStage != null && latest.runningStage !== 'paused' && latest.lastCycleDriver === 'service_host', lock.handle);
+  } finally { releaseExclusiveLock(lock.handle); }
 }

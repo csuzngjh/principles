@@ -237,14 +237,63 @@ describe('S4-C: invocation ownership', () => {
       await newGate;
       return { mode: 'ready' };
     });
-    const active = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.activeCycleId;
+    const active = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId;
     resume();
     await old;
     finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: at, mode: 'ready' });
-    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ activeCycleId: active, runningStage: 'reconcile' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ cycleId: active, runningStage: 'reconcile' });
     finishNew();
     await newer;
-    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ activeCycleId: null, runningStage: null, lastCycleMode: 'ready' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ cycleId: active, runningStage: null, lastCycleMode: 'ready' });
+  });
+
+  it('recovers a real first-stage lock miss and leaves a completed same-ms owner alone', async () => {
+    const at = new Date();
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, 'temporarily occupied');
+    await withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (cycle) => {
+      cycle.stage('catch_up');
+      expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
+      fs.unlinkSync(lock);
+      cycle.stage('post_processing');
+      expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('post_processing');
+      return { mode: 'ready' };
+    });
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: at, mode: 'degraded' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'ready', runningStage: null });
+  });
+
+  it('will not publish after losing the real filesystem lock before commit', () => {
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'original' });
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
+      get runningStage() {
+        fs.unlinkSync(lock);
+        fs.writeFileSync(lock, 'different owner');
+        return 'overwritten';
+      },
+    });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('original');
+    expect(fs.readFileSync(lock, 'utf8')).toBe('different owner');
+  });
+
+  it('cannot reclaim an equal-time newer completion after a missed first lock', async () => {
+    const at = new Date();
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, 'temporarily occupied');
+    await withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (old) => {
+      old.stage('reconcile');
+      fs.unlinkSync(lock);
+      await withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (current) => {
+        current.stage('catch_up');
+        return { mode: 'ready' };
+      });
+      old.stage('diagnosis_execution');
+      return { mode: 'degraded', reason: 'old_error' };
+    });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'ready', runningStage: null });
   });
 
   it('settles exceptions without claiming success or recording exception text', async () => {

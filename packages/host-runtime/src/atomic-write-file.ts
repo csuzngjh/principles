@@ -22,7 +22,7 @@ import * as fs from 'fs';
 const RENAME_MAX_RETRIES = 3;
 const RENAME_BASE_DELAY_MS = 50;
 
-export function atomicWriteFileSync(filePath: string, data: string | Buffer, options?: { mode?: number }): void {
+export function atomicWriteFileSync(filePath: string, data: string | Buffer, options?: { mode?: number; beforeCommit?: () => void }): void {
     const dir = path.dirname(filePath);
     const base = path.basename(filePath);
     // Private staging directory (unique + unpredictable + owner-only). A
@@ -53,6 +53,7 @@ export function atomicWriteFileSync(filePath: string, data: string | Buffer, opt
     let lastError = new Error('Atomic rename did not run');
     for (let attempt = 0; attempt < RENAME_MAX_RETRIES; attempt++) {
         try {
+            options?.beforeCommit?.();
             fs.renameSync(tmpPath, filePath);
             // Rename succeeded: remove the (now empty) staging directory.
             try { fs.rmdirSync(stagingDir); } catch { /* best effort */ }

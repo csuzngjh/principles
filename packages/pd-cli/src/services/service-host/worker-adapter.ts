@@ -480,7 +480,7 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
 
       if (proc.terminationConfirmed === true && (proc.timedOut || proc.cancelled || proc.termSignal != null || proc.exitCode !== 0)) {
         const reason = proc.timedOut ? 'worker_timeout' : proc.cancelled ? 'worker_cancelled' : 'worker_abnormal_exit';
-        settleTerminatedWorkerInvocation(workspaceDir, config.livenessFileName, input.invocationId, reason);
+        await settleTerminatedWorkerInvocation(workspaceDir, config.livenessFileName, input.invocationId, reason);
       }
 
       const worker: AdapterCycleResult['worker'] = {

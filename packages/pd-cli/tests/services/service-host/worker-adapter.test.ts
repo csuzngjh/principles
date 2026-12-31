@@ -1293,7 +1293,7 @@ it.each([
   const workspace = await workspaceWithStore();
   const file = path.join(workspace, '.state', 'codex-worker-liveness.json');
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ activeCycleId: activeId, lastCycleStartedAt: new Date().toISOString(), lastCycleDriver: 'service_host', runningStage: 'reconcile' }));
+  writeFileSync(file, JSON.stringify({ cycleId: activeId, lastCycleStartedAt: new Date().toISOString(), lastCycleDriver: 'service_host', runningStage: 'reconcile' }));
   const result = await createCodexWorkerAdapter().executeOnce({
     workspaceDir: workspace, activeRelease: { present: true, readable: true, valid: true, verdict: 'ok' },
     invocationId: 'inv-owner', timeoutMs: 5_000, identity: sandboxIdentity(),
