@@ -8,7 +8,9 @@
  */
 import type { SqliteConnection } from '../sqlite-connection.js';
 import { assertStatusTransitionLegal } from './task-status-transitions.js';
-import type { PDTaskStatus, TaskRecord } from '../../task-status.js';
+import { Type } from '@sinclair/typebox';
+import { Value } from '@sinclair/typebox/value';
+import { TaskRecordSchema, type PDTaskStatus, type TaskRecord } from '../../task-status.js';
 import type { TaskStoreUpdatePatch } from './task-store.js';
 import type { FailedTaskRecoveryResult } from '../../recovery-sweep-service.js';
 import { PDRuntimeError } from '../../error-categories.js';
@@ -117,16 +119,30 @@ export function recoverFailedDiagnosticianFamilyInConnection(
   connection: SqliteConnection, parentTaskId: string, force: boolean, allowRetryWait = false,
 ): FailedTaskRecoveryResult[] {
   const db = connection.getDb();
-  type Row = { task_id: string; task_kind: string; input_ref: string | null;
-    status: PDTaskStatus; attempt_count: number; max_attempts: number; lease_expires_at: string | null };
-  const read = db.prepare('SELECT task_id, task_kind, input_ref, status, attempt_count, max_attempts, lease_expires_at FROM tasks WHERE task_id = ?');
+  const rowSchema = Type.Object({
+    task_id: TaskRecordSchema.properties.taskId,
+    task_kind: TaskRecordSchema.properties.taskKind,
+    input_ref: Type.Union([Type.String(), Type.Null()]),
+    status: TaskRecordSchema.properties.status,
+    attempt_count: TaskRecordSchema.properties.attemptCount,
+    max_attempts: TaskRecordSchema.properties.maxAttempts,
+  });
+  const read = db.prepare('SELECT task_id, task_kind, input_ref, status, attempt_count, max_attempts FROM tasks WHERE task_id = ?');
+  const readRow = (taskId: string) => {
+    const row = read.get(taskId);
+    if (row === undefined) return undefined;
+    if (!Value.Check(rowSchema, row)) {
+      throw new PDRuntimeError('storage_unavailable', `Diagnosis family task ${taskId} has invalid stored fields`);
+    }
+    return row;
+  };
   return db.transaction(() => {
-    const parent = read.get(parentTaskId) as Row | undefined;
+    const parent = readRow(parentTaskId);
     if (!parent || parent.task_kind !== 'diagnostician' ||
         (parent.status !== 'failed' && !(allowRetryWait && parent.status === 'retry_wait'))) return [];
     const family = [parent];
     for (const kind of ['diag_rootcause', 'diag_distiller', 'diag_router']) {
-      const child = read.get(`${kind}-${parentTaskId}`) as Row | undefined;
+      const child = readRow(`${kind}-${parentTaskId}`);
       if (!child) continue;
       // ID alone is not sufficient to mutate another task.
       if (child.task_kind !== kind || child.input_ref !== parentTaskId) {
