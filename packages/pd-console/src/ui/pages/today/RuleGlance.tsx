@@ -9,11 +9,20 @@
  * A rule whose approved level cannot act comes before every count
  * (SPEC-PD-RULE-POLICY-IMPACT-001 §6.1): a protection that is not running
  * matters more than how many times the other rules checked something.
+ *
+ * Scope: a single-workspace instance keeps the unaddressed read exactly as
+ * before. An aggregate instance reads each readable workspace on its own (the
+ * route answers for one workspace at a time) and shows one line per workspace
+ * — never a sum across workspaces, where the same rule id may be deployed in
+ * more than one ledger.
  */
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fetchRuleActivitySummary } from '../../api.js';
+import { readScopeOf, useConsoleTargetState } from '../../utils/console-target-store.js';
+import { stampOfTarget, useTargetReads } from '../../utils/scope-read.js';
+import { SourceChip } from '../../components/scope/source-chip.js';
 import {
   glanceKind,
   glanceTotals,
@@ -54,21 +63,10 @@ function verdictCountOf(entry: UiRuleActivityEntry): number {
   const { impact } = entry.activity;
   return impact.blockDecisions > 0 ? impact.blockDecisions : impact.evaluated;
 }
-export function RuleGlance() {
+
+/** The verdict body for one summary — shared by the single scope and each workspace row of an aggregate scope. */
+function RuleGlanceBody({ summary }: { readonly summary: UiRuleActivitySummary | null }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<GlanceState>({ status: 'loading' });
-
-  useEffect(() => {
-    let active = true;
-    void readSummary().then((summary) => {
-      if (active) setState({ status: 'done', summary });
-    });
-    return () => { active = false; };
-  }, []);
-
-  if (state.status === 'loading') return null;
-
-  const { summary } = state;
   const kind = glanceKind(summary);
   const totals = summary === null ? null : glanceTotals(summary);
   const notRunning = totals?.notRunning ?? 0;
@@ -106,8 +104,7 @@ export function RuleGlance() {
   }
 
   return (
-    <div className="mt-4 space-y-1 text-body leading-relaxed text-ink-3" data-testid="rule-glance">
-      <h3 className="font-medium text-ink">{t('ruleEvents.heading')}</h3>
+    <>
       {kind === 'attention' && totals !== null && (
         <div className="space-y-1" data-testid="rule-glance-restricted">
           <p className="text-ink-2">{t('pages.today.rules.restricted', { count: totals.restrictedRuleCount })}</p>
@@ -151,9 +148,81 @@ export function RuleGlance() {
       {notRunning > 0 && (
         <p data-testid="rule-glance-not-running">{t('pages.today.rules.notRunning', { count: notRunning })}</p>
       )}
-      <Link to={RULE_OVERVIEW_PATH} className="inline-block text-gov underline underline-offset-4" data-testid="rule-glance-link">
-        {t('pages.today.rules.link')}
-      </Link>
+    </>
+  );
+}
+
+function RuleGlanceLink() {
+  const { t } = useTranslation();
+  return (
+    <Link to={RULE_OVERVIEW_PATH} className="inline-block text-gov underline underline-offset-4" data-testid="rule-glance-link">
+      {t('pages.today.rules.link')}
+    </Link>
+  );
+}
+
+/** Single-workspace instance: the unaddressed read as the page has always made it. */
+function SingleRuleGlance() {
+  const { t } = useTranslation();
+  const [state, setState] = useState<GlanceState>({ status: 'loading' });
+
+  useEffect(() => {
+    let active = true;
+    void readSummary().then((summary) => {
+      if (active) setState({ status: 'done', summary });
+    });
+    return () => { active = false; };
+  }, []);
+
+  if (state.status === 'loading') return null;
+
+  return (
+    <div className="mt-4 space-y-1 text-body leading-relaxed text-ink-3" data-testid="rule-glance">
+      <h3 className="font-medium text-ink">{t('ruleEvents.heading')}</h3>
+      <RuleGlanceBody summary={state.summary} />
+      <RuleGlanceLink />
     </div>
   );
+}
+
+/** Aggregate instance: each readable workspace's own activity, never summed. */
+function ScopedRuleGlance() {
+  const { t } = useTranslation();
+  const reads = useTargetReads<UiRuleActivitySummary>({
+    path: '/api/rule-policy/activity',
+    validate: parseRuleActivitySummary,
+  });
+  if (!reads.settled || reads.reads.length === 0) return null;
+
+  return (
+    <div className="mt-4 space-y-1 text-body leading-relaxed text-ink-3" data-testid="rule-glance">
+      <h3 className="font-medium text-ink">{t('ruleEvents.heading')}</h3>
+      {reads.reads.map((read, index) => {
+        const target = read.target;
+        const key = target?.workspaceRef ?? `workspace-${index}`;
+        return (
+          <div key={key} className="today-rule-glance-workspace" data-testid="rule-glance-workspace" data-workspace={target?.name ?? ''}>
+            {target !== null && <SourceChip source={stampOfTarget(target)} className="today-rule-glance-chip" />}
+            <div className="today-rule-glance-body">
+              {read.status === 'ok' && read.data !== null
+                ? <RuleGlanceBody summary={read.data} />
+                : <p data-testid="rule-glance-workspace-unavailable">
+                  {read.error
+                    ? t('pages.today.rules.workspaceUnavailable', { reason: read.error })
+                    : t('pages.today.rules.unavailable')}
+                </p>}
+            </div>
+          </div>
+        );
+      })}
+      <RuleGlanceLink />
+    </div>
+  );
+}
+
+export function RuleGlance() {
+  const state = useConsoleTargetState();
+  if (readScopeOf(state).kind === 'single') return <SingleRuleGlance />;
+  if (state.catalog === null) return null;
+  return <ScopedRuleGlance />;
 }

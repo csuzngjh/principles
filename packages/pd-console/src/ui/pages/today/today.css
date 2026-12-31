@@ -1,201 +1,807 @@
-/* A reading spread: at desktop sizes the extra space belongs to the print
-   and the margins, not to the measure of the text. */
-.today-spread {
-  --today-serif: "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+/* Self-hosted reading serif — Noto Serif SC subset (SIL OFL 1.1, see assets/fonts/OFL.txt).
+   Absolute /assets/fonts/ URLs survive the PostCSS pass and are served same-origin:
+   no base64 in JS/CSS, no external font request. */
+@font-face {
+  font-family: 'PD Reading Serif';
+  src: url('/assets/fonts/noto-serif-sc-regular-subset.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'PD Reading Serif';
+  src: url('/assets/fonts/noto-serif-sc-medium-subset.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* 「今天」 folio — a cardless reading spread: typography, hairlines and white
+   space instead of boxes. Everything is scoped to .today-spread.today-folio so
+   global theme tokens and the shell stay untouched. */
+.today-spread.today-folio {
+  --today-serif: 'PD Reading Serif', 'Noto Serif SC', 'Songti SC', Georgia, serif;
+  --today-hairline: var(--color-line);
   --today-space: clamp(1.5rem, 3vw, 3.5rem);
-  max-inline-size: 46rem;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--today-space);
+  display: block;
+  max-inline-size: 1320px;
+  padding: 32px clamp(24px, 4.5vw, 64px) 12px;
   color: var(--color-ink);
   overflow-wrap: anywhere;
 }
-.today-page {
+
+.today-spread.today-folio :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--color-gov);
+  outline-offset: 3px;
+}
+
+/* ── Masthead ─────────────────────────────────────────────────────────── */
+.today-spread.today-folio .today-masthead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 0 0 18px;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--today-hairline);
+  color: var(--color-ink-3);
+  font-size: 13px;
+}
+.today-spread.today-folio .today-masthead h1 {
+  margin: 0;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 23px;
+  line-height: 1.25;
+  letter-spacing: .04em;
+  color: var(--color-ink);
+}
+.today-spread.today-folio .today-masthead h1::before {
+  content: none;
+  display: none;
+}
+.today-spread.today-folio .today-masthead time {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.today-spread.today-folio .today-unread {
+  margin-block-end: 16px;
+}
+
+/* Restrained status note (partial / failed reads) — never hidden for calm. */
+.today-spread.today-folio .today-status-note {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-status-line {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-retry {
+  margin-block-start: 10px;
+  min-height: 40px;
+}
+
+/* ── Editorial spread: manuscript page + plate column ─────────────────── */
+.today-spread.today-folio .today-editorial-spread {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr);
+  gap: clamp(40px, 5vw, 72px);
+  align-items: start;
+}
+.today-spread.today-folio .today-manuscript {
+  min-width: 0;
+  max-width: 660px;
+}
+.today-spread.today-folio .today-plate-column {
+  min-width: 0;
+  width: 100%;
+  max-width: 424px;
+  justify-self: center;
+}
+
+/* ── Left page: reading state ─────────────────────────────────────────── */
+.today-spread.today-folio .today-incident,
+.today-spread.today-folio .today-summary {
+  min-width: 0;
+}
+.today-spread.today-folio .today-reading-quote {
+  margin: -4px 0 12px;
+  max-width: 20em;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 32px;
+  line-height: 1.42;
+  letter-spacing: .01em;
+  color: var(--color-ink);
+  text-wrap: wrap;
+}
+.today-spread.today-folio .today-phrase {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+.today-spread.today-folio .today-byline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0 0 20px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.today-spread.today-folio .today-byline-source { color: var(--color-ink-3); }
+.today-spread.today-folio .today-host-workspace-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 3px;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-byline-sep { color: var(--color-ink-3); }
+
+.today-spread.today-folio .today-text-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-gov);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-decoration: none;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.today-spread.today-folio .today-text-link:hover {
+  text-decoration: underline;
+}
+.today-spread.today-folio .today-byline-verify { min-height: 32px; }
+
+/* Proposal slip: a hairline-topped paragraph on the paper, not a card. */
+.today-spread.today-folio .manuscript-slip {
+  margin: 24px 0 0;
+  padding: 20px 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--today-hairline);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.today-spread.today-folio .slip-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: .06em;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .slip-progress {
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.today-spread.today-folio .slip-text {
+  margin: 0;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 20px;
+  line-height: 1.72;
+  letter-spacing: .01em;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+}
+.today-spread.today-folio .slip-foot {
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink-3);
+}
+
+/* Source gap / loading fallback keeps its honest summary without a fake slip. */
+.today-spread.today-folio .today-kicker {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: .06em;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-statement {
+  margin: 14px 0 0;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 26px;
+  line-height: 1.5;
+  letter-spacing: .01em;
+  color: var(--color-ink);
+  text-wrap: balance;
+  white-space: pre-wrap;
+}
+.today-spread.today-folio .today-gap-note {
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 1.8;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-loading {
+  min-block-size: 8rem;
+  color: var(--color-ink-3);
+  font-size: 15px;
+  line-height: 1.8;
+}
+.today-spread.today-folio .today-summary [data-testid="source-chip"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 3px;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+}
+
+/* ── Other left-page states (workbench-only / finished / empty) ────────── */
+.today-spread.today-folio .today-lead-headline {
+  margin: 0 0 14px;
+  max-width: 20em;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 32px;
+  line-height: 1.45;
+  letter-spacing: .01em;
+  color: var(--color-ink);
+  text-wrap: balance;
+}
+.today-spread.today-folio .today-prose {
+  margin: 0 0 14px;
+  max-width: 36em;
+  font-size: 15px;
+  line-height: 1.8;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-receipt { color: var(--color-ink-3); }
+.today-spread.today-folio .today-recap,
+.today-spread.today-folio .today-calm,
+.today-spread.today-folio .today-workbench-only {
+  min-width: 0;
+}
+
+/* ── Action line ──────────────────────────────────────────────────────── */
+.today-spread.today-folio .today-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-block-start: 22px;
+}
+.today-spread.today-folio .today-actions .today-begin,
+.today-spread.today-folio .today-primary-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 22px;
+  border: 1px solid var(--color-gov);
+  border-radius: 4px;
+  background: var(--color-gov);
+  color: var(--color-paper);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: .03em;
+  text-decoration: none;
+  box-shadow: none;
+}
+.today-spread.today-folio .today-actions .today-begin:hover,
+.today-spread.today-folio .today-primary-link:hover {
+  background: var(--color-gov-2);
+  border-color: var(--color-gov-2);
+  color: var(--color-paper);
+}
+.today-spread.today-folio .today-actions .today-text-link {
+  font-size: 14px;
+  min-height: 44px;
+}
+.today-spread.today-folio .today-count,
+.today-spread.today-folio .today-leftover,
+.today-spread.today-folio .today-progress {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.today-spread.today-folio .today-entry-counts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.today-spread.today-folio .today-progress { margin-block-start: 14px; }
+
+/* ── Right page: the plate and its thought (A — centred caption) ───────── */
+.today-spread.today-folio .today-artwork {
   min-inline-size: 0;
   width: 100%;
-  max-inline-size: 47rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
-.today-masthead,
-.today-byline,
-.today-actions,
-.today-links {
+.today-spread.today-folio .today-print {
+  position: relative;
+  width: 100%;
+  max-inline-size: 424px;
+  margin-inline: auto;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: 50% 50% 2px 2px / 28% 28% 2px 2px;
+  background: #dfeef8;
+}
+.today-spread.today-folio .today-artwork-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 52%;
+}
+[data-theme="dark"] .today-spread.today-folio .today-artwork-image {
+  filter: brightness(.85) saturate(.9);
+}
+.today-spread.today-folio .today-artwork-caption {
+  padding: 14px 0 0;
+  text-align: center;
+}
+.today-spread.today-folio .today-artwork-quote {
+  margin: 0 0 8px;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 20px;
+  line-height: 1.68;
+  letter-spacing: .01em;
+  color: var(--color-ink);
+  text-wrap: balance;
+}
+.today-spread.today-folio .today-artwork-author {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  letter-spacing: .03em;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-artwork-author a {
+  color: inherit;
+  text-decoration: none;
+  text-underline-offset: 4px;
+}
+.today-spread.today-folio .today-artwork-author a:hover {
+  text-decoration: underline;
+}
+.today-spread.today-folio .today-artwork-tools {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  margin-block-start: 6px;
+}
+.today-spread.today-folio .today-artwork-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--color-gov);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.today-spread.today-folio .today-artwork-tools button:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.today-spread.today-folio .today-artwork-tool-sep {
+  font-size: 12px;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-artwork-note-text {
+  margin: 10px auto 0;
+  max-width: 30em;
+  font-family: var(--today-serif);
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--color-ink-3);
+  animation: today-fade 140ms ease-out;
+}
+@keyframes today-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ── Host letters: correspondence strip + full-width detail panel ──────── */
+.today-spread.today-folio .today-host-letters {
+  min-width: 0;
+  margin-block-start: 20px;
+}
+.today-spread.today-folio .today-host-letters-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.today-spread.today-folio .today-host-letters-title {
+  margin: 0;
+  font-family: var(--today-serif);
+  font-weight: 500;
+  font-size: 15px;
+  line-height: 1.4;
+  letter-spacing: .06em;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-host-letters-count {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.today-spread.today-folio .today-host-letter-grid {
+  display: block;
+  border-block-start: 1px solid var(--today-hairline);
+  border-block-end: 1px solid var(--today-hairline);
+}
+.today-spread.today-folio .today-host-node { display: block; }
+.today-spread.today-folio .today-host-summary-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 0;
+  border: 0;
+  border-block-start: 1px solid var(--color-line);
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.today-spread.today-folio .today-host-node:first-child .today-host-summary-btn {
+  border-block-start: 0;
+}
+.today-spread.today-folio .today-host-summary-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.today-spread.today-folio .today-host-summary-name {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--color-ink);
+  text-underline-offset: 5px;
+}
+.today-spread.today-folio .today-host-summary-brief {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.today-spread.today-folio .today-host-summary-btn:hover .today-host-summary-name {
+  text-decoration: underline;
+}
+.today-spread.today-folio .today-host-summary-btn[aria-expanded="true"] .today-host-summary-name {
+  color: var(--color-gov);
+  text-decoration: underline;
+}
+.today-spread.today-folio .today-host-dot {
+  width: 6px;
+  height: 6px;
+  margin-block-start: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-line-2);
+}
+.today-spread.today-folio .today-host-dot--attention { background: var(--color-amber); }
+.today-spread.today-folio .today-host-dot--ok { background: var(--color-green); }
+.today-spread.today-folio .today-host-dot--muted { background: var(--color-line-2); }
+.today-spread.today-folio .today-host-detail-panel {
+  min-width: 0;
+  padding: 4px 0 18px;
+  background: transparent;
+  border: 0;
+}
+.today-spread.today-folio .today-host-detail-panel[hidden] { display: none !important; }
+.today-spread.today-folio .today-host-workspace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px 32px;
+}
+.today-spread.today-folio .today-host-workspace {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-host-workspace-chip { margin-bottom: 6px; }
+.today-spread.today-folio .today-host-unreadable {
+  margin: 0;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-host-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+  margin: 0;
+}
+.today-spread.today-folio .today-host-fact {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  align-content: start;
+}
+.today-spread.today-folio .today-host-fact dt {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-host-fact dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-ink-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* ── Colophon ─────────────────────────────────────────────────────────── */
+.today-spread.today-folio .today-colophon {
+  display: grid;
+  justify-items: start;
+  gap: 0;
+  margin-block-start: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-colophon p {
+  margin: 0;
+  max-width: 48em;
+}
+.today-spread.today-folio .today-colophon-rule-glance { min-width: 0; width: 100%; }
+.today-spread.today-folio .today-colophon-rule-glance [data-testid="rule-glance"] {
+  display: grid;
+  justify-items: start;
+  gap: 1px;
+  margin-top: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-colophon-rule-glance [data-testid="rule-glance"] h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-ink-2);
+}
+.today-spread.today-folio .today-colophon-rule-glance [data-testid="rule-glance"] a {
+  color: var(--color-gov);
+}
+.today-spread.today-folio .today-colophon-rule-glance [data-testid="rule-glance"] p {
+  margin: 0;
+  max-width: none;
+}
+.today-spread.today-folio .today-rule-glance-workspace {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
+  justify-items: start;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+.today-spread.today-folio .today-rule-glance-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 3px;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-ink-3);
+  white-space: nowrap;
+}
+.today-spread.today-folio .today-rule-glance-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  row-gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+}
+.today-spread.today-folio .today-rule-glance-body > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.today-spread.today-folio .today-unavailable-sources {
+  font-size: 13px;
+  color: var(--color-ink-3);
+}
+.today-spread.today-folio .today-unavailable-sources summary { cursor: pointer; }
+.today-spread.today-folio .today-unavailable-sources ul {
+  margin: 6px 0 0;
+  padding-inline-start: 1.25rem;
+}
+.today-spread.today-folio .today-colophon-intent { margin-block-start: 2px; }
+.today-spread.today-folio .today-intent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.today-spread.today-folio .today-intent-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .5rem 1rem;
-}
-.today-masthead {
-  margin-block-end: var(--today-space);
-  padding-block-end: 1rem;
-  border-block-end: 1px solid var(--color-line-2);
+  gap: 4px 8px;
+  font-size: 13px;
+  line-height: 1.7;
   color: var(--color-ink-3);
-  font-size: var(--text-body);
 }
-.today-masthead h1 {
-  margin-inline-end: auto;
-  font: 600 1.375rem/1.35 var(--today-serif);
-  color: var(--color-ink);
-}
-.today-masthead h1::before {
-  content: "";
-  display: inline-block;
-  vertical-align: .05em;
-  width: .68em;
-  height: .68em;
-  margin-inline-end: .55em;
+.today-spread.today-folio .today-intent-dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
   border-radius: 50%;
-  background: linear-gradient(0deg, transparent 37%, var(--color-amber) 37%);
-  border: 1px solid var(--color-amber);
+  background: var(--color-amber);
 }
-.today-byline {
-  font-size: var(--text-body);
-  color: var(--color-ink-3);
-  gap: .5rem .75rem;
+.today-spread.today-folio .today-intent-item .today-text-link { min-height: 32px; }
+.today-spread.today-folio .today-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-block-start: 0;
 }
-.today-kicker {
-  font-size: var(--text-reading);
-  font-weight: 600;
-  line-height: 1.6;
-  color: var(--color-gov);
-}
-.today-byline .today-kicker { margin-inline-end: auto; }
-.today-headline,
-.today-statement {
-  font: 500 clamp(1.5rem, 2.35vw, 2.875rem)/1.58 var(--today-serif);
-  color: var(--color-ink);
-  text-wrap: balance;
-  white-space: pre-wrap;
-}
-.today-statement { margin-block: 1rem var(--today-space); }
-.today-loading { min-block-size: 12rem; color: var(--color-ink-3); }
-.today-proposal {
-  padding-inline-start: 1.25rem;
-  border-inline-start: 2px solid var(--color-amber);
-}
-.today-proposal p {
-  margin-block-start: .5rem;
-  color: var(--color-ink-2);
-  font-size: clamp(1rem, 1.2vw, 1.375rem);
-  white-space: pre-wrap;
-  text-wrap: balance;
-  line-height: 1.85;
-}
-.today-actions { margin-block-start: var(--today-space); gap: .5rem 1.25rem; }
-.today-count, .today-leftover { color: var(--color-ink-3); font-size: var(--text-body); }
-.today-actions .today-begin {
-  order: -1;
-  gap: 1.5rem;
-  font-size: var(--text-reading);
-  min-height: 3rem;
-  padding-inline: 1.5rem;
-}
-.today-begin::after {
-  content: "";
-  width: .45em;
-  height: .45em;
-  transform: rotate(45deg);
-  border-block-start: 1.5px solid currentColor;
-  border-inline-end: 1.5px solid currentColor;
-}
-.today-links {
-  justify-content: space-between;
-  border-block-start: 1px solid var(--color-line);
-  margin-block-start: var(--today-space);
-  padding-block-start: .5rem;
-}
-.today-links a {
+.today-spread.today-folio .today-footer-links a {
   display: inline-flex;
   align-items: center;
-  min-height: 2.75rem;
+  min-height: 28px;
   color: var(--color-gov);
-  font-size: var(--text-body);
+  font-size: 13px;
+  text-decoration: none;
+  text-underline-offset: 4px;
 }
-.today-links a:last-child { color: var(--color-ink-3); }
-.today-links a:hover { text-decoration: underline; text-underline-offset: .25rem; }
-.today-spread :is(summary, a, button):focus-visible {
-  outline: 2px solid var(--color-gov);
-  outline-offset: 4px;
+.today-spread.today-folio .today-footer-links a:hover { text-decoration: underline; }
+
+/* ── Responsive ───────────────────────────────────────────────────────── */
+@media (max-width: 1120px) {
+  .today-spread.today-folio .today-editorial-spread { gap: 36px; }
 }
-.today-artwork { min-inline-size: 0; width: 100%; align-self: center; }
-.today-print {
-  position: relative;
-  isolation: isolate;
-  margin-inline: auto;
-  width: 100%;
-  aspect-ratio: 1.45;
-  overflow: hidden;
-  border-radius: 50% 50% 0 0 / 72% 72% 0 0;
-}
-.today-print::after {
-  content: "";
-  position: absolute;
-  inset: .75rem;
-  border: 1px solid color-mix(in srgb, var(--color-surface) 72%, transparent);
-  border-radius: inherit;
-  pointer-events: none;
-}
-.today-artwork-image { width: 100%; height: 100%; object-fit: cover; object-position: center 52%; }
-[data-theme="dark"] .today-artwork-image { filter: brightness(.67) saturate(.8); }
-.today-artwork-caption {
-  margin: .75rem auto 0;
-  max-inline-size: 39rem;
-  text-align: center;
-}
-.today-artwork-quote {
-  font: 500 clamp(1.125rem, 1.5vw, 1.75rem)/1.6 var(--today-serif);
-  color: var(--color-ink-2);
-  text-wrap: balance;
-}
-.today-artwork-note {
-  font-size: var(--text-body);
-  line-height: 1.75;
-  color: var(--color-ink-3);
-}
-.today-artwork-note summary {
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  min-height: 2.75rem;
-  color: var(--color-gov);
-}
-.today-artwork-note summary::after { content: "+"; margin-inline-start: .5rem; }
-.today-artwork-note[open] summary::after { content: "−"; }
-@media (max-width: 40rem) {
-  .today-spread { padding-block-start: 1.25rem; gap: .5rem; }
-  .today-masthead { padding-block-end: .875rem; }
-  .today-statement { margin-block-start: .75rem; }
-  .today-actions { gap: .5rem .75rem; }
-  .today-actions .today-begin { width: 100%; margin-block-end: .5rem; }
-  .today-links { margin-block-start: .875rem; padding-block-start: .25rem; }
-  .today-byline { font-size: .8125rem; }
-}
-@media (min-width: 80rem) {
-  .today-spread {
-    max-inline-size: 96rem;
-    grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr);
-    gap: clamp(3rem, 6vw, 9rem);
-    align-items: center;
-    justify-items: center;
-    min-block-size: 100svh;
+@media (max-width: 940px) {
+  .today-spread.today-folio .today-editorial-spread {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 42px;
   }
-  .today-print {
-    aspect-ratio: 1;
-    border-radius: 50% 50% 0 0 / 50% 50% 0 0;
-  }
-  .today-artwork-caption { margin-inline: 1rem; }
+  .today-spread.today-folio .today-manuscript { max-width: 680px; }
+  .today-spread.today-folio .today-plate-column { max-width: 424px; }
 }
-@media (min-width: 160rem) {
-  .today-spread {
-    max-inline-size: 133rem;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+/* One row of summaries above one full-width detail panel: only when the
+   three-column strip actually fits; narrower layouts stack each host with
+   its own panel directly beneath its summary (same DOM, same testids). */
+@media (min-width: 800px) {
+  .today-spread.today-folio .today-host-letter-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 32px;
+    align-items: flex-start;
   }
-  .today-print { aspect-ratio: 1.15; border-radius: 50% 50% 0 0 / 57.5% 57.5% 0 0; }
-  .today-artwork-caption { margin: 1rem auto 0; }
-  .today-artwork-caption :is(span, button, p, summary) { font-size: var(--text-reading); }
-  .today-byline, .today-masthead, .today-count, .today-leftover, .today-links a { font-size: 1rem; }
-  .today-kicker, .today-actions .today-begin { font-size: 1.125rem; }
-  .today-actions .today-begin { min-height: 3.5rem; }
+  .today-spread.today-folio .today-host-node { display: contents; }
+  .today-spread.today-folio .today-host-summary-btn {
+    flex: 1 1 220px;
+    order: 1;
+    min-height: 52px;
+    padding: 7px 0 7px;
+    border-block-start: 0;
+  }
+  .today-spread.today-folio .today-host-detail-panel {
+    flex: 0 0 100%;
+    order: 2;
+    padding: 18px 0 20px;
+  }
+}
+@media (max-width: 600px) {
+  .today-spread.today-folio { padding: 22px 16px 48px; }
+  .today-spread.today-folio .today-masthead {
+    margin-bottom: 26px;
+    padding-block-end: 14px;
+  }
+  .today-spread.today-folio .today-masthead h1 { font-size: 22px; }
+  .today-spread.today-folio .today-reading-quote,
+  .today-spread.today-folio .today-lead-headline {
+    font-size: clamp(17.5px, 5.4vw, 21.5px);
+    line-height: 1.65;
+    letter-spacing: 0;
+    margin-top: -2px;
+  }
+  .today-spread.today-folio .slip-label { gap: 10px; flex-wrap: wrap; }
+  .today-spread.today-folio .slip-text,
+  .today-spread.today-folio .today-artwork-quote { font-size: 19px; }
+  .today-spread.today-folio .today-actions {
+    gap: 12px 20px;
+    margin-block-start: 22px;
+  }
+  .today-spread.today-folio .today-artwork-caption { padding-inline: 0; }
+  .today-spread.today-folio .today-host-letter-grid { display: block; }
+  .today-spread.today-folio .today-host-node { display: block; }
+  .today-spread.today-folio .today-host-summary-btn {
+    min-height: 56px;
+    padding: 11px 0;
+    border-block-start: 1px solid var(--color-line);
+  }
+  .today-spread.today-folio .today-host-facts {
+    grid-template-columns: 1fr 1fr;
+    gap: 14px 18px;
+  }
+  .today-spread.today-folio .today-host-workspace-list {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .today-spread.today-folio .today-rule-glance-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .today-spread.today-folio .today-artwork-note-text { animation: none; }
+  .today-spread.today-folio *,
+  .today-spread.today-folio *::before,
+  .today-spread.today-folio *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
 }
 @media (forced-colors: active) {
-  .today-print, .today-masthead h1::before { display: none; }
+  .today-spread.today-folio .today-print { display: none; }
 }
