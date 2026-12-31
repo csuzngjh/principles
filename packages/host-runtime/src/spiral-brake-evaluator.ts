@@ -73,7 +73,7 @@ export function resolveSpiralBrakeConfig(workspaceDir: string): ResolvedSpiralBr
   }
   const cfg = loaded.effective.config.spiralBrake;
   return {
-    mode: cfg?.mode ?? 'shadow',
+    mode: cfg?.mode ?? 'remind',
     riskThreshold: cfg?.riskThreshold ?? SPIRAL_RISK_DEFAULTS.defaultRemindThreshold,
     cooldownCalls: cfg?.cooldownCalls ?? SPIRAL_RISK_DEFAULTS.remindCooldownCalls,
   };

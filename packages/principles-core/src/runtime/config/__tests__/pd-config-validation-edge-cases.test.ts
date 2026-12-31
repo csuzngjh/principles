@@ -865,10 +865,10 @@ describe('spiralBrake validation and effective defaults', () => {
     expect(r2.errors.some((e) => e.path === 'spiralBrake.cooldownCalls')).toBe(true);
   });
 
-  it('defaults spiralBrake to shadow mode with threshold 0 and cooldown 5 in effective config', () => {
+  it('defaults spiralBrake to remind mode with threshold 0 and cooldown 5 in effective config', () => {
     const effective = computeEffectivePdConfig(makeValidConfig());
     expect(effective.config.spiralBrake).toEqual({
-      mode: 'shadow',
+      mode: 'remind',
       riskThreshold: 0,
       cooldownCalls: 5,
     });

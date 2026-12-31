@@ -245,7 +245,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
 
   const userSpiralBrake = userConfig.spiralBrake;
   const spiralBrake: NonNullable<PdConfig['spiralBrake']> = {
-    mode: userSpiralBrake?.mode ?? 'shadow',
+    mode: userSpiralBrake?.mode ?? 'remind',
     riskThreshold: userSpiralBrake?.riskThreshold ?? 0,
     cooldownCalls: userSpiralBrake?.cooldownCalls ?? 5,
   };
