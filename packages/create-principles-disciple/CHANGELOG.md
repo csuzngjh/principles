@@ -1,5 +1,35 @@
 # create-principles-disciple
 
+## 1.162.0
+
+### Minor Changes
+
+- 94cf544: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 1: keep authored intent active without a feature toggle, replace the unparsed v1 `<intent_friction>`/`<intent_check>` wrapper with the compact entity-safe `<intent_anchor>` + `<intent_doc>` block, decouple and unify intent injection across OpenClaw (`4000` chars), Codex, and WorkBuddy (`1500` chars per turn), couple authored `stopEscalation` excerpts into the Spiral Risk Brake reminder, add contemporaneous hash-verified R5 intent auditing (`idle_audit_intent_verdicts`), and surface workspace-scoped 7-day telemetry, live injection preview, and atomic optimistic-locked saves in `pd-console`.
+- 29d2662: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 2: add `intentFocusBoost` re-ranking in `local_symbolic` (preserving `relevanceThreshold` and idle-turn silence), dual-channel conversational intent proposals with 4 anti-whiplash guardrails (`intent_proposal_observations` & `intent_proposals` in `trajectory.db`, TTL/FIFO bounds, `source-revocation-sweep` purge), draft-assisted authoring (`POST /api/intent/draft` with consent gate, 429 concurrency guard, and deterministic fallback), 3-card primary + 2-card collapsed editor hierarchy, version rollback, pairwise 7-day Slow-Layer cooldown friction, and governed assessment of intent drift for hard-rule suitability (`POST /api/intent/escalate-rulehost` + Today page surface).
+  
+  Review repair: reuse canonical pending-Pain writes and projections, preserve source authorization when drafting, and do not persist transient host input as Owner intent.
+  
+  The Owner may request a hard-rule assessment, view its actual diagnosis outcome in the evidence chain, and only mechanically supported rule recommendations can continue to the existing approval process.
+- 87518a1: Enable OpenClaw dual-slot `appendContext` per-turn principle injection by default (`contextInjection.dualSlotAppendContext: 'on'`), keeping `alwaysOn` principles in `prependSystemContext` for KV-cache prefix stability while routing dynamic principles to `appendContext` under 4-slot `SIZE GUARD` budget control.
+
+### Patch Changes
+
+- 5fec1e8: Distinguish Codex plugin hook review records from the global feature switch and guide users to verify live hook execution.
+- 9cd86fe: Recognize the probed Codex CLI 0.180.0 transcript format without extending the supported version range.
+- 734305a: 修复控制台把未登记、未初始化的宿主默认候选位置误计入已连接工作区的问题。保留服务发现诊断以及实际已登记工作区的故障提示，不改变宿主归属判定、读取与写入边界。
+- 441b369: 修复诊断父任务恢复后已耗尽额度的失败子环节仍无法运行的问题；控制台与 CLI 原子恢复失败环节，保留已成功环节及产物。
+- 41af13b: Add a model from an existing LLM connection without re-entering its provider, endpoint or API key.
+- 21d5896: Tell the host to omit principle self-reports when the requested reply has an exact or restricted format.
+- 3832b66: 控制中心可为默认运行模型选择最多三个有序备用模型。仅在已授权默认绑定的模型不可用时且没有可用语义结果时切换；不重放已经提交的任务，不改变独立绑定或研究调用的授权。
+- 1e3e9f4: 修复 Codex 首次停止前的会话补采、桌面消息识别和 WorkBuddy 用户证据过早过期，收紧纠正匹配与 Reviewer 输出校验并提供脱敏错误定位。
+- 3dc9c63: Choose one adaptive decision model in Console Settings for all three hosts. Workspace timing, activation policy, and context consent stay local.
+- 68c706f: 接入 OpenClaw agent_end 的原生 runId 到既有正向观察结束边界。仅记录候选结束证据，不从缺失或冲突的身份猜测，不宣称没有痛苦信号，不回填旧数据。
+- 029f64a: 诊断 Stage A 由程序为实际输入的对话证据提供可直接引用的标识，取消模型侧重复上下文，保持严格证据绑定和原有事实摘要口径。
+- 1933f41: Recover a genuine current WebChat instruction for OpenClaw adaptive decisions when the native inbound message and prompt run identities match. Preserve native/local-only selection when that linkage is absent.
+- 8dff84e: Keep WorkBuddy internal continuations and prompts without verified current-user origin out of remote Adaptive scoring while preserving Native prompt assembly.
+- c4b9375: Withhold zero-overlap situational principles on WorkBuddy when selection is enabled without a configured scorer. Preserve explicit selectors and always-on pins.
+- 2124735: Bind WorkBuddy CLI reviewed user messages to their native conversation request when session and request identities agree.
+
 ## 1.161.7
 
 ### Patch Changes

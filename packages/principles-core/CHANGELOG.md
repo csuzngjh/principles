@@ -1,5 +1,27 @@
 # Changelog
 
+## 14.9.0
+
+### Minor Changes
+
+- 94cf544: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 1: keep authored intent active without a feature toggle, replace the unparsed v1 `<intent_friction>`/`<intent_check>` wrapper with the compact entity-safe `<intent_anchor>` + `<intent_doc>` block, decouple and unify intent injection across OpenClaw (`4000` chars), Codex, and WorkBuddy (`1500` chars per turn), couple authored `stopEscalation` excerpts into the Spiral Risk Brake reminder, add contemporaneous hash-verified R5 intent auditing (`idle_audit_intent_verdicts`), and surface workspace-scoped 7-day telemetry, live injection preview, and atomic optimistic-locked saves in `pd-console`.
+- 87518a1: Enable OpenClaw dual-slot `appendContext` per-turn principle injection by default (`contextInjection.dualSlotAppendContext: 'on'`), keeping `alwaysOn` principles in `prependSystemContext` for KV-cache prefix stability while routing dynamic principles to `appendContext` under 4-slot `SIZE GUARD` budget control.
+- 3e9210a: Implement the non-blocking 43% tool-failure spiral risk brake (`SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2`): add pure `computeSessionSpiralRisk` and `SPIRAL_RISK_DEFAULTS`, bump `FACT_CATALOG_VERSION` to 4 with `session.failRate15` and `session.spiralRiskScore`, add closed-world `spiralBrake` config (`off` | `shadow` | `remind`, default `shadow`), and wire `spiral-brake-evaluator` into the production policy gate with cross-process ledger cooldown, replay dedup, and activity-read caching.
+- 8babe4e: Implement SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 2 (multi-candidate Occam's Razor Pareto frontier selection in `PolicyRefinerRunner` and implicit weak positive/negative sample derivation for cold-start refinement) and Phase 3 (zero-network `local_symbolic` principle scorer driven by offline PySR JSON parameters and `idle_audit_principle_verdicts` adoption/ignore stats).
+
+### Patch Changes
+
+- 441b369: 修复诊断父任务恢复后已耗尽额度的失败子环节仍无法运行的问题；控制台与 CLI 原子恢复失败环节，保留已成功环节及产物。
+- 21d5896: Tell the host to omit principle self-reports when the requested reply has an exact or restricted format.
+- 29d2662: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 2: add `intentFocusBoost` re-ranking in `local_symbolic` (preserving `relevanceThreshold` and idle-turn silence), dual-channel conversational intent proposals with 4 anti-whiplash guardrails (`intent_proposal_observations` & `intent_proposals` in `trajectory.db`, TTL/FIFO bounds, `source-revocation-sweep` purge), draft-assisted authoring (`POST /api/intent/draft` with consent gate, 429 concurrency guard, and deterministic fallback), 3-card primary + 2-card collapsed editor hierarchy, version rollback, pairwise 7-day Slow-Layer cooldown friction, and governed assessment of intent drift for hard-rule suitability (`POST /api/intent/escalate-rulehost` + Today page surface).
+  
+  Review repair: reuse canonical pending-Pain writes and projections, preserve source authorization when drafting, and do not persist transient host input as Owner intent.
+  
+  The Owner may request a hard-rule assessment, view its actual diagnosis outcome in the evidence chain, and only mechanically supported rule recommendations can continue to the existing approval process.
+- 3832b66: 控制中心可为默认运行模型选择最多三个有序备用模型。仅在已授权默认绑定的模型不可用时且没有可用语义结果时切换；不重放已经提交的任务，不改变独立绑定或研究调用的授权。
+- 1e3e9f4: 修复 Codex 首次停止前的会话补采、桌面消息识别和 WorkBuddy 用户证据过早过期，收紧纠正匹配与 Reviewer 输出校验并提供脱敏错误定位。
+- 029f64a: 诊断 Stage A 由程序为实际输入的对话证据提供可直接引用的标识，取消模型侧重复上下文，保持严格证据绑定和原有事实摘要口径。
+
 ## 14.8.0
 
 ### Minor Changes

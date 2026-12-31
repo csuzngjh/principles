@@ -1,5 +1,30 @@
 # @principles/codex-adapter
 
+## 0.20.0
+
+### Minor Changes
+
+- 94cf544: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 1: keep authored intent active without a feature toggle, replace the unparsed v1 `<intent_friction>`/`<intent_check>` wrapper with the compact entity-safe `<intent_anchor>` + `<intent_doc>` block, decouple and unify intent injection across OpenClaw (`4000` chars), Codex, and WorkBuddy (`1500` chars per turn), couple authored `stopEscalation` excerpts into the Spiral Risk Brake reminder, add contemporaneous hash-verified R5 intent auditing (`idle_audit_intent_verdicts`), and surface workspace-scoped 7-day telemetry, live injection preview, and atomic optimistic-locked saves in `pd-console`.
+
+### Patch Changes
+
+- 9cd86fe: Recognize the probed Codex CLI 0.180.0 transcript format without extending the supported version range.
+- 1e3e9f4: 修复 Codex 首次停止前的会话补采、桌面消息识别和 WorkBuddy 用户证据过早过期，收紧纠正匹配与 Reviewer 输出校验并提供脱敏错误定位。
+- Updated dependencies [441b369]
+- Updated dependencies [21d5896]
+- Updated dependencies [94cf544]
+- Updated dependencies [29d2662]
+- Updated dependencies [3832b66]
+- Updated dependencies [1e3e9f4]
+- Updated dependencies [3dc9c63]
+- Updated dependencies [87518a1]
+- Updated dependencies [3e9210a]
+- Updated dependencies [029f64a]
+- Updated dependencies [8babe4e]
+- Updated dependencies [c4b9375]
+  - @principles/core@14.9.0
+  - @principles/host-runtime@6.10.0
+
 ## 0.19.2
 
 ### Patch Changes

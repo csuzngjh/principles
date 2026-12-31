@@ -1,5 +1,24 @@
 # principles-disciple
 
+## 8.5.0
+
+### Minor Changes
+
+- 94cf544: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 1: keep authored intent active without a feature toggle, replace the unparsed v1 `<intent_friction>`/`<intent_check>` wrapper with the compact entity-safe `<intent_anchor>` + `<intent_doc>` block, decouple and unify intent injection across OpenClaw (`4000` chars), Codex, and WorkBuddy (`1500` chars per turn), couple authored `stopEscalation` excerpts into the Spiral Risk Brake reminder, add contemporaneous hash-verified R5 intent auditing (`idle_audit_intent_verdicts`), and surface workspace-scoped 7-day telemetry, live injection preview, and atomic optimistic-locked saves in `pd-console`.
+- 29d2662: Implement SPEC-PD-INTENT-ACTIVATION-V2-001 Phase 2: add `intentFocusBoost` re-ranking in `local_symbolic` (preserving `relevanceThreshold` and idle-turn silence), dual-channel conversational intent proposals with 4 anti-whiplash guardrails (`intent_proposal_observations` & `intent_proposals` in `trajectory.db`, TTL/FIFO bounds, `source-revocation-sweep` purge), draft-assisted authoring (`POST /api/intent/draft` with consent gate, 429 concurrency guard, and deterministic fallback), 3-card primary + 2-card collapsed editor hierarchy, version rollback, pairwise 7-day Slow-Layer cooldown friction, and governed assessment of intent drift for hard-rule suitability (`POST /api/intent/escalate-rulehost` + Today page surface).
+  
+  Review repair: reuse canonical pending-Pain writes and projections, preserve source authorization when drafting, and do not persist transient host input as Owner intent.
+  
+  The Owner may request a hard-rule assessment, view its actual diagnosis outcome in the evidence chain, and only mechanically supported rule recommendations can continue to the existing approval process.
+- 87518a1: Enable OpenClaw dual-slot `appendContext` per-turn principle injection by default (`contextInjection.dualSlotAppendContext: 'on'`), keeping `alwaysOn` principles in `prependSystemContext` for KV-cache prefix stability while routing dynamic principles to `appendContext` under 4-slot `SIZE GUARD` budget control.
+
+### Patch Changes
+
+- 68c706f: 接入 OpenClaw agent_end 的原生 runId 到既有正向观察结束边界。仅记录候选结束证据，不从缺失或冲突的身份猜测，不宣称没有痛苦信号，不回填旧数据。
+- 029f64a: 诊断 Stage A 由程序为实际输入的对话证据提供可直接引用的标识，取消模型侧重复上下文，保持严格证据绑定和原有事实摘要口径。
+- 8babe4e: Implement SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 2 (multi-candidate Occam's Razor Pareto frontier selection in `PolicyRefinerRunner` and implicit weak positive/negative sample derivation for cold-start refinement) and Phase 3 (zero-network `local_symbolic` principle scorer driven by offline PySR JSON parameters and `idle_audit_principle_verdicts` adoption/ignore stats).
+- 1933f41: Recover a genuine current WebChat instruction for OpenClaw adaptive decisions when the native inbound message and prompt run identities match. Preserve native/local-only selection when that linkage is absent.
+
 ## 8.4.2
 
 ### Patch Changes
