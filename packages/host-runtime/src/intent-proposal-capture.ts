@@ -340,7 +340,7 @@ export function captureExplicitOwnerIntentProposal(input: {
       if (existing && typeof existing.proposal_id === 'string') {
         conn.prepare(
           `UPDATE intent_proposals
-           SET proposed_text = ?, conflicts_with_existing = ?, existing_excerpt = ?
+           SET trigger_kind = 'explicit_command', proposed_text = ?, conflicts_with_existing = ?, existing_excerpt = ?
            WHERE proposal_id = ?`,
         ).run(
           parsed.text,

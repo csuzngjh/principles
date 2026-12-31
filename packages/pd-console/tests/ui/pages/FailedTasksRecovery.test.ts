@@ -83,7 +83,7 @@ describe('FailedTasksPage recovery (Governance Recovery Actions v1)', () => {
     expect(pageSource).toContain('isAttemptBudgetExhausted');
     // The handler forwards the force flag into the API call (for the row's own
     // task, in the workspace that holds it)
-    expect(pageSource).toContain('recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source })');
+    expect(pageSource).toContain('recoverFailedTask(target.taskId, undefined, { force: recoverExhausted || recoverDiagnosisFamily, target: target.source })');
     // The dialog surfaces the exhaustion warning and the force action label
     expect(pageSource).toContain('recoverExhaustedWarning');
     expect(pageSource).toContain('recoverConfirmForceButton');
@@ -105,6 +105,7 @@ describe('FailedTasksPage recovery (Governance Recovery Actions v1)', () => {
       'recoverConfirmActionDesc',
       'recoverConfirmImpactLabel',
       'recoverConfirmImpactDesc',
+      'recoverDiagnosisImpactDesc',
       'recoverConfirmAttempts',
       'recoverExhaustedWarning',
       'recoverConfirmForceButton',

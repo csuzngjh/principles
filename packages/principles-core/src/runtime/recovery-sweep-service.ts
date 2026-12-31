@@ -2,7 +2,7 @@ import { createRuntimeStateHandle } from './runtime-state-handle.js';
 import type { RuntimeStateHandle } from './runtime-state-handle.js';
 import type { RecoveryResult } from './store/lifecycle/recovery-sweep.js';
 import type { TaskRecord } from './task-status.js';
-import type { TaskStoreUpdatePatch } from './store/task/task-store.js';
+import { buildFailedRecoveryPatch } from './store/task/sqlite-family-reopen.js';
 import { PDRuntimeError } from './error-categories.js';
 import { isRunnerKind } from './internalization/peer-runner-contracts.js';
 import { hydratePITaskRecord, mergePITaskMetadata, createPITaskDiagnosticJson, FAILED_TASK_RECOVERY_RETENTION } from './internalization/pitask-metadata.js';
@@ -203,39 +203,6 @@ function hasActiveLease(task: TaskRecord): { active: true; owner: string; expire
   const expiryMs = new Date(expiresAt).getTime();
   if (Number.isNaN(expiryMs) || expiryMs <= Date.now()) return { active: false };
   return { active: true, owner, expiresAt };
-}
-
-/**
- * ONE patch builder for the failed→pending reset — the legacy batch path and
- * the strict single-task path share this so the mutation content has exactly
- * one authority (P4). Budget semantics: exhausted + reset → maxAttempts =
- * max(maxAttempts, attemptCount) + 3, attemptCount 0; otherwise maxAttempts
- * unchanged, attemptCount 0. lastError / lease / resultRef cleared; runs,
- * artifacts are NEVER touched. The strict path additionally injects the
- * durable audit fact via `diagnosticJson` (P1-03) — the batch path keeps the
- * metadata payload untouched.
- */
-function buildFailedRecoveryPatch(
-  task: TaskRecord,
-  resetBudget: boolean,
-): { isExhausted: boolean; newMaxAttempts: number; patch: TaskStoreUpdatePatch } {
-  const isExhausted = task.attemptCount >= task.maxAttempts;
-  const newMaxAttempts = isExhausted && resetBudget
-    ? Math.max(task.maxAttempts, task.attemptCount) + 3
-    : task.maxAttempts;
-  return {
-    isExhausted,
-    newMaxAttempts,
-    patch: {
-      status: 'pending',
-      attemptCount: 0,
-      maxAttempts: newMaxAttempts,
-      lastError: null,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      resultRef: null,
-    },
-  };
 }
 
 /**
@@ -498,6 +465,16 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
   }
 
   async recoverFailedTask(taskId: string, force = false): Promise<FailedTaskRecoveryResult | null> {
+    const task = await this.stateManager.getTask(taskId);
+    if (!task) return null;
+    if (task.taskKind === 'diagnostician') {
+      // Route by immutable task kind, not a status that may change on the next read.
+      // The family operation rechecks failed status under its write lock.
+      if (task.status !== 'failed') return null;
+      const family = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force);
+      const parent = family.find(member => member.taskId === taskId);
+      return parent ? { ...parent, forceApplied: family.some(member => member.forceApplied) } : null;
+    }
     return recoverFailedTask(this.stateManager, taskId, force);
   }
 

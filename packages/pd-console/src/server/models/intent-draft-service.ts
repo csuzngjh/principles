@@ -168,39 +168,8 @@ function readRecentPainsForDraft(args: {
     }
   }
 
-  if (labels.length < DRAFT_MAX_PAINS) {
-    const stateDbPath = resolveStateDbPath(workspaceDir);
-    if (fs.existsSync(stateDbPath)) {
-      let db: ReturnType<typeof openSqliteDatabase> | undefined;
-      try {
-        db = openSqliteDatabase(stateDbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
-        const hasDiagnoses = db
-          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pain_diagnoses'")
-          .get();
-        if (hasDiagnoses) {
-          const remaining = DRAFT_MAX_PAINS - labels.length;
-          const rows: unknown[] = db.prepare(`
-            SELECT root_cause
-            FROM pain_diagnoses
-            WHERE created_at >= ?
-            ORDER BY created_at DESC
-            LIMIT ?
-          `).all(cutoffIso, remaining);
-          for (const raw of rows) {
-            if (!isRecord(raw)) continue;
-            const rootCause = raw.root_cause;
-            if (typeof rootCause === 'string' && rootCause.trim().length > 0) {
-              labels.push(rootCause.trim().slice(0, 140));
-            }
-          }
-        }
-      } catch (err) {
-        console.warn(`[IntentDraftService] failed to read pain_diagnoses for draft: ${String(err).slice(0, 200)}`);
-      } finally {
-        safeCloseSqliteDatabase(db);
-      }
-    }
-  }
+  // pain_diagnoses has no authoritative host_kind. Never supplement a
+  // consent-filtered set with root_cause text of unknown or revoked origin.
 
   return labels;
 }

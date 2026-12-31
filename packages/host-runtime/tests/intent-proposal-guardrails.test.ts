@@ -231,6 +231,39 @@ describe('intent-proposal-capture & anti-whiplash guardrails (§5.2)', () => {
     }
   });
 
+  it('preserves an explicit Owner command that confirms a previously repeated proposal', async () => {
+    const dbPath = resolveTrajectoryDbPath(tmpDir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    const statement = 'Focus on verified delivery';
+    try {
+      ensureIntentProposalSchema(db);
+      for (const sessionId of ['first', 'second']) {
+        recordImplicitIntentObservation({
+          db, workspaceDir: tmpDir, hostKind: 'openclaw', sessionId,
+          sectionKey: 'currentStrategicFocus', normalizedStatement: statement,
+          now: new Date(),
+        });
+      }
+    } finally { db.close(); }
+    const before = listPendingIntentProposals(tmpDir, 'zh-CN');
+    expect(before).toHaveLength(1);
+    expect(before[0]?.triggerKind).toBe('repeated_sessions');
+    const explicit = captureExplicitOwnerIntentProposal({
+      workspaceDir: tmpDir, hostKind: 'codex', sessionId: 'owner',
+      userPrompt: 'PD intent: ' + statement,
+    });
+    expect(explicit.proposalId).toBe(before[0]?.proposalId);
+    expect(listPendingIntentProposals(tmpDir, 'zh-CN')[0]?.triggerKind).toBe('explicit_command');
+    recordConversationIngestionConsent(tmpDir, 'openclaw', {
+      decision: 'revoked', decidedVia: 'pd_console', disclosureVersion: 'oc-v1',
+    });
+    await runSourceRevocationSweep({ workspaceDir: tmpDir, apply: true });
+    expect(listPendingIntentProposals(tmpDir, 'zh-CN')).toMatchObject([
+      { proposalId: explicit.proposalId, triggerKind: 'explicit_command', proposedText: statement },
+    ]);
+  });
+
   it('purges revoked host observations & unresolved repeated proposals while preserving explicit & applied rows', async () => {
     const dbPath = resolveTrajectoryDbPath(tmpDir);
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });

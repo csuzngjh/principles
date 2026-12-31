@@ -12,7 +12,7 @@
  * Owner-governance problem. It may not invent evidence provenance.
  */
 
-import type { DiagnosticianContextPayload } from '../context-payload.js';
+import type { DiagnosticianContextPayload, HistoryQueryEntry } from '../context-payload.js';
 
 const OWNER_CORRECTION_REF = 'owner_correction';
 
@@ -24,6 +24,30 @@ function addTrustedRef(target: Set<string>, value: unknown): void {
   // able to smuggle it in through an evidence entry named "owner_correction".
   if (ref.length === 0 || ref === OWNER_CORRECTION_REF) return;
   target.add(ref);
+}
+
+/** Canonical citation identifiers for the exact rendered rows. Ambiguous
+ * role/timestamp pairs receive no implicit citation (explicit evidence
+ * elsewhere in the input is still independently admissible).
+ */
+export function conversationEvidenceRefs(
+  entries: readonly HistoryQueryEntry[],
+): (string | undefined)[] {
+  const refs = entries.map((entry) => {
+    const ts = typeof entry.ts === 'string' ? entry.ts.trim() : '';
+    if (ts.length === 0) return undefined;
+    switch (entry.role) {
+      case 'user': return `owner_message:${ts}`;
+      case 'assistant': return `agent_turn:${ts}`;
+      // Failure provenance requires a separate witness; never infer it here.
+      case 'tool': return `tool_call:${ts}`;
+      case 'system': return `system_event:${ts}`;
+      default: return undefined;
+    }
+  });
+  const counts = new Map<string, number>();
+  for (const ref of refs) if (ref !== undefined) counts.set(ref, (counts.get(ref) ?? 0) + 1);
+  return refs.map((ref) => ref !== undefined && counts.get(ref) === 1 ? ref : undefined);
 }
 
 /**
@@ -60,31 +84,8 @@ export function collectTrustedEvidenceRefs(
     }
   }
 
-  // Conversation entries have no sourceRef field of their own, so the prompt
-  // allows citing their timestamp. Accept only the role/timestamp combinations
-  // that actually exist in this context window.
-  for (const entry of payload.conversationWindow ?? []) {
-    const ts = typeof entry.ts === 'string' ? entry.ts.trim() : '';
-    if (ts.length === 0) continue;
-    switch (entry.role) {
-      case 'user':
-        trusted.add(`owner_message:${ts}`);
-        break;
-      case 'assistant':
-        trusted.add(`agent_turn:${ts}`);
-        break;
-      case 'tool':
-        // Neutral alias only. `tool_call_failure:*` is a claim that needs a
-        // failure witness; when the pain evidence carries one it is already in
-        // sourceRefs. Do not synthesize that label for an arbitrary tool entry.
-        trusted.add(`tool_call:${ts}`);
-        break;
-      case 'system':
-        trusted.add(`system_event:${ts}`);
-        break;
-      default:
-        break;
-    }
+  for (const ref of conversationEvidenceRefs(payload.conversationWindow ?? [])) {
+    addTrustedRef(trusted, ref);
   }
 
   return trusted;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createRecoverySweepService } from '../recovery-sweep-service.js';
+import { createRecoverySweepService, recoverFailedTask } from '../recovery-sweep-service.js';
 import type { TaskRecord } from '../task-status.js';
 
 const mockDetectExpiredLeases = vi.fn();
@@ -9,6 +9,7 @@ const mockInitialize = vi.fn();
 const mockAssertInitialized = vi.fn();
 const mockListTasks = vi.fn();
 const mockGetTask = vi.fn();
+const mockRecoverFailedDiagnosticianFamilyAtomic = vi.fn();
 const mockUpdateTask = vi.fn();
 const mockUpdateTaskIfDiagnosticJsonUnchanged = vi.fn();
 
@@ -22,6 +23,7 @@ vi.mock('../store/runtime-state-manager.js', () => ({
     this.isInitialized = true;
     this.listTasks = mockListTasks;
     this.getTask = mockGetTask;
+    this.recoverFailedDiagnosticianFamilyAtomic = mockRecoverFailedDiagnosticianFamilyAtomic;
     this.updateTask = mockUpdateTask;
     this.updateTaskIfDiagnosticJsonUnchanged = mockUpdateTaskIfDiagnosticJsonUnchanged;
   }),
@@ -202,7 +204,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
     mockAssertInitialized.mockReturnValue(undefined);
   });
 
-  it('resets a failed diagnostician task to pending with lease/attempts/result cleared (CAS-guarded, PRI-990)', async () => {
+  it('single-row primitive resets a failed task with lease/attempts/result cleared (CAS-guarded, PRI-990)', async () => {
     mockGetTask.mockResolvedValue(makeTask({
       taskId: 'diag-parent',
       taskKind: 'diagnostician',
@@ -220,8 +222,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
       patch: Partial<TaskRecord>,
     ) => makeTask({ taskId, taskKind: 'diagnostician', ...patch }));
 
-    const handle = await createRecoverySweepService({ workspaceDir: '/tmp/test-ws' });
-    const result = await handle.service.recoverFailedTask('diag-parent');
+    const result = await recoverFailedTask({ getTask: mockGetTask, updateTaskIfDiagnosticJsonUnchanged: mockUpdateTaskIfDiagnosticJsonUnchanged }, 'diag-parent');
 
     expect(mockUpdateTaskIfDiagnosticJsonUnchanged).toHaveBeenCalledWith(
       'diag-parent',
@@ -264,10 +265,21 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
       maxAttempts: 3,
     }));
 
-    const handle = await createRecoverySweepService({ workspaceDir: '/tmp/test-ws' });
-    await expect(handle.service.recoverFailedTask('diag-exhausted'))
+    await expect(recoverFailedTask({ getTask: mockGetTask, updateTaskIfDiagnosticJsonUnchanged: mockUpdateTaskIfDiagnosticJsonUnchanged }, 'diag-exhausted'))
       .rejects.toThrow(/exhausted max attempts/);
     expect(mockUpdateTask).not.toHaveBeenCalled();
+  });
+
+  it('routes a failed diagnosis parent through the atomic family action and reports child budget extension', async () => {
+    mockGetTask.mockResolvedValue(makeTask({ taskId: 'diag-parent', taskKind: 'diagnostician' }));
+    mockRecoverFailedDiagnosticianFamilyAtomic.mockResolvedValue([
+      { taskId: 'diag-parent', previousStatus: 'failed', newStatus: 'pending', attemptCount: 0, maxAttempts: 3, forceApplied: false },
+      { taskId: 'diag_router-diag-parent', previousStatus: 'failed', newStatus: 'pending', attemptCount: 0, maxAttempts: 6, forceApplied: true },
+    ]);
+    const handle = await createRecoverySweepService({ workspaceDir: '/tmp/test-ws' });
+    expect(await handle.service.recoverFailedTask('diag-parent', true)).toMatchObject({ taskId: 'diag-parent', newStatus: 'pending', forceApplied: true });
+    expect(mockRecoverFailedDiagnosticianFamilyAtomic).toHaveBeenCalledExactlyOnceWith('diag-parent', true);
+    expect(mockUpdateTaskIfDiagnosticJsonUnchanged).not.toHaveBeenCalled();
   });
 
   it('returns null for a task that is not failed', async () => {

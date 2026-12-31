@@ -351,7 +351,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1984,
+      "count": 1985,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2193,6 +2193,7 @@
         "pdProviderCredentials",
         "pendingOwnerDecision",
         "persistPainDiagnosis",
+        "persistPendingPainSignal",
         "piTaskBelongsToCandidates",
         "pickDiagnosticianCandidate",
         "planExistingSuccessorTransition",

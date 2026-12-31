@@ -18,7 +18,8 @@ import {
   type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { captureExplicitOwnerIntentProposal } from '@principles/host-runtime';
+import { captureExplicitOwnerIntentProposal, recordConversationIngestionConsent } from '@principles/host-runtime';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime/trajectory-schema';
 import { IntentPageModel } from '../src/server/models/IntentPageModel.js';
 import { disposeIntentModels, handleIntentRoute } from '../src/server/routes/intent.js';
 
@@ -130,6 +131,50 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     expect(llmDraft.source).toBe('llm');
     expect(llmDraft.sections?.nonNegotiables).toBe('Always verify tests');
     expect(fs.existsSync(intentPath)).toBe(false);
+  });
+
+  it('never sends unattributed diagnosis fallback or a revoked host to the draft adapter', async () => {
+    const manager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: true });
+    await manager.initialize();
+    await manager.close();
+    const now = new Date().toISOString();
+    for (const [host, decision] of [['codex', 'granted'], ['openclaw', 'revoked']] as const) {
+      expect(recordConversationIngestionConsent(tmpDir, host, {
+        decision, decidedAt: now, decidedVia: 'install_default', disclosureVersion: 'fixture-v1',
+      }).ok).toBe(true);
+    }
+    const traj = new Database(resolveTrajectoryDbPath(tmpDir));
+    try {
+      applyTrajectorySchemaBase(traj);
+      const insert = traj.prepare('INSERT INTO pain_events(session_id,source,score,reason,host_kind,created_at) VALUES (?,?,?,?,?,?)');
+      insert.run('cx', 'manual', 90, 'ALLOWED_CODEX_PAIN_SENTINEL', 'codex', now);
+      insert.run('oc', 'manual', 90, 'REVOKED_OPENCLAW_PAIN_SENTINEL', 'openclaw', now);
+    } finally { traj.close(); }
+    const state = new Database(resolveStateDbPath(tmpDir));
+    try {
+      state.prepare('INSERT INTO pain_diagnoses(id,pain_id,task_id,diagnosis_id,category,root_cause,created_at) VALUES (?,?,?,?,?,?,?)')
+        .run('d-1','oc-pain','oc-task','oc-diag','Design','UNBOUND_REVOKED_DIAGNOSIS_SENTINEL',now);
+    } finally { state.close(); }
+
+    let actualInput = '';
+    const result = await new IntentPageModel(tmpDir).generateDraft('en', 30, {
+      adapter: {
+        startRun: async (req) => {
+          actualInput = JSON.stringify(req.inputPayload);
+          return { runId: 'r1', runtimeKind: 'test-double', startedAt: now };
+        },
+        pollRun: async () => ({ runId: 'r1', status: 'succeeded' }),
+        fetchOutput: async () => ({ payload: {
+          why: 'w', desiredOutcome: 'd', nonNegotiables: 'n',
+          stopEscalation: 's', currentStrategicFocus: 'f',
+        } }),
+      },
+    });
+    expect(result.source).toBe('llm');
+    expect(result.usedPainSummaryCount).toBe(1);
+    expect(actualInput).toContain('ALLOWED_CODEX_PAIN_SENTINEL');
+    expect(actualInput).not.toContain('REVOKED_OPENCLAW_PAIN_SENTINEL');
+    expect(actualInput).not.toContain('UNBOUND_REVOKED_DIAGNOSIS_SENTINEL');
   });
 
   it('returns 429 draft_in_flight for concurrent draft requests on the same workspace', async () => {
@@ -458,6 +503,10 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
   });
 
   it('honors body.lang=zh-CN even when query string is ?lang=en and retries failed escalation tasks', async () => {
+    const trajectoryPath = resolveTrajectoryDbPath(tmpDir);
+    fs.mkdirSync(path.dirname(trajectoryPath), { recursive: true });
+    const trajectory = new Database(trajectoryPath);
+    try { applyTrajectorySchemaBase(trajectory); } finally { trajectory.close(); }
     const model = new IntentPageModel(tmpDir);
     await model.saveContent(DOC_V1, 'zh-CN');
     const zhPath = path.join(tmpDir, '.principles', 'INTENT.zh-CN.md');
@@ -510,6 +559,13 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     });
     expect(retryEsc.enqueued).toBe(true);
     expect(retryEsc.taskId).not.toBe(firstEsc.taskId);
+    const readback = new Database(resolveTrajectoryDbPath(tmpDir), { readonly: true });
+    try {
+      const projected = readback.prepare('SELECT canonical_pain_id,runtime_task_id,source,host_kind FROM pain_events WHERE canonical_pain_id LIKE ?')
+        .all('intent_rulehost:%');
+      expect(projected).toHaveLength(1);
+      expect(projected[0]).toMatchObject({ runtime_task_id: retryEsc.taskId, source: 'manual', host_kind: null });
+    } finally { readback.close(); }
   });
 
   it('escalated RuleHost task is picked by pickDiagnosticianCandidate and succeeds through PainSignalBridge.executePendingDiagnosis', async () => {

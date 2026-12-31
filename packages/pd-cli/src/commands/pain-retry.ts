@@ -25,7 +25,6 @@ import {
   PrincipleTreeLedgerAdapter,
   SqliteDeadLetterStore,
   PainSignalBridge,
-  recoverFailedTask,
   persistPainDiagnosis,
   createBridgeTelemetryEventEmitter,
   createReuseRecommendationHook,
@@ -895,22 +894,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
     }
 
     // PRI-934: a failed parent task can never re-acquire a lease —
-    // DefaultLeaseManager accepts pending/retry_wait only — so retry died with
-    // lease_conflict before doing anything. Recover the whole diagnostician
-    // family (parent + the three split-pipeline stages) through the single
-    // recovery authority (recoverFailedTask, shared with the sweep service)
-    // BEFORE running. force=true is honest here: an explicit
-    // `pd pain retry --pain-id` IS the operator's recovery decision, and the
-    // stage tasks are typically budget-exhausted (recoverFailedTask would
-    // otherwise throw input_invalid mid-family and leave a half-recovered
-    // pipeline). Non-failed family members return null and are untouched
-    // (cli-5-failure-no-mutation) — which is why the gate also accepts a
-    // retry_wait PARENT: the parent itself can acquire a lease, but budget-
-    // exhausted stage tasks stuck in failed still dead-end the split runner
-    // with lease_conflict, and recoverFailedTask resets only the failed
-    // stages while no-op'ing the retry_wait parent. needs_human_review /
-    // live-lease states are deliberately NOT reset — the lease_conflict
-    // nextAction below routes those to `pd runtime recovery`.
+    // Reset only failed family members atomically; succeeded stages remain authoritative.
     const recoveredTasks: { taskId: string; forceApplied: boolean }[] = [];
     // CR-06 (review S2): the authorized reopen runs HERE — after every pure
     // validation (params/confirm/runtime/config/capability) has passed. The
@@ -961,18 +945,8 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       task = await stateManager.getTask(taskId);
       console.error(`[PD] owner statement attached to ${taskId}; authorized recovery re-opened the diagnosis family atomically`);
     } else if (task && (task.status === 'failed' || task.status === 'retry_wait')) {
-      const diagFamily = [
-        taskId,
-        `diag_rootcause-${taskId}`,
-        `diag_distiller-${taskId}`,
-        `diag_router-${taskId}`,
-      ];
-      for (const familyTaskId of diagFamily) {
-        const recovered = await recoverFailedTask(stateManager, familyTaskId, true);
-        // PRI-936: forceApplied must survive to the operator — a silent
-        // budget extension is observable grace, not a hidden mutation (rc-9).
-        if (recovered) recoveredTasks.push({ taskId: recovered.taskId, forceApplied: recovered.forceApplied });
-      }
+      const family = await stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, true, true);
+      recoveredTasks.push(...family.map(({ taskId: recoveredId, forceApplied }) => ({ taskId: recoveredId, forceApplied })));
     }
 
     // Neutral by design: the extension size is core-owned and attemptCount-

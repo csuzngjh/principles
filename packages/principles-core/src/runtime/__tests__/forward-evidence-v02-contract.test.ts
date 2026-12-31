@@ -267,12 +267,13 @@ describe('forward evidence v0.2 contracts (S1)', () => {
       contextHash: 'h1',
       contextRefs: ['ref-1'],
       painPayload: {
+        sourceRefs: ['ref-1', 'ref-2'],
         ambiguityNotes: ['trigger_boundary_excluded:2 turns'],
         triggerBoundaryAnchor: anchor,
         diagnosisTarget: { triggerBoundaryAnchor: anchor },
       },
     };
-    const message = JSON.stringify({ sourceRefs: ['ref-1'], context: { sourceRefs: ['ref-2'] }, prompt: 'diagnose' });
+    const message = JSON.stringify({ sourceRefs: ['ref-1', 'ref-2'], prompt: 'diagnose' });
     (runner as unknown as { invocations: WeakMap<object, unknown> }).invocations.set(ctx, { message, payload: ctx.painPayload, truncationWarnings: [] });
     const payloadStr = (runner as unknown as { getInvocationInputPayload(c: unknown): string | undefined }).getInvocationInputPayload(ctx);
     expect(payloadStr).toBeDefined();

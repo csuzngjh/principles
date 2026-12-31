@@ -3870,6 +3870,7 @@
       "recoverConfirmActionLabel": "恢复动作",
       "recoverConfirmActionDesc": "重置任务并允许运行时重新执行",
       "recoverConfirmImpactLabel": "影响",
+      "recoverDiagnosisImpactDesc": "只重试失败的诊断环节，保留已完成环节及其产物。重试额度用尽的失败环节增加 3 次机会。",
       "recoverConfirmImpactDesc": "既有产物将被保留，并将创建一次新的执行尝试。",
       "recoverConfirmAttempts": "已用重试次数",
       "recoverExhaustedWarning": "此任务已用完全部重试次数（{{attempt}}/{{max}}），普通恢复将被拒绝。",

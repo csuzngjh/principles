@@ -2,12 +2,12 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-  CandidateIntakeService,
-  PainSignalBridge,
-  PrincipleTreeLedgerAdapter,
   RuntimeStateManager,
   evaluatePainIngress,
   isRecord,
+  persistPendingPainSignal,
+  recordPainSignalObservability,
+  type PainDetectedData,
   type IntentDocSections,
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -30,6 +30,7 @@ export interface IntentEscalateRulehostResult {
   taskId?: string;
   reason?: string;
   nextAction?: string;
+  observabilityWarnings?: string[];
 }
 
 function taskExistsForEscalation(workspaceDir: string, idemKey: string): string | null {
@@ -72,41 +73,6 @@ function taskExistsForEscalation(workspaceDir: string, idemKey: string): string 
   } catch (err) {
     console.warn(`[IntentEscalationService] failed to check existing escalation task: ${String(err).slice(0, 200)}`);
     return null;
-  } finally {
-    safeCloseSqliteDatabase(db);
-  }
-}
-
-function recordEscalationPainAnchor(args: {
-  workspaceDir: string;
-  idemKey: string;
-  sectionKey: 'nonNegotiables' | 'stopEscalation';
-  excerpt: string;
-  taskId: string;
-}): void {
-  const trajectoryPath = resolveTrajectoryDbPath(args.workspaceDir);
-  if (!fs.existsSync(trajectoryPath)) return;
-  let db: ReturnType<typeof openSqliteDatabase> | undefined;
-  try {
-    db = openSqliteDatabase(trajectoryPath, { readonly: false, busyTimeoutMs: 250 });
-    const hasPainEvents = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pain_events'")
-      .get();
-    if (!hasPainEvents) return;
-    db.prepare(
-      `INSERT OR IGNORE INTO pain_events (
-         session_id, source, score, reason, severity, origin, confidence,
-         text, canonical_pain_id, runtime_task_id, host_kind, created_at
-       ) VALUES ('intent_escalation', 'intent_drift_escalation', 1.0, ?, 'high', 'owner_escalation', 1.0, ?, ?, ?, NULL, ?)`,
-    ).run(
-      `intent_drift_escalation:${args.sectionKey}`,
-      args.excerpt.slice(0, 600),
-      args.idemKey,
-      args.taskId,
-      new Date().toISOString(),
-    );
-  } catch (err) {
-    console.warn(`[IntentEscalationService] failed to record escalation pain anchor: ${String(err).slice(0, 200)}`);
   } finally {
     safeCloseSqliteDatabase(db);
   }
@@ -258,17 +224,6 @@ export async function escalateIntentToRulehostForWorkspace(args: {
   const stateDir = path.join(workspaceDir, '.state');
   const baseTaskHash = crypto.createHash('sha256').update(idemKey).digest('hex').slice(0, 24);
   const manager = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
-  const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
-  const intakeService = new CandidateIntakeService({ stateManager: manager, ledgerAdapter });
-  const submitBridge = new PainSignalBridge({
-    stateManager: manager,
-    runner: {
-      run: () => Promise.reject(new Error('submit_only_bridge_cannot_run_diagnosis')),
-    },
-    intakeService,
-    ledgerAdapter,
-    workspaceDir,
-  });
   try {
     await manager.initialize();
     const outcome = await manager.withWriteTransaction(async () => {
@@ -282,7 +237,7 @@ export async function escalateIntentToRulehostForWorkspace(args: {
         ? `intent_rh_${baseTaskHash}`
         : `intent_rh_${baseTaskHash}_${matching.length + 1}`;
       const nowIso = new Date().toISOString();
-      await submitBridge.submitPainSignal({
+      const data: PainDetectedData = {
         painId: idemKey,
         taskId,
         painType: 'principle_deviation',
@@ -302,8 +257,9 @@ export async function escalateIntentToRulehostForWorkspace(args: {
           channel: 'cli_owner_statement',
           visibility: 'post_hoc_owner_clarification',
         },
-      });
-      return { enqueued: true as const, taskId };
+      };
+      await persistPendingPainSignal(manager, data, workspaceDir);
+      return { enqueued: true as const, taskId, data };
     });
     if (!outcome.enqueued) {
       return {
@@ -313,14 +269,17 @@ export async function escalateIntentToRulehostForWorkspace(args: {
         reason: 'already_enqueued',
       };
     }
-    recordEscalationPainAnchor({
-      workspaceDir,
-      idemKey,
-      sectionKey,
-      excerpt: trimmedExcerpt,
-      taskId: outcome.taskId,
+    // The task is the authority. Reuse the standard best-effort Pain
+    // projection (including canonical_pain_id dedup and runtime-task relink
+    // after an explicit retry). There is no cross-database transaction.
+    const observation = recordPainSignalObservability({
+      workspaceDir, stateDir, data: outcome.data,
+      canonicalPainId: idemKey, runtimeTaskId: outcome.taskId,
     });
-    return { ok: true, enqueued: true, taskId: outcome.taskId };
+    return {
+      ok: true, enqueued: true, taskId: outcome.taskId,
+      ...(observation.warnings.length > 0 ? { observabilityWarnings: observation.warnings } : {}),
+    };
   } catch (err) {
     return {
       ok: false,

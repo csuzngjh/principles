@@ -12,6 +12,7 @@ import {
   type ActiveIntentPromptResult,
 } from '../src/index.js';
 import type { HostEventEmitter } from '@principles/core/host';
+import { listPendingIntentProposals } from '../src/intent-proposal-capture.js';
 
 const AUTHORED_INTENT_ZH = `# INTENT.md
 
@@ -147,6 +148,37 @@ describe('INTENT-ACTIVATION-V2 three-host parity & event-level read model', () =
     expect(hashes[0]).toBeTruthy();
     expect(new Set(hashes).size).toBe(1);
     expect(emitted.every((ev) => ev.intentInjected === true && ev.intentSectionCount === 5)).toBe(true);
+  });
+
+  it('only captures durable explicit intent from current user prompt events, not transient prepared content', async () => {
+    writeIntent(tmpDir, AUTHORED_INTENT_ZH);
+    const runtime = createProductionHostRuntime({ hostKind: 'openclaw' });
+    await runtime.dispatch({
+      kind: 'before_prompt_build', source: 'openclaw',
+      context: { workspaceDir: tmpDir, sessionId: 's-oc', turnId: 'raw-run',
+        promptContent: 'PD intent: Prepared context must not be persisted', transientPromptInput: true, preparedContextLocalGap: true },
+      rawPayload: {},
+    });
+    await runtime.dispatch({
+      kind: 'before_prompt_build', source: 'openclaw',
+      context: { workspaceDir: tmpDir, sessionId: 's-oc', promptContent: 'PD intent: Unbound input must not be persisted' },
+      rawPayload: {},
+    });
+    expect(listPendingIntentProposals(tmpDir, 'zh-CN')).toHaveLength(0);
+
+    for (const hostKind of ['openclaw', 'codex', 'workbuddy'] as const) {
+      const host = createProductionHostRuntime({ hostKind });
+      await host.dispatch({
+        kind: 'before_prompt_build', source: hostKind,
+        context: { workspaceDir: tmpDir, sessionId: 'owner-' + hostKind,
+          ...(hostKind !== 'workbuddy' ? { turnId: 'native-turn' } : {}),
+          promptContent: 'PD intent: Verified Owner statement from ' + hostKind },
+        rawPayload: {},
+      });
+    }
+    const pending = listPendingIntentProposals(tmpDir, 'zh-CN');
+    expect(pending).toHaveLength(3);
+    expect(pending.every(p => p.triggerKind === 'explicit_command' && p.proposedText.startsWith('Verified Owner'))).toBe(true);
   });
 
   it('caps Codex/WorkBuddy per-turn intent block at INTENT_INJECT_MAX_CHARS_PER_TURN (1500)', () => {

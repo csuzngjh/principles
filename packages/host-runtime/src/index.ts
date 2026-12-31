@@ -739,6 +739,13 @@ export function createProductionHostRuntime(
         (options.hostKind === 'openclaw' || options.hostKind === 'codex' || options.hostKind === 'workbuddy')
         && typeof event.context.promptContent === 'string'
         && typeof event.context.sessionId === 'string'
+        && event.context.sessionId.trim().length > 0
+        // OpenClaw marks prepared context, unidentified instructions and
+        // non-user triggers transient. These advisory inputs cannot become
+        // durable Owner commands. Native Codex/WorkBuddy UserPromptSubmit
+        // decoders already supply the current user prompt.
+        && event.context.transientPromptInput !== true
+        && (options.hostKind !== 'openclaw' || Boolean(event.context.turnId?.trim()))
       ) {
         try {
           const captured = captureExplicitOwnerIntentProposal({
