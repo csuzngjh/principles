@@ -2553,6 +2553,11 @@
         "unregistered": "Owner identity unregistered."
       },
       "adaptiveActivation": {
+        "sharedModelTitle": "Decision model for this installation",
+        "sharedModelSelected": "All three hosts use the same saved decision model.",
+        "sharedModelUnselected": "Not yet unified. Save one choice to use the same decision model for OpenClaw, Codex and WorkBuddy.",
+        "sharedModelInvalid": "The shared selection is unreadable. No other model will be used; select again.",
+        "sharedModelSave": "Save model for all three hosts",
         "title": "Adaptive principle injection",
         "intro": "Shown for the current workspace. The first version only appends: when a principle is active, applies to this task, was missed by Native and still fits, it is added in the same turn while the existing principles and their order stay unchanged.",
         "workspaceLabel": "Current workspace",

@@ -85,11 +85,15 @@ export function AdaptiveActivationSection() {
     if (next === host || pending) return;
     setLoading(true);
     setView(null);
+    setSelectedPresetId("");
+    setKeyInput("");
     setHost(next);
   }, [host, pending]);
 
   const mutate = useCallback(
     async (payload: {
+      sharedModelId?: string;
+      contextServiceId?: string;
       enabled?: boolean;
       service?: "decisions-openrouter-respan";
       catalogProvider?: string;
@@ -112,6 +116,7 @@ export function AdaptiveActivationSection() {
         return;
       }
       if (result.data) setView(result.data);
+      if (payload.sharedModelId) setSelectedPresetId("");
       toast.success(t("pages.settings.adaptiveActivation.saveOk"));
     },
     [t, host, loading, pending, view],
@@ -206,15 +211,19 @@ export function AdaptiveActivationSection() {
           : "reasonZero";
 
   const lastKind = lastRecord === null ? null : classifyLastResult(lastRecord);
-  const sharedServiceLocked = active.serviceConfigured && view.otherHostAaEnabled.length > 0;
+  const shared = view.sharedModelState;
+  const sharedServiceLocked = shared === undefined && active.serviceConfigured && view.otherHostAaEnabled.length > 0;
   const presets = view.availablePresets ?? [];
   const activePreset = presets.find((p) => p.id === selectedPresetId)
+    ?? presets.find((p) => p.id.startsWith("shared:"))
+    ?? presets.find((p) => p.model === service.model && p.endpoint === service.endpoint)
     ?? presets.find((p) => p.credentialReady)
     ?? presets[0];
-  const displayEndpoint = active.serviceConfigured ? service.endpoint : (activePreset?.endpoint ?? service.endpoint);
-  const displayModel = active.serviceConfigured ? service.model : (activePreset?.model ?? service.model);
-  const displayApiKeyEnv = active.serviceConfigured ? service.apiKeyEnv : (activePreset?.apiKeyEnv ?? service.apiKeyEnv);
-  const displayCredentialReady = active.serviceConfigured
+  const showingCurrent = active.serviceConfigured && !selectedPresetId;
+  const displayEndpoint = showingCurrent ? service.endpoint : (activePreset?.endpoint ?? service.endpoint);
+  const displayModel = showingCurrent ? service.model : (activePreset?.model ?? service.model);
+  const displayApiKeyEnv = showingCurrent ? service.apiKeyEnv : (activePreset?.apiKeyEnv ?? service.apiKeyEnv);
+  const displayCredentialReady = showingCurrent
     ? service.credentialSeenInConsoleProcess
     : (activePreset?.credentialReady ?? service.credentialSeenInConsoleProcess);
 
@@ -482,7 +491,11 @@ export function AdaptiveActivationSection() {
               aria-label={a11y("contextLabel")}
               data-testid="adaptive-context-toggle"
               disabled={pending || loading}
-              onClick={() => void mutate({ sendPrincipleContext: !(view.sendPrincipleContext === true) })}
+              onClick={() => void mutate({
+                sendPrincipleContext: view.sendPrincipleContext !== true,
+                ...(view.sendPrincipleContext !== true && shared === "selected"
+                  ? { contextServiceId: presets.find(p => p.id.startsWith("shared:"))?.id } : {}),
+              })}
               className={cn(
                 "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 disabled:opacity-50 disabled:cursor-not-allowed",
                 view.sendPrincipleContext === true ? "bg-gov" : "bg-line",
@@ -501,9 +514,10 @@ export function AdaptiveActivationSection() {
         {/* Decision service — auto-discovered or catalog preset, workspace-scoped, inline key setup. */}
         <div className="border border-line rounded-[4px] p-4 mb-4" data-testid="adaptive-service">
           <div className="font-mono text-[11px] tracking-[0.14em] text-ink-4 uppercase mb-2">
-            {a11y("serviceTitle")}
+            {shared === undefined ? a11y("serviceTitle") : a11y("sharedModelTitle")}
           </div>
           <p className="text-ink-3 text-body leading-relaxed mb-3">{a11y("serviceBody")}</p>
+          {shared !== undefined && <p data-testid="adaptive-model-scope" className="text-sm mb-3">{a11y(shared === "selected" ? "sharedModelSelected" : shared === "invalid" ? "sharedModelInvalid" : "sharedModelUnselected")}</p>}
           {!active.serviceConfigured && view.autoDiscovered && (
             <div className="rounded-[4px] bg-green/15 border border-green/40 p-3 mb-3 text-[12px]" data-testid="adaptive-auto-discovered">
               <div className="font-medium text-ink mb-1">{a11y("autoDiscoveredTitle")}</div>
@@ -515,7 +529,7 @@ export function AdaptiveActivationSection() {
               </p>
             </div>
           )}
-          {!active.serviceConfigured && presets.length > 1 && (
+          {(shared !== undefined || !active.serviceConfigured) && presets.length > 1 && (
             <div className="mb-3">
               <label htmlFor="adaptive-preset-select" className="block text-[12px] text-ink-4 mb-1">
                 {a11y("presetLabel")}
@@ -524,7 +538,7 @@ export function AdaptiveActivationSection() {
                 id="adaptive-preset-select"
                 data-testid="adaptive-preset-select"
                 value={activePreset?.id ?? ""}
-                disabled={pending || loading || replacementMode}
+                disabled={pending || loading || (shared === undefined && replacementMode)}
                 onChange={(e) => setSelectedPresetId(e.target.value)}
                 className="w-full rounded-[4px] border border-line bg-paper px-2.5 py-1.5 text-[12px] text-ink"
               >
@@ -542,7 +556,7 @@ export function AdaptiveActivationSection() {
             <dt className="text-ink-4">{a11y("serviceModel")}</dt>
             <dd className="font-mono text-ink-2 break-all">{displayModel}</dd>
             <dt className="text-ink-4">{a11y("serviceProvider")}</dt>
-            <dd className="font-mono text-ink-2">{service.provider ?? activePreset?.catalogProvider ?? "—"}</dd>
+            <dd className="font-mono text-ink-2">{(showingCurrent ? service.provider : activePreset?.catalogProvider) ?? "—"}</dd>
             <dt className="text-ink-4">{a11y("serviceKeyEnv")}</dt>
             <dd className="font-mono text-ink-2">{displayApiKeyEnv}</dd>
           </dl>
@@ -551,14 +565,16 @@ export function AdaptiveActivationSection() {
               {a11y("serviceSharedLock")}
             </p>
           )}
-          {active.serviceConfigured ? (
+          {active.serviceConfigured && shared === undefined ? (
             <div className="text-[12px] text-ink-3">{a11y("serviceSaved")}</div>
           ) : (
             <button
               type="button"
-              disabled={pending || loading || replacementMode}
+              disabled={pending || loading || (shared === undefined && replacementMode) || !activePreset || activePreset.id.startsWith("shared:")}
               onClick={() => {
-                if (activePreset && activePreset.catalogProvider !== null) {
+                if (shared !== undefined && activePreset) {
+                  void mutate({ sharedModelId: activePreset.id });
+                } else if (activePreset && activePreset.catalogProvider !== null) {
                   void mutate({ catalogProvider: activePreset.catalogProvider, model: activePreset.model });
                 } else {
                   void mutate({ service: "decisions-openrouter-respan" });
@@ -566,7 +582,7 @@ export function AdaptiveActivationSection() {
               }}
               className="inline-flex items-center rounded-[4px] border border-line px-3 py-1.5 text-[12px] text-ink hover:bg-line/40 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {a11y("serviceSave")}
+              {a11y(shared === undefined ? "serviceSave" : "sharedModelSave")}
             </button>
           )}
           <p className="text-ink-4 text-[11px] mt-2">

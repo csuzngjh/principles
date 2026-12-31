@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { escapeXml } from '@principles/core/prompt-builder';
-import { readPromptActivationCandidates } from '@principles/host-runtime';
+import { readPromptActivationCandidates, saveSharedDecisionModel } from '@principles/host-runtime';
 import {
   SqliteActivationSafetyStore,
   SqliteApprovalQueueStore,
@@ -116,6 +116,9 @@ describe('three MVP paths through the real production runtime', () => {
       ...(plan === 'replace' ? {replaceableActivationIds: ['act-WB_BIG']} : {}),
     };
     fs.writeFileSync(path.join(governance, '.pd', 'config.yaml'), JSON.stringify(config));
+    // A different machine service must win over the configured workspace model.
+    const selected = { endpoint: 'https://shared.test/decisions', model: 'selected:free', apiKeyEnv: 'PD_WB_ADAPTIVE_TEST' };
+    if (plan === 'append') saveSharedDecisionModel(selected, { HOME: home, USERPROFILE: home });
     const project = makeProjectDir(home, 'adaptive-gap');
     const payload = fixturePayload('user-prompt-submit.json', {cwd: project, generation_id: 'wb-current', prompt: 'Please verify delivery'});
     const options = {
@@ -124,14 +127,15 @@ describe('three MVP paths through the real production runtime', () => {
         const body = JSON.parse(init.body);
         const state = JSON.parse(body.state);
         const candidate = state.candidates.find(item => item.text.includes('WB_GAP_DELIVERY'));
-        if (url !== 'https://decisions.test/alpha/decisions' || !candidate
+        if (url !== ${JSON.stringify(plan === 'append' ? selected.endpoint : config.adaptiveActivation.endpoint)}
+            || body.model !== ${JSON.stringify(plan === 'append' ? selected.model : config.adaptiveActivation.model)} || !candidate
             || state.candidates.some(item => item.text.includes('WB_NATIVE_SCOPE'))
             || candidate.replaces !== ${plan === 'replace' ? JSON.stringify('WB_DRAFT_ONLY'.repeat(5)) : 'undefined'}) {
           throw new Error('wrong Native gap');
         }
         process.stderr.write('fixture-fetch-called\\n');
         const targetId = 'candidate_' + candidate.ref;
-        return Response.json({model: 'fixture-model', answers: Object.fromEntries(
+        return Response.json({model: body.model, answers: Object.fromEntries(
           Object.keys(body.questions).map(key => [key, {
             type: 'noul',
             noul: key === targetId || key === targetId + '_value' || key === targetId + '_safety' ? 0.97 : 0.01,

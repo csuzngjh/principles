@@ -13,7 +13,7 @@ import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { handleConfigRoute } from '../../../src/server/routes/config.js';
 import { getDefaultPdConfig, pdProviderCatalog } from '@principles/core/runtime';
-import { resolveAdaptiveSelectionModel } from '@principles/host-runtime';
+import { decisionServiceId, resolveAdaptiveSelectionModel } from '@principles/host-runtime';
 import { ADAPTIVE_ACTIVATION_SERVICE_PRESET, loadPdConfig } from '../../../src/server/config/pd-config-store.js';
 
 function createMockRequest(
@@ -108,6 +108,38 @@ async function call(
   await handleConfigRoute(req, res, { workspaceDir: workspace, subPath: '/adaptive-activation' });
   return res;
 }
+
+describe('one machine-wide choice, independent workspaces', () => {
+  it('adopts a custom model from the selected workspace, preserves all workspace files and never silently selects another remote', async () => {
+    vi.stubEnv('PD_EXPERIMENT_ROOT', tmpDir);
+    const owner = { model: 'user-selected:free', apiKeyEnv: 'PD_SYNTHETIC_DECIDER', endpoint: 'https://owner.test/decisions' };
+    const other = { ...owner, model: 'other:free', apiKeyEnv: 'OTHER_SYNTHETIC_KEY' };
+    const file = (workspace: string) => path.join(workspace, '.pd', 'config.yaml');
+    writeConfig(workspaceA, config => { config.adaptiveActivation = owner; });
+    writeConfig(workspaceB, config => { config.adaptiveActivation = { ...other, sendPrincipleContext: true }; });
+    const third = path.join(tmpDir, 'third');
+    writeConfig(third);
+    const workspaces = [workspaceA, workspaceB, third];
+    const files = workspaces.map(ws => fs.readFileSync(file(ws), 'utf8'));
+    try {
+      const id = 'workspace:' + decisionServiceId(owner);
+      expect((await call('PATCH', workspaceA, JSON.stringify({ sharedModelId: id }))).statusCode).toBe(200);
+      for (const [i, ws] of workspaces.entries()) {
+        const view = okData<{ sharedModelState: string; service: { model: string }; sendPrincipleContext: boolean; availablePresets: { id: string; model: string }[] }>(await call('GET', ws));
+        expect(view).toMatchObject({ sharedModelState: 'selected', service: { model: owner.model }, sendPrincipleContext: false });
+        expect(view.availablePresets[0]).toMatchObject({ id: 'shared:' + decisionServiceId(owner), model: owner.model });
+        expect(fs.readFileSync(file(ws), 'utf8')).toBe(files[i]);
+      }
+      expect((await call('PATCH', workspaceB, JSON.stringify({ timing: 'sync' }))).statusCode).toBe(200);
+      expect(yaml.load(fs.readFileSync(file(workspaceB), 'utf8'))).toMatchObject({ adaptiveActivation: { ...other, timing: 'sync', sendPrincipleContext: true } });
+      expect((await call('PATCH', workspaceB, JSON.stringify({ sharedModelId: id }))).statusCode).toBe(409);
+      expect((await call('PATCH', workspaceB, JSON.stringify({ sendPrincipleContext: true, contextServiceId: 'shared:stale' }))).statusCode).toBe(409);
+      const grant = await call('PATCH', workspaceB, JSON.stringify({ sendPrincipleContext: true, contextServiceId: 'shared:' + decisionServiceId(owner) }));
+      expect(grant.statusCode).toBe(200);
+      expect(okData<{ sendPrincipleContext: boolean }>(grant).sendPrincipleContext).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+});
 
 describe('GET /api/config/adaptive-activation', () => {
   it('returns THIS workspace state, including the evidence tri-state', async () => {
@@ -390,6 +422,7 @@ describe('ordinary adaptive off/on with local discovery', () => {
   };
 
   beforeEach(() => {
+    fs.mkdirSync(path.join(tmpDir, 'credential-sandbox'));
     vi.stubEnv('PD_EXPERIMENT_ROOT', path.join(tmpDir, 'credential-sandbox'));
     for (const entry of pdProviderCatalog.listClassifiers()) {
       const envName = pdProviderCatalog.classifierDefaultApiKeyEnv(entry.provider);

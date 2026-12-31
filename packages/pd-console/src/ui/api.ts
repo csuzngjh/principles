@@ -662,6 +662,8 @@ async function fetchAdaptiveActivation(host?: AdaptiveActivationHostData): Promi
  * never triggers a scoring request.
  */
 async function updateAdaptiveActivation(payload: {
+  sharedModelId?: string;
+  contextServiceId?: string;
   enabled?: boolean;
   service?: 'decisions-openrouter-respan';
   catalogProvider?: string;

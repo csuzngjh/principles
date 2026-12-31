@@ -12,7 +12,7 @@
  * question id, or sends a different candidate set cannot produce a valid
  * selection.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -317,6 +317,27 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
     // Byte-identical: the default config and an explicitly disabled flag are the same path.
     expect(JSON.stringify(explicit)).toBe(JSON.stringify(baseline));
     expect(baseline.stderr.join('')).not.toContain('adaptive_selection');
+  });
+
+  it('sends the real admitted input only to the explicitly selected machine service, not the workspace model', async () => {
+    const root = await fixture({ label: 'shared-choice', adaptive: true, budgetChars: await nativeMissesDelivery() });
+    const shared = { endpoint: 'https://shared.test/decisions', model: 'selected:free', apiKeyEnv: API_KEY_ENV };
+    const testHome = path.join(root, 'isolated-home');
+    vi.stubEnv('HOME', testHome);
+    vi.stubEnv('USERPROFILE', testHome);
+    vi.stubEnv('PD_EXPERIMENT_ROOT', undefined);
+    try {
+      const { saveSharedDecisionModel } = await import('@principles/host-runtime');
+      saveSharedDecisionModel(shared);
+      const calls: { url: string; model: string }[] = [];
+      await processHookInvocation(input(root), { ...envFor(root), HOME:testHome, USERPROFILE:testHome }, root, {
+        fetchImpl: async (url, init) => {
+          calls.push({ url: String(url), model: JSON.parse(String(init?.body)).model });
+          return new Response(null, { status: 503 });
+        },
+      });
+      expect(calls).toEqual([{ url: shared.endpoint, model: shared.model }]);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('Adaptive ON adds exactly one target and keeps every Native directive', async () => {
