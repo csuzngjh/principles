@@ -73,7 +73,7 @@ export function resolveNearestPdWorkspace(cwd: string, legacyFallback?: string):
   };
 }
 
-export function loadPdConfigForPlugin(workspaceDir: string, env: NodeJS.ProcessEnv = process.env): PluginConfigLoadResult {
+export function loadPdConfigForPlugin(workspaceDir: string, env: Readonly<Record<string, string | undefined>> = process.env): PluginConfigLoadResult {
   const configPath = getPdConfigPath(workspaceDir);
   if (!fs.existsSync(configPath)) {
     const raw = computeEffectivePdConfig(null);

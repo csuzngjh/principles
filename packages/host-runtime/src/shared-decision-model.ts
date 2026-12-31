@@ -54,7 +54,7 @@ export function readSharedDecisionModel(env: Env = process.env): SharedDecisionM
     let stat: fs.Stats;
     try { stat = fs.lstatSync(file); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'unselected' };
+      if ((error as { code?: string }).code === 'ENOENT') return { state: 'unselected' };
       throw error;
     }
     if (!stat.isFile() || stat.size > 16384) return { state: 'invalid' };
