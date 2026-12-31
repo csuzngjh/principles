@@ -810,3 +810,67 @@ describe('sessionSelection local_lexical validation and effective defaults', () 
     expect(effective.config.sessionSelection?.maxDynamicItems).toBeUndefined();
   });
 });
+
+// ── spiralBrake (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2) ──────────────────
+
+describe('spiralBrake validation and effective defaults', () => {
+  it('accepts valid off, shadow, and remind configurations', () => {
+    for (const mode of ['off', 'shadow', 'remind'] as const) {
+      const raw = makeValidConfig();
+      raw.spiralBrake = { mode, riskThreshold: 0.1, cooldownCalls: 6 };
+      const result = validatePdConfig(raw);
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('Expected ok');
+      expect(result.value.spiralBrake).toEqual({ mode, riskThreshold: 0.1, cooldownCalls: 6 });
+    }
+  });
+
+  it('rejects block mode and unknown keys (hard-block guardrail)', () => {
+    const withBlock: Record<string, unknown> = {
+      ...makeValidConfig(),
+      spiralBrake: { mode: 'block' },
+    };
+    const blockRes = validatePdConfig(withBlock);
+    expect(blockRes.ok).toBe(false);
+    if (blockRes.ok) throw new Error('Expected error');
+    expect(blockRes.errors.some((e) => e.path === 'spiralBrake.mode')).toBe(true);
+
+    const withUnknown: Record<string, unknown> = {
+      ...makeValidConfig(),
+      spiralBrake: { mode: 'shadow', extraKey: true },
+    };
+    const unknownRes = validatePdConfig(withUnknown);
+    expect(unknownRes.ok).toBe(false);
+    if (unknownRes.ok) throw new Error('Expected error');
+    expect(unknownRes.errors.some((e) => e.path === 'spiralBrake.extraKey')).toBe(true);
+  });
+
+  it('rejects out-of-range riskThreshold and cooldownCalls', () => {
+    const badThreshold: Record<string, unknown> = {
+      ...makeValidConfig(),
+      spiralBrake: { mode: 'remind', riskThreshold: 99 },
+    };
+    const r1 = validatePdConfig(badThreshold);
+    expect(r1.ok).toBe(false);
+    if (r1.ok) throw new Error('Expected error');
+    expect(r1.errors.some((e) => e.path === 'spiralBrake.riskThreshold')).toBe(true);
+
+    const badCooldown: Record<string, unknown> = {
+      ...makeValidConfig(),
+      spiralBrake: { mode: 'remind', cooldownCalls: 0 },
+    };
+    const r2 = validatePdConfig(badCooldown);
+    expect(r2.ok).toBe(false);
+    if (r2.ok) throw new Error('Expected error');
+    expect(r2.errors.some((e) => e.path === 'spiralBrake.cooldownCalls')).toBe(true);
+  });
+
+  it('defaults spiralBrake to remind mode with threshold 0 and cooldown 5 in effective config', () => {
+    const effective = computeEffectivePdConfig(makeValidConfig());
+    expect(effective.config.spiralBrake).toEqual({
+      mode: 'remind',
+      riskThreshold: 0,
+      cooldownCalls: 5,
+    });
+  });
+});

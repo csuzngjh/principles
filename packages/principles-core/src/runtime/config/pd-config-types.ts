@@ -499,6 +499,22 @@ export interface IdleAuditConfig {
   maxSessionsPerCycle?: number;
 }
 
+/**
+ * 43% tool-failure spiral risk brake (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2).
+ * Strictly closed mode set — `'block'` is forbidden by design.
+ */
+export const VALID_SPIRAL_BRAKE_MODES = ['off', 'shadow', 'remind'] as const;
+export type SpiralBrakeMode = (typeof VALID_SPIRAL_BRAKE_MODES)[number];
+
+export interface PdSpiralBrakeConfig {
+  /** 'off' disables; 'shadow' records ledger only (default); 'remind' emits non-blocking advisory. */
+  mode?: SpiralBrakeMode;
+  /** Spiral risk trigger threshold in [-1, 5] (default 0.0). */
+  riskThreshold?: number;
+  /** Minimum executed tool calls between consecutive reminders in [1, 50] (default 5). */
+  cooldownCalls?: number;
+}
+
 export interface PdConfig {
   version: PdConfigVersion;
   /** Workspace path configuration (optional). */
@@ -561,6 +577,8 @@ export interface PdConfig {
     requestTimeoutMs?: number;
     backgroundWaveTimeoutMs?: number;
   };
+  /** 43% tool-failure spiral risk brake (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2). */
+  spiralBrake?: PdSpiralBrakeConfig;
 }
 
 // ── Validation Result ───────────────────────────────────────────────────────
@@ -660,6 +678,8 @@ export interface RedactedPdConfigSummary {
   promptBudget?: PromptBudgetConfig;
   /** Decision registration host allowlist (no secrets, safe to display). */
   decisionRegistration?: { enabledHosts: ('codex' | 'openclaw' | 'workbuddy')[] };
+  /** 43% tool-failure spiral risk brake settings (no secrets, safe to display). */
+  spiralBrake?: PdSpiralBrakeConfig;
   warnings: string[];
 }
 

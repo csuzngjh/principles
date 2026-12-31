@@ -41,6 +41,9 @@ export type {
   // Context Injection types
   ProjectFocusMode,
   ContextInjectionConfig,
+  // SPEC-PD-SYMBOLIC-DECISION-LAYER-001 spiralBrake
+  SpiralBrakeMode,
+  PdSpiralBrakeConfig,
 } from './pd-config-types.js';
 
 export {

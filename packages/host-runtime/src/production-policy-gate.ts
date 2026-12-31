@@ -53,6 +53,11 @@ import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from './rule-policy-ho
 import { canonicalPolicyTargetPaths } from './rule-policy-paths-fs.js';
 import type { ActivePolicy, PolicyMode } from './rule-policy-active.js';
 import { unavailableSessionWriteTargets } from './session-write-targets.js';
+import {
+  BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+  BUILTIN_SPIRAL_BRAKE_RULE_ID,
+  evaluateSpiralRiskBrake,
+} from './spiral-brake-evaluator.js';
 
 type LedgerRecordInput = Parameters<SqliteDecisionLedgerStore['recordDecision']>[0];
 
@@ -452,132 +457,211 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
 
   const evaluate = (args: PolicyEvaluationArgs): PolicyRun => {
     const warnings: { reason: string; nextAction: string }[] = [];
-    const needed = new Set(args.candidates.flatMap((candidate) => [...referencedFactIds(candidate.policy)]));
-    const firstLive = args.candidates.find((candidate) => candidate.mode === 'live');
-    const modeState = loadModeStateFact({
-      governanceDb: args.governanceDb,
-      projectRoot: args.projectRoot,
-      hostKind,
-      hostSessionId: args.sessionId,
-      governanceWorkspaceDir: args.workspaceDir,
-      // The raw absolute shim: how it is written into a command is core's recovery-command renderer's job.
-      pdBin: resolvePdBinary().trusted[0] ?? null,
-      beforeToolCallId: args.toolCallId,
-      ruleIds: args.candidates.map((candidate) => candidate.ruleId),
-      // Only a live rule may name the suggested file: a shadow or challenger label must never reach the live message.
-      ...(firstLive !== undefined ? { labelHint: firstLive.policy.obligation.label } : {}),
-      platform,
-    });
-    const inputTargetPaths = args.hostInput.action.targetPaths
-      ?? normalizedPathTargetKeys(args.hostInput.action.normalizedPath, args.hostInput.action.targetEvidence, platform);
-    const targetPaths = args.canonicalKind === 'write'
-      ? canonicalPolicyTargetPaths(inputTargetPaths, args.projectRoot, platform)
-      : inputTargetPaths;
-    const policyInput = args.canonicalKind === 'write' ? withTargetPaths(args.hostInput, targetPaths) : args.hostInput;
+    const evalNow = options?.now?.() ?? new Date(args.startedAt);
+    const evalBeforeKey = evalNow.toISOString();
 
-    let facts: AssembledFacts = {};
+    let rawReadActivity: ReadSessionActivityRows | undefined;
     try {
-      facts = assembleFacts({
-        needed,
-        current: currentFacts(args, targetPaths),
-        sessionWriteTargets: args.context?.facts.sessionWriteTargets ?? unavailableSessionWriteTargets('host_did_not_provide'),
-        readActivity: options?.createSessionActivityReader?.({ workspaceDir: args.workspaceDir, sessionId: args.sessionId, toolName: args.toolName }) ?? missingActivityReader(),
-        history: args.context?.history,
-        modeState,
-        designGate: args.context?.facts.designGate,
-        toolSemantics: args.toolSemantics,
-        sessionId: args.sessionId,
-        beforeKey: new Date(args.startedAt).toISOString(),
-        projectRoot: args.projectRoot,
-        platform,
+      rawReadActivity = options?.createSessionActivityReader?.({
+        workspaceDir: args.workspaceDir, sessionId: args.sessionId, toolName: args.toolName,
       });
-    } catch (error: unknown) {
-      warnings.push({
-        reason: `policy_fact_assembly_failed: ${errorText(error)}`,
-        nextAction: 'every fact is unknown for this call, so rule policies could not judge it; inspect the fact assembler inputs',
-      });
+    } catch (error) {
+      warnings.push({ reason: `session_activity_reader_failed: ${errorText(error)}`,
+        nextAction: 'inspect session history collection; rules independent of history are still evaluated' });
     }
+    const cachedActivity = new Map<string, ReturnType<ReadSessionActivityRows>>();
+    const readActivity: ReadSessionActivityRows | undefined = rawReadActivity === undefined
+      ? undefined
+      : (sessionId, beforeKey, limit) => {
+        const cacheKey = `${sessionId}\0${beforeKey}\0${limit}`;
+        const hit = cachedActivity.get(cacheKey);
+        if (hit !== undefined) return hit;
+        const result = rawReadActivity(sessionId, beforeKey, limit);
+        cachedActivity.set(cacheKey, result);
+        return result;
+      };
 
     const outcomes: PolicyRuleOutcome[] = [];
     const errors: PolicyRuleError[] = [];
-    const unreminded: ActivePolicy[] = [];
-    const renderer = createHostAwarePolicyMessageRenderer(
-      baseRenderer,
-      () => isDecisionToolEnabledLive(args.workspaceDir, hostKind),
-    );
-    for (const active of args.candidates) {
+    const observations: PolicyObservation[] = [];
+    let advisory: string | undefined;
+    const advisoryRuleIds: string[] = [];
+
+    if (args.candidates.length > 0) {
+      const needed = new Set(args.candidates.flatMap((candidate) => [...referencedFactIds(candidate.policy)]));
+      const firstLive = args.candidates.find((candidate) => candidate.mode === 'live');
+      const modeState = loadModeStateFact({
+        governanceDb: args.governanceDb,
+        projectRoot: args.projectRoot,
+        hostKind,
+        hostSessionId: args.sessionId,
+        governanceWorkspaceDir: args.workspaceDir,
+        // The raw absolute shim: how it is written into a command is core's recovery-command renderer's job.
+        pdBin: resolvePdBinary().trusted[0] ?? null,
+        beforeToolCallId: args.toolCallId,
+        ruleIds: args.candidates.map((candidate) => candidate.ruleId),
+        // Only a live rule may name the suggested file: a shadow or challenger label must never reach the live message.
+        ...(firstLive !== undefined ? { labelHint: firstLive.policy.obligation.label } : {}),
+        platform,
+      });
+      const inputTargetPaths = args.hostInput.action.targetPaths
+        ?? normalizedPathTargetKeys(args.hostInput.action.normalizedPath, args.hostInput.action.targetEvidence, platform);
+      const targetPaths = args.canonicalKind === 'write'
+        ? canonicalPolicyTargetPaths(inputTargetPaths, args.projectRoot, platform)
+        : inputTargetPaths;
+      const policyInput = args.canonicalKind === 'write' ? withTargetPaths(args.hostInput, targetPaths) : args.hostInput;
+
+      let facts: AssembledFacts = {};
       try {
-        const withoutChannel = options?.advisoryChannelAvailable === false && active.mode === 'live' && active.enforcement.start === 'remind';
-        const enforcement: PolicyEvaluationRequest['enforcement'] = withoutChannel
-          ? { ...active.enforcement, start: 'observe', escalateAfterReminders: null }
-          : active.enforcement;
-        const request: PolicyEvaluationRequest = {
-          policy: active.policy,
-          enforcement,
-          input: policyInput,
-          facts,
+        facts = assembleFacts({
+          needed,
+          current: currentFacts(args, targetPaths),
+          sessionWriteTargets: args.context?.facts.sessionWriteTargets ?? unavailableSessionWriteTargets('host_did_not_provide'),
+          readActivity: readActivity ?? missingActivityReader(),
+          history: args.context?.history,
           modeState,
-          env: envOf(active, args, { locale, platform, hostKind }),
-        };
-        const evaluation = evaluatePolicy(request);
-        outcomes.push({ active, evaluation, result: toRuleHostResult(evaluation, request, renderer) });
-        if (withoutChannel && evaluation.conclusion === 'observe') unreminded.push(active);
+          designGate: args.context?.facts.designGate,
+          toolSemantics: args.toolSemantics,
+          sessionId: args.sessionId,
+          beforeKey: evalBeforeKey,
+          projectRoot: args.projectRoot,
+          platform,
+        });
       } catch (error: unknown) {
-        const message = errorText(error);
-        errors.push({ active, reason: message });
         warnings.push({
-          reason: `policy_evaluation_failed: rule ${active.ruleId} (${active.mode}): ${message}`,
-          nextAction: 'the rule was not judged for this call; report the evaluator fault',
+          reason: `policy_fact_assembly_failed: ${errorText(error)}`,
+          nextAction: 'every fact is unknown for this call, so rule policies could not judge it; inspect the fact assembler inputs',
         });
+      }
+
+      const unreminded: ActivePolicy[] = [];
+      const renderer = createHostAwarePolicyMessageRenderer(
+        baseRenderer,
+        () => isDecisionToolEnabledLive(args.workspaceDir, hostKind),
+      );
+      for (const active of args.candidates) {
+        try {
+          const withoutChannel = options?.advisoryChannelAvailable === false && active.mode === 'live' && active.enforcement.start === 'remind';
+          const enforcement: PolicyEvaluationRequest['enforcement'] = withoutChannel
+            ? { ...active.enforcement, start: 'observe', escalateAfterReminders: null }
+            : active.enforcement;
+          const request: PolicyEvaluationRequest = {
+            policy: active.policy,
+            enforcement,
+            input: policyInput,
+            facts,
+            modeState,
+            env: envOf(active, args, { locale, platform, hostKind }),
+          };
+          const evaluation = evaluatePolicy(request);
+          outcomes.push({ active, evaluation, result: toRuleHostResult(evaluation, request, renderer) });
+          if (withoutChannel && evaluation.conclusion === 'observe') unreminded.push(active);
+        } catch (error: unknown) {
+          const message = errorText(error);
+          errors.push({ active, reason: message });
+          warnings.push({
+            reason: `policy_evaluation_failed: rule ${active.ruleId} (${active.mode}): ${message}`,
+            nextAction: 'the rule was not judged for this call; report the evaluator fault',
+          });
+        }
+      }
+
+      const live = outcomes.filter((outcome) => outcome.active.mode === 'live');
+      observations.push(...observationsOf(outcomes));
+
+      const degraded = degradationOf(live, modeState);
+      if (degraded !== null) {
+        warnings.push({ reason: degraded, nextAction: 'the affected live rule could not judge this call; the call was allowed. Check the host context wiring and the governance workspace' });
+        recordDegradedEnforcement(args.workspaceDir, degraded.slice(0, MAX_REASON));
+        const [first] = live;
+        if (first !== undefined) {
+          observations.push({
+            kind: 'policy_degraded',
+            ruleId: first.active.ruleId,
+            activationId: first.active.activationId,
+            mode: 'live',
+            reason: degraded.slice(0, MAX_REASON),
+            nextAction: 'check the host context wiring and the governance workspace',
+          });
+        }
+      }
+
+      for (const active of unreminded) {
+        const reason = `advisory_channel_unavailable: host ${hostKind ?? 'unknown'} has no way to hand a reminder to the model without blocking, so rule ${active.ruleId} was judged as observe`;
+        const nextAction = 'the reminder was not delivered and no reminder was counted; set the rule to block if it must be enforced on this host, or keep it as observe';
+        warnings.push({ reason, nextAction });
+        recordDegradedEnforcement(args.workspaceDir, reason.slice(0, MAX_REASON));
+        observations.push({ kind: 'policy_degraded', ruleId: active.ruleId, activationId: active.activationId, mode: active.mode, reason: reason.slice(0, MAX_REASON), nextAction });
+      }
+
+      const duplicates = new Set<PolicyRuleOutcome>();
+      const ledgerFailures = writeLedger(outcomes, {
+        workspaceDir: args.workspaceDir,
+        projectRoot: args.projectRoot,
+        sessionId: args.sessionId,
+        toolCallId: args.toolCallId,
+        hostKind,
+        facts,
+        now: evalNow,
+      }, duplicates);
+      const collectedAdvisory = collectAdvisory(live.filter(outcome => !duplicates.has(outcome)));
+      advisory = collectedAdvisory?.text;
+      advisoryRuleIds.push(...(collectedAdvisory?.ruleIds ?? []));
+      for (const { reason: failure, subject } of ledgerFailures) {
+        const nextAction = 'check the host call identity and the governance ledger before relying on this verdict as evidence';
+        warnings.push({ reason: `policy_ledger_write_failed: ${failure}`, nextAction });
+        observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
       }
     }
 
-    const live = outcomes.filter((outcome) => outcome.active.mode === 'live');
-    const observations = observationsOf(outcomes);
-
-    const degraded = degradationOf(live, modeState);
-    if (degraded !== null) {
-      warnings.push({ reason: degraded, nextAction: 'the affected live rule could not judge this call; the call was allowed. Check the host context wiring and the governance workspace' });
-      recordDegradedEnforcement(args.workspaceDir, degraded.slice(0, MAX_REASON));
-      const [first] = live;
-      if (first !== undefined) {
-        observations.push({
-          kind: 'policy_degraded',
-          ruleId: first.active.ruleId,
-          activationId: first.active.activationId,
-          mode: 'live',
-          reason: degraded.slice(0, MAX_REASON),
-          nextAction: 'check the host context wiring and the governance workspace',
-        });
-      }
-    }
-
-    for (const active of unreminded) {
-      const reason = `advisory_channel_unavailable: host ${hostKind ?? 'unknown'} has no way to hand a reminder to the model without blocking, so rule ${active.ruleId} was judged as observe`;
-      const nextAction = 'the reminder was not delivered and no reminder was counted; set the rule to block if it must be enforced on this host, or keep it as observe';
-      warnings.push({ reason, nextAction });
-      recordDegradedEnforcement(args.workspaceDir, reason.slice(0, MAX_REASON));
-      observations.push({ kind: 'policy_degraded', ruleId: active.ruleId, activationId: active.activationId, mode: active.mode, reason: reason.slice(0, MAX_REASON), nextAction });
-    }
-
-    const duplicates = new Set<PolicyRuleOutcome>();
-    const ledgerFailures = writeLedger(outcomes, {
+    const spiralResult = evaluateSpiralRiskBrake({
       workspaceDir: args.workspaceDir,
       projectRoot: args.projectRoot,
       sessionId: args.sessionId,
-      toolCallId: args.toolCallId,
+      ...(args.toolCallId !== undefined ? { toolCallId: args.toolCallId } : {}),
       hostKind,
-      facts,
-      now: options?.now?.() ?? new Date(),
-    }, duplicates);
-    const collectedAdvisory = collectAdvisory(live.filter(outcome => !duplicates.has(outcome)));
-    const advisory = collectedAdvisory?.text;
-    const advisoryRuleIds = collectedAdvisory?.ruleIds ?? [];
-    for (const { reason: failure, subject } of ledgerFailures) {
-      const nextAction = 'check the host call identity and the governance ledger before relying on this verdict as evidence';
-      warnings.push({ reason: `policy_ledger_write_failed: ${failure}`, nextAction });
-      observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
+      canonicalKind: args.canonicalKind,
+      locale,
+      advisoryChannelAvailable: options?.advisoryChannelAvailable !== false,
+      readActivity,
+      now: evalNow,
+    });
+    if (spiralResult.degradedReason !== undefined) {
+      const nextAction = 'the spiral brake reminder was not delivered because this host lacks a non-blocking advisory channel; it was recorded as observe';
+      warnings.push({ reason: spiralResult.degradedReason, nextAction });
+      recordDegradedEnforcement(args.workspaceDir, spiralResult.degradedReason.slice(0, MAX_REASON));
+      observations.push({
+        kind: 'policy_degraded',
+        ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
+        activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+        mode: spiralResult.mode ?? 'shadow',
+        reason: spiralResult.degradedReason.slice(0, MAX_REASON),
+        nextAction,
+      });
     }
+    if (spiralResult.ledgerError !== undefined) {
+      const nextAction = 'check the governance ledger before relying on spiral brake telemetry';
+      warnings.push({ reason: `policy_ledger_write_failed: ${spiralResult.ledgerError}`, nextAction });
+      observations.push({
+        kind: 'policy_ledger_write_failed',
+        ruleId: BUILTIN_SPIRAL_BRAKE_RULE_ID,
+        activationId: BUILTIN_SPIRAL_BRAKE_ACTIVATION_ID,
+        mode: spiralResult.mode ?? 'shadow',
+        reason: spiralResult.ledgerError.slice(0, MAX_REASON),
+        nextAction,
+      });
+    }
+    if (spiralResult.advisoryText !== undefined) {
+      const combined = advisory ? `${advisory}${ADVISORY_SEPARATOR}${spiralResult.advisoryText}` : spiralResult.advisoryText;
+      if (combined.length <= RULE_HOST_ADVISORY_MAX) {
+        advisory = combined;
+        advisoryRuleIds.push(BUILTIN_SPIRAL_BRAKE_RULE_ID);
+      } else if (!advisory) {
+        advisory = spiralResult.advisoryText.slice(0, RULE_HOST_ADVISORY_MAX);
+        advisoryRuleIds.push(BUILTIN_SPIRAL_BRAKE_RULE_ID);
+      }
+    }
+
     return { outcomes, errors, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory, advisoryRuleIds };
   };
 
