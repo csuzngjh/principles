@@ -172,6 +172,17 @@ describe('PRI-1127 WorkBuddy product entry — one append positive + one off con
       config.features['host.workbuddy.adaptive_activation'].enabled = true;
       config.adaptiveActivation = { ...service };
     });
+    // Internal host continuations are not fresh Owner instructions. An absent
+    // native discriminator also cannot establish that the text is the Owner's.
+    const internal = runEntry(fixture.home, JSON.stringify({ ...payload, is_internal_continuation: true }), 'UserPromptSubmit', options);
+    const unidentified = { ...payload };
+    Reflect.deleteProperty(unidentified, 'is_internal_continuation');
+    const unknown = runEntry(fixture.home, JSON.stringify(unidentified), 'UserPromptSubmit', options);
+    expect(requestCount(internal.stderr)).toBe(0);
+    expect(requestCount(unknown.stderr)).toBe(0);
+    expect(internal.stdout).toBe(native.stdout);
+    expect(unknown.stdout).toBe(native.stdout);
+
     const on = runEntry(fixture.home, stdin, 'UserPromptSubmit', options);
 
     // ── Off control ────────────────────────────────────────────────────────
