@@ -47,6 +47,11 @@ import {
   closeAdaptiveDeliveryJournal,
 } from './prompt-adaptive-delivery.js';
 import { commitOpenClawRuntimeEvidence } from './prompt-evidence-commit.js';
+import {
+  resolveDualSlotAppendContextMode,
+  splitActivePrinciplesForDualSlot,
+  syncPromptAfterDualSlotTruncation,
+} from './dual-slot-context.js';
 
 export { beginAdaptivePromptInvocation } from './prompt-adaptive-delivery.js';
 
@@ -942,11 +947,43 @@ export async function handleBeforePromptBuild(
     : '';
 
   // 3.5. Owner-Approved Behavior Directives (Runtime V2 activated principles)
-  // PLACED IN prependSystemContext (before gateway system prompt) for highest LLM attention.
-  // These are owner-reviewed, validated behavior constraints — not background context.
+  // SPEC-PD-OPENCLAW-DUAL-SLOT-CONTEXT-001: keep KV-cache-stable alwaysOn
+  // directives in prependSystemContext and route per-turn dynamic directives
+  // to appendContext when tiered selection is active and dual-slot is enabled.
+  let appendContext = '';
+  let dualSlotActive = false;
   if (runtimePrincipleIds.size > 0 && sharedActivePrinciplePrompt) {
     if (adaptiveOutcome) adaptivePrefix = prependSystemContext;
-    prependSystemContext += adaptiveDirectiveText ?? sharedActivePrinciplePrompt.additionalContext;
+    const directiveText = adaptiveDirectiveText ?? sharedActivePrinciplePrompt.additionalContext;
+    const dualSlotMode = resolveDualSlotAppendContextMode(workspaceDir);
+    const tieredSelection = sharedActivePrinciplePrompt.tieredSelection;
+    if (dualSlotMode !== 'off' && !adaptiveOutcome && tieredSelection !== undefined) {
+      // Tier receipts identify activations; rendered directive IDs identify principles.
+      const pinnedActivations = new Set(tieredSelection.alwaysOnIncludedIds);
+      const { principleIds, activationIds } = sharedActivePrinciplePrompt;
+      const pinnedPrinciples = principleIds.filter(
+        (_, index) => pinnedActivations.has(activationIds[index]!),
+      );
+      const split = splitActivePrinciplesForDualSlot({
+        directiveText,
+        alwaysOnIds: pinnedPrinciples,
+        hasTieredSelection: true,
+      });
+      if (dualSlotMode === 'on' && split.applied) {
+        prependSystemContext += split.staticSystemContext;
+        appendContext = split.dynamicAppendContext;
+        dualSlotActive = true;
+      } else {
+        if (dualSlotMode === 'shadow' && split.applied) {
+          logger?.debug?.(
+            `[PD:Prompt] Dual-slot shadow split: staticIds=${split.staticPrincipleIds.length} (${split.staticSystemContext.length} chars), dynamicIds=${split.dynamicPrincipleIds.length} (${split.dynamicAppendContext.length} chars)`
+          );
+        }
+        prependSystemContext += directiveText;
+      }
+    } else {
+      prependSystemContext += directiveText;
+    }
   }
 
   // Routing guidance removed per PRI-291; local-worker-routing module and its
@@ -972,12 +1009,30 @@ export async function handleBeforePromptBuild(
         appliedPrincipleBudgetChars(sharedActivePrinciplePrompt),
       ),
       blocks: { intentBlockContent },
+      ...(dualSlotActive ? { appendContext } : {}),
     }
   );
 
   prependSystemContext = result.prependSystemContext;
   prependContext = result.prependContext;
   appendSystemContext = result.appendSystemContext;
+  if (dualSlotActive && result.appendContext !== undefined) {
+    appendContext = result.appendContext;
+    if (result.truncated && sharedActivePrinciplePrompt) {
+      const synced = syncPromptAfterDualSlotTruncation({
+        sharedPrompt: sharedActivePrinciplePrompt,
+        runtimePrincipleIds,
+        prependSystemContext,
+        appendContext,
+      });
+      if (synced.changed) {
+        sharedActivePrinciplePrompt = synced.sharedPrompt;
+        runtimePrincipleIds.clear();
+        for (const id of synced.runtimePrincipleIds) runtimePrincipleIds.add(id);
+        runtimePrinciplesContent = synced.runtimePrinciplesContent;
+      }
+    }
+  }
 
   if (result.truncated) {
     const logEntry = result.truncationLog.join(', ');
@@ -1111,5 +1166,6 @@ export async function handleBeforePromptBuild(
     prependSystemContext,
     prependContext,
     appendSystemContext,
+    ...(appendContext.length > 0 ? { appendContext } : {}),
   };
 }

@@ -22,12 +22,20 @@ export interface SizeGuardOptions {
     intentBlockContent?: string;
     thinkingOsContent?: string;
   };
+  /**
+   * Optional 4th slot (SPEC-PD-OPENCLAW-DUAL-SLOT-CONTEXT-001): per-turn dynamic
+   * directives appended after the user prompt. Included in totalBudgetChars and
+   * stripped whole-directive-at-a-time from the tail before diagnostician/fallback.
+   */
+  appendContext?: string;
 }
 
 export interface TruncateResult {
   prependSystemContext: string;
   prependContext: string;
   appendSystemContext: string;
+  /** Present when `options.appendContext` was supplied. */
+  appendContext?: string;
   truncated: boolean;
   truncationLog: string[];
 }

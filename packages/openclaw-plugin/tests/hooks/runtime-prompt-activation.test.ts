@@ -332,6 +332,34 @@ function insertValidatedPrincipleArtifact(overrides: {
   );
 }
 
+it('keeps pinned activation IDs in the system slot and only owner-approved dynamic bodies in the turn', async () => {
+  const ctx = makeCtx();
+  const now = new Date().toISOString();
+  for (const id of ['PIN', 'DYNAMIC', 'POLICY']) {
+    insertValidatedPrincipleArtifact({ artifactId: `art-${id}`, principleId: id });
+    await insertPromptActivation({ artifactId: `art-${id}`, principleId: id });
+    if (id !== 'POLICY') {
+      sqliteConn.getDb().prepare(`INSERT INTO approvals
+        (approval_id, artifact_id, channel, risk_level, status, confidence, requested_at, decided_at, decided_by)
+        VALUES (?, ?, 'prompt', 'low', 'approved', 1, ?, ?, 'owner-1')`)
+        .run(`approved-${id}`, `art-${id}`, now, now);
+    }
+  }
+  const shared = await buildActivePrinciplePromptContext({
+    workspaceDir: tempWorkspaceDir,
+    sessionSelection: { backend: 'local_lexical', sessionId: 'test-session-v2', alwaysOnPrincipleIds: new Set(['PIN']) },
+  });
+  expect(shared.tieredSelection?.alwaysOnIncludedIds).toEqual(['act_prompt_PIN']);
+  const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+  const output = await handleBeforePromptBuild(makeMinimalEvent(), ctx, shared);
+  expect(output?.prependSystemContext).toContain('id="PIN"');
+  expect(output?.prependSystemContext).toContain('id="POLICY"');
+  expect(output?.prependSystemContext).not.toContain('id="DYNAMIC"');
+  expect(output?.appendContext).toContain('id="DYNAMIC"');
+  expect(output?.appendContext).not.toContain('id="PIN"');
+  expect(output?.appendContext).not.toContain('id="POLICY"');
+});
+
 describe('Adaptive activation — actual local prompt entry', () => {
   async function seed() {
     // More qualified principles than Native can pack: the intervention must
