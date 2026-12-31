@@ -11,7 +11,7 @@
  */
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
 import { FreshnessStamp } from '../../components/layout/freshness-stamp.js';
@@ -112,7 +112,9 @@ function PainPageContent() {
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [artwork] = useState(() => Math.floor(Math.random() * 4) + 1);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<'inbox' | 'evidence'>('inbox');
+  const [searchParams] = useSearchParams();
+  const focusedTaskId = searchParams.get('taskId')?.trim();
+  const [activeTab, setActiveTab] = useState<'inbox' | 'evidence'>(focusedTaskId ? 'evidence' : 'inbox');
   // What the evidence read could not see across the scope (all-hosts scope only).
   const [unread, setUnread] = useState<{ failed: readonly MergedSource<unknown>[]; read: { ok: number; total: number } | null } | null>(null);
   const { catalog } = useConsoleTargetState();
@@ -151,6 +153,11 @@ function PainPageContent() {
       return next;
     });
   };
+
+  const focusedData = state.status === 'loaded' && focusedTaskId
+    ? { ...state.data, records: state.data.records.filter(record =>
+      record.linkedTaskId === focusedTaskId || record.runtimeTaskId === focusedTaskId) }
+    : state.status === 'loaded' ? state.data : undefined;
 
   return (
     <PageShell width="table">
@@ -237,10 +244,19 @@ function PainPageContent() {
         </div>
       )}
 
-      {state.status === 'loaded' && (
+      {state.status === 'loaded' && focusedData && (
         <div>
+          {focusedTaskId && (
+            <div data-testid="pain-focused-evaluation" className="mb-4 space-y-2 text-body text-ink-2">
+              <p>{t('pages.intent.escalate.hint')}</p>
+              {focusedData.records.length === 0
+                ? <p>{t('pages.intent.escalate.resultUnavailable')}</p>
+                : !focusedData.records.some(record => record.hardRuleAssessment) && <p>{t('pages.intent.escalate.resultPending')}</p>}
+              <Link to="/pain" className="text-caption text-gov underline">{t('pages.intent.escalate.allEvidence')}</Link>
+            </div>
+          )}
           <LoadedContent
-            data={state.data}
+            data={focusedData}
             expandedIds={expandedIds}
             onToggle={toggleExpanded}
             onRefresh={loadData}
@@ -525,6 +541,12 @@ function EvidenceChainCard({ record, expanded, onToggle, t }: EvidenceChainCardP
             </div>
             <p className="text-ink text-sm leading-relaxed font-medium">{layers.layer2.conclusion}</p>
           </div>
+        )}
+
+        {record.hardRuleAssessment && (
+          <p data-testid="intent-rule-assessment-result" className="text-body leading-relaxed text-ink-2">
+            {t(`pages.intent.escalate.result.${record.hardRuleAssessment}`)}
+          </p>
         )}
 
         {/* Failure reason for failed/retry states */}

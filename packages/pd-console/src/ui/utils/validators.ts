@@ -266,6 +266,12 @@ export {
   validateIntentInitResult,
   validateIntentSaveResult,
   validateIntentVersions,
+  validateSlowLayerCooldown,
+  validateRulehostEscalationCandidate,
+  validateIntentDraft,
+  validateIntentProposals,
+  validateIntentProposalAction,
+  validateIntentEscalateRulehost,
 } from './validators/intent-doc.js';
 export type {
   IntentDocWarningData,
@@ -277,6 +283,13 @@ export type {
   IntentSaveResultData,
   IntentVersionEntry,
   IntentVersionData,
+  SlowLayerCooldownData,
+  RulehostEscalationCandidateData,
+  IntentDraftData,
+  IntentProposalItemData,
+  IntentProposalsData,
+  IntentProposalActionData,
+  IntentEscalateRulehostData,
 } from './validators/intent-doc.js';
 
 // owner-identity.ts — owner identity view, register and unregister payloads

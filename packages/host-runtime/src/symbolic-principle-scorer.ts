@@ -18,6 +18,7 @@ import { isRecord, type ActivatedPrinciple } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   scorePrinciplesLexically,
+  tokenizeToSet,
   DEFAULT_LEXICAL_SCORING_CONFIG,
 } from './local-lexical-principle-scorer.js';
 
@@ -30,6 +31,8 @@ export interface SymbolicScorerFormula {
   readonly ignorePenalty: number;
   /** Additive boost for risk-relevant principles during elevated tool-failure streaks. */
   readonly spiralRiskBoost: number;
+  /** Additive re-rank boost for principles overlapping authored INTENT focus text. */
+  readonly intentFocusBoost: number;
   /** Minimum idle-audit verdicts before historical adoption/ignore adjusts score. */
   readonly minAuditSamples: number;
 }
@@ -40,6 +43,7 @@ export const DEFAULT_SYMBOLIC_SCORER_FORMULA: SymbolicScorerFormula = Object.fre
   adoptionBonus: 0.35,
   ignorePenalty: 0.25,
   spiralRiskBoost: 0.2,
+  intentFocusBoost: 0.15,
   minAuditSamples: 3,
 });
 
@@ -60,6 +64,8 @@ export interface SymbolicPrincipleScoreInput {
   readonly auditStatsByPrincipleId?: ReadonlyMap<string, PrincipleAuditStats>;
   /** Optional normalized [0, 1] session spiral risk signal. */
   readonly sessionSpiralRisk?: number;
+  /** Optional authored INTENT focus text (currentStrategicFocus + nonNegotiables) for re-ranking. */
+  readonly intentFocusText?: string;
 }
 
 export interface SymbolicPrincipleScoreOptions {
@@ -87,7 +93,7 @@ const RECENT_TOOL_WINDOW = 5;
 interface CachedEntry<T> {
   readonly value: T;
   readonly expiresAt: number;
-  readonly mtimeMs: number;
+  readonly fileIdentity: string | null;
 }
 
 const formulaCache = new Map<string, CachedEntry<SymbolicScorerFormula>>();
@@ -102,11 +108,12 @@ function setBoundedCache<T>(map: Map<string, CachedEntry<T>>, key: string, entry
   map.set(key, entry);
 }
 
-function safeMtimeMs(filePath: string): number {
+function safeFileIdentity(filePath: string): string | null {
   try {
-    return fs.statSync(filePath).mtimeMs;
+    const stat = fs.statSync(filePath, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   } catch {
-    return -1;
+    return null;
   }
 }
 
@@ -129,14 +136,14 @@ function isFiniteInRange(value: unknown, min: number, max: number): value is num
 export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerFormula {
   const filePath = path.join(workspaceDir, '.pd', 'symbolic-scorer.json');
   const now = Date.now();
-  const mtimeMs = safeMtimeMs(filePath);
+  const fileIdentity = safeFileIdentity(filePath);
   const cached = formulaCache.get(filePath);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+  if (cached !== undefined && cached.fileIdentity === fileIdentity && now < cached.expiresAt) {
     return cached.value;
   }
 
   let resolved: SymbolicScorerFormula = DEFAULT_SYMBOLIC_SCORER_FORMULA;
-  if (mtimeMs >= 0) {
+  if (fileIdentity !== null) {
     try {
       const raw = fs.readFileSync(filePath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
@@ -146,12 +153,18 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
           typeof record.formulaId === 'string' && record.formulaId.trim().length > 0
             ? record.formulaId.trim().slice(0, 64)
             : DEFAULT_SYMBOLIC_SCORER_FORMULA.formulaId;
+        const hasIntentFocusBoost =
+          Object.hasOwn(record, 'intentFocusBoost') && record.intentFocusBoost !== undefined;
+        const resolvedIntentFocusBoost = hasIntentFocusBoost
+          ? (isFiniteInRange(record.intentFocusBoost, 0, 0.5) ? record.intentFocusBoost : null)
+          : DEFAULT_SYMBOLIC_SCORER_FORMULA.intentFocusBoost;
         if (
           record.version === 1
           && isFiniteInRange(record.adoptionBonus, 0, 1)
           && isFiniteInRange(record.ignorePenalty, 0, 1)
           && isFiniteInRange(record.spiralRiskBoost, 0, 1)
           && isFiniteInRange(record.minAuditSamples, 1, 100)
+          && resolvedIntentFocusBoost !== null
         ) {
           resolved = {
             formulaId,
@@ -159,6 +172,7 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
             adoptionBonus: record.adoptionBonus,
             ignorePenalty: record.ignorePenalty,
             spiralRiskBoost: record.spiralRiskBoost,
+            intentFocusBoost: resolvedIntentFocusBoost,
             minAuditSamples: Math.trunc(record.minAuditSamples),
           };
         }
@@ -171,7 +185,7 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
   setBoundedCache(formulaCache, filePath, {
     value: resolved,
     expiresAt: now + FORMULA_CACHE_TTL_MS,
-    mtimeMs,
+    fileIdentity,
   });
   return resolved;
 }
@@ -179,25 +193,25 @@ export function loadSymbolicScorerFormula(workspaceDir: string): SymbolicScorerF
 /**
  * Fail-open read of historical principle verdict counts from
  * `idle_audit_principle_verdicts` in the workspace trajectory DB.
- * Cached by TTL + file mtime to keep hot-path prompt assembly near 0 ms.
+ * Cached by TTL + file identity to keep hot-path prompt assembly near 0 ms.
  */
 export function readPrincipleAuditStatsFromTrajectory(
   workspaceDir: string,
 ): Map<string, PrincipleAuditStats> {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   const now = Date.now();
-  const mtimeMs = safeMtimeMs(dbPath);
+  const fileIdentity = safeFileIdentity(dbPath);
   const cached = auditStatsCache.get(dbPath);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+  if (cached !== undefined && cached.fileIdentity === fileIdentity && now < cached.expiresAt) {
     return cached.value;
   }
 
   const stats = new Map<string, PrincipleAuditStats>();
-  if (mtimeMs < 0) {
+  if (fileIdentity === null) {
     setBoundedCache(auditStatsCache, dbPath, {
       value: stats,
       expiresAt: now + AUDIT_CACHE_TTL_MS,
-      mtimeMs,
+      fileIdentity,
     });
     return stats;
   }
@@ -209,7 +223,7 @@ export function readPrincipleAuditStatsFromTrajectory(
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_principle_verdicts'")
       .get();
     if (tableExists) {
-      const rows = db.prepare(`
+      const rawRows: unknown[] = db.prepare(`
         SELECT
           principle_id,
           SUM(CASE WHEN verdict = 'followed' THEN 1 ELSE 0 END) AS followed_cnt,
@@ -217,14 +231,10 @@ export function readPrincipleAuditStatsFromTrajectory(
           SUM(CASE WHEN verdict = 'not_applicable' THEN 1 ELSE 0 END) AS na_cnt
         FROM idle_audit_principle_verdicts
         GROUP BY principle_id
-      `).all() as {
-        principle_id?: unknown;
-        followed_cnt?: unknown;
-        violated_cnt?: unknown;
-        na_cnt?: unknown;
-      }[];
+      `).all();
 
-      for (const row of rows) {
+      for (const row of rawRows) {
+        if (!isRecord(row)) continue;
         if (typeof row.principle_id !== 'string' || row.principle_id.length === 0) continue;
         stats.set(row.principle_id, {
           followed: typeof row.followed_cnt === 'number' ? row.followed_cnt : 0,
@@ -242,7 +252,7 @@ export function readPrincipleAuditStatsFromTrajectory(
   setBoundedCache(auditStatsCache, dbPath, {
     value: stats,
     expiresAt: now + AUDIT_CACHE_TTL_MS,
-    mtimeMs,
+    fileIdentity,
   });
   return stats;
 }
@@ -250,7 +260,7 @@ export function readPrincipleAuditStatsFromTrajectory(
 /**
  * Fail-open read of normalized [0, 1] recent tool-failure spiral risk for the
  * active session from `tool_calls` in the workspace trajectory DB.
- * Cached by TTL + file mtime.
+ * Cached by TTL + file identity.
  */
 export function readSessionSpiralRiskFromTrajectory(
   workspaceDir: string,
@@ -260,14 +270,14 @@ export function readSessionSpiralRiskFromTrajectory(
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   const cacheKey = `${dbPath}\0${sessionId}`;
   const now = Date.now();
-  const mtimeMs = safeMtimeMs(dbPath);
+  const fileIdentity = safeFileIdentity(dbPath);
   const cached = spiralRiskCache.get(cacheKey);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && now < cached.expiresAt) {
+  if (cached !== undefined && cached.fileIdentity === fileIdentity && now < cached.expiresAt) {
     return cached.value;
   }
 
   let risk = 0;
-  if (mtimeMs >= 0) {
+  if (fileIdentity !== null) {
     let db: ReturnType<typeof openSqliteDatabase> | undefined;
     try {
       db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: 100 });
@@ -275,16 +285,16 @@ export function readSessionSpiralRiskFromTrajectory(
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'")
         .get();
       if (tableExists) {
-        const rows = db.prepare(`
+        const rawRows: unknown[] = db.prepare(`
           SELECT outcome
           FROM tool_calls
           WHERE session_id = ?
           ORDER BY created_at DESC, id DESC
           LIMIT ?
-        `).all(sessionId, RECENT_TOOL_WINDOW) as { outcome?: unknown }[];
+        `).all(sessionId, RECENT_TOOL_WINDOW);
         let failures = 0;
-        for (const row of rows) {
-          if (row.outcome === 'failure') failures += 1;
+        for (const row of rawRows) {
+          if (isRecord(row) && row.outcome === 'failure') failures += 1;
         }
         risk = clamp01(failures / RECENT_TOOL_WINDOW);
       }
@@ -298,7 +308,7 @@ export function readSessionSpiralRiskFromTrajectory(
   setBoundedCache(spiralRiskCache, cacheKey, {
     value: risk,
     expiresAt: now + SPIRAL_CACHE_TTL_MS,
-    mtimeMs,
+    fileIdentity,
   });
   return risk;
 }
@@ -338,6 +348,8 @@ export function scorePrinciplesSymbolically(
   );
 
   const spiralRisk = clamp01(input.sessionSpiralRisk ?? 0);
+  const rawFocusText = typeof input.intentFocusText === 'string' ? input.intentFocusText.trim() : '';
+  const focusTokens = rawFocusText.length > 0 ? tokenizeToSet(rawFocusText) : null;
   const scores = new Map<string, number>();
   let usedAuditStatsCount = 0;
 
@@ -364,9 +376,29 @@ export function scorePrinciplesSymbolically(
 
     const isRiskPrinciple = RISK_PRINCIPLE_PATTERN.test(candidate.text);
     const riskTerm = spiralRisk > 0 && isRiskPrinciple ? formula.spiralRiskBoost * spiralRisk : 0;
+    // SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.1: apply intentFocusBoost ONLY
+    // as a re-rank term on candidates that already passed relevanceThreshold.
+    let intentTerm = 0;
+    if (
+      baseRel >= relevanceThreshold
+      && formula.intentFocusBoost > 0
+      && focusTokens !== null
+      && focusTokens.size > 0
+    ) {
+      const candTokens = tokenizeToSet(candidate.text);
+      let overlap = 0;
+      for (const token of candTokens) {
+        if (focusTokens.has(token)) overlap += 1;
+      }
+      if (overlap > 0) {
+        const focusOverlap = overlap / Math.max(1, Math.min(8, candTokens.size));
+        intentTerm = formula.intentFocusBoost * focusOverlap;
+      }
+    }
     const adjusted = clamp01(
       baseRel * (1 + (formula.adoptionBonus * adoptionDelta) - (formula.ignorePenalty * ignoreRate))
-      + riskTerm,
+      + riskTerm
+      + intentTerm,
     );
     const inherited = lexical.inheritedContinuation && input.previousDynamicActivationIds?.includes(candidate.activationId)
       && baseRel >= relevanceThreshold;

@@ -196,4 +196,93 @@ describe('symbolic-principle-scorer (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3
     expect(resolved?.relevanceThreshold).toBe(0.14);
     expect(resolved?.maxDynamicItems).toBe(5);
   });
+
+  it('re-ranks passing principles using intentFocusText without promoting below-threshold noise', () => {
+    const matching = makeCandidate(
+      'P-FOCUS',
+      'Protect production deployment rollback safety gates.',
+      ['deployment', 'safety'],
+    );
+    const other = makeCandidate(
+      'P-OTHER',
+      'Format markdown tables consistently in deployment notes.',
+      ['deployment', 'safety'],
+    );
+
+    const ranked = scorePrinciplesSymbolically({
+      currentInstruction: 'Update deployment safety checks',
+      candidates: [matching, other],
+      intentFocusText: 'production rollback safety gates',
+    });
+    expect(ranked.scores.get('act-P-FOCUS') ?? 0).toBeGreaterThan(ranked.scores.get('act-P-OTHER') ?? 0);
+
+    // Below-threshold / zero-overlap candidate MUST NOT be promoted by intentFocusText
+    const idleResult = scorePrinciplesSymbolically({
+      currentInstruction: '早安，今天天气不错',
+      candidates: [matching],
+      intentFocusText: 'production rollback safety gates',
+    });
+    expect(idleResult.scores.get('act-P-FOCUS')).toBe(0);
+
+    // Weak partial overlap below relevanceThreshold stays unboosted
+    const weakCandidate = makeCandidate('P-WEAK', 'production rollback safety gates', ['alpha', 'beta', 'gamma', 'delta']);
+    const withoutFocus = scorePrinciplesSymbolically(
+      { currentInstruction: 'production', candidates: [weakCandidate] },
+      { relevanceThreshold: 0.9 },
+    );
+    const withFocus = scorePrinciplesSymbolically(
+      {
+        currentInstruction: 'production',
+        candidates: [weakCandidate],
+        intentFocusText: 'production rollback safety gates',
+      },
+      { relevanceThreshold: 0.9 },
+    );
+    expect(withFocus.scores.get('act-P-WEAK')).toBe(withoutFocus.scores.get('act-P-WEAK'));
+  });
+
+  it('defaults omitted intentFocusBoost to 0.15 and falls back when out of range', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sym-intent-boost-'));
+    try {
+      const pdDir = path.join(tmpDir, '.pd');
+      fs.mkdirSync(pdDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(pdDir, 'symbolic-scorer.json'),
+        JSON.stringify({
+          formulaId: 'legacy-no-intent-boost',
+          version: 1,
+          adoptionBonus: 0.3,
+          ignorePenalty: 0.2,
+          spiralRiskBoost: 0.1,
+          minAuditSamples: 3,
+        }),
+        'utf8',
+      );
+      expect(loadSymbolicScorerFormula(tmpDir).intentFocusBoost).toBe(0.15);
+
+      const badDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-sym-intent-boost-bad-'));
+      try {
+        const badPdDir = path.join(badDir, '.pd');
+        fs.mkdirSync(badPdDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(badPdDir, 'symbolic-scorer.json'),
+          JSON.stringify({
+            formulaId: 'bad-intent-boost',
+            version: 1,
+            adoptionBonus: 0.3,
+            ignorePenalty: 0.2,
+            spiralRiskBoost: 0.1,
+            intentFocusBoost: 0.9,
+            minAuditSamples: 3,
+          }),
+          'utf8',
+        );
+        expect(loadSymbolicScorerFormula(badDir)).toEqual(DEFAULT_SYMBOLIC_SCORER_FORMULA);
+      } finally {
+        fs.rmSync(badDir, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

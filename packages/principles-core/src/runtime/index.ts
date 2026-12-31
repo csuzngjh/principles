@@ -482,6 +482,8 @@ export type {
 } from './source-material-authorization.js';
 /** Deterministic diagnostician task id (`diagnosis_<painId>`) — the pain→task dedup key (Codex Governance Closure §13). */
 export { createDiagnosticianTaskId } from './pain-signal-bridge.js';
+// SPEC-PD-INTENT-ACTIVATION-V2-001: queue an admitted Owner escalation inside the caller's existing write transaction.
+export { persistPendingPainSignal } from './pain-signal-bridge.js';
 /**
  * PRI-935: single authority for the pain_diagnoses attribution ledger write.
  * The bridge and the CLI diagnosis paths (`pd diagnose run`, `pd pain retry`)

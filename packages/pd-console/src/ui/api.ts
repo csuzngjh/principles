@@ -60,6 +60,10 @@ import {
   validateIntentSaveResult,
   validateIntentRawContent,
   validateIntentVersions,
+  validateIntentDraft,
+  validateIntentProposals,
+  validateIntentProposalAction,
+  validateIntentEscalateRulehost,
   validateOwnerGovernanceView,
   validateOwnerDecisionViewCore,
   validateOwnerDecisionInbox,
@@ -137,6 +141,10 @@ import type {
   IntentSaveResultData,
   IntentRawContentData,
   IntentVersionData,
+  IntentDraftData,
+  IntentProposalsData,
+  IntentProposalActionData,
+  IntentEscalateRulehostData,
   RuleCodeOwnerReviewData,
   RuleCodeMutationData,
   AdaptiveActivationViewData,
@@ -959,14 +967,95 @@ async function createIntentTemplate(force = false, lang: 'zh-CN' | 'en' = 'zh-CN
 /**
  * Save user-edited INTENT.md content via PUT /api/intent/content.
  */
-async function saveIntentContent(content: string, lang: 'zh-CN' | 'en' = 'zh-CN'): Promise<ApiResponse<IntentSaveResultData>> {
+async function saveIntentContent(
+  content: string,
+  lang: 'zh-CN' | 'en' = 'zh-CN',
+  options?: { expectedContentHash?: string; confirmCooldownOverride?: boolean },
+): Promise<ApiResponse<IntentSaveResultData>> {
   return request<IntentSaveResultData>(
     `/api/intent/content?lang=${lang}`,
     {
       method: 'PUT',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({
+        content,
+        ...(options?.expectedContentHash !== undefined ? { expectedContentHash: options.expectedContentHash } : {}),
+        ...(options?.confirmCooldownOverride === true ? { confirmCooldownOverride: true } : {}),
+      }),
     },
     validateIntentSaveResult,
+  );
+}
+
+async function generateIntentDraft(
+  lang: 'zh-CN' | 'en' = 'zh-CN',
+  includeRecentPainDays = 30,
+): Promise<ApiResponse<IntentDraftData>> {
+  return request<IntentDraftData>(
+    `/api/intent/draft?lang=${lang}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ includeRecentPainDays }),
+    },
+    validateIntentDraft,
+  );
+}
+
+async function fetchIntentProposals(
+  lang: 'zh-CN' | 'en' = 'zh-CN',
+): Promise<ApiResponse<IntentProposalsData>> {
+  return request<IntentProposalsData>(
+    `/api/intent/proposals?lang=${lang}`,
+    undefined,
+    validateIntentProposals,
+  );
+}
+
+async function dismissIntentProposal(proposalId: string): Promise<ApiResponse<IntentProposalActionData>> {
+  return request<IntentProposalActionData>(
+    `/api/intent/proposals/${encodeURIComponent(proposalId)}/dismiss`,
+    { method: 'POST', body: JSON.stringify({}) },
+    validateIntentProposalAction,
+  );
+}
+
+async function applyIntentProposal(
+  proposalId: string,
+  payload: {
+    lang: 'zh-CN' | 'en';
+    reason?: string;
+    expectedContentHash?: string;
+    confirmCooldownOverride?: boolean;
+    mergeMode?: 'append' | 'replace';
+  },
+): Promise<ApiResponse<IntentProposalActionData>> {
+  return request<IntentProposalActionData>(
+    `/api/intent/proposals/${encodeURIComponent(proposalId)}/apply`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    validateIntentProposalAction,
+  );
+}
+
+async function rollbackIntentVersion(
+  versionId: string,
+  payload: { lang: 'zh-CN' | 'en'; expectedContentHash?: string },
+): Promise<ApiResponse<IntentSaveResultData>> {
+  return request<IntentSaveResultData>(
+    `/api/intent/versions/${encodeURIComponent(versionId)}/rollback`,
+    { method: 'POST', body: JSON.stringify(payload) },
+    validateIntentSaveResult,
+  );
+}
+
+async function escalateIntentToRulehost(payload: {
+  sectionKey: 'nonNegotiables' | 'stopEscalation';
+  lang: 'zh-CN' | 'en';
+  excerpt: string;
+  driftedVerdictIds?: readonly string[];
+}): Promise<ApiResponse<IntentEscalateRulehostData>> {
+  return request<IntentEscalateRulehostData>(
+    '/api/intent/escalate-rulehost',
+    { method: 'POST', body: JSON.stringify(payload) },
+    validateIntentEscalateRulehost,
   );
 }
 
@@ -1150,6 +1239,12 @@ export {
   createIntentTemplate,
   saveIntentContent,
   fetchIntentVersions,
+  generateIntentDraft,
+  fetchIntentProposals,
+  dismissIntentProposal,
+  applyIntentProposal,
+  rollbackIntentVersion,
+  escalateIntentToRulehost,
   recordIntentDecision,
   listIntentDecisionsByPainId,
   listIntentDecisionsByTaskId,
@@ -1218,6 +1313,13 @@ export type {
   GeneratePatchProposalFollowUpData,
   IntentVersionEntry,
   IntentVersionData,
+  IntentDraftData,
+  IntentProposalsData,
+  IntentProposalItemData,
+  IntentProposalActionData,
+  IntentEscalateRulehostData,
+  SlowLayerCooldownData,
+  RulehostEscalationCandidateData,
 } from "./utils/validators.js";
 
 // Consumer-facing type aliases (old names that pages import)

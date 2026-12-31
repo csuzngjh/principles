@@ -2,9 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   INTENT_MAX_BYTES,
+  assembleIntentDoc,
   buildIntentFrictionBlock,
+  computeVersionDiff,
   getIntentFilename,
   createIntentTemplate,
+  isRecord,
   parseIntentDocSections,
   analyzeIntentDocSections,
   deriveIntentDocState,
@@ -17,17 +20,40 @@ import {
   type IntentDocVersion,
   type IntentLang,
   type IntentSectionState,
+  type PDRuntimeAdapter,
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
+  SLOW_CHARTER_SECTIONS,
+  listPendingIntentProposals,
+  lookupIntentProposalById,
+  markIntentProposalApplied,
+  markIntentProposalDismissed,
   readIntentInjectionEvidence,
   resolveHostIntentLang,
   type IntentInjectionEvidenceStatus,
+  type IntentProposalRecord,
 } from '@principles/host-runtime';
 import { atomicWriteFileSync } from '@principles/host-runtime/atomic-write-file';
 import { openSqliteDatabase, safeCloseSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { errorMessage } from '../utils/response.js';
 import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
+import {
+  generateIntentDraftForWorkspace,
+  type IntentDraftResult,
+} from './intent-draft-service.js';
+import {
+  escalateIntentToRulehostForWorkspace,
+  listRulehostEscalationCandidatesForWorkspace,
+  type IntentEscalateRulehostResult,
+  type RulehostEscalationCandidate,
+} from './intent-escalation-service.js';
+
+export type {
+  IntentDraftResult,
+  IntentEscalateRulehostResult,
+  RulehostEscalationCandidate,
+};
 
 /**
  * SPEC-PD-INTENT-UNIFICATION-001 §12.2 — content readiness of the INTENT doc.
@@ -95,6 +121,50 @@ export interface IntentPageResult {
   workspaceName?: string;
   telemetry?: IntentTelemetrySummary;
   injectionPreview?: IntentInjectionPreview;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2 Guardrail 4 */
+  slowLayerCooldown?: SlowLayerCooldownSummary;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 */
+  rulehostEscalationCandidates?: RulehostEscalationCandidate[];
+}
+
+export interface SlowLayerCooldownSummary {
+  active: boolean;
+  lastEditedAt?: string;
+  daysAgo?: number;
+  changedSections: string[];
+  diffSummary?: string;
+  externalDiskDrift: boolean;
+}
+
+export interface IntentProposalsListResult {
+  ok: boolean;
+  proposals: IntentProposalRecord[];
+  slowLayerCooldown: SlowLayerCooldownSummary;
+}
+
+export type IntentProposalMergeMode = 'append' | 'replace';
+
+const LIST_STYLE_INTENT_SECTIONS = new Set<keyof IntentDocSections>([
+  'nonNegotiables',
+  'stopEscalation',
+]);
+
+function formatAppendedIntentItem(text: string): string {
+  const trimmed = text.trim();
+  if (/^(?:[-*+]|\d+[.)])\s+/.test(trimmed)) return trimmed;
+  return `- ${trimmed}`;
+}
+
+export interface IntentProposalActionResult {
+  ok: boolean;
+  proposalId: string;
+  status?: IntentProposalRecord['status'];
+  mergeMode?: IntentProposalMergeMode;
+  versionId?: string;
+  contentHash?: string;
+  cooldown?: SlowLayerCooldownSummary;
+  reason?: string;
+  nextAction?: string;
 }
 
 export interface IntentInitResult {
@@ -120,6 +190,7 @@ export interface IntentSaveResult {
   usableSectionCount?: number;
   totalSectionCount?: number;
   sectionStates?: IntentSectionStateDto;
+  cooldown?: SlowLayerCooldownSummary;
   reason?: string;
   nextAction?: string;
 }
@@ -208,12 +279,12 @@ function isEexists(err: unknown): boolean {
 }
 
 /** Best-effort version record — never blocks save on failure. */
-function recordVersion(args: {
+async function recordVersion(args: {
   workspaceDir: string;
   lang: IntentLang;
   content: string;
   reason: string;
-}): void {
+}): Promise<IntentDocVersion | null> {
   // Note: no stateDbExists short-circuit. SqliteConnection creates the .pd
   // dir and state.db file (with intent_doc_versions table via CREATE TABLE
   // IF NOT EXISTS) on first open. Short-circuiting here would silently drop
@@ -223,13 +294,23 @@ function recordVersion(args: {
     const connection = new SqliteConnection({ workspaceDir: args.workspaceDir });
     try {
       const store = new SqliteIntentDocVersionStore(connection);
-      store.saveVersion({ lang: args.lang, content: args.content, reason: args.reason });
+      return await store.saveVersion({ lang: args.lang, content: args.content, reason: args.reason });
     } finally {
       try { connection.close(); } catch { /* best-effort */ }
     }
   } catch {
     // Version recording is best-effort — never block save on failure.
+    return null;
   }
+}
+
+const SLOW_LAYER_COOLDOWN_DAYS = 7;
+const SLOW_LAYER_SET = new Set<string>(SLOW_CHARTER_SECTIONS);
+
+function hasSlowLayerChange(oldContent: string, newContent: string): string[] {
+  return computeVersionDiff(oldContent, newContent)
+    .filter((d) => d.changed && SLOW_LAYER_SET.has(d.section))
+    .map((d) => d.section);
 }
 
 function readIntentTelemetry(workspaceDir: string): {
@@ -265,13 +346,12 @@ function readIntentTelemetry(workspaceDir: string): {
           .prepare('SELECT verdict, COUNT(*) AS cnt FROM idle_audit_intent_verdicts WHERE audited_at >= ? GROUP BY verdict')
           .all(cutoffIso);
         for (const rawRow of rawRows) {
-          if (typeof rawRow !== 'object' || rawRow === null || Array.isArray(rawRow)) continue;
-          const row = rawRow as Record<string, unknown>;
-          const count = typeof row.cnt === 'number' && Number.isFinite(row.cnt) ? row.cnt : 0;
-          if (row.verdict === 'aligned') auditAligned = count;
-          else if (row.verdict === 'drifted') auditDrifted = count;
-          else if (row.verdict === 'not_applicable') auditNotApplicable = count;
-          else if (row.verdict === 'uncertain') auditUncertain = count;
+          if (!isRecord(rawRow)) continue;
+          const count = typeof rawRow.cnt === 'number' && Number.isFinite(rawRow.cnt) ? rawRow.cnt : 0;
+          if (rawRow.verdict === 'aligned') auditAligned = count;
+          else if (rawRow.verdict === 'drifted') auditDrifted = count;
+          else if (rawRow.verdict === 'not_applicable') auditNotApplicable = count;
+          else if (rawRow.verdict === 'uncertain') auditUncertain = count;
         }
       }
     } catch {
@@ -412,6 +492,8 @@ export class IntentPageModel {
           runtimeEffectiveFile,
           observedHosts,
         },
+        slowLayerCooldown: await this.computeSlowLayerCooldown(lang, contentHash),
+        rulehostEscalationCandidates: this.listRulehostEscalationCandidates(lang, contentHash, sections),
       };
     } catch (err) {
       console.error(`[IntentPageModel] failed to read ${getIntentFilename(lang)}:`, err);
@@ -517,8 +599,14 @@ export class IntentPageModel {
   async saveContent(
     content: unknown,
     lang: IntentLang,
-    expectedContentHash?: string,
+    hashOrOptions?: string | { expectedContentHash?: string; confirmCooldownOverride?: boolean; reason?: string },
   ): Promise<IntentSaveResult> {
+    const expectedContentHash = typeof hashOrOptions === 'string'
+      ? hashOrOptions
+      : hashOrOptions?.expectedContentHash;
+    const options = typeof hashOrOptions === 'object' && hashOrOptions !== null
+      ? hashOrOptions
+      : undefined;
     if (typeof content !== 'string') {
       return {
         ok: false,
@@ -551,6 +639,7 @@ export class IntentPageModel {
     const filePath = path.join(dirPath, getIntentFilename(lang));
 
     try {
+      let existingRaw: string | undefined;
       if (typeof expectedContentHash === 'string' && expectedContentHash.length > 0) {
         try {
           const existing = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
@@ -562,6 +651,7 @@ export class IntentPageModel {
               nextAction: 'Reload the latest intent document before saving.',
             };
           }
+          existingRaw = existing.raw;
         } catch (err) {
           if (isNotFound(err)) {
             return {
@@ -572,6 +662,30 @@ export class IntentPageModel {
             };
           }
           throw err;
+        }
+      } else {
+        try {
+          const existing = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
+          if ('raw' in existing) existingRaw = existing.raw;
+        } catch (err) {
+          if (!isNotFound(err)) throw err;
+        }
+      }
+
+      // Guardrail 4: soft friction when editing Slow Charter sections within 7 days.
+      if (existingRaw !== undefined && options?.confirmCooldownOverride !== true) {
+        const changedSlow = hasSlowLayerChange(existingRaw, content);
+        if (changedSlow.length > 0) {
+          const cooldown = await this.computeSlowLayerCooldown(lang, computeIntentContentHash(existingRaw));
+          if (cooldown.active) {
+            return {
+              ok: false,
+              saved: false,
+              reason: 'slow_layer_cooldown_active',
+              cooldown,
+              nextAction: `Core charter/redlines were edited ${cooldown.daysAgo ?? 0} day(s) ago. Re-submit with confirmCooldownOverride: true to confirm.`,
+            };
+          }
         }
       }
 
@@ -599,7 +713,12 @@ export class IntentPageModel {
         sectionStates[analysis.key] = analysis.state;
       }
 
-      recordVersion({ workspaceDir: this.workspaceDir, lang, content, reason: 'save' });
+      await recordVersion({
+        workspaceDir: this.workspaceDir,
+        lang,
+        content,
+        reason: options?.reason?.trim() || 'save',
+      });
 
       return {
         ok: true,
@@ -651,5 +770,340 @@ export class IntentPageModel {
         nextAction: `Could not read version history: ${message}`,
       };
     }
+  }
+
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2 Guardrail 4 — pairwise Slow-Layer cooldown. */
+  async computeSlowLayerCooldown(
+    lang: IntentLang,
+    currentDiskHash?: string,
+    now: Date = new Date(),
+  ): Promise<SlowLayerCooldownSummary> {
+    const empty: SlowLayerCooldownSummary = {
+      active: false,
+      changedSections: [],
+      externalDiskDrift: false,
+    };
+    if (!stateDbExists(this.workspaceDir)) return empty;
+
+    let connection: SqliteConnection | undefined;
+    try {
+      connection = new SqliteConnection({
+        workspaceDir: this.workspaceDir,
+        readonly: true,
+        busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
+      });
+      const store = new SqliteIntentDocVersionStore(connection);
+      const versions = await store.listVersions(lang, 50);
+      if (versions.length === 0) return empty;
+
+      const [latest] = versions;
+      if (!latest) return empty;
+      const externalDiskDrift =
+        typeof currentDiskHash === 'string'
+        && currentDiskHash.length > 0
+        && latest.contentHash !== currentDiskHash;
+
+      const cutoffMs = now.getTime() - SLOW_LAYER_COOLDOWN_DAYS * 86_400_000;
+      for (let i = 0; i < versions.length - 1; i += 1) {
+        const curr = versions[i];
+        const prev = versions[i + 1];
+        if (!curr || !prev) continue;
+        if (curr.reason === 'init') continue;
+        const currMs = Date.parse(curr.createdAt);
+        if (!Number.isFinite(currMs) || currMs < cutoffMs) break;
+        const changedSlow = hasSlowLayerChange(prev.contentSnapshot, curr.contentSnapshot);
+        if (changedSlow.length > 0) {
+          const daysAgo = Math.max(0, Math.floor((now.getTime() - currMs) / 86_400_000));
+          return {
+            active: true,
+            lastEditedAt: curr.createdAt,
+            daysAgo,
+            changedSections: changedSlow,
+            diffSummary: changedSlow.join(', '),
+            externalDiskDrift,
+          };
+        }
+      }
+      return { ...empty, externalDiskDrift };
+    } catch (err) {
+      console.warn(`[IntentPageModel] failed to compute slow-layer cooldown: ${String(err).slice(0, 200)}`);
+      return empty;
+    } finally {
+      try { connection?.close(); } catch { /* best-effort */ }
+    }
+  }
+
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — per-sectionKey 7-day drifted count >= 2. */
+  listRulehostEscalationCandidates(
+    _lang: IntentLang,
+    currentContentHash: string,
+    sections: IntentDocSections,
+  ): RulehostEscalationCandidate[] {
+    return listRulehostEscalationCandidatesForWorkspace({
+      workspaceDir: this.workspaceDir,
+      currentContentHash,
+      sections,
+    });
+  }
+
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.1 — draft-assisted authoring (never writes disk). */
+  async generateDraft(
+    lang: IntentLang,
+    includeRecentPainDays = 30,
+    options?: {
+      adapter?: Pick<PDRuntimeAdapter, 'startRun' | 'pollRun' | 'fetchOutput'>;
+      timeoutMs?: number;
+    },
+  ): Promise<IntentDraftResult> {
+    return generateIntentDraftForWorkspace({
+      workspaceDir: this.workspaceDir,
+      lang,
+      includeRecentPainDays,
+      ...(options?.adapter !== undefined ? { adapter: options.adapter } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+  }
+
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2 — list pending proposals + cooldown state. */
+  async getProposals(lang: IntentLang): Promise<IntentProposalsListResult> {
+    const filePath = path.join(this.workspaceDir, INTENT_DIR, getIntentFilename(lang));
+    let currentHash: string | undefined;
+    try {
+      const read = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
+      if ('raw' in read) currentHash = computeIntentContentHash(read.raw);
+    } catch {
+      currentHash = undefined;
+    }
+    const slowLayerCooldown = await this.computeSlowLayerCooldown(lang, currentHash);
+    const proposals = listPendingIntentProposals(this.workspaceDir, lang);
+    return { ok: true, proposals, slowLayerCooldown };
+  }
+
+  dismissProposal(proposalId: string): IntentProposalActionResult {
+    const lookup = lookupIntentProposalById(this.workspaceDir, proposalId);
+    if (!lookup.ok) {
+      return {
+        ok: false,
+        proposalId,
+        reason: 'storage_error',
+        nextAction: 'Retry after checking trajectory.db availability.',
+      };
+    }
+    if (!lookup.proposal) {
+      return {
+        ok: false,
+        proposalId,
+        reason: 'proposal_not_found',
+        nextAction: 'Reload the proposals list.',
+      };
+    }
+    const updated = markIntentProposalDismissed(this.workspaceDir, proposalId);
+    if (!updated) {
+      return {
+        ok: false,
+        proposalId,
+        reason: 'proposal_not_pending',
+        nextAction: 'This proposal has already been resolved.',
+      };
+    }
+    return { ok: true, proposalId, status: 'dismissed_one_off' };
+  }
+
+  async applyProposal(args: {
+    proposalId: string;
+    lang: IntentLang;
+    reason?: string;
+    expectedContentHash?: string;
+    confirmCooldownOverride?: boolean;
+    mergeMode?: IntentProposalMergeMode;
+  }): Promise<IntentProposalActionResult> {
+    const lookup = lookupIntentProposalById(this.workspaceDir, args.proposalId);
+    if (!lookup.ok) {
+      return {
+        ok: false,
+        proposalId: args.proposalId,
+        reason: 'storage_error',
+        nextAction: 'Retry after checking trajectory.db availability.',
+      };
+    }
+    const { proposal } = lookup;
+    if (!proposal) {
+      return {
+        ok: false,
+        proposalId: args.proposalId,
+        reason: 'proposal_not_found',
+        nextAction: 'Reload the proposals list.',
+      };
+    }
+    if (proposal.status !== 'pending') {
+      return {
+        ok: false,
+        proposalId: args.proposalId,
+        reason: 'proposal_not_pending',
+        nextAction: 'This proposal has already been resolved.',
+      };
+    }
+    const trimmedReason = args.reason?.trim() ?? '';
+    if (proposal.layer === 'slow_charter' && trimmedReason.length === 0) {
+      return {
+        ok: false,
+        proposalId: args.proposalId,
+        reason: 'missing_reason',
+        nextAction: 'Provide a non-empty reason when applying a Slow Charter proposal.',
+      };
+    }
+
+    const dirPath = path.join(this.workspaceDir, INTENT_DIR);
+    const filePath = path.join(dirPath, getIntentFilename(args.lang));
+    let currentRaw = createIntentTemplate(args.lang);
+    let currentExists = false;
+    try {
+      const read = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
+      if ('raw' in read) {
+        currentRaw = read.raw;
+        currentExists = true;
+      }
+    } catch (err) {
+      if (!isNotFound(err)) throw err;
+    }
+
+    if (typeof args.expectedContentHash === 'string' && args.expectedContentHash.length > 0) {
+      if (!currentExists || computeIntentContentHash(currentRaw) !== args.expectedContentHash) {
+        return {
+          ok: false,
+          proposalId: args.proposalId,
+          reason: 'content_hash_mismatch',
+          nextAction: 'Reload the latest intent document before applying this proposal.',
+        };
+      }
+    }
+
+    if (proposal.layer === 'slow_charter' && args.confirmCooldownOverride !== true) {
+      const currentHash = currentExists ? computeIntentContentHash(currentRaw) : undefined;
+      const cooldown = await this.computeSlowLayerCooldown(args.lang, currentHash);
+      if (cooldown.active) {
+        return {
+          ok: false,
+          proposalId: args.proposalId,
+          reason: 'slow_layer_cooldown_active',
+          cooldown,
+          nextAction: `Core charter/redlines were edited ${cooldown.daysAgo ?? 0} day(s) ago. Re-submit with confirmCooldownOverride: true to confirm.`,
+        };
+      }
+    }
+
+    const mergedSections = parseIntentDocSections(currentRaw);
+    const analyses = analyzeIntentDocSections(mergedSections, args.lang);
+    const existingAnalysis = analyses.find((a) => a.key === proposal.sectionKey);
+    const existingValue = (mergedSections[proposal.sectionKey] ?? '').trim();
+    const hasAuthoredExisting = existingAnalysis?.state === 'authored' && existingValue.length > 0;
+    const effectiveMergeMode: IntentProposalMergeMode =
+      args.mergeMode ?? (LIST_STYLE_INTENT_SECTIONS.has(proposal.sectionKey) && hasAuthoredExisting ? 'append' : 'replace');
+    mergedSections[proposal.sectionKey] =
+      effectiveMergeMode === 'append' && hasAuthoredExisting
+        ? `${existingValue}\n${formatAppendedIntentItem(proposal.proposedText)}`
+        : proposal.proposedText;
+    const nextContent = assembleIntentDoc(mergedSections);
+    const nextBytes = Buffer.byteLength(nextContent, 'utf8');
+    if (nextBytes > INTENT_MAX_BYTES) {
+      return {
+        ok: false,
+        proposalId: args.proposalId,
+        reason: 'oversized',
+        nextAction: `Merged intent exceeds ${INTENT_MAX_BYTES} bytes (${nextBytes} bytes). Reduce content before applying.`,
+      };
+    }
+
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    atomicWriteFileSync(filePath, nextContent);
+    const savedVersion = await recordVersion({
+      workspaceDir: this.workspaceDir,
+      lang: args.lang,
+      content: nextContent,
+      reason: trimmedReason || `apply_proposal:${proposal.proposalId}`,
+    });
+    const versionId = savedVersion?.id ?? `local-${Date.now()}`;
+    const marked = markIntentProposalApplied({
+      workspaceDir: this.workspaceDir,
+      proposalId: proposal.proposalId,
+      appliedVersionId: versionId,
+    });
+    if (!marked) {
+      console.warn(`[IntentPageModel] proposal ${proposal.proposalId} was written to disk but could not be marked applied`);
+    }
+    return {
+      ok: true,
+      proposalId: proposal.proposalId,
+      status: 'applied',
+      mergeMode: effectiveMergeMode,
+      versionId,
+      contentHash: computeIntentContentHash(nextContent),
+    };
+  }
+
+  async rollbackVersion(args: {
+    versionId: string;
+    lang: IntentLang;
+    expectedContentHash?: string;
+  }): Promise<IntentSaveResult> {
+    if (!stateDbExists(this.workspaceDir)) {
+      return {
+        ok: false,
+        saved: false,
+        reason: 'version_not_found',
+        nextAction: 'No version history exists for this workspace.',
+      };
+    }
+    let version: IntentDocVersion | null;
+    const connection = new SqliteConnection({
+      workspaceDir: this.workspaceDir,
+      readonly: true,
+      busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
+    });
+    try {
+      const store = new SqliteIntentDocVersionStore(connection);
+      version = await store.getVersion(args.versionId);
+    } finally {
+      try { connection.close(); } catch { /* best-effort */ }
+    }
+    if (!version) {
+      return {
+        ok: false,
+        saved: false,
+        reason: 'version_not_found',
+        nextAction: 'Reload version history and select a valid version id.',
+      };
+    }
+    return this.saveContent(version.contentSnapshot, args.lang, {
+      ...(args.expectedContentHash !== undefined ? { expectedContentHash: args.expectedContentHash } : {}),
+      confirmCooldownOverride: true,
+      reason: `rollback:${args.versionId}`,
+    });
+  }
+
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — seed governed RuleHost escalation task. */
+  async escalateToRulehost(args: {
+    sectionKey: 'nonNegotiables' | 'stopEscalation';
+    lang: IntentLang;
+    excerpt: string;
+    driftedVerdictIds?: readonly string[];
+  }): Promise<IntentEscalateRulehostResult> {
+    const filePath = path.join(this.workspaceDir, INTENT_DIR, getIntentFilename(args.lang));
+    let intentDocHash = 'unknown';
+    try {
+      const read = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
+      if ('raw' in read) intentDocHash = computeIntentContentHash(read.raw);
+    } catch (err) {
+      console.warn(`[IntentPageModel] failed to hash intent doc for escalation: ${String(err).slice(0, 200)}`);
+    }
+    return escalateIntentToRulehostForWorkspace({
+      workspaceDir: this.workspaceDir,
+      sectionKey: args.sectionKey,
+      intentDocHash,
+      excerpt: args.excerpt,
+      ...(args.driftedVerdictIds !== undefined ? { driftedVerdictIds: args.driftedVerdictIds } : {}),
+    });
   }
 }

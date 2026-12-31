@@ -3,6 +3,16 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime",
+      "symbol": "persistPendingPainSignal",
+      "kind": "value",
+      "addedIn": "SPEC-PD-INTENT-ACTIVATION-V2-001",
+      "expiresAt": "2027-12-31",
+      "consumers": ["packages/pd-console/src/server/models/intent-escalation-service.ts"],
+      "whyNotInternal": "Intent escalation must write the identical pending pain task as the async service, inside its existing idempotency transaction and without constructing a second runtime.",
+      "alternativeConsidered": "PainToPrincipleService opens its own writer connection; using it inside the caller transaction could deadlock. A new bridge constructor duplicates assembly and violates the pipeline spine."
+    },
+    {
       "entry": "./runtime/internalization/rule-policy-facts",
       "symbol": "SPIRAL_RISK_DEFAULTS",
       "kind": "value",
