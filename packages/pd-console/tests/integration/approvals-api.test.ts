@@ -754,15 +754,11 @@ describe('Approvals API — Proven Channel Restrictions', () => {
       try { fs.rmSync(freshTmp, { recursive: true, force: true }); } catch { /* ignore */ }
     });
 
-    it('GET list returns 200 with empty items on fresh workspace', async () => {
-      const res = await fetch(`http://127.0.0.1:${freshPort}/api/approvals`);
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      const data = getDataObject(body);
-      expect(data).toBeDefined();
-      const items = getItemsArray(body);
-      expect(items).toEqual([]);
-      expect(data?.total).toBe(0);
+    it('reports unavailable, not a complete empty snapshot, on a missing workspace database', async () => {
+      const res = await fetch(`http://127.0.0.1:${freshPort}/api/approvals?status=pending&pageSize=0`);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ success: false, error: 'approval_list_unavailable' });
+      expect(fs.existsSync(path.join(freshTmp, '.pd'))).toBe(false);
     });
 
     it('GET detail reports unavailable on fresh workspace instead of claiming no record exists', async () => {

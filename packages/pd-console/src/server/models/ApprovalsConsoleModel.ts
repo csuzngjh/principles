@@ -55,7 +55,6 @@ import { PROMPT_BUDGET_HOST_KINDS, type PromptBudgetResolution } from '@principl
 
 const MVP_PROVEN_CHANNELS: ReadonlySet<string> = new Set<string>(MVP_CHANNELS);
 
-const EMPTY_STATS = { pending: 0, approved: 0, rejected: 0, cancelled: 0 } as const;
 
 function isMissingTableError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
@@ -100,7 +99,7 @@ function describeBudgetBasis(
   return `budget basis=fixed_fallback (no runtime budget observation for ${hostKind})`;
 }
 
-export class ApprovalDetailStorageUnavailable extends Error {
+export class ApprovalStorageUnavailable extends Error {
   constructor() {
     super('Approval data is unavailable. Retry after the workspace state is available.');
   }
@@ -237,13 +236,8 @@ export class ApprovalsConsoleModel {
   }
 
   async listApprovals(filter?: ApprovalListFilter): Promise<ApprovalListResult> {
-    if (!stateDbExists(this.workspaceDir)) {
-      return { items: [], total: 0, stats: { ...EMPTY_STATS } };
-    }
+    if (!stateDbExists(this.workspaceDir)) throw new ApprovalStorageUnavailable();
     const allItems = await this.readSafeList(filter);
-    if (!allItems) {
-      return { items: [], total: 0, stats: { ...EMPTY_STATS } };
-    }
     const mvpItems = allItems.filter((record) => MVP_PROVEN_CHANNELS.has(record.channel));
     const total = mvpItems.length;
     const page = filter?.page ?? 1;
@@ -268,7 +262,7 @@ export class ApprovalsConsoleModel {
   }
 
   async getApprovalDetail(approvalId: string): Promise<(ApprovalWithContext & { isMvpProven: boolean; writeGuardVersion: 'approval-review'; initialShadowPending?: true; initialPromptPending?: true; review: { expectedReview: ApprovalReviewGuard; material: ApprovalReviewMaterial } }) | null> {
-    if (!stateDbExists(this.workspaceDir)) throw new ApprovalDetailStorageUnavailable();
+    if (!stateDbExists(this.workspaceDir)) throw new ApprovalStorageUnavailable();
     const { queue, connection } = this.createReadContext();
     const db = connection.getDb();
     db.exec('BEGIN');
@@ -1237,13 +1231,13 @@ export class ApprovalsConsoleModel {
     }
   }
 
-  /** Returns null when the approvals table does not exist. */
-  private async readSafeList(filter?: ApprovalListFilter): Promise<ApprovalRecord[] | null> {
+  /** Only a successful read can establish an empty approval list. */
+  private async readSafeList(filter?: ApprovalListFilter): Promise<ApprovalRecord[]> {
     const { queue, connection } = this.createReadContext();
     try {
       return await queue.listAll({ status: filter?.status, channel: filter?.channel });
     } catch (err) {
-      if (isMissingTableError(err)) return null;
+      if (isMissingTableError(err)) throw new ApprovalStorageUnavailable();
       throw err;
     } finally {
       try { connection.close(); } catch { /* best-effort */ }

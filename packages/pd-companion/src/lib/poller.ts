@@ -31,22 +31,15 @@ export function parseApprovalsResponse(body: unknown): ApprovalsSnapshot | undef
   if (!isRecord(body) || body.success !== true) return undefined;
   const {data} = body;
   if (!isRecord(data)) return undefined;
-  const {items} = data;
-  if (!Array.isArray(items)) return undefined;
-  const approvalIds: string[] = [];
+  const { items, total, stats } = data;
+  if (!Array.isArray(items) || !isRecord(stats) || total !== items.length || stats.pending !== total) return undefined;
+  const ids = new Set<string>();
   for (const item of items) {
-    if (!isRecord(item)) continue;
-    const {approvalId} = item;
-    if (typeof approvalId === 'string' && approvalId.length > 0) {
-      approvalIds.push(approvalId);
-    }
+    if (!isRecord(item) || item.status !== 'pending' || typeof item.approvalId !== 'string'
+      || !item.approvalId.trim() || ids.has(item.approvalId)) return undefined;
+    ids.add(item.approvalId);
   }
-  const {stats} = data;
-  let pendingCount = approvalIds.length;
-  if (isRecord(stats) && typeof stats.pending === 'number' && Number.isInteger(stats.pending) && stats.pending >= 0) {
-    pendingCount = stats.pending;
-  }
-  return { pendingCount, approvalIds };
+  return { pendingCount: items.length, approvalIds: [...ids] };
 }
 
 export interface PendingDiffInput {
