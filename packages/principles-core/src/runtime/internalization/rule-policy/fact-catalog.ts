@@ -32,6 +32,8 @@ export type FactId =
   | 'session.lastWriteAt'
   | 'session.toolFailureStreak'
   | 'session.toolFailureStreakStartAt'
+  | 'session.failRate15'
+  | 'session.spiralRiskScore'
   | 'session.previousHighImpactAt'
   | 'mode.latestSituationClass'
   | 'designGate.resolution'
@@ -54,7 +56,7 @@ export interface FactDefinition {
   readonly numericBound?: 'lower';
 }
 
-export const FACT_CATALOG_VERSION = 3;
+export const FACT_CATALOG_VERSION = 4;
 
 export type FactValue = boolean | number | string | readonly string[] | { readonly unknown: true; readonly reason: string };
 
@@ -149,6 +151,16 @@ const CATALOG: Record<FactId, FactDefinition> = {
     id: 'session.toolFailureStreakStartAt',
     type: 'time',
     label: label('该工具开始连续失败的时间', 'time this tool started failing'),
+  },
+  'session.failRate15': {
+    id: 'session.failRate15',
+    type: 'number',
+    label: label('最近 15 次工具调用的失败率', 'failure rate over the last 15 tool calls'),
+  },
+  'session.spiralRiskScore': {
+    id: 'session.spiralRiskScore',
+    type: 'number',
+    label: label('当前会话的连环失败风险分', 'session tool-failure spiral risk score'),
   },
   'session.previousHighImpactAt': {
     id: 'session.previousHighImpactAt',

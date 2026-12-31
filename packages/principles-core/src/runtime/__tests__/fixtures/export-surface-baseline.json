@@ -2606,13 +2606,15 @@
     {
       "entry": "./runtime/internalization/rule-policy-facts",
       "source": "src/runtime/internalization/rule-policy/rule-policy-facts-entry.ts",
-      "count": 5,
+      "count": 7,
       "symbols": [
         "CommandClass",
         "FactId",
         "FactValue",
         "HistoryRow",
-        "classifyCommand"
+        "SPIRAL_RISK_DEFAULTS",
+        "classifyCommand",
+        "computeSessionSpiralRisk"
       ]
     },
     {

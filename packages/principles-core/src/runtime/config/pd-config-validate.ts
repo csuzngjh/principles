@@ -46,6 +46,8 @@ import {
   type PromptBudgetConfig,
   type TrajectoryRetentionConfig,
   type IdleAuditConfig,
+  type PdSpiralBrakeConfig,
+  VALID_SPIRAL_BRAKE_MODES,
   VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
 } from './pd-config-types.js';
 import { MIN_PLAUSIBLE_CONTEXT_WINDOW_TOKENS, MAX_PLAUSIBLE_CONTEXT_WINDOW_TOKENS } from '../activation/prompt-budget-policy.js';
@@ -110,6 +112,13 @@ const SESSION_SELECTION_KEYS: ReadonlySet<string> = new Set([
   'persistentCache',
   'requestTimeoutMs',
   'backgroundWaveTimeoutMs',
+]);
+
+/** 43% tool-failure spiral risk brake — closed key set (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2). */
+const SPIRAL_BRAKE_KEYS: ReadonlySet<string> = new Set([
+  'mode',
+  'riskThreshold',
+  'cooldownCalls',
 ]);
 
 /**
@@ -1505,6 +1514,49 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     }
   }
 
+  // spiralBrake (optional — SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2).
+  const spiralBrakeRaw = readOwn(raw, 'spiralBrake');
+  let spiralBrake: PdSpiralBrakeConfig | undefined;
+  if (spiralBrakeRaw !== undefined) {
+    if (!isRecord(spiralBrakeRaw)) {
+      errors.push(err('spiralBrake', `spiralBrake must be an object, got ${safePreview(spiralBrakeRaw)}`, 'Set spiralBrake to a mapping (e.g. spiralBrake: { mode: shadow })'));
+    } else {
+      for (const key of Object.keys(spiralBrakeRaw)) {
+        if (!SPIRAL_BRAKE_KEYS.has(key)) {
+          errors.push(err(`spiralBrake.${key}`, `unknown key '${key}' in spiralBrake`, `Remove '${key}'; only ${[...SPIRAL_BRAKE_KEYS].join(', ')} are supported`));
+        }
+      }
+      const next: PdSpiralBrakeConfig = {};
+      const modeVal = readOwn(spiralBrakeRaw, 'mode');
+      if (modeVal !== undefined) {
+        if (modeVal !== 'off' && modeVal !== 'shadow' && modeVal !== 'remind') {
+          errors.push(err('spiralBrake.mode', `mode must be one of ${VALID_SPIRAL_BRAKE_MODES.join(', ')}, got ${safePreview(modeVal)}`, `Set spiralBrake.mode to one of: ${VALID_SPIRAL_BRAKE_MODES.join(', ')} ('block' is not permitted)`));
+        } else {
+          next.mode = modeVal;
+        }
+      }
+      const riskThresholdVal = readOwn(spiralBrakeRaw, 'riskThreshold');
+      if (riskThresholdVal !== undefined) {
+        if (!isNumber(riskThresholdVal) || !Number.isFinite(riskThresholdVal) || riskThresholdVal < -1 || riskThresholdVal > 5) {
+          errors.push(err('spiralBrake.riskThreshold', `riskThreshold must be a finite number in [-1, 5], got ${safePreview(riskThresholdVal)}`, 'Set spiralBrake.riskThreshold between -1 and 5 (default 0)'));
+        } else {
+          next.riskThreshold = riskThresholdVal;
+        }
+      }
+      const cooldownVal = readOwn(spiralBrakeRaw, 'cooldownCalls');
+      if (cooldownVal !== undefined) {
+        if (!isNumber(cooldownVal) || !Number.isInteger(cooldownVal) || cooldownVal < 1 || cooldownVal > 50) {
+          errors.push(err('spiralBrake.cooldownCalls', `cooldownCalls must be an integer in [1, 50], got ${safePreview(cooldownVal)}`, 'Set spiralBrake.cooldownCalls to an integer between 1 and 50 (default 5)'));
+        } else {
+          next.cooldownCalls = cooldownVal;
+        }
+      }
+      if (errors.every((e) => !e.path.startsWith('spiralBrake'))) {
+        spiralBrake = next;
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -1530,6 +1582,7 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     ...(contextInjection ? { contextInjection } : {}),
     ...(idleAudit ? { idleAudit } : {}),
     ...(sessionSelection ? { sessionSelection } : {}),
+    ...(spiralBrake ? { spiralBrake } : {}),
   };
 
   return { ok: true, value: config, warnings };

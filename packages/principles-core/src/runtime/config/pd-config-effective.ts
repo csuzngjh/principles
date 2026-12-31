@@ -245,6 +245,13 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
           ...(userSessionSelection ?? {}),
         };
 
+  const userSpiralBrake = userConfig.spiralBrake;
+  const spiralBrake: NonNullable<PdConfig['spiralBrake']> = {
+    mode: userSpiralBrake?.mode ?? 'remind',
+    riskThreshold: userSpiralBrake?.riskThreshold ?? 0,
+    cooldownCalls: userSpiralBrake?.cooldownCalls ?? 5,
+  };
+
   const config: PdConfig = {
     version: PD_CONFIG_VERSION,
     ...(userConfig.workspace ? { workspace: userConfig.workspace } : {}),
@@ -262,6 +269,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
     ...(userConfig.contextInjection ? { contextInjection: userConfig.contextInjection } : {}),
     ...(userConfig.idleAudit ? { idleAudit: userConfig.idleAudit } : {}),
     sessionSelection,
+    spiralBrake,
   };
 
   return {
