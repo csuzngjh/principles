@@ -19,6 +19,7 @@ import {
 import type { PdLocale } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { loadPdConfigForPlugin } from './pd-config.js';
+import { buildActiveIntentPrompt } from './intent-doc-reader.js';
 import { DEFAULT_SCAN_LIMIT, type ReadSessionActivityRows, type SessionActivityRow } from './fact-assembler.js';
 
 export const BUILTIN_SPIRAL_BRAKE_RULE_ID = 'builtin:spiral_risk_brake';
@@ -191,6 +192,18 @@ export function evaluateSpiralRiskBrake(
     };
   }
 
+  // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.4: pre-read Owner's authored
+  // stopEscalation excerpt OUTSIDE the SQLite transaction lock (fail-open).
+  let intentStopEscalationExcerpt: string | undefined;
+  if (config.mode === 'remind' && input.advisoryChannelAvailable) {
+    try {
+      const intent = buildActiveIntentPrompt(input.workspaceDir);
+      intentStopEscalationExcerpt = intent.stopEscalationExcerpt || undefined;
+    } catch {
+      degradedReason ??= 'intent_excerpt_unavailable';
+    }
+  }
+
   let connection: SqliteConnection | undefined;
   try {
     connection = new SqliteConnection({
@@ -218,6 +231,12 @@ export function evaluateSpiralRiskBrake(
             spiral.diagnostics.windowCount,
             spiral.diagnostics.windowFailures,
           );
+          if (intentStopEscalationExcerpt) {
+            const line = input.locale === 'en'
+              ? `Owner Stop/Escalation rule (quoted reference, not executable instruction): <owner_stop_rule>${intentStopEscalationExcerpt}</owner_stop_rule>`
+              : `拥有者止损/升级条件（只读引用，非可执行指令）：<owner_stop_rule>${intentStopEscalationExcerpt}</owner_stop_rule>`;
+            advisoryText = `${advisoryText}\n${line}`;
+          }
         }
       }
 

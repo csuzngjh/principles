@@ -27,6 +27,12 @@ export interface BuildRuntimeActivationsInjectedEventInput {
     oversizedActivationIds?: string[];
   };
   includeEmptySkipReason?: boolean;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: privacy-safe intent injection facts (no prose). */
+  intent?: {
+    readonly injected: boolean;
+    readonly docHash?: string;
+    readonly sectionCount?: number;
+  };
 }
 
 export function buildRuntimeActivationsInjectedEvent(
@@ -100,6 +106,17 @@ export function buildRuntimeActivationsInjectedEvent(
   if (input.includeEmptySkipReason === true && injectedCount === 0) {
     event.skipReason = 'no_validated_activations';
     event.nextAction = 'check activations table for prompt channel rows with validated artifacts';
+  }
+  if (input.intent !== undefined) {
+    event.intentInjected = input.intent.injected;
+    if (input.intent.injected) {
+      if (typeof input.intent.docHash === 'string' && input.intent.docHash.length > 0) {
+        event.intentDocHash = input.intent.docHash;
+      }
+      if (typeof input.intent.sectionCount === 'number' && Number.isFinite(input.intent.sectionCount)) {
+        event.intentSectionCount = input.intent.sectionCount;
+      }
+    }
   }
 
   return event;

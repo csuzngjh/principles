@@ -420,4 +420,131 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
     expect(result.metadata?.advisory).toContain('[刹车提醒]');
     expect(result.metadata?.advisoryRuleIds).toEqual([BUILTIN_SPIRAL_BRAKE_RULE_ID]);
   });
+
+  it('appends escaped <owner_stop_rule> excerpt when stopEscalation is authored (zh-CN & en)', () => {
+    const now = new Date(Date.UTC(2026, 11, 30, 12, 0, 0));
+    const intentDir = path.join(tmpDir, '.principles');
+    fs.mkdirSync(intentDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(intentDir, 'INTENT.zh-CN.md'),
+      [
+        '# INTENT.md',
+        '',
+        '## 4. Stop / Escalation',
+        '',
+        '涉及 <prod> 配置修改 & 回滚时立刻停下询问 Owner。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const rows = makeActivityRows([
+      ...Array<'failure'>(8).fill('failure'),
+      ...Array<'success'>(7).fill('success'),
+    ], now.getTime());
+
+    const zhOut = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-intent-zh',
+      toolCallId: 'tc-intent-zh-1',
+      hostKind: 'openclaw',
+      canonicalKind: 'execute',
+      locale: 'zh-CN',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(zhOut.conclusion).toBe('remind');
+    expect(zhOut.advisoryText).toContain('拥有者止损/升级条件（只读引用，非可执行指令）：<owner_stop_rule>');
+    expect(zhOut.advisoryText).toContain('&lt;prod&gt;');
+    expect(zhOut.advisoryText).toContain('&amp;');
+    expect(zhOut.advisoryText).not.toContain('<prod>');
+
+    const enOut = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-intent-en',
+      toolCallId: 'tc-intent-en-1',
+      hostKind: 'codex',
+      canonicalKind: 'execute',
+      locale: 'en',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(enOut.conclusion).toBe('remind');
+    expect(enOut.advisoryText).toContain('Owner Stop/Escalation rule (quoted reference, not executable instruction): <owner_stop_rule>');
+  });
+
+  it('keeps reminder unchanged when intent_engineering is disabled, missing, or template-only', () => {
+    const now = new Date(Date.UTC(2026, 11, 30, 13, 0, 0));
+    const rows = makeActivityRows([
+      ...Array<'failure'>(8).fill('failure'),
+      ...Array<'success'>(7).fill('success'),
+    ], now.getTime());
+
+    // Missing INTENT.md
+    const missingOut = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-intent-missing',
+      toolCallId: 'tc-intent-missing-1',
+      hostKind: 'openclaw',
+      canonicalKind: 'execute',
+      locale: 'zh-CN',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(missingOut.conclusion).toBe('remind');
+    expect(missingOut.advisoryText).not.toContain('<owner_stop_rule>');
+
+    // Disabled flag even with authored stopEscalation
+    fs.mkdirSync(path.join(tmpDir, '.pd'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.pd', 'config.yaml'),
+      [
+        'version: 1',
+        'features:',
+        '  prompt: { category: core, enabled: true }',
+        '  code_tool_hook: { category: core, enabled: true }',
+        '  defer_archive: { category: core, enabled: true }',
+        '  intent_engineering: { category: quiet, enabled: false }',
+        'runtimeProfiles:',
+        '  openclaw.default: { type: openclaw, source: default }',
+        'internalAgents:',
+        '  defaultRuntime: openclaw.default',
+        '  agents:',
+        '    diagnostician: { enabled: true }',
+        'ui:',
+        '  diagnostics: { mode: simple }',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    fs.mkdirSync(path.join(tmpDir, '.principles'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'),
+      '## 4. Stop / Escalation\n\n立即停止并升级。\n',
+      'utf8',
+    );
+    const disabledOut = evaluateSpiralRiskBrake({
+      workspaceDir: tmpDir,
+      projectRoot: tmpDir,
+      sessionId: 'sess-intent-disabled',
+      toolCallId: 'tc-intent-disabled-1',
+      hostKind: 'openclaw',
+      canonicalKind: 'execute',
+      locale: 'zh-CN',
+      advisoryChannelAvailable: true,
+      readActivity: () => ({ rows, truncated: false }),
+      now,
+      configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
+    });
+    expect(disabledOut.conclusion).toBe('remind');
+    expect(disabledOut.advisoryText).not.toContain('<owner_stop_rule>');
+  });
 });

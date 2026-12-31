@@ -128,7 +128,7 @@ describe('createHostIntentDocReader', () => {
     vi.restoreAllMocks();
   });
 
-  it('reads INTENT.md unconditionally even with stale intent_engineering=false config', () => {
+  it('returns flag_disabled when intent_engineering=false config is active', () => {
     writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
     const reader = createHostIntentDocReader({
       workspaceDir,
@@ -138,14 +138,11 @@ describe('createHostIntentDocReader', () => {
     const result = reader.readIntentDoc();
 
     expect(result).toEqual({
-      ok: true,
-      found: true,
-      flagEnabled: true,
-      doc: {
-        raw: AUTHORED_DOC,
-        contentHash: computeIntentContentHash(AUTHORED_DOC),
-        path: path.join(workspaceDir, '.principles', 'INTENT.zh-CN.md'),
-      },
+      ok: false,
+      found: false,
+      flagEnabled: false,
+      reason: 'flag_disabled',
+      nextAction: 'Enable features.intent_engineering in .pd/config.yaml.',
     });
   });
 
@@ -160,7 +157,7 @@ describe('createHostIntentDocReader', () => {
     });
   });
 
-  it('shares the cached reference even when another reader receives stale intent_engineering=false config', () => {
+  it('evicts the cached reference when a reader receives intent_engineering=false config', () => {
     writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
     const enabled = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(true) });
     const loaded = enabled.readIntentDoc();
@@ -173,9 +170,13 @@ describe('createHostIntentDocReader', () => {
       },
     });
 
-    const staleOff = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
-    expect(staleOff.readIntentDoc().doc).toBe(loaded.doc);
-    expect(enabled.readIntentDoc().doc).toBe(loaded.doc);
+    const disabled = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
+    expect(disabled.readIntentDoc()).toMatchObject({
+      ok: false,
+      found: false,
+      flagEnabled: false,
+      reason: 'flag_disabled',
+    });
   });
 
   it('revalidates a cached reference after an equal-size replacement with the original modification time', () => {
@@ -384,13 +385,14 @@ describe('createHostIntentDocReader', () => {
     expect(readerZh.readIntentDoc().doc?.raw).toBe(AUTHORED_DOC);
   });
 
-  it('lazy language resolution still probes and reads en even with stale intent_engineering=false config', () => {
+  it('short-circuits with flag_disabled before reading en when intent_engineering=false', () => {
     writeIntent(workspaceDir, 'en', AUTHORED_DOC_EN);
     const reader = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
 
     const result = reader.readIntentDoc();
-    expect(result.ok).toBe(true);
-    expect(result.doc?.raw).toBe(AUTHORED_DOC_EN);
+    expect(result.ok).toBe(false);
+    expect(result.flagEnabled).toBe(false);
+    expect(result.reason).toBe('flag_disabled');
   });
 
   // ── PR #2684 P1: concurrent-read consistency regression scenarios ──────────

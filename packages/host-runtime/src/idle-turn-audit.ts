@@ -44,8 +44,9 @@ import {
   type EvidenceRow,
 } from './idle-audit-evidence.js';
 import { extractVerificationFacts, type SessionVerificationFacts } from './verification-evidence-facts.js';
-import { loadPdConfigForPlugin } from './pd-config.js';
+import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from './pd-config.js';
 import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
+import type { IntentDocSections } from '@principles/core/runtime';
 
 export const DEFAULT_IDLE_AUDIT_MIN_TURNS = 5;
 export const DEFAULT_IDLE_AUDIT_IDLE_MS = 5 * 60 * 1000;
@@ -219,6 +220,10 @@ export interface SessionInjectionEvent {
   readonly ts: string | null;
   readonly selectionPolicy: string | null;
   readonly arraysValid: boolean;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §4.5: contemporaneous intent injection proof. */
+  readonly intentInjected?: boolean;
+  readonly intentDocHash?: string;
+  readonly intentSectionCount?: number;
 }
 
 export interface SessionInjectionContext {
@@ -260,8 +265,18 @@ export interface IdleAuditSessionCandidate {
   readonly preloadedInjectionContext?: SessionInjectionContext;
 }
 
+export type IdleAuditIntentVerdict = 'aligned' | 'drifted' | 'not_applicable' | 'uncertain';
+
+export interface IdleAuditIntentVerdictFinding {
+  readonly verdict: IdleAuditIntentVerdict;
+  readonly sectionKeys: readonly (keyof IntentDocSections)[];
+  readonly reasonCode?: string;
+  readonly intentDocHash: string;
+}
+
 export interface IdleAuditLlmFinding {
   readonly judgments?: readonly IdleAuditPrincipleJudgment[];
+  readonly intentVerdict?: IdleAuditIntentVerdictFinding;
   readonly failure?:
     | 'invalid_output'
     | 'llm_failed'
@@ -354,6 +369,19 @@ const IDLE_AUDIT_SCHEMA_STATEMENTS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_idle_audit_verdicts_audited_at
     ON idle_audit_principle_verdicts (audited_at)`,
+  `CREATE TABLE IF NOT EXISTS idle_audit_intent_verdicts (
+    idempotency_key TEXT PRIMARY KEY,
+    host_kind TEXT NOT NULL CHECK (host_kind IN ('openclaw', 'codex', 'workbuddy')),
+    session_id TEXT NOT NULL,
+    intent_doc_hash TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('aligned', 'drifted', 'not_applicable', 'uncertain')),
+    section_keys_json TEXT NOT NULL,
+    reason_code TEXT,
+    display_window_truncated INTEGER NOT NULL DEFAULT 0,
+    audited_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_idle_audit_intent_verdicts_audited_at
+    ON idle_audit_intent_verdicts (audited_at)`,
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -595,6 +623,13 @@ export function readSessionInjectionEvents(params: {
       const artifactIds = isStringArray(data.artifactIds) ? data.artifactIds : null;
       const arraysValid = principleIds !== null && activationIds !== null && artifactIds !== null;
 
+      const intentInjected = typeof data.intentInjected === 'boolean' ? data.intentInjected : undefined;
+      const intentDocHash = nonEmptyString(data.intentDocHash) ?? undefined;
+      const intentSectionCount =
+        typeof data.intentSectionCount === 'number' && Number.isFinite(data.intentSectionCount)
+          ? data.intentSectionCount
+          : undefined;
+
       events.push({
         principleIds: principleIds ?? [],
         activationIds: activationIds ?? [],
@@ -604,6 +639,9 @@ export function readSessionInjectionEvents(params: {
         ts: eventTs,
         selectionPolicy,
         arraysValid,
+        ...(intentInjected !== undefined ? { intentInjected } : {}),
+        ...(intentDocHash !== undefined ? { intentDocHash } : {}),
+        ...(intentSectionCount !== undefined ? { intentSectionCount } : {}),
       });
     }
   }
@@ -1386,6 +1424,7 @@ async function runSingleIdleTurnAuditStep(
       ? 'inbox_candidate'
       : (winningInconclusive?.visibilityVerdict
           ?? (mergedJudgments.every((j) => j.verdict === 'uncertain')
+            && !(mergedJudgments.length === 0 && finding.intentVerdict !== undefined && finding.intentVerdict.verdict !== 'uncertain')
             ? 'inconclusive:uncertain_judgments'
             : 'no_finding'));
 
@@ -1452,6 +1491,48 @@ async function runSingleIdleTurnAuditStep(
           j.verdict === 'violated' ? (j.visibilityVerdict ?? null) : null,
           nowIso,
         );
+      }
+
+      if (finding.intentVerdict !== undefined) {
+        let intentFlagEnabled: boolean;
+        try {
+          intentFlagEnabled = loadFeatureFlagFromConfig(input.workspaceDir, 'intent_engineering').enabled;
+        } catch {
+          intentFlagEnabled = true;
+        }
+        if (intentFlagEnabled) {
+          const iv = finding.intentVerdict;
+          const safeReason =
+            typeof iv.reasonCode === 'string' && /^[a-z0-9_:-]{1,64}$/.test(iv.reasonCode)
+              ? iv.reasonCode
+              : null;
+          const uniqueSectionKeys = [...new Set(iv.sectionKeys)];
+          conn
+            .prepare(
+              `INSERT OR IGNORE INTO idle_audit_intent_verdicts (
+                 idempotency_key,
+                 host_kind,
+                 session_id,
+                 intent_doc_hash,
+                 verdict,
+                 section_keys_json,
+                 reason_code,
+                 display_window_truncated,
+                 audited_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              idempotencyKey,
+              candidate.hostKind,
+              candidate.sessionId,
+              iv.intentDocHash,
+              iv.verdict,
+              JSON.stringify(uniqueSectionKeys),
+              safeReason,
+              displayWindowTruncated ? 1 : 0,
+              nowIso,
+            );
+        }
       }
 
       let admitted = 0;
