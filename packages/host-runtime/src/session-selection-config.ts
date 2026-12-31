@@ -111,6 +111,9 @@ export function resolveSessionSelectionFromConfig(
     ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
     : undefined;
 
+  const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
+  const modelId = cfg?.model?.trim() || envModel;
+
   if (cfg?.backend === 'local_lexical' || cfg?.backend === 'local_symbolic') {
     return {
       backend: cfg.backend,
@@ -121,8 +124,18 @@ export function resolveSessionSelectionFromConfig(
     };
   }
 
-  const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
-  const modelId = cfg?.model?.trim() || envModel;
+  // Zero-network default (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3):
+  // when neither an explicit external backend nor a scoring model is configured,
+  // activate `local_symbolic` out of the box.
+  if (!modelId && cfg?.backend === undefined) {
+    return {
+      backend: 'local_symbolic',
+      relevanceThreshold: cfg?.relevanceThreshold ?? 0.14,
+      passthroughMaxItems: cfg?.passthroughMaxItems ?? 0,
+      maxDynamicItems: cfg?.maxDynamicItems ?? 5,
+      ...pinOnly,
+    };
+  }
   if (!modelId) return pinOnly;
 
   const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';

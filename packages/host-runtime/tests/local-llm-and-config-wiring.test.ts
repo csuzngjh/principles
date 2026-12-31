@@ -314,11 +314,16 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     }
 
     // 1. Default config has sessionSelection.enabled=true & persistentCache=true,
-    //    and stays on ordinary Native packing when no scoring model is configured.
+    //    and activates zero-network `local_symbolic` out of the box when no external model is configured.
     const defaultCfg = getDefaultPdConfig();
     expect(defaultCfg.sessionSelection).toEqual({ enabled: true, persistentCache: true });
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(defaultCfg), 'utf8');
-    expect(resolveSessionSelectionFromConfig(workspaceDir, defaultCfg)).toBeUndefined();
+    expect(resolveSessionSelectionFromConfig(workspaceDir, defaultCfg)).toMatchObject({
+      backend: 'local_symbolic',
+      relevanceThreshold: 0.14,
+      passthroughMaxItems: 0,
+      maxDynamicItems: 5,
+    });
 
     // Explicit `enabled: false` disables even when a model is configured.
     expect(resolveSessionSelectionFromConfig(workspaceDir, {
@@ -348,7 +353,7 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
       },
     });
     await nativeRuntime.dispatch(makeEvent('turn-0', '检查 Database task #2 的迁移锁'));
-    expect(nativeObserved[0]?.tieredSelection).toBeUndefined();
+    expect(nativeObserved[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
 
     // 2. Setting ONLY `model` in .pd/config.yaml activates local_llm + persistentCache by default
     //    (no need to specify `enabled: true` or `backend`) — zero code changes in host adapter!
