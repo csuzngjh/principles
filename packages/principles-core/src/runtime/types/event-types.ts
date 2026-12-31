@@ -798,6 +798,10 @@ export interface RuntimePromptActivationsInjectedEventData {
     scored: boolean;
     appendedActivationId?: string;
   };
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: privacy-safe intent injection facts (no prose). */
+  intentInjected?: boolean;
+  intentDocHash?: string;
+  intentSectionCount?: number;
 }
 
 export const RuntimePromptActivationsInjectedEventDataSchema = Type.Object({
@@ -863,6 +867,10 @@ export const RuntimePromptActivationsInjectedEventDataSchema = Type.Object({
     scored: Type.Boolean(),
     appendedActivationId: Type.Optional(Type.String()),
   })),
+  // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: privacy-safe intent injection facts.
+  intentInjected: Type.Optional(Type.Boolean()),
+  intentDocHash: Type.Optional(Type.String()),
+  intentSectionCount: Type.Optional(Type.Number()),
 });
 export type RuntimePromptActivationsInjectedEventDataStatic = Static<typeof RuntimePromptActivationsInjectedEventDataSchema>;
 

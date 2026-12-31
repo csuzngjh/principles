@@ -40,6 +40,9 @@ export interface ImplicitSessionTimeline {
   readonly projectWorkspacePath?: string;
   readonly hostSessionId: string;
   readonly events: readonly ImplicitTimelineEvent[];
+  /** If bounded evidence omitted older rows, only a decision at or after
+   * this instant can establish that its subsequent history is complete. */
+  readonly completeAfterMs?: number;
 }
 
 export interface ImplicitPolicySample {
@@ -159,19 +162,20 @@ export function deriveImplicitPolicySamples(input: {
     const timeline = timelinesByFullKey.get(key) ?? unscopedTimelinesBySessionId.get(decision.hostSessionId);
     if (timeline === undefined) continue;
 
+    const hasAppeal = (appealsBySession.get(key) ?? []).some((appeal) => {
+      const appealMs = parseTimestampMs(appeal.appealedAt);
+      return Number.isFinite(appealMs) && appealMs >= decidedMs;
+    });
+    if (hasAppeal) {
+      if (negatives.length >= maxSamples || (timeline.completeAfterMs !== undefined && decidedMs < timeline.completeAfterMs)) continue;
+    } else if (positives.length >= maxSamples) continue;
     const afterTrigger = timeline.events.filter((ev) => {
       const evMs = parseTimestampMs(ev.at);
       return Number.isFinite(evMs) && evMs > decidedMs;
     });
     if (afterTrigger.length === 0) continue;
 
-    const sessionAppeals = (appealsBySession.get(key) ?? []).filter((appeal) => {
-      const appealMs = parseTimestampMs(appeal.appealedAt);
-      return Number.isFinite(appealMs) && appealMs >= decidedMs;
-    });
-
-    if (sessionAppeals.length === 0) {
-      if (positives.length >= maxSamples) continue;
+    if (!hasAppeal) {
       const passedVerification = afterTrigger.some(
         (ev) => isVerificationEvent(ev) && ev.outcome === 'success',
       );
@@ -189,7 +193,6 @@ export function deriveImplicitPolicySamples(input: {
         });
       }
     } else {
-      if (negatives.length >= maxSamples) continue;
       const hadSubsequentFailure = afterTrigger.some((ev) => ev.outcome === 'failure');
       const hadSubsequentSuccess = afterTrigger.some((ev) => ev.outcome === 'success');
       if (!hadSubsequentFailure && hadSubsequentSuccess) {

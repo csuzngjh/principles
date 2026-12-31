@@ -628,6 +628,7 @@ describe('refiner gate on production evidence', () => {
     insertTool.run('sess-implicit-pos', 'bash', 'success', JSON.stringify({ command: 'npx vitest run' }), new Date(now - 55_000).toISOString(), workspace.project);
     insertTool.run('sess-implicit-neg', 'write_file', 'success', JSON.stringify({ path: 'README.md' }), new Date(now - 42_000).toISOString(), workspace.project);
     insertTool.run('sess-implicit-fail', 'bash', 'failure', JSON.stringify({ command: 'npm test' }), new Date(now - 30_000).toISOString(), workspace.project);
+    insertTool.run('sess-implicit-fail', 'write_file', 'success', JSON.stringify({ path: 'README.md' }), new Date(now - 32_000).toISOString(), workspace.project);
     trajectory.close();
 
     const input = await createPolicyRefinerEvidenceProvider(workspace.gov).prepareInput({ artifactId });
@@ -637,5 +638,24 @@ describe('refiner gate on production evidence', () => {
     expect(implicitSamples).toHaveLength(2);
     expect(implicitSamples.find((s) => s.decisionId === posDecision.decisionId)?.kind).toBe('implicit_positive');
     expect(implicitSamples.find((s) => s.decisionId === negDecision.decisionId)?.kind).toBe('implicit_negative');
+
+    // With a full window the newest failure used to be discarded. The older
+    // decision must not become a weak negative, while a genuinely recent
+    // complete post-trigger suffix still supports a weak positive.
+    const later = new Database(path.join(workspace.gov, '.state', 'trajectory.db'));
+    try {
+      const insert = later.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind)
+        VALUES (?, ?, ?, ?, ?, ?, 'codex')`);
+      // Force the old ascending LIMIT to retain the old success, omit newest failure.
+      later.transaction(() => {
+        for (let i = 0; i < 5000; i += 1) insert.run('other-session', 'read_file', 'success', '{}', new Date(now - 41_000).toISOString(), workspace.project);
+      })();
+      insert.run('sess-implicit-neg', 'bash', 'failure', JSON.stringify({ command: 'npm test' }), new Date(now - 20_000).toISOString(), workspace.project);
+      // Newly observed verification remains usable.
+      insert.run('sess-implicit-pos', 'bash', 'success', JSON.stringify({ command: 'npm test' }), new Date(now - 19_000).toISOString(), workspace.project);
+    } finally { later.close(); }
+    const truncated = await createPolicyRefinerEvidenceProvider(workspace.gov).prepareInput({artifactId});
+    const latestSamples = (truncated.samples as {kind?: string; confidence?: string; decisionId?: string}[]).filter(s => s.confidence === 'weak_implicit');
+    expect(latestSamples.map(s => [s.decisionId, s.kind])).toEqual([[posDecision.decisionId, 'implicit_positive']]);
   });
 });

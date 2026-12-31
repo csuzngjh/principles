@@ -179,6 +179,29 @@ describe('buildActivePrinciplePromptContext adaptive single-target packing', () 
       await runtime.dispatch({...event, context: {...event.context,
         modelContext: {contextTokenBudget: 1_000_000, contextWindowSource: 'model'}}});
       expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      vi.stubEnv('OPENROUTER_API_KEY', '');
+      const localGap = vi.fn(async (_event, candidates: readonly ActivatedPrinciple[]) => {
+        const target = candidates[0];
+        return target && {artifactId: target.artifactId, activationId: target.activationId, additiveOnly: true as const};
+      });
+      const localRuntime = createProductionHostRuntime({
+        hostKind: 'openclaw', adaptiveGapProvider: localGap,
+        async beforePromptBuild(ev, prompt) {return {decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext};},
+      });
+      const prepared: HostEvent = {...event, context: {...event.context, transientPromptInput: true, preparedContextLocalGap: true}};
+      const local = await localRuntime.dispatch(prepared);
+      expect(localGap).toHaveBeenCalledTimes(1);
+      expect(local.additionalContext).toContain('Check the release artifacts');
+      expect(local.additionalContext).toContain('a'.repeat(900));
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      // The actual disabled wrapper never offers a gap. Default local
+      // symbolic must remain in charge for a large corpus.
+      config.features['host.openclaw.adaptive_activation'] = {enabled: false, category: 'quiet', source: 'owner'};
+      fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+      await localRuntime.dispatch(prepared);
+      expect(localGap).toHaveBeenCalledTimes(1);
     } finally { vi.unstubAllEnvs(); }
   });
 

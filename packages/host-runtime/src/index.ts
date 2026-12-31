@@ -43,10 +43,11 @@ import {
   type HostEventResult,
   type HostEventEmitter,
 } from '@principles/core/host';
-import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
+import { buildActiveIntentPrompt, INTENT_INJECT_MAX_CHARS_PER_TURN, type ActiveIntentPromptResult } from './intent-doc-reader.js';
+import { INTENT_INJECT_MAX_CHARS, getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { isShortContinuation } from './session-async-principle-selection.js';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
@@ -402,7 +403,11 @@ export function createHostRuntime(options: HostRuntimeOptions): HostRuntime {
 export function createProductionHostRuntime(
   options: Partial<Pick<HostRuntimeOptions, 'afterToolCall'>> & {
     beforeToolCall?: HostRuntimePort;
-    beforePromptBuild?: (event: HostEvent, prompt: Awaited<ReturnType<typeof buildActivePrinciplePromptContext>>) => HostEventResult | Promise<HostEventResult>;
+    beforePromptBuild?: (
+      event: HostEvent,
+      prompt: Awaited<ReturnType<typeof buildActivePrinciplePromptContext>>,
+      intent?: ActiveIntentPromptResult,
+    ) => HostEventResult | Promise<HostEventResult>;
     ruleContextProvider?: RuleContextProvider;
     ruleInputEnrichmentProvider?: RuleInputEnrichmentProvider;
     painEnrichmentProvider?: PainEnrichmentProvider;
@@ -588,7 +593,9 @@ export function createProductionHostRuntime(
       // the factory's own resolution (including the single free catalog default).
       const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined
         && (options.hostKind !== 'openclaw' || (loadedPromptConfig.ok
-          && resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok));
+          && loadedPromptConfig.effective.config.features['host.openclaw.adaptive_activation']?.enabled === true
+          && (event.context.preparedContextLocalGap === true
+            || resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok)));
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,
@@ -722,6 +729,18 @@ export function createProductionHostRuntime(
       if (prompt.adaptivePacking?.source === 'native_gap' && prompt.adaptivePacking.status === 'unavailable') {
         emissionWarnings.push(`adaptive_assembly_unavailable:${prompt.adaptivePacking.reason}`);
       }
+      // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: assemble INTENT independently
+      // from principle selection and budgets (never inside additionalContext
+      // of buildActivePrinciplePromptContext).
+      const intentMaxChars = options.hostKind === 'openclaw'
+        ? INTENT_INJECT_MAX_CHARS
+        : INTENT_INJECT_MAX_CHARS_PER_TURN;
+      let intent: ActiveIntentPromptResult | undefined;
+      try {
+        intent = buildActiveIntentPrompt(event.context.workspaceDir, { maxChars: intentMaxChars });
+      } catch (err) {
+        emissionWarnings.push(`intent_assembly_failed:${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}`);
+      }
       try {
         options.events?.recordRuntimeActivationsInjected(buildRuntimeActivationsInjectedEvent({
           prompt,
@@ -729,6 +748,12 @@ export function createProductionHostRuntime(
           workspaceDir: event.context.workspaceDir,
           ...(options.hostKind === 'openclaw' || options.hostKind === 'codex' || options.hostKind === 'workbuddy' ? { hostKind: options.hostKind } : {}),
           ...(event.context.turnId !== undefined ? { runId: event.context.turnId } : {}),
+          ...(intent !== undefined ? {
+            intent: {
+              injected: intent.injected,
+              ...(intent.injected ? { docHash: intent.contentHash, sectionCount: intent.authoredSectionCount } : {}),
+            },
+          } : {}),
         }));
       } catch (err) {
         emissionWarnings.push(`receipt_event_write_failed:${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`);
@@ -737,14 +762,17 @@ export function createProductionHostRuntime(
       // receipt-emission warnings captured above (rc-9) — merge them into the
       // handler result instead of replacing the result wholesale.
       if (options.beforePromptBuild) {
-        const custom = await options.beforePromptBuild(event, prompt);
+        const custom = await options.beforePromptBuild(event, prompt, intent);
         if (emissionWarnings.length === 0) return custom;
         return { ...custom, warnings: [...(custom.warnings ?? []), ...emissionWarnings] };
       }
+      const combinedAdditionalContext = [intent?.block ?? '', prompt.additionalContext]
+        .filter((part) => part.length > 0)
+        .join('\n\n');
       return {
-        decision: prompt.additionalContext.length > 0 ? 'modify' : 'allow',
+        decision: combinedAdditionalContext.length > 0 ? 'modify' : 'allow',
         source: event.source,
-        ...(prompt.additionalContext.length > 0 ? { additionalContext: prompt.additionalContext } : {}),
+        ...(combinedAdditionalContext.length > 0 ? { additionalContext: combinedAdditionalContext } : {}),
         ...(emissionWarnings.length > 0 ? { warnings: emissionWarnings } : {}),
       };
     },

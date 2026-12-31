@@ -116,6 +116,8 @@ export interface HostEventContext {
   readonly transientPromptInput?: true;
   /** A native current user instruction lacking a message ID. Never publish or persist it. */
   readonly transientLocalInstruction?: string;
+  /** Native prepared context can be scored locally for an additive gap, without remote credentials. */
+  readonly preparedContextLocalGap?: true;
   /** Session start source (e.g. Codex SessionStart.source). */
   readonly source?: string;
   /**

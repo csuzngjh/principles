@@ -15,6 +15,31 @@ const VALID_INTENT_WARNING_CODES = ['missing_section', 'empty_section', 'too_vag
 const VALID_INTENT_SECTION_KEYS = ['why', 'desiredOutcome', 'nonNegotiables', 'stopEscalation', 'currentStrategicFocus'] as const;
 const VALID_INTENT_CONTENT_READINESS = ['template_only', 'incomplete', 'configured'] as const;
 const VALID_INTENT_SECTION_STATES = ['authored', 'placeholder', 'missing'] as const;
+const VALID_TELEMETRY_STATUS = ['available', 'no_logs', 'degraded'] as const;
+const VALID_AUDIT_STATUS = ['available', 'no_db', 'degraded'] as const;
+const VALID_INTENT_HOSTS = ['openclaw', 'codex', 'workbuddy'] as const;
+type IntentHostKind = (typeof VALID_INTENT_HOSTS)[number];
+
+export interface IntentTelemetryData {
+  windowDays: 7;
+  telemetryStatus: (typeof VALID_TELEMETRY_STATUS)[number];
+  auditStatus: (typeof VALID_AUDIT_STATUS)[number];
+  injectionsTotal: number;
+  injectionsByHost: { openclaw: number; codex: number; workbuddy: number };
+  auditAligned: number;
+  auditDrifted: number;
+  auditNotApplicable: number;
+  auditUncertain: number;
+}
+
+export interface IntentInjectionPreviewData {
+  text: string;
+  estimatedTokens: number;
+  effectiveLang: 'zh-CN' | 'en';
+  effectiveFile: string;
+  runtimeEffectiveFile?: string;
+  observedHosts: IntentHostKind[];
+}
 
 export interface IntentDocWarningData {
   code: string;
@@ -48,6 +73,9 @@ export interface IntentSummaryData {
   lastEditedAt?: string;
   sections?: IntentSectionsData;
   warnings: IntentDocWarningData[];
+  workspaceName?: string;
+  telemetry?: IntentTelemetryData;
+  injectionPreview?: IntentInjectionPreviewData;
 }
 
 export function validateIntentWarning(v: unknown): IntentDocWarningData | null {
@@ -158,6 +186,63 @@ export function validateIntentSummary(v: unknown): IntentSummaryData | null {
     const sections = validateIntentSections(v.sections);
     if (sections === null) return null;
     result.sections = sections;
+  }
+  if (Object.hasOwn(v, 'workspaceName')) {
+    if (!isString(v.workspaceName)) return null;
+    result.workspaceName = v.workspaceName;
+  }
+  if (Object.hasOwn(v, 'telemetry')) {
+    if (!isObject(v.telemetry)) return null;
+    const t = v.telemetry;
+    const isNonNegativeFinite = (n: unknown): n is number =>
+      typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    if (t.windowDays !== 7) return null;
+    if (!isString(t.telemetryStatus) || !(VALID_TELEMETRY_STATUS as readonly string[]).includes(t.telemetryStatus)) return null;
+    if (!isString(t.auditStatus) || !(VALID_AUDIT_STATUS as readonly string[]).includes(t.auditStatus)) return null;
+    if (!Object.hasOwn(t, 'injectionsTotal') || !isNonNegativeFinite(t.injectionsTotal)) return null;
+    if (!Object.hasOwn(t, 'injectionsByHost') || !isObject(t.injectionsByHost)) return null;
+    const h = t.injectionsByHost;
+    if (!Object.hasOwn(h, 'openclaw') || !isNonNegativeFinite(h.openclaw)) return null;
+    if (!Object.hasOwn(h, 'codex') || !isNonNegativeFinite(h.codex)) return null;
+    if (!Object.hasOwn(h, 'workbuddy') || !isNonNegativeFinite(h.workbuddy)) return null;
+    if (!Object.hasOwn(t, 'auditAligned') || !isNonNegativeFinite(t.auditAligned)) return null;
+    if (!Object.hasOwn(t, 'auditDrifted') || !isNonNegativeFinite(t.auditDrifted)) return null;
+    if (!Object.hasOwn(t, 'auditNotApplicable') || !isNonNegativeFinite(t.auditNotApplicable)) return null;
+    if (!Object.hasOwn(t, 'auditUncertain') || !isNonNegativeFinite(t.auditUncertain)) return null;
+    result.telemetry = {
+      windowDays: 7,
+      telemetryStatus: t.telemetryStatus as IntentTelemetryData['telemetryStatus'],
+      auditStatus: t.auditStatus as IntentTelemetryData['auditStatus'],
+      injectionsTotal: t.injectionsTotal,
+      injectionsByHost: { openclaw: h.openclaw, codex: h.codex, workbuddy: h.workbuddy },
+      auditAligned: t.auditAligned,
+      auditDrifted: t.auditDrifted,
+      auditNotApplicable: t.auditNotApplicable,
+      auditUncertain: t.auditUncertain,
+    };
+  }
+  if (Object.hasOwn(v, 'injectionPreview')) {
+    if (!isObject(v.injectionPreview)) return null;
+    const p = v.injectionPreview;
+    if (!isString(p.text)) return null;
+    if (typeof p.estimatedTokens !== 'number' || !Number.isFinite(p.estimatedTokens) || p.estimatedTokens < 0) return null;
+    if (p.effectiveLang !== 'zh-CN' && p.effectiveLang !== 'en') return null;
+    if (!isString(p.effectiveFile)) return null;
+    if (Object.hasOwn(p, 'runtimeEffectiveFile') && !isString(p.runtimeEffectiveFile)) return null;
+    if (!Array.isArray(p.observedHosts)) return null;
+    const observedHosts: IntentHostKind[] = [];
+    for (const host of p.observedHosts) {
+      if (!isString(host) || !(VALID_INTENT_HOSTS as readonly string[]).includes(host)) return null;
+      observedHosts.push(host as IntentHostKind);
+    }
+    result.injectionPreview = {
+      text: p.text,
+      estimatedTokens: p.estimatedTokens,
+      effectiveLang: p.effectiveLang,
+      effectiveFile: p.effectiveFile,
+      ...(Object.hasOwn(p, 'runtimeEffectiveFile') ? { runtimeEffectiveFile: p.runtimeEffectiveFile as string } : {}),
+      observedHosts,
+    };
   }
   return result;
 }

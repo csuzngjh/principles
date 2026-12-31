@@ -878,6 +878,10 @@ export async function buildActivePrinciplePromptContext(input: {
           ? scorePrinciplesSymbolically(
               {
                 ...scorerInput,
+                candidates: nativeScanOrder.filter((principle) => {
+                  const chars = blockCharsByActivationId.get(principle.activationId);
+                  return chars !== undefined && baseChars + chars <= budgetChars;
+                }),
                 auditStatsByPrincipleId: readPrincipleAuditStatsFromTrajectory(input.workspaceDir),
                 sessionSpiralRisk: readSessionSpiralRiskFromTrajectory(input.workspaceDir, ss.sessionId),
               },

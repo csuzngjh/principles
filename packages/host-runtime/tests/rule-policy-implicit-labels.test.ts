@@ -46,6 +46,24 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
     }
   });
 
+  it('does not rescan a session after its available polarity quota is filled', () => {
+    let reads = 0;
+    const samples = deriveImplicitPolicySamples({
+      decisions: Array.from({length: 100}, (_, i) => ({
+        decisionId: `quota-${i}`, hostKind: 'codex', projectWorkspacePath: '/ws', hostSessionId: 'quota',
+        decidedAt: '2026-12-30T10:00:00.000Z', exprResult: 'true', conclusion: 'block', advisoryDelivered: false, facts: {},
+      })),
+      appeals: [],
+      timelines: [{hostKind: 'codex', projectWorkspacePath: '/ws', hostSessionId: 'quota', events: [{
+        get at() {reads += 1; return '2026-12-30T10:01:00.000Z';},
+        kind: 'tool', tool: 'bash', command: 'npm test', outcome: 'success',
+      }]}],
+      maxSamples: 1,
+    });
+    expect(samples).toHaveLength(1);
+    expect(reads).toBe(1);
+  });
+
   it('derives weak implicit_negative when waiver is filed and rest of session succeeds with zero failures', () => {
     const samples = deriveImplicitPolicySamples({
       decisions: [
@@ -87,6 +105,21 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
     expect(samples[0]?.confidence).toBe('weak_implicit');
   });
 
+  it('only infers zero failures when an appealed decision is inside the retained complete suffix', () => {
+    const decision = {
+      decisionId: 'retained', hostKind: 'openclaw', projectWorkspacePath: '/ws', hostSessionId: 's',
+      decidedAt: '2026-12-30T11:00:00.000Z', exprResult: 'true', conclusion: 'block', advisoryDelivered: false, facts: {},
+    };
+    const appeals = [{hostKind: 'openclaw', projectWorkspacePath: '/ws', hostSessionId: 's',
+      appealedAt: '2026-12-30T11:00:10.000Z', reason: 'Not applicable'}];
+    const timeline = {hostKind: 'openclaw', projectWorkspacePath: '/ws', hostSessionId: 's',
+      events: [{at: '2026-12-30T11:00:20.000Z', kind: 'tool', tool: 'write_file', outcome: 'success'}]};
+    const derive = (cutoff: string) => deriveImplicitPolicySamples({decisions: [decision], appeals,
+      timelines: [{...timeline, completeAfterMs: Date.parse(cutoff)}]});
+    expect(derive('2026-12-30T11:00:00.000Z')).toHaveLength(1);
+    expect(derive('2026-12-30T11:00:01.000Z')).toHaveLength(0);
+  });
+
   it('does not derive implicit_negative when subsequent actions fail or have missing outcome', () => {
     const failedSamples = deriveImplicitPolicySamples({
       decisions: [
@@ -117,6 +150,7 @@ describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase
           projectWorkspacePath: '/ws',
           hostSessionId: 'sess-3',
           events: [
+            { at: '2026-12-30T12:00:15.000Z', kind: 'tool', tool: 'write_file', outcome: 'success' },
             { at: '2026-12-30T12:00:20.000Z', kind: 'tool', tool: 'bash', outcome: 'failure' },
           ],
         },

@@ -190,15 +190,32 @@ export async function handleIntentRoute(
         return;
       }
 
+      let expectedContentHash: string | undefined;
+      if (Object.hasOwn(bodyObj, 'expectedContentHash')) {
+        const { expectedContentHash: rawExpectedHash } = bodyObj;
+        if (rawExpectedHash !== undefined) {
+          if (typeof rawExpectedHash !== 'string' || rawExpectedHash.trim().length === 0) {
+            sendStructuredError(res, {
+              statusCode: 400,
+              error: 'bad_request',
+              reason: 'invalid_expected_content_hash',
+              nextAction: 'expectedContentHash must be a non-empty string when provided.',
+            });
+            return;
+          }
+          expectedContentHash = rawExpectedHash;
+        }
+      }
       const model = getModel(workspaceDir);
-      const result = await model.saveContent(bodyObj.content, lang);
+      const result = await model.saveContent(bodyObj.content, lang, expectedContentHash);
 
       if (result.ok) {
         sendSuccess(res, result);
       } else {
         // Map known reasons to HTTP status codes
         const statusCode =
-          result.reason === 'invalid_content' || result.reason === 'empty_content' || result.reason === 'oversized'
+          result.reason === 'content_hash_mismatch' ? 409
+          : result.reason === 'invalid_content' || result.reason === 'empty_content' || result.reason === 'oversized'
             ? 400
             : 500;
         sendStructuredError(res, {

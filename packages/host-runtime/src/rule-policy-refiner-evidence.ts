@@ -210,17 +210,25 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         let implicitTimelines: readonly ImplicitSessionTimeline[] | undefined;
         if (decisions.length > 0 && labels.length < 20) {
           try {
-            const { rows } = readPolicyReplayTrajectoryRows(workspaceDir, {
-              since: since.toISOString(),
-              maxRows: 5000,
+            // Fetch the recent suffix plus one row to detect truncation, ordered
+            // by actual timestamp rather than ISO string/offset spelling.
+            const { rows, skippedUnscopedRows } = readPolicyReplayTrajectoryRows(workspaceDir, {
+              timeWindow: { fromMs: since.getTime() },
+              newestFirst: true,
+              maxRows: 5001,
             });
+            const retained = rows.slice(0, 5000);
+            const cutoff = retained.at(-1);
+            const completeAfterMs = rows.length + skippedUnscopedRows > 5000 && cutoff
+              ? Date.parse(cutoff.createdAt) : undefined;
             const grouped = new Map<string, {
               readonly hostKind: string;
               readonly projectWorkspacePath: string;
               readonly hostSessionId: string;
               readonly events: ImplicitTimelineEvent[];
+              readonly completeAfterMs?: number;
             }>();
-            for (const row of rows) {
+            for (const row of retained) {
               const key = `${row.hostKind}\0${row.projectDir}\0${row.sessionId}`;
               let bucket = grouped.get(key);
               if (bucket === undefined) {
@@ -229,6 +237,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
                   projectWorkspacePath: row.projectDir,
                   hostSessionId: row.sessionId,
                   events: [],
+                  ...(completeAfterMs !== undefined ? { completeAfterMs } : {}),
                 };
                 grouped.set(key, bucket);
               }

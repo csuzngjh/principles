@@ -31,14 +31,20 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   INTENT_MAX_BYTES,
+  INTENT_INJECT_MAX_CHARS,
+  analyzeIntentDocSections,
+  buildIntentFrictionBlock,
   computeIntentContentHash,
   getIntentFilename,
+  parseIntentDocSections,
   type EffectivePdConfig,
   type IntentDocReader,
   type IntentDocReadResult,
   type IntentDocReference,
+  type IntentDocSections,
   type IntentLang,
 } from '@principles/core/runtime';
+import { escapeXml } from '@principles/core/prompt-builder';
 
 /** True when a filesystem call failed because the path does not exist. */
 function isEnoent(err: unknown): boolean {
@@ -319,5 +325,137 @@ export function createHostIntentDocReader(options: HostIntentDocReaderOptions): 
         nextAction: `${getIntentFilename(lang)} kept changing while being read (concurrent writer). Retry.`,
       };
     },
+  };
+}
+
+// ── Shared active intent prompt assembly (SPEC-PD-INTENT-ACTIVATION-V2-001) ──
+
+/** Per-turn budget cap for hosts without a cross-turn system-prefix slot (Codex/WorkBuddy UserPromptSubmit). */
+export const INTENT_INJECT_MAX_CHARS_PER_TURN = 1500;
+const STOP_ESCALATION_EXCERPT_MAX_CHARS = 240;
+
+export interface ActiveIntentPromptOptions {
+  readonly lang?: IntentLang;
+  readonly maxChars?: number;
+}
+
+export interface ActiveIntentPromptResult {
+  readonly block: string;
+  readonly injected: boolean;
+  readonly contentHash?: string;
+  readonly authoredSectionCount: number;
+  readonly authoredSections: readonly (keyof IntentDocSections)[];
+  readonly estimatedTokens: number;
+  readonly effectiveLang?: IntentLang;
+  readonly effectiveFile?: string;
+  readonly stopEscalationExcerpt?: string;
+  readonly intentFocusText?: string;
+}
+
+function sanitizeStopEscalationExcerpt(raw: string): string | undefined {
+  // Strip ASCII control chars, collapse whitespace to a single line, escape XML,
+  // and truncate by Unicode code points without splitting an XML entity.
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    cleaned += (code <= 0x1f || code === 0x7f) ? ' ' : raw[i];
+  }
+  const singleLine = cleaned.replace(/\s+/g, ' ').trim();
+  if (singleLine.length === 0) return undefined;
+  const escaped = escapeXml(singleLine);
+  const codePoints = Array.from(escaped);
+  if (codePoints.length <= STOP_ESCALATION_EXCERPT_MAX_CHARS) {
+    return escaped;
+  }
+  let cut = STOP_ESCALATION_EXCERPT_MAX_CHARS - 1;
+  const lookbackStart = Math.max(0, cut - 6);
+  const ampIndex = codePoints.lastIndexOf('&', cut - 1);
+  if (ampIndex >= lookbackStart) {
+    const semiIndex = codePoints.indexOf(';', ampIndex);
+    if (semiIndex === -1 || semiIndex >= cut) {
+      cut = ampIndex;
+    }
+  }
+  return `${codePoints.slice(0, cut).join('')}…`;
+}
+
+export function buildActiveIntentPrompt(
+  workspaceDir: string,
+  options?: ActiveIntentPromptOptions,
+): ActiveIntentPromptResult {
+  const lang = options?.lang ?? resolveHostIntentLang(workspaceDir);
+  const effectiveFile = `${INTENT_DIR}/${getIntentFilename(lang)}`;
+  const readResult = createHostIntentDocReader({
+    workspaceDir,
+    lang,
+  }).readIntentDoc();
+
+  if (!readResult.ok || !readResult.doc) {
+    return {
+      block: '',
+      injected: false,
+      authoredSectionCount: 0,
+      authoredSections: [],
+      estimatedTokens: 0,
+      effectiveLang: lang,
+      effectiveFile,
+    };
+  }
+
+  const parsed = parseIntentDocSections(readResult.doc.raw);
+  const analyses = analyzeIntentDocSections(parsed, lang);
+  const authoredSections: (keyof IntentDocSections)[] = [];
+  for (const analysis of analyses) {
+    if (analysis.state === 'authored') {
+      authoredSections.push(analysis.key);
+    }
+  }
+
+  if (authoredSections.length === 0) {
+    return {
+      block: '',
+      injected: false,
+      contentHash: readResult.doc.contentHash,
+      authoredSectionCount: 0,
+      authoredSections: [],
+      estimatedTokens: 0,
+      effectiveLang: lang,
+      effectiveFile,
+    };
+  }
+
+  const block = buildIntentFrictionBlock({
+    rawIntentMd: readResult.doc.raw,
+    lang,
+    maxChars: options?.maxChars ?? INTENT_INJECT_MAX_CHARS,
+  });
+
+  const stopEscalationRaw = authoredSections.includes('stopEscalation')
+    ? parsed.stopEscalation
+    : undefined;
+  const stopEscalationExcerpt = typeof stopEscalationRaw === 'string'
+    ? sanitizeStopEscalationExcerpt(stopEscalationRaw)
+    : undefined;
+
+  const focusParts: string[] = [];
+  if (authoredSections.includes('currentStrategicFocus') && typeof parsed.currentStrategicFocus === 'string') {
+    focusParts.push(parsed.currentStrategicFocus.trim());
+  }
+  if (authoredSections.includes('nonNegotiables') && typeof parsed.nonNegotiables === 'string') {
+    focusParts.push(parsed.nonNegotiables.trim());
+  }
+  const intentFocusText = focusParts.filter((part) => part.length > 0).join('\n') || undefined;
+
+  return {
+    block,
+    injected: block.length > 0,
+    contentHash: readResult.doc.contentHash,
+    authoredSectionCount: authoredSections.length,
+    authoredSections,
+    estimatedTokens: Math.ceil(block.length / 4),
+    effectiveLang: lang,
+    effectiveFile,
+    ...(stopEscalationExcerpt !== undefined ? { stopEscalationExcerpt } : {}),
+    ...(intentFocusText !== undefined ? { intentFocusText } : {}),
   };
 }

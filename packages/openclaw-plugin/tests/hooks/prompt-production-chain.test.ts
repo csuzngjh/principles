@@ -566,8 +566,44 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
 });
 
 describe('native WebChat message_received -> registered prompt hook -> decision -> final SQLite activation selection', () => {
+  it('appends a prepared-context match without credentials when the large-corpus local scorer has no raw instruction', async () => {
+    const { getDefaultPdConfig } = await import('@principles/core/runtime');
+    await seedOnePrinciple('a'.repeat(900), 'LOCAL-01');
+    await seedOnePrinciple('b'.repeat(1400), 'LOCAL-02');
+    for (let i = 3; i <= 16; i += 1) await seedOnePrinciple(`Other principle ${i}`, `LOCAL-${String(i).padStart(2, '0')}`);
+    sqliteConn.getDb().prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ?').run(
+      JSON.stringify({ principleDraft: { title: 'Local match', statement: 'Verify the delivery manifest.', applicability: ['delivery manifest'] } }),
+      'art-local-16',
+    );
+    const cfg = getDefaultPdConfig();
+    delete cfg.adaptiveActivation;
+    cfg.features['host.openclaw.adaptive_activation'].enabled = true;
+    cfg.promptBudget = { hosts: { openclaw: 48_000 } };
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+    // A temporarily unavailable ordinal is a supported FIFO fallback and leaves
+    // an appendable gap after the first non-fitting directive.
+    trajectoryControl.mode = 'fail_write';
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    const fetchFixture = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchFixture);
+    try {
+      const event = { prompt: 'Please review the delivery manifest', messages: [] };
+      const result = await hook?.(event, makeHookCtx('local-gap', 'prepared'));
+      expect(fakeLogger.info).toHaveBeenCalledWith(expect.stringContaining('local_context:matched_context sends=0'));
+      expect(JSON.stringify(result)).toContain('Verify the delivery manifest.');
+      expect(JSON.stringify(result)).toContain('a'.repeat(900));
+      expect(fetchFixture).not.toHaveBeenCalled();
+      cfg.features['host.openclaw.adaptive_activation'].enabled = false;
+      fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+      vi.mocked(fakeLogger.info).mockClear();
+      await hook?.(event, makeHookCtx('local-gap', 'disabled'));
+      expect(fakeLogger.info).not.toHaveBeenCalledWith(expect.stringContaining('local_context:'));
+      expect(fetchFixture).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+  });
+
   it('only transmits the matched current native instruction and never mixed history or late/duplicate receipts', async () => {
-    const { getDefaultPdConfig, renderPrinciplesToDirectives } = await import('@principles/core/runtime');
+    const { getDefaultPdConfig, renderPrinciplesToDirectives, computeIntentContentHash } = await import('@principles/core/runtime');
     const { escapeXml } = await import('@principles/core/prompt-builder');
     const { readPromptActivationCandidates } = await import('@principles/host-runtime');
     await seedOnePrinciple('OC_NATIVE_SCOPE'.repeat(60), 'GAP1-SCOPE');
@@ -597,7 +633,11 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
     cfg.adaptiveActivation = { endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST',
       replaceableActivationIds: ['act-gap2-big', 'act-gap3-target'],
     };
-    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+    const authoredIntent = '# INTENT.md\n\n## 1. Why\n\nINTENT_FIXTURE_OWNER_GOAL\n';
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.principles', 'INTENT.en.md'), authoredIntent);
+    // The retired false flag must not disable authored local intent.
+    const legacyConfig = { ...cfg, features: { ...cfg.features, intent_engineering: { category: 'quiet', enabled: false } } };
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(legacyConfig));
 
     const sessionId = 'webchat-adaptive-fixture-session';
     const sessionKey = 'agent:main:main';
@@ -620,6 +660,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(state.priorMessages).toEqual([]);
       expect(JSON.stringify(state)).not.toContain('MIXED_HISTORY');
       expect(JSON.stringify(state)).not.toContain('OLDER_USER_SECRET');
+      expect(JSON.stringify(state)).not.toContain('INTENT_FIXTURE_OWNER_GOAL');
       expect(state.candidates).toHaveLength(1);
       const target = state.candidates[0];
       expect(target.text).toMatch(/^(OC_GAP_DELIVERY|OC_OTHER_CANDIDATE)/);
@@ -657,11 +698,14 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(JSON.stringify(result)).toContain('OC_NATIVE_SCOPE');
       expect(JSON.stringify(result)).toContain(chosenText);
       expect(JSON.stringify(result)).not.toContain(removedText);
+      expect(result).toMatchObject({ appendSystemContext: expect.stringContaining('<intent_anchor>') });
+      expect(JSON.stringify(result)).toContain('INTENT_FIXTURE_OWNER_GOAL');
       expect(fakeLogger.info).toHaveBeenCalledWith(expect.stringContaining('input=webchat_current_instruction'));
       const chosenId = chosenText.startsWith('OC_GAP_DELIVERY') ? 'GAP3-TARGET' : 'GAP2-BIG';
       const log = EventLogService.get(tempWorkspaceDir);
       expect(log.recordRuntimeActivationsInjected).toHaveBeenCalledWith(expect.objectContaining({
         runId: 'right', principleIds: expect.arrayContaining(['GAP1-SCOPE', chosenId]),
+        intentInjected: true, intentDocHash: computeIntentContentHash(authoredIntent),
       }));
       const receipt = sqliteConn.getDb().prepare(
         'SELECT payload_json FROM intervention_evidence_records WHERE observation_key = ?',

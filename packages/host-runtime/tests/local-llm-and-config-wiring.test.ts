@@ -483,8 +483,8 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
       const db = conn.getDb();
       for (let i = 1; i <= 16; i += 1) {
         const at = new Date(Date.parse('2026-12-01T00:00:00.000Z') + i * 1000).toISOString();
-        const isTarget = i === 16;
-        const text = isTarget
+        const isTarget = i === 1 || i >= 12;
+        const text = i === 1 ? `Run database migration lock verification before altering schema tables. ${"safety ".repeat(3000)}` : isTarget
           ? 'Run database migration lock verification before altering schema tables.'
           : `Unrelated housekeeping checklist directive number ${i} for generic workspace upkeep.`;
         db.prepare(`
@@ -549,7 +549,8 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     await runtime.dispatch(event);
     expect(observed[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
     expect(observed[0]?.principleIds).toContain('P-SCALE-16');
-    expect(observed[0]?.principleIds.length).toBeLessThanOrEqual(5);
+    expect(observed[0]?.principleIds).toHaveLength(5);
+    expect(observed[0]?.oversizedActivationIds).toContain('act-scale-1');
 
     // A no-op adaptivePriorityProvider (e.g. OpenClaw with Adaptive OFF) must NOT starve default local_symbolic.
     const noopAdaptiveProvider = vi.fn(async () => undefined);
