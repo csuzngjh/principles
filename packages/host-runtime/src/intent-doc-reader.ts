@@ -27,6 +27,7 @@
  *     as the plugin reader (SPEC §12.1: 60s TTL, mtime verified).
  */
 
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -345,6 +346,8 @@ export interface ActiveIntentPromptResult {
   readonly contentHash?: string;
   readonly authoredSectionCount: number;
   readonly authoredSections: readonly (keyof IntentDocSections)[];
+  /** Full escaped sections of this exact delivered block, not the whole document. */
+  readonly deliveryBasis?: { lang: IntentLang; blockDigest: string; completeSections: readonly (keyof IntentDocSections)[] };
   readonly estimatedTokens: number;
   readonly effectiveLang?: IntentLang;
   readonly effectiveFile?: string;
@@ -430,6 +433,11 @@ export function buildActiveIntentPrompt(
     maxChars: options?.maxChars ?? INTENT_INJECT_MAX_CHARS,
   });
 
+  const rendered = /<intent_doc>\n([\s\S]*?)\n<\/intent_doc>/.exec(block)?.[1];
+  const renderedSections = rendered === undefined ? {} : parseIntentDocSections(rendered);
+  const completeSections = authoredSections.filter(key => typeof parsed[key] === 'string'
+    && renderedSections[key] === escapeXml(parsed[key]!.trim()));
+  const deliveryBasis = { lang, blockDigest: createHash('sha256').update(block).digest('hex'), completeSections };
   const stopEscalationRaw = authoredSections.includes('stopEscalation')
     ? parsed.stopEscalation
     : undefined;
@@ -452,6 +460,7 @@ export function buildActiveIntentPrompt(
     contentHash: readResult.doc.contentHash,
     authoredSectionCount: authoredSections.length,
     authoredSections,
+    deliveryBasis,
     estimatedTokens: Math.ceil(block.length / 4),
     effectiveLang: lang,
     effectiveFile,

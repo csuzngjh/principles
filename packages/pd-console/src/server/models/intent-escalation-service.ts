@@ -8,10 +8,13 @@ import {
   persistPendingPainSignal,
   recordPainSignalObservability,
   type PainDetectedData,
+  analyzeIntentDocSections,
+  parseIntentDocSections,
+  type IntentLang,
   type IntentDocSections,
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
+import { createHostIntentDocReader, loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { openSqliteDatabase, safeCloseSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { errorMessage } from '../utils/response.js';
 import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
@@ -33,114 +36,106 @@ export interface IntentEscalateRulehostResult {
   observabilityWarnings?: string[];
 }
 
-function taskExistsForEscalation(workspaceDir: string, idemKey: string): string | null {
-  const stateDbPath = resolveStateDbPath(workspaceDir);
-  if (!fs.existsSync(stateDbPath)) return null;
-  let db: ReturnType<typeof openSqliteDatabase> | undefined;
-  try {
-    db = openSqliteDatabase(stateDbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
-    const hasTasks = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")
-      .get();
-    if (!hasTasks) return null;
-    const activeTask = db
-      .prepare(
-        `SELECT task_id FROM tasks
-         WHERE input_ref = ? AND status != 'failed'
-         LIMIT 1`,
-      )
-      .get(idemKey);
-    if (isRecord(activeTask) && typeof activeTask.task_id === 'string') return activeTask.task_id;
-    const hasApprovals = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'approvals'")
-      .get();
-    const hasArtifacts = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifacts'")
-      .get();
-    if (hasApprovals && hasArtifacts) {
-      const approvalRow = db
-        .prepare(
-          `SELECT t.task_id FROM tasks t
-           JOIN artifacts ar ON ar.task_id = t.task_id
-           JOIN approvals ap ON ap.artifact_id = ar.artifact_id
-           WHERE t.input_ref = ? AND ap.channel = 'code_tool_hook' AND ap.status IN ('pending', 'approved')
-           LIMIT 1`,
-        )
-        .get(idemKey);
-      if (isRecord(approvalRow) && typeof approvalRow.task_id === 'string') return approvalRow.task_id;
-    }
-    return null;
-  } catch (err) {
-    console.warn(`[IntentEscalationService] failed to check existing escalation task: ${String(err).slice(0, 200)}`);
-    return null;
-  } finally {
-    safeCloseSqliteDatabase(db);
+type EscalationTask = { task_id: string; status: string };
+type EscalationState = { taskId: string; reason: 'already_enqueued' | 'terminal' | 'failed' };
+
+function escalationState(db: ReturnType<typeof openSqliteDatabase>, key: string): EscalationState | null {
+  const rows: unknown[] = db.prepare("SELECT task_id,status FROM tasks WHERE input_ref=? AND task_kind='diagnostician' ORDER BY created_at DESC,task_id").all(key);
+  const tasks: EscalationTask[] = [];
+  for (const row of rows) {
+    if (!isRecord(row) || typeof row.task_id !== 'string' || typeof row.status !== 'string') throw new Error('intent_task_row_invalid');
+    tasks.push({ task_id: row.task_id, status: row.status });
   }
+  // Follow actual dependency/parent/source task linkage from each diagnosis,
+  // then its PI artifact to the existing approval (never the wrong artifact table).
+  for (const task of tasks) {
+    const downstream: unknown[] = db.prepare(`
+      WITH RECURSIVE descendants(id) AS (
+        SELECT ?
+        UNION SELECT t.task_id FROM tasks t JOIN descendants d
+          WHERE CASE WHEN json_valid(t.diagnostic_json) THEN
+            json_extract(t.diagnostic_json,'$.sourceTaskId')=d.id OR
+            json_extract(t.diagnostic_json,'$.pi_metadata.parentTaskId')=d.id OR
+            EXISTS(SELECT 1 FROM json_each(t.diagnostic_json,'$.pi_metadata.dependencyTaskIds') e WHERE e.value=d.id)
+          ELSE 0 END
+      )
+      SELECT 'approval' AS kind,a.status FROM approvals a JOIN pi_artifacts p ON p.artifact_id=a.artifact_id
+      JOIN descendants d ON d.id=p.source_task_id WHERE a.channel='code_tool_hook'
+      UNION ALL SELECT 'task',t.status FROM tasks t JOIN descendants d ON d.id=t.task_id
+    `).all(task.task_id);
+    if (downstream.some(row => isRecord(row) && row.kind === 'approval' && (row.status === 'pending' || row.status === 'approved'))) {
+      return { taskId: task.task_id, reason: 'already_enqueued' };
+    }
+    if (downstream.some(row=>isRecord(row)&&row.kind==='approval')) return { taskId: task.task_id, reason: 'terminal' };
+    if (downstream.some(row=>isRecord(row)&&row.kind==='task'&&typeof row.status==='string'&&['pending','leased','retry_wait','needs_human_review'].includes(row.status))) return { taskId: task.task_id, reason: 'already_enqueued' };
+    if (task.status !== 'failed') return { taskId: task.task_id, reason: 'terminal' };
+  }
+  return tasks[0] ? { taskId: tasks[0].task_id, reason: 'failed' } : null;
 }
 
-/** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — per-sectionKey 7-day drifted count >= 2. */
-export function listRulehostEscalationCandidatesForWorkspace(args: {
-  workspaceDir: string;
-  currentContentHash: string;
-  sections: IntentDocSections;
-}): RulehostEscalationCandidate[] {
-  const { workspaceDir, currentContentHash, sections } = args;
-  const trajectoryPath = resolveTrajectoryDbPath(workspaceDir);
-  if (!fs.existsSync(trajectoryPath)) return [];
-  let db: ReturnType<typeof openSqliteDatabase> | undefined;
+function taskStateForWorkspace(workspaceDir: string, key: string): EscalationState | null {
+  const stateDbPath = resolveStateDbPath(workspaceDir);
+  if (!fs.existsSync(stateDbPath)) return null;
+  const db = openSqliteDatabase(stateDbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
+  try { return escalationState(db, key); } finally { safeCloseSqliteDatabase(db); }
+}
+
+function intentKey(lang: IntentLang, key: RulehostEscalationCandidate['sectionKey'], hash: string): string {
+  return `intent_rulehost:${lang}:${key}:${hash}`;
+}
+
+/** Only native/audit intersection rows with current language/version and independent turn identities. */
+function provenVerdictIds(args: {
+  workspaceDir: string; lang: IntentLang; currentContentHash: string; sectionKey: RulehostEscalationCandidate['sectionKey'];
+}): string[] {
+  const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
+  if (!fs.existsSync(dbPath)) return [];
+  const db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
   try {
-    db = openSqliteDatabase(trajectoryPath, { readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
-    const exists = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_audit_intent_verdicts'")
-      .get();
-    if (!exists) return [];
-    const cutoffIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const rows: unknown[] = db
-      .prepare(
-        `SELECT idempotency_key, section_keys_json
-         FROM idle_audit_intent_verdicts
-         WHERE verdict = 'drifted' AND audited_at >= ?
-         ORDER BY audited_at DESC`,
-      )
-      .all(cutoffIso);
-    const idsByKey: Record<'nonNegotiables' | 'stopEscalation', string[]> = {
-      nonNegotiables: [],
-      stopEscalation: [],
-    };
-    for (const raw of rows) {
-      if (!isRecord(raw)) continue;
-      if (typeof raw.idempotency_key !== 'string' || typeof raw.section_keys_json !== 'string') continue;
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('idle_audit_intent_verdicts') WHERE name='coverage_json'").get()) return [];
+    const now = new Date();
+    const rows: unknown[] = db.prepare(`SELECT idempotency_key,host_kind,session_id,section_keys_json,coverage_json,audited_at
+      FROM idle_audit_intent_verdicts WHERE verdict='drifted' AND intent_doc_hash=? AND audited_at>=? AND audited_at<=?
+      AND coverage_json IS NOT NULL ORDER BY audited_at DESC,idempotency_key`).all(
+      args.currentContentHash, new Date(now.getTime()-7*86400000).toISOString(), now.toISOString());
+    const ids: string[] = [], turns = new Set<string>(), events = new Set<string>();
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.idempotency_key !== 'string' || !row.idempotency_key
+        || !['openclaw','codex','workbuddy'].some(host => host === row.host_kind) || typeof row.session_id !== 'string' || !row.session_id.trim() || row.session_id === 'unknown'
+        || typeof row.section_keys_json !== 'string' || typeof row.coverage_json !== 'string') continue;
       try {
-        const parsedKeys: unknown = JSON.parse(raw.section_keys_json);
-        if (!Array.isArray(parsedKeys)) continue;
-        if (parsedKeys.includes('nonNegotiables')) idsByKey.nonNegotiables.push(raw.idempotency_key);
-        if (parsedKeys.includes('stopEscalation')) idsByKey.stopEscalation.push(raw.idempotency_key);
-      } catch {
-        // skip invalid JSON
-      }
+        const keys: unknown = JSON.parse(row.section_keys_json), proof: unknown = JSON.parse(row.coverage_json);
+        if (!Array.isArray(keys) || !keys.includes(args.sectionKey) || !isRecord(proof) || proof.lang !== args.lang
+          || typeof proof.eventId !== 'string' || !proof.eventId || typeof proof.runId !== 'string' || !proof.runId.trim() || proof.runId === 'unknown'
+          || !Array.isArray(proof.sectionKeys)) continue;
+        const covered = proof.sectionKeys;
+        if (!keys.every(k => ['why','desiredOutcome','nonNegotiables','stopEscalation','currentStrategicFocus'].includes(k) && covered.includes(k))
+          || covered.length !== new Set(keys).size || new Set(covered).size !== covered.length
+          || typeof row.audited_at !== 'string' || !Number.isFinite(Date.parse(row.audited_at))
+          || Date.parse(row.audited_at) > now.getTime() || Date.parse(row.audited_at) < now.getTime()-7*86400000) continue;
+        const turn = JSON.stringify([row.host_kind,row.session_id,proof.runId]);
+        const event = JSON.stringify([row.host_kind,row.session_id,proof.eventId]);
+        if (turns.has(turn) || events.has(event)) continue;
+        turns.add(turn); events.add(event); ids.push(row.idempotency_key);
+      } catch { /* historical or malformed evidence is not a qualifying observation */ }
     }
-    const candidates: RulehostEscalationCandidate[] = [];
-    for (const sectionKey of ['nonNegotiables', 'stopEscalation'] as const) {
-      const verdictIds = idsByKey[sectionKey];
-      if (verdictIds.length < 2) continue;
-      const idemKey = `intent_rulehost:${sectionKey}:${currentContentHash}`;
-      if (taskExistsForEscalation(workspaceDir, idemKey) !== null) continue;
-      const excerpt = (sections[sectionKey] ?? '').trim().slice(0, 400);
-      candidates.push({
-        sectionKey,
-        driftedCount: verdictIds.length,
-        intentDocHash: currentContentHash,
-        excerpt,
-        driftedVerdictIds: verdictIds.slice(0, 10),
-      });
-    }
-    return candidates;
-  } catch (err) {
-    console.warn(`[IntentEscalationService] failed to list RuleHost escalation candidates: ${String(err).slice(0, 200)}`);
-    return [];
-  } finally {
-    safeCloseSqliteDatabase(db);
+    return ids;
+  } finally { safeCloseSqliteDatabase(db); }
+}
+
+export function listRulehostEscalationCandidatesForWorkspace(args: {
+  workspaceDir: string; lang: IntentLang; currentContentHash: string; sections: IntentDocSections;
+}): RulehostEscalationCandidate[] {
+  const candidates: RulehostEscalationCandidate[] = [];
+  for (const sectionKey of ['nonNegotiables','stopEscalation'] as const) {
+    if (analyzeIntentDocSections(args.sections,args.lang).find(a=>a.key===sectionKey)?.state !== 'authored') continue;
+    const verdictIds = provenVerdictIds({...args,sectionKey});
+    if (verdictIds.length < 2 || taskStateForWorkspace(args.workspaceDir,intentKey(args.lang,sectionKey,args.currentContentHash)) !== null
+      || taskStateForWorkspace(args.workspaceDir,`intent_rulehost:${sectionKey}:${args.currentContentHash}`) !== null) continue;
+    candidates.push({ sectionKey, driftedCount: verdictIds.length, intentDocHash: args.currentContentHash,
+      excerpt: (args.sections[sectionKey]??'').trim().slice(0,400), driftedVerdictIds: verdictIds.slice(0,10) });
   }
+  return candidates;
 }
 
 /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — submit a governed assessment of suitability for a RuleHost rule. */
@@ -148,10 +143,13 @@ export async function escalateIntentToRulehostForWorkspace(args: {
   workspaceDir: string;
   sectionKey: 'nonNegotiables' | 'stopEscalation';
   intentDocHash: string;
+  lang: IntentLang;
+  mode: 'manual' | 'audit';
   excerpt: string;
+  ownerStatement?: string;
   driftedVerdictIds?: readonly string[];
 }): Promise<IntentEscalateRulehostResult> {
-  const { workspaceDir, sectionKey, intentDocHash } = args;
+  const { workspaceDir, sectionKey, intentDocHash, lang } = args;
   const trimmedExcerpt = args.excerpt.trim();
   if (trimmedExcerpt.length === 0) {
     return {
@@ -185,18 +183,23 @@ export async function escalateIntentToRulehostForWorkspace(args: {
     };
   }
 
-  const idemKey = `intent_rulehost:${sectionKey}:${intentDocHash}`;
-  const existingActiveTaskId = taskExistsForEscalation(workspaceDir, idemKey);
-  if (existingActiveTaskId !== null) {
-    return {
-      ok: true,
-      enqueued: false,
-      taskId: existingActiveTaskId,
-      reason: 'already_enqueued',
-    };
-  }
-
-  const driftedIds = [...new Set(args.driftedVerdictIds ?? [])].slice(0, 20);
+  const idemKey = intentKey(lang, sectionKey, intentDocHash);
+  const driftedIds = [...new Set(args.driftedVerdictIds ?? [])];
+  const validateSource = (): string | null => {
+    const read = createHostIntentDocReader({workspaceDir,lang}).readIntentDoc();
+    if (!read.ok || !read.doc) return 'intent_source_unavailable';
+    if (read.doc.contentHash !== intentDocHash || intentDocHash === 'unknown') return 'intent_version_changed';
+    const sections = parseIntentDocSections(read.doc.raw);
+    if (analyzeIntentDocSections(sections,lang).find(a=>a.key===sectionKey)?.state !== 'authored') return 'intent_section_unavailable';
+    const current = sections[sectionKey]?.trim();
+    if (trimmedExcerpt !== current && trimmedExcerpt !== current?.slice(0,400)) return 'intent_excerpt_changed';
+    if (!loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled) return 'code_rule_capability_disabled';
+    if (args.mode === 'audit') {
+      const ids = provenVerdictIds({workspaceDir,lang,currentContentHash:intentDocHash,sectionKey});
+      if (driftedIds.length < 2 || driftedIds.length !== args.driftedVerdictIds?.length || driftedIds.some(id=>!ids.includes(id))) return 'intent_audit_evidence_changed';
+    } else if (driftedIds.length) return 'intent_manual_has_audit_refs';
+    return null;
+  };
   const evaluationReason = driftedIds.length > 0
     ? `[intent:${sectionKey}] Evaluate whether Owner intent redline is suitable for a mechanically enforceable RuleHost rule (code_tool_hook; ${driftedIds.length} drifted audit verdict(s): ${driftedIds.slice(0, 5).join(', ')}): ${trimmedExcerpt.slice(0, 400)}`
     : `[intent:${sectionKey}] Evaluate whether Owner intent redline is suitable for a mechanically enforceable RuleHost rule (code_tool_hook): ${trimmedExcerpt.slice(0, 400)}`;
@@ -228,15 +231,19 @@ export async function escalateIntentToRulehostForWorkspace(args: {
   try {
     await manager.initialize();
     const outcome = await manager.withWriteTransaction(async () => {
-      const allForKey = await manager.listTasks({ taskKind: 'diagnostician', limit: 200 });
-      const matching = allForKey.filter((t) => t.inputRef === idemKey);
-      const active = matching.find((t) => t.status !== 'failed');
-      if (active) {
-        return { enqueued: false as const, taskId: active.taskId };
-      }
-      const taskId = matching.length === 0
-        ? `intent_rh_${baseTaskHash}`
-        : `intent_rh_${baseTaskHash}_${matching.length + 1}`;
+      const invalid = validateSource();
+      if (invalid !== null) return { enqueued: false as const, reason: invalid };
+      const db = manager.connection.getDb();
+      // Hold the existing state.db write transaction across exact read and task insertion.
+      const previous = escalationState(db, idemKey);
+      if (previous && (previous.reason !== 'failed' || args.mode === 'audit')) return { enqueued: false as const, ...previous };
+      // No dual-key write or projection: an unresolved old language-neutral
+      // request is explicitly surfaced instead of silently duplicating it.
+      const legacy = escalationState(db, `intent_rulehost:${sectionKey}:${intentDocHash}`);
+      if (legacy) return { enqueued: false as const, reason: 'legacy_escalation_requires_review', taskId: legacy.taskId };
+      const existingCount: unknown = db.prepare("SELECT COUNT(*) FROM tasks WHERE input_ref=? AND task_kind='diagnostician'").pluck().get(idemKey);
+      if (typeof existingCount !== 'number' || !Number.isSafeInteger(existingCount)) throw new Error('invalid_escalation_count');
+      const taskId = existingCount === 0 ? `intent_rh_${baseTaskHash}` : `intent_rh_${baseTaskHash}_${existingCount + 1}`;
       const nowIso = new Date().toISOString();
       const data: PainDetectedData = {
         painId: idemKey,
@@ -249,37 +256,39 @@ export async function escalateIntentToRulehostForWorkspace(args: {
         painIngress: ingress.painIngress,
         anchor: {
           type: 'owner_expectation',
-          ref: `intent:${sectionKey}:${intentDocHash.slice(0, 16)}`,
+          ref: idemKey,
         },
-        correctionEvidence: {
-          text: trimmedExcerpt.slice(0, 1500),
+        ...(args.ownerStatement?.trim() ? { correctionEvidence: {
+          text: args.ownerStatement.trim().slice(0, 1500),
           occurredAt: nowIso,
           classification: 'owner_statement',
           channel: 'cli_owner_statement',
           visibility: 'post_hoc_owner_clarification',
-        },
+        } } : {}),
       };
       await persistPendingPainSignal(manager, data, workspaceDir);
       return { enqueued: true as const, taskId, data };
     });
     if (!outcome.enqueued) {
       return {
-        ok: true,
+        ok: outcome.taskId !== undefined,
         enqueued: false,
-        taskId: outcome.taskId,
-        reason: 'already_enqueued',
+        ...(outcome.taskId !== undefined ? { taskId: outcome.taskId } : {}),
+        reason: outcome.reason,
+        ...(outcome.reason === 'terminal' || outcome.reason === 'failed' || outcome.reason === 'legacy_escalation_requires_review' ? {nextAction:'Open the existing task and its review outcome.'} : {}),
       };
     }
     // The task is the authority. Reuse the standard best-effort Pain
     // projection (including canonical_pain_id dedup and runtime-task relink
     // after an explicit retry). There is no cross-database transaction.
-    const observation = recordPainSignalObservability({
+    let warnings: string[];
+    try { warnings = recordPainSignalObservability({
       workspaceDir, stateDir, data: outcome.data,
       canonicalPainId: idemKey, runtimeTaskId: outcome.taskId,
-    });
+    }).warnings; } catch (error) { warnings = [errorMessage(error)]; }
     return {
       ok: true, enqueued: true, taskId: outcome.taskId,
-      ...(observation.warnings.length > 0 ? { observabilityWarnings: observation.warnings } : {}),
+      ...(warnings.length > 0 ? { observabilityWarnings: warnings } : {}),
     };
   } catch (err) {
     return {

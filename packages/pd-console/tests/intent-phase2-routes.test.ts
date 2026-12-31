@@ -365,7 +365,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     expect(updatedAfterReplace).not.toContain('涉及生产变更时停止升级。');
   });
 
-  it('surfaces >=2 drifted verdicts and seeds idempotent RuleHost escalation task', async () => {
+  it('requires two independent current-version proof rows, revalidates submission and seeds one idempotent task', async () => {
     const model = new IntentPageModel(tmpDir);
     fs.mkdirSync(path.join(tmpDir, '.principles'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'), DOC_V1, 'utf8');
@@ -385,14 +385,26 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
           section_keys_json TEXT NOT NULL,
           reason_code TEXT,
           display_window_truncated INTEGER NOT NULL DEFAULT 0,
-          audited_at TEXT NOT NULL
+          audited_at TEXT NOT NULL,
+          coverage_json TEXT
         );
       `);
       const nowIso = new Date().toISOString();
-      trajDb.prepare('INSERT INTO idle_audit_intent_verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('k1', 'openclaw', 's1', 'h1', 'drifted', '["nonNegotiables"]', null, 0, nowIso);
-      trajDb.prepare('INSERT INTO idle_audit_intent_verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('k2', 'codex', 's2', 'h1', 'drifted', '["nonNegotiables"]', null, 0, nowIso);
+      const insert = trajDb.prepare('INSERT INTO idle_audit_intent_verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      insert.run('old1','openclaw','s1','h1','drifted','["nonNegotiables"]',null,0,nowIso,null);
+      insert.run('old2','codex','s2','h1','drifted','["nonNegotiables"]',null,0,nowIso,null);
+      expect((await model.getSummary('zh-CN')).rulehostEscalationCandidates).toEqual([]);
+      const hash = computeIntentContentHash(DOC_V1);
+      const row = (id: string, host: string, session: string, lang: string, key: string, runId = id, at=nowIso) =>
+        insert.run(id,host,session,hash,'drifted',JSON.stringify([key]),null,0,at,JSON.stringify({lang,eventId:id,runId,sectionKeys:[key]}));
+      row('k1','openclaw','s1','zh-CN','nonNegotiables');
+      row('other_section','codex','s2','zh-CN','stopEscalation');
+      row('other_lang','codex','s2','en','nonNegotiables');
+      row('duplicate','openclaw','s1','zh-CN','nonNegotiables','k1');
+      row('future','workbuddy','s3','zh-CN','nonNegotiables','future',new Date(Date.now()+86400000).toISOString());
+      expect((await model.getSummary('zh-CN')).rulehostEscalationCandidates).toEqual([]);
+      trajDb.prepare('DELETE FROM idle_audit_intent_verdicts WHERE idempotency_key=?').run('duplicate');
+      row('k2','codex','s2','zh-CN','nonNegotiables');
     } finally {
       trajDb.close();
     }
@@ -408,7 +420,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       disabledRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
@@ -422,7 +434,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       noDbRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
@@ -439,7 +451,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'audit', expectedContentHash:computeIntentContentHash(DOC_V1),
         driftedVerdictIds: ['k1', 'k2'],
       }),
       firstEsc,
@@ -454,7 +466,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       secondEsc,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
@@ -469,13 +481,70 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost?lang=en', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'audit', expectedContentHash:computeIntentContentHash(DOC_V1),
         driftedVerdictIds: [123],
       }),
       badIdsRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
     );
     expect(badIdsRes.status).toBe(400);
+  });
+
+  it('offers no automatic duplicate when an old unlabelled request exists and returns its exact task reference', async () => {
+    writeConfig(tmpDir,{codeRuleEnabled:true});
+    const model=new IntentPageModel(tmpDir);
+    await model.saveContent(DOC_V1,'zh-CN');
+    const hash=computeIntentContentHash(DOC_V1);
+    const manager=new RuntimeStateManager({workspaceDir:tmpDir,bootstrapIfMissing:true});
+    await manager.initialize();
+    await manager.createTask({taskId:'old-unknown-language',taskKind:'diagnostician',status:'pending',inputRef:'intent_rulehost:nonNegotiables:'+hash,attemptCount:0,maxAttempts:3});
+    await manager.close();
+    const traj = new Database(resolveTrajectoryDbPath(tmpDir));
+    try {
+      traj.exec("CREATE TABLE IF NOT EXISTS idle_audit_intent_verdicts(idempotency_key TEXT PRIMARY KEY,host_kind TEXT,session_id TEXT,intent_doc_hash TEXT,verdict TEXT,section_keys_json TEXT,audited_at TEXT,coverage_json TEXT)");
+      const insert=traj.prepare("INSERT INTO idle_audit_intent_verdicts VALUES (?,?,?,?,'drifted',?,?,?)");
+      for(const id of ['valid1','valid2']) insert.run(id,'openclaw',id,hash,JSON.stringify(['nonNegotiables']),new Date().toISOString(),JSON.stringify({lang:'zh-CN',runId:id,eventId:id,sectionKeys:['nonNegotiables']}));
+    } finally {traj.close();}
+    expect((await model.getSummary('zh-CN')).rulehostEscalationCandidates).toEqual([]);
+    const res=makeRes();
+    await handleIntentRoute(makeReq('POST','/api/intent/escalate-rulehost',{sectionKey:'nonNegotiables',lang:'zh-CN',mode:'manual',expectedContentHash:hash,excerpt:'不要静默吞错。'}),res,{workspaceDir:tmpDir,subPath:'/escalate-rulehost'});
+    expect(res.status).toBe(200);
+    expect(res.json().data).toMatchObject({enqueued:false,taskId:'old-unknown-language',reason:'legacy_escalation_requires_review'});
+  });
+
+  it('revalidates source and exact task identity across concurrent/repeated submissions and downstream approval', async () => {
+    writeConfig(tmpDir,{codeRuleEnabled:true});
+    const model=new IntentPageModel(tmpDir);
+    await model.saveContent(DOC_V1,'zh-CN');
+    await model.saveContent(DOC_V1,'en');
+    const hash=computeIntentContentHash(DOC_V1);
+    const manager=new RuntimeStateManager({workspaceDir:tmpDir,bootstrapIfMissing:true});
+    await manager.initialize(); await manager.close();
+    const params={sectionKey:'nonNegotiables',lang:'zh-CN',excerpt:'不要静默吞错。',mode:'manual',expectedContentHash:hash} as const;
+    expect((await model.escalateToRulehost({...params,expectedContentHash:'sha256:'+ '0'.repeat(64)})).ok).toBe(false);
+    expect((await model.escalateToRulehost({...params,mode:'audit',driftedVerdictIds:['foreign','stale']})).ok).toBe(false);
+    const [a,b]=await Promise.all([model.escalateToRulehost(params),model.escalateToRulehost(params)]);
+    expect([a.enqueued,b.enqueued].filter(Boolean)).toHaveLength(1);
+    expect(a.taskId).toBe(b.taskId);
+    const db=new Database(resolveStateDbPath(tmpDir));
+    try {
+      const task = db.prepare('SELECT input_ref,diagnostic_json FROM tasks WHERE task_id=?').get(a.taskId);
+      expect(task).toMatchObject({input_ref:'intent_rulehost:zh-CN:nonNegotiables:'+hash});
+      expect(JSON.stringify(task)).not.toContain('correctionEvidence');
+      const now=new Date().toISOString();
+      const insert=db.prepare("INSERT INTO tasks(task_id,task_kind,status,created_at,updated_at,attempt_count,max_attempts,input_ref,diagnostic_json,lease_generation) VALUES (?,'diagnostician','failed',?,?,0,3,?,?,0)");
+      // Matching parent now behind more than 200 newer unrelated records.
+      db.prepare("UPDATE tasks SET status='failed',created_at='2020-01-01T00:00:00.000Z' WHERE task_id=?").run(a.taskId);
+      for(let i=0;i<201;i++) insert.run('unrelated-'+i,now,now,'unrelated-'+i,'{}');
+      insert.run('downstream',now,now,'derived',JSON.stringify({pi_metadata:{dependencyTaskIds:[a.taskId]}}));
+      db.prepare("INSERT INTO pi_artifacts(artifact_id,artifact_kind,source_task_id,content_json,created_at,updated_at) VALUES ('pi-test','rule','downstream','{}',?,?)").run(now,now);
+      db.prepare("INSERT INTO approvals(approval_id,artifact_id,channel,risk_level,status,requested_at) VALUES ('ap-test','pi-test','code_tool_hook','normal','pending',?)").run(now);
+      expect(await model.escalateToRulehost(params)).toMatchObject({enqueued:false,taskId:a.taskId,reason:'already_enqueued'});
+      db.prepare("UPDATE approvals SET status='rejected' WHERE approval_id='ap-test'").run();
+      expect(await model.escalateToRulehost(params)).toMatchObject({enqueued:false,taskId:a.taskId,reason:'terminal'});
+      expect(db.prepare("SELECT COUNT(*) FROM tasks WHERE input_ref=?").pluck().get('intent_rulehost:zh-CN:nonNegotiables:'+hash)).toBe(1);
+    } finally {db.close();}
+    expect((await model.escalateToRulehost({...params,lang:'en'})).taskId).not.toBe(a.taskId);
   });
 
   it('rejects draft LLM calls when consent is absent and respects timeout fallback', async () => {
@@ -541,7 +610,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     const firstEsc = await model.escalateToRulehost({
       sectionKey: 'nonNegotiables',
       lang: 'zh-CN',
-      excerpt: '不要静默吞错。',
+      excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(fs.readFileSync(zhPath,'utf8')),
     });
     expect(firstEsc.enqueued).toBe(true);
 
@@ -556,7 +625,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     const retryEsc = await model.escalateToRulehost({
       sectionKey: 'nonNegotiables',
       lang: 'zh-CN',
-      excerpt: '不要静默吞错。',
+      excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(fs.readFileSync(zhPath,'utf8')),
     });
     expect(retryEsc.enqueued).toBe(true);
     expect(retryEsc.taskId).not.toBe(firstEsc.taskId);
@@ -583,8 +652,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '禁止跳过测试直接推送到 main 分支',
-        driftedVerdictIds: ['v-drift-1', 'v-drift-2'],
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       escRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },

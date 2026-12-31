@@ -1098,6 +1098,7 @@ export async function handleBeforePromptBuild(
         ...(finalIntentInjected ? {
           docHash: activeIntent?.contentHash,
           sectionCount: activeIntent?.authoredSectionCount,
+          ...(activeIntent?.deliveryBasis && runId && runId !== 'unknown' && sessionId && sessionId !== 'unknown' ? { deliveryBasis: { ...activeIntent.deliveryBasis, final: true } } : {}),
         } : {}),
       },
       selection: {

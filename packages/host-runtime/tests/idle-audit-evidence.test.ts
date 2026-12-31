@@ -68,6 +68,32 @@ function at(second: number): string {
 }
 
 describe('readAuditEvidenceSnapshot (§7.2)', () => {
+  it('binds only a unique native WorkBuddy tool call to its actual hook generation, never a message id or duplicate', () => {
+    const db=governanceDb();
+    try {
+      db.exec("ALTER TABLE governance_observations ADD COLUMN tool_use_id TEXT; CREATE TABLE tool_calls(host_kind TEXT,session_id TEXT,tool_use_id TEXT,turn_id TEXT)");
+      const insert=db.prepare(`INSERT INTO governance_observations(host_kind,root_session_id,rollout_identity,kind,host_turn_id,visible_text,
+        sanitized_tool_facts_json,observed_at,source_order,tool_use_id) VALUES ('workbuddy','s1',?,?,'message-not-generation',?,?,?, ?,?)`);
+      insert.run('r1','user_turn','goal',null,at(0),1,null);
+      insert.run('r1','tool_call',null,JSON.stringify({facts:{toolName:'Bash',params:{command:'npm test'},resultStatus:'success',exitCode:0}}),at(1),2,'native-call');
+      insert.run('r1','assistant_turn','actual reply',null,at(2),3,null);
+      db.prepare("INSERT INTO tool_calls VALUES ('workbuddy','s1','native-call','real-generation')").run();
+      db.prepare("INSERT INTO tool_calls VALUES ('codex','s1','native-call','wrong-host')").run();
+      db.prepare("INSERT INTO tool_calls VALUES ('workbuddy','s-other','native-call','wrong-session')").run();
+      const wb={...baseCandidate,hostKind:'workbuddy' as const};
+      let rows=readAuditEvidenceSnapshot(db,wb).displayRows;
+      expect(rows.find(r=>r.kind==='tool_call')?.runId).toBe('real-generation');
+      expect(rows.find(r=>r.kind==='assistant_turn')?.runId).toBeUndefined();
+      insert.run('other-rollout','tool_call',null,'{}',at(3),4,'native-call');
+      rows=readAuditEvidenceSnapshot(db,wb).displayRows;
+      expect(rows.find(r=>r.kind==='tool_call')?.runId).toBeUndefined();
+      db.prepare("DELETE FROM governance_observations WHERE rollout_identity='other-rollout'").run();
+      db.prepare("INSERT INTO tool_calls VALUES ('workbuddy','s1','native-call','conflicting-generation')").run();
+      rows=readAuditEvidenceSnapshot(db,wb).displayRows;
+      expect(rows.find(r=>r.kind==='tool_call')?.runId).toBeUndefined();
+    } finally {db.close();}
+  });
+
   it('keeps the first Owner goal plus the newest tail in the display window while facts use the larger fact window', () => {
     const db = governanceDb();
     try {

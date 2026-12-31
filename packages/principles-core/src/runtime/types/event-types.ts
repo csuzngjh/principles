@@ -802,6 +802,7 @@ export interface RuntimePromptActivationsInjectedEventData {
   intentInjected?: boolean;
   intentDocHash?: string;
   intentSectionCount?: number;
+  intentDelivery?: { lang: 'zh-CN' | 'en'; blockDigest: string; completeSections: readonly string[]; final: boolean };
 }
 
 export const RuntimePromptActivationsInjectedEventDataSchema = Type.Object({
@@ -871,6 +872,10 @@ export const RuntimePromptActivationsInjectedEventDataSchema = Type.Object({
   intentInjected: Type.Optional(Type.Boolean()),
   intentDocHash: Type.Optional(Type.String()),
   intentSectionCount: Type.Optional(Type.Number()),
+  intentDelivery: Type.Optional(Type.Object({
+    lang: Type.Union([Type.Literal('zh-CN'), Type.Literal('en')]),
+    blockDigest: Type.String(), completeSections: Type.Array(Type.String()), final: Type.Boolean(),
+  })),
 });
 export type RuntimePromptActivationsInjectedEventDataStatic = Static<typeof RuntimePromptActivationsInjectedEventDataSchema>;
 

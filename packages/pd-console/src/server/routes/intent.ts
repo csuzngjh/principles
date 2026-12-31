@@ -476,7 +476,16 @@ export async function handleIntentRoute(
         });
         return;
       }
-      const effectiveLang = resolveBodyLang(bodyObj, lang);
+      const effectiveLang = bodyObj.lang;
+      const mode = bodyObj.mode, expectedContentHash = bodyObj.expectedContentHash;
+      const ownerStatement = bodyObj.ownerStatement;
+      if ((effectiveLang !== 'zh-CN' && effectiveLang !== 'en') || (mode !== 'manual' && mode !== 'audit') ||
+          typeof expectedContentHash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(expectedContentHash) ||
+          (ownerStatement !== undefined && (typeof ownerStatement !== 'string' || ownerStatement.length > 1500))) {
+        sendStructuredError(res, { statusCode: 400, error: 'bad_request', reason: 'intent_submission_invalid',
+          nextAction: 'Refresh the selected language and submit the current version and explicit assessment type.' });
+        return;
+      }
       let driftedVerdictIds: string[] | undefined;
       if (Object.hasOwn(bodyObj, 'driftedVerdictIds') && bodyObj.driftedVerdictIds !== undefined) {
         if (
@@ -498,14 +507,14 @@ export async function handleIntentRoute(
       const result = await model.escalateToRulehost({
         sectionKey: rawSectionKey,
         lang: effectiveLang,
-        excerpt: rawExcerpt,
+        excerpt: rawExcerpt, mode, expectedContentHash,
+        ...(ownerStatement !== undefined ? { ownerStatement } : {}),
         ...(driftedVerdictIds !== undefined ? { driftedVerdictIds } : {}),
       });
       if (!result.ok) {
         const statusCode =
           result.reason === 'empty_excerpt' ? 400
-          : result.reason === 'code_rule_capability_disabled' ? 409
-          : 503;
+          : ['state_db_error','state_db_not_found'].includes(result.reason??'') ? 503 : 409;
         sendStructuredError(res, {
           statusCode,
           error: 'intent_escalation_error',
