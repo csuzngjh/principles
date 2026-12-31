@@ -1746,6 +1746,14 @@ describe('POST /api/config/profiles', () => {
     const data = okEnvelope<{ profileId: string; profile: { type: string; apiKeyEnv: string } }>(res);
     expect(data.profileId).toBe('openai-cloud');
     expect(data.profile.apiKeyEnv).toBe('OPENAI_API_KEY');
+    const configPath = path.join(workspaceDir, '.pd', 'config.yaml');
+    const parsed = yaml.load(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    // Adding a model must not change the default, agent bindings, or old profiles.
+    expect(parsed.internalAgents).toEqual(VALID_CONFIG.internalAgents);
+    expect(parsed.runtimeProfiles).toEqual({
+      ...VALID_CONFIG.runtimeProfiles,
+      'openai-cloud': { type: 'pi-ai', provider: 'openai', model: 'gpt-4', apiKeyEnv: 'OPENAI_API_KEY' },
+    });
   });
 
   it('creates a profile on a fresh workspace with no .pd/config.yaml', async () => {

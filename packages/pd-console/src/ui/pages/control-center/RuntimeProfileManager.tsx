@@ -6,6 +6,7 @@ import { deleteRuntimeProfile, fetchProviderCatalog } from "../../api.js";
 import type { ProviderPreset, RedactedRuntimeProfileSummary } from "../../api.js";
 import { ProviderLogo } from "./ProviderLogo.js";
 import { ProviderPicker } from "./ProviderPicker.js";
+import { AddModelForm } from "./AddModelForm.js";
 import { ProviderProfileForm } from "./ProviderProfileForm.js";
 import { CUSTOM_PROVIDER_ID, providerDisplayName } from "./provider-presets.js";
 
@@ -35,6 +36,7 @@ interface RuntimeProfileManagerProps {
 type View =
   | { kind: "pick" }
   | { kind: "create"; presetId: string }
+  | { kind: "add-model"; profileId: string }
   | { kind: "edit"; profileId: string; presetId?: string };
 
 function readinessDotClasses(readiness: RedactedRuntimeProfileSummary["readiness"]): string {
@@ -123,7 +125,7 @@ export function RuntimeProfileManager({
   };
 
   const editTarget =
-    view.kind === "edit" ? profiles.find((profile) => profile.id === view.profileId) : undefined;
+    (view.kind === "edit" || view.kind === "add-model") ? profiles.find((profile) => profile.id === view.profileId) : undefined;
 
   const handleDeleteRetired = async (profileId: string) => {
     setRetiredDeleting(true);
@@ -168,7 +170,7 @@ export function RuntimeProfileManager({
               {profiles.map((profile) => {
                 const isDefault = profile.id === defaultRuntimeId;
                 const isRetired = profile.type === "openclaw";
-                const selected = view.kind === "edit" && view.profileId === profile.id;
+                const selected = (view.kind === "edit" || view.kind === "add-model") && view.profileId === profile.id;
                 return (
                   <div
                     key={profile.id}
@@ -249,6 +251,17 @@ export function RuntimeProfileManager({
                         </button>
                       )}
                     </div>
+                    {profile.type === "pi-ai" && profile.provider && (
+                      <button
+                        type="button"
+                        disabled={!catalogReady}
+                        aria-label={t("pages.controlCenter.profiles.addModelFrom", { id: profile.id })}
+                        onClick={() => setView({ kind: "add-model", profileId: profile.id })}
+                        className="mx-[12px] mb-[8px] text-caption font-medium text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov disabled:opacity-50"
+                      >
+                        + {t("pages.controlCenter.profiles.addModelButton")}
+                      </button>
+                    )}
                     {isRetired && retiredDeleteTarget === profile.id && (
                       <div className="px-[12px] pb-[10px]">
                         <p className="text-caption text-ink-3 leading-[1.5] mb-[6px]">
@@ -331,7 +344,18 @@ export function RuntimeProfileManager({
             />
           )}
 
-          {view.kind === "edit" && editTarget === undefined && (
+          {view.kind === "add-model" && editTarget !== undefined && (
+            <AddModelForm
+              key={editTarget.id}
+              source={editTarget}
+              profiles={profiles}
+              presets={presets}
+              onPersisted={onMutated}
+              onClose={() => openEdit(editTarget.id)}
+            />
+          )}
+
+          {(view.kind === "edit" || view.kind === "add-model") && editTarget === undefined && (
             <div className="bg-surface border border-line-2 rounded-[6px] px-[16px] py-[16px] text-caption text-ink-4 italic">
               {t("pages.controlCenter.profiles.profileNotFound")}
             </div>
