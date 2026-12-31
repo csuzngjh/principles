@@ -1,0 +1,563 @@
+diff --git a/packages/host-runtime/tests/production-rulehost-gate-shadow-owner-approval.test.ts b/packages/host-runtime/tests/production-rulehost-gate-shadow-owner-approval.test.ts
+new file mode 100644
+index 000000000..0fcd28191
+--- /dev/null
++++ b/packages/host-runtime/tests/production-rulehost-gate-shadow-owner-approval.test.ts
+@@ -0,0 +1,240 @@
++/**
++ * Initial shadow approval digest binding 鈥?production write path regression.
++ *
++ * Root defect: a RulePolicy approved into shadow committed ONLY the activation
++ * row; the Owner-approved artifact-digest decision (activation_decisions) was
++ * never written, so the production gate skipped the rule forever with
++ * policy_digest_unbound. Every pre-existing shadow test seeded that decision
++ * row manually, so the defect was invisible. This suite drives the REAL write
++ * path 鈥?approval queue 鈫?owner approve 鈫?dispatcher confirm 鈥?and forbids any
++ * manual seeding of activation_decisions.
++ */
++import { afterEach, beforeEach, describe, expect, it } from 'vitest';
++import {
++  ActivationDispatcher,
++  RuleHostWriter,
++  SqliteActivationStateStore,
++  SqliteApprovalQueueStore,
++  SqlitePIArtifactStore,
++  computeArtifactDigest,
++  mapPiArtifactRow,
++  type PIArtifactSnapshot,
++} from '@principles/core/runtime';
++import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
++import {
++  LABEL,
++  SESSION,
++  createWorkspace,
++  handWrittenPolicy,
++  removeWorkspace,
++  seedPolicy,
++  writeEvent,
++  type Workspace,
++} from './helpers/rule-policy-gate-fixture.js';
++
++const TRUSTED_PD = '/opt/pd-test/bin/pd';
++const OWNER = { ownerId: 'owner-test', credentialId: 'cred-test', authenticationMethod: 'cli_owner_credential' as const };
++
++let workspace: Workspace;
++
++beforeEach(() => {
++  workspace = createWorkspace();
++});
++
++afterEach(() => {
++  removeWorkspace(workspace);
++});
++
++function makeGate() {
++  return createProductionRuleHostGate({
++    hostKind: 'codex',
++    projectDir: workspace.project,
++    rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
++  });
++}
++
++const PRINCIPLE_UUID = 'a0000000-0000-4000-8000-000000000001';
++
++function insertRuleArtifact(ruleId: string): string {
++  const artifactId = `art-${ruleId}`;
++  const policy = handWrittenPolicy({ label: LABEL, appliesTo: ['write'], triggerKind: 'write', customChecks: [] });
++  // The dispatcher's activation identity boundary requires a ledger-shaped
++  // UUID principle id; the fixture default 'P-HAND-1' is not activation-shaped.
++  policy.principleId = PRINCIPLE_UUID;
++  const content = {
++    ruleId,
++    ruleLineageId: `lineage-${ruleId}`,
++    rulePolicy: policy,
++    factCatalogVersion: 1,
++    actRegistryVersion: 1,
++    meta: { ruleId, versionSequence: 1, ruleLineageId: `lineage-${ruleId}` },
++    inputContract: {},
++    generationReport: {
++      rounds: 1,
++      strictness: 'medium',
++      triggerBudget: 0.25,
++      attempts: [{ round: 1, failures: [] }],
++      final: {
++        test: { total: 0, passed: 0, failed: 0, results: [] },
++        matrixFailures: [],
++        replay: {
++          sourceCaseTriggered: true,
++          sourceCaseMissingFactIds: [],
++          sessionsWithApplicableActions: 0,
++          sessionsFirstTriggered: 0,
++          triggerShare: 0,
++          judgementTriggerShare: 0,
++          judgementTriggerApplicableJudgements: 0,
++          judgementTriggerTriggeredJudgements: 0,
++          judgementTriggerExcludedSessions: 0,
++          unknownShare: 0,
++          targetUnprovenShare: 0,
++          applicableJudgements: 0,
++          unknownJudgements: 0,
++          targetUnprovenJudgements: 0,
++          simulatedEnforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
++          simulatedEnforcementSource: 'suggested',
++          firstTriggers: [],
++          samples: [],
++        },
++      },
++    },
++  };
++  workspace.connection.getDb().prepare(`
++    INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
++    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++  `).run(artifactId, 'rule', `task-${artifactId}`, PRINCIPLE_UUID, ruleId, '[]', 'validated', JSON.stringify(content),
++    '2026-12-05T00:00:00.000Z', '2026-12-05T00:00:00.000Z');
++  return artifactId;
++}
++
++function makeDispatcher() {
++  const artifactStore = new SqlitePIArtifactStore(workspace.connection);
++  const artifactReadModel = {
++    getArtifactById: async (id: string): Promise<PIArtifactSnapshot | null> => {
++      const rec = await artifactStore.getArtifactById(id);
++      if (!rec) return null;
++      return {
++        artifactId: rec.artifactId,
++        artifactKind: rec.artifactKind,
++        sourceTaskId: rec.sourceTaskId,
++        sourcePrincipleId: rec.sourcePrincipleId,
++        sourceRuleId: rec.sourceRuleId,
++        lineageArtifactIds: rec.lineageArtifactIds,
++        validationStatus: rec.validationStatus,
++        contentJson: rec.contentJson,
++        createdAt: rec.createdAt,
++        updatedAt: rec.updatedAt,
++      };
++    },
++  };
++  const stateStore = new SqliteActivationStateStore(workspace.connection);
++  const approvalStore = new SqliteApprovalQueueStore(workspace.connection);
++  const dispatcher = new ActivationDispatcher(
++    artifactReadModel,
++    stateStore,
++    { writers: [new RuleHostWriter()], approvalQueueStore: approvalStore },
++  );
++  return { dispatcher, approvalStore };
++}
++
++function decisionRows(activationId: string) {
++  return workspace.connection.getDb().prepare(
++    `SELECT decision, principal_kind, artifact_digest, enforcement_json, reason_code, owner_id, credential_id
++     FROM activation_decisions WHERE activation_id = ?`,
++  ).all(activationId) as Array<Record<string, unknown>>;
++}
++
++function shadowCounters(ruleId: string) {
++  return workspace.connection.getDb().prepare(
++    `SELECT applicable_count AS n FROM policy_session_counters WHERE rule_id = ? AND mode = 'shadow' AND host_session_id = ?`,
++  ).get(ruleId, SESSION) as { n: number } | undefined;
++}
++
++async function approveIntoShadow(ruleId: string, withOwnerDecision = true) {
++  const artifactId = insertRuleArtifact(ruleId);
++  const { dispatcher, approvalStore } = makeDispatcher();
++  const now = '2026-12-12T12:00:00.000Z';
++  const base = {
++    artifactId,
++    channel: 'code_tool_hook' as const,
++    actor: { kind: 'human' as const, userId: OWNER.ownerId },
++    now,
++  };
++  const queued = await dispatcher.dispatch({ ...base, rolloutDecision: 'auto_activate', confirm: false });
++  if (queued.decision !== 'queued_for_approval') throw new Error(`expected queued_for_approval, got ${queued.decision}: ${JSON.stringify(queued)}`);
++  const approved = await approvalStore.approve(queued.approvalId, OWNER.ownerId);
++  if (!approved.ok) throw new Error(`approval failed: ${JSON.stringify(approved)}`);
++  const result = await dispatcher.dispatch({
++    ...base,
++    rolloutDecision: 'approved',
++    approvalId: queued.approvalId,
++    confirm: true,
++    ...(withOwnerDecision ? { shadowOwnerDecision: OWNER } : {}),
++  });
++  return { result, artifactId };
++}
++
++describe('initial shadow approval writes the digest-binding decision (production write path)', () => {
++  it('Owner approve into shadow 鈫?activation_decisions row exists with digest + enforcement, gate evaluates and counts shadow', async () => {
++    const { result } = await approveIntoShadow('rule-shadow-path');
++    expect(result.decision).toBe('activated');
++    if (result.decision !== 'activated') return;
++
++    const rows = decisionRows(result.activationId);
++    expect(rows).toHaveLength(1);
++    expect(rows[0]).toMatchObject({
++      decision: 'continue_observing',
++      principal_kind: 'configured_owner',
++      reason_code: 'initial_shadow_approval',
++      owner_id: OWNER.ownerId,
++      credential_id: OWNER.credentialId,
++    });
++    expect(typeof rows[0].artifact_digest).toBe('string');
++    expect(String(rows[0].artifact_digest)).toMatch(/^sha256:/);
++    expect(rows[0].enforcement_json).not.toBeNull();
++
++    const gate = makeGate();
++    const event = writeEvent(workspace);
++    const gateResult = await gate(event);
++    expect(gateResult.metadata?.policyEvaluated).toBe(true);
++    const counter = shadowCounters('rule-shadow-path');
++    expect(counter).toBeDefined();
++    expect(counter!.n).toBeGreaterThanOrEqual(1);
++    const ledgerRows = workspace.ledger.listDecisionsForSession(workspace.project, SESSION, 100);
++    expect(ledgerRows.some((row) => row.ruleId === 'rule-shadow-path' && row.mode === 'shadow')).toBe(true);
++  });
++
++  it('negative: artifact content mutated after approval 鈫?shadow rule is never evaluated', async () => {
++    const { result, artifactId } = await approveIntoShadow('rule-shadow-tamper');
++    expect(result.decision).toBe('activated');
++    workspace.connection.getDb().prepare(`UPDATE pi_artifacts SET content_json = json_replace(content_json, '$.rulePolicy.messages.why', 'tampered') WHERE artifact_id = ?`).run(artifactId);
++
++    const gate = makeGate();
++    const gateResult = await gate(writeEvent(workspace));
++    expect(gateResult.metadata?.policyEvaluated).not.toBe(true);
++    expect(shadowCounters('rule-shadow-tamper')).toBeUndefined();
++    const ledgerRows = workspace.ledger.listDecisionsForSession(workspace.project, SESSION, 100);
++    expect(ledgerRows.some((row) => row.ruleId === 'rule-shadow-tamper')).toBe(false);
++  });
++
++  it('negative: dispatch without the owner decision input is refused fail-closed (no activation, no decision)', async () => {
++    const { result } = await approveIntoShadow('rule-shadow-noowner', false);
++    expect(result.decision).toBe('refused');
++    if (result.decision === 'refused') {
++      expect(result.reason).toBe('shadow_owner_decision_required');
++    }
++    const activations = workspace.connection.getDb().prepare(
++      `SELECT COUNT(*) AS n FROM activations WHERE channel = 'code_tool_hook' AND deactivated_at IS NULL`,
++    ).get() as { n: number };
++    expect(activations.n).toBe(0);
++  });
++
++  it('negative: shadow activation without any owner decision row is not evaluated (legacy-seeded shape)', async () => {
++    await seedPolicy(workspace.connection, { ruleId: 'rule-shadow-legacy', action: 'code_tool_hook_shadow_activate', enforcement: null, omitApproval: true });
++    const gate = makeGate();
++    const gateResult = await gate(writeEvent(workspace));
++    expect(gateResult.metadata?.policyEvaluated).not.toBe(true);
++    expect(shadowCounters('rule-shadow-legacy')).toBeUndefined();
++  });
++});
+diff --git a/packages/principles-core/src/runtime/activation/activation-dispatcher.ts b/packages/principles-core/src/runtime/activation/activation-dispatcher.ts
+index 48db4f44f..e05d6e4d9 100644
+--- a/packages/principles-core/src/runtime/activation/activation-dispatcher.ts
++++ b/packages/principles-core/src/runtime/activation/activation-dispatcher.ts
+@@ -1,4 +1,6 @@
+ import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
++import { computeArtifactDigest } from './promotion-evidence-snapshot.js';
++import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
+ import type { StoreEventEmitter } from '../store/event-emitter.js';
+ import type {
+   ActivationArtifactReadModel,
+@@ -535,7 +537,7 @@ export class ActivationDispatcher {
+           supersededActivationId: outcome.supersededActivationId,
+         };
+       }
+-      await this.stateReadModel.recordActivation({
++      const activationRecord = {
+         activationId: writerResult.activationId,
+         idempotencyKey,
+         artifactId: input.artifactId,
+@@ -544,7 +546,53 @@ export class ActivationDispatcher {
+         targetRef: writerResult.targetRef,
+         activatedAt: input.now,
+         deactivatedAt: null,
+-      });
++      };
++      if (input.channel === 'code_tool_hook' && writerResult.action === 'code_tool_hook_shadow_activate'
++        && typeof this.stateReadModel.recordShadowActivationWithOwnerDecision === 'function') {
++        // Initial shadow approval: the activation and the Owner-approved digest
++        // binding decision MUST commit in one transaction. A shadow activation
++        // without the binding is unevaluable forever (policy_digest_unbound) 鈥?+        // the original defect this seam closes. Fail closed when the caller did
++        // not carry the Owner principal.
++        if (input.shadowOwnerDecision === undefined) {
++          return {
++            decision: 'refused',
++            reason: 'shadow_owner_decision_required',
++            channel: input.channel,
++            nextAction: 'the approving caller must pass shadowOwnerDecision (ownerId, credentialId, authenticationMethod) so the digest-binding decision commits atomically with the shadow activation',
++          };
++        }
++        let enforcement;
++        try {
++          const parsedContent: unknown = JSON.parse(artifact.contentJson);
++          const policy = typeof parsedContent === 'object' && parsedContent !== null
++            ? (parsedContent as { rulePolicy?: { suggestedEnforcement?: unknown } }).rulePolicy : undefined;
++          const validated = validatePolicyEnforcement(policy?.suggestedEnforcement);
++          if (!validated.ok) {
++            return { decision: 'refused', reason: 'shadow_owner_decision_enforcement_unreadable', channel: input.channel,
++              nextAction: 'the artifact rulePolicy.suggestedEnforcement is missing or invalid; repair the artifact before approval' };
++          }
++          enforcement = validated.enforcement;
++        } catch {
++          return { decision: 'refused', reason: 'shadow_owner_decision_enforcement_unreadable', channel: input.channel,
++            nextAction: 'the artifact contentJson did not parse; repair the artifact before approval' };
++        }
++        await this.stateReadModel.recordShadowActivationWithOwnerDecision({
++          record: activationRecord,
++          decisionId: `dec-shadow-init-${writerResult.activationId}`,
++          decisionIdempotencyKey: `shadow-initial:${writerResult.activationId}`,
++          artifactDigest: computeArtifactDigest(artifact),
++          enforcement,
++          ownerId: input.shadowOwnerDecision.ownerId,
++          authenticationMethod: input.shadowOwnerDecision.authenticationMethod,
++          credentialId: input.shadowOwnerDecision.credentialId,
++          reasonCode: 'initial_shadow_approval',
++          note: input.shadowOwnerDecision.note ?? null,
++          decidedAt: input.now,
++        });
++      } else {
++        await this.stateReadModel.recordActivation(activationRecord);
++      }
+     } catch {
+       return { decision: 'refused', reason: 'activation_record_failed', channel: input.channel };
+     }
+diff --git a/packages/principles-core/src/runtime/activation/activation-types.ts b/packages/principles-core/src/runtime/activation/activation-types.ts
+index 03536d29e..4af2cefb2 100644
+--- a/packages/principles-core/src/runtime/activation/activation-types.ts
++++ b/packages/principles-core/src/runtime/activation/activation-types.ts
+@@ -32,6 +32,36 @@ export type ActivationActor =
+  *   The dispatcher independently verifies the approval record before
+  *   activating. This is the only decision that can create an activation.
+  */
++/**
++ * Owner identity for the initial shadow-approval digest binding. When the
++ * Owner approves a RulePolicy artifact into shadow, the activation commit must
++ * carry the Owner principal so the approving "continue_observing" decision
++ * row (artifact digest + chosen enforcement) is written in the SAME
++ * transaction 鈥?without it the production gate can never bind the artifact
++ * digest and the rule is silently skipped (policy_digest_unbound).
++ */
++export interface ShadowOwnerDecisionInput {
++  ownerId: string;
++  authenticationMethod: 'console_token' | 'cli_owner_credential' | 'local_owner_session';
++  credentialId: string;
++  note?: string | null;
++}
++
++/** Atomic commit input for the shadow-activation-with-owner-decision seam. */
++export interface ShadowActivationOwnerDecisionCommit {
++  record: ActivationStatusRecord;
++  decisionId: string;
++  decisionIdempotencyKey: string;
++  artifactDigest: string;
++  enforcement: import('./activation-control-types.js').ActivationDecisionRecord['enforcement'];
++  ownerId: string;
++  authenticationMethod: 'console_token' | 'cli_owner_credential' | 'local_owner_session';
++  credentialId: string;
++  reasonCode: string;
++  note: string | null;
++  decidedAt: string;
++}
++
+ export type RolloutActivationDecision = 'auto_activate' | 'require_approval' | 'reject' | 'approved';
+ 
+ export interface DispatchInput {
+@@ -63,6 +93,14 @@ export interface DispatchInput {
+   supersedeArtifactId?: string;
+   /** R-B3: the Owner actor recorded on the supersede decision row. */
+   supersedeDecidedBy?: string;
++  /**
++   * Initial shadow-approval digest binding: required when the dispatched
++   * artifact activates as a code_tool_hook shadow. The approving decision row
++   * (digest binding + enforcement from the approved artifact) commits
++   * atomically with the activation; without it the gate can never evaluate
++   * the rule (policy_digest_unbound).
++   */
++  shadowOwnerDecision?: ShadowOwnerDecisionInput;
+ }
+ 
+ export type ActivationDecision =
+@@ -123,6 +161,15 @@ export interface ActivationStateReadModel {
+    * decision in ONE transaction. Absent on stores without the capability.
+    */
+   replaceRuleActivation?(input: ActivationReplacementCommit): Promise<ActivationReplacementOutcome>;
++  /**
++   * Shadow-approval digest binding (optional seam 鈥?real variation: initial
++   * Owner approval into shadow): commit the shadow activation AND the Owner's
++   * initial "continue_observing" decision (artifact digest binding + approved
++   * enforcement) in ONE transaction 鈥?no window where the activation exists
++   * without its digest binding, which the production gate requires before
++   * evaluation. Absent on stores without the capability (memory fakes).
++   */
++  recordShadowActivationWithOwnerDecision?(input: ShadowActivationOwnerDecisionCommit): Promise<{ decisionId: string }>;
+ }
+ 
+ /** R-B3: one-shot atomic replacement commit (see replacePromptActivation). */
+diff --git a/packages/principles-core/src/runtime/activation/owner-activation-decision-row.ts b/packages/principles-core/src/runtime/activation/owner-activation-decision-row.ts
+new file mode 100644
+index 000000000..c8940fa8c
+--- /dev/null
++++ b/packages/principles-core/src/runtime/activation/owner-activation-decision-row.ts
+@@ -0,0 +1,43 @@
++import type { SqliteConnection } from '../store/sqlite-connection.js';
++
++type Db = ReturnType<SqliteConnection['getDb']>;
++
++export interface OwnerActivationDecisionRowInput {
++  decisionId: string;
++  idempotencyKey: string;
++  activationId: string;
++  artifactId: string;
++  artifactDigest: string;
++  /** JSON-serialized PolicyEnforcement chosen on approval; null when absent. */
++  enforcementJson: string | null;
++  ownerId: string;
++  authenticationMethod: string;
++  credentialId: string;
++  operatorKind: string | null;
++  operatorId: string | null;
++  reasonCode: string;
++  note: string | null;
++  evidenceSnapshotId: string | null;
++  decidedAt: string;
++}
++
++/**
++ * THE single write logic for an authenticated configured_owner
++ * `continue_observing` activation decision row. Both the post-activation
++ * Owner decision path (recordOwnerDecision) and the atomic initial
++ * shadow-approval commit write through this function 鈥?there is no second
++ * writer. Callers own their transaction; this function only inserts.
++ */
++export function insertOwnerActivationDecisionRow(db: Db, input: OwnerActivationDecisionRowInput): void {
++  db.prepare(`INSERT INTO activation_decisions
++    (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision,
++     principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id,
++     reason_code, note, evidence_snapshot_id, decided_at)
++    VALUES (?, ?, 'activation', ?, ?, ?, ?, 'continue_observing', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
++    .run(
++      input.decisionId, input.idempotencyKey, input.activationId, input.artifactId,
++      input.artifactDigest, input.enforcementJson, input.ownerId, input.authenticationMethod,
++      input.credentialId, input.operatorKind, input.operatorId,
++      input.reasonCode, input.note, input.evidenceSnapshotId, input.decidedAt,
++    );
++}
+diff --git a/packages/principles-core/src/runtime/activation/sqlite-activation-safety-store.ts b/packages/principles-core/src/runtime/activation/sqlite-activation-safety-store.ts
+index 4b754f0d7..7ae390c14 100644
+--- a/packages/principles-core/src/runtime/activation/sqlite-activation-safety-store.ts
++++ b/packages/principles-core/src/runtime/activation/sqlite-activation-safety-store.ts
+@@ -5,6 +5,7 @@ import { verifyPiArtifactRowDigest } from './promotion-evidence-snapshot.js';
+ import type { ActivationControlState, ActivationDecisionKind, ActivationDecisionRecord, GlobalRuleCodePause } from './activation-control-types.js';
+ import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
+ import { createHash } from 'node:crypto';
++import { insertOwnerActivationDecisionRow } from './owner-activation-decision-row.js';
+ 
+ type Authentication = ActivationDecisionRecord['authentication'];
+ type CredentialAuthentication = Extract<Authentication, { credentialId: string }>;
+@@ -374,15 +375,23 @@ export class SqliteActivationSafetyStore {
+       const subject: unknown = db.prepare(`SELECT COUNT(*) AS count FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL`)
+         .get(decision.subject.activationId, decision.subject.artifactId);
+       if (!isRecord(subject) || subject.count !== 1) throw new Error(`Continue observing requires exactly one active shadow activation: ${decision.subject.activationId}`);
+-      db.prepare(`INSERT INTO activation_decisions
+-        (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision,
+-         principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id,
+-         reason_code, note, evidence_snapshot_id, decided_at)
+-        VALUES (?, ?, 'activation', ?, ?, ?, 'continue_observing', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+-        .run(decision.decisionId, idempotencyKey, decision.subject.activationId, decision.subject.artifactId,
+-          decision.subject.artifactDigest, decision.principal.ownerId, decision.authentication.method,
+-          decision.authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null,
+-          decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
++      insertOwnerActivationDecisionRow(db, {
++        decisionId: decision.decisionId,
++        idempotencyKey,
++        activationId: decision.subject.activationId,
++        artifactId: decision.subject.artifactId,
++        artifactDigest: decision.subject.artifactDigest,
++        enforcementJson: decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement),
++        ownerId: decision.principal.ownerId,
++        authenticationMethod: decision.authentication.method,
++        credentialId: decision.authentication.credentialId,
++        operatorKind: decision.operator?.kind ?? null,
++        operatorId: decision.operator?.operatorId ?? null,
++        reasonCode: decision.reasonCode,
++        note: decision.note,
++        evidenceSnapshotId: decision.evidenceSnapshotId,
++        decidedAt: decision.decidedAt,
++      });
+       db.exec('COMMIT'); return { decisionId: decision.decisionId };
+     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* best effort */ } throw error; }
+   }
+diff --git a/packages/principles-core/src/runtime/activation/sqlite-activation-state-store.ts b/packages/principles-core/src/runtime/activation/sqlite-activation-state-store.ts
+index b8fe6797e..05026d5a8 100644
+--- a/packages/principles-core/src/runtime/activation/sqlite-activation-state-store.ts
++++ b/packages/principles-core/src/runtime/activation/sqlite-activation-state-store.ts
+@@ -1,4 +1,6 @@
+ import type { ActivationReplacementCommit, ActivationReplacementOutcome, ActivationStateReadModel, ActivationStatusRecord, PromptReplacementCommit, PromptReplacementOutcome } from './activation-types.js';
++import type { ShadowActivationOwnerDecisionCommit } from './activation-types.js';
++import { insertOwnerActivationDecisionRow } from './owner-activation-decision-row.js';
+ import type { SqliteConnection } from '../store/sqlite-connection.js';
+ import { createHash } from 'node:crypto';
+ import { isArtifactRevisionOf, type ArtifactLineageIdentity } from './activation-types.js';
+@@ -116,6 +118,65 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
+     }
+   }
+ 
++  /**
++   * Shadow-approval digest binding seam: the shadow activation row, its control
++   * state, and the Owner's initial continue_observing decision (artifact digest
++   * + approved enforcement) commit in ONE transaction 鈥?there is no window in
++   * which an activation exists without the digest binding the production gate
++   * requires. The decision row is written through the single shared write
++   * logic (insertOwnerActivationDecisionRow), the same writer recordOwnerDecision uses.
++   */
++  async recordShadowActivationWithOwnerDecision(input: ShadowActivationOwnerDecisionCommit): Promise<{ decisionId: string }> {
++    const { record } = input;
++    if (record.channel !== 'code_tool_hook' || record.action !== 'code_tool_hook_shadow_activate') {
++      throw new Error('recordShadowActivationWithOwnerDecision requires a code_tool_hook shadow activation record');
++    }
++    const db = this.connection.getDb();
++    const artifactExists = db.prepare('SELECT 1 FROM pi_artifacts WHERE artifact_id = ?').get(record.artifactId);
++    if (!artifactExists) {
++      throw new Error(`activations.artifact_id references non-existent pi_artifact: ${record.artifactId}`);
++    }
++    db.exec('BEGIN IMMEDIATE');
++    try {
++      db.prepare(`
++        INSERT OR REPLACE INTO activations
++          (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
++        VALUES
++          (?, ?, ?, ?, ?, ?, ?, ?, ?)
++      `).run(
++        record.activationId, record.idempotencyKey, record.artifactId, record.channel, record.action,
++        record.targetRef, record.activatedAt, record.promotedAt ?? null, record.deactivatedAt,
++      );
++      db.prepare(`
++        INSERT OR IGNORE INTO activation_control_states
++          (activation_id, enforcement, isolation_decision_id, version, updated_at)
++        VALUES (?, 'eligible', NULL, 1, ?)
++      `).run(record.activationId, record.activatedAt);
++      insertOwnerActivationDecisionRow(db, {
++        decisionId: input.decisionId,
++        idempotencyKey: input.decisionIdempotencyKey,
++        activationId: record.activationId,
++        artifactId: record.artifactId,
++        artifactDigest: input.artifactDigest,
++        enforcementJson: input.enforcement === undefined ? null : JSON.stringify(input.enforcement),
++        ownerId: input.ownerId,
++        authenticationMethod: input.authenticationMethod,
++        credentialId: input.credentialId,
++        operatorKind: null,
++        operatorId: null,
++        reasonCode: input.reasonCode,
++        note: input.note,
++        evidenceSnapshotId: null,
++        decidedAt: input.decidedAt,
++      });
++      db.exec('COMMIT');
++      return { decisionId: input.decisionId };
++    } catch (error) {
++      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
++      throw error;
++    }
++  }
++
+   async listPromptActivations(includeDeactivated = false): Promise<ActivationStatusRecord[]> {
+     const db = this.connection.getDb();
+     // PRI-904 SPEC 搂5.1: activation_id tie-break keeps the base order a total,
