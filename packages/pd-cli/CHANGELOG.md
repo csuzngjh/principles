@@ -1,5 +1,35 @@
 # @principles/pd-cli
 
+## 5.4.1
+
+### Patch Changes
+
+- 5fec1e8: Distinguish Codex plugin hook review records from the global feature switch and guide users to verify live hook execution.
+- 441b369: 修复诊断父任务恢复后已耗尽额度的失败子环节仍无法运行的问题；控制台与 CLI 原子恢复失败环节，保留已成功环节及产物。
+- 3832b66: 控制中心可为默认运行模型选择最多三个有序备用模型。仅在已授权默认绑定的模型不可用时且没有可用语义结果时切换；不重放已经提交的任务，不改变独立绑定或研究调用的授权。
+- Updated dependencies [9cd86fe]
+- Updated dependencies [441b369]
+- Updated dependencies [21d5896]
+- Updated dependencies [94cf544]
+- Updated dependencies [29d2662]
+- Updated dependencies [3832b66]
+- Updated dependencies [1e3e9f4]
+- Updated dependencies [3dc9c63]
+- Updated dependencies [87518a1]
+- Updated dependencies [68c706f]
+- Updated dependencies [3e9210a]
+- Updated dependencies [029f64a]
+- Updated dependencies [8babe4e]
+- Updated dependencies [1933f41]
+- Updated dependencies [8dff84e]
+- Updated dependencies [c4b9375]
+- Updated dependencies [2124735]
+  - @principles/codex-adapter@0.20.0
+  - @principles/core@14.9.0
+  - @principles/host-runtime@6.10.0
+  - principles-disciple@8.5.0
+  - @principles/workbuddy-adapter@0.13.3
+
 ## 5.4.0
 
 ### Minor Changes

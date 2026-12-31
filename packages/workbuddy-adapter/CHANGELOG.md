@@ -1,5 +1,26 @@
 # @principles/workbuddy-adapter
 
+## 0.13.3
+
+### Patch Changes
+
+- 8dff84e: Keep WorkBuddy internal continuations and prompts without verified current-user origin out of remote Adaptive scoring while preserving Native prompt assembly.
+- 2124735: Bind WorkBuddy CLI reviewed user messages to their native conversation request when session and request identities agree.
+- Updated dependencies [441b369]
+- Updated dependencies [21d5896]
+- Updated dependencies [94cf544]
+- Updated dependencies [29d2662]
+- Updated dependencies [3832b66]
+- Updated dependencies [1e3e9f4]
+- Updated dependencies [3dc9c63]
+- Updated dependencies [87518a1]
+- Updated dependencies [3e9210a]
+- Updated dependencies [029f64a]
+- Updated dependencies [8babe4e]
+- Updated dependencies [c4b9375]
+  - @principles/core@14.9.0
+  - @principles/host-runtime@6.10.0
+
 ## 0.13.2
 
 ### Patch Changes
