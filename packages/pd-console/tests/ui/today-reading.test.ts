@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   fetchEvidenceChain: vi.fn(), fetchApprovalReview: vi.fn(), fetchPrincipleDetail: vi.fn(),
   fetchOwnerDecisionView: vi.fn(), fetchAssistantTurn: vi.fn(), fetchPainPerceptionConfig: vi.fn(),
   fetchAllActivations: vi.fn(), fetchApprovalBrief: vi.fn(),
+  fetchIntentSummary: vi.fn(), escalateIntentToRulehost: vi.fn(),
   approveApproval: vi.fn(), rejectApproval: vi.fn(), editApproval: vi.fn(),
 }));
 vi.mock('../../src/ui/api.js', () => api);
@@ -55,6 +56,7 @@ beforeEach(() => {
   api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [] }));
   api.fetchAllActivations.mockResolvedValue(ok({ activations: [] }));
   api.fetchApprovalBrief.mockResolvedValue(ok({ status: 'off' }));
+  api.fetchIntentSummary.mockResolvedValue(ok({ flagEnabled: true, ok: false, reason: 'not_found', rulehostEscalationCandidates: [] }));
   api.fetchGovernanceExperience.mockResolvedValue(ok({ readiness: { ownerIdentityConfiguration: 'configured' } }));
   api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('last', 2000), group('first')] }));
   api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last'), episode('first')] }));

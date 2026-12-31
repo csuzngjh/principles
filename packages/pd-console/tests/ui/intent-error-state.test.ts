@@ -12,6 +12,7 @@ const { api, tStub, i18nStub } = vi.hoisted(() => ({
     patchFeatureFlag: vi.fn(),
     fetchIntentContent: vi.fn(),
     fetchIntentVersions: vi.fn(),
+    fetchIntentProposals: vi.fn(),
   },
   tStub: (key: string) => key,
   i18nStub: { language: 'zh-CN' },
@@ -43,6 +44,7 @@ beforeEach(() => {
     },
   });
   api.fetchIntentVersions.mockResolvedValue({ success: true, data: { versions: [] } });
+  api.fetchIntentProposals.mockResolvedValue({ success: true, data: { proposals: [] } });
 });
 
 afterEach(cleanup);
