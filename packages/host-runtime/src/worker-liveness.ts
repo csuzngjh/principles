@@ -6,7 +6,7 @@
  * (CR-08 §9.3), never governance truth.
  */
 import { randomUUID } from 'node:crypto';
-import { tryAcquireExclusiveLockSync, acquireExclusiveLock, releaseExclusiveLock, ownsExclusiveLock, type ExclusiveLockHandle } from './product-telemetry/control-state-lock.js';
+import { tryAcquireExclusiveLockSync, acquireExclusiveLock, releaseExclusiveLock, releaseExitedProcessLock, ownsExclusiveLock, type ExclusiveLockHandle } from './product-telemetry/control-state-lock.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteFileSync } from './atomic-write-file.js';
@@ -259,19 +259,20 @@ export async function withWorkerCycleLiveness<T extends { mode: WorkerLivenessMo
 /** A killed child cannot execute its finally block. Only its supervisor, after
  * observing close, can finish its recorded invocation; never infer a task outcome. */
 export async function settleTerminatedWorkerInvocation(
-  workspaceDir: string, fileName: string, invocationId: string, reason: string,
-): Promise<void> {
+  workspaceDir: string, fileName: string, invocationId: string, reason: string, exitedPid?: number,
+): Promise<WriteResult> {
   const current = readWorkerLiveness(workspaceDir, fileName);
-  if (!current || current.cycleId !== invocationId || current.runningStage == null || current.runningStage === 'paused' || typeof current.lastCycleStartedAt !== 'string') return;
+  if (!current || current.cycleId !== invocationId || current.runningStage == null || current.runningStage === 'paused' || typeof current.lastCycleStartedAt !== 'string') return 'superseded';
   const started = current.lastCycleStartedAt;
   const startMs = Date.parse(started);
-  if (!Number.isFinite(startMs)) return;
+  if (!Number.isFinite(startMs)) return 'unavailable';
   const resolved = resolveLivenessFilePath(workspaceDir, fileName);
-  if (!resolved) return;
+  if (!resolved) return 'unavailable';
+  if (exitedPid !== undefined) releaseExitedProcessLock(resolved.file, exitedPid);
   const lock = await acquireExclusiveLock(resolved.file, { timeoutMs: 250 });
-  if (!lock.ok) return;
+  if (!lock.ok) return 'unavailable';
   try {
-    writeCycleSettlement(workspaceDir, fileName,
+    return writeCycleSettlement(workspaceDir, fileName,
       { cycleStartedAt: new Date(startMs), mode: 'degraded', reason },
       'service_host', { lastInvocationId: invocationId }, false,
       (latest) => latest.cycleId === invocationId && latest.lastCycleStartedAt === started &&

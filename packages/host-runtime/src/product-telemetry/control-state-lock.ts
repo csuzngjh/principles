@@ -240,6 +240,26 @@ export function releaseExclusiveLock(handle: ExclusiveLockHandle): void {
 }
 
 /**
+ * A supervisor that observed this specific child's exit may release its
+ * orphan without waiting for the general stale timeout. Never take a lock
+ * from a live/reused PID or from a replacement with a different token.
+ */
+export function releaseExitedProcessLock(stateFilePath: string, exitedPid: number): void {
+  if (!Number.isSafeInteger(exitedPid) || exitedPid <= 0) return;
+  const lockPath = controlStateLockPath(stateFilePath);
+  const body = readLockBody(lockPath);
+  const fields = body?.trim().split(' ');
+  if (!body || fields?.length !== 3 || fields[0] !== String(exitedPid) || !/^[a-f0-9]{16}$/.test(fields[1]!)) return;
+  try {
+    process.kill(exitedPid, 0);
+    return; // PID reused, or the caller did not actually reap this owner.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+  }
+  releaseExclusiveLock({ lockPath, token: newToken(), body });
+}
+
+/**
  * Acquire the cross-process exclusive lock, waiting asynchronously with a
  * bounded deadline. The result distinguishes bounded-timeout CONTENTION from
  * a FILESYSTEM failure (e.g. an unwritable directory) — both are loud, and

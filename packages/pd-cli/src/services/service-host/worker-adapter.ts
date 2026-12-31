@@ -123,6 +123,7 @@ export interface AdapterCycleResult {
     readonly stderrTail?: string;
     /** Settled before the child's stdio fully drained (leaked descendant pipes). */
     readonly closePending?: boolean;
+    readonly livenessSettlementPending?: true;
     readonly environmentReport: WorkerEnvironmentReport;
   };
   /** Worker mode when the CLI result parsed ('ready' | 'paused' | 'degraded'). */
@@ -478,9 +479,10 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
       });
 
+      let livenessSettlementPending = false;
       if (proc.terminationConfirmed === true && (proc.timedOut || proc.cancelled || proc.termSignal != null || proc.exitCode !== 0)) {
         const reason = proc.timedOut ? 'worker_timeout' : proc.cancelled ? 'worker_cancelled' : 'worker_abnormal_exit';
-        await settleTerminatedWorkerInvocation(workspaceDir, config.livenessFileName, input.invocationId, reason);
+        livenessSettlementPending = await settleTerminatedWorkerInvocation(workspaceDir, config.livenessFileName, input.invocationId, reason, proc.exitedPid) === 'unavailable';
       }
 
       const worker: AdapterCycleResult['worker'] = {
@@ -493,6 +495,7 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
         stdoutTruncated: proc.stdoutTruncated,
         ...(proc.stderrTail.length > 0 ? { stderrTail: boundedTail(proc.stderrTail) } : {}),
         ...(proc.closePending === true ? { closePending: true } : {}),
+        ...(livenessSettlementPending ? { livenessSettlementPending: true } : {}),
         environmentReport,
       };
 

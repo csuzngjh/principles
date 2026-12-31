@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,7 @@ import {
   resolveWorkerCycleDriver,
   writeWorkerLiveness,
   withWorkerCycleLiveness,
+  settleTerminatedWorkerInvocation,
 } from '../src/worker-liveness.js';
 
 const LIVENESS_FILE = 'test-worker-liveness.json';
@@ -294,6 +296,19 @@ describe('S4-C: invocation ownership', () => {
       return { mode: 'degraded', reason: 'old_error' };
     });
     expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'ready', runningStage: null });
+  });
+
+  it('settles an exited child that left its fresh lock; never displaces a live owner', async () => {
+    const started = new Date().toISOString();
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleId: 'owner', runningStage: 'reconcile', lastCycleStartedAt: started, lastCycleDriver: 'service_host' });
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    const child = spawnSync(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1], process.pid+' 0123456789abcdef '+new Date().toISOString()+'\\n')", lock]);
+    expect(child.status).toBe(0);
+    // A different PID is not authority to take this fresh lock.
+    expect(await settleTerminatedWorkerInvocation(workspaceDir, LIVENESS_FILE, 'owner', 'worker_cancelled', process.pid)).toBe('unavailable');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('reconcile');
+    expect(await settleTerminatedWorkerInvocation(workspaceDir, LIVENESS_FILE, 'owner', 'worker_cancelled', child.pid)).toBe('written');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'degraded', runningStage: null, lastDegradedReason: 'worker_cancelled' });
   });
 
   it('settles exceptions without claiming success or recording exception text', async () => {
