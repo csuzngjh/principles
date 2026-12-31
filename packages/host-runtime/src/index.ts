@@ -583,37 +583,26 @@ export function createProductionHostRuntime(
       const declaredWindow = promptBudgetHostKind === undefined
         ? undefined
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
-      const hasAdaptiveProvider =
-        options.adaptivePriorityProvider !== undefined || options.adaptiveGapProvider !== undefined;
+      const openclawAdaptiveGapEnabled =
+        options.hostKind === 'openclaw'
+          ? loadedPromptConfig.effective.config.features?.['host.openclaw.adaptive_activation']?.enabled === true
+          : true;
+      const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined && openclawAdaptiveGapEnabled;
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,
-        options.hostKind === 'workbuddy' && !hasAdaptiveProvider
+        options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider && !options.adaptiveGapProvider
           && typeof event.context.promptContent === 'string'
           && !isShortContinuation(event.context.promptContent),
       );
-      const effectiveSessionSelection = options.sessionSelection
-        ?? (configSessionSelection?.isImplicitDefault && hasAdaptiveProvider
-          ? undefined
-          : configSessionSelection);
-      const isLocalScorerBackend =
-        effectiveSessionSelection?.backend === 'local_lexical'
-        || effectiveSessionSelection?.backend === 'local_symbolic';
-      let { recentToolNames } = event.context;
-      const lazyRecentToolNamesProvider =
-        isLocalScorerBackend
-        && effectiveSessionSelection?.isImplicitDefault === true
-        && recentToolNames === undefined
-        && options.recentToolNamesProvider !== undefined
-          ? () => options.recentToolNamesProvider?.(event)
-          : undefined;
-      if (isLocalScorerBackend && !effectiveSessionSelection?.isImplicitDefault && recentToolNames === undefined) {
-        try { recentToolNames = options.recentToolNamesProvider?.(event); }
-        catch { /* Optional host facts never block prompt assembly. */ }
-      }
+      const preliminarySessionSelection = options.sessionSelection ?? configSessionSelection;
+      const isExplicitLocalScorerBackend =
+        !preliminarySessionSelection?.isImplicitDefault
+        && (preliminarySessionSelection?.backend === 'local_lexical'
+          || preliminarySessionSelection?.backend === 'local_symbolic');
       let adaptivePriority: Awaited<ReturnType<NonNullable<typeof options.adaptivePriorityProvider>>>;
       let skippedPriority: typeof adaptivePriority;
-      if (options.adaptivePriorityProvider && !isLocalScorerBackend) {
+      if (options.adaptivePriorityProvider && !isExplicitLocalScorerBackend) {
         try {
           adaptivePriority = await options.adaptivePriorityProvider(event);
           if (adaptivePriority && (typeof adaptivePriority.artifactId !== 'string' || !adaptivePriority.artifactId.trim()
@@ -631,6 +620,27 @@ export function createProductionHostRuntime(
           // An optional adaptive provider can never alter the ordinary Native path on failure.
           adaptivePriority = undefined;
         }
+      }
+      const adaptiveClaimedTurn =
+        adaptivePriority !== undefined || skippedPriority !== undefined || hasActiveAdaptiveGap;
+      const effectiveSessionSelection = options.sessionSelection
+        ?? (configSessionSelection?.isImplicitDefault && adaptiveClaimedTurn
+          ? undefined
+          : configSessionSelection);
+      const isLocalScorerBackend =
+        effectiveSessionSelection?.backend === 'local_lexical'
+        || effectiveSessionSelection?.backend === 'local_symbolic';
+      let { recentToolNames } = event.context;
+      const lazyRecentToolNamesProvider =
+        isLocalScorerBackend
+        && effectiveSessionSelection?.isImplicitDefault === true
+        && recentToolNames === undefined
+        && options.recentToolNamesProvider !== undefined
+          ? () => options.recentToolNamesProvider?.(event)
+          : undefined;
+      if (isLocalScorerBackend && !effectiveSessionSelection?.isImplicitDefault && recentToolNames === undefined) {
+        try { recentToolNames = options.recentToolNamesProvider?.(event); }
+        catch { /* Optional host facts never block prompt assembly. */ }
       }
       const prompt = await buildActivePrinciplePromptContext({
         workspaceDir: event.context.workspaceDir,

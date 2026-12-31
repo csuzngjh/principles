@@ -279,11 +279,13 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
         return options.adaptiveGapProvider!(payload.event, payload.context, event, candidates, gapOptions);
       },
     } : {}),
-    adaptivePriorityProvider(event) {
-      const payload = payloadFor(event);
-      if (payload.kind !== 'before_prompt_build') return undefined;
-      return options.adaptivePriorityProvider?.(payload.event, payload.context);
-    },
+    ...(options.adaptivePriorityProvider ? {
+      adaptivePriorityProvider(event: HostEvent) {
+        const payload = payloadFor(event);
+        if (payload.kind !== 'before_prompt_build') return undefined;
+        return options.adaptivePriorityProvider?.(payload.event, payload.context);
+      },
+    } : {}),
     ruleContextProvider(request) {
       if (typeof request.rawPayload !== 'object' || request.rawPayload === null) throw new Error('OpenClaw rule context request is missing its native payload');
       const token = Reflect.get(request.rawPayload, 'nativeToken');

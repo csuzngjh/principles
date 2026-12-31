@@ -1053,9 +1053,11 @@ export async function buildActivePrinciplePromptContext(input: {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
-  // This explicitly selected backend owns relevance admission. Do not reintroduce withheld
+  // This active local scorer owns relevance admission. Do not reintroduce withheld
   // items or displace protected ones via an independent gap/priority repack.
-  if (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic') return nativeResult;
+  if (!deferImplicitDefaultToNative && (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic')) {
+    return nativeResult;
+  }
   // Keep only pins that actually fit in the ordinary baseline. A pin that
   // overflowed originally is not a reason to reject every adaptive plan.
   const baselinePins = nativePacking.included.filter((p) => ss?.alwaysOnPrincipleIds?.has(p.principleId));

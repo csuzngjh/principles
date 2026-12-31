@@ -353,10 +353,9 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
         return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
       },
     });
-    // Small corpus (<= 15 principles) defers to Native under implicit default so zero directives are dropped.
+    // Large corpus (18 > 15 principles) activates default local_symbolic out of the box.
     await nativeRuntime.dispatch(makeEvent('turn-0', '检查 Database task #2 的迁移锁'));
-    expect(nativeObserved[0]?.tieredSelection).toBeUndefined();
-    expect(nativeObserved[0]?.activationIds).toHaveLength(principles.length);
+    expect(nativeObserved[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
 
     const wbObserved: ActivePrinciplePromptResult[] = [];
     const wb = createProductionHostRuntime({
@@ -472,12 +471,13 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     }
   });
 
-  it('activates default local_symbolic automatically when corpus exceeds 15 principles and yields to adaptivePriorityProvider', async () => {
-    const workspaceDir = makeTempWorkspace();
+  it('activates default local_symbolic when corpus exceeds 15 principles, tolerates no-op Adaptive providers, and yields when Adaptive claims the turn', async () => {
+    const workspaceDir = makeTempDir('pd-scale-default-symbolic-');
+    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
     const defaultCfg = getDefaultPdConfig();
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(defaultCfg), 'utf8');
 
-    const conn = new SqliteConnection(workspaceDir);
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
     const store = new SqliteActivationStateStore(conn);
     try {
       const db = conn.getDb();
@@ -551,19 +551,38 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     expect(observed[0]?.principleIds).toContain('P-SCALE-16');
     expect(observed[0]?.principleIds.length).toBeLessThanOrEqual(5);
 
-    // Implicit default local_symbolic yields when an adaptivePriorityProvider is wired.
-    const adaptiveProvider = vi.fn(async () => undefined);
-    const adaptiveObserved: ActivePrinciplePromptResult[] = [];
-    const adaptiveRuntime = createProductionHostRuntime({
-      hostKind: 'codex',
-      adaptivePriorityProvider: adaptiveProvider,
+    // A no-op adaptivePriorityProvider (e.g. OpenClaw with Adaptive OFF) must NOT starve default local_symbolic.
+    const noopAdaptiveProvider = vi.fn(async () => undefined);
+    const noopAdaptiveObserved: ActivePrinciplePromptResult[] = [];
+    const noopAdaptiveRuntime = createProductionHostRuntime({
+      hostKind: 'openclaw',
+      adaptivePriorityProvider: noopAdaptiveProvider,
+      adaptiveGapProvider: vi.fn(async () => undefined),
       async beforePromptBuild(ev, prompt) {
-        adaptiveObserved.push(prompt);
+        noopAdaptiveObserved.push(prompt);
         return { decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext };
       },
     });
-    await adaptiveRuntime.dispatch(event);
-    expect(adaptiveProvider).toHaveBeenCalledTimes(1);
-    expect(adaptiveObserved[0]?.tieredSelection).toBeUndefined();
+    await noopAdaptiveRuntime.dispatch(event);
+    expect(noopAdaptiveProvider).toHaveBeenCalledTimes(1);
+    expect(noopAdaptiveObserved[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
+
+    // When adaptivePriorityProvider actually claims the turn, implicit default local_symbolic yields.
+    const activeAdaptiveProvider = vi.fn(async () => ({
+      artifactId: 'art-scale-16',
+      activationId: 'act-scale-16',
+    }));
+    const activeAdaptiveObserved: ActivePrinciplePromptResult[] = [];
+    const activeAdaptiveRuntime = createProductionHostRuntime({
+      hostKind: 'codex',
+      adaptivePriorityProvider: activeAdaptiveProvider,
+      async beforePromptBuild(ev, prompt) {
+        activeAdaptiveObserved.push(prompt);
+        return { decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await activeAdaptiveRuntime.dispatch(event);
+    expect(activeAdaptiveProvider).toHaveBeenCalledTimes(1);
+    expect(activeAdaptiveObserved[0]?.tieredSelection).toBeUndefined();
   });
 });
