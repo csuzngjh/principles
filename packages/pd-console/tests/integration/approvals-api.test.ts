@@ -15,6 +15,7 @@ import {
 } from '@principles/core/runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { saveHostToolDeclaration } from '@principles/host-runtime';
+import { handleApprovalsGroupedRoute, disposeApprovalsGroupedModels } from '../../src/server/routes/approvals-grouped.js';
 import { handleApprovalsRoute, disposeApprovalsModels } from '../../src/server/routes/approvals.js';
 import { sendJson, sendNotFound } from '../../src/server/utils/response.js';
 
@@ -730,6 +731,10 @@ describe('Approvals API — Proven Channel Restrictions', () => {
           sendNotFound(res, 'Not found');
           return;
         }
+        if (urlPath === '/api/approvals/grouped') {
+          void handleApprovalsGroupedRoute(req, res, freshTmp);
+          return;
+        }
         const subPath = urlPath.slice('/api/approvals'.length);
         (async () => handleApprovalsRoute(req, res, freshTmp, subPath))().catch((err: unknown) => {
           if (!res.headersSent) {
@@ -750,19 +755,16 @@ describe('Approvals API — Proven Channel Restrictions', () => {
 
     afterAll(async () => {
       disposeApprovalsModels();
+      disposeApprovalsGroupedModels();
       await new Promise<void>((resolve) => freshServer.close(() => resolve()));
       try { fs.rmSync(freshTmp, { recursive: true, force: true }); } catch { /* ignore */ }
     });
 
-    it('GET list returns 200 with empty items on fresh workspace', async () => {
-      const res = await fetch(`http://127.0.0.1:${freshPort}/api/approvals`);
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      const data = getDataObject(body);
-      expect(data).toBeDefined();
-      const items = getItemsArray(body);
-      expect(items).toEqual([]);
-      expect(data?.total).toBe(0);
+    it.each(['?status=pending&pageSize=0', '/grouped'])('reports unavailable on a missing workspace database (%s)', async (suffix) => {
+      const res = await fetch(`http://127.0.0.1:${freshPort}/api/approvals${suffix}`);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ success: false, error: 'approval_list_unavailable' });
+      expect(fs.existsSync(path.join(freshTmp, '.pd'))).toBe(false);
     });
 
     it('GET detail reports unavailable on fresh workspace instead of claiming no record exists', async () => {
