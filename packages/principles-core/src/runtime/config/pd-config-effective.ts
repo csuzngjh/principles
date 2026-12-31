@@ -229,23 +229,15 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
   const resolvedContextInjection = resolveContextInjection(userConfig.contextInjection);
 
   const userSessionSelection = userConfig.sessionSelection;
-  const usesExplicitExternalModel =
-    typeof userSessionSelection?.model === 'string' && userSessionSelection.model.trim().length > 0;
-  const defaultToLocalSymbolic =
-    userSessionSelection?.enabled !== false
-    && userSessionSelection?.backend === undefined
-    && !usesExplicitExternalModel;
-  const effectiveBackend = defaultToLocalSymbolic ? 'local_symbolic' : userSessionSelection?.backend;
   const sessionSelection: NonNullable<PdConfig['sessionSelection']> =
-    effectiveBackend === 'local_lexical' || effectiveBackend === 'local_symbolic'
+    userSessionSelection?.backend === 'local_lexical' || userSessionSelection?.backend === 'local_symbolic'
       ? {
           enabled: true,
           persistentCache: true,
           ...userSessionSelection,
-          backend: effectiveBackend,
-          relevanceThreshold: userSessionSelection?.relevanceThreshold ?? 0.14,
-          passthroughMaxItems: userSessionSelection?.passthroughMaxItems ?? 0,
-          maxDynamicItems: userSessionSelection?.maxDynamicItems ?? 5,
+          relevanceThreshold: userSessionSelection.relevanceThreshold ?? 0.14,
+          passthroughMaxItems: userSessionSelection.passthroughMaxItems ?? 0,
+          maxDynamicItems: userSessionSelection.maxDynamicItems ?? 5,
         }
       : {
           enabled: true,

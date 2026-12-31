@@ -797,25 +797,16 @@ describe('sessionSelection local_lexical validation and effective defaults', () 
     });
   });
 
-  it('defaults to local_symbolic when backend and model are omitted, and preserves explicit model configs', () => {
+  it('does not inject local_lexical defaults when backend is omitted', () => {
     const raw = makeValidConfig();
     const effective = computeEffectivePdConfig(raw);
     expect(effective.config.sessionSelection).toEqual({
       enabled: true,
       persistentCache: true,
-      backend: 'local_symbolic',
-      relevanceThreshold: 0.14,
-      passthroughMaxItems: 0,
-      maxDynamicItems: 5,
     });
-
-    const withModel = makeValidConfig();
-    withModel.sessionSelection = { model: 'qwen2.5:3b' };
-    const effectiveWithModel = computeEffectivePdConfig(withModel);
-    expect(effectiveWithModel.config.sessionSelection).toEqual({
-      enabled: true,
-      persistentCache: true,
-      model: 'qwen2.5:3b',
-    });
+    expect(effective.config.sessionSelection?.backend).toBeUndefined();
+    expect(effective.config.sessionSelection?.relevanceThreshold).toBeUndefined();
+    expect(effective.config.sessionSelection?.passthroughMaxItems).toBeUndefined();
+    expect(effective.config.sessionSelection?.maxDynamicItems).toBeUndefined();
   });
 });

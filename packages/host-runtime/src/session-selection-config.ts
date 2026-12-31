@@ -138,18 +138,6 @@ export function resolveSessionSelectionFromConfig(
     };
   }
 
-  // Zero-network default (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3):
-  // when neither an explicit external backend nor a scoring model is configured,
-  // activate `local_symbolic` out of the box.
-  if (!modelId && cfg?.backend === undefined) {
-    return {
-      backend: 'local_symbolic',
-      relevanceThreshold: cfg?.relevanceThreshold ?? 0.14,
-      passthroughMaxItems: cfg?.passthroughMaxItems ?? 0,
-      maxDynamicItems: cfg?.maxDynamicItems ?? 5,
-      ...pinOnly,
-    };
-  }
   if (!modelId) return pinOnly;
 
   const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';
