@@ -7,8 +7,24 @@ import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
 import { StatePanel } from "../../components/ui/state-panel.js";
 import { describeApiError } from "../../utils/technical-detail.js";
-import { fetchIntentSummary, fetchIntentDecisionSummary, fetchIntentContent, fetchIntentVersions } from "../../api.js";
-import type { IntentSummaryData, IntentDocWarningData, IntentDecisionSummaryData, IntentVersionEntry } from "../../api.js";
+import {
+  applyIntentProposal,
+  dismissIntentProposal,
+  escalateIntentToRulehost,
+  fetchIntentContent,
+  fetchIntentDecisionSummary,
+  fetchIntentProposals,
+  fetchIntentSummary,
+  fetchIntentVersions,
+  rollbackIntentVersion,
+} from "../../api.js";
+import type {
+  IntentDecisionSummaryData,
+  IntentDocWarningData,
+  IntentProposalItemData,
+  IntentSummaryData,
+  IntentVersionEntry,
+} from "../../api.js";
 import { IntentEditor, CreateIntentButton, EditButton } from "./IntentOnboarding.js";
 import { computeVersionDiff } from "@principles/core/runtime/intent-browser";
 import { formatDate } from "../../utils/format-date.js";
@@ -404,9 +420,12 @@ interface VersionEntryProps {
   reasonLabel: string;
   /** Whether this entry should be expanded by default (e.g. newest version) */
   defaultExpanded?: boolean;
+  /** Optional rollback callback (SPEC-PD-INTENT-ACTIVATION-V2-001 §5.2) */
+  onRollback?: (versionId: string) => void;
+  rollingBack?: boolean;
 }
 
-function VersionEntry({ version, previousContent, reasonLabel, defaultExpanded = false }: VersionEntryProps) {
+function VersionEntry({ version, previousContent, reasonLabel, defaultExpanded = false, onRollback, rollingBack = false }: VersionEntryProps) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
 
@@ -470,6 +489,17 @@ function VersionEntry({ version, previousContent, reasonLabel, defaultExpanded =
               );
             })}
           </div>
+          {onRollback && (
+            <button
+              type="button"
+              disabled={rollingBack}
+              onClick={() => onRollback(version.id)}
+              className="mt-1 inline-flex items-center gap-1 rounded-[3px] border border-line bg-surface px-2 py-1 text-caption text-ink-2 hover:border-gov hover:text-gov disabled:opacity-50"
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              {t("pages.intent.versionHistory.rollback")}
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -584,6 +614,13 @@ export function IntentPage() {
   const [lang, setLang] = useState<'zh-CN' | 'en'>('zh-CN');
   // Version history
   const [versions, setVersions] = useState<IntentVersionEntry[]>([]);
+  // Phase 2: pending conversational proposals & actions
+  const [proposals, setProposals] = useState<IntentProposalItemData[]>([]);
+  const [proposalReasons, setProposalReasons] = useState<Record<string, string>>({});
+  const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const [escalatingKey, setEscalatingKey] = useState<string | null>(null);
+  const [pendingApplyProposal, setPendingApplyProposal] = useState<IntentProposalItemData | null>(null);
 
   // Map raw backend reason codes to localized labels for the version history panel.
   // Unknown reasons fall back to the raw string (observability over silent masking).
@@ -606,13 +643,98 @@ export function IntentPage() {
     // result.data is already validated by validateIntentSummary in the API layer
     setData(result.data);
     setPageState("loaded");
-    // Load version history in parallel (best-effort, never blocks page)
+    // Load version history & pending proposals in parallel (best-effort, never blocks page)
     fetchIntentVersions(lang).then(v => {
       if (v.success && v.data?.versions) {
         setVersions(v.data.versions);
       }
     }).catch(() => { /* best-effort */ });
+    fetchIntentProposals(lang).then(p => {
+      if (p.success && p.data?.proposals) {
+        setProposals(p.data.proposals);
+      }
+    }).catch(() => { /* best-effort */ });
   }, [t, lang]);
+
+  const handleDismissProposal = useCallback(async (proposalId: string) => {
+    setProposalBusyId(proposalId);
+    const res = await dismissIntentProposal(proposalId);
+    setProposalBusyId(null);
+    if (!res.success) {
+      toast.error(t("pages.intent.proposals.actionFailed"));
+      return;
+    }
+    toast.success(t("pages.intent.proposals.dismissed"));
+    setProposals((prev) => prev.filter((p) => p.proposalId !== proposalId));
+  }, [t]);
+
+  const handleApplyProposal = useCallback(async (proposal: IntentProposalItemData, confirmCooldownOverride = false) => {
+    const reason = (proposalReasons[proposal.proposalId] ?? "").trim();
+    if (proposal.layer === 'slow_charter' && reason.length === 0) {
+      toast.error(t("pages.intent.proposals.reasonRequired"));
+      return;
+    }
+    setProposalBusyId(proposal.proposalId);
+    const res = await applyIntentProposal(proposal.proposalId, {
+      lang,
+      ...(reason.length > 0 ? { reason } : {}),
+      ...(data?.contentHash ? { expectedContentHash: data.contentHash } : {}),
+      confirmCooldownOverride,
+    });
+    setProposalBusyId(null);
+    if (!res.success) {
+      if (res.reason === 'slow_layer_cooldown_active' && !confirmCooldownOverride) {
+        setPendingApplyProposal(proposal);
+        return;
+      }
+      toast.error(t("pages.intent.proposals.actionFailed"));
+      return;
+    }
+    setPendingApplyProposal(null);
+    toast.success(t("pages.intent.proposals.applied"));
+    void loadData();
+  }, [data?.contentHash, data?.slowLayerCooldown?.daysAgo, lang, loadData, proposalReasons, t]);
+
+  const handleRollbackVersion = useCallback(async (versionId: string) => {
+    setRollingBackId(versionId);
+    const res = await rollbackIntentVersion(versionId, {
+      lang,
+      ...(data?.contentHash ? { expectedContentHash: data.contentHash } : {}),
+    });
+    setRollingBackId(null);
+    if (!res.success) {
+      toast.error(t("pages.intent.versionHistory.rollbackFailed"));
+      return;
+    }
+    toast.success(t("pages.intent.versionHistory.rollbackSuccess"));
+    void loadData();
+  }, [data?.contentHash, lang, loadData, t]);
+
+  const handleEscalateRulehost = useCallback(async (sectionKey: 'nonNegotiables' | 'stopEscalation', excerpt: string) => {
+    setEscalatingKey(sectionKey);
+    const candidate = data?.rulehostEscalationCandidates?.find((c) => c.sectionKey === sectionKey);
+    const res = await escalateIntentToRulehost({
+      sectionKey,
+      lang,
+      excerpt: excerpt.trim() || t(`pages.intent.sections.${sectionKey}`),
+      ...(candidate?.driftedVerdictIds ? { driftedVerdictIds: candidate.driftedVerdictIds } : {}),
+    });
+    setEscalatingKey(null);
+    if (!res.success) {
+      toast.error(
+        res.reason === 'code_rule_capability_disabled'
+          ? t("pages.intent.escalate.capabilityDisabled")
+          : t("pages.intent.escalate.failed"),
+      );
+      return;
+    }
+    toast.success(
+      res.data.enqueued
+        ? t("pages.intent.escalate.enqueued")
+        : t("pages.intent.escalate.alreadyEnqueued"),
+    );
+    void loadData();
+  }, [data?.rulehostEscalationCandidates, lang, loadData, t]);
 
   useEffect(() => {
     loadData();
@@ -772,6 +894,8 @@ export function IntentPage() {
                     title. Having two visible "Edit INTENT.md" titles was confusing. */}
                 <IntentEditor
                   initialContent={editorContent}
+                  expectedContentHash={summary.contentHash}
+                  slowLayerCooldown={summary.slowLayerCooldown}
                   onSaved={handleSaved}
                   onCancel={handleCancelEdit}
                   lang={lang}
@@ -790,29 +914,144 @@ export function IntentPage() {
                     <EditButton onClick={handleStartEdit} loading={editorLoading} />
                   </div>
                   <div className={reviewKey ? "grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : undefined}>
-                    <div data-testid="intent-plan" className="min-w-0 divide-y divide-line rounded-lg border border-line bg-panel">
-                      {([
-                        ['desiredOutcome', summary.sections.desiredOutcome, Target],
-                        ['why', summary.sections.why, Lightbulb],
-                        ['nonNegotiables', summary.sections.nonNegotiables, Shield],
-                        ['stopEscalation', summary.sections.stopEscalation, OctagonPause],
-                        ['currentStrategicFocus', summary.sections.currentStrategicFocus, Focus],
-                      ] as const).map(([key, content, Icon]) => (
-                        <div key={key} className={`grid grid-cols-[2rem_minmax(0,1fr)] gap-3 px-5 py-5 md:px-7 ${key === "desiredOutcome" ? "rounded-t-lg bg-gov/5" : ""}`}>
-                          <span className="flex size-8 items-center justify-center rounded-md bg-gov/10 text-gov" aria-hidden="true">
-                            <Icon size={18} strokeWidth={1.75} />
-                          </span>
-                          <div className="min-w-0 [overflow-wrap:anywhere]">
-                            <div className="flex min-h-8 flex-wrap items-center gap-x-2">
-                              <h3 className="text-body font-semibold text-ink">{t(`pages.intent.sections.${key}`)}</h3>
-                              {summary.sectionStates?.[key] !== "authored" && <SectionStateChip state={summary.sectionStates?.[key]} />}
+                    <div className="min-w-0 space-y-4">
+                      {/* Primary 3 cards (expanded by default) */}
+                      <div data-testid="intent-plan" className="min-w-0 divide-y divide-line rounded-lg border border-line bg-panel">
+                        {([
+                          ['currentStrategicFocus', summary.sections.currentStrategicFocus, Focus],
+                          ['nonNegotiables', summary.sections.nonNegotiables, Shield],
+                          ['stopEscalation', summary.sections.stopEscalation, OctagonPause],
+                        ] as const).map(([key, content, Icon]) => {
+                          const canEscalate = key === 'nonNegotiables' || key === 'stopEscalation';
+                          const hasCandidate = canEscalate && (summary.rulehostEscalationCandidates?.some((c) => c.sectionKey === key) ?? false);
+                          return (
+                            <div key={key} className={`grid grid-cols-[2rem_minmax(0,1fr)] gap-3 px-5 py-5 md:px-7 ${key === "currentStrategicFocus" ? "rounded-t-lg bg-gov/5" : ""}`}>
+                              <span className="flex size-8 items-center justify-center rounded-md bg-gov/10 text-gov" aria-hidden="true">
+                                <Icon size={18} strokeWidth={1.75} />
+                              </span>
+                              <div className="min-w-0 [overflow-wrap:anywhere]">
+                                <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-x-2">
+                                    <h3 className="text-body font-semibold text-ink">{t(`pages.intent.sections.${key}`)}</h3>
+                                    {summary.sectionStates?.[key] !== "authored" && <SectionStateChip state={summary.sectionStates?.[key]} />}
+                                  </div>
+                                  {canEscalate && (
+                                    <button
+                                      type="button"
+                                      data-testid={`intent-escalate-${key}`}
+                                      disabled={escalatingKey === key}
+                                      onClick={() => { void handleEscalateRulehost(key, content ?? ''); }}
+                                      className={`rounded-[3px] border px-2 py-1 text-caption transition-colors disabled:opacity-50 ${
+                                        hasCandidate
+                                          ? 'border-amber/60 bg-amber/10 text-amber font-medium'
+                                          : 'border-line bg-surface text-ink-2 hover:border-gov hover:text-gov'
+                                      }`}
+                                    >
+                                      {t("pages.intent.escalate.button")}
+                                    </button>
+                                  )}
+                                </div>
+                                {content !== undefined && content.trim() !== '' && (
+                                  <p className={`mt-1 whitespace-pre-wrap leading-relaxed text-ink-2 ${key === "currentStrategicFocus" ? "text-reading" : "text-body"}`}>{content}</p>
+                                )}
+                              </div>
                             </div>
-                            {content !== undefined && content.trim() !== '' && (
-                              <p className={`mt-1 whitespace-pre-wrap leading-relaxed text-ink-2 ${key === "desiredOutcome" ? "text-reading" : "text-body"}`}>{content}</p>
-                            )}
-                          </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Optional background (collapsed by default) */}
+                      <details className="rounded-lg border border-line bg-panel px-5 py-3" data-testid="intent-background-sections">
+                        <summary className="cursor-pointer text-body font-medium text-ink-2">
+                          {t("pages.intent.editor.optionalBackground")}
+                        </summary>
+                        <div className="mt-3 divide-y divide-line">
+                          {([
+                            ['why', summary.sections.why, Lightbulb],
+                            ['desiredOutcome', summary.sections.desiredOutcome, Target],
+                          ] as const).map(([key, content, Icon]) => (
+                            <div key={key} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-3 py-4">
+                              <span className="flex size-8 items-center justify-center rounded-md bg-gov/10 text-gov" aria-hidden="true">
+                                <Icon size={18} strokeWidth={1.75} />
+                              </span>
+                              <div className="min-w-0 [overflow-wrap:anywhere]">
+                                <div className="flex min-h-8 flex-wrap items-center gap-x-2">
+                                  <h3 className="text-body font-semibold text-ink">{t(`pages.intent.sections.${key}`)}</h3>
+                                  {summary.sectionStates?.[key] !== "authored" && <SectionStateChip state={summary.sectionStates?.[key]} />}
+                                </div>
+                                {content !== undefined && content.trim() !== '' && (
+                                  <p className="mt-1 whitespace-pre-wrap text-body leading-relaxed text-ink-2">{content}</p>
+                                )}
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      </details>
+
+                      {/* Pending conversational proposals with conflict contrast cards */}
+                      {proposals.length > 0 && (
+                        <section className="space-y-3" data-testid="intent-proposals-list">
+                          <h3 className="text-body font-semibold text-ink">
+                            {t("pages.intent.proposals.title", { count: proposals.length })}
+                          </h3>
+                          {proposals.map((proposal) => (
+                            <div key={proposal.proposalId} className="rounded-[6px] border border-line bg-panel p-4 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-caption font-mono text-ink-3">
+                                <span>{t(`pages.intent.sections.${proposal.sectionKey}`)}</span>
+                                <span>
+                                  {proposal.layer === 'slow_charter'
+                                    ? t("pages.intent.proposals.layerSlow")
+                                    : t("pages.intent.proposals.layerFast")}
+                                </span>
+                              </div>
+                              {proposal.conflictsWithExisting && proposal.existingExcerpt && (
+                                <div className="grid gap-2 md:grid-cols-2 text-body">
+                                  <div className="rounded-[4px] border border-line bg-surface p-2.5">
+                                    <p className="text-caption font-mono text-ink-3 mb-1">{t("pages.intent.proposals.existingLabel")}</p>
+                                    <p className="whitespace-pre-wrap text-ink-2">{proposal.existingExcerpt}</p>
+                                  </div>
+                                  <div className="rounded-[4px] border border-gov/40 bg-gov/5 p-2.5">
+                                    <p className="text-caption font-mono text-gov mb-1">{t("pages.intent.proposals.proposedLabel")}</p>
+                                    <p className="whitespace-pre-wrap text-ink">{proposal.proposedText}</p>
+                                  </div>
+                                </div>
+                              )}
+                              {(!proposal.conflictsWithExisting || !proposal.existingExcerpt) && (
+                                <p className="whitespace-pre-wrap rounded-[4px] border border-line bg-surface p-2.5 text-body text-ink">
+                                  {proposal.proposedText}
+                                </p>
+                              )}
+                              {proposal.layer === 'slow_charter' && (
+                                <input
+                                  type="text"
+                                  value={proposalReasons[proposal.proposalId] ?? ''}
+                                  onChange={(e) => setProposalReasons((prev) => ({ ...prev, [proposal.proposalId]: e.target.value }))}
+                                  placeholder={t("pages.intent.proposals.reasonPlaceholder")}
+                                  className="w-full rounded-[4px] border border-line bg-surface px-3 py-1.5 text-body text-ink"
+                                />
+                              )}
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  disabled={proposalBusyId === proposal.proposalId}
+                                  onClick={() => { void handleDismissProposal(proposal.proposalId); }}
+                                  className="rounded-[4px] border border-line bg-surface px-3 py-1.5 text-caption text-ink-2 hover:border-line-2 disabled:opacity-50"
+                                >
+                                  {t("pages.intent.proposals.dismissOneOff")}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={proposalBusyId === proposal.proposalId}
+                                  onClick={() => { void handleApplyProposal(proposal); }}
+                                  className="rounded-[4px] bg-gov px-3 py-1.5 text-caption font-medium text-paper hover:bg-gov-dark disabled:opacity-50"
+                                >
+                                  {t("pages.intent.proposals.applyUpdate")}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </section>
+                      )}
                     </div>
                     {reviewKey && <IntentReview key={reviewKey} storageKey={reviewKey} />}
                   </div>
@@ -891,11 +1130,49 @@ export function IntentPage() {
                     previousContent={previousContent}
                     reasonLabel={versionReasonLabel(v.reason)}
                     defaultExpanded={idx === 0}
+                    onRollback={(id) => { void handleRollbackVersion(id); }}
+                    rollingBack={rollingBackId === v.id}
                   />
                 );
               })}
             </div>
           </details>
+        )}
+        {/* Slow-layer cooldown confirmation modal for applying proposals */}
+        {pendingApplyProposal && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-sm"
+            role="alertdialog"
+            aria-modal="true"
+            data-testid="intent-proposal-cooldown-modal"
+            onClick={() => setPendingApplyProposal(null)}
+          >
+            <div
+              className="bg-surface border border-line rounded-[8px] p-5 max-w-[440px] w-full mx-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <p className="text-ink text-[14px] leading-relaxed mb-4">
+                {t("pages.intent.cooldown.confirm", { daysAgo: data?.slowLayerCooldown?.daysAgo ?? 0 })}
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingApplyProposal(null)}
+                  className="border border-line bg-surface text-ink-2 rounded-[4px] px-3 py-1.5 text-[12px] hover:border-line-2 transition-colors"
+                >
+                  {t("pages.intent.cooldown.cancel")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="intent-proposal-cooldown-confirm"
+                  onClick={() => { void handleApplyProposal(pendingApplyProposal, true); }}
+                  className="bg-gov text-paper rounded-[4px] px-3 py-1.5 text-[12px] hover:bg-gov-dark transition-colors"
+                >
+                  {t("pages.intent.cooldown.proceed")}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </PageShell>

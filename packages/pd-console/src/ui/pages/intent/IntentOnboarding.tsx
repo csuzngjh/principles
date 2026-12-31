@@ -23,7 +23,7 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { createIntentTemplate, saveIntentContent } from "../../api.js";
+import { createIntentTemplate, generateIntentDraft, saveIntentContent, type SlowLayerCooldownData } from "../../api.js";
 import {
   parseIntentDocSections,
   assembleIntentDoc,
@@ -39,11 +39,11 @@ type SectionStep = (typeof SECTION_STEPS)[number];
 type WizardStep = "intro" | SectionStep | "finish";
 
 const STEP_TO_KEY: Record<SectionStep, keyof IntentDocSections> = {
-  1: "why",
-  2: "desiredOutcome",
-  3: "nonNegotiables",
-  4: "stopEscalation",
-  5: "currentStrategicFocus",
+  1: "currentStrategicFocus",
+  2: "nonNegotiables",
+  3: "stopEscalation",
+  4: "why",
+  5: "desiredOutcome",
 };
 
 // ── localStorage key for onboarding dismissal ─────────────────────────────────
@@ -443,6 +443,10 @@ export function OnboardingModal({ onComplete, onSkip, onClose, lang }: Onboardin
 interface IntentEditorProps {
   /** Initial content to populate the editor (current INTENT.md content) */
   initialContent: string;
+  /** Optional content hash for optimistic locking on save */
+  expectedContentHash?: string;
+  /** Optional current Slow-Layer cooldown metadata from summary */
+  slowLayerCooldown?: SlowLayerCooldownData;
   /** Called after successful save — parent should refresh the summary */
   onSaved: () => void;
   /** Called when user cancels editing — parent should hide the editor */
@@ -451,7 +455,17 @@ interface IntentEditorProps {
   lang: 'zh-CN' | 'en';
 }
 
-export function IntentEditor({ initialContent, onSaved, onCancel, lang }: IntentEditorProps) {
+const PRIMARY_EDITOR_KEYS: readonly (keyof IntentDocSections)[] = [
+  'currentStrategicFocus',
+  'nonNegotiables',
+  'stopEscalation',
+];
+const BACKGROUND_EDITOR_KEYS: readonly (keyof IntentDocSections)[] = [
+  'why',
+  'desiredOutcome',
+];
+
+export function IntentEditor({ initialContent, expectedContentHash, slowLayerCooldown, onSaved, onCancel, lang }: IntentEditorProps) {
   const { t } = useTranslation();
   // Parse initial content into 5 sections on mount. parseIntentDocSections
   // returns undefined for missing sections; we normalize to empty string for
@@ -467,7 +481,9 @@ export function IntentEditor({ initialContent, onSaved, onCancel, lang }: Intent
     };
   });
   const [saving, setSaving] = useState(false);
+  const [drafting, setDrafting] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [pendingCooldown, setPendingCooldown] = useState<SlowLayerCooldownData | null>(null);
   const firstTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Focus the first textarea on mount
@@ -493,6 +509,61 @@ export function IntentEditor({ initialContent, onSaved, onCancel, lang }: Intent
     setSections((prev) => ({ ...prev, [key]: value }));
   }
 
+  async function handleGenerateDraft() {
+    if (drafting || saving) return;
+    setDrafting(true);
+    const result = await generateIntentDraft(lang, 30);
+    setDrafting(false);
+    if (!result.success) {
+      toast.error(result.reason === 'draft_in_flight'
+        ? t("pages.intent.draft.inFlight")
+        : t("pages.intent.draft.failed"));
+      return;
+    }
+    setSections((prev) => ({
+      why: result.data.sections.why ?? prev.why ?? "",
+      desiredOutcome: result.data.sections.desiredOutcome ?? prev.desiredOutcome ?? "",
+      nonNegotiables: result.data.sections.nonNegotiables ?? prev.nonNegotiables ?? "",
+      stopEscalation: result.data.sections.stopEscalation ?? prev.stopEscalation ?? "",
+      currentStrategicFocus: result.data.sections.currentStrategicFocus ?? prev.currentStrategicFocus ?? "",
+    }));
+    toast.success(
+      result.data.source === 'llm'
+        ? t("pages.intent.draft.successLlm")
+        : t("pages.intent.draft.successFallback"),
+    );
+  }
+
+  async function submitSave(confirmCooldownOverride = false) {
+    const assembled = assembleIntentDoc(sections);
+    setSaving(true);
+    const result = await saveIntentContent(assembled, lang, {
+      ...(expectedContentHash !== undefined ? { expectedContentHash } : {}),
+      ...(confirmCooldownOverride ? { confirmCooldownOverride: true } : {}),
+    });
+    setSaving(false);
+
+    if (!result.success) {
+      // Branch on structured reason field, NOT substring matching (PR-1083 N4).
+      if (result.reason === "slow_layer_cooldown_active" && !confirmCooldownOverride) {
+        setPendingCooldown(slowLayerCooldown ?? { active: true, changedSections: [], externalDiskDrift: false, daysAgo: 0 });
+        return;
+      }
+      if (result.reason === "content_hash_mismatch") {
+        toast.error(t("pages.intent.editor.conflict"));
+      } else if (result.reason === "oversized") {
+        toast.error(t("pages.intent.editor.oversized"));
+      } else {
+        toast.error(t("pages.intent.editor.saveFailed"));
+      }
+      return;
+    }
+
+    setPendingCooldown(null);
+    toast.success(t("pages.intent.editor.saveSuccess"));
+    onSaved();
+  }
+
   async function handleSave() {
     if (!hasChanges || saving) return;
 
@@ -509,23 +580,7 @@ export function IntentEditor({ initialContent, onSaved, onCancel, lang }: Intent
       return;
     }
 
-    const assembled = assembleIntentDoc(sections);
-    setSaving(true);
-    const result = await saveIntentContent(assembled, lang);
-    setSaving(false);
-
-    if (!result.success) {
-      // Branch on structured reason field, NOT substring matching (PR-1083 N4).
-      if (result.reason === "oversized") {
-        toast.error(t("pages.intent.editor.oversized"));
-      } else {
-        toast.error(t("pages.intent.editor.saveFailed"));
-      }
-      return;
-    }
-
-    toast.success(t("pages.intent.editor.saveSuccess"));
-    onSaved();
+    await submitSave(false);
   }
 
   function handleCancel() {
@@ -538,7 +593,7 @@ export function IntentEditor({ initialContent, onSaved, onCancel, lang }: Intent
 
   return (
     <div className="bg-panel border border-line rounded-[6px] p-5">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <h3 id="section-editor" className="text-reading font-semibold text-ink mb-0.5">
             {t("pages.intent.editor.title")}
@@ -547,15 +602,23 @@ export function IntentEditor({ initialContent, onSaved, onCancel, lang }: Intent
             {t("pages.intent.editor.description")}
           </p>
         </div>
+        <button
+          type="button"
+          data-testid="intent-generate-draft"
+          onClick={() => { void handleGenerateDraft(); }}
+          disabled={drafting || saving}
+          className="border border-line bg-surface text-ink-2 rounded-[4px] px-3 py-1.5 text-[12px] hover:border-gov hover:text-gov transition-colors disabled:opacity-50"
+        >
+          {drafting ? t("pages.intent.draft.generating") : t("pages.intent.draft.button")}
+        </button>
       </div>
 
-      {/* 5 independent section textareas */}
+      {/* Primary 3 cards (expanded by default) */}
       <div className="space-y-4">
-        {SECTION_STEPS.map((step, idx) => {
-          const key = STEP_TO_KEY[step];
+        {PRIMARY_EDITOR_KEYS.map((key, idx) => {
           const value = sections[key] ?? "";
           return (
-            <div key={step}>
+            <div key={key}>
               <label
                 htmlFor={`intent-section-${key}`}
                 className="block font-mono text-eyebrow uppercase tracking-[0.08em] text-ink-3 mb-1"
@@ -578,6 +641,76 @@ export function IntentEditor({ initialContent, onSaved, onCancel, lang }: Intent
           );
         })}
       </div>
+
+      {/* Optional background (collapsed by default) */}
+      <details className="mt-4 rounded-[4px] border border-line bg-surface/50 px-4 py-3" data-testid="intent-editor-background">
+        <summary className="cursor-pointer text-body font-medium text-ink-2">
+          {t("pages.intent.editor.optionalBackground")}
+        </summary>
+        <div className="mt-3 space-y-4">
+          {BACKGROUND_EDITOR_KEYS.map((key) => {
+            const value = sections[key] ?? "";
+            return (
+              <div key={key}>
+                <label
+                  htmlFor={`intent-section-${key}`}
+                  className="block font-mono text-eyebrow uppercase tracking-[0.08em] text-ink-3 mb-1"
+                >
+                  {t(`pages.intent.wizard.stepLabels.${key}`)}
+                </label>
+                <p className="text-ink-3 text-[12px] leading-relaxed mb-1.5">
+                  {t(`pages.intent.wizard.guidance.${key}`)}
+                </p>
+                <textarea
+                  id={`intent-section-${key}`}
+                  value={value}
+                  onChange={(e) => handleSectionChange(key, e.target.value)}
+                  className="w-full h-[110px] bg-surface border border-line rounded-[4px] p-3 text-body text-ink leading-relaxed resize-y focus:outline-none focus:border-gov focus:ring-1 focus:ring-gov/30"
+                  spellCheck={false}
+                  aria-label={t(`pages.intent.wizard.stepLabels.${key}`)}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </details>
+
+      {/* Slow-layer cooldown confirmation modal */}
+      {pendingCooldown && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-sm"
+          role="alertdialog"
+          aria-modal="true"
+          data-testid="intent-cooldown-modal"
+          onClick={() => setPendingCooldown(null)}
+        >
+          <div
+            className="bg-surface border border-line rounded-[8px] p-5 max-w-[440px] w-full mx-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-ink text-[14px] leading-relaxed mb-4">
+              {t("pages.intent.cooldown.confirm", { daysAgo: pendingCooldown.daysAgo ?? 0 })}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingCooldown(null)}
+                className="border border-line bg-surface text-ink-2 rounded-[4px] px-3 py-1.5 text-[12px] hover:border-line-2 transition-colors"
+              >
+                {t("pages.intent.cooldown.cancel")}
+              </button>
+              <button
+                type="button"
+                data-testid="intent-cooldown-confirm"
+                onClick={() => { void submitSave(true); }}
+                className="bg-gov text-paper rounded-[4px] px-3 py-1.5 text-[12px] hover:bg-gov-dark transition-colors"
+              >
+                {t("pages.intent.cooldown.proceed")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="flex items-center justify-end gap-2 mt-4">
         <button

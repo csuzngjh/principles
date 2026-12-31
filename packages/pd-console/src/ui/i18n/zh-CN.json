@@ -336,6 +336,11 @@
       },
       "activeGuardSummaryOne": "当前有 1 条已批准原则正在守护你的智能体。",
       "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。",
+      "intentEscalation": {
+        "title": "意图漂移建议升级为硬规则",
+        "item": "「{{section}}」近 7 天偏离 {{count}} 次",
+        "action": "前往意图页处理"
+      },
       "rail": {
         "title": "各宿主最近动态",
         "interactionLabel": "近 7 天交互：",
@@ -3171,6 +3176,8 @@
         "cancel": "取消",
         "edit": "编辑",
         "saveSuccess": "INTENT.md 已保存",
+        "conflict": "文档已被其他会话修改，请刷新后再保存",
+        "optionalBackground": "可选背景（为什么 / 期望结果）",
         "saveFailed": "保存失败，请稍后重试",
         "emptyContent": "内容不能为空",
         "oversized": "内容超过 32KB 上限，请精简后重试",
@@ -3229,7 +3236,44 @@
       "versionHistory": {
         "title": "版本历史",
         "reasonInit": "初始化",
-        "reasonSave": "保存"
+        "reasonSave": "保存",
+        "rollback": "回滚到此版本",
+        "rollbackSuccess": "已回滚到选定版本",
+        "rollbackFailed": "回滚失败，请刷新后重试"
+      },
+      "draft": {
+        "button": "生成草稿",
+        "generating": "生成中…",
+        "successLlm": "已基于当前原则与近期问题生成草稿（尚未写入磁盘）",
+        "successFallback": "已使用确定性模板生成草稿（尚未写入磁盘）",
+        "inFlight": "草稿正在生成中，请稍候",
+        "failed": "草稿生成失败，请稍后重试"
+      },
+      "cooldown": {
+        "confirm": "{{daysAgo}} 天前刚调整过核心目标/红线，高频变动会导致已有原则失焦，确认继续吗？",
+        "cancel": "取消",
+        "proceed": "确认继续"
+      },
+      "proposals": {
+        "title": "待审阅的意图提议（{{count}}）",
+        "layerSlow": "慢变量章程",
+        "layerFast": "快变量策略",
+        "existingLabel": "当前生效意图",
+        "proposedLabel": "新提议内容",
+        "reasonPlaceholder": "修改核心章程/红线时请填写调整原因",
+        "reasonRequired": "应用慢变量章程提议时必须填写原因",
+        "dismissOneOff": "仅本次破例",
+        "applyUpdate": "阶段确已切换，更新意图",
+        "dismissed": "已记录为仅本次破例，INTENT 未修改",
+        "applied": "已更新意图并写入版本历史",
+        "actionFailed": "操作失败，请刷新后重试"
+      },
+      "escalate": {
+        "button": "升级为硬规则",
+        "enqueued": "已提交至原则诊断与审批队列（需审批后生效）",
+        "alreadyEnqueued": "该条规则已在升级队列中",
+        "capabilityDisabled": "请先在配置中启用 code_rule_capability",
+        "failed": "升级提交失败，请稍后重试"
       },
       "wizard": {
         "progressLabel": "第 {{current}}/5 步",

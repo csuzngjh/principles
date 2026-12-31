@@ -58,6 +58,67 @@ export interface IntentSectionsData {
 /** PRI-1234 / SPEC §12.2 — server-projected per-section classification. */
 export type IntentSectionStateData = 'authored' | 'placeholder' | 'missing';
 
+export interface SlowLayerCooldownData {
+  active: boolean;
+  lastEditedAt?: string;
+  daysAgo?: number;
+  changedSections: string[];
+  diffSummary?: string;
+  externalDiskDrift: boolean;
+}
+
+export interface RulehostEscalationCandidateData {
+  sectionKey: 'nonNegotiables' | 'stopEscalation';
+  driftedCount: number;
+  intentDocHash: string;
+  excerpt: string;
+  driftedVerdictIds: string[];
+}
+
+export interface IntentDraftData {
+  sections: IntentSectionsData;
+  source: 'llm' | 'template_fallback';
+  usedActivePrincipleCount: number;
+  usedPainSummaryCount: number;
+  warnings: string[];
+}
+
+export interface IntentProposalItemData {
+  proposalId: string;
+  layer: 'slow_charter' | 'fast_tactical';
+  sectionKey: keyof IntentSectionsData;
+  triggerKind: 'explicit_command' | 'repeated_sessions';
+  fingerprint: string;
+  proposedText: string;
+  distinctSessionCount: number;
+  conflictsWithExisting: boolean;
+  existingExcerpt: string | null;
+  status: 'pending' | 'applied' | 'dismissed_one_off' | 'expired';
+  createdAt: string;
+  resolvedAt: string | null;
+  appliedVersionId: string | null;
+}
+
+export interface IntentProposalsData {
+  proposals: IntentProposalItemData[];
+  slowLayerCooldown: SlowLayerCooldownData;
+}
+
+export interface IntentProposalActionData {
+  ok: boolean;
+  proposalId: string;
+  status?: string;
+  versionId?: string;
+  contentHash?: string;
+}
+
+export interface IntentEscalateRulehostData {
+  ok: boolean;
+  enqueued: boolean;
+  taskId?: string;
+  reason?: string;
+}
+
 export interface IntentSummaryData {
   ok: boolean;
   found: boolean;
@@ -76,6 +137,8 @@ export interface IntentSummaryData {
   workspaceName?: string;
   telemetry?: IntentTelemetryData;
   injectionPreview?: IntentInjectionPreviewData;
+  slowLayerCooldown?: SlowLayerCooldownData;
+  rulehostEscalationCandidates?: RulehostEscalationCandidateData[];
 }
 
 export function validateIntentWarning(v: unknown): IntentDocWarningData | null {
@@ -106,6 +169,57 @@ export function validateIntentSections(v: unknown): IntentSectionsData | null {
     }
   }
   return result;
+}
+
+export function validateSlowLayerCooldown(v: unknown): SlowLayerCooldownData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'active') || !isBoolean(v.active)) return null;
+  if (!Object.hasOwn(v, 'changedSections') || !Array.isArray(v.changedSections)) return null;
+  const changedSections: string[] = [];
+  for (const s of v.changedSections) {
+    if (!isString(s)) return null;
+    changedSections.push(s);
+  }
+  if (!Object.hasOwn(v, 'externalDiskDrift') || !isBoolean(v.externalDiskDrift)) return null;
+  const out: SlowLayerCooldownData = {
+    active: v.active,
+    changedSections,
+    externalDiskDrift: v.externalDiskDrift,
+  };
+  if (Object.hasOwn(v, 'lastEditedAt') && v.lastEditedAt !== undefined) {
+    if (!isString(v.lastEditedAt)) return null;
+    out.lastEditedAt = v.lastEditedAt;
+  }
+  if (Object.hasOwn(v, 'daysAgo') && v.daysAgo !== undefined) {
+    if (typeof v.daysAgo !== 'number' || !Number.isFinite(v.daysAgo)) return null;
+    out.daysAgo = v.daysAgo;
+  }
+  if (Object.hasOwn(v, 'diffSummary') && v.diffSummary !== undefined) {
+    if (!isString(v.diffSummary)) return null;
+    out.diffSummary = v.diffSummary;
+  }
+  return out;
+}
+
+export function validateRulehostEscalationCandidate(v: unknown): RulehostEscalationCandidateData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'sectionKey') || (v.sectionKey !== 'nonNegotiables' && v.sectionKey !== 'stopEscalation')) return null;
+  if (!Object.hasOwn(v, 'driftedCount') || typeof v.driftedCount !== 'number' || !Number.isFinite(v.driftedCount) || v.driftedCount < 0) return null;
+  if (!Object.hasOwn(v, 'intentDocHash') || !isString(v.intentDocHash)) return null;
+  if (!Object.hasOwn(v, 'excerpt') || !isString(v.excerpt)) return null;
+  if (!Object.hasOwn(v, 'driftedVerdictIds') || !Array.isArray(v.driftedVerdictIds)) return null;
+  const driftedVerdictIds: string[] = [];
+  for (const id of v.driftedVerdictIds) {
+    if (!isString(id)) return null;
+    driftedVerdictIds.push(id);
+  }
+  return {
+    sectionKey: v.sectionKey,
+    driftedCount: v.driftedCount,
+    intentDocHash: v.intentDocHash,
+    excerpt: v.excerpt,
+    driftedVerdictIds,
+  };
 }
 
 export function validateIntentSummary(v: unknown): IntentSummaryData | null {
@@ -244,6 +358,17 @@ export function validateIntentSummary(v: unknown): IntentSummaryData | null {
       observedHosts,
     };
   }
+  if (Object.hasOwn(v, 'slowLayerCooldown')) {
+    const cooldown = validateSlowLayerCooldown(v.slowLayerCooldown);
+    if (cooldown === null) return null;
+    result.slowLayerCooldown = cooldown;
+  }
+  if (Object.hasOwn(v, 'rulehostEscalationCandidates')) {
+    if (!Array.isArray(v.rulehostEscalationCandidates)) return null;
+    const candidates = validateArray(v.rulehostEscalationCandidates, validateRulehostEscalationCandidate);
+    if (candidates === null) return null;
+    result.rulehostEscalationCandidates = candidates;
+  }
   return result;
 }
 
@@ -379,6 +504,104 @@ export function validateIntentSaveResult(v: unknown): IntentSaveResultData | nul
   }
 
   return result;
+}
+
+export function validateIntentDraft(v: unknown): IntentDraftData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'sections')) return null;
+  const sections = validateIntentSections(v.sections);
+  if (sections === null) return null;
+  if (!Object.hasOwn(v, 'source') || (v.source !== 'llm' && v.source !== 'template_fallback')) return null;
+  if (!Object.hasOwn(v, 'usedActivePrincipleCount') || typeof v.usedActivePrincipleCount !== 'number' || !Number.isFinite(v.usedActivePrincipleCount) || v.usedActivePrincipleCount < 0) return null;
+  if (!Object.hasOwn(v, 'usedPainSummaryCount') || typeof v.usedPainSummaryCount !== 'number' || !Number.isFinite(v.usedPainSummaryCount) || v.usedPainSummaryCount < 0) return null;
+  if (!Object.hasOwn(v, 'warnings') || !Array.isArray(v.warnings)) return null;
+  if (!v.warnings.every(isString)) return null;
+  return {
+    sections,
+    source: v.source,
+    usedActivePrincipleCount: v.usedActivePrincipleCount,
+    usedPainSummaryCount: v.usedPainSummaryCount,
+    warnings: [...v.warnings],
+  };
+}
+
+function validateIntentProposalItem(v: unknown): IntentProposalItemData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'proposalId') || !isString(v.proposalId)) return null;
+  if (!Object.hasOwn(v, 'layer') || (v.layer !== 'slow_charter' && v.layer !== 'fast_tactical')) return null;
+  if (!Object.hasOwn(v, 'sectionKey') || !isString(v.sectionKey) || !(VALID_INTENT_SECTION_KEYS as readonly string[]).includes(v.sectionKey)) return null;
+  if (!Object.hasOwn(v, 'triggerKind') || (v.triggerKind !== 'explicit_command' && v.triggerKind !== 'repeated_sessions')) return null;
+  if (!Object.hasOwn(v, 'fingerprint') || !isString(v.fingerprint)) return null;
+  if (!Object.hasOwn(v, 'proposedText') || !isString(v.proposedText)) return null;
+  if (!Object.hasOwn(v, 'distinctSessionCount') || typeof v.distinctSessionCount !== 'number' || !Number.isFinite(v.distinctSessionCount) || v.distinctSessionCount < 0) return null;
+  if (!Object.hasOwn(v, 'conflictsWithExisting') || !isBoolean(v.conflictsWithExisting)) return null;
+  if (!Object.hasOwn(v, 'existingExcerpt') || (v.existingExcerpt !== null && !isString(v.existingExcerpt))) return null;
+  if (!Object.hasOwn(v, 'status') || (v.status !== 'pending' && v.status !== 'applied' && v.status !== 'dismissed_one_off' && v.status !== 'expired')) return null;
+  if (!Object.hasOwn(v, 'createdAt') || !isString(v.createdAt)) return null;
+  if (!Object.hasOwn(v, 'resolvedAt') || (v.resolvedAt !== null && !isString(v.resolvedAt))) return null;
+  if (!Object.hasOwn(v, 'appliedVersionId') || (v.appliedVersionId !== null && !isString(v.appliedVersionId))) return null;
+  return {
+    proposalId: v.proposalId,
+    layer: v.layer,
+    sectionKey: v.sectionKey as keyof IntentSectionsData,
+    triggerKind: v.triggerKind,
+    fingerprint: v.fingerprint,
+    proposedText: v.proposedText,
+    distinctSessionCount: v.distinctSessionCount,
+    conflictsWithExisting: v.conflictsWithExisting,
+    existingExcerpt: v.existingExcerpt,
+    status: v.status,
+    createdAt: v.createdAt,
+    resolvedAt: v.resolvedAt,
+    appliedVersionId: v.appliedVersionId,
+  };
+}
+
+export function validateIntentProposals(v: unknown): IntentProposalsData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'proposals') || !Array.isArray(v.proposals)) return null;
+  const proposals = validateArray(v.proposals, validateIntentProposalItem);
+  if (proposals === null) return null;
+  if (!Object.hasOwn(v, 'slowLayerCooldown')) return null;
+  const slowLayerCooldown = validateSlowLayerCooldown(v.slowLayerCooldown);
+  if (slowLayerCooldown === null) return null;
+  return { proposals, slowLayerCooldown };
+}
+
+export function validateIntentProposalAction(v: unknown): IntentProposalActionData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'ok') || !isBoolean(v.ok)) return null;
+  if (!Object.hasOwn(v, 'proposalId') || !isString(v.proposalId)) return null;
+  const out: IntentProposalActionData = { ok: v.ok, proposalId: v.proposalId };
+  if (Object.hasOwn(v, 'status') && v.status !== undefined) {
+    if (!isString(v.status)) return null;
+    out.status = v.status;
+  }
+  if (Object.hasOwn(v, 'versionId') && v.versionId !== undefined) {
+    if (!isString(v.versionId)) return null;
+    out.versionId = v.versionId;
+  }
+  if (Object.hasOwn(v, 'contentHash') && v.contentHash !== undefined) {
+    if (!isString(v.contentHash)) return null;
+    out.contentHash = v.contentHash;
+  }
+  return out;
+}
+
+export function validateIntentEscalateRulehost(v: unknown): IntentEscalateRulehostData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'ok') || !isBoolean(v.ok)) return null;
+  if (!Object.hasOwn(v, 'enqueued') || !isBoolean(v.enqueued)) return null;
+  const out: IntentEscalateRulehostData = { ok: v.ok, enqueued: v.enqueued };
+  if (Object.hasOwn(v, 'taskId') && v.taskId !== undefined) {
+    if (!isString(v.taskId)) return null;
+    out.taskId = v.taskId;
+  }
+  if (Object.hasOwn(v, 'reason') && v.reason !== undefined) {
+    if (!isString(v.reason)) return null;
+    out.reason = v.reason;
+  }
+  return out;
 }
 
 // ── Intent Version History (PRI-467) ─────────────────────────────────────────

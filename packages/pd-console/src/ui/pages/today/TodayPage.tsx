@@ -401,6 +401,32 @@ function TodaySpread({ result, retry, retrying }: {
           </details>
         )}
 
+        {(result.rulehostEscalationCandidates?.length ?? 0) > 0 && (
+          <section
+            className="mt-6 rounded-[6px] border border-amber/40 bg-amber/5 p-4 space-y-2"
+            data-testid="today-intent-escalation-candidates"
+          >
+            <h2 className="text-body font-semibold text-ink">
+              {t('pages.today.intentEscalation.title')}
+            </h2>
+            <ul className="space-y-2">
+              {result.rulehostEscalationCandidates?.map((candidate) => (
+                <li key={candidate.sectionKey} className="flex flex-wrap items-center justify-between gap-2 text-body text-ink-2">
+                  <span>
+                    {t('pages.today.intentEscalation.item', {
+                      section: t(`pages.intent.sections.${candidate.sectionKey}`),
+                      count: candidate.driftedCount,
+                    })}
+                  </span>
+                  <Link to="/intent" className="text-caption text-gov underline underline-offset-4">
+                    {t('pages.today.intentEscalation.action')}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <footer className="today-links">
           <Link to={fullMaterialsPath()}>
             {t('pages.today.workbench')}

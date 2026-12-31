@@ -13,7 +13,9 @@
 import {
   fetchApprovalsGrouped,
   fetchGovernanceExperience,
+  fetchIntentSummary,
   fetchOwnerDecisions,
+  type RulehostEscalationCandidateData,
 } from '../../api.js';
 import type { ApiResponse } from '../../../types.js';
 import type { GovernanceExperienceSnapshot } from '@principles/core/runtime';
@@ -50,6 +52,8 @@ export interface ReviewLoadResult {
   fatal: string | null;
   /** Non-null when decisions must stay disabled, with the reason to show. In the all-hosts scope the lock is one workspace's own: `readReviewLock`. */
   lockedReason: string | null;
+  /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2: fail-open drift-to-RuleHost candidates. */
+  rulehostEscalationCandidates?: RulehostEscalationCandidateData[];
   generatedAt: Date;
 }
 
@@ -78,9 +82,10 @@ function readOwnLock(t: Translate): Promise<string | null> {
 export async function loadReviewData(options: { t: Translate }): Promise<ReviewLoadResult> {
   const { t } = options;
   // Across the scope in the all-hosts scope, else the one workspace's own answer through the route's own fetcher.
-  const [decisionsRead, approvalsRead] = await Promise.all([
+  const [decisionsRead, approvalsRead, intentSummaryRead] = await Promise.all([
     readScoped<OwnerDecisionsData>('/api/governance/owner-decisions', validateOwnerDecisionsData, { one: fetchOwnerDecisions }),
     readScoped<ApprovalsGroupedData>('/api/approvals/grouped', validateApprovalsGrouped, { one: fetchApprovalsGrouped }),
+    fetchIntentSummary().catch(() => null),
   ]);
 
   const unavailable: string[] = [];
@@ -156,6 +161,9 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
     statusNotices,
     fatal: bothFailed ? ownerMessage(decisionsRead.failure?.message ?? '') : null,
     lockedReason,
+    rulehostEscalationCandidates: intentSummaryRead?.success
+      ? (intentSummaryRead.data.rulehostEscalationCandidates ?? [])
+      : [],
     generatedAt: new Date(),
   };
 }

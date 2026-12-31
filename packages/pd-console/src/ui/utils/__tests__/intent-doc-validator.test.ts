@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { validateIntentSummary } from '../validators/intent-doc.js';
+import {
+  validateIntentDraft,
+  validateIntentEscalateRulehost,
+  validateIntentProposals,
+  validateIntentSummary,
+} from '../validators/intent-doc.js';
 
 describe('validateIntentSummary (INTENT-ACTIVATION-V2 §4.6)', () => {
   const baseSummary = {
@@ -74,6 +79,61 @@ describe('validateIntentSummary (INTENT-ACTIVATION-V2 §4.6)', () => {
         effectiveFile: '.principles/INTENT.zh-CN.md',
         observedHosts: ['unknown_host'],
       },
+    })).toBeNull();
+  });
+
+  it('validates Phase 2 draft, proposals, cooldown, and escalation payloads', () => {
+    expect(validateIntentDraft({
+      sections: { why: 'w', nonNegotiables: 'n' },
+      source: 'template_fallback',
+      usedActivePrincipleCount: 2,
+      usedPainSummaryCount: 1,
+      warnings: ['llm_needs_setup'],
+    })?.source).toBe('template_fallback');
+
+    expect(validateIntentProposals({
+      proposals: [{
+        proposalId: 'ip-1',
+        layer: 'slow_charter',
+        sectionKey: 'nonNegotiables',
+        triggerKind: 'explicit_command',
+        fingerprint: 'fp',
+        proposedText: 'Never skip checks',
+        distinctSessionCount: 1,
+        conflictsWithExisting: true,
+        existingExcerpt: 'Always verify',
+        status: 'pending',
+        createdAt: '2026-12-31T00:00:00.000Z',
+        resolvedAt: null,
+        appliedVersionId: null,
+      }],
+      slowLayerCooldown: {
+        active: true,
+        daysAgo: 2,
+        changedSections: ['nonNegotiables'],
+        externalDiskDrift: false,
+      },
+    })?.proposals).toHaveLength(1);
+
+    expect(validateIntentEscalateRulehost({
+      ok: true,
+      enqueued: true,
+      taskId: 'intent_rh_abc',
+    })?.enqueued).toBe(true);
+
+    // rc-3 / rc-4 negative checks: non-string warnings & wrong-typed optionals fail loud
+    expect(validateIntentDraft({
+      sections: { why: 'w' },
+      source: 'llm',
+      usedActivePrincipleCount: 0,
+      usedPainSummaryCount: 0,
+      warnings: [123],
+    })).toBeNull();
+
+    expect(validateIntentEscalateRulehost({
+      ok: true,
+      enqueued: true,
+      taskId: 42,
     })).toBeNull();
   });
 });

@@ -336,6 +336,11 @@
       },
       "activeGuardSummaryOne": "1 approved principle is currently guarding your agent.",
       "activeGuardSummary": "{{count}} approved principles are currently guarding your agent.",
+      "intentEscalation": {
+        "title": "Intent drift suggested for hard-rule escalation",
+        "item": "\"{{section}}\" drifted {{count}} time(s) in 7d",
+        "action": "Review on Intent page"
+      },
       "rail": {
         "title": "Recent activity by host",
         "interactionLabel": "Interactions, last 7 days:",
@@ -3171,6 +3176,8 @@
         "cancel": "Cancel",
         "edit": "Edit",
         "saveSuccess": "INTENT.md saved",
+        "conflict": "Document was modified elsewhere. Reload before saving.",
+        "optionalBackground": "Optional background (Why / Desired Outcome)",
         "saveFailed": "Save failed, please try again later",
         "emptyContent": "Content cannot be empty",
         "oversized": "Content exceeds 32KB limit, please trim and retry",
@@ -3229,7 +3236,44 @@
       "versionHistory": {
         "title": "Version History",
         "reasonInit": "Initialized",
-        "reasonSave": "Saved"
+        "reasonSave": "Saved",
+        "rollback": "Rollback to this version",
+        "rollbackSuccess": "Rolled back to selected version",
+        "rollbackFailed": "Rollback failed. Reload and try again."
+      },
+      "draft": {
+        "button": "Generate draft",
+        "generating": "Generating…",
+        "successLlm": "Draft generated from active principles and recent pains (not saved yet)",
+        "successFallback": "Draft synthesized with deterministic template fallback (not saved yet)",
+        "inFlight": "A draft generation request is already in progress",
+        "failed": "Failed to generate draft. Please try again."
+      },
+      "cooldown": {
+        "confirm": "Core charter/redlines were edited {{daysAgo}} day(s) ago. Frequent changes can destabilize active principles. Continue anyway?",
+        "cancel": "Cancel",
+        "proceed": "Continue anyway"
+      },
+      "proposals": {
+        "title": "Pending intent proposals ({{count}})",
+        "layerSlow": "Slow Charter",
+        "layerFast": "Fast Tactical",
+        "existingLabel": "Current intent",
+        "proposedLabel": "Proposed statement",
+        "reasonPlaceholder": "Required reason when updating Slow Charter",
+        "reasonRequired": "A reason is required to apply a Slow Charter proposal",
+        "dismissOneOff": "One-off exception",
+        "applyUpdate": "Phase shifted — update intent",
+        "dismissed": "Marked as one-off exception; INTENT unchanged",
+        "applied": "Intent updated and version recorded",
+        "actionFailed": "Action failed. Reload and try again."
+      },
+      "escalate": {
+        "button": "Escalate to Hard Rule",
+        "enqueued": "Submitted to diagnosis and Owner approval queue",
+        "alreadyEnqueued": "Already queued for escalation",
+        "capabilityDisabled": "Enable code_rule_capability in config first",
+        "failed": "Escalation failed. Please try again."
       },
       "wizard": {
         "progressLabel": "Step {{current}}/5",
