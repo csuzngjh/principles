@@ -22,6 +22,11 @@ export function providerQuotaRefusal(message: string): boolean {
   return /\b(?:insufficient_quota|billing_hard_limit_reached|insufficient balance|check your plan and billing details)\b/i.test(message);
 }
 
+/** Explicit Pi OpenAI-completions finish reason, not a transport outage. */
+export function providerContentFiltered(message: string): boolean {
+  return message.trim() === 'Provider finish_reason: content_filter';
+}
+
 /** Status/code evidence, not a broad substring match on arbitrary model output. */
 export function transportAvailability(message: string, status?: unknown): ProfileAvailabilityFailure | undefined {
   const observed = typeof status === 'number' ? status : Number(/^\s*(\d{3})(?:\s|:|$)/.exec(message)?.[1] ?? /^[^:]*?\((\d{3})\):/.exec(message)?.[1]);

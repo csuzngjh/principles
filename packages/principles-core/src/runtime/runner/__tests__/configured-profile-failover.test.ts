@@ -126,6 +126,24 @@ describe('configured runtime failover uses one runner lease and one durable outp
     expect(registration.state.callCount).toBe(2);
     expect(events.map(e => [e.profileId, e.status])).toEqual([['local','unavailable'],['backup','selected']]);
   });
+  it('explicit provider content filtering is terminal before structured ladder or backup retry', async () => {
+    registration.setResponses([{ ...unavailable(), errorMessage: 'Provider finish_reason: content_filter' }, unavailable(), fauxAssistantMessage('{"data":"ok"}')]);
+    const runtimeAdapter = new PiAiRuntimeAdapter({ ...primary, fallbackProfiles: [backup], maxRetries: 0, outputPathStrategy: 'tool_call_first', onProfileFailover: event => events.push(event) });
+    const failure = await runtimeAdapter.startRun({ ...input, outputSchemaRef: 'diag-rootcause-output' }).catch((error: unknown) => error);
+    expect(registration.state.callCount).toBe(1);
+    expect(events).toEqual([]);
+    expect(failure).toMatchObject({ category: 'output_invalid' });
+  });
+  it('does not re-ask L2 or its one-shot path after explicit content filtering', async () => {
+    registration.setResponses([{ ...unavailable(), errorMessage: 'Provider finish_reason: content_filter' }, unavailable(), fauxAssistantMessage('{"data":"ok"}')]);
+    const runtimeAdapter = new L2AgentLoopAdapter({ ...primary, fallbackProfiles: [backup], totalBudgetMs: 5000, maxEmptyRetries: 0, onProfileFailover: event => events.push(event) }, {
+      artifactReader: { getArtifactById: async () => null, listBySourceTaskId: async () => [] },
+      principleReader: { listActivePrinciples: async () => [] },
+    });
+    await expect(runtimeAdapter.startRun(input)).rejects.toMatchObject({ category: 'output_invalid', details: { providerContentFiltered: true } });
+    expect(registration.state.callCount).toBe(1);
+    expect(events).toEqual([]);
+  });
   it('does not switch L2 routes on explicit provider billing rejection', async () => {
     registration.setResponses([{ ...unavailable(), errorMessage: '429 You exceeded your current quota, please check your plan and billing details.' }, fauxAssistantMessage('{"data":"ok"}')]);
     const runtimeAdapter = new L2AgentLoopAdapter({ ...primary, fallbackProfiles: [backup], totalBudgetMs: 5000, maxEmptyRetries: 0, onProfileFailover: event => events.push(event) }, {

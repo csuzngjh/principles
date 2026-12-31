@@ -28,7 +28,7 @@ import type { Context, UserMessage, AssistantMessage, Model, SimpleStreamOptions
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
 import { PDRuntimeError } from '../error-categories.js';
-import { profileAvailabilityFailure, providerQuotaRefusal, runConfiguredProfileFailover, transportAvailability, type RuntimeFallbackProfile, type ProfileFailoverEvent } from './profile-failover.js';
+import { profileAvailabilityFailure, providerContentFiltered, providerQuotaRefusal, runConfiguredProfileFailover, transportAvailability, type RuntimeFallbackProfile, type ProfileFailoverEvent } from './profile-failover.js';
 import { extractJsonObject, extractJsonObjectForSchema, extractJsonObjects, selectBestJsonObject } from './json-extractor.js';
 import { resolveOutputSchema } from './output-schema-registry.js';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
@@ -893,6 +893,10 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
   private observeProfileResponse(response: AssistantMessage, signal?: AbortSignal): void {
     if (!this.profileFailoverAttempt) return;
+    if (response.stopReason === 'error' && providerContentFiltered(response.errorMessage ?? '')) {
+      this.modelResponseObserved = true;
+      throw new PDRuntimeError('output_invalid', 'Provider explicitly content-filtered the response', { providerContentFiltered: true });
+    }
     if (response.stopReason !== 'error' && response.stopReason !== 'aborted'
       || response.content?.some(block => block.type === 'toolCall' || block.type === 'text' && !!block.text || block.type === 'thinking' && !!block.thinking)) {
       this.modelResponseObserved = true;
@@ -1751,7 +1755,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
       return { success: true, output: protectedArgs, usage: usageSummaryOf(response.usage) };
     } catch (err) {
-      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota'))) {
+      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota' || err.details?.providerContentFiltered === true))) {
         throw err;
       }
       const reason = err instanceof PDRuntimeError && err.category === 'output_invalid'
@@ -1840,7 +1844,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
       return { success: true, output: protectedParsed, usage: usageSummaryOf(response.usage) };
     } catch (err) {
-      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota'))) {
+      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota' || err.details?.providerContentFiltered === true))) {
         throw err;
       }
       if (err instanceof PDRuntimeError && err.category === 'output_invalid') {

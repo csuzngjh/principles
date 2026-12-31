@@ -42,7 +42,7 @@ import type { Api, SimpleStreamOptions, FetchFunction } from '@earendil-works/pi
 import type { StoreEventEmitter } from '../store/event-emitter.js';
 import { storeEmitter } from '../store/event-emitter.js';
 import { PDRuntimeError } from '../error-categories.js';
-import { providerQuotaRefusal, runConfiguredProfileFailover, transportAvailability, type RuntimeFallbackProfile, type ProfileFailoverEvent, type ProfileAvailabilityFailure } from './profile-failover.js';
+import { providerContentFiltered, providerQuotaRefusal, runConfiguredProfileFailover, transportAvailability, type RuntimeFallbackProfile, type ProfileFailoverEvent, type ProfileAvailabilityFailure } from './profile-failover.js';
 import { extractJsonObject } from './json-extractor.js';
 import { safeStringifyPreview } from './output-repair-contract.js';
 import { getPiAiFetchForApi } from './pi-ai-http-transport.js';
@@ -259,7 +259,7 @@ const DEFAULT_MAX_EMPTY_RETRIES = 2;
 type L2AttemptResult =
   | { status: 'ok'; output: unknown; usedTextFallback: boolean }
   | { status: 'empty' }
-  | { status: 'error'; reason: string; timedOut: boolean; cancelled?: boolean; availability?: ProfileAvailabilityFailure; quotaRefusal?: boolean };
+  | { status: 'error'; reason: string; timedOut: boolean; cancelled?: boolean; availability?: ProfileAvailabilityFailure; quotaRefusal?: boolean; contentFiltered?: boolean };
 /**
  * Maximum number of completed run records retained in memory. The runs Map is bounded to
  * prevent unbounded growth in long-running services (e.g. the auto-consumer wakes every 120s).
@@ -638,6 +638,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           reason,
           availability: transportAvailability(reason),
           quotaRefusal: providerQuotaRefusal(reason),
+          contentFiltered: providerContentFiltered(reason),
           timedOut: budgetTimedOut,
           ...(ownerCancelled() ? { cancelled: true } : {}),
         };
@@ -658,6 +659,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           reason: detail ? `L2 turn ended with ${stopReason}: ${detail}` : `L2 turn ended with ${stopReason}`,
           availability: transportAvailability(detail ?? ''),
           quotaRefusal: providerQuotaRefusal(detail ?? ''),
+          contentFiltered: providerContentFiltered(detail ?? ''),
           timedOut: budgetTimedOut,
           ...(ownerCancelled() ? { cancelled: true } : {}),
         };
@@ -676,7 +678,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     // Each retry uses fresh state (EP-05). Empty responses (no submit_output, no parseable
     // text) trigger a retry; the model API returns content=[] ~57% of the time on long prompts.
     let l2Result: L2AttemptResult | null = null;
-    let lastError: { reason: string; timedOut: boolean; cancelled?: boolean; availability?: ProfileAvailabilityFailure; quotaRefusal?: boolean } | null = null;
+    let lastError: { reason: string; timedOut: boolean; cancelled?: boolean; availability?: ProfileAvailabilityFailure; quotaRefusal?: boolean; contentFiltered?: boolean } | null = null;
     const maxAttempts = 1 + maxEmptyRetries;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -703,6 +705,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           reason: l2Result.reason,
           availability: l2Result.availability,
           quotaRefusal: l2Result.quotaRefusal,
+          contentFiltered: l2Result.contentFiltered,
           timedOut: l2Result.timedOut,
           ...(l2Result.cancelled === true ? { cancelled: true } : {}),
         };
@@ -729,6 +732,9 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     const failureTimedOut = lastError ? lastError.timedOut : false;
     const failureCancelled = lastError?.cancelled === true;
 
+    if (this.profileFailoverAttempt && !failureCancelled && lastError?.contentFiltered) {
+      throw new PDRuntimeError('output_invalid', 'Provider explicitly content-filtered the response', { providerContentFiltered: true });
+    }
     if (this.profileFailoverAttempt && !failureCancelled && lastError?.quotaRefusal) {
       throw new PDRuntimeError('input_invalid', 'Provider billing or account quota refused the request', { providerErrorClass: 'provider_quota' });
     }
