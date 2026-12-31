@@ -38,6 +38,12 @@ export function approvalReviewMaterial(input: { artifactId: string; channel: str
       result.rationale = policy.content.rulePolicy.messages.why;
       result.targetBehavior = card.summary;
       const evidence = `测试证据: ${report.final.test.passed}/${report.final.test.total} 通过；固定矩阵失败 ${report.final.matrixFailures.length} 个；来源用例触发: ${report.final.replay.sourceCaseTriggered ? '是' : '否'}`;
+      const {inputContract}=policy.content;
+      if(record(inputContract)&&inputContract.sourceRuleQuality==='standard_replay'&&policy.content.identityResolution?.basis==='source_declared_relation'){
+        result.risks=[...(result.risks??[]),locale==='zh-CN'
+          ? '已通过真实来源回放与规则校验；尚未获得独立质量验证。批准仅进入观察，启用强制行为仍需单独决定。'
+          : 'Source replay and deterministic checks passed; independent quality is not yet verified. Approval starts observation only; enforcement requires a separate enable decision.'];
+      }
       result.exactBody = { kind: 'rule_policy', text: [card.summary, ...card.details, evidence].join('\n') };
       result.availability = 'available';
     }
