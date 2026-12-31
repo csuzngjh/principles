@@ -74,7 +74,10 @@ const { fixture } = vi.hoisted(() => {
         generatedAt: '2026-11-12T00:00:00.000Z',
         workspace: '/synthetic/workspace',
         ingestion: {
-          codex: monitored,
+          codex: {...monitored,checkpoints:{...monitored.checkpoints,warningWindow:{advancedGroups:1,partial:true,groups:[{
+            session:checkpointSession.rolloutIdentity, reason:'catch_up_transcript_missing', count:100,
+            checkpoint:50, firstAt:'2026-11-11T18:00:00.000Z', lastAt:'2026-11-11T19:00:00.000Z'
+          }]}}},
           workbuddy: monitored,
           openclaw: { status: 'not_wired', reason: 'p3', nextAction: 'na' },
         },
@@ -130,6 +133,10 @@ describe('IngestionStatusPage — degraded facts reach the rendered card', () =>
     const text = container.textContent ?? '';
     // rc-9: the raw diagnostics and guidance survive — in the technical
     // disclosure, not as reading-path prose.
+    expect(text).toContain('100 attempts');
+    expect(text).toContain('1 groups have since advanced');
+    expect(text).toContain('The session transcript file could not be found.');
+    expect(text).toContain('not lifetime totals');
     expect(text).toContain('Fix YAML syntax');
     expect(text).toContain('Flag diagnostics');
     // "undetectable" is a DIFFERENT fact from a neutral dash / zero lag (rc-9),

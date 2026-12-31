@@ -25,6 +25,7 @@ import {
   ingestGovernanceObservations,
   ensureGovernanceSchema,
   recordConversationIngestionConsent,
+  recordCodexCatchUpWarning,
   type GovernanceObservationInput,
 } from '@principles/host-runtime';
 import { getDefaultPdConfig } from '@principles/core/runtime';
@@ -422,3 +423,14 @@ function writeConfig(config: Record<string, unknown>): void {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config), 'utf8');
 }
+
+it('S4-B: the existing health JSON and text read one warning group; no grant discloses no warning',async()=>{
+  const session='aaaaaaaa-0000-4000-8000-0000000000f1';
+  recordCodexCatchUpWarning(workspaceDir,{session,checkpoint:null,causes:['catch_up_transcript_missing']});
+  const hidden=await assessIngestionHealth({workspaceDir,home});
+  expect(hidden.codex.checkpoints).not.toHaveProperty('warningWindow');
+  expect(recordConversationIngestionConsent(workspaceDir,'codex',{decision:'granted',decidedVia:'owner_directive',evidenceRef:'synthetic check',disclosureVersion:'codex-1',decidedAt:new Date().toISOString()}).ok).toBe(true);
+  const health=await assessIngestionHealth({workspaceDir,home});
+  expect(health.codex.checkpoints).toMatchObject({warningWindow:{partial:false,groups:[{count:1,session,checkpoint:null}]}});
+  expect(formatIngestionHealthLines(health).join('\n')).toContain(session+' @initial catch_up_transcript_missing');
+});

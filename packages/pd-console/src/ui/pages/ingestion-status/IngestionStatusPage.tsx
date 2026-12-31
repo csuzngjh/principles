@@ -148,6 +148,9 @@ function MonitoredHostCard({ host, row, onChanged }: { host: HostKey; row: Inges
   }));
 
   const technical: { label: string; value: string }[] = [];
+  for (const g of checkpoints?.warningWindow?.groups ?? []) {
+    technical.push({ label:t('pages.ingestionStatus.warningWindow'), value:`${g.session} · ${g.reason}` });
+  }
   if (host === 'workbuddy' && row.liveKeywordFlag !== undefined) {
     technical.push({ label: t('pages.painPerception.dim.liveKeyword'), value: row.liveKeywordFlag.source });
   }
@@ -240,6 +243,15 @@ function MonitoredHostCard({ host, row, onChanged }: { host: HostKey; row: Inges
             </>
           )}
           <SummaryLine label={t('pages.ingestionStatus.lastSuccess')} value={checkpoints.lastSuccessAt === null ? '—' : formatTime(checkpoints.lastSuccessAt)} />
+          {checkpoints.warningWindow && (checkpoints.warningWindow.groups.length > 0 || checkpoints.warningWindow.advancedGroups > 0 || checkpoints.warningWindow.partial) && (
+            <>
+              <SummaryLine label={t('pages.ingestionStatus.warningWindow')} value={t('pages.ingestionStatus.warningAdvanced', {count:String(checkpoints.warningWindow.advancedGroups)})} />
+              {checkpoints.warningWindow.partial && <p>{t('pages.ingestionStatus.warningPartial')}</p>}
+              {checkpoints.warningWindow.groups.map(g => <SummaryLine key={`${g.session}:${g.checkpoint}:${g.reason}`}
+                label={`${shortIdentifier(g.session)} · ${presentIngestionReason(g.reason, t as TranslateFn).text}`}
+                value={t('pages.ingestionStatus.warningRange', {offset:String(g.checkpoint ?? '—'),count:String(g.count),first:formatTime(g.firstAt),last:formatTime(g.lastAt)})} />)}
+            </>
+          )}
           {checkpoints.lastDegradation !== null && lastDegradationPresented !== null && (
             <AttentionLine label={t('pages.ingestionStatus.lastDegradation')} presented={lastDegradationPresented} />
           )}

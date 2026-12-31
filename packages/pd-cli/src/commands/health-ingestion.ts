@@ -35,6 +35,8 @@ import {
   listGovernanceUncheckpointedSessions,
   loadPdConfigForPlugin,
   readConversationIngestionConsent,
+  readCodexCatchUpWarningWindow,
+  type CatchUpWarningWindow,
   type ConversationIngestionConsentState,
   type GovernanceCheckpointRecord,
 } from '@principles/host-runtime';
@@ -121,6 +123,7 @@ export interface IngestionCheckpointSession {
 }
 
 export interface IngestionCheckpointSummary {
+  warningWindow?: CatchUpWarningWindow;
   total: number;
   /**
    * MAX(updated_at) across checkpoints that carry NO degradation reason
@@ -427,6 +430,9 @@ function assessCodex(workspaceDir: string, locator: CodexLocator | null, codexHo
       baseReason,
     });
     checkpoints = summarizeCheckpoints(listed.checkpoints, lag.lagOf, lag);
+    if (consentAllowsLookup && verdict.hostEnabled === true) {
+      checkpoints.warningWindow = readCodexCatchUpWarningWindow(workspaceDir, listed.checkpoints);
+    }
   } else {
     checkpoints = { reason: listed.reason, nextAction: listed.nextAction };
   }
@@ -615,6 +621,11 @@ export function formatIngestionHealthLines(section: IngestionHealthSection): str
       // persisted success timestamp (a deferral refreshes updated_at). Keep
       // the label honest; see PR #2563 re-review 4546268135 (follow-up).
       lines.push(`    lastCleanCheckpoint: ${row.checkpoints.lastSuccessAt ?? 'n/a'}`);
+      const window = row.checkpoints.warningWindow;
+      if (window && (window.groups.length || window.advancedGroups || window.partial)) {
+        lines.push(`    catchUpWarnings (last two UTC calendar days): advanced=${window.advancedGroups}, partial=${window.partial}`);
+        for (const g of window.groups) lines.push(`      ${g.session} @${g.checkpoint ?? 'initial'} ${g.reason}: ${g.count} × (${g.firstAt} — ${g.lastAt})`);
+      }
       // rc-9: an undetectable lag must say WHY and what to do, not just be a flag.
       if (row.checkpoints.lagUndetectable) {
         lines.push(`    lagUndetectable: ${row.checkpoints.lagUndetectableReason ?? 'lag_undeterminable'}`);
