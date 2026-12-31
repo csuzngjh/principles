@@ -3075,12 +3075,29 @@
       },
       "status": {
         "missing": "尚未创建",
+        "disabled": "已禁用（features.intent_engineering = false）",
         "templateOnly": "仅有模板内容",
         "incomplete": "已填写部分章节，可以使用",
         "configured": "五个章节均有有效内容",
         "error": "读取或权限异常",
         "sectionCount": "{{count}} / 5 个章节已填写",
         "ariaLabel": "意图内容状态"
+      },
+      "telemetry": {
+        "ariaLabel": "近 7 天意图注入与审计观测",
+        "noHosts": "近 7 天未观测到宿主活动",
+        "injections": "近 7 天注入 {{count}} 次",
+        "noLogs": "尚无注入日志",
+        "degradedLogs": "注入日志读取降级",
+        "auditSummary": "遵循 {{aligned}} / 偏离 {{drifted}}",
+        "noAuditDb": "尚无审计记录",
+        "degradedAudit": "审计读取降级"
+      },
+      "preview": {
+        "toggle": "预览 Agent 实际收到的意图文本（约 {{tokens}} tokens）",
+        "fileLabel": "当前生效文件：{{file}}",
+        "runtimeFileMismatch": "注意：运行时实际优先加载的是 {{file}}。",
+        "empty": "当前无有效意图注入（功能已禁用或仅含模板内容）。"
       },
       "sectionStates": {
         "authored": "已填写",

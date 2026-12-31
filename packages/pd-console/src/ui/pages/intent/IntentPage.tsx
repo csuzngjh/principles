@@ -64,10 +64,11 @@ function EditEntry({ filePath }: { filePath: string }) {
  * Missing/Error can NEVER be displayed as Template Only — they are keyed off
  * found/ok/reason, not off contentReadiness.
  */
-type IntentUiState = 'error' | 'missing' | 'templateOnly' | 'incomplete' | 'configured';
+type IntentUiState = 'error' | 'missing' | 'disabled' | 'templateOnly' | 'incomplete' | 'configured';
 
 function deriveIntentUiState(summary: IntentSummaryData): IntentUiState {
   if (!summary.ok) {
+    if (summary.reason === 'flag_disabled') return 'disabled';
     if (summary.reason === 'not_found') return 'missing';
     return 'error';
   }
@@ -79,10 +80,106 @@ function deriveIntentUiState(summary: IntentSummaryData): IntentUiState {
 const INTENT_STATE_STYLE: Record<IntentUiState, string> = {
   error: 'border-red-200 text-red-700 bg-red-50',
   missing: 'border-line text-ink-3 bg-surface',
+  disabled: 'border-line text-ink-3 bg-surface',
   templateOnly: 'border-amber/40 text-amber bg-amber/5',
   incomplete: 'border-gov/40 text-gov bg-gov/5',
   configured: 'border-emerald/40 text-emerald bg-emerald/5',
 };
+
+const HOST_LABELS: Record<'openclaw' | 'codex' | 'workbuddy', string> = {
+  openclaw: 'OpenClaw',
+  codex: 'Codex',
+  workbuddy: 'WorkBuddy',
+};
+
+function IntentTelemetryBar({ summary }: { summary: IntentSummaryData }) {
+  const { t } = useTranslation();
+  const telemetry = summary.telemetry;
+  const preview = summary.injectionPreview;
+  if (!telemetry && !summary.workspaceName) return null;
+
+  const observedHosts = preview?.observedHosts ?? [];
+  const injectionText = !telemetry
+    ? null
+    : telemetry.telemetryStatus === 'no_logs'
+      ? t('pages.intent.telemetry.noLogs')
+      : telemetry.telemetryStatus === 'degraded'
+        ? t('pages.intent.telemetry.degradedLogs')
+        : t('pages.intent.telemetry.injections', { count: telemetry.injectionsTotal });
+
+  const auditText = !telemetry
+    ? null
+    : telemetry.auditStatus === 'no_db'
+      ? t('pages.intent.telemetry.noAuditDb')
+      : telemetry.auditStatus === 'degraded'
+        ? t('pages.intent.telemetry.degradedAudit')
+        : t('pages.intent.telemetry.auditSummary', {
+            aligned: telemetry.auditAligned,
+            drifted: telemetry.auditDrifted,
+          });
+
+  return (
+    <div
+      className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[6px] border border-line bg-panel px-4 py-2.5 text-caption font-mono text-ink-2"
+      data-testid="intent-telemetry-bar"
+      aria-label={t('pages.intent.telemetry.ariaLabel')}
+    >
+      {summary.workspaceName && (
+        <span className="font-semibold text-ink">{summary.workspaceName}</span>
+      )}
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {observedHosts.length > 0 ? observedHosts.map((host) => (
+          <span
+            key={host}
+            className="rounded-[3px] border border-line bg-surface px-1.5 py-0.5 text-[11px] text-ink-2"
+          >
+            {HOST_LABELS[host]}
+          </span>
+        )) : (
+          <span className="text-ink-3">{t('pages.intent.telemetry.noHosts')}</span>
+        )}
+      </span>
+      {injectionText && <span data-testid="intent-telemetry-injections">{injectionText}</span>}
+      {auditText && <span data-testid="intent-telemetry-audit">{auditText}</span>}
+    </div>
+  );
+}
+
+function IntentInjectionPreviewPanel({ summary }: { summary: IntentSummaryData }) {
+  const { t } = useTranslation();
+  const preview = summary.injectionPreview;
+  if (!preview) return null;
+
+  return (
+    <details
+      className="mt-6 rounded-[6px] border border-line bg-panel px-4 py-3"
+      data-testid="intent-injection-preview"
+    >
+      <summary className="cursor-pointer text-body font-medium text-ink">
+        {t('pages.intent.preview.toggle', { tokens: preview.estimatedTokens })}
+      </summary>
+      <div className="mt-3 space-y-2">
+        <p className="text-caption font-mono text-ink-3">
+          {t('pages.intent.preview.fileLabel', { file: preview.effectiveFile })}
+        </p>
+        {preview.runtimeEffectiveFile && preview.runtimeEffectiveFile !== preview.effectiveFile && (
+          <p className="text-caption text-amber" data-testid="intent-runtime-file-mismatch">
+            {t('pages.intent.preview.runtimeFileMismatch', {
+              file: preview.runtimeEffectiveFile,
+            })}
+          </p>
+        )}
+        {preview.text.length > 0 ? (
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-[4px] border border-line bg-surface p-3 text-[12px] font-mono text-ink-2">
+            {preview.text}
+          </pre>
+        ) : (
+          <p className="text-body text-ink-3">{t('pages.intent.preview.empty')}</p>
+        )}
+      </div>
+    </details>
+  );
+}
 
 function IntentStatusHero({ summary }: { summary: IntentSummaryData }) {
   const { t } = useTranslation();
@@ -653,6 +750,9 @@ export function IntentPage() {
         {summary && (summary.found || summary.reason !== "not_found")
           && <IntentStatusHero summary={summary} />}
 
+        {/* SPEC-PD-INTENT-ACTIVATION-V2-001 §4.6: workspace-scoped 7-day telemetry strip */}
+        {summary && <IntentTelemetryBar summary={summary} />}
+
         {/* File not found — PRI-477: add Create button + onboarding */}
         {summary && !summary.found && summary.reason === "not_found" && (
           <NotFoundBanner onCreated={handleCreated} lang={lang} />
@@ -743,8 +843,22 @@ export function IntentPage() {
           </>
         )}
 
+        {/* Feature flag disabled — non-error state */}
+        {summary && !summary.ok && summary.reason === "flag_disabled" && (
+          <div className="bg-panel border border-line rounded-[6px] p-5" data-testid="intent-flag-disabled">
+            <h2 className="text-ink text-reading font-semibold mb-2">
+              {t("pages.intent.status.disabled")}
+            </h2>
+            {summary.nextAction && (
+              <p className="text-ink-2 text-body leading-relaxed">
+                {summary.nextAction}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Other error (read_error / parse_error) */}
-        {summary && !summary.ok && summary.reason && summary.reason !== "not_found" && summary.reason !== "oversized" && (
+        {summary && !summary.ok && summary.reason && summary.reason !== "not_found" && summary.reason !== "oversized" && summary.reason !== "flag_disabled" && (
           <div className="bg-panel border border-red-200 rounded-[6px] p-5">
             <h2 className="text-ink text-reading font-semibold mb-2">
               {t("pages.intent.loadError")}
@@ -759,6 +873,9 @@ export function IntentPage() {
             )}
           </div>
         )}
+
+        {/* SPEC-PD-INTENT-ACTIVATION-V2-001 §4.6: collapsed-by-default exact prompt preview */}
+        {summary && !isEditing && <IntentInjectionPreviewPanel summary={summary} />}
 
         {/* Decision Summary — SPEC §22.1.1: bottom section.
             Decisions are persisted independently of INTENT.md state, so this

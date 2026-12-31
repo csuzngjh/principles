@@ -137,15 +137,16 @@ describe('Intent route — GET /api/intent', () => {
     expect(body.data.found).toBe(false); // no INTENT.md yet
   });
 
-  it('ignores stale intent_engineering=false config and returns summary with flagEnabled=true', async () => {
+  it('returns flag_disabled summary when intent_engineering=false is configured', async () => {
     writeConfig(false);
     const res = makeRes();
     await handleIntentRoute(makeGetReq('/api/intent'), res, { workspaceDir, subPath: '' });
     expect(getStatus(res)).toBe(200);
     const body = parseBody(res);
     expect(body.success).toBe(true);
-    expect(body.data.flagEnabled).toBe(true);
-    expect(body.data.reason).toBe('not_found');
+    expect(body.data.ok).toBe(false);
+    expect(body.data.flagEnabled).toBe(false);
+    expect(body.data.reason).toBe('flag_disabled');
   });
 });
 
@@ -383,6 +384,37 @@ describe('Intent route — PUT /api/intent/content', () => {
     );
     expect(getStatus(res)).toBe(200);
     expect(parseBody(res).data.saved).toBe(true);
+  });
+
+  it('returns 400 when expectedContentHash is non-string or empty', async () => {
+    const resNonStr = makeRes();
+    await handleIntentRoute(
+      makePutReq('/api/intent/content', { content: 'test', expectedContentHash: 123 }),
+      resNonStr,
+      { workspaceDir, subPath: '/content' },
+    );
+    expect(getStatus(resNonStr)).toBe(400);
+    expect(parseError(resNonStr).reason).toBe('invalid_expected_content_hash');
+
+    const resEmpty = makeRes();
+    await handleIntentRoute(
+      makePutReq('/api/intent/content', { content: 'test', expectedContentHash: '' }),
+      resEmpty,
+      { workspaceDir, subPath: '/content' },
+    );
+    expect(getStatus(resEmpty)).toBe(400);
+    expect(parseError(resEmpty).reason).toBe('invalid_expected_content_hash');
+  });
+
+  it('returns 409 when expectedContentHash is provided for a missing or changed file', async () => {
+    const resMissing = makeRes();
+    await handleIntentRoute(
+      makePutReq('/api/intent/content', { content: 'test', expectedContentHash: 'abc123' }),
+      resMissing,
+      { workspaceDir, subPath: '/content' },
+    );
+    expect(getStatus(resMissing)).toBe(409);
+    expect(parseError(resMissing).reason).toBe('content_hash_mismatch');
   });
 
   it('returns 400 on invalid JSON body', async () => {

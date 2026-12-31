@@ -3075,12 +3075,29 @@
       },
       "status": {
         "missing": "Not created yet",
+        "disabled": "Disabled (features.intent_engineering = false)",
         "templateOnly": "Template content only",
         "incomplete": "Partially filled — usable",
         "configured": "All five sections authored",
         "error": "Read or permission error",
         "sectionCount": "{{count}} / 5 sections filled",
         "ariaLabel": "Intent content status"
+      },
+      "telemetry": {
+        "ariaLabel": "7-day intent injection and audit observations",
+        "noHosts": "No host activity observed in 7d",
+        "injections": "{{count}} injections (7d)",
+        "noLogs": "No injection logs yet",
+        "degradedLogs": "Injection logs degraded",
+        "auditSummary": "Aligned {{aligned}} / Drifted {{drifted}}",
+        "noAuditDb": "No audit records yet",
+        "degradedAudit": "Audit read degraded"
+      },
+      "preview": {
+        "toggle": "Preview exact intent text injected to Agent (~{{tokens}} tokens)",
+        "fileLabel": "Effective file: {{file}}",
+        "runtimeFileMismatch": "Note: runtime currently prioritizes {{file}}.",
+        "empty": "No active intent block injected (feature disabled or template-only)."
       },
       "sectionStates": {
         "authored": "Filled",
