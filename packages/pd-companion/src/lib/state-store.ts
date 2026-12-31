@@ -39,6 +39,7 @@ function parseAttentionMarks(raw: unknown): RuleAttentionMark[] {
 }
 
 export interface CompanionState {
+  noticeBaselines?: Record<string, NoticeBaseline>;
   ruleNotifications?: boolean;
   ruleAttention?: RuleAttentionMark[];
   notifiedApprovalIds: string[];
@@ -63,6 +64,8 @@ export function parseCompanionState(raw: unknown): CompanionState {
   if (!isRecord(raw)) return state;
   const record = raw;
   if (record.ruleNotifications === true) state.ruleNotifications = true;
+  const baselines = parseNoticeBaselines(record.noticeBaselines);
+  if (baselines) state.noticeBaselines = baselines;
   const marks = parseAttentionMarks(record.ruleAttention);
   if (marks.length) state.ruleAttention = marks;
   state.notifiedApprovalIds = toStringArray(record.notifiedApprovalIds).slice(-NOTIFIED_IDS_CAP);
@@ -97,4 +100,32 @@ export function markApprovalsNotified(state: CompanionState, ids: string[]): Com
 export function markUpdateNotified(state: CompanionState, version: string): CompanionState {
   if (state.notifiedUpdateVersions.includes(version)) return state;
   return { ...state, notifiedUpdateVersions: [...state.notifiedUpdateVersions, version] };
+}
+
+/** Keyed by installation plus target binding, not merely a local approval ID or pathname. */
+export interface NoticeBaseline {
+  approvals?: { count: number; ids?: string[] };
+  rules?: { cursor: string; eventKeys: string[] };
+}
+function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const entries: Record<string, NoticeBaseline> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isDigest(key) || !isRecord(value)) continue;
+    const next: NoticeBaseline = {};
+    const approvals = value.approvals;
+    if (isRecord(approvals) && typeof approvals.count === 'number' && Number.isSafeInteger(approvals.count) && approvals.count >= 0) {
+      const ids = approvals.ids;
+      if (approvals.count > NOTIFIED_IDS_CAP && ids === undefined) next.approvals = { count: approvals.count };
+      else if (Array.isArray(ids) && ids.length === approvals.count && ids.length <= NOTIFIED_IDS_CAP
+        && ids.every((id: unknown) => typeof id === 'string' && id.trim().length > 0) && new Set(ids).size === ids.length)
+        next.approvals = { count: approvals.count, ids };
+    }
+    const rules = value.rules;
+    if (isRecord(rules) && isDigest(rules.cursor) && Array.isArray(rules.eventKeys) && rules.eventKeys.length <= NOTIFIED_IDS_CAP
+      && rules.eventKeys.every(isDigest) && new Set(rules.eventKeys).size === rules.eventKeys.length)
+      next.rules = { cursor: rules.cursor, eventKeys: rules.eventKeys };
+    if (next.approvals || next.rules) entries[key] = next;
+  }
+  return entries;
 }
