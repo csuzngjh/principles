@@ -156,6 +156,7 @@ let tempWorkspaceDir = '';
 let tempStateDir = '';
 let sqliteConn: SqliteConnection;
 let hook: ((event: unknown, ctx: unknown) => Promise<unknown>) | undefined;
+let receiveHook: ((event: unknown, ctx: unknown) => Promise<unknown>) | undefined;
 let afterToolCallHook: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
 let fakeLogger: { debug: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
 const priorPdWorkspaceDir = process.env.PD_WORKSPACE_DIR;
@@ -199,6 +200,7 @@ beforeEach(async () => {
   const captured = hooks.get('before_prompt_build');
   expect(captured).toBeDefined();
   hook = captured;
+  receiveHook = hooks.get('message_received');
   const capturedAfter = hooks.get('after_tool_call');
   expect(capturedAfter).toBeDefined();
   afterToolCallHook = capturedAfter as (event: unknown, ctx: unknown) => Promise<void>;
@@ -218,18 +220,17 @@ async function injectionSpy() {
   return mock.recordRuntimeActivationsInjected as ReturnType<typeof vi.fn>;
 }
 
-async function seedOnePrinciple(text = TEST_PRINCIPLE_TEXT): Promise<string> {
-  const principleId = 'PRODCHAIN-01';
+async function seedOnePrinciple(text = TEST_PRINCIPLE_TEXT, principleId = 'PRODCHAIN-01'): Promise<string> {
   const db = sqliteConn.getDb();
   const now = new Date().toISOString();
   db.prepare(`
     INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run('art-prodchain-01', 'principle', 'task-1', principleId, null, '[]', 'validated', JSON.stringify({ principleId, text }), now, now);
+  `).run('art-' + principleId.toLowerCase(), 'principle', 'task-' + principleId, principleId, null, '[]', 'validated', JSON.stringify({ principleId, text }), now, now);
   await new SqliteActivationStateStore(sqliteConn).recordActivation({
-    activationId: 'act-prodchain-01',
-    idempotencyKey: 'art-prodchain-01::prompt',
-    artifactId: 'art-prodchain-01',
+    activationId: 'act-' + principleId.toLowerCase(),
+    idempotencyKey: 'art-' + principleId.toLowerCase() + '::prompt',
+    artifactId: 'art-' + principleId.toLowerCase(),
     channel: 'prompt' as ActivationStatusRecord['channel'],
     action: 'prompt_activate',
     targetRef: `ledger://${principleId}`,
@@ -561,5 +562,122 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
     const afterRecords = hookExecutionRecords().filter((record) => record.hook === 'after_tool_call');
     expect(afterRecords).toHaveLength(1);
     expect(afterRecords[0]!.error).toBeUndefined();
+  });
+});
+
+describe('native WebChat message_received -> registered prompt hook -> decision -> final SQLite activation selection', () => {
+  it('only transmits the matched current native instruction and never mixed history or late/duplicate receipts', async () => {
+    const { getDefaultPdConfig, renderPrinciplesToDirectives } = await import('@principles/core/runtime');
+    const { escapeXml } = await import('@principles/core/prompt-builder');
+    const { readPromptActivationCandidates } = await import('@principles/host-runtime');
+    await seedOnePrinciple('OC_NATIVE_SCOPE'.repeat(60), 'GAP1-SCOPE');
+    await seedOnePrinciple('OC_OTHER_CANDIDATE'.repeat(25), 'GAP2-BIG');
+    await seedOnePrinciple('OC_GAP_DELIVERY'.repeat(30), 'GAP3-TARGET');
+    // Two ordinary Owner-approved alternatives compete for one dynamic slot;
+    // pin and non-Owner scope may never be displaced.
+    const now = new Date().toISOString();
+    for (const id of ['gap2-big', 'gap3-target']) {
+      sqliteConn.getDb().prepare(`INSERT INTO approvals
+        (approval_id, artifact_id, channel, risk_level, status, confidence, requested_at, decided_at, decided_by)
+        VALUES (?, ?, 'prompt', 'low', 'approved', 1, ?, ?, 'owner-fixture')`)
+        .run('approval-' + id, 'art-' + id, now, now);
+    }
+    const snapshot = await readPromptActivationCandidates({workspaceDir: tempWorkspaceDir, includeAuthority: true});
+    const wanted = snapshot.principles.filter(({principleId}) => principleId !== 'GAP2-BIG');
+    const chars = renderPrinciplesToDirectives(wanted, new Set(wanted.map(p => p.principleId)), {
+      escapeFn: escapeXml, selfReportInstruction: snapshot.selfReportEnabled,
+    }).length + 10;
+    const cfg = getDefaultPdConfig();
+    cfg.features['host.openclaw.adaptive_activation'].enabled = true;
+    cfg.promptBudget = { hosts: { openclaw: chars * 20 } };
+    // A real pinned baseline under budget pressure exposes an authorized
+    // ordinary replacement regardless of the persisted rotation. No background
+    // Decisions selector is configured.
+    cfg.sessionSelection = { enabled: true, backend: 'decisions', alwaysOnPrincipleIds: ['GAP1-SCOPE'] };
+    cfg.adaptiveActivation = { endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST',
+      replaceableActivationIds: ['act-gap2-big', 'act-gap3-target'],
+    };
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+
+    const sessionId = 'webchat-adaptive-fixture-session';
+    const sessionKey = 'agent:main:main';
+    const current = 'Please verify delivery';
+    const prepared = { prompt: 'MIXED_HISTORY_SYSTEM_AND_TOOL_SECRET', messages: [{ role: 'user', content: 'OLDER_USER_SECRET' }] };
+    const native = (runId: string) => ({ ...makeHookCtx(sessionId, runId), sessionKey, channel: 'webchat', messageProvider: 'webchat', accountId: 'main', senderId: 'owner' });
+    const observe = async (messageId: string) => {
+      expect(receiveHook).toBeDefined();
+      const identity = { sessionKey, messageId, senderId: 'owner' };
+      await receiveHook?.({ ...identity, content: current, metadata: { originatingChannel: 'webchat' } }, { ...identity, channelId: 'webchat', accountId: 'main' });
+    };
+    let chosenText = '';
+    let removedText = '';
+    const fetchFixture = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const state = JSON.parse(body.state);
+      expect(state.currentInstruction).toBe(current);
+      expect(state.priorMessages).toEqual([]);
+      expect(JSON.stringify(state)).not.toContain('MIXED_HISTORY');
+      expect(JSON.stringify(state)).not.toContain('OLDER_USER_SECRET');
+      expect(state.candidates).toHaveLength(1);
+      const target = state.candidates[0];
+      expect(target.text).toMatch(/^(OC_GAP_DELIVERY|OC_OTHER_CANDIDATE)/);
+      expect(target.replaces).toMatch(/^(OC_GAP_DELIVERY|OC_OTHER_CANDIDATE)/);
+      chosenText = target.text;
+      removedText = target.replaces;
+      const targetId = 'candidate_' + target.ref;
+      return Response.json({model: 'fixture-model', answers: Object.fromEntries(Object.keys(body.questions).map(key => [key, {
+        type: 'noul', noul: [targetId, targetId + '_value', targetId + '_safety'].includes(key) ? 0.97 : 0.01,
+      }]))});
+    });
+    vi.stubEnv('PD_OC_ADAPTIVE_TEST', 'fake');
+    vi.stubGlobal('fetch', fetchFixture);
+    try {
+      await hook?.({...prepared}, native('late'));
+      await observe('late');
+      await hook?.({...prepared}, native('late'));
+      expect(fetchFixture).not.toHaveBeenCalled();
+      await observe('right');
+      await hook?.({...prepared}, native('different-run'));
+      await hook?.({...prepared}, {...native('right'), accountId: 'other'});
+      expect(fetchFixture).not.toHaveBeenCalled();
+      const result = await hook?.({...prepared}, native('right'));
+      expect(fetchFixture, JSON.stringify({diagnostics: fakeLogger.info.mock.calls.filter(([line]) => String(line).includes('[PD:AA]')), injected: (await injectionSpy()).mock.calls.at(-1)})).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(result)).toContain('OC_NATIVE_SCOPE');
+      expect(JSON.stringify(result)).toContain(chosenText);
+      expect(JSON.stringify(result)).not.toContain(removedText);
+      expect(fakeLogger.info).toHaveBeenCalledWith(expect.stringContaining('input=webchat_current_instruction'));
+      const chosenId = chosenText.startsWith('OC_GAP_DELIVERY') ? 'GAP3-TARGET' : 'GAP2-BIG';
+      const log = EventLogService.get(tempWorkspaceDir);
+      expect(log.recordRuntimeActivationsInjected).toHaveBeenCalledWith(expect.objectContaining({
+        runId: 'right', principleIds: expect.arrayContaining(['GAP1-SCOPE', chosenId]),
+      }));
+      const receipt = sqliteConn.getDb().prepare(
+        'SELECT payload_json FROM intervention_evidence_records WHERE observation_key = ?',
+      ).get(['openclaw', 'delivery', 'agent_context', sessionId, 'right', 'act-' + chosenId.toLowerCase()].join('|')) as { payload_json: string } | undefined;
+      expect(receipt).toBeDefined();
+      expect(JSON.parse(receipt!.payload_json)).toMatchObject({ confirmation: 'submitted', outcome: 'attempted' });
+      await observe('right');
+      await hook?.({...prepared}, native('right'));
+      expect(fetchFixture).toHaveBeenCalledTimes(1);
+      await observe('explicit-empty');
+      await hook?.({...prepared, currentUserMessage: ''}, native('explicit-empty'));
+      expect(fetchFixture).toHaveBeenCalledTimes(1);
+      await hook?.({...prepared, currentUserMessage: current}, native('no-message-id'));
+      expect(fetchFixture).toHaveBeenCalledTimes(2);
+      // A genuine inbound receipt does not warrant a request when all the
+      // directives fit. Later retries may not revive that consumed raw input.
+      cfg.promptBudget = { hosts: { openclaw: 256_000 } };
+      fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+      await observe('no-gap');
+      await hook?.({...prepared}, native('no-gap'));
+      expect(fetchFixture).toHaveBeenCalledTimes(2);
+      cfg.promptBudget = { hosts: { openclaw: chars * 20 } };
+      fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+      await hook?.({...prepared}, native('no-gap'));
+      expect(fetchFixture).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
