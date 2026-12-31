@@ -2,7 +2,8 @@
  * Codex ingestion catch-up (PRI-624 Slice C; SPEC §13/§15).
  *
  * Bounded non-destructive catch-up of transcript lag for rollouts the
- * authenticated Workspace hook already delivered: every checkpoint in the
+ * authenticated Workspace hook already delivered. Live root prompts can
+ * predate the first Stop checkpoint. Every checkpoint in the
  * workspace trajectory database names a rollout that once arrived with an
  * authenticated transcript_path. For each (bounded) checkpoint we resolve the
  * rollout's transcript by EXACT uuid (never a session scan), re-authorize the
@@ -23,7 +24,7 @@ import {
   loadPdConfigForPlugin,
   listGovernanceCheckpoints,
   readConversationIngestionConsent,
-  type GovernanceCheckpointRecord,
+  listGovernanceUncheckpointedSessions,
 } from '@principles/host-runtime';
 import { resolveCodexHome } from './codex-home.js';
 import { locateCodexTranscriptByRolloutIdentity } from './transcript-locate.js';
@@ -120,8 +121,20 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   if (!listed.ok) return { status: 'skipped', reason: listed.reason, nextAction: listed.nextAction };
 
   const maxRollouts = Math.max(1, Math.min(options.maxRollouts ?? DEFAULT_MAX_ROLLOUTS, 32));
-  const checkpoints: GovernanceCheckpointRecord[] = listed.checkpoints.slice(0, maxRollouts);
-  const unprocessed = listed.checkpoints.slice(maxRollouts);
+  const live = listGovernanceUncheckpointedSessions({
+    workspaceDir, hostKind:'codex', codexLiveRootsOnly:true, limit:200,
+  });
+  if (!live.ok) return {status:'skipped',reason:live.reason,nextAction:live.nextAction};
+  const pending = live.sessions.map(({rolloutIdentity}) => ({rolloutIdentity,rootSessionId:rolloutIdentity,initial:true}));
+  // Rotate live roots so one deleted transcript cannot monopolize recovery.
+  const minute = Math.floor((options.now?.getTime() ?? Date.now()) / 60000);
+  const pivot = Math.floor(minute / (maxRollouts === 1 && listed.checkpoints.length ? 2 : 1)) % Math.max(1,pending.length);
+  const rotated = [...pending.slice(pivot),...pending.slice(0,pivot)];
+  const existing = listed.checkpoints.map(c=>({...c,initial:false}));
+  const reserved = maxRollouts === 1 ? minute % 2 : Math.floor(maxRollouts/2);
+  const queue = [...existing.slice(0,reserved),...rotated,...existing.slice(reserved)];
+  const checkpoints = queue.slice(0,maxRollouts);
+  const unprocessed = queue.slice(maxRollouts);
 
   const rollouts: CodexCatchUpRolloutResult[] = [];
   const remainingLagRollouts: string[] = [];
@@ -146,7 +159,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
       rollouts.push({
         rolloutIdentity: checkpoint.rolloutIdentity,
-        outcome: deferFailure(checkpoint.rolloutIdentity, {
+        outcome: checkpoint.initial ? {status:'degraded', reason:located.reason, nextAction:located.nextAction,warnings:[]} : deferFailure(checkpoint.rolloutIdentity, {
           status: 'degraded', reason: located.reason, nextAction: located.nextAction, warnings: [],
         }),
         admissionDegradations: [],
@@ -166,7 +179,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     }
     rollouts.push({
       rolloutIdentity: checkpoint.rolloutIdentity,
-      outcome: outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : outcome,
+      outcome: !checkpoint.initial && outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : outcome,
       admissionDegradations: admissionDegradationsFromWarnings(outcome.warnings),
     });
   }

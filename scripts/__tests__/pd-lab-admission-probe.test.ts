@@ -611,6 +611,58 @@ describe('pd-lab admission probe (PRI-1257 T7a-Data)', () => {
 // ---------------------------------------------------------------------------
 
 describe('retention discrimination (DT-07)', () => {
+  it.each([true, false])('checks logical slice state projection before replay, rewritten=%s', rewritten => {
+    const world = buildWorld('slice-state', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [{ sessionId: 'sess-healthy', startedAt: T0, userTurns: [{ turnIndex: 0, createdAt: T0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-healthy', createdAt: T0, evidenceRefs: ['session:sess-healthy'] }],
+    });
+    const state = path.join(world.snapshotDir, 'state.db');
+    fs.rmSync(state, { force: true });
+    const db = new Database(state);
+    try {
+      db.exec('CREATE TABLE tasks(created_at TEXT, updated_at TEXT)');
+      db.prepare('INSERT INTO tasks VALUES (?,?)').run(T0, rewritten ? '2099-01-01T00:00:00Z' : T0);
+    } finally { db.close(); }
+    const file = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    manifest.components.stateDb.sha256 = sha256File(state);
+    manifest.components.blobStore.reason = 'logical_slice_not_full_fidelity_capture';
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const expFile = writeJson(world.root, 'exp.json', healthyExpectations());
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--expectations', expFile, '--authorizations', writeJson(world.root, 'auth.json', healthyAuthorizations()), ...d6FixtureArgs(world)]);
+    expect(run.status).toBe(0);
+    const sample = readOut(world.outDir).report.perSample[0];
+    expect(sample.pathReadiness.PIPELINE_REPLAY, JSON.stringify(sample.pathBlockers)).toBe(rewritten ? 'BLOCKED' : 'READY');
+    expect(sample.pathReadiness.EXPECTATION_LABELING).toBe('READY');
+    expect(sha256File(state)).toBe(manifest.components.stateDb.sha256);
+  });
+
+  it('logical slice missing a referenced reply blocks replay without claiming deletion', () => {
+    const world = buildWorld('slice-reference', {
+      fidelityMode: 'DB_ONLY',
+      sessions: [{ sessionId: 'sess-slice', startedAt: T0, userTurns: [{ turnIndex: 0 }], assistantTurns: [{ createdAt: T0 }] }],
+      samples: [{ caseId: 'S01', sessionId: 'sess-slice', evidenceRefs: ['session:sess-slice'] }],
+    });
+    const db = new Database(path.join(world.snapshotDir, 'trajectory.db'));
+    try {
+      db.pragma('foreign_keys = OFF');
+      db.prepare('UPDATE user_turns SET references_assistant_turn_id = 987654').run();
+    } finally { db.close(); }
+    world.refreshSnapshotManifest();
+    const file = path.join(world.snapshotDir, 'snapshot-manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+    manifest.components.blobStore.reason = 'logical_slice_not_full_fidelity_capture';
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir]);
+    expect(run.status).toBe(0);
+    const out = readOut(world.outDir);
+    expect(codesOf(out, 'S01')).not.toContain('SOURCE_RETENTION_EXPIRED');
+    expect(codesOf(out, 'S01')).toContain('SOURCE_GAP');
+    expect(out.report.perSample[0].prefixCompletenessReason).toContain('logical slice');
+    expect(out.report.counts.paths.PIPELINE_REPLAY.READY).toBe(0);
+  });
+
   it('healthy session: no SOURCE_* problem at all', () => {
     const world = buildHealthyWorld('ret-ok');
     const expFile = writeJson(world.root, 'exp.json', healthyExpectations());

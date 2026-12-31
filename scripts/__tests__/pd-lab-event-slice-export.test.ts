@@ -259,6 +259,29 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
     expect(JSON.parse(result.stdout).hostAttribution).toBe(host);
   },30000);
 
+  it('excludes turns inserted after the primary pain even with early transcript timestamps', () => {
+    const fx = createFixtureWorkspace(tempDir);
+    const state = path.join(fx.workspaceDir, '.state');
+    const db = new Database(path.join(state, 'trajectory.db'));
+    const timestamp = '2026-12-20T00:01:15Z';
+    try {
+      db.prepare("INSERT INTO user_turns (id, session_id, turn_index, raw_text, created_at) VALUES (99, 'sess_repeat_1', 3, 'late', ?)").run(timestamp);
+    } finally { db.close(); }
+    const witness = { action: 'pain_evidence_recovery_backfill', source: 'openclaw_transcript',
+      sessionId: 'sess_repeat_1', kind: 'user_turn_inserted', rowId: 99, timestamp, recoveredAt: '2026-12-21T01:00:00Z' };
+    const file = path.join(state, 'recovery_actions.jsonl');
+    fs.writeFileSync(file, JSON.stringify(witness));
+    exportEventSlice({ ...fx, datasetVersion: 'late', now: FIXED_NOW });
+    const slice = new Database(path.join(fx.outRoot, 'versions', 'late', 'trajectory.db'), { readonly: true });
+    try {
+      expect(slice.prepare('SELECT id FROM user_turns ORDER BY id').all()).toEqual([{ id: 1 }]);
+      expect(slice.prepare("SELECT updated_at FROM sessions WHERE session_id='sess_repeat_1'").get())
+        .toEqual({ updated_at: '2026-12-20T00:05:01Z' });
+    } finally { slice.close(); }
+    fs.writeFileSync(file, JSON.stringify({ ...witness, timestamp: '2026-12-20T00:02:15Z' }));
+    expect(() => exportEventSlice({ ...fx, datasetVersion: 'mismatch', now: FIXED_NOW })).toThrow(/recovery/);
+  });
+
   it("TC-06: collapses 20 same-session corrections into 1 source group / 1 primary event, yields deterministic semanticDigest, ABSENT_AT_SOURCE ledger, UNRESOLVED cards, and redacted summary", () => {
     const fx = createFixtureWorkspace(tempDir);
 
@@ -499,6 +522,8 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
       expect(uIds).not.toContain(101);
       expect(uIds).toContain(102);
       expect(uIds).not.toContain(103);
+      expect(exportedTraj.prepare("SELECT updated_at FROM sessions WHERE session_id='sess_control_1'").get())
+        .toEqual({ updated_at: "2026-12-21T00:01:01Z" });
     } finally {
       exportedTraj.close();
     }
@@ -531,6 +556,11 @@ describe("pd-lab event-slice-export (TC-06 / TC-07)", () => {
     const report = JSON.parse(fs.readFileSync(path.join(probeReportPath, "admission-report.json"), "utf8"));
     const probeSummary = JSON.parse(probeRun.stdout.trim());
     expect(report.dataset.sampleCount).toBe(3);
+    expect(report.perSample).toContainEqual(expect.objectContaining({
+      problems: expect.arrayContaining([expect.objectContaining({
+        code: 'SOURCE_GAP', impact: expect.stringContaining('earlier pain'),
+      })]),
+    }));
     expect(probeSummary.invalidPlanCount).toBe(0);
     expect(probeSummary.sourceGroupCount).toBe(2);
     expect(probeSummary.fidelityMode).toBe("DB_ONLY");

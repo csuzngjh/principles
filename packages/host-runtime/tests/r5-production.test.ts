@@ -16,6 +16,8 @@ import { runOpenClawWorkspaceWorkerCycle } from '../../openclaw-plugin/src/openc
 import { runCodexWorkspaceWorkerCycle } from '../../codex-adapter/src/worker/workspace-worker.js';
 import { runWorkbuddyWorkspaceWorkerCycle } from '../../workbuddy-adapter/src/worker/workspace-worker.js';
 import { SqliteConnection } from '@principles/core/runtime';
+import { recordObservationOpportunity } from '@principles/core/runtime/forward-evidence';
+import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { disposeAllSystemLoggers } from '../../openclaw-plugin/src/core/system-logger.js';
 import { resetPromptStateForTest } from '../../openclaw-plugin/src/hooks/prompt.js';
@@ -152,6 +154,77 @@ function openClawHooks(workspaceDir: string, sessionId: string) {
     return handler(event,{workspaceDir,sessionId,runId,sessionKey:'agent:main:r5',agentId:'main',trigger:'user'});
   };
 }
+
+it('OpenClaw agent_end records only the same native run as candidate close evidence', async () => {
+  // The workspace must be a real child of the experiment root; the native
+  // resolver deliberately rejects the root itself as a workspace.
+  const world = createGoldenPainWorkspace('openclaw');
+  const { workspaceDir, root } = world;
+  const nonce = 'openclaw-agent-end-regression-012345';
+  vi.stubEnv('PD_EXPERIMENT_ROOT', root);
+  vi.stubEnv('PD_FORWARD_SYNTHETIC_FIXTURE_NONCE', nonce);
+  vi.stubEnv('PD_FORWARD_OBSERVATION_DISABLED', '0');
+  for (const key of ['CODEX_HOME', 'WORKBUDDY_CONFIG_DIR', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH']) vi.stubEnv(key, undefined);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(at(0)));
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'forward-observation-authorization.json'),
+      formatForwardObservationAuthorizationFixture(workspaceDir, nonce, '2099-01-01T00:00:00.000Z'));
+    const seed = (sessionId: string, runId: string, toolCallId: string) => world.withTrajectory(db =>
+      recordObservationOpportunity(db, {
+        hostKind: 'openclaw', sessionId, turnId: runId, toolCallId,
+        openClawPre: { sessionId, runId, toolCallId },
+        toolName: 'Read', params: { file_path: 'README.md' }, preReceivedAt: at(0),
+      }));
+    seed('oc-close', 'r5', 'tool-5');
+    seed('oc-close', 'r6', 'tool-6');
+    seed('other-session', 'r5', 'other-tool');
+    const read = () => world.withTrajectory(db => db.prepare(
+      'SELECT host_session_id, turn_id, close_state, close_evidence_kind, behavior_classification, pain_state, closed_at, updated_at FROM observation_opportunities ORDER BY native_tool_call_id',
+    ).all() as Record<string, unknown>[]);
+    const before = read();
+    expect(before).toHaveLength(3);
+    expect(before.every(row => row.close_state === 'OPEN')).toBe(true);
+    const invoke = openClawHooks(workspaceDir, 'oc-close');
+    vi.setSystemTime(new Date(at(1)));
+    // Missing or conflicting identities must not mutate even a same-session row.
+    await invoke('agent_end', { messages: [], success: true }, '');
+    await invoke('agent_end', { runId: 'r6', messages: [], success: true }, 'r5');
+    expect(read()).toEqual(before);
+    vi.stubEnv('PD_FORWARD_OBSERVATION_DISABLED', '1');
+    await invoke('agent_end', { messages: [], success: true }, 'r5');
+    expect(read()).toEqual(before);
+    vi.stubEnv('PD_FORWARD_OBSERVATION_DISABLED', '0');
+    // Normal embedded OpenClaw: runId is supplied in the native context only.
+    await invoke('agent_end', { messages: [], success: true }, 'r5');
+    const closed = read();
+    const candidate = closed.find(row => row.host_session_id === 'oc-close' && row.turn_id === 'r5');
+    expect(candidate).toMatchObject({
+      close_state: 'INDETERMINATE', close_evidence_kind: 'openclaw_stop_candidate',
+      behavior_classification: 'UNEVALUATED', pain_state: 'none_observed', closed_at: null,
+    });
+    expect(closed.filter(row => row.host_session_id !== 'oc-close' || row.turn_id !== 'r5'))
+      .toEqual(before.filter(row => row.host_session_id !== 'oc-close' || row.turn_id !== 'r5'));
+    vi.setSystemTime(new Date(at(2)));
+    await invoke('agent_end', { runId: 'r5', messages: [], success: true }, 'r5');
+    expect(read()).toEqual(closed); // duplicate must not even rewrite updated_at
+    await invoke('agent_end', { runId: 'r6', messages: [], success: false }, '');
+    expect(read().find(row => row.host_session_id === 'oc-close' && row.turn_id === 'r6'))
+      .toMatchObject({ close_state: 'INDETERMINATE', close_evidence_kind: 'openclaw_stop_candidate', closed_at: null });
+    expect(world.withTrajectory(db => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 0 });
+  } finally {
+    CorrectionObserverService.stop({ workspaceDir } as never);
+    resetPromptStateForTest(workspaceDir);
+    clearPrincipleApplicationLedgerCache();
+    clearPrincipleReceiptMetadataCache();
+    WorkspaceContext.clearCache();
+    disposeAllSystemLoggers();
+    EventLogService.disposeAll();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    await world.close();
+  }
+}, 20000);
 
 const profile = {provider:'test', model:'test', apiKeyEnv:'UNUSED_TEST', timeoutMs:5000};
 function seedActive(workspaceDir: string) {

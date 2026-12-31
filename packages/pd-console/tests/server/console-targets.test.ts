@@ -138,6 +138,35 @@ describe('buildConsoleTargets — which discovery rows become targets', () => {
     expect(catalog.targets[0]?.readable).toBe(false);
   });
 
+  it('excludes only unregistered default hints, retaining actual target failures and stable revisions', () => {
+    const defaultHint = (canonicalDir: string, exists: boolean) => row({
+      canonicalDir, hosts: ['openclaw'],
+      sources: [{ source: 'claim', host: 'openclaw', via: 'default', path: canonicalDir }],
+      discoveryVerdict: 'discovered',
+      checks: { directory: exists ? 'present' : 'missing', stateDir: exists ? 'missing' : 'unchecked', realpathResolved: exists },
+      reason: exists ? 'pd_state_dir_not_initialized' : 'default_location_not_created_yet',
+    });
+    const registered = [row(), row({ canonicalDir: SHARED_WORKSPACE + '-codex', hosts: ['codex'], sources: [{ source: 'manifest', path: SHARED_WORKSPACE + '-codex' }] }),
+      row({ canonicalDir: SHARED_WORKSPACE + '-workbuddy', hosts: ['workbuddy'], sources: [{ source: 'manifest', path: SHARED_WORKSPACE + '-workbuddy' }] })];
+    const hints = [defaultHint(SHARED_WORKSPACE + '-clawd', false), defaultHint(SHARED_WORKSPACE + '-default', true)];
+    const actual = readyCatalog([...registered, ...hints]);
+    const expected = readyCatalog(registered);
+    expect(actual.status, actual.degradedReason ?? '').toBe('ready');
+    expect(actual.targets).toEqual(expected.targets);
+    expect(actual.targets).toHaveLength(3);
+    expect(actual.bindingRevision).toBe(expected.bindingRevision);
+    expect(toPublicCatalog(actual, CONSOLE_AGGREGATION_PROTOCOL_VERSION).targets).toHaveLength(3);
+
+    const broken = row({ canonicalDir: SHARED_WORKSPACE + '-broken', discoveryVerdict: 'unavailable',
+      sources: [{ source: 'manifest', path: SHARED_WORKSPACE + '-broken' }],
+      checks: { directory: 'missing', stateDir: 'unchecked', realpathResolved: false }, reason: 'workspace_directory_missing' });
+    const degraded = readyCatalog([...registered, ...hints, broken]);
+    expect(degraded.targets).toHaveLength(4);
+    expect(degraded.targets.find((target) => target.canonicalDir === broken.canonicalDir)).toMatchObject({
+      readable: false, writable: false, reason: 'workspace_directory_missing',
+    });
+  });
+
   it('a document the status route would refuse is refused here too — no target from an unverified row', () => {
     const catalog = buildConsoleTargets(statusDocument({ schemaVersion: 'pd.service-status.v2' }), INSTALLATION);
     expect(catalog.status).toBe('unavailable');

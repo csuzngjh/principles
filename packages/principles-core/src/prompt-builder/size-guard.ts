@@ -56,17 +56,37 @@ function replaceFirstDelimitedBlock(
   return text.slice(0, start) + block.replacement + text.slice(end + block.close.length);
 }
 
+function stripLastDirectiveBlock(text: string): { next: string; removed: boolean } {
+  const closeTag = '</directive>';
+  const closeIdx = text.lastIndexOf(closeTag);
+  if (closeIdx === -1) return { next: text, removed: false };
+  const openIdx = text.lastIndexOf('<directive', closeIdx);
+  if (openIdx === -1) return { next: text, removed: false };
+
+  let removeStart = openIdx;
+  if (removeStart > 0 && text[removeStart - 1] === '\n') {
+    removeStart -= 1;
+  }
+  const removeEnd = closeIdx + closeTag.length;
+  const remaining = text.slice(0, removeStart) + text.slice(removeEnd);
+  if (!remaining.includes(closeTag)) {
+    return { next: '', removed: true };
+  }
+  return { next: remaining, removed: true };
+}
+
 /**
  * Truncates the combined prompt injection to fit within budget.
  *
  * Receives the three prompt components separately (prependSystemContext,
- * prependContext, appendSystemContext) to allow exact-content replacement and
- * proper fallback behavior (preserving prependSystemContext + prependContext).
+ * prependContext, appendSystemContext) plus optional 4th slot `options.appendContext`
+ * to allow exact-content replacement and proper fallback behavior (preserving
+ * prependSystemContext + prependContext).
  *
  * @param prependSystemContext - Fixed system identity block
  * @param prependContext - Dynamic directives block
  * @param appendSystemContext - Principles + Thinking OS + reflection_log + project_context
- * @param options - Size guard options (diagnosticianMode, blocks with exact content for replacement)
+ * @param options - Size guard options (diagnosticianMode, blocks, optional appendContext)
  * @returns Stripped prompt components + truncation log
  */
 // eslint-disable-next-line @typescript-eslint/max-params
@@ -79,16 +99,28 @@ export function truncateInjectionToBudget(
   const inDiagMode = options?.diagnosticianMode ?? false;
   const blocks = options?.blocks;
   const budget = options?.totalBudgetChars ?? DEFAULT_BUDGET;
+  const hasAppendContext = options?.appendContext !== undefined;
 
   let ps = prependSystemContext;
   let pc = prependContext;
   let ac = appendSystemContext;
+  let appCtx = options?.appendContext ?? '';
   const truncationLog: string[] = [];
 
-  let totalSize = ps.length + pc.length + ac.length;
+  const computeTotal = () => ps.length + pc.length + ac.length + appCtx.length;
+  const buildResult = (truncated: boolean): TruncateResult => ({
+    prependSystemContext: ps,
+    prependContext: pc,
+    appendSystemContext: ac,
+    ...(hasAppendContext ? { appendContext: appCtx } : {}),
+    truncated,
+    truncationLog,
+  });
+
+  let totalSize = computeTotal();
 
   if (totalSize <= budget) {
-    return { prependSystemContext: ps, prependContext: pc, appendSystemContext: ac, truncated: false, truncationLog };
+    return buildResult(false);
   }
 
   // Step 1 — strip project_context (largest, lowest priority)
@@ -98,7 +130,7 @@ export function truncateInjectionToBudget(
     if (ac.includes(marker)) {
       ac = ac.replace(marker, '<project_context>\n[stripped: project_context]\n</project_context>');
       truncationLog.push('project_context');
-      totalSize = ps.length + pc.length + ac.length;
+      totalSize = computeTotal();
     }
   } else if (ac.includes('<project_context>')) {
     // Fallback: locate the block markers when exact content not provided
@@ -108,12 +140,12 @@ export function truncateInjectionToBudget(
       replacement: '<project_context>\n[stripped: project_context]\n</project_context>',
     });
     truncationLog.push('project_context');
-    totalSize = ps.length + pc.length + ac.length;
+    totalSize = computeTotal();
   }
 
   // Exit early if within budget
   if (totalSize <= budget) {
-    return { prependSystemContext: ps, prependContext: pc, appendSystemContext: ac, truncated: true, truncationLog };
+    return buildResult(true);
   }
 
   // Step 1.5 — strip intent_block (PRI-467: always stripped, not gated on diag mode)
@@ -125,7 +157,7 @@ export function truncateInjectionToBudget(
     if (ac.includes(blocks.intentBlockContent)) {
       ac = ac.replace(blocks.intentBlockContent, '[stripped: intent_block]');
       truncationLog.push('intent_block');
-      totalSize = ps.length + pc.length + ac.length;
+      totalSize = computeTotal();
     }
   } else if (ac.includes('<intent_anchor>')) {
     ac = replaceFirstDelimitedBlock(ac, {
@@ -134,11 +166,36 @@ export function truncateInjectionToBudget(
       replacement: '[stripped: intent_block]',
     });
     truncationLog.push('intent_block');
-    totalSize = ps.length + pc.length + ac.length;
+    totalSize = computeTotal();
   }
 
   if (totalSize <= budget) {
-    return { prependSystemContext: ps, prependContext: pc, appendSystemContext: ac, truncated: true, truncationLog };
+    return buildResult(true);
+  }
+
+  // Step 1.75 — strip lowest-ranked dynamic directives from appendContext one whole block at a time
+  // (SPEC-PD-OPENCLAW-DUAL-SLOT-CONTEXT-001 §4.3). Never leaves a partial directive.
+  if (appCtx.length > 0 && totalSize > budget) {
+    let strippedAnyDynamic = false;
+    while (totalSize > budget && appCtx.includes('<directive')) {
+      const stripped = stripLastDirectiveBlock(appCtx);
+      if (!stripped.removed) break;
+      appCtx = stripped.next;
+      strippedAnyDynamic = true;
+      totalSize = computeTotal();
+    }
+    if (strippedAnyDynamic) {
+      truncationLog.push('append_context_dynamic');
+    }
+    if (totalSize > budget && appCtx.length > 0) {
+      appCtx = '';
+      truncationLog.push('append_context');
+      totalSize = computeTotal();
+    }
+  }
+
+  if (totalSize <= budget) {
+    return buildResult(true);
   }
 
   // Steps 2-3: only in diagnostician priority mode
@@ -149,7 +206,7 @@ export function truncateInjectionToBudget(
       if (ac.includes(marker)) {
         ac = ac.replace(marker, '<thinking_os>\n[stripped: thinking_os]\n</thinking_os>');
         truncationLog.push('thinking_os');
-        totalSize = ps.length + pc.length + ac.length;
+        totalSize = computeTotal();
       }
     } else if (ac.includes('<thinking_os>')) {
       ac = replaceFirstDelimitedBlock(ac, {
@@ -158,11 +215,11 @@ export function truncateInjectionToBudget(
         replacement: '<thinking_os>\n[stripped: thinking_os]\n</thinking_os>',
       });
       truncationLog.push('thinking_os');
-      totalSize = ps.length + pc.length + ac.length;
+      totalSize = computeTotal();
     }
 
     if (totalSize <= budget) {
-      return { prependSystemContext: ps, prependContext: pc, appendSystemContext: ac, truncated: true, truncationLog };
+      return buildResult(true);
     }
 
     // Step 3 — strip reflection_log
@@ -173,11 +230,11 @@ export function truncateInjectionToBudget(
         replacement: '<reflection_log>\n[stripped: reflection_log]\n</reflection_log>',
       });
       truncationLog.push('reflection_log');
-      totalSize = ps.length + pc.length + ac.length;
+      totalSize = computeTotal();
     }
 
     if (totalSize <= budget) {
-      return { prependSystemContext: ps, prependContext: pc, appendSystemContext: ac, truncated: true, truncationLog };
+      return buildResult(true);
     }
 
     // Step 4 — truncate reason: lines to 129 chars (only in diag mode)
@@ -193,7 +250,7 @@ export function truncateInjectionToBudget(
       if (newPc !== pc) {
         pc = newPc;
         truncationLog.push('diagnostician_reason');
-        totalSize = ps.length + pc.length + ac.length;
+        totalSize = computeTotal();
       }
     }
   }
@@ -212,5 +269,5 @@ Full context remains in the runtime state store.]
     // ps and pc are NOT modified — they are preserved
   }
 
-  return { prependSystemContext: ps, prependContext: pc, appendSystemContext: ac, truncated: true, truncationLog };
+  return buildResult(true);
 }

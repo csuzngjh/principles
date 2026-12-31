@@ -178,7 +178,13 @@ export function buildConsoleTargets(document: unknown, installationId: string): 
   }
   const ownerVerified = installation.homeSource === 'os.userInfo()';
   const rows = Array.isArray(document.workspaces) ? document.workspaces : [];
-  let targets = rows.filter(isRecord).map((row) => toTarget(row, installationId, ownerVerified));
+  // Default-only, uninitialized locations are discovery hints, not connected
+  // workspaces. Keep them in Service Host diagnostics, but not in business
+  // scope counts or failure banners. Never hide a registered or ambiguous row.
+  let targets = rows.filter(isRecord)
+    .filter((row) => row.discoveryVerdict !== 'discovered'
+      || !requireRecords(row.sources).every((source) => source.source === 'claim' && source.via === 'default'))
+    .map((row) => toTarget(row, installationId, ownerVerified));
   if (!ownerVerified) {
     // No verified local Owner: nothing is trusted enough to read or write.
     targets = targets.map((target) => ({ ...target, readable: false, writable: false }));

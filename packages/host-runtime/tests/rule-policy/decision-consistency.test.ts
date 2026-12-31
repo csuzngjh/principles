@@ -137,9 +137,11 @@ function seedTrajectoryRows(rows: readonly PolicyReplayTrajectoryRow[]): void {
     const insert = db.prepare(`INSERT INTO tool_calls
       (id, session_id, host_kind, tool_name, outcome, params_json, project_dir, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const r of rows) {
-      insert.run(r.id, r.sessionId, r.hostKind, r.toolName, r.outcome, r.paramsJson, r.projectDir, r.createdAt);
-    }
+    db.transaction(() => {
+      for (const r of rows) {
+        insert.run(r.id, r.sessionId, r.hostKind, r.toolName, r.outcome, r.paramsJson, r.projectDir, r.createdAt);
+      }
+    })();
   } finally {
     db.close();
   }

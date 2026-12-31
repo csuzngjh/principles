@@ -285,6 +285,9 @@ async function settlePendingCorrections(ws: WorkerWorkspace): Promise<void> {
 
 /** Drive the real hook to admit ONE correction and leave a pending diagnostician task. */
 async function seedAdmittedPendingTask(ws: WorkerWorkspace): Promise<{ painId: string; taskId: string }> {
+  // Catch-up now verifies the same turn against the native transcript before Stop.
+  const original = 'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE';
+  fs.writeFileSync(ws.transcriptPath, fs.readFileSync(ws.transcriptPath, 'utf8').replaceAll(original, CORRECTION));
   const result = await runHook(ws, correctionPayload(ws));
   expect(result.status).toBe(0);
   await settlePendingCorrections(ws);

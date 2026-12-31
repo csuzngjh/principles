@@ -355,6 +355,35 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     await nativeRuntime.dispatch(makeEvent('turn-0', '检查 Database task #2 的迁移锁'));
     expect(nativeObserved[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
 
+    const wbObserved: ActivePrinciplePromptResult[] = [];
+    const wb = createProductionHostRuntime({
+      hostKind: 'workbuddy',
+      async beforePromptBuild(event, prompt) {
+        wbObserved.push(prompt);
+        if (!prompt.additionalContext) return { decision: 'allow', source: event.source };
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await wb.dispatch(makeEvent('wb-1', '给紫色主题起一个新名字'));
+    expect(wbObserved[0]?.activationIds).toEqual([]);
+    expect(wbObserved[0]?.tieredSelection?.scorerBackend).toBe('local_lexical');
+    await wb.dispatch(makeEvent('wb-2', principles[0]!.text));
+    expect(wbObserved[1]?.activationIds).toContain(principles[0]!.activationId);
+
+    // The WorkBuddy hook wires its configured scorer as adaptiveGapProvider,
+    // not the older adaptivePriorityProvider option. Local fallback must not preempt it.
+    const wbGapProvider = vi.fn(async () => undefined);
+    const wbScored = createProductionHostRuntime({
+      hostKind: 'workbuddy',
+      adaptiveGapProvider: wbGapProvider,
+      async beforePromptBuild(event) { return { decision: 'allow', source: event.source }; },
+    });
+    await wbScored.dispatch(makeEvent('wb-scored', '给紫色主题起一个新名字'));
+    expect(wbGapProvider).toHaveBeenCalledTimes(1);
+
+    await wb.dispatch(makeEvent('wb-3', 'verify'));
+    expect(wbObserved[2]?.activationIds).toContain(principles[0]!.activationId);
+
     // 2. Setting ONLY `model` in .pd/config.yaml activates local_llm + persistentCache by default
     //    (no need to specify `enabled: true` or `backend`) — zero code changes in host adapter!
     const enabledCfg = {

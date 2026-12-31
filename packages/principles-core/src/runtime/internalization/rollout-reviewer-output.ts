@@ -56,9 +56,9 @@ export const RolloutReviewerReviewSchema = Type.Object({
     Type.Literal('needs_revision'),
     Type.Literal('reject'),
   ]),
-  summary: Type.String({ minLength: 1 }),
+  summary: Type.String({ minLength: 1, pattern: '\\S' }),
   confidence: Type.Number({ minimum: 0, maximum: 1 }),
-  requiredChanges: Type.Array(Type.String()),
+  requiredChanges: Type.Array(Type.String({ pattern: '\\S' })),
   rolloutRisks: Type.Array(Type.String()),
   safetyChecks: Type.Array(Type.String()),
 });
@@ -176,7 +176,11 @@ export class DefaultRolloutReviewerValidator implements RolloutReviewerValidator
         if (decision === 'approve_rollout' && requiredChanges.length > 0) {
           errors.push('review.decision approve_rollout contradicts a non-empty review.requiredChanges — a required semantic change means the principle is not approvable; return needs_revision and list it, or drop it from requiredChanges if it is not actually required');
         }
-        if (decision === 'needs_revision' && requiredChanges.length === 0) {
+        if (decision === 'reject' && requiredChanges.length > 0) {
+          errors.push('review.decision reject requires empty review.requiredChanges; use needs_revision for actionable fixes');
+        }
+        if (decision === 'needs_revision' && (requiredChanges.length === 0
+          || requiredChanges.some(value => typeof value !== 'string' || !value.trim()))) {
           errors.push('review.decision needs_revision requires at least one concrete review.requiredChanges entry naming the semantic fix the Scribe must make');
         }
       }

@@ -1670,7 +1670,7 @@ function validatePainAnchor(db, sample) {
   return { ok: true, problem: null, row };
 }
 
-function analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences) {
+function analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences, logicalSlice) {
   const problems = [];
   const { session, userTurns, assistantTurns, toolCalls } = facts;
   const sessionId = sample.sessionId;
@@ -1805,7 +1805,15 @@ function analyzeSession(sample, facts, startExplanation, prefixCompleteness, pre
   //     snapshot, so PATH readiness is judged on the ACTUAL observed inputs
   //     (gapReasons below), never on the unprovable prefix.
   //   Real observed gaps (gapReasons) → SOURCE_GAP (DT-07 unchanged).
-  if (prefixCompleteness === 'PROVEN_INCOMPLETE') {
+  if (prefixCompleteness === 'PROVEN_INCOMPLETE' && logicalSlice) {
+    problems.push(makeProblem(
+      'SOURCE_GAP',
+      `session:${sessionId}`,
+      evidence,
+      `${prefixCompletenessReasonFor(prefixCompleteness, prefixMissingReferences, logicalSlice)}. ${gapObserved ?? ''}`.trim(),
+      'Check the referenced rows against the authorized source and export cutoff. Re-export a complete prefix without adding later turns.',
+    ));
+  } else if (prefixCompleteness === 'PROVEN_INCOMPLETE') {
     const referenceDetail = prefixMissingReferences.length > 0
       ? prefixMissingReferences.map((m) => `${m.reference} ×${m.count}`).join(', ')
       : null;
@@ -2427,10 +2435,11 @@ function analyzeEnvironmentEvidence(db, sample) {
  * positive deletion evidence; PROVEN_COMPLETE stays structurally unreachable
  * (FIRST_WRITER_IDENTITY_PROVENANCE_AVAILABLE = false) and gets no reason.
  */
-function prefixCompletenessReasonFor(state, missingReferences) {
+function prefixCompletenessReasonFor(state, missingReferences, logicalSlice) {
   if (state === 'PROVEN_INCOMPLETE') {
     const total = missingReferences.reduce((sum, m) => sum + m.count, 0);
     const sources = missingReferences.map((m) => `${m.reference}×${m.count}`).join(', ');
+    if (logicalSlice) return `Incomplete logical slice: ${total} dangling reference(s) (${sources}). Source deletion is unproven`;
     return `positive vanished-row evidence found: ${total} dangling reference(s) from immortal tables (${sources}) point at trajectory rows that no longer exist`;
   }
   if (state === 'UNKNOWN') {
@@ -2439,6 +2448,7 @@ function prefixCompletenessReasonFor(state, missingReferences) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
+import { buildTimePointDatabase } from './time-point-workspace.mjs';
 import { nativeHostArgs } from './native-lineage.mjs';
 
 function nativeAnchorMatches(db, sample) {
@@ -2450,6 +2460,12 @@ function nativeAnchorMatches(db, sample) {
     AND p.host_kind=n.host AND p.session_id=n.session_id AND p.created_at=n.created_at AND p.canonical_pain_id=n.pain
     WHERE n.pain_id=? AND n.host=? AND n.session_id=? AND n.pain=? AND n.rollout=? AND n.turn=? AND n.key=?`)
     .get(sample.painId,l.host,l.session,l.pain,l.rollout,l.turn,l.key));
+}
+
+// Only replay consumes historical tasks/runs; a state-only gap is not
+// missing trajectory or environment evidence for the other two paths.
+function isReplayStateGap(problem) {
+  return problem.code === 'SOURCE_GAP' && problem.fieldOrRef === 'snapshot:state.db';
 }
 
 function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext, environmentEvidence) {
@@ -2544,7 +2560,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   // beyond the broken snapshot; only readiness/executable are overridden.
   // (The early-return version erased sample-specific blockers.)
 
-  const blockersFor = (blocking) => blocking.filter((code) => codes.has(code));
+  const nonReplayCodes = new Set(problems.filter(p => !isReplayStateGap(p)).map(p => p.code));
+  const blockersFor = (blocking, evidence = codes) => blocking.filter(code => evidence.has(code));
 
   // PIPELINE_REPLAY: the snapshot must contain everything the production
   // entry would read — the UNBOUNDED session turn lists
@@ -2573,8 +2590,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   if (analysis.dependsOnToolOutput && codes.has('TOOL_RESULT_MISSING')) {
     expectationBlocking.push('TOOL_RESULT_MISSING');
   }
-  pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking).length > 0 ? 'BLOCKED' : 'READY';
-  pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking);
+  pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking, nonReplayCodes).length > 0 ? 'BLOCKED' : 'READY';
+  pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking, nonReplayCodes);
 
   // BEHAVIOR_BRANCH: legacy snapshots without an environment table keep the
   // historical ENVIRONMENT_UNAVAILABLE/BLOCKED boundary. Forward-shape rows
@@ -2587,8 +2604,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
     const behaviorBlocking = environmentEvidence.status === 'legacy_unavailable'
       ? [...BASE_BLOCKING_CODES, 'ENVIRONMENT_UNAVAILABLE']
       : [...BASE_BLOCKING_CODES];
-    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking).length > 0 ? 'BLOCKED' : 'READY';
-    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking);
+    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking, nonReplayCodes).length > 0 ? 'BLOCKED' : 'READY';
+    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking, nonReplayCodes);
   }
 
   if (snapshotIntegrityDown) {
@@ -2894,8 +2911,8 @@ function buildRemediationQueue(perSample) {
       queue.push({
         caseId: entry.caseId,
         problemCode: problem.code,
-        missingEvidenceType: policy.missingEvidenceType,
-        affectedPaths: affectedPathsFor(problem.code, entry.expectationDependsOnToolOutput),
+        missingEvidenceType: isReplayStateGap(problem) ? 'historical_state' : policy.missingEvidenceType,
+        affectedPaths: isReplayStateGap(problem) ? ['PIPELINE_REPLAY'] : affectedPathsFor(problem.code, entry.expectationDependsOnToolOutput),
         nextAction: problem.nextAction,
         authorizationStatus: entry.authorizationStatus,
         remediable: policy.remediable,
@@ -3573,6 +3590,10 @@ function main() {
   // NOT_EVALUATED, while a FULL_FIDELITY declaration still requires the full
   // blob contract.
   const snapshotManifest = loadSnapshotManifest(snapshotDir, options['snapshot-manifest']);
+  // Event export projects rows through a time cutoff. A dangling reference
+  // proves the projection is incomplete, not that the source was swept.
+  const logicalSlice = snapshotManifest.fidelityMode === 'DB_ONLY'
+    && snapshotManifest.components.blobStore.reason === 'logical_slice_not_full_fidelity_capture';
   // PD Phase 1.5 (review round 2 — WAL binding): a committed trajectory row
   // can live in the -wal sidecar without ever reaching the main file, so the
   // manifest-bound main-db digest alone does NOT bind what this probe will
@@ -3776,7 +3797,7 @@ function main() {
     }
 
     const sessionAnalysis = facts !== null
-      ? analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences)
+      ? analyzeSession(sample, facts, startExplanation, prefixCompleteness, prefixMissingReferences, logicalSlice)
       : { problems: [], blobRefs: [], blobRefCount: 0, previewOnlyRows: [], session: null, userTurns: [], assistantTurns: [], toolCalls: [] };
 
     // TURN_BLOB_MISSING / DIGEST_MISMATCH against the snapshot's manifest,
@@ -3874,6 +3895,15 @@ function main() {
       );
     }
 
+    // A logical export shares the earliest trigger prefix across the group.
+    // A later anchor needs its own prefix even if the primary is replayable.
+    if (logicalSlice && db.prepare(
+      'SELECT 1 FROM pain_events WHERE session_id = ? AND julianday(created_at) < julianday(?) LIMIT 1',
+    ).get(sample.sessionId, sample.createdAt) && !sessionAnalysis.problems.some(p => p.code === 'SOURCE_GAP')) {
+      problems.push(makeProblem('SOURCE_GAP', `session:${sample.sessionId}`, [`pain:${sample.painId}`],
+        'This logical slice stops at an earlier pain in the same session.',
+        'Export this trigger with its own time-point prefix before replay.'));
+    }
     problems.push(...sessionAnalysis.problems);
 
     const expectationAnalysis = analyzeExpectations(sample, expectations);
@@ -3890,6 +3920,33 @@ function main() {
 
     if (facts) {
       problems.push(...analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHashCache));
+    }
+
+    // The runner needs both databases. A digest alone cannot prove that
+    // mutable rows still represent the state visible at the decision point.
+    if (logicalSlice && !redaction.redacted && !snapshotIntegrityFailed
+      && !problems.some(p => BASE_BLOCKING_CODES.has(p.code) || p.code === 'INGRESS_HOST_UNRESOLVABLE')) {
+      const state = snapshotManifest.components.stateDb;
+      if (state.status !== 'CAPTURED') {
+        problems.push(makeProblem('SOURCE_GAP', 'snapshot:state.db', [`pain:${sample.painId}`],
+          'State snapshot is missing.', 'Capture state and trajectory for the same trigger.'));
+      } else {
+        const source = path.join(snapshotDir, state.path);
+        const root = mkdtempSync(path.join(tmpdir(), 'pd-lab-state-check-'));
+        try {
+          if (existsSync(source + '-wal')) throw new Error('unbound state WAL');
+          buildTimePointDatabase({ source, target: path.join(root, 'state.db'),
+            cutoff: sample.createdAt, eventSession: sample.sessionId });
+        } catch (error) {
+          const refused = error?.code === 'TIME_POINT_ISOLATION_IMPOSSIBLE';
+          problems.push(makeProblem('SOURCE_GAP', 'snapshot:state.db', [`pain:${sample.painId}`],
+            refused ? 'TIME_POINT_ISOLATION_IMPOSSIBLE: state cannot be projected to the trigger.'
+              : 'State projection could not be verified.',
+            'Use a verified contemporaneous state capture. Never substitute current task or run values.'));
+        } finally {
+          rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
     }
 
     const classification = classifySample(
@@ -3924,7 +3981,7 @@ function main() {
       authorizationStatus: authorizationAnalysis.status,
       sessionStartExplanation: facts !== null ? startExplanation : 'NOT_APPLICABLE',
       prefixCompleteness: facts !== null ? prefixCompleteness : 'UNKNOWN',
-      prefixCompletenessReason: facts !== null ? prefixCompletenessReasonFor(prefixCompleteness, prefixMissingReferences) : null,
+      prefixCompletenessReason: facts !== null ? prefixCompletenessReasonFor(prefixCompleteness, prefixMissingReferences, logicalSlice) : null,
       prefixMissingReferenceCount: facts !== null ? prefixMissingReferences.reduce((sum, m) => sum + m.count, 0) : 0,
       expectationBasis: expectationAnalysis.basis,
       expectationDependsOnToolOutput: expectationAnalysis.dependsOnToolOutput,

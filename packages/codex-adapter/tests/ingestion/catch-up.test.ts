@@ -86,6 +86,16 @@ function appendGrowthRecord(): void {
   fs.appendFileSync(transcriptPath, `${appended}\n`);
 }
 
+it('recovers a live root prompt when Stop never created the first checkpoint', async () => {
+  const env = {CODEX_HOME:codexHome};
+  const raw = {...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE'};
+  expect(ingestCodexConversation(raw,'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toBeNull();
+  const result=await catchUpCodexIngestion({workspaceDir,env});
+  expect(result,JSON.stringify(result)).toMatchObject({status:'ok',rollouts:[{rolloutIdentity:ROLLOUT_UUID}]});
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
+});
+
 describe('locateCodexTranscriptByRolloutIdentity', () => {
   it('resolves the exact rollout uuid under a dated sessions tree', () => {
     const result = locateCodexTranscriptByRolloutIdentity(codexHome, ROLLOUT_UUID);

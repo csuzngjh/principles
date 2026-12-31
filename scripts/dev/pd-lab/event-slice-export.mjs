@@ -259,6 +259,46 @@ export function pruneRevokedOrExpiredVersions(outRoot, revocationsPath, now = ne
 
 // The source of native messages is the transcript projection, never the
 // OpenClaw turn tables. Only export the prefix through the first correction.
+// Recovery preserves the original transcript timestamp. Its write time
+// determines when PD could actually use that row in a diagnosis.
+function recoveryVisibility(workspaceDir, cutoffs, warnings) {
+  const file = path.join(workspaceDir, '.state', 'recovery_actions.jsonl');
+  const late = new Map();
+  if (!fs.existsSync(file)) {
+    warnings.push('recovery_history_unavailable');
+    return late;
+  }
+  const invalid = () => structuredError('invalid_recovery_witness', 'Verify recovery audit identities and timestamps before exporting.');
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { throw invalid(); }
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw invalid();
+    if (row.action !== 'pain_evidence_recovery_backfill') continue;
+    const cutoff = cutoffs.get(row.sessionId);
+    if (!cutoff || ['user_turn_already_present', 'assistant_turn_already_present'].includes(row.kind)) continue;
+    if (row.source !== 'openclaw_transcript' || !Number.isSafeInteger(row.rowId) || row.rowId <= 0
+      || !['user_turn_inserted', 'assistant_turn_inserted', 'user_turn_filled'].includes(row.kind)
+      || ![row.timestamp, row.recoveredAt].every(t => typeof t === 'string' && Number.isFinite(Date.parse(t)))) throw invalid();
+    if (Date.parse(row.recoveredAt) <= Date.parse(cutoff)) continue;
+    const key = [row.kind === 'assistant_turn_inserted' ? 'assistant' : 'user', row.rowId].join(':');
+    if (late.has(key)) throw invalid();
+    late.set(key, row);
+  }
+  return late;
+}
+
+function visibleAtCapture(late, kind, row, warnings) {
+  const witness = late.get(`${kind}:${row.id}`);
+  if (!witness) return true;
+  if (witness.sessionId !== row.session_id || witness.kind === 'user_turn_filled'
+    || Date.parse(witness.timestamp) !== Date.parse(row.created_at)) {
+    throw structuredError('recovery_identity_unproven', 'Verify the original recovery row or capture a pre-recovery snapshot.');
+  }
+  if (!warnings.includes('post_trigger_recovery_excluded')) warnings.push('post_trigger_recovery_excluded');
+  return false;
+}
+
 function nativePrefix(db, pains, sid, tools, cutoff) {
   const primary = pains.find(p => p.created_at === cutoff);
   const gap = reason => {
@@ -480,6 +520,7 @@ export function exportEventSlice(params) {
     // Keep all trajectory reads, including the handoff, on this WAL snapshot.
     trajDb.exec('BEGIN');
     const painEvents = trajDb.prepare('SELECT * FROM pain_events ORDER BY id ASC').all();
+    painEvents.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
     const allOpportunities = trajDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='observation_opportunities'").get()
       ? trajDb.prepare('SELECT * FROM observation_opportunities ORDER BY pre_received_at ASC, opportunity_id ASC').all()
       : [];
@@ -513,22 +554,43 @@ export function exportEventSlice(params) {
       if (!prev || Date.parse(boundary) < Date.parse(prev)) controlCutoffs.set(sid, boundary);
     }
 
+    // Pain and control sessions are disjoint; bind both to their first event.
+    const sessionCutoffs = new Map([...controlCutoffs, ...painCutoffs]);
     const includedSessions = new Set([...painSessionIds, ...selectedControls.map((o) => o.host_session_id).filter(Boolean)]);
     const sessions = includedSessions.size > 0
       ? trajDb.prepare(`SELECT * FROM sessions WHERE session_id IN (${[...includedSessions].map(() => '?').join(',')}) ORDER BY session_id ASC`).all(...includedSessions)
       : [];
 
+    // Bind the original session metadata for immutable version conflict
+    // detection without exposing later timestamps as replay input.
+    const sourceSessionDigest = sha256Tag(canonicalJson(sessions.map(s => [s.session_id, s.started_at, s.updated_at])));
+    // sessions in a logical slice contains only identity and the two
+    // boundary timestamps. The primary pain itself is a visible event.
+    // Never project arbitrary mutable session payloads this way.
+    for (const session of sessions) {
+      const cutoff = sessionCutoffs.get(session.session_id);
+      if (cutoff && Date.parse(session.started_at) <= Date.parse(cutoff)
+        && Date.parse(session.updated_at) > Date.parse(cutoff)) {
+        session.updated_at = cutoff;
+        warnings.push(painCutoffs.has(session.session_id)
+          ? 'session_end_projected_to_primary_pain' : 'session_end_projected_to_control_opportunity');
+      }
+    }
+
     const nativePrefixes = [];
+    const late = recoveryVisibility(workspaceDir, sessionCutoffs, warnings);
     const userTurns = [];
     const assistantTurns = [];
     const toolCalls = [];
     for (const sid of [...includedSessions].sort()) {
-      const cutoff = painCutoffs.get(sid) ?? controlCutoffs.get(sid) ?? null;
+      const cutoff = sessionCutoffs.get(sid) ?? null;
       const uRows = cutoff
         ? trajDb.prepare('SELECT * FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
+          .filter(row => visibleAtCapture(late, 'user', row, warnings))
         : trajDb.prepare('SELECT * FROM user_turns WHERE session_id = ? ORDER BY turn_index ASC, id ASC').all(sid);
       const aRows = cutoff
         ? trajDb.prepare('SELECT * FROM assistant_turns WHERE session_id = ? ORDER BY id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
+          .filter(row => visibleAtCapture(late, 'assistant', row, warnings))
         : trajDb.prepare('SELECT * FROM assistant_turns WHERE session_id = ? ORDER BY id ASC').all(sid);
       const tRows = cutoff
         ? trajDb.prepare('SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id ASC').all(sid).filter((r) => Date.parse(r.created_at) <= Date.parse(cutoff))
@@ -571,7 +633,7 @@ export function exportEventSlice(params) {
       });
     }
 
-    rows = { sessions, nativePrefixes, userTurns, assistantTurns, toolCalls, painEvents, opportunities, environmentSnapshotsSql, environmentSnapshots, controlStats: { totalCandidates: controlCandidates.length, selectedCount: selectedControls.length, rejectedCount: rejectedControls.length, seedVersion, controlRate } };
+    rows = { sourceSessionDigest, sessions, nativePrefixes, userTurns, assistantTurns, toolCalls, painEvents, opportunities, environmentSnapshotsSql, environmentSnapshots, controlStats: { totalCandidates: controlCandidates.length, selectedCount: selectedControls.length, rejectedCount: rejectedControls.length, seedVersion, controlRate } };
 
     // Export referenced blobs from .state/blobs/ for exported turns.
     const blobsDir = path.join(workspaceDir, '.state', 'blobs');
@@ -724,6 +786,7 @@ export function exportEventSlice(params) {
   // and never collides with an earlier immutable version directory.
   const contentDigest = sha256Tag(canonicalJson({
     nativePrefixes: rows.nativePrefixes,
+    sourceSessionDigest: rows.sourceSessionDigest,
     sessions: rows.sessions,
     userTurns: rows.userTurns,
     assistantTurns: rows.assistantTurns,

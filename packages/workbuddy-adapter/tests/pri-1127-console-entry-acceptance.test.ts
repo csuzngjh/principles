@@ -145,7 +145,8 @@ describe('PRI-1127 WorkBuddy product entry — one append positive + one off con
     const payload = fixturePayload('user-prompt-submit.json', {
       cwd: fixture.project,
       generation_id: GENERATION_ID,
-      prompt: 'Please verify delivery',
+      // Native lexical selection must match WB_SCOPE; WB_DELIVERY is the gap.
+      prompt: 'Please verify scope',
     });
     const stdin = JSON.stringify(payload);
     const service = {
