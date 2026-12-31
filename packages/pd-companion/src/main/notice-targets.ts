@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import { BINDING_REVISION_PATTERN, CONSOLE_AGGREGATION_PROTOCOL_VERSION, WORKSPACE_REF_PATTERN } from '@principles/install-layout';
 import { pageToOpen, type ConsoleOpenResult } from '../lib/launch-result.js';
 import { attentionKey, parseApprovalsResponse, parseRuleAttention, type RuleNotice, diffPendingApprovals } from '../lib/poller.js';
-import { isDigest, NOTIFIED_IDS_CAP, type NoticeBaseline } from '../lib/state-store.js';
+import { isDigest, NOTIFIED_IDS_CAP, type NoticeBaseline, type CompanionState } from '../lib/state-store.js';
 
 export interface NoticeTarget { key: string; workspaceKey: string; unreadable?: boolean; ref?: string; revision?: string }
 export interface NoticeReply { body?: unknown; ref?: string | null; revision?: string | null; refused?: boolean }
@@ -25,7 +25,7 @@ export function noticeTargets(launch: ConsoleOpenResult, health: unknown, catalo
   if (!verifiedInstance(launch, health)) return undefined;
   if (launch.scopeMode === 'single') {
     const workspaceKey = attentionKey(path.resolve(launch.workspaceDir));
-    return [{ key: attentionKey(JSON.stringify([launch.installationId, workspaceKey])), workspaceKey }];
+    return [{ key: `${launch.installationId}/single/${workspaceKey}`, workspaceKey }];
   }
   const value = data(catalog);
   const instance = data(health)?.instance;
@@ -41,7 +41,7 @@ export function noticeTargets(launch: ConsoleOpenResult, health: unknown, catalo
     if (launch.workspaceRef && launch.workspaceRef !== row.workspaceRef) continue;
     if (typeof row.bindingRevision !== 'string' || !BINDING_REVISION_PATTERN.test(row.bindingRevision)) return undefined;
     if (launch.workspaceRef && launch.bindingRevision !== row.bindingRevision) continue;
-    targets.push({ key: attentionKey(JSON.stringify([launch.installationId, row.workspaceRef, row.bindingRevision])),
+    targets.push({ key: `${launch.installationId}/${row.workspaceRef}/${row.bindingRevision}`,
       workspaceKey: isDigest(row.ruleWorkspaceKey) ? row.ruleWorkspaceKey : '', unreadable: !row.readable || row.conflict, ref: row.workspaceRef, revision: row.bindingRevision });
   }
   return targets;
@@ -69,8 +69,13 @@ export type ScopedNotice =
   | { target: NoticeTarget; kind: 'approval'; ids: string[]; count: number; countOnly: boolean }
   | { target: NoticeTarget; kind: 'rule'; rule: RuleNotice };
 
-export function applyReadings(previous: Record<string, NoticeBaseline>, readings: TargetReading[]) {
-  const next: Record<string, NoticeBaseline> = {};
+export function applyReadings(previous: Record<string, NoticeBaseline>, readings: TargetReading[], catalogScope?: Pick<ConsoleOpenResult, 'scopeMode' | 'installationId' | 'workspaceRef'>) {
+  const next: Record<string, NoticeBaseline> = { ...previous };
+  if (catalogScope?.scopeMode === 'aggregate' && catalogScope.installationId) {
+    const allowed = new Set(readings.map(row => row.target.key));
+    const scope = catalogScope.installationId + '/' + (catalogScope.workspaceRef ? catalogScope.workspaceRef + '/' : 'ws_');
+    for (const key of Object.keys(next)) if (key.startsWith(scope) && !allowed.has(key)) delete next[key];
+  }
   const fresh: ScopedNotice[] = [];
   const currentRules: ScopedNotice[] = [];
   let partialRules = false;
@@ -101,6 +106,17 @@ export function applyReadings(previous: Record<string, NoticeBaseline>, readings
   return { next, fresh, currentRules, partialRules };
 }
 
+// Only durable baselines may produce a system notification. A failed save is retryable.
+export function acceptReadings(state: CompanionState, readings: TargetReading[], scope: ConsoleOpenResult,
+  save: (state: CompanionState) => boolean) {
+  const {next, fresh, currentRules, partialRules} = applyReadings(state.noticeBaselines ?? {}, readings, scope);
+  if (JSON.stringify(next) === JSON.stringify(state.noticeBaselines))
+    return {state, fresh:[], currentRules, partialRules, failed:false};
+  const candidate = { ...state, noticeBaselines:next };
+  if (!save(candidate)) return {state, fresh:[], currentRules, partialRules, failed:true};
+  return {state:candidate, fresh, currentRules, partialRules, failed:false};
+}
+
 export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, active: () => boolean) {
   let busy = false;
   async function targets() {
@@ -111,7 +127,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
     return active() ? noticeTargets(launch, health.body, catalog?.body) : undefined;
   }
   return {
-    async poll(onResult: (items: TargetReading[]) => void, onHealth: (refused: boolean) => void, unavailable: () => void = () => {}) {
+    async poll(onResult: (items: TargetReading[], scope: ConsoleOpenResult) => void, onHealth: (refused: boolean) => void, unavailable: () => void = () => {}) {
       if (!active() || busy || launch.url !== `http://127.0.0.1:${launch.port}`) return;
       busy = true;
       try {
@@ -129,7 +145,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
         if (!active()) return;
         if (!last) { unavailable(); return; }
         const seen = new Map(results.map(result => [result.target.key, result]));
-        onResult(last.map(target => (!target.unreadable ? seen.get(target.key) : undefined) ?? { target, approvals: undefined, rules: undefined }));
+        onResult(last.map(target => (!target.unreadable ? seen.get(target.key) : undefined) ?? { target, approvals: undefined, rules: undefined }), launch);
       } finally { busy = false; }
     },
     async open(notice: ScopedNotice) {

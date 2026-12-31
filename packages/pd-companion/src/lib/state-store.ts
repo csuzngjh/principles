@@ -2,18 +2,10 @@
  * Companion persistent state (userData/companion-state.json).
  * Pure logic; fs persistence lives in the main layer.
  *
- * notifiedApprovalIds acts as both baseline and dedup store: ids present at
- * companion startup are recorded silently (no notification flood), and every
- * notified id is capped at NOTIFIED_IDS_CAP (FIFO) to bound file growth.
+ * Notification baselines belong to one verified installation and target binding.
  */
 
 export const NOTIFIED_IDS_CAP = 500;
-
-export interface RuleAttentionMark {
-  workspaceKey: string;
-  cursor: string;
-  eventKeys: string[];
-}
 
 export function isDigest(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -23,33 +15,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseAttentionMarks(raw: unknown): RuleAttentionMark[] {
-  const marks: RuleAttentionMark[] = [];
-  if (!Array.isArray(raw)) return marks;
-  const entries: unknown[] = raw;
-  for (const value of entries) {
-    if (!isRecord(value)) continue;
-    const { workspaceKey, cursor, eventKeys } = value;
-    if (isDigest(workspaceKey) && isDigest(cursor) && Array.isArray(eventKeys)
-      && eventKeys.length <= NOTIFIED_IDS_CAP && eventKeys.every(isDigest)) {
-      marks.push({ workspaceKey, cursor, eventKeys });
-    }
-  }
-  return marks.slice(-NOTIFIED_IDS_CAP);
-}
-
 export interface CompanionState {
   noticeBaselines?: Record<string, NoticeBaseline>;
   ruleNotifications?: boolean;
-  ruleAttention?: RuleAttentionMark[];
-  notifiedApprovalIds: string[];
   notifiedUpdateVersions: string[];
   firstRunNoticeShown: boolean;
   workspaceOverride?: string;
 }
 
 export function defaultCompanionState(): CompanionState {
-  return { notifiedApprovalIds: [], notifiedUpdateVersions: [], firstRunNoticeShown: false };
+  return { notifiedUpdateVersions: [], firstRunNoticeShown: false };
 }
 
 function toStringArray(value: unknown): string[] {
@@ -66,9 +41,6 @@ export function parseCompanionState(raw: unknown): CompanionState {
   if (record.ruleNotifications === true) state.ruleNotifications = true;
   const baselines = parseNoticeBaselines(record.noticeBaselines);
   if (baselines) state.noticeBaselines = baselines;
-  const marks = parseAttentionMarks(record.ruleAttention);
-  if (marks.length) state.ruleAttention = marks;
-  state.notifiedApprovalIds = toStringArray(record.notifiedApprovalIds).slice(-NOTIFIED_IDS_CAP);
   state.notifiedUpdateVersions = toStringArray(record.notifiedUpdateVersions);
   if (record.firstRunNoticeShown === true) {
     state.firstRunNoticeShown = true;
@@ -80,20 +52,6 @@ export function parseCompanionState(raw: unknown): CompanionState {
   // A legacy `encryptedConsoleToken` (removed Console credential) is ignored
   // here and disappears from disk on the next save.
   return state;
-}
-
-/** Record approval ids as notified; dedupes and enforces the FIFO cap. */
-export function markApprovalsNotified(state: CompanionState, ids: string[]): CompanionState {
-  if (ids.length === 0) return state;
-  const seen = new Set(state.notifiedApprovalIds);
-  const merged = [...state.notifiedApprovalIds];
-  for (const id of ids) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      merged.push(id);
-    }
-  }
-  return { ...state, notifiedApprovalIds: merged.slice(-NOTIFIED_IDS_CAP) };
 }
 
 /** Record an update version as notified (idempotent). */
@@ -111,7 +69,7 @@ function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | un
   if (!isRecord(raw)) return undefined;
   const entries: Record<string, NoticeBaseline> = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (!isDigest(key) || !isRecord(value)) continue;
+    if (!/^inst_[a-f0-9]{24}\/(?:ws_[a-f0-9]{24}\/bind_[a-f0-9]{24}|single\/[a-f0-9]{64})$/.test(key) || !isRecord(value)) continue;
     const next: NoticeBaseline = {};
     const approvals = value.approvals;
     if (isRecord(approvals) && typeof approvals.count === 'number' && Number.isSafeInteger(approvals.count) && approvals.count >= 0) {

@@ -10,7 +10,7 @@
  */
 
 import { rulePopup } from './rule-attention.js';
-import { applyReadings, bindNoticePolling, type ScopedNotice, type NoticeReply } from './notice-targets.js';
+import { acceptReadings, bindNoticePolling, type ScopedNotice, type NoticeReply } from './notice-targets.js';
 import { createFeedbackDraftWindow, sendFeedbackPrivate } from './feedback-draft-window.js';
 import type { LocalDraftScopeReader } from '../lib/local-feedback-draft.js';
 import { app, BrowserWindow, Menu, Notification, Tray, nativeImage } from 'electron';
@@ -138,10 +138,12 @@ function loadState(): void {
   }
 }
 
-function saveState(): boolean {
+function saveState(candidate: CompanionState = state): boolean {
   try {
     fs.mkdirSync(path.dirname(stateFilePath), { recursive: true });
-    fs.writeFileSync(stateFilePath, JSON.stringify(state, null, 2), 'utf8');
+    const pending = stateFilePath + '.new';
+    fs.writeFileSync(pending, JSON.stringify(candidate, null, 2), 'utf8');
+    fs.renameSync(pending, stateFilePath);
     return true;
   } catch (err) {
     log('state_save_failed', { message: err instanceof Error ? err.message : String(err) });
@@ -748,16 +750,13 @@ async function pollTick(binding: NonNullable<typeof ruleBinding>): Promise<void>
   if (binding !== ruleBinding) return;
   // Release monitoring and transport liveness do not depend on a business snapshot.
   watchInstalledRelease();
-  await binding.poll(items => {
-    const result = applyReadings(state.noticeBaselines ?? {}, items);
+  await binding.poll((items, scope) => {
+    const result = acceptReadings(state, items, scope, saveState);
+    state = result.state;
     ruleNotices = result.currentRules;
     rulesPartial = result.partialRules;
     rebuildTrayMenu();
-    if (JSON.stringify(result.next) === JSON.stringify(state.noticeBaselines)) return;
-    const previous = state;
-    state = { ...state, noticeBaselines: result.next };
-    if (!saveState()) {
-      state = previous;
+    if (result.failed) {
       log('notice_baseline_not_saved', { mayRepeat: true });
       return;
     }

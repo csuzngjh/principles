@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { attentionKey } from '../../src/lib/poller.js';
-import { parseCompanionState } from '../../src/lib/state-store.js';
+import { defaultCompanionState, parseCompanionState } from '../../src/lib/state-store.js';
 import { tryParseConsoleOpenOutput } from '../../src/lib/launch-result.js';
-import { applyReadings, bindNoticePolling, noticeTargets, type NoticeRead, type TargetReading } from '../../src/main/notice-targets.js';
+import { acceptReadings, applyReadings, bindNoticePolling, noticeTargets, type NoticeRead, type TargetReading } from '../../src/main/notice-targets.js';
 
 const ref = (n: number) => 'ws_' + String(n).repeat(24);
 const rev = (n: number) => 'bind_' + String(n).repeat(24);
@@ -64,4 +64,48 @@ it('verifies the instance and returned binding, rechecks current identity on a c
   validEcho=false; await binding.poll(items=>{ result=items; },()=>{});
   expect(result.every(r=>!r.approvals && !r.rules)).toBe(true);
   live=false; expect(await binding.open(note)).toBeUndefined();
+});
+
+it('a target-specific launch does not retire the other workspace baseline; a verified catalog removal does', () => {
+  const both = rows(['same'],['same']);
+  const first = applyReadings({},both,launch);
+  const one = applyReadings(first.next,both.slice(0,1),{...launch,workspaceRef:ref(1)});
+  expect(one.next).toEqual(first.next);
+  expect(applyReadings(one.next,rows(['same'],['same','second']),launch).fresh).toMatchObject([{target:{ref:ref(2)},ids:['second']}]);
+  const removed = applyReadings(first.next,both.slice(0,1),launch);
+  expect(Object.keys(removed.next)).toEqual([both[0]!.target.key]);
+  expect(applyReadings(removed.next,both,launch).fresh).toEqual([]);
+});
+
+it('never sends or advances on failed persistence; retries exactly the unread item after storage recovers', () => {
+  const baseline=acceptReadings(defaultCompanionState(),rows([],[]),launch,()=>true);
+  const lost=acceptReadings(baseline.state,rows(['unsaved'],[]),launch,()=>false);
+  expect(lost.failed).toBe(true); expect(lost.fresh).toEqual([]); expect(lost.state).toBe(baseline.state);
+  const retry=acceptReadings(lost.state,rows(['unsaved'],[]),launch,()=>true);
+  expect(retry.fresh).toMatchObject([{kind:'approval',ids:['unsaved']}]);
+  const restored = parseCompanionState(JSON.parse(JSON.stringify(retry.state)));
+  expect(acceptReadings(restored,rows(['unsaved'],[]),launch,()=>true).fresh).toEqual([]);
+});
+
+it('only runs one batch and discards a delayed result after the same port serves a replacement instance', async () => {
+  let release: (()=>void) | undefined;
+  const gate = new Promise<void>(resolve=>{release=resolve;});
+  let entered: (()=>void) | undefined;
+  const started = new Promise<void>(resolve=>{entered=resolve;});
+  let replaced=false;
+  let healthReads=0;
+  const read: NoticeRead = async(url,headers)=>{
+    if(url.endsWith('/health')) {
+      healthReads++;
+      return {body:replaced ? {success:true,data:{instance:{...health.data.instance,instanceId:'replacement'}}} : health};
+    }
+    if (url.endsWith('/targets')) return {body:catalog};
+    entered?.(); await gate;
+    return {body:{success:true,data:{total:0,items:[],stats:{pending:0}}},ref:headers?.['x-pd-workspace-ref'],revision:headers?.['x-pd-binding-revision']};
+  };
+  const binding=bindNoticePolling(launch,read,()=>true); let publishes=0, unavailable=0;
+  const run=()=>binding.poll(()=>{publishes++;},()=>{},()=>{unavailable++;});
+  const first=run(); await started; await run(); expect(healthReads).toBe(1);
+  replaced=true; release?.(); await first;
+  expect([publishes,unavailable]).toEqual([0,1]);
 });
