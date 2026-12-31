@@ -114,7 +114,7 @@ export function buildFailedRecoveryPatch(
  * been reset in the same immediate transaction.
  */
 export function recoverFailedDiagnosticianFamilyInConnection(
-  connection: SqliteConnection, parentTaskId: string, force: boolean,
+  connection: SqliteConnection, parentTaskId: string, force: boolean, allowRetryWait = false,
 ): FailedTaskRecoveryResult[] {
   const db = connection.getDb();
   type Row = { task_id: string; task_kind: string; input_ref: string | null;
@@ -123,7 +123,7 @@ export function recoverFailedDiagnosticianFamilyInConnection(
   return db.transaction(() => {
     const parent = read.get(parentTaskId) as Row | undefined;
     if (!parent || parent.task_kind !== 'diagnostician' ||
-        (parent.status !== 'failed' && parent.status !== 'retry_wait')) return [];
+        (parent.status !== 'failed' && !(allowRetryWait && parent.status === 'retry_wait'))) return [];
     const family = [parent];
     for (const kind of ['diag_rootcause', 'diag_distiller', 'diag_router']) {
       const child = read.get(`${kind}-${parentTaskId}`) as Row | undefined;
@@ -132,7 +132,7 @@ export function recoverFailedDiagnosticianFamilyInConnection(
       if (child.task_kind !== kind || child.input_ref !== parentTaskId) {
         throw new PDRuntimeError('lease_conflict', `Diagnosis stage ${child.task_id} is not bound to this parent`);
       }
-      if (child.status === 'leased' || child.status === 'needs_human_review' || child.status === 'cancelled') {
+      if (child.status === 'leased' || child.status === 'needs_human_review') {
         throw new PDRuntimeError('lease_conflict', `Diagnosis stage ${child.task_id} is ${child.status}; family not recovered`);
       }
       family.push(child);

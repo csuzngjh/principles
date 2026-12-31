@@ -1027,6 +1027,23 @@ describe('handleFailedTasksRoute', () => {
       expect(listRecoveryActions(workspaceDir, { taskId: id })).toEqual([]);
     });
 
+    it('does not fall through to single-row recovery if a diagnosis becomes failed after its first read', async () => {
+      const id = 'diagnosis_race';
+      await seedFailedFamily(id);
+      const parent = await stateManager.getTask(id);
+      if (!parent) throw new Error('fixture not seeded');
+      // Simulate the first read immediately before the running worker commits
+      // failure. Subsequent reads observe the actual durable failed row.
+      const spy = vi.spyOn(RuntimeStateManager.prototype, 'getTask').mockResolvedValueOnce({ ...parent, status: 'leased' });
+      try {
+        expect((await recoverFamilyViaRoute(id, true)).statusCode).toBe(409);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await stateManager.getTask(id)).toEqual(parent);
+      expect(await stateManager.getTask(`diag_router-${id}`)).toMatchObject({ status: 'failed', attemptCount: 3, maxAttempts: 3 });
+    });
+
     it('does not reopen a coincidentally named unrelated task', async () => {
       const id = 'diagnosis_mismatch';
       await seedTask({ taskId: id, taskKind: 'diagnostician', status: 'failed' });

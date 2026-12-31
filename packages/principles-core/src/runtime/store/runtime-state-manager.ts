@@ -964,9 +964,9 @@ export class RuntimeStateManager {
     return reopenDiagnosticianFamilyInConnection(this._connection, input);
   }
 
-  async recoverFailedDiagnosticianFamilyAtomic(parentTaskId: string, force: boolean): Promise<import('../recovery-sweep-service.js').FailedTaskRecoveryResult[]> {
+  async recoverFailedDiagnosticianFamilyAtomic(parentTaskId: string, force: boolean, allowRetryWait = false): Promise<import('../recovery-sweep-service.js').FailedTaskRecoveryResult[]> {
     this.assertInitialized();
-    return recoverFailedDiagnosticianFamilyInConnection(this._connection, parentTaskId, force);
+    return recoverFailedDiagnosticianFamilyInConnection(this._connection, parentTaskId, force, allowRetryWait);
   }
 
   /** SPEC §9.1 fair-share service cursor (same reconciliation_cursor authority, scoped). */

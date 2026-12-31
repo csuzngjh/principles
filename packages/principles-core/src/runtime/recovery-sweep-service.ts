@@ -466,7 +466,11 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
 
   async recoverFailedTask(taskId: string, force = false): Promise<FailedTaskRecoveryResult | null> {
     const task = await this.stateManager.getTask(taskId);
-    if (task?.taskKind === 'diagnostician' && task.status === 'failed') {
+    if (!task) return null;
+    if (task.taskKind === 'diagnostician') {
+      // Route by immutable task kind, not a status that may change on the next read.
+      // The family operation rechecks failed status under its write lock.
+      if (task.status !== 'failed') return null;
       const family = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force);
       const parent = family.find(member => member.taskId === taskId);
       return parent ? { ...parent, forceApplied: family.some(member => member.forceApplied) } : null;

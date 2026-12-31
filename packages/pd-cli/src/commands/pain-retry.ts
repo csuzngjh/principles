@@ -945,7 +945,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       task = await stateManager.getTask(taskId);
       console.error(`[PD] owner statement attached to ${taskId}; authorized recovery re-opened the diagnosis family atomically`);
     } else if (task && (task.status === 'failed' || task.status === 'retry_wait')) {
-      const family = await stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, true);
+      const family = await stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, true, true);
       recoveredTasks.push(...family.map(({ taskId: recoveredId, forceApplied }) => ({ taskId: recoveredId, forceApplied })));
     }
 
