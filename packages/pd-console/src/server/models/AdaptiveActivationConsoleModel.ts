@@ -16,6 +16,7 @@
  */
 import path from 'node:path';
 import {
+  readSharedDecisionModel, bindSharedDecisionModel, decisionServiceId,
   readAdaptiveInjectionRecords,
   readPromptActivationCandidates,
   resolveAdaptiveSelectionModel,
@@ -68,6 +69,7 @@ export interface AdaptiveEvidenceView {
 
 export interface AdaptiveActivationView {
   workspaceDir: string;
+  sharedModelState: 'unselected' | 'invalid' | 'selected';
   /**
    * PRI-1127: the ONE host this view is scoped to. Every switch, log read and
    * last-turn result below belongs to this host's existing flag — never to a
@@ -238,7 +240,8 @@ export class AdaptiveActivationConsoleModel {
   async getView(): Promise<AdaptiveActivationView> {
     const loaded = loadPdConfig(this.workspaceDir);
     const config = loaded.ok ? loaded.effective.config : loaded.defaults.config;
-    const section = config.adaptiveActivation;
+    const shared = readSharedDecisionModel();
+    const section = shared.state === 'invalid' ? undefined : bindSharedDecisionModel(config, shared).adaptiveActivation;
     const flags = config.features;
     const hostFlag = ADAPTIVE_ACTIVATION_HOST_FLAGS[this.hostKind];
     const hostEnabled = flags[hostFlag]?.enabled === true;
@@ -369,6 +372,24 @@ export class AdaptiveActivationConsoleModel {
       });
     }
 
+    // Explicitly adopting an existing custom service is different from picking
+    // a catalog model with the same name. Bind the button to the exact displayed
+    // endpoint/model/credential reference/routing identity so stale edits fail.
+    const local = config.adaptiveActivation;
+    if (local && !local.catalogProvider && local.endpoint && local.apiKeyEnv) {
+      availablePresets.unshift({
+        id: 'workspace:' + decisionServiceId(local), label: local.model + ' (' + local.endpoint + ')',
+        catalogProvider: null, model: local.model, endpoint: local.endpoint, apiKeyEnv: local.apiKeyEnv,
+        credentialReady: pdProviderCredentials.resolve(local.apiKeyEnv).value !== null
+      });
+    }
+    if (shared.state === 'selected') {
+      availablePresets.unshift({
+        id: 'shared:' + decisionServiceId(shared.service), label: shared.service.model,
+        catalogProvider: shared.service.catalogProvider ?? null, model: shared.service.model, endpoint, apiKeyEnv,
+        credentialReady: pdProviderCredentials.resolve(apiKeyEnv).value !== null
+      });
+    }
     const appendedPrinciple = lastRecord?.appendedActivationId
       ? candidates.principles.find((p) => p.activationId === lastRecord.appendedActivationId)
       : undefined;
@@ -381,6 +402,7 @@ export class AdaptiveActivationConsoleModel {
 
     return {
       workspaceDir: this.workspaceDir,
+      sharedModelState: shared.state,
       host: {
         kind: this.hostKind,
         flag: hostFlag,

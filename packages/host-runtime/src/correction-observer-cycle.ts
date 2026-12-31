@@ -73,6 +73,9 @@ export function resolveCorrectionObserver(workspaceDir: string, logger?: Correct
             maxTokens: observerConfig.maxTokens ?? undefined,
             baseUrl: observerConfig.baseUrl ?? undefined,
             workspace: workspaceDir,
+            runtimeProfileId: observerConfig.runtimeProfileId ?? undefined,
+            fallbackProfiles: observerConfig.fallbackProfiles,
+            onProfileFailover: (event) => logger?.info?.('[PD:CorrectionObserver] Runtime profile attempt: ' + JSON.stringify(event)),
         });
         return new CorrectionObserver({ runtimeAdapter: adapter }, { timeoutMs: observerConfig.timeoutMs ?? undefined });
     } catch {

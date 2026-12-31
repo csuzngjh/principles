@@ -19,8 +19,9 @@
  * the hook-level frozen-envelope tests.
  */
 import os from 'node:os';
+import fs from 'node:fs';
 import path from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ADAPTIVE_ACTIVATION_FLAG,
   resolveAdaptiveSelectionModel,
@@ -84,6 +85,9 @@ afterEach(() => {
   delete process.env[apiKeyEnv];
   vi.restoreAllMocks();
 });
+
+const isolatedCredentialRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-credential-isolation-'));
+afterAll(() => fs.rmSync(isolatedCredentialRoot, { recursive: true, force: true }));
 
 describe('createDecisionSelector — one Decisions request per turn', () => {
   it('sends exactly one POST and applies an in-time complete answer', async () => {
@@ -191,7 +195,7 @@ describe('configuration faults stay distinguishable from transport failure', () 
       configWith({endpoint, model, apiKeyEnv}),
       // Isolate the credentials-file fallback so a developer machine with
       // ~/.pd/credentials.yaml cannot turn this "missing" case into "ready".
-      {PD_EXPERIMENT_ROOT: path.join(os.tmpdir(), `pd-credential-isolation-${String(process.pid)}`)},
+      { PD_EXPERIMENT_ROOT: isolatedCredentialRoot },
     );
     expect(missingKey.ok).toBe(false);
     if (missingKey.ok) throw new Error('expected needs_setup');
@@ -221,7 +225,7 @@ describe('configuration faults stay distinguishable from transport failure', () 
   const credentialIsolationEnv = (): Record<string, string | undefined> => ({
     // Isolate the ~/.pd/credentials.yaml fallback (PRI-1213) so the catalog
     // resolution below is driven only by the env record passed in.
-    PD_EXPERIMENT_ROOT: path.join(os.tmpdir(), `pd-credential-isolation-${String(process.pid)}`),
+    PD_EXPERIMENT_ROOT: isolatedCredentialRoot,
   });
 
   it('resolves a catalog-mode section through the pi-ai catalog bridge', () => {

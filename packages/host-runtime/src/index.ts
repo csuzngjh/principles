@@ -119,6 +119,7 @@ export * from './signal-classifier.js';
 export * from './signal-rate-limiter.js';
 export * from './adaptive-selection.js';
 export * from './adaptive-priority-provider.js';
+export * from './shared-decision-model.js';
 // PRI-1196: background (async) Adaptive selection for the Codex host. Reuses
 // the same candidates/gate/protocol/revalidation/capacity primitives; the
 // first request goes out as Native and one directive may be appended later in

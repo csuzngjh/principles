@@ -260,6 +260,25 @@ describe('resolveRuntimeConfigForAgent (PRI-719 per-agent binding)', () => {
   const envWithBothKeys = (name: string) =>
     name === 'SCRIBE_KEY' || name === 'ARTIFICER_KEY' ? 'test-key' : undefined;
 
+  it('only resolves explicitly listed backup profiles for default-bound agents, including an unavailable primary key', () => {
+    const cfg = makeTwoAgentConfig();
+    cfg.internalAgents.defaultRuntime = 'scribe-profile';
+    cfg.internalAgents.fallbackRuntimeProfiles = ['artificer-profile'];
+    const sameDefaultAgents = ['signalCollector', 'diagnostician', 'correctionObserver', 'dreamer', 'philosopher', 'scribe', 'evaluator', 'rolloutReviewer', 'artificer'] as const;
+    for (const agentName of sameDefaultAgents) {
+      cfg.internalAgents.agents[agentName] = { enabled: true, runtimeProfile: 'scribe-profile' };
+    }
+    for (const agentName of sameDefaultAgents) {
+      const resolved = resolveRuntimeConfigForAgent(computeEffectivePdConfig(cfg), agentName, { getEnvVar: () => undefined });
+      expect(resolved, agentName).toMatchObject({ runtimeProfileId: 'scribe-profile',
+        fallbackProfiles: [{ runtimeProfileId: 'artificer-profile', model: 'artificer-model', apiKeyEnv: 'ARTIFICER_KEY' }] });
+    }
+    cfg.internalAgents.agents.artificer = { enabled: true, runtimeProfile: 'artificer-profile' };
+    const explicit = resolveRuntimeConfigForAgent(computeEffectivePdConfig(cfg), 'artificer', { getEnvVar: envWithBothKeys });
+    expect(explicit).toMatchObject({ runtimeProfileId: 'artificer-profile' });
+    expect(explicit).not.toHaveProperty('fallbackProfiles');
+  });
+
   it('two agents with different profiles resolve to their OWN provider/model', () => {
     const effective = computeEffectivePdConfig(makeTwoAgentConfig());
 

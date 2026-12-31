@@ -24,6 +24,7 @@ import {
   validateConfigCatalog,
   validateAgentBindingUpdate,
   validateDefaultRuntimeUpdate,
+  validateFallbackRuntimeProfilesUpdate,
   validateRuntimeProfileMutation,
   validateReadinessCheck,
   validateFeatureFlagUpdate,
@@ -103,6 +104,7 @@ import type {
   ConfigCatalogData,
   AgentBindingUpdateData,
   DefaultRuntimeUpdateData,
+  FallbackRuntimeProfilesUpdateData,
   RuntimeProfileMutationData,
   ReadinessCheckData,
   FeatureFlagUpdateData,
@@ -400,6 +402,14 @@ async function updateDefaultRuntime(defaultRuntime: string): Promise<ApiResponse
   );
 }
 
+async function updateFallbackRuntimeProfiles(fallbackRuntimeProfiles: string[]): Promise<ApiResponse<FallbackRuntimeProfilesUpdateData>> {
+  return request<FallbackRuntimeProfilesUpdateData>(
+    '/api/config/fallback-runtime-profiles',
+    { method: 'PATCH', body: JSON.stringify({ fallbackRuntimeProfiles }) },
+    validateFallbackRuntimeProfilesUpdate,
+  );
+}
+
 // ── Owner identity (ADR-0022 / PRI-578) ──────────────────────────────────────
 
 export async function fetchOwnerIdentity(): Promise<ApiResponse<OwnerIdentityViewData>> {
@@ -662,6 +672,8 @@ async function fetchAdaptiveActivation(host?: AdaptiveActivationHostData): Promi
  * never triggers a scoring request.
  */
 async function updateAdaptiveActivation(payload: {
+  sharedModelId?: string;
+  contextServiceId?: string;
   enabled?: boolean;
   service?: 'decisions-openrouter-respan';
   catalogProvider?: string;
@@ -1091,6 +1103,7 @@ export {
   fetchConfigCatalog,
   updateAgentBinding,
   updateDefaultRuntime,
+  updateFallbackRuntimeProfiles,
   createRuntimeProfile,
   updateRuntimeProfile,
   deleteRuntimeProfile,
@@ -1164,6 +1177,7 @@ export type {
   ConfigCatalogData,
   AgentBindingUpdateData,
   DefaultRuntimeUpdateData,
+  FallbackRuntimeProfilesUpdateData,
   RuntimeProfileMutationData,
   ReadinessCheckData,
   FeatureFlagUpdateData,

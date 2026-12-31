@@ -27,6 +27,7 @@ import type { OutputLanguage } from './language-directive.js';
 import { computeFeatureFlagsFromConfig, isFeatureEnabled } from './config/pd-config-feature-flags.js';
 import { resolveExecutionTiming } from './config/execution-timing.js';
 import { PDRuntimeError } from './error-categories.js';
+import { resolveProviderApiKey } from './config/pd-credentials.js';
 import { CandidateIntakeService, type CandidateIntakeServiceOptions, type ReuseRecommendationOutcome } from './candidate-intake-service.js';
 import { readReusablePrinciples } from './principle-reuse/reuse-retrieval.js';
 import { ReuseEvaluationError, ReuseEvaluationRunner } from './principle-reuse/reuse-evaluation-runner.js';
@@ -37,6 +38,7 @@ import { SqliteHistoryQuery } from './store/history/sqlite-history-query.js';
 import { SqliteTrajectoryLocator } from './store/trajectory/sqlite-trajectory-locator.js';
 import { SqliteSourceTraceLocator } from './store/trajectory/sqlite-source-trace-locator.js';
 import { PiAiRuntimeAdapter } from './adapter/pi-ai-runtime-adapter.js';
+import type { RuntimeFallbackProfile } from './adapter/profile-failover.js';
 import { isBuiltinPiAiProvider } from './adapter/pi-ai-catalog.js';
 import { storeEmitter } from './store/event-emitter.js';
 import type { TelemetryEvent } from '../telemetry-event.js';
@@ -157,6 +159,7 @@ export interface RuntimeConfig {
    * "which declared profile actually executed" without a second lookup.
    */
   runtimeProfileId?: string;
+  fallbackProfiles?: RuntimeFallbackProfile[];
 }
 
 export interface RuntimeConfigError {
@@ -271,11 +274,12 @@ function resolveRuntimeConfigForProfileImpl(args: {
   profileId: string;
   getEnvVar: (name: string) => string | undefined;
   subject: 'Agent' | 'Capability';
+  allowUnavailableCredential?: boolean;
 }): RuntimeConfigResult {
   const { profile, profileId, getEnvVar, subject } = args;
   // Check readiness (env vars, provider, etc.)
   const readiness = checkAgentRuntimeReadiness(profile, getEnvVar);
-  if (readiness.readiness !== 'ready') {
+  if (readiness.readiness !== 'ready' && !(readiness.readiness === 'not_ready' && args.allowUnavailableCredential === true && profile.type === 'pi-ai' && resolveProviderApiKey(profile.apiKeyEnv, { env: { [profile.apiKeyEnv]: getEnvVar(profile.apiKeyEnv) } }).error !== 'credentials_home_invalid')) {
     return {
       ok: false,
       reason: readiness.readiness,
@@ -341,7 +345,22 @@ export function resolveRuntimeConfigForAgent(
     };
   }
 
-  return resolveRuntimeConfigForProfileImpl({ profile: bindingResult.profile, profileId: bindingResult.profileId, getEnvVar, subject: 'Agent' });
+  // Only the default binding has the Owner-authorized global backup route.
+  // A specific per-agent override is never replaced by the global list.
+  const fallbackProfiles: RuntimeFallbackProfile[] = [];
+  if (bindingResult.source === 'default_runtime') {
+    for (const id of effectiveConfig.config.internalAgents.fallbackRuntimeProfiles ?? []) {
+      const profile = effectiveConfig.config.runtimeProfiles[id];
+      if (!profile || profile.type !== 'pi-ai' || !profile.provider || !profile.model || !profile.apiKeyEnv || id === bindingResult.profileId) continue;
+      const { provider, model, apiKeyEnv, baseUrl, timeoutMs, maxRetries, maxTokens, reasoning } = profile;
+      fallbackProfiles.push({ runtimeProfileId: id, provider, model, apiKeyEnv, baseUrl, timeoutMs, maxRetries, maxTokens, reasoning });
+    }
+  }
+  const resolved = resolveRuntimeConfigForProfileImpl({
+    profile: bindingResult.profile, profileId: bindingResult.profileId, getEnvVar, subject: 'Agent',
+    allowUnavailableCredential: fallbackProfiles.length > 0,
+  });
+  return !isRuntimeConfigError(resolved) && fallbackProfiles.length > 0 ? { ...resolved, fallbackProfiles } : resolved;
 }
 
 /**
@@ -978,6 +997,16 @@ async function constructBridge(
         workspace: opts.workspaceDir,
     ...(runtimeConfig.reasoning !== undefined ? { reasoning: runtimeConfig.reasoning } : {}),
     ...(runtimeConfig.systemPrompt ? { systemPrompt: runtimeConfig.systemPrompt } : {}),
+    ...(runtimeConfig.fallbackProfiles ? {
+      runtimeProfileId: runtimeConfig.runtimeProfileId,
+      fallbackProfiles: runtimeConfig.fallbackProfiles,
+      onProfileFailover: (event) => opts.telemetrySink?.emitTelemetry({
+        eventType: event.status === 'selected' ? 'runtime_invocation_succeeded' : 'runtime_invocation_failed',
+        traceId: event.taskId ?? 'diagnostician-runtime',
+        timestamp: new Date().toISOString(), sessionId: 'pd-runtime', agentId: event.runnerKind,
+        payload: { ...event, runtimeProfileFailover: true },
+      }),
+    } : {}),
   });
 
   // PRI-1292 Phase 2A: the diagnostician runner chain is assembled by the ONE
@@ -1225,9 +1254,11 @@ async function createPainSignalBridgeInner(
   // collaborators (workspace, runtime kind, the toggles below, the reuse
   // gate, automatic intake). The collaborator tokens extend it into the
   // full cache key (see "collaborator identity" next to the cache).
+  const bindingKey = createHash('sha256').update(JSON.stringify(runtimeConfig)).digest('hex');
   const slotKey = `${opts.workspaceDir}:${runtimeConfig.runtimeKind}:${fullPipelinePromptSeeds ? 'pfp' : 'nopfp'}:${reuseCacheKey}:${opts.autoIntakeEnabled === false ? 'noai' : 'ai'}`;
   const cacheKey = [
     slotKey,
+    bindingKey,
     collaboratorToken(opts.intentDocReader),
     collaboratorToken(opts.trajectoryTurnReader),
     collaboratorToken(opts.sourceMaterialAuthorization),

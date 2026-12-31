@@ -9,6 +9,7 @@
  * mapping. Explicitly supported host callbacks may score a current instruction
  * without a turn ID; that is advisory-only, not an admitted identity.
  */
+import { decisionSnapshotFor, bindSharedDecisionModel } from './shared-decision-model.js';
 import type { HostEvent } from '@principles/core/host';
 import { pdProviderCredentials, pdProviderCatalog, type ActivatedPrinciple, type PdConfig } from '@principles/core/runtime';
 import type {AdaptiveGapOptions} from './active-principle-prompt.js';
@@ -52,7 +53,7 @@ export interface AdaptiveActivationReadiness {
 }
 
 export type AdaptiveModelResolution =
-  | {readonly ok: true; readonly model: AdaptiveSelectionModel}
+  | { readonly ok: true; readonly model: AdaptiveSelectionModel; readonly sendPrincipleContext: boolean }
   | {
       readonly ok: false;
       readonly readiness: 'disabled' | 'needs_setup';
@@ -64,8 +65,8 @@ export type AdaptiveModelResolution =
  * Zero-config auto-discovery: when `.pd/config.yaml` omits `adaptiveActivation`,
  * check whether the user already has a saved credential (env or
  * `~/.pd/credentials.yaml`) for any builtin Decisions classifier provider.
- * Prefers OpenRouter `respan/span-01-lite:free` first, then falls back to the
- * first catalog classifier whose default credential is present. Purely local
+ * Prefers OpenRouter `respan/span-01-lite:free` where present, otherwise the first
+ * free classifier. A missing key does not change which model was selected. Purely local
  * (zero network I/O) and fail-closed when no credential exists.
  */
 function autoDiscoverAdaptiveSelectionModel(
@@ -77,22 +78,13 @@ function autoDiscoverAdaptiveSelectionModel(
   const preferred = classifiers.find(
     (entry) => entry.provider === 'openrouter' && entry.id === 'respan/span-01-lite:free',
   );
-  const ordered = preferred
-    ? [preferred, ...classifiers.filter((entry) => entry !== preferred)]
-    : classifiers;
-
-  for (const entry of ordered) {
-    const apiKeyEnv = pdProviderCatalog.classifierDefaultApiKeyEnv(entry.provider);
-    if (!apiKeyEnv) continue;
-    if (pdProviderCredentials.resolve(apiKeyEnv, { env }).value !== null) {
-      return {
-        endpoint: entry.endpoint,
-        model: entry.id,
-        apiKeyEnv,
-      };
-    }
-  }
-  return null;
+  // New workspaces may discover a single deterministic free default, never
+  // switch model/provider according to which credentials the host inherited.
+  const selected = preferred ?? classifiers.find(entry => entry.id.endsWith(':free'));
+  if (!selected) return null;
+  const apiKeyEnv = pdProviderCatalog.classifierDefaultApiKeyEnv(selected.provider);
+  if (!apiKeyEnv || pdProviderCredentials.resolve(apiKeyEnv, { env }).value === null) return null;
+  return { endpoint: selected.endpoint, model: selected.id, apiKeyEnv };
 }
 
 export function resolveAdaptiveSelectionModel(
@@ -112,11 +104,13 @@ export function resolveAdaptiveSelectionModel(
   // PRI-1182: the Adaptive path has its OWN endpoint + model + credential
   // reference. It no longer borrows a pi-ai runtime profile, because the
   // Decisions protocol is a single scoring endpoint, not a chat completion.
-  const section = config.adaptiveActivation;
+  const shared = decisionSnapshotFor(config, env);
+  if (shared.state === 'invalid') return { ok: false, readiness: 'needs_setup', reason: 'The shared decision model is invalid or unavailable', nextAction: 'Select the shared decision model again in Settings' };
+  const section = bindSharedDecisionModel(config, shared).adaptiveActivation;
   if (!section) {
     const discovered = autoDiscoverAdaptiveSelectionModel(env);
     if (discovered !== null) {
-      return { ok: true, model: discovered };
+      return { ok: true, model: discovered, sendPrincipleContext: false };
     }
     return {
       ok: false,
@@ -199,6 +193,7 @@ export function resolveAdaptiveSelectionModel(
   }
   return {
     ok: true,
+    sendPrincipleContext: section.sendPrincipleContext === true,
     model: {
       endpoint,
       model: section.model,
@@ -506,7 +501,7 @@ export function createAdaptivePriorityProviderForConfig(
   // false, and any invalid value rejected by the validator are ALL
   // unauthorized — fail-closed for every construction path (direct
   // construction and tests never pass the field, so they stay unauthorized).
-  const sendPrincipleContext = config.adaptiveActivation?.sendPrincipleContext === true;
+  const { sendPrincipleContext } = resolved;
   const provider = createAdaptivePriorityProvider({
     workspaceDir,
     model: resolved.model,
@@ -542,7 +537,7 @@ export function createAdaptivePriorityProviderForWorkspace(
   workspaceDir: string,
   options: CreateAdaptiveProviderFromConfigOptions = {},
 ): AdaptivePriorityProviderResolution {
-  const configResult = loadPdConfigForPlugin(workspaceDir);
+  const configResult = loadPdConfigForPlugin(workspaceDir, options.env);
   if (!configResult.ok) {
     return {
       ok: false,

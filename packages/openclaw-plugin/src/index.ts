@@ -31,6 +31,7 @@ export type { ConversationAccessCheckResult } from './core/config-health.js';
 export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
 import { beginAdaptiveTurn, clearAdaptiveTurn } from './hooks/adaptive-continuation.js';
 import { classifyAdaptivePromptInput, selectContextRelevantGap } from './hooks/adaptive-prompt-input.js';
+import { createWebchatAdaptiveIngress } from './hooks/webchat-adaptive-ingress.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
@@ -176,9 +177,10 @@ export function syncMcpBindingFromExplicitWorkspace(options: {
 export async function resolveOpenClawNativeGap(
   event: PluginHookBeforePromptBuildEvent,
   context: PluginHookAgentContext,
-  ...[hostEvent, candidates, gapOptions, api]: [
+  ...[hostEvent, candidates, gapOptions, api, recovered]: [
     ...Parameters<import('@principles/host-runtime').AdaptivePriorityProvider>,
     Parameters<typeof handleBeforePromptBuild>[1]['api'],
+    string?,
   ]
 ) {
   if (!api) return undefined;
@@ -194,7 +196,12 @@ export async function resolveOpenClawNativeGap(
     if (!sessionId?.trim() || !context.workspaceDir || !isUserInteractionTrigger(context.trigger)
       || isMinimalTrigger(context.trigger, sessionId)
       || readAdaptiveActivationConfig(api.pluginConfig, context.workspaceDir, Date.now())) return undefined;
-    const input = classifyAdaptivePromptInput(event, context);
+    const useWebchat = recovered !== undefined && !Object.hasOwn(event, 'currentUserMessage');
+    // A matched native WebChat inbound receipt is advisory input for this
+    // invocation only. It is NOT a new durable user-turn/association ID.
+    const input = classifyAdaptivePromptInput(useWebchat
+      ? { prompt: '', messages: [], currentUserMessage: recovered }
+      : event, context);
     const config = loadPdConfigForPlugin(context.workspaceDir);
     const key = JSON.stringify([context.workspaceDir, context.agentId, context.sessionKey, sessionId]);
     if (!config.ok || config.effective.config.features['host.openclaw.adaptive_activation']?.enabled !== true) {
@@ -234,7 +241,7 @@ export async function resolveOpenClawNativeGap(
       ...(task?.prior ? {previousUserTask: task.prior} : {}),
       onDiagnostic: (line) => {
         if (line.sends === 1 && line.validatedAt !== null) task?.validated();
-        api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} resume=${Boolean(task?.prior && line.sends)} principleContext=${line.principleContext ?? 'not_reached'}`);
+        api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} resume=${Boolean(task?.prior && line.sends)} principleContext=${line.principleContext ?? 'not_reached'} input=${useWebchat ? 'webchat_current_instruction' : input.kind}`);
       },
     });
     if (!adaptive.ok) {
@@ -493,6 +500,8 @@ const plugin = {
     // AA config identity fingerprint is derived from this, never from a
     // declared/static list.
     const hookRegistrations = createAdaptiveHookRegistrationRecorder(api);
+    const webchatIngress = createWebchatAdaptiveIngress();
+    const webchatInputs = new WeakMap<PluginHookAgentContext, string>();
 
     // Language fallback must match openclaw.plugin.json configSchema default
     // ("zh") — an 'en' fallback silently served English templates/prompts to
@@ -535,8 +544,11 @@ const plugin = {
         context,
         api as Parameters<typeof handleBeforePromptBuild>[1]['api'],
       ),
-      adaptiveGapProvider: (event, context, hostEvent, candidates, gapOptions) =>
-        resolveOpenClawNativeGap(event, context, hostEvent, candidates, gapOptions, api as Parameters<typeof handleBeforePromptBuild>[1]['api']),
+      adaptiveGapProvider: (event, context, hostEvent, candidates, gapOptions) => {
+        const recovered = webchatInputs.get(context);
+        webchatInputs.delete(context);
+        return resolveOpenClawNativeGap(event, context, hostEvent, candidates, gapOptions, api as Parameters<typeof handleBeforePromptBuild>[1]['api'], recovered);
+      },
       beforePromptBuild: async (event, context, activePrinciplePrompt, activeIntentPrompt) =>
         handleBeforePromptBuild(event, {
           ...context,
@@ -572,6 +584,15 @@ const plugin = {
       }),
     });
 
+    // Companion input for the same prompt-selection surface. Native WebChat
+    // emits its raw inbound receipt independently of prompt assembly.
+    hookRegistrations.register(
+      'hook:before_prompt_build',
+      'message_received',
+      guardHook('hook:before_prompt_build', api.logger, (event: unknown, ctx: unknown) => {
+        if (!isExplicitConversationAccessOptOut(getPluginEntry(api.config, api.id))) webchatIngress.observe(event, ctx);
+      }),
+    );
     // ── Hook: Prompt Building ──
     hookRegistrations.register(
       'hook:before_prompt_build',
@@ -646,8 +667,15 @@ const plugin = {
           }
 
           const hookContext = { ...ctx, workspaceDir };
+          // Consume even when Native already fits every candidate, so a late
+          // receipt or callback retry cannot independently request a decision.
+          const recovered = webchatIngress.take(ctx);
+          if (recovered !== undefined && !Object.hasOwn(event, 'currentUserMessage')
+              && !isExplicitConversationAccessOptOut(getPluginEntry(api.config, api.id))) {
+            webchatInputs.set(hookContext, recovered);
+          }
           // PRI-1137: single route — the shared runtime owns prompt selection.
-          const result = await sharedHostRuntime.dispatchBeforePromptBuild(event, hookContext);
+          const result = await sharedHostRuntime.dispatchBeforePromptBuild(event, hookContext).finally(() => webchatInputs.delete(hookContext));
           
           // Record success
           WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({

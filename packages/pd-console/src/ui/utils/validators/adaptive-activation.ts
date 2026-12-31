@@ -58,6 +58,7 @@ export interface AdaptiveInjectionRecordData {
 export type AdaptiveActivationHostData = 'codex' | 'workbuddy' | 'openclaw';
 
 export interface AdaptiveActivationViewData {
+  sharedModelState?: 'selected' | 'unselected' | 'invalid';
   workspaceDir: string;
   /**
    * PRI-1127: the selected host's real switch state. OPTIONAL on the wire so
@@ -306,6 +307,7 @@ export function validateAdaptiveActivationView(v: unknown): AdaptiveActivationVi
 
   return {
     workspaceDir: v.workspaceDir,
+    ...(v.sharedModelState === 'selected' || v.sharedModelState === 'unselected' || v.sharedModelState === 'invalid' ? { sharedModelState: v.sharedModelState } : {}),
     host,
     codex: { enabled: codex.enabled, serviceConfigured: codex.serviceConfigured, saved: codex.saved, timing: codex.timing },
     service: {

@@ -593,7 +593,14 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     // injection event can carry the Adaptive fact the Console reads. Absent
     // (flag off / Native) stays absent — no fabricated record.
     let adaptiveTurnFact: AdaptiveTurnFact | null = null;
-    const adaptive = event.kind === 'before_prompt_build' && flags['host.workbuddy.adaptive_activation']?.enabled === true
+    // WorkBuddy's UserPromptSubmit also carries internal continuations. Only
+    // the native, explicit current-Owner discriminator authorizes the remote
+    // decision task to see the raw instruction; other turns keep Native.
+    const adaptive = channelEventName === 'UserPromptSubmit'
+      && event.kind === 'before_prompt_build'
+      && isRecord(parsed)
+      && Object.getOwnPropertyDescriptor(parsed, 'is_internal_continuation')?.value === false
+      && flags['host.workbuddy.adaptive_activation']?.enabled === true
       ? createAdaptivePriorityProviderForConfig(config.effective.config, resolution.workspaceDir, {
           flag: 'host.workbuddy.adaptive_activation',
           // UserPromptSubmit supplies the raw instruction; generation_id is optional.

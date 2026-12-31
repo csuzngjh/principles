@@ -702,7 +702,7 @@ export async function handleBeforePromptBuild(
 
   // ──── STRUCTURE (Optimized for WebUI UX + Prompt Caching) ────
   // prependSystemContext: Owner-approved Runtime behavior directives only.
-  // appendSystemContext: INTENT.md reference only when intent_engineering is enabled.
+  // appendSystemContext: INTENT.md reference only when the document contains authored intent.
   // prependContext: retained as the host result contract; no legacy static blocks.
 
    
@@ -930,7 +930,7 @@ export async function handleBeforePromptBuild(
     logger?.warn?.(`[PD:Intent] INTENT injection failed, skipping: ${String(intentErr)}`);
   }
 
-  // Build appendSystemContext only for the explicit Intent Engineering surface.
+  // Build appendSystemContext only when authored intent is available.
   appendSystemContext = intentBlockContent
     ? assembleAppendSystemContext({ intentBlock: intentBlockContent })
     : '';

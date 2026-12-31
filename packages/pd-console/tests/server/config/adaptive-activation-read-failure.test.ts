@@ -12,7 +12,8 @@ import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { getDefaultPdConfig } from '@principles/core/runtime';
 
-vi.mock('@principles/host-runtime', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@principles/host-runtime')>(),
   readPromptActivationCandidates: vi.fn(async () => {
     throw new Error('EACCES: permission denied, open C:/secret/state.db');
   }),

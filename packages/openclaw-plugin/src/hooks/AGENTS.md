@@ -6,6 +6,7 @@ Hook handlers and helper modules for intercepting agent behavior at key moments:
 
 | Hook Event | File | What It Does |
 |------------|------|--------------|
+| `message_received` (WebChat only) | `webchat-adaptive-ingress.ts` | Companion to prompt selection: matches a bounded transient native inbound instruction; never uses transcript history |
 | `before_prompt_build` | `prompt.ts` | Prompt context assembly: the shared cross-host Runtime `ACTIVE BEHAVIOR DIRECTIVES` block and explicit Intent Engineering context |
 | `before_tool_call` | `gate.ts` | Security gate: trust stage checks, risk path blocking, bash security (Cyrillic de-obfuscation, command tokenization) |
 | `after_tool_call` | `pain.ts` | Pain detection: failure → pain score → Runtime V2 `PainSignalBridge` |
