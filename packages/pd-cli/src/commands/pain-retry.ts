@@ -553,6 +553,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       const maxRetries = opts.maxRetries ?? policyConfig?.maxRetries;
       const maxTokens = opts.maxTokens ?? policyConfig?.maxTokens;
       const effectiveTimeoutMs = opts.timeoutMs ?? policyConfig?.timeoutMs;
+      const fallbackProfiles = opts.provider !== undefined || opts.model !== undefined || opts.apiKeyEnv !== undefined || opts.baseUrl !== undefined ? undefined : policyConfig?.fallbackProfiles;
 
       // Validate required string fields: must be non-blank strings
       const missing: string[] = [];
@@ -605,7 +606,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       }
 
       const resolvedApiKey = pdProviderCredentials.resolve(validApiKeyEnv);
-      if (resolvedApiKey.value === null) {
+      if (resolvedApiKey.value === null && !fallbackProfiles?.length) {
         const detail =
           resolvedApiKey.error !== undefined ? ` (${resolvedApiKey.error})` : '';
         return refuseExit(opts, {
@@ -626,6 +627,8 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
         maxTokens,
         timeoutMs: effectiveTimeoutMs,
         workspace: workspaceDir,
+        runtimeProfileId: policyConfig?.runtimeProfileId, fallbackProfiles,
+        onProfileFailover: event => console.warn(JSON.stringify({ runtimeProfileAttempt: event })),
         // PRI-633: profile systemPrompt rides as the append layer (config-only;
         // no CLI flag — same sourcing as the other profile fields' fallback).
         ...(policyConfig?.systemPrompt ? { systemPrompt: policyConfig.systemPrompt } : {}),

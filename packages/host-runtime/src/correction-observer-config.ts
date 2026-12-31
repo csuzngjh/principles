@@ -1,5 +1,8 @@
 import {
   INTERNAL_AGENT_NAMES,
+  resolveRuntimeConfigForAgent,
+  isRuntimeConfigError,
+  type RuntimeConfig,
   type InternalAgentName,
 } from '@principles/core/runtime';
 import {
@@ -25,6 +28,7 @@ export interface ObserverConfigResult {
   /** PRI-788 G3: profile 的 maxTokens（思考型本地模型需要显式大 token 预算） */
   maxTokens: number | null;
   baseUrl: string | null;
+  fallbackProfiles?: RuntimeConfig['fallbackProfiles'];
   configErrors?: PluginConfigLoadResult['errors'];
 }
 
@@ -73,8 +77,10 @@ export function resolveObserverConfig(
     return { enabled: true, readiness: 'needs_setup', ...base(result), ...emptyRuntime(), runtimeProfileId, runtimeProfileType: profile.type, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `pi-ai profile '${runtimeProfileId}' missing apiKeyEnv`, nextAction: `Add apiKeyEnv to runtime profile '${runtimeProfileId}' in .pd/config.yaml` };
   }
   const apiKeyPresent = Object.hasOwn(process.env, apiKeyEnv) && Boolean(process.env[apiKeyEnv]);
-  if (!apiKeyPresent) {
+  const resolved = resolveRuntimeConfigForAgent(result.effective, observerAgentName, { getEnvVar: name => process.env[name] });
+  const fallbackProfiles = isRuntimeConfigError(resolved) ? undefined : resolved.fallbackProfiles;
+  if (!apiKeyPresent && !fallbackProfiles?.length) {
     return { enabled: true, readiness: 'needs_setup', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent: false, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `Environment variable '${apiKeyEnv}' is not set or empty`, nextAction: `Set the environment variable '${apiKeyEnv}' with a valid API key` };
   }
-  return { enabled: true, readiness: 'not_ready', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent: true, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `pi-ai profile configured with apiKeyEnv='${apiKeyEnv}' (key present); runtime availability unknown`, nextAction: 'Run pd runtime probe to verify end-to-end connectivity' };
+  return { enabled: true, readiness: 'not_ready', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent, ...(fallbackProfiles?.length ? { fallbackProfiles } : {}), provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `pi-ai profile configured with apiKeyEnv='${apiKeyEnv}' (${apiKeyPresent ? 'key present' : 'backup route configured'}); runtime availability unknown`, nextAction: 'Run pd runtime probe to verify end-to-end connectivity' };
 }

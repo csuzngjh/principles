@@ -273,7 +273,9 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
     }
 
     // PRI-431 Step 1d / PRI-1213: validate the key resolves (env then credentials file)
-    if (opts.validateApiKeyEnv && apiKeyEnv && pdProviderCredentials.resolve(apiKeyEnv).value === null) {
+    const fallbackProfiles = Object.values(opts.piAiOverrides ?? {}).some(value => value !== undefined)
+      ? undefined : configFields.fallbackProfiles;
+    if (opts.validateApiKeyEnv && apiKeyEnv && !fallbackProfiles?.length && pdProviderCredentials.resolve(apiKeyEnv).value === null) {
       throw new ConfigResolutionError(
         `No API key for '${apiKeyEnv}' in env or ~/.pd/credentials.yaml.`,
         'invalid-config',
@@ -299,6 +301,9 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
           baseUrl,
           workspace: opts.workspaceDir,
           totalBudgetMs: adapterTimeoutMs,
+          ...(fallbackProfiles?.length ? { maxTokens, maxRetries, reasoning: configFields.reasoning } : {}),
+          runtimeProfileId: configFields.runtimeProfileId, fallbackProfiles,
+          onProfileFailover: (event) => process.stderr.write(JSON.stringify({ runtimeProfileAttempt: event }) + '\n'),
           // PRI-633: profile systemPrompt rides as the append layer.
           ...(configFields.systemPrompt ? { systemPrompt: configFields.systemPrompt } : {}),
         },
@@ -316,6 +321,8 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
       apiKeyEnv: String(apiKeyEnv),
       maxRetries,
       maxTokens,
+      runtimeProfileId: configFields.runtimeProfileId, fallbackProfiles,
+      onProfileFailover: (event) => process.stderr.write(JSON.stringify({ runtimeProfileAttempt: event }) + '\n'),
       timeoutMs: adapterTimeoutMs,
       baseUrl,
       workspace: opts.workspaceDir,

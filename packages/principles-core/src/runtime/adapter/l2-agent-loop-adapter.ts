@@ -42,6 +42,7 @@ import type { Api, SimpleStreamOptions, FetchFunction } from '@earendil-works/pi
 import type { StoreEventEmitter } from '../store/event-emitter.js';
 import { storeEmitter } from '../store/event-emitter.js';
 import { PDRuntimeError } from '../error-categories.js';
+import { providerQuotaRefusal, runConfiguredProfileFailover, transportAvailability, type RuntimeFallbackProfile, type ProfileFailoverEvent, type ProfileAvailabilityFailure } from './profile-failover.js';
 import { extractJsonObject } from './json-extractor.js';
 import { safeStringifyPreview } from './output-repair-contract.js';
 import { getPiAiFetchForApi } from './pi-ai-http-transport.js';
@@ -69,6 +70,9 @@ import {
 
 /** Configuration for L2AgentLoopAdapter. */
 export interface L2AgentLoopAdapterConfig {
+  runtimeProfileId?: string;
+  fallbackProfiles?: readonly RuntimeFallbackProfile[];
+  onProfileFailover?: (event: ProfileFailoverEvent) => void;
   /** Provider id (e.g. 'openai', 'anthropic'). */
   provider: string;
   /** Model id. */
@@ -81,6 +85,9 @@ export interface L2AgentLoopAdapterConfig {
   workspace?: string;
   /** Optional event emitter; defaults to the shared singleton. */
   eventEmitter?: StoreEventEmitter;
+  maxTokens?: number;
+  maxRetries?: number;
+  reasoning?: RuntimeFallbackProfile['reasoning'];
   /** Max agent-loop turns before forced stop (default 5). */
   maxTurns?: number;
   /** Total wall-clock budget for the whole loop in ms (default 300_000). */
@@ -252,7 +259,7 @@ const DEFAULT_MAX_EMPTY_RETRIES = 2;
 type L2AttemptResult =
   | { status: 'ok'; output: unknown; usedTextFallback: boolean }
   | { status: 'empty' }
-  | { status: 'error'; reason: string; timedOut: boolean; cancelled?: boolean };
+  | { status: 'error'; reason: string; timedOut: boolean; cancelled?: boolean; availability?: ProfileAvailabilityFailure; quotaRefusal?: boolean };
 /**
  * Maximum number of completed run records retained in memory. The runs Map is bounded to
  * prevent unbounded growth in long-running services (e.g. the auto-consumer wakes every 120s).
@@ -310,7 +317,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
   private readonly runs = new Map<string, L2RunState>();
   private readonly abortControllers = new Map<string, AbortController>();
 
-  constructor(config: L2AgentLoopAdapterConfig, deps: L2AgentLoopAdapterDeps) {
+  constructor(config: L2AgentLoopAdapterConfig, deps: L2AgentLoopAdapterDeps, private readonly profileFailoverAttempt = false) {
     this.config = config;
     this.deps = deps;
     this.eventEmitter = config.eventEmitter ?? storeEmitter;
@@ -364,6 +371,31 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
   }
 
   async startRun(input: StartRunInput): Promise<RunHandle> {
+    const { fallbackProfiles, fetch } = this.config;
+    if (!fallbackProfiles?.length || fetch) return this.startRunSingle(input);
+    return runConfiguredProfileFailover({
+      input, primary: this.config, backups: fallbackProfiles,
+      timeoutMs: Math.min(input.timeoutMs ?? Infinity, this.config.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS),
+      observe: this.config.onProfileFailover,
+      invoke: async (backup, totalBudgetMs) => {
+        const child = new L2AgentLoopAdapter({
+          ...this.config, ...(backup ? {
+            ...backup, baseUrl: backup.baseUrl, maxRetries: backup.maxRetries, reasoning: backup.reasoning,
+            maxTokens: this.config.maxTokens === undefined ? backup.maxTokens
+              : Math.min(this.config.maxTokens, backup.maxTokens ?? this.config.maxTokens),
+          } : {}),
+          totalBudgetMs, fallbackProfiles: undefined, onProfileFailover: undefined,
+        }, this.deps, true);
+        const handle = await child.startRunSingle({ ...input, timeoutMs: totalBudgetMs });
+        const state = child.runs.get(handle.runId);
+        if (state) this.runs.set(handle.runId, state);
+        this.evictOldRuns();
+        return handle;
+      },
+    });
+  }
+
+  private async startRunSingle(input: StartRunInput): Promise<RunHandle> {
     const runId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
     const resolvedApiKey = resolveProviderApiKey(this.config.apiKeyEnv);
@@ -371,7 +403,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     if (!apiKey) {
       const detail = resolvedApiKey.error !== undefined ? ` (${resolvedApiKey.error})` : '';
       throw new PDRuntimeError(
-        'runtime_unavailable',
+        this.profileFailoverAttempt && resolvedApiKey.error === 'credentials_home_invalid' ? 'input_invalid' : 'runtime_unavailable',
         `API key not found for ${this.config.apiKeyEnv} in env or ~/.pd/credentials.yaml${detail}`,
       );
     }
@@ -459,6 +491,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     const toolDurationsMs: Record<string, number> = {};
     let totalRetryCount = 0;
     let totalTurnCount = 0;
+    let modelResponseObserved = false;
+    const profileDeadline = performance.now() + totalBudgetMs;
 
     const emitLoopStarted = (): void => {
       this.eventEmitter.emitTelemetry({
@@ -519,6 +553,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         // PRI-966 G2 P2: per-request output budget for every loop turn.
         ...(perRequestMaxTokens !== undefined ? { maxTokens: perRequestMaxTokens } : {}),
         apiKey,
+        ...(this.config.maxRetries !== undefined ? { maxRetries: this.config.maxRetries } : {}),
+        ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
         convertToLlm: (msgs: AgentMessage[]): Message[] => msgs.map((m): Message => {
           if (m.role === 'user' || m.role === 'assistant' || m.role === 'toolResult' || m.role === 'system') {
             return m;
@@ -550,12 +586,14 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         },
         finishTurn: (turn) => {
           if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') {
+            if (turn.message.content?.some(block => block.type === 'toolCall' || block.type === 'text' && !!block.text || block.type === 'thinking' && !!block.thinking)) modelResponseObserved = true;
             attemptState.hardStop = {
               stopReason: turn.message.stopReason,
               errorMessage: turn.message.errorMessage,
             };
             return undefined;
           }
+          modelResponseObserved = true;
           turnCount += 1;
           if (outputCapture.output !== null || turnCount >= maxTurns) {
             return { action: 'end' };
@@ -598,6 +636,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         return {
           status: 'error',
           reason,
+          availability: transportAvailability(reason),
+          quotaRefusal: providerQuotaRefusal(reason),
           timedOut: budgetTimedOut,
           ...(ownerCancelled() ? { cancelled: true } : {}),
         };
@@ -616,6 +656,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         return {
           status: 'error',
           reason: detail ? `L2 turn ended with ${stopReason}: ${detail}` : `L2 turn ended with ${stopReason}`,
+          availability: transportAvailability(detail ?? ''),
+          quotaRefusal: providerQuotaRefusal(detail ?? ''),
           timedOut: budgetTimedOut,
           ...(ownerCancelled() ? { cancelled: true } : {}),
         };
@@ -634,7 +676,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     // Each retry uses fresh state (EP-05). Empty responses (no submit_output, no parseable
     // text) trigger a retry; the model API returns content=[] ~57% of the time on long prompts.
     let l2Result: L2AttemptResult | null = null;
-    let lastError: { reason: string; timedOut: boolean; cancelled?: boolean } | null = null;
+    let lastError: { reason: string; timedOut: boolean; cancelled?: boolean; availability?: ProfileAvailabilityFailure; quotaRefusal?: boolean } | null = null;
     const maxAttempts = 1 + maxEmptyRetries;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -659,6 +701,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         // Loop threw (timeout or execution error). Stop retrying — retrying a timeout wastes budget.
         lastError = {
           reason: l2Result.reason,
+          availability: l2Result.availability,
+          quotaRefusal: l2Result.quotaRefusal,
           timedOut: l2Result.timedOut,
           ...(l2Result.cancelled === true ? { cancelled: true } : {}),
         };
@@ -685,6 +729,14 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     const failureTimedOut = lastError ? lastError.timedOut : false;
     const failureCancelled = lastError?.cancelled === true;
 
+    if (this.profileFailoverAttempt && !failureCancelled && lastError?.quotaRefusal) {
+      throw new PDRuntimeError('input_invalid', 'Provider billing or account quota refused the request', { providerErrorClass: 'provider_quota' });
+    }
+    if (this.profileFailoverAttempt && !failureCancelled && !modelResponseObserved && (failureTimedOut || lastError?.availability)) {
+      const reason = failureTimedOut ? 'timeout' : lastError?.availability;
+      throw new PDRuntimeError(reason === 'timeout' ? 'timeout' : reason === 'rate_limit' ? 'rate_limit' : 'execution_failed',
+        'Configured L2 runtime unavailable before a model response', { profileAvailabilityFailure: reason });
+    }
     if (l2FallbackToL1 && !failureCancelled) {
       this.eventEmitter.emitTelemetry({
         eventType: 'dreamer_l2_fallback_to_l1',
@@ -699,7 +751,12 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       // PRI-633: the fallback carries the layered base + profile system prompt
       // (no tool protocol — the L1 path has no tools).
       try {
-        const l1Output = await this.runL1Fallback(messageContent, apiKey, { systemPrompt: baseSystemPrompt, maxTokens: perRequestMaxTokens });
+        const remaining = Math.floor(profileDeadline - performance.now());
+        if (this.profileFailoverAttempt && remaining <= 0) throw new PDRuntimeError('timeout', 'L2 attempt budget exhausted');
+        const l1Output = await this.runL1Fallback(messageContent, apiKey, {
+          systemPrompt: baseSystemPrompt, maxTokens: perRequestMaxTokens,
+          ...(this.profileFailoverAttempt ? { timeoutMs: Math.min(remaining, 120_000) } : {}),
+        });
         runState.status = 'succeeded';
         runState.endedAt = new Date().toISOString();
         runState.output = { runId, payload: l1Output };
@@ -729,6 +786,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       failureCancelled ? 'cancelled' : failureTimedOut ? 'timeout' : 'output_invalid',
       `L2 dreamer failed after ${totalRetryCount} retries: ${failureReason}`,
       {
+        modelResponseObserved,
         nextAction: failureCancelled
           ? 'rerun the task if the cancellation was unintended'
           : failureTimedOut ? 'increase totalBudgetMs or use a faster model' : 'check model tool-use support or enable l2FallbackToL1',
@@ -743,7 +801,11 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
    * run keeps pi-ai native defaulting — legacy behavior byte-identical).
    */
   private resolvePerRequestMaxTokens(input: StartRunInput): number | undefined {
-    const requested = input.maxTokens;
+    const requested = input.maxTokens === undefined ? this.config.maxTokens
+      : Math.min(input.maxTokens, this.config.maxTokens ?? input.maxTokens);
+    if (input.maxTokens !== undefined && (!Number.isSafeInteger(input.maxTokens) || input.maxTokens < 1)) {
+      throw new PDRuntimeError('input_invalid', 'StartRunInput.maxTokens must be a positive finite integer');
+    }
     if (requested === undefined) return undefined;
     if (typeof requested !== 'number' || !Number.isFinite(requested) || !Number.isInteger(requested) || requested < 1) {
       throw new PDRuntimeError(
@@ -769,7 +831,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
   private async runL1Fallback(
     messageContent: string,
     apiKey: string,
-    options: { systemPrompt?: string; maxTokens?: number } = {},
+    options: { systemPrompt?: string; maxTokens?: number; timeoutMs?: number } = {},
   ): Promise<unknown> {
     const { systemPrompt, maxTokens } = options;
     const model = resolveL2Model(this.config.provider, this.config.model, this.config.baseUrl,
@@ -781,7 +843,10 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     };
     const response = await completeSimple(model, context, {
       apiKey,
-      signal: AbortSignal.timeout(120_000),
+      ...(this.config.maxRetries !== undefined ? { maxRetries: this.config.maxRetries } : {}),
+      ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 120_000),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       // v0.3 §6.2: the research fetch override (if any) governs the L1
       // fallback too — no L2 outbound path may bypass the send gate.
       fetch: this.config.fetch ?? getPiAiFetchForApi(model.api),

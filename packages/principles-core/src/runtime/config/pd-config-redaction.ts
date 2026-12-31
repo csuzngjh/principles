@@ -185,6 +185,7 @@ export function redactPdConfig(effective: EffectivePdConfig): RedactedPdConfigSu
     features,
     runtimeProfiles,
     defaultRuntime: config.internalAgents.defaultRuntime,
+    fallbackRuntimeProfiles: [...(config.internalAgents.fallbackRuntimeProfiles ?? [])],
     agents,
     ui: config.ui,
     profile,

@@ -165,6 +165,8 @@ export interface InternalAgentBinding {
 export interface InternalAgentsConfig {
   /** Default runtime profile for all agents without explicit override */
   defaultRuntime: string;
+  /** Ordered Owner-authorized backup profile IDs; only agents using defaultRuntime participate. */
+  fallbackRuntimeProfiles?: string[];
   /** Per-agent overrides */
   agents: Record<InternalAgentName, InternalAgentBinding>;
 }
@@ -650,6 +652,7 @@ export interface RedactedPdConfigSummary {
   features: RedactedFeatureSummary[];
   runtimeProfiles: RedactedRuntimeProfileSummary[];
   defaultRuntime: string;
+  fallbackRuntimeProfiles: string[];
   agents: RedactedAgentSummary[];
   ui: UiConfig;
   profile?: RedactedProfileSummary;

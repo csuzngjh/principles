@@ -28,6 +28,7 @@ import type { Context, UserMessage, AssistantMessage, Model, SimpleStreamOptions
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
 import { PDRuntimeError } from '../error-categories.js';
+import { profileAvailabilityFailure, providerQuotaRefusal, runConfiguredProfileFailover, transportAvailability, type RuntimeFallbackProfile, type ProfileFailoverEvent } from './profile-failover.js';
 import { extractJsonObject, extractJsonObjectForSchema, extractJsonObjects, selectBestJsonObject } from './json-extractor.js';
 import { resolveOutputSchema } from './output-schema-registry.js';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
@@ -198,6 +199,9 @@ type OutputPathLabel = 'tool_call' | 'tool_call_text' | 'json_object_mode' | 'fr
  * maxRetries, timeoutMs — optional overrides with sensible defaults.
  */
 export interface PiAiRuntimeAdapterConfig {
+  runtimeProfileId?: string;
+  fallbackProfiles?: readonly RuntimeFallbackProfile[];
+  onProfileFailover?: (event: ProfileFailoverEvent) => void;
   /** LLM provider name (e.g., 'openrouter', 'anthropic'). Must be a valid KnownProvider. */
   provider: string;
   /** Model ID (e.g., 'anthropic/claude-sonnet-4'). */
@@ -439,7 +443,7 @@ function classifyProviderFailure(rawMessage: string, sdkError?: unknown): Provid
   // A bare "quota exceeded" may mean a per-minute limit: do not guess.
   if (status === undefined || status === 429) {
     const code = isObjectWithKey(sdkError, 'code') && typeof sdkError.code === 'string' ? sdkError.code : '';
-    if (/\b(?:insufficient_quota|billing_hard_limit_reached|insufficient balance|check your plan and billing details)\b/i.test(rawMessage + ' ' + code)) {
+    if (providerQuotaRefusal(rawMessage + ' ' + code)) {
       return { category: 'input_invalid', label: 'provider_quota' };
     }
   }
@@ -651,7 +655,10 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
     supportsStreaming: false,
   };
 
-  constructor(config: PiAiRuntimeAdapterConfig) {
+  // A failover attempt is a private single-invocation adapter.
+  private modelResponseObserved = false;
+  private requestDispatched = false;
+  constructor(config: PiAiRuntimeAdapterConfig, private readonly profileFailoverAttempt = false) {
     this.config = config.singleRequest ? { ...config, maxRetries: 0, maxRepairAttempts: 0, outputPathStrategy:'free_form_only' } : config;
     this.eventEmitter = config.eventEmitter ?? storeEmitter;
   }
@@ -853,6 +860,54 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
    * so that the provider request timeout always matches the runner's intent.
    */
   async startRun(input: StartRunInput): Promise<RunHandle> {
+    const { fallbackProfiles, fetch } = this.config;
+    // The research fetch gate is scoped to its explicitly selected transport.
+    if (!fallbackProfiles?.length || fetch) return this.startRunSingle(input);
+    return runConfiguredProfileFailover({
+      input, primary: this.config, backups: fallbackProfiles,
+      timeoutMs: input.timeoutMs ?? this.config.timeoutMs ?? 300_000,
+      observe: this.config.onProfileFailover,
+      invoke: async (backup, timeoutMs) => {
+        const target = backup ? {
+          ...this.config, ...backup,
+          // Explicitly clear transport settings that the backup does not own.
+          baseUrl: backup.baseUrl, maxRetries: backup.maxRetries, reasoning: backup.reasoning,
+          maxTokens: this.config.maxTokens === undefined ? backup.maxTokens
+            : Math.min(this.config.maxTokens, backup.maxTokens ?? this.config.maxTokens),
+        } : this.config;
+        const child = new PiAiRuntimeAdapter({ ...target, fallbackProfiles: undefined, onProfileFailover: undefined }, true);
+        try {
+          const handle = await child.startRunSingle({ ...input, timeoutMs });
+          const state = child.runs.get(handle.runId);
+          if (state) this.runs.set(handle.runId, state);
+          return handle;
+        } catch (error) {
+          if ((child.modelResponseObserved || this.config.singleRequest && child.requestDispatched) && error instanceof PDRuntimeError) {
+            throw new PDRuntimeError(error.category, error.message.replace(/^\[[^\]]+\] /, ''), { ...error.details, ...(child.modelResponseObserved ? { modelResponseObserved: true } : {}), ...(this.config.singleRequest && child.requestDispatched ? { singleRequestBudgetExhausted: true } : {}) });
+          }
+          throw error;
+        }
+      },
+    });
+  }
+
+  private observeProfileResponse(response: AssistantMessage, signal?: AbortSignal): void {
+    if (!this.profileFailoverAttempt) return;
+    if (response.stopReason !== 'error' && response.stopReason !== 'aborted'
+      || response.content?.some(block => block.type === 'toolCall' || block.type === 'text' && !!block.text || block.type === 'thinking' && !!block.thinking)) {
+      this.modelResponseObserved = true;
+    }
+    if (this.modelResponseObserved || response.stopReason !== 'error' && response.stopReason !== 'aborted') return;
+    const message = response.errorMessage ?? '';
+    const evidence = providerStatusEvidence(message);
+    if (evidence.providerErrorClass === 'provider_quota') throw new PDRuntimeError('input_invalid', 'Provider billing or account quota refused the request', evidence);
+    if (isCancelledSignal(signal) || isContextOverflow(response, undefined)) return;
+    const reason = signal?.aborted || response.stopReason === 'aborted' ? 'timeout' : transportAvailability(message, evidence.httpStatus);
+    if (reason) throw new PDRuntimeError(reason === 'timeout' ? 'timeout' : reason === 'rate_limit' ? 'rate_limit' : 'execution_failed',
+      'Configured runtime unavailable before a model response', { ...evidence, profileAvailabilityFailure: reason });
+  }
+
+  private async startRunSingle(input: StartRunInput): Promise<RunHandle> {
     const runId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
 
@@ -862,7 +917,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
     if (!apiKey) {
       const detail = resolvedApiKey.error !== undefined ? ` (${resolvedApiKey.error})` : '';
       throw new PDRuntimeError(
-        'runtime_unavailable',
+        this.profileFailoverAttempt && resolvedApiKey.error === 'credentials_home_invalid' ? 'input_invalid' : 'runtime_unavailable',
         `API key not found for ${this.config.apiKeyEnv} in env or ~/.pd/credentials.yaml${detail}`,
       );
     }
@@ -1644,6 +1699,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
       };
 
       const response = await completeSimple(params.model, toolContext, completeOptions);
+      this.observeProfileResponse(response, params.signal);
 
       if (response.stopReason !== 'toolUse') {
         // Some providers ignore required tool_choice but already return the
@@ -1695,7 +1751,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
       return { success: true, output: protectedArgs, usage: usageSummaryOf(response.usage) };
     } catch (err) {
-      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable')) {
+      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota'))) {
         throw err;
       }
       const reason = err instanceof PDRuntimeError && err.category === 'output_invalid'
@@ -1759,6 +1815,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
       };
 
       const response = await completeSimple(params.model, params.baseContext, completeOptions);
+      this.observeProfileResponse(response, params.signal);
       const text = extractAssistantTextOrThrow(response, params.signal);
 
       // PRI-621 RC3: schema-aware selection (same rationale as Path 3).
@@ -1783,7 +1840,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
       return { success: true, output: protectedParsed, usage: usageSummaryOf(response.usage) };
     } catch (err) {
-      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable')) {
+      if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota'))) {
         throw err;
       }
       if (err instanceof PDRuntimeError && err.category === 'output_invalid') {
@@ -2028,7 +2085,9 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
             },
           );
         }
+        this.requestDispatched = true;
         const response = await completeSimple(model, context, completeOptions);
+        this.observeProfileResponse(response, options.signal);
 
         // If provider resolved with an error response, classify and decide.
         // S2: no transport retry happens here — pi-ai already retried every

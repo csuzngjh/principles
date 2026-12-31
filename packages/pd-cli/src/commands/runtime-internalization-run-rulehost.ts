@@ -32,6 +32,8 @@ import type { RuleHostPipelineResult, CodeRuleCapability, RuleHostAgentAdapters 
 import {
   PiAiRuntimeAdapter,
   resolveAgentRuntimeBinding,
+  resolveRuntimeConfigForAgent,
+  isRuntimeConfigError,
   computeFeatureFlagsFromConfig,
   isFeatureEnabled,
   pdProviderCredentials,
@@ -130,7 +132,9 @@ function resolvePiAiAgentAdapter(
   if (binding.profile.type !== 'pi-ai') {
     throw new Error(`${agentName}: runtime profile '${binding.profileId}' must be pi-ai (got '${binding.profile.type}')`);
   }
-  if (pdProviderCredentials.resolve(binding.profile.apiKeyEnv).value === null) {
+  const resolved = resolveRuntimeConfigForAgent(effective, agentName, { getEnvVar: name => process.env[name] });
+  const fallbackProfiles = isRuntimeConfigError(resolved) ? undefined : resolved.fallbackProfiles;
+  if (pdProviderCredentials.resolve(binding.profile.apiKeyEnv).value === null && !fallbackProfiles?.length) {
     throw new Error(
       `${agentName}: no API key for '${binding.profile.apiKeyEnv}' in env or ~/.pd/credentials.yaml`,
     );
@@ -150,6 +154,8 @@ function resolvePiAiAgentAdapter(
       timeoutMs: options.timeoutMs ?? binding.profile.timeoutMs,
       baseUrl: binding.profile.baseUrl,
       workspace: options.workspaceDir,
+      runtimeProfileId: binding.profileId, fallbackProfiles,
+      onProfileFailover: event => console.warn(JSON.stringify({ runtimeProfileAttempt: event })),
       // PRI-633: profile systemPrompt rides as the append layer.
       ...(binding.profile.systemPrompt ? { systemPrompt: binding.profile.systemPrompt } : {}),
     }),
@@ -238,7 +244,8 @@ function resolveRunRuleHostRuntime(
   }
 
   const apiKey = pdProviderCredentials.resolve(artificerProfile.apiKeyEnv).value;
-  if (!apiKey) {
+  const artificerRuntime = resolveRuntimeConfigForAgent(effective, 'artificer', { getEnvVar: name => process.env[name] });
+  if (!apiKey && (isRuntimeConfigError(artificerRuntime) || !artificerRuntime.fallbackProfiles?.length)) {
     return {
       agentAdapters: { dreamer: dreamer.adapter, philosopher: philosopher.adapter, scribe: scribe.adapter, evaluator: scribe.adapter },
       agentRuntimeProfiles,

@@ -48,6 +48,7 @@ import {
   getConfigCatalog,
   updateAgentBinding,
   updateDefaultRuntime,
+  updateFallbackRuntimeProfiles,
   checkReadiness,
   getPrinciplesOutputLanguage,
   updatePrinciplesOutputLanguage,
@@ -345,6 +346,33 @@ export async function handleConfigRoute(
       return;
     }
     sendSuccess(res, { defaultRuntime: result.defaultRuntime });
+    return;
+  }
+
+  // PATCH /fallback-runtime-profiles
+  if (subPath === '/fallback-runtime-profiles') {
+    if (method !== 'PATCH') {
+      sendMethodNotAllowed(res);
+      return;
+    }
+    let bodyText: string;
+    try {
+      bodyText = await readBody(req);
+    } catch {
+      sendBadRequest(res, 'Request body exceeds maximum allowed size');
+      return;
+    }
+    const payload = safeParseBody(bodyText);
+    if (payload === null) {
+      sendBadRequest(res, 'Invalid JSON body');
+      return;
+    }
+    const result = updateFallbackRuntimeProfiles(workspaceDir, payload);
+    if (!result.ok) {
+      sendError(res, result.statusCode, result.error, result.message);
+      return;
+    }
+    sendSuccess(res, { fallbackRuntimeProfiles: result.fallbackRuntimeProfiles });
     return;
   }
 
