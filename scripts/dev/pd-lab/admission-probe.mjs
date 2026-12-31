@@ -2448,6 +2448,7 @@ function prefixCompletenessReasonFor(state, missingReferences, logicalSlice) {
   return null; // PROVEN_COMPLETE — unreachable until producer-side identity anchors exist
 }
 
+import { buildTimePointDatabase } from './time-point-workspace.mjs';
 import { nativeHostArgs } from './native-lineage.mjs';
 
 function nativeAnchorMatches(db, sample) {
@@ -2459,6 +2460,12 @@ function nativeAnchorMatches(db, sample) {
     AND p.host_kind=n.host AND p.session_id=n.session_id AND p.created_at=n.created_at AND p.canonical_pain_id=n.pain
     WHERE n.pain_id=? AND n.host=? AND n.session_id=? AND n.pain=? AND n.rollout=? AND n.turn=? AND n.key=?`)
     .get(sample.painId,l.host,l.session,l.pain,l.rollout,l.turn,l.key));
+}
+
+// Only replay consumes historical tasks/runs; a state-only gap is not
+// missing trajectory or environment evidence for the other two paths.
+function isReplayStateGap(problem) {
+  return problem.code === 'SOURCE_GAP' && problem.fieldOrRef === 'snapshot:state.db';
 }
 
 function classifySample(sample, problems, analysis, datasetRedacted, prefixCompleteness, snapshotContext, environmentEvidence) {
@@ -2553,7 +2560,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   // beyond the broken snapshot; only readiness/executable are overridden.
   // (The early-return version erased sample-specific blockers.)
 
-  const blockersFor = (blocking) => blocking.filter((code) => codes.has(code));
+  const nonReplayCodes = new Set(problems.filter(p => !isReplayStateGap(p)).map(p => p.code));
+  const blockersFor = (blocking, evidence = codes) => blocking.filter(code => evidence.has(code));
 
   // PIPELINE_REPLAY: the snapshot must contain everything the production
   // entry would read — the UNBOUNDED session turn lists
@@ -2582,8 +2590,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
   if (analysis.dependsOnToolOutput && codes.has('TOOL_RESULT_MISSING')) {
     expectationBlocking.push('TOOL_RESULT_MISSING');
   }
-  pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking).length > 0 ? 'BLOCKED' : 'READY';
-  pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking);
+  pathReadiness.EXPECTATION_LABELING = blockersFor(expectationBlocking, nonReplayCodes).length > 0 ? 'BLOCKED' : 'READY';
+  pathBlockers.EXPECTATION_LABELING = blockersFor(expectationBlocking, nonReplayCodes);
 
   // BEHAVIOR_BRANCH: legacy snapshots without an environment table keep the
   // historical ENVIRONMENT_UNAVAILABLE/BLOCKED boundary. Forward-shape rows
@@ -2596,8 +2604,8 @@ function classifySample(sample, problems, analysis, datasetRedacted, prefixCompl
     const behaviorBlocking = environmentEvidence.status === 'legacy_unavailable'
       ? [...BASE_BLOCKING_CODES, 'ENVIRONMENT_UNAVAILABLE']
       : [...BASE_BLOCKING_CODES];
-    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking).length > 0 ? 'BLOCKED' : 'READY';
-    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking);
+    pathReadiness.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking, nonReplayCodes).length > 0 ? 'BLOCKED' : 'READY';
+    pathBlockers.BEHAVIOR_BRANCH = blockersFor(behaviorBlocking, nonReplayCodes);
   }
 
   if (snapshotIntegrityDown) {
@@ -2903,8 +2911,8 @@ function buildRemediationQueue(perSample) {
       queue.push({
         caseId: entry.caseId,
         problemCode: problem.code,
-        missingEvidenceType: policy.missingEvidenceType,
-        affectedPaths: affectedPathsFor(problem.code, entry.expectationDependsOnToolOutput),
+        missingEvidenceType: isReplayStateGap(problem) ? 'historical_state' : policy.missingEvidenceType,
+        affectedPaths: isReplayStateGap(problem) ? ['PIPELINE_REPLAY'] : affectedPathsFor(problem.code, entry.expectationDependsOnToolOutput),
         nextAction: problem.nextAction,
         authorizationStatus: entry.authorizationStatus,
         remediable: policy.remediable,
@@ -3912,6 +3920,33 @@ function main() {
 
     if (facts) {
       problems.push(...analyzeEvidenceRefs(sample, facts, blobManifest, db, blobsDir, blobHashCache));
+    }
+
+    // The runner needs both databases. A digest alone cannot prove that
+    // mutable rows still represent the state visible at the decision point.
+    if (logicalSlice && !redaction.redacted && !snapshotIntegrityFailed
+      && !problems.some(p => BASE_BLOCKING_CODES.has(p.code) || p.code === 'INGRESS_HOST_UNRESOLVABLE')) {
+      const state = snapshotManifest.components.stateDb;
+      if (state.status !== 'CAPTURED') {
+        problems.push(makeProblem('SOURCE_GAP', 'snapshot:state.db', [`pain:${sample.painId}`],
+          'State snapshot is missing.', 'Capture state and trajectory for the same trigger.'));
+      } else {
+        const source = path.join(snapshotDir, state.path);
+        const root = mkdtempSync(path.join(tmpdir(), 'pd-lab-state-check-'));
+        try {
+          if (existsSync(source + '-wal')) throw new Error('unbound state WAL');
+          buildTimePointDatabase({ source, target: path.join(root, 'state.db'),
+            cutoff: sample.createdAt, eventSession: sample.sessionId });
+        } catch (error) {
+          const refused = error?.code === 'TIME_POINT_ISOLATION_IMPOSSIBLE';
+          problems.push(makeProblem('SOURCE_GAP', 'snapshot:state.db', [`pain:${sample.painId}`],
+            refused ? 'TIME_POINT_ISOLATION_IMPOSSIBLE: state cannot be projected to the trigger.'
+              : 'State projection could not be verified.',
+            'Use a verified contemporaneous state capture. Never substitute current task or run values.'));
+        } finally {
+          rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        }
+      }
     }
 
     const classification = classifySample(
