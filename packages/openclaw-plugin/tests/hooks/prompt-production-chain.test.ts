@@ -676,17 +676,31 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(fetchFixture).toHaveBeenCalledTimes(1);
       await hook?.({...prepared, currentUserMessage: current}, native('no-message-id'));
       expect(fetchFixture).toHaveBeenCalledTimes(2);
+
+      // A real user asking for read-only analysis is still a real user. Host
+      // tool execution permission does not determine decision-model input.
+      await observe('read-only');
+      const readOnlyResult = await hook?.({...prepared}, {...native('read-only'), readOnly: true});
+      expect(fetchFixture).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(readOnlyResult)).toContain(chosenText);
+      expect(JSON.stringify(readOnlyResult)).toContain('OC_NATIVE_SCOPE');
+      await observe('cron');
+      await hook?.({...prepared}, {...native('cron'), trigger: 'cron', jobId: 'scheduled'});
+      await observe('internal');
+      await hook?.({...prepared}, {...native('internal'), inputProvenance: {kind: 'internal_system'}});
+      await hook?.({...prepared}, native('no-receipt'));
+      expect(fetchFixture).toHaveBeenCalledTimes(3);
       // A genuine inbound receipt does not warrant a request when all the
       // directives fit. Later retries may not revive that consumed raw input.
       cfg.promptBudget = { hosts: { openclaw: 256_000 } };
       fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
       await observe('no-gap');
       await hook?.({...prepared}, native('no-gap'));
-      expect(fetchFixture).toHaveBeenCalledTimes(2);
+      expect(fetchFixture).toHaveBeenCalledTimes(3);
       cfg.promptBudget = { hosts: { openclaw: chars * 20 } };
       fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
       await hook?.({...prepared}, native('no-gap'));
-      expect(fetchFixture).toHaveBeenCalledTimes(2);
+      expect(fetchFixture).toHaveBeenCalledTimes(3);
 
       // A failed decision is NOT a second decision-model attempt. The actual
       // registered host keeps its Native directives and consumes the receipt.

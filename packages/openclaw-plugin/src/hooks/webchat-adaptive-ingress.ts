@@ -88,7 +88,9 @@ export function createWebchatAdaptiveIngress() {
       if (provider !== undefined && provider !== 'webchat') return;
       const provenance = getOwnValue(getOwnValue(context, 'inputProvenance'), 'kind');
       if (provenance !== undefined && provenance !== 'external_user') return;
-      if (getOwnValue(context, 'jobId') !== undefined || getOwnValue(context, 'readOnly') === true) return;
+      // readOnly expresses host execution permission, not authority over
+      // advisory current-user input; the native hook exposes no abort signal.
+      if (getOwnValue(context, 'jobId') !== undefined) return;
       const session = id(context, 'sessionKey');
       const sessionId = id(context, 'sessionId');
       const run = id(context, 'runId');

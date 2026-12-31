@@ -14,7 +14,7 @@ describe('OpenClaw native WebChat ingress (v2026.12.21 contract)', () => {
     const ingress = createWebchatAdaptiveIngress();
     ingress.observe(message, receiveContext);
     ingress.observe(message, receiveContext);
-    expect(ingress.take({ ...promptContext, channelId: 'physical-conversation' })).toBe(message.content);
+    expect(ingress.take({ ...promptContext, channelId: 'physical-conversation', readOnly: true })).toBe(message.content);
     ingress.observe(message, receiveContext);
     expect(ingress.take(promptContext)).toBeUndefined();
   });
@@ -23,7 +23,7 @@ describe('OpenClaw native WebChat ingress (v2026.12.21 contract)', () => {
     { sessionKey: 'agent:main:other' }, { runId: 'queued-run' }, { accountId: 'other' },
     { accountId: undefined }, { channel: 'telegram' }, { messageProvider: 'telegram' },
     { senderId: 'other' }, { trigger: 'heartbeat' }, { sessionId: 'unknown' },
-    { inputProvenance: { kind: 'internal_system' } }, { jobId: 'cron' }, { readOnly: true },
+    { inputProvenance: { kind: 'internal_system' } }, { jobId: 'cron' },
   ])('does not return the raw input to a nonmatching prompt (%j)', (delta) => {
     const ingress = createWebchatAdaptiveIngress();
     ingress.observe(message, receiveContext);
