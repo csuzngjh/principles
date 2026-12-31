@@ -156,6 +156,9 @@ export interface SessionSelectionOptions {
   readonly transientInput?: true;
   readonly currentInstruction?: string;
   readonly recentToolNames?: readonly string[];
+  readonly recentToolNamesProvider?: () => readonly string[] | undefined;
+  /** True when `local_symbolic` was activated implicitly without explicit config. */
+  readonly isImplicitDefault?: boolean;
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
@@ -801,12 +804,15 @@ export async function buildActivePrinciplePromptContext(input: {
     && !PLACEHOLDER_SESSION_IDS.has(requestedSessionSelection.sessionId.trim())
     ? requestedSessionSelection
     : undefined;
-  if (requestedSessionSelection !== undefined && ss === undefined) {
+  if (requestedSessionSelection !== undefined && ss === undefined && !requestedSessionSelection.isImplicitDefault) {
     sessionSelectionWarnings.push('session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id');
   }
   const hasAlwaysOnPins = ss?.alwaysOnPrincipleIds !== undefined && ss.alwaysOnPrincipleIds.size > 0;
   const isLocalBackend = ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic';
-  if (ss && principles.length > 0 && (isLocalBackend || ss.coordinator !== undefined || hasAlwaysOnPins)) {
+  const implicitDefaultThreshold = ss?.passthroughMaxItems ?? 15;
+  const deferImplicitDefaultToNative =
+    ss?.isImplicitDefault === true && principles.length <= implicitDefaultThreshold;
+  if (ss && !deferImplicitDefaultToNative && principles.length > 0 && (isLocalBackend || ss.coordinator !== undefined || hasAlwaysOnPins)) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
     const blockCharsByActivationId = new Map(
@@ -853,10 +859,15 @@ export async function buildActivePrinciplePromptContext(input: {
         const previous = ss.transientInput ? undefined : tracker.get({
           workspaceDir: input.workspaceDir, sessionId: ss.sessionId, runId: ss.turnId, hostKind: ss.hostKind,
         });
+        let resolvedRecentToolNames = ss.recentToolNames;
+        if (resolvedRecentToolNames === undefined && ss.recentToolNamesProvider !== undefined) {
+          try { resolvedRecentToolNames = ss.recentToolNamesProvider(); }
+          catch { /* Optional host facts never block prompt assembly. */ }
+        }
         const scorerInput = {
           currentInstruction: ss.currentInstruction ?? '',
           candidates: nativeScanOrder,
-          ...(ss.recentToolNames !== undefined ? { recentToolNames: ss.recentToolNames } : {}),
+          ...(resolvedRecentToolNames !== undefined ? { recentToolNames: resolvedRecentToolNames } : {}),
           ...(previous !== undefined ? {
             previousDynamicActivationIds: previous.lastDynamicIds,
             consecutiveContinuationDepth: previous.continuationDepth,

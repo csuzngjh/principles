@@ -314,11 +314,17 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     }
 
     // 1. Default config has sessionSelection.enabled=true & persistentCache=true,
-    //    and stays on ordinary Native packing when no scoring model is configured.
+    //    and activates zero-network `local_symbolic` out of the box when no external model is configured.
     const defaultCfg = getDefaultPdConfig();
     expect(defaultCfg.sessionSelection).toEqual({ enabled: true, persistentCache: true });
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(defaultCfg), 'utf8');
-    expect(resolveSessionSelectionFromConfig(workspaceDir, defaultCfg)).toBeUndefined();
+    expect(resolveSessionSelectionFromConfig(workspaceDir, defaultCfg)).toMatchObject({
+      backend: 'local_symbolic',
+      isImplicitDefault: true,
+      relevanceThreshold: 0.14,
+      passthroughMaxItems: 15,
+      maxDynamicItems: 5,
+    });
 
     // Explicit `enabled: false` disables even when a model is configured.
     expect(resolveSessionSelectionFromConfig(workspaceDir, {
@@ -347,8 +353,10 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
         return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
       },
     });
+    // Small corpus (<= 15 principles) defers to Native under implicit default so zero directives are dropped.
     await nativeRuntime.dispatch(makeEvent('turn-0', '检查 Database task #2 的迁移锁'));
     expect(nativeObserved[0]?.tieredSelection).toBeUndefined();
+    expect(nativeObserved[0]?.activationIds).toHaveLength(principles.length);
 
     const wbObserved: ActivePrinciplePromptResult[] = [];
     const wb = createProductionHostRuntime({
@@ -462,5 +470,100 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
       if (prevOllama === undefined) delete process.env.OLLAMA_HOST;
       else process.env.OLLAMA_HOST = prevOllama;
     }
+  });
+
+  it('activates default local_symbolic automatically when corpus exceeds 15 principles and yields to adaptivePriorityProvider', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const defaultCfg = getDefaultPdConfig();
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(defaultCfg), 'utf8');
+
+    const conn = new SqliteConnection(workspaceDir);
+    const store = new SqliteActivationStateStore(conn);
+    try {
+      const db = conn.getDb();
+      for (let i = 1; i <= 16; i += 1) {
+        const at = new Date(Date.parse('2026-12-01T00:00:00.000Z') + i * 1000).toISOString();
+        const isTarget = i === 16;
+        const text = isTarget
+          ? 'Run database migration lock verification before altering schema tables.'
+          : `Unrelated housekeeping checklist directive number ${i} for generic workspace upkeep.`;
+        db.prepare(`
+          INSERT INTO pi_artifacts (
+            artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
+            lineage_artifact_ids, validation_status, content_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          `art-scale-${i}`,
+          'principle',
+          `task-scale-${i}`,
+          `P-SCALE-${i}`,
+          null,
+          '[]',
+          'validated',
+          JSON.stringify({
+            principleDraft: {
+              title: isTarget ? 'Database migration lock check' : `Housekeeping #${i}`,
+              statement: text,
+              applicability: isTarget ? 'database migration schema lock' : `housekeeping ${i}`,
+            },
+          }),
+          at,
+          at,
+        );
+        await store.recordActivation({
+          activationId: `act-scale-${i}`,
+          idempotencyKey: `art-scale-${i}::prompt`,
+          artifactId: `art-scale-${i}`,
+          channel: 'prompt',
+          action: 'prompt_activate',
+          targetRef: `ledger://P-SCALE-${i}`,
+          activatedAt: at,
+          deactivatedAt: null,
+        });
+      }
+    } finally {
+      conn.close();
+    }
+
+    const event: HostEvent = {
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-scale-default-symbolic',
+        turnId: 'turn-1',
+        promptContent: 'verify database migration schema lock before running alter table',
+        modelContext: { contextTokenBudget: 1_000_000, contextWindowSource: 'model' },
+      },
+    };
+
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      async beforePromptBuild(ev, prompt) {
+        observed.push(prompt);
+        return { decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await runtime.dispatch(event);
+    expect(observed[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
+    expect(observed[0]?.principleIds).toContain('P-SCALE-16');
+    expect(observed[0]?.principleIds.length).toBeLessThanOrEqual(5);
+
+    // Implicit default local_symbolic yields when an adaptivePriorityProvider is wired.
+    const adaptiveProvider = vi.fn(async () => undefined);
+    const adaptiveObserved: ActivePrinciplePromptResult[] = [];
+    const adaptiveRuntime = createProductionHostRuntime({
+      hostKind: 'codex',
+      adaptivePriorityProvider: adaptiveProvider,
+      async beforePromptBuild(ev, prompt) {
+        adaptiveObserved.push(prompt);
+        return { decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await adaptiveRuntime.dispatch(event);
+    expect(adaptiveProvider).toHaveBeenCalledTimes(1);
+    expect(adaptiveObserved[0]?.tieredSelection).toBeUndefined();
   });
 });

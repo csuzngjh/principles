@@ -583,19 +583,31 @@ export function createProductionHostRuntime(
       const declaredWindow = promptBudgetHostKind === undefined
         ? undefined
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
+      const hasAdaptiveProvider =
+        options.adaptivePriorityProvider !== undefined || options.adaptiveGapProvider !== undefined;
+      const configSessionSelection = resolveSessionSelectionFromConfig(
+        event.context.workspaceDir,
+        loadedPromptConfig.effective.config,
+        options.hostKind === 'workbuddy' && !hasAdaptiveProvider
+          && typeof event.context.promptContent === 'string'
+          && !isShortContinuation(event.context.promptContent),
+      );
       const effectiveSessionSelection = options.sessionSelection
-        ?? resolveSessionSelectionFromConfig(
-          event.context.workspaceDir,
-          loadedPromptConfig.effective.config,
-          options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider && !options.adaptiveGapProvider
-            && typeof event.context.promptContent === 'string'
-            && !isShortContinuation(event.context.promptContent),
-        );
+        ?? (configSessionSelection?.isImplicitDefault && hasAdaptiveProvider
+          ? undefined
+          : configSessionSelection);
       const isLocalScorerBackend =
         effectiveSessionSelection?.backend === 'local_lexical'
         || effectiveSessionSelection?.backend === 'local_symbolic';
       let { recentToolNames } = event.context;
-      if (isLocalScorerBackend && recentToolNames === undefined) {
+      const lazyRecentToolNamesProvider =
+        isLocalScorerBackend
+        && effectiveSessionSelection?.isImplicitDefault === true
+        && recentToolNames === undefined
+        && options.recentToolNamesProvider !== undefined
+          ? () => options.recentToolNamesProvider?.(event)
+          : undefined;
+      if (isLocalScorerBackend && !effectiveSessionSelection?.isImplicitDefault && recentToolNames === undefined) {
         try { recentToolNames = options.recentToolNamesProvider?.(event); }
         catch { /* Optional host facts never block prompt assembly. */ }
       }
@@ -643,6 +655,7 @@ export function createProductionHostRuntime(
             ...(options.sessionSelectionDeadlineAt !== undefined ? { outerDeadlineAt: Math.min(options.sessionSelectionDeadlineAt, options.sessionSelection?.outerDeadlineAt ?? Infinity) } : {}),
             sessionId: event.context.sessionId,
             ...(recentToolNames !== undefined ? { recentToolNames } : {}),
+            ...(lazyRecentToolNamesProvider !== undefined ? { recentToolNamesProvider: lazyRecentToolNamesProvider } : {}),
             ...(event.context.transientPromptInput === true || (options.hostKind === 'workbuddy' && !event.context.turnId)
               ? { transientInput: true as const,
                   ...(isLocalScorerBackend && options.hostKind === 'openclaw'
