@@ -137,7 +137,7 @@ describe('Intent route — GET /api/intent', () => {
     expect(body.data.found).toBe(false); // no INTENT.md yet
   });
 
-  it('returns flag_disabled summary when intent_engineering=false is configured', async () => {
+  it('reports missing intent even when a stale false flag exists', async () => {
     writeConfig(false);
     const res = makeRes();
     await handleIntentRoute(makeGetReq('/api/intent'), res, { workspaceDir, subPath: '' });
@@ -145,8 +145,8 @@ describe('Intent route — GET /api/intent', () => {
     const body = parseBody(res);
     expect(body.success).toBe(true);
     expect(body.data.ok).toBe(false);
-    expect(body.data.flagEnabled).toBe(false);
-    expect(body.data.reason).toBe('flag_disabled');
+    expect(body.data.flagEnabled).toBe(true);
+    expect(body.data.reason).toBe('not_found');
   });
 });
 

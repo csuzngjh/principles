@@ -228,7 +228,7 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
     });
   });
 
-  it('skips intent evaluation when features.intent_engineering is disabled', async () => {
+  it('audits contemporaneous intent despite a retired false config', async () => {
     const { intentHash } = setupWorkspace(tmpDir);
     writeConfig(tmpDir, false);
     let llmCalls = 0;
@@ -248,15 +248,14 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
             return { runId: 'run-1', status: 'queued' };
           },
           pollRun: async () => ({ runId: 'run-1', status: 'succeeded' }),
-          fetchOutput: async () => ({ payload: { judgments: [] } }),
+          fetchOutput: async () => ({ payload: { judgments: [], intentVerdict: { verdict: 'aligned', sectionKeys: ['stopEscalation'] } } }),
         },
       },
     );
 
     const finding = await auditor(makeCandidate(intentHash));
-    expect(llmCalls).toBe(0);
-    expect(finding?.intentVerdict).toBeUndefined();
-    expect(finding?.failure).toBe('no_active_principles');
+    expect(llmCalls).toBe(1);
+    expect(finding?.intentVerdict).toMatchObject({ verdict: 'aligned', intentDocHash: intentHash });
   });
 
   it('isolates malformed intentVerdict so valid principle judgments still succeed', async () => {
@@ -390,7 +389,7 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
     ]);
   });
 
-  it('does not insert idle_audit_intent_verdicts when features.intent_engineering is false even with a custom auditor', async () => {
+  it('persists the verified verdict despite stale false configuration', async () => {
     const { dbPath, intentHash } = setupWorkspace(tmpDir);
     writeConfig(tmpDir, false);
     recordConversationIngestionConsent(tmpDir, 'openclaw', {
@@ -425,7 +424,7 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
         intentVerdict: {
           verdict: 'aligned',
           sectionKeys: ['stopEscalation'],
-          reasonCode: 'should_not_persist',
+          reasonCode: 'aligned_to_intent',
           intentDocHash: intentHash,
         },
       }),
@@ -442,6 +441,6 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
     } finally {
       readDb.close();
     }
-    expect(count).toBe(0);
+    expect(count).toBe(1);
   });
 });

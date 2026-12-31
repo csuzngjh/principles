@@ -194,7 +194,7 @@ afterEach(async () => {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('PRI-467: INTENT.md prompt injection production path', () => {
-  it('flag off (intent_engineering=false): skips intent injection completely', async () => {
+  it('authored intent is injected despite retired intent_engineering=false', async () => {
     writeConfig(workspaceDir, false);
     writeIntentMd(workspaceDir, VALID_INTENT);
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
@@ -203,8 +203,8 @@ describe('PRI-467: INTENT.md prompt injection production path', () => {
       makeCtx(workspaceDir) as never,
     );
     const combined = (result?.prependSystemContext ?? '') + (result?.appendSystemContext ?? '');
-    expect(combined).not.toContain('<intent_anchor>');
-    expect(combined).not.toContain('<intent_doc>');
+    expect(combined).toContain('<intent_anchor>');
+    expect(combined).toContain('<intent_doc>');
     expect(combined).not.toContain('<intent_friction>');
   });
 
@@ -245,7 +245,7 @@ describe('PRI-467: INTENT.md prompt injection production path', () => {
     expect(append).toContain('behavior internalization system');
   });
 
-  it('uses the replacement intent on the next turn, and stops injecting immediately when intent_engineering=false', async () => {
+  it('uses the replacement intent on the next turn, even when an old false config remains', async () => {
     writeConfig(workspaceDir, true);
     writeIntentMd(workspaceDir, VALID_INTENT);
     const file = path.join(workspaceDir, '.principles', 'INTENT.zh-CN.md');
@@ -267,9 +267,9 @@ describe('PRI-467: INTENT.md prompt injection production path', () => {
     expect(second?.appendSystemContext).not.toContain('behavior internalization system');
 
     writeConfig(workspaceDir, false);
-    const withFlagOff = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
-    expect(withFlagOff?.appendSystemContext ?? '').not.toContain('<intent_anchor>');
-    expect(withFlagOff?.appendSystemContext ?? '').not.toContain('decision internalization system');
+    const withStaleConfig = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(withStaleConfig?.appendSystemContext ?? '').toContain('<intent_anchor>');
+    expect(withStaleConfig?.appendSystemContext ?? '').toContain('decision internalization system');
   });
 
   // SPEC §23.11 case 4: flag on + oversized INTENT.md → no injection, debug reason logged

@@ -8,7 +8,7 @@
 - **Target Hosts**: OpenClaw, Codex, WorkBuddy (shared intent resolution, rendering, telemetry, and audit semantics; host-specific prompt slots and character budgets defined in §4.3)
 - **Revision History**:
   - `v0.2 (2026-12-30)`: Initial draft covering Phase 1 & Phase 2 scope.
-  - `v0.2-rev1 (2026-12-31)`: Resolved all 5-stage EGM Goldfish findings while preserving full Phase 1 and Phase 2 scope — formally registered `features.intent_engineering` in `feature-flag-contract.ts`, decoupled intent assembly from `buildActivePrinciplePromptContext().additionalContext`, calibrated host slot/budget semantics, aligned PR #3378 / PR #3384 prerequisites and exact symbols, locked R5 contemporaneous hash verification & `uncertain` downgrade, added all omitted runtime/validator/i18n files, fleshed out Phase 2 schemas/APIs/guardrails/tests, and added standard `Goals & Non-Goals`, `Proposed Architecture`, `Alternatives Considered`, `Risks & Mitigations`, and `Rollout & Rollback` sections.
+  - `v0.2-rev1 (2026-12-31)`: Resolved all 5-stage EGM Goldfish findings while preserving full Phase 1 and Phase 2 scope — decoupled intent assembly from `buildActivePrinciplePromptContext().additionalContext`, calibrated host slot/budget semantics, aligned PR #3378 / PR #3384 prerequisites and exact symbols, locked R5 contemporaneous hash verification & `uncertain` downgrade, added all omitted runtime/validator/i18n files, fleshed out Phase 2 schemas/APIs/guardrails/tests, and added standard `Goals & Non-Goals`, `Proposed Architecture`, `Alternatives Considered`, `Risks & Mitigations`, and `Rollout & Rollback` sections.
 
 ---
 
@@ -20,7 +20,7 @@ Although `INTENT.<lang>.md` (`.principles/INTENT.zh-CN.md` and `.principles/INTE
 2. **Closed-Loop Blind Spot (P0)**: `packages/openclaw-plugin/src/hooks/prompt.ts` runs in `Mode A` (prompt-only injection with no output-hook capture and no injection telemetry), and `packages/host-runtime/src/idle-turn-audit.ts` / `packages/host-runtime/src/idle-turn-auditor.ts` make no reference to `INTENT.<lang>.md`. Owners author five sections with no visibility into whether intent was injected, followed, or drifted from.
 3. **Prompt Wrapper Bloat & Slot Budget Discipline (P1)**: `buildIntentFrictionBlock` (`packages/principles-core/src/runtime/intent/intent-friction-block.ts`) appends a verbose English `<intent_friction>` block demanding a 6-line `<intent_check>` output format that no backend consumer parses. Removing that unparsed wrapper while keeping the injected block stable in OpenClaw's system slot and tightly bounded in Codex/WorkBuddy's per-turn slot eliminates wasted tokens without sacrificing prefix stability.
 4. **Disconnected Redlines (P1)**: `stopEscalation` warns Owners that it is only a soft escalation note, with no bridge to the Spiral Risk Brake (`packages/host-runtime/src/spiral-brake-evaluator.ts`, PR #3378) or to governed `RuleHost` internalization escalation.
-5. **Cold-Start Friction, Missing Emergency Kill-Switch & Strategic Whiplash Risk (P1)**: Opening the Console Intent page presents five empty free-text fields, and `features.intent_engineering` is currently unregistered in `feature-flag-contract.ts` (so `.pd/config.yaml` cannot explicitly disable intent reads/injections/audits). Lowering authoring friction via draft generation and conversational proposals must simultaneously prevent high-frequency strategic oscillation when Owners make single-turn ad-hoc remarks.
+5. **Cold-Start Friction & Strategic Whiplash Risk (P1)**: Opening the Console Intent page presents five empty free-text fields. Lowering authoring friction via draft generation and conversational proposals must simultaneously prevent high-frequency strategic oscillation when Owners make single-turn ad-hoc remarks.
 
 ### Canonical 5-Section `INTENT` Contract
 
@@ -39,7 +39,7 @@ All TypeScript interfaces, JSON payloads, and SQLite columns in this specificati
 ## 2. Goals, Non-Goals, Glossary & Core Invariants
 
 ### 2.1 Goals
-1. Register `features.intent_engineering` as a default-ON `quiet` feature flag in `feature-flag-contract.ts` and enforce it consistently across all three hosts, R5 audit, and Console.
+1. Use authored workspace intent across all three hosts with no additional configuration.
 2. Replace the unparsed v1 `<intent_friction>` / `<intent_check>` prompt wrapper with a single compact `<intent_anchor>` + `<intent_doc>` format across OpenClaw, Codex, and WorkBuddy without contaminating principle budgets or Dual-Slot splitting.
 3. Bridge authored `stopEscalation` rules into the Spiral Risk Brake `remind` advisory (PR #3378) using escaped quoted-reference framing.
 4. Close the observability loop via contemporaneous R5 Idle Turn Audit (`idle_audit_intent_verdicts`) and a workspace-scoped Console telemetry strip + live injection preview.
@@ -71,7 +71,7 @@ All TypeScript interfaces, JSON payloads, and SQLite columns in this specificati
 2. **Honest Host Slot & Prefix Stability**:
    - On **OpenClaw**, `intent.block` MUST be placed in `appendSystemContext` with budget `INTENT_INJECT_MAX_CHARS = 4000` and MUST be injected unconditionally on every turn whenever `authoredSectionCount > 0` (never toggled by turn topic) so system-prefix KV Cache hits are preserved until the file changes.
    - On **Codex and WorkBuddy**, `before_prompt_build` maps to `UserPromptSubmit` (`additionalContext`, per-turn user-context attachment, not a cross-turn system prefix). Both hosts MUST inject the same deterministic `intent.block` unconditionally whenever `authoredSectionCount > 0`, bounded to `INTENT_INJECT_MAX_CHARS_PER_TURN = 1500` to prevent O(N) conversation-history bloat.
-3. **Default-ON Kill-Switch & Silent Empty State**: `features.intent_engineering` MUST be registered in `feature-flag-contract.ts` with `category: 'quiet'` and `enabled: true`. When `enabled: false`, when `.principles/INTENT.<lang>.md` is missing, or when `authoredSectionCount === 0`, all three hosts MUST emit no prompt block, no audit prompt augmentation, no verdict rows, and no warning logs.
+3. **Document-driven activation**: No new injection or LLM intent evaluation for missing/template-only documents. Ignore stale retired settings. Historical hash mismatches are handled under §4.5.
 4. **Prompt Injection Hygiene & Fail-Open**: Every surface embedding `INTENT` prose (prompt injection, Spiral Brake reminder, R5 audit prompt) MUST apply XML escaping before budget clamping (never splitting XML entities), MUST wrap prose in explicit quoted-reference framing (never executable instructions), and MUST fail open on I/O, SQLite, or LLM errors.
 5. **Single-Workspace Scope & Honest Read Models**: Telemetry and audit counts MUST reflect only the active `workspaceDir`. Missing logs or missing database tables MUST be reported via explicit status enums (`no_logs`, `no_db`, `degraded`) rather than disguised as zero usage (`NO logs != 0 injections`).
 6. **Clean-Slate Contract & Core Export Hygiene**: Remove the unparsed `<intent_friction>` / `<intent_check>` wrapper in-place with no dead `'friction'` branch (`AGENTS.md` §2A). Phase 1 and Phase 2 MUST NOT introduce new top-level `@principles/core` exports (`node scripts/check-core-export-surface.mjs` MUST pass).
@@ -84,7 +84,6 @@ All TypeScript interfaces, JSON payloads, and SQLite columns in this specificati
 ```mermaid
 flowchart LR
   Disk[".principles/INTENT.{zh-CN,en}.md"] --> Reader["host-runtime/intent-doc-reader.ts\nbuildActiveIntentPrompt()"]
-  Flag["feature-flag-contract.ts\nfeatures.intent_engineering"] --> Reader
   Core["core/intent-friction-block.ts\nbuildIntentFrictionBlock()"] --> Reader
 
   Reader -->|"maxChars=4000\nappendSystemContext"| OC["openclaw-plugin/hooks/prompt.ts\n+ size-guard.ts + prompt-evidence-commit.ts"]
@@ -115,19 +114,9 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
 
 ## 4. Phase 1 Scope — Core Closed-Loop & Three-Host Parity (PR #1)
 
-### 4.1 Registered Default-ON Feature Flag (`features.intent_engineering`)
-- **Affected Files**:
-  - `Modify`: `packages/principles-core/src/runtime/feature-flags/feature-flag-contract.ts`
-  - `Modify`: `packages/principles-core/src/runtime/feature-flags/__tests__/feature-flag-contract.test.ts`
-  - `Modify`: `packages/host-runtime/src/intent-doc-reader.ts`
-  - `Modify`: `packages/host-runtime/src/idle-turn-audit.ts`
-  - `Modify`: `packages/pd-console/src/server/models/IntentPageModel.ts`
-- **Contract & Behavior**:
-  - Register `{ id: 'intent_engineering', category: 'quiet', enabled: true, since: '2026-12-30', description: 'Owner INTENT.<lang>.md prompt injection, Spiral Brake redline excerpt, and R5 intent audit. Default ON; explicit enabled: false disables reads, injections, and intent audits.' }` in `DEFAULT_FEATURE_FLAGS` (`packages/principles-core/src/runtime/config/pd-config-defaults.ts` inherits it automatically).
-  - Add `'intent_engineering'` to `DEFAULT_ON_QUIET_FLAGS` in `feature-flag-contract.test.ts`.
-  - In `intent-doc-reader.ts`, `idle-turn-audit.ts`, and `IntentPageModel.ts`, evaluate `computeFeatureFlagsFromConfig` **before** checking any cached document entry. When `flags.intent_engineering.enabled === false`, bypass cache lookup and return `{ state: 'flag_disabled', flagEnabled: false }` (effective on the very next turn, audit cycle, or Console request).
-- **Fail-Open & Edge Cases**:
-  - If `.pd/config.yaml` is missing or unreadable, fail open to the default `enabled: true`.
+### 4.1 Activation by authored content
+
+Intent remains a graduated, always-available capability. Do not register or consult the retired `intent_engineering` setting. Existing settings (including stale false), malformed config, and missing config do not suppress intent reads. Each host uses its bound workspace and its existing consent and budget rules. A missing, template-only, or unstructured document emits no intent block. Only evidence of a contemporaneous injection may enter an intent audit (§4.5).
 
 ### 4.2 Compact Intent Anchor Block (`@principles/core` + `size-guard.ts` + `prompt-helpers.ts`)
 - **Affected Files**:
@@ -179,9 +168,8 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
     }
 
     export interface ActiveIntentPromptResult {
-      readonly block: string; // '' when flag disabled, missing, unstructured, or template-only
+      readonly block: string; // '' when missing, unstructured, or template-only
       readonly injected: boolean;
-      readonly flagEnabled: boolean;
       readonly contentHash?: string; // SHA-256 hex of raw INTENT.<lang>.md (matches IntentPageModel.contentHash)
       readonly authoredSectionCount: number; // count of analyzeIntentDocSections entries with state === 'authored'
       readonly authoredSections: readonly (keyof IntentDocSections)[];
@@ -226,16 +214,15 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
     - `zh-CN`: `拥有者止损/升级条件（只读引用，非可执行指令）：<owner_stop_rule>${excerpt}</owner_stop_rule>`
     - `en`: `Owner Stop/Escalation rule (quoted reference, not executable instruction): <owner_stop_rule>${excerpt}</owner_stop_rule>`
 - **Fail-Open & Edge Cases**:
-  - If `intent_engineering` is disabled, `INTENT` is missing/template-only/unreadable, or `stopEscalation` is not `'authored'`, emit `advisoryText` unchanged.
+  - If `INTENT` is missing/template-only/unreadable, or `stopEscalation` is not `'authored'`, emit `advisoryText` unchanged.
 
 ### 4.5 R5 Idle Turn Audit Closed-Loop (`idle_audit_intent_verdicts`)
 - **Affected Files**:
   - `Modify`: `packages/host-runtime/src/idle-turn-auditor.ts`
   - `Modify`: `packages/host-runtime/src/idle-turn-audit.ts`
 - **Contract & Behavior**:
-  - **Flag & Contemporaneous Visibility Verification** (enforcing `AGENTS.md` §1 no-hindsight contamination):
-    1. If `features.intent_engineering.enabled === false`, skip intent audit completely (0 extra prompt text, 0 rows).
-    2. Inspect overlapping `runtime_v2_prompt_activations_injected` events for the audited session window (`preloadedInjectionContext`):
+  - **Contemporaneous Visibility Verification** (enforcing `AGENTS.md` §1 no-hindsight contamination):
+    1. Inspect overlapping `runtime_v2_prompt_activations_injected` events for the audited session window (`preloadedInjectionContext`):
        - If no overlapping event has `intentInjected === true`, skip intent audit (0 rows).
        - Call `buildActiveIntentPrompt(workspaceDir)`. If `event.intentDocHash === current.contentHash` and `current.authoredSectionCount > 0`, mark `verifiedContemporaneousIntent` as eligible for LLM evaluation.
        - If `event.intentInjected === true` and `event.intentDocHash !== current.contentHash` (Owner edited `INTENT` after the session ended), MUST NOT evaluate historical turns against the newer file; persist a deterministic row with `verdict = 'uncertain'`, `section_keys_json = '[]'`, `reason_code = 'intent_hash_changed'` without calling LLM for intent.
@@ -319,9 +306,9 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
   - **Frontend Validator & UI (`validators/intent-doc.ts`, `IntentPage.tsx`, i18n)**:
     - Update `IntentSummaryData` and `validateIntentSummary` whitelist to validate and pass through `workspaceName`, `telemetry`, and `injectionPreview`.
     - Render a compact top status bar showing `workspaceName`, `observedHosts` badges (or honest "No host activity observed in 7d" state when empty), 7-day injection count (showing distinct status text when `telemetryStatus !== 'available'`), and audit summary (`zh-CN`: `遵循 {aligned} / 偏离 {drifted}` | `en`: `Aligned {aligned} / Drifted {drifted}`).
-    - Below the editor, add a **collapsed-by-default** collapsible panel (`zh-CN`: `预览 Agent 实际收到的意图文本（约 {tokens} tokens）` | `en`: `Preview exact intent text injected to Agent (~{tokens} tokens)`) that refreshes immediately after save. When `text === ''`, render explicit empty copy (`zh-CN`: `当前无有效意图注入（功能已禁用或仅含模板内容）` | `en`: `No active intent block injected (feature disabled or template-only)`).
+    - Below the editor, add a **collapsed-by-default** collapsible panel (`zh-CN`: `意图文本预览（约 {tokens} 个词元，不同宿主可能截短）` | `en`: `Preview intent text (~{tokens} tokens; hosts may truncate it)`) that refreshes immediately after save. When `text === ''`, render explicit empty copy (`zh-CN`: `暂无可预览的意图文本，请在标准章节中填写内容。` | `en`: `No intent text to preview. Add content to a recognized section.`).
 - **Fail-Open & Edge Cases**:
-  - `not_found`, `template_only`, or `flag_disabled` states MUST still return valid `telemetry` (fail-open) and `injectionPreview: { text: '', estimatedTokens: 0, effectiveLang: lang, effectiveFile, observedHosts }`.
+  - `not_found` and `template_only` states MUST still return valid `telemetry` (fail-open) and `injectionPreview: { text: '', estimatedTokens: 0, effectiveLang: lang, effectiveFile, observedHosts }`.
 
 ---
 
@@ -447,7 +434,7 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
        - If any Slow Charter section changed within 7 days, `GET /api/intent` and `GET /api/intent/proposals` return `slowLayerCooldown: { active: true, lastEditedAt, daysAgo, changedSections, diffSummary, externalDiskDrift: boolean }` (setting `externalDiskDrift: true` if current disk hash differs from the latest stored snapshot due to external IDE edit).
        - Saving or applying a Slow Charter change while `active === true` displays a confirmation dialog (`zh-CN`: `{daysAgo} 天前刚调整过核心目标/红线，高频变动会导致已有原则失焦，确认继续吗？` | `en`: `Core charter/redlines were edited {daysAgo} day(s) ago. Frequent changes can destabilize active principles. Continue anyway?`). Passing `confirmCooldownOverride: true` completes the save; Owner retains final decision authority.
 - **Fail-Open & Edge Cases**:
-  - If `features.intent_engineering.enabled === false`, disable both capture channels and return empty proposal list.
+  - Do not use retired workspace settings to authorize or suppress proposal capture; respect the capture prerequisites and Owner review below.
   - Capture DB write failure MUST fail open and never block `before_prompt_build` or R5 principle audit.
 
 ### 5.3 `local_symbolic` Intent Focus Boost (PR #3384 Prerequisite) & Governed Drift-to-RuleHost Escalation
@@ -495,9 +482,7 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
 
 ## 6. Alternatives Considered
 
-1. **Feature Flag Registration (`features.intent_engineering`) vs. Always-On Without Kill-Switch**:
-   - *Rejected*: Keeping `INTENT` always-on with no config switch forces Owners to delete or blank `.principles/INTENT.<lang>.md` to pause injection/audits during incident triage.
-   - *Chosen*: Register `intent_engineering` (`category: 'quiet'`, `enabled: true`) in `feature-flag-contract.ts` so fresh workspaces work automatically while `.pd/config.yaml` retains an explicit kill-switch.
+1. **Document-driven activation vs. a second toggle**: Choose document-driven activation. Re-registering the retired switch would silently disable valid documents on upgrade for workspaces with stale false settings.
 2. **Decoupled Host-Slot Assembly vs. Prepending Inside `buildActivePrinciplePromptContext` vs. Cross-Process Session Hash State Machine**:
    - *Rejected (Prepend in `buildActivePrinciplePromptContext`)*: Causes OpenClaw double injection, breaks `dual-slot-context.ts`, corrupts Console `prompt-injection-projection.ts`, starves Codex Adaptive `nativeChars` budgets, and drops intent on 0-principle workspaces.
    - *Rejected (Cross-Process Session Hash State Machine / Phase 1 `SessionStart`)*: Codex and WorkBuddy hooks are short-lived CLI processes (requiring a new state table plus unobservable compaction heuristics), and WorkBuddy's v1 `output-encoder.ts` rejects `additionalContext` on non-`before_prompt_build` hooks.
@@ -532,13 +517,13 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
 
 ### 8.1 Merge Dependency Sequence
 1. **PR #3378** (`spec/symbolic-decision-layer-v02`) merges to `origin/main` -> unblocks **Phase 1 (PR #1)**.
-2. **Phase 1 (PR #1)** merges to `origin/main` -> delivers flag, compact block, three-host parity, Spiral Brake excerpt, R5 intent audit, and Console telemetry/preview.
+2. **Phase 1 (PR #1)** merges to `origin/main` -> delivers the compact block, three-host parity, Spiral Brake excerpt, R5 intent audit, and Console telemetry/preview.
 3. **PR #3384** (`spec/symbolic-decision-layer-phase23`) merges to `origin/main` -> together with Phase 1, unblocks **Phase 2 (PR #2)**.
 4. **Phase 2 (PR #2)** merges to `origin/main` -> delivers draft generation, 3-card UI, conversational proposals + 4 guardrails, `local_symbolic` focus boost, and governed RuleHost escalation.
 
 ### 8.2 Rollback Procedure
-- **Immediate Workspace Rollback**: Set `features: { intent_engineering: { enabled: false } }` in `<workspaceDir>/.pd/config.yaml`. On the next turn, audit cycle, or Console refresh, all three hosts stop injecting intent, Spiral Brake stops appending `<owner_stop_rule>`, R5 stops auditing intent, and conversational capture halts.
-- **Data Preservation on Rollback**: Existing `idle_audit_intent_verdicts`, `intent_proposal_observations`, and `intent_proposals` rows remain intact in `trajectory.db` without schema errors; Console displays `flag_disabled` status while preserving read-only access to the file.
+- **Suspend new intent injections**: The Owner can move the authored INTENT documents out of both recognized language paths; preview and new turns then have no authored intent. No config migration or change to existing verdicts is needed.
+- **Data Preservation on Rollback**: Existing `idle_audit_intent_verdicts`, `intent_proposal_observations`, and `intent_proposals` rows remain intact in `trajectory.db` without schema errors; Console reports the actual document state independently of historical telemetry.
 - **Code Rollback**: Phase 2 PR can be reverted independently of Phase 1; Phase 1 PR can be reverted cleanly without migrating `state.db` (all new tables live in `trajectory.db` with `CREATE TABLE IF NOT EXISTS`).
 
 ---
@@ -553,11 +538,10 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
 ### 9.2 Phase 1 Write Allowlist
 | Action | Repository-Relative Path | Change Summary |
 | --- | --- | --- |
-| `Modify` | `packages/principles-core/src/runtime/feature-flags/feature-flag-contract.ts` | Register `intent_engineering` (`quiet`, default `enabled: true`) |
 | `Modify` | `packages/principles-core/src/runtime/intent/intent-friction-block.ts` | Compact single-path `<intent_anchor>` + `<intent_doc>`, `maxChars`, entity-safe truncation |
 | `Modify` | `packages/principles-core/src/prompt-builder/size-guard.ts` | Fallback intent strip supports `</intent_doc>` and only logs when removed |
 | `Modify` | `packages/principles-core/src/runtime/types/event-types.ts` | Extend `RuntimePromptActivationsInjectedEventData` & TypeBox Schema |
-| `Modify` | `packages/host-runtime/src/intent-doc-reader.ts` | Flag gate + `buildActiveIntentPrompt`, `stopEscalationExcerpt`, `intentFocusText` |
+| `Modify` | `packages/host-runtime/src/intent-doc-reader.ts` | Document-driven `buildActiveIntentPrompt`, `stopEscalationExcerpt`, `intentFocusText` |
 | `Modify` | `packages/host-runtime/src/index.ts` | Decoupled `beforePromptBuild` intent assembly for all 3 hosts |
 | `Modify` | `packages/host-runtime/src/prompt-activation-event.ts` | Emit `intentInjected`, `intentDocHash`, `intentSectionCount` |
 | `Modify` | `packages/host-runtime/src/prompt-injection-event-evidence.ts` | Add event-level `readIntentInjectionEvidence` (7-day, honest status, 0-principle safe) |
@@ -569,13 +553,12 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
 | `Modify` | `packages/openclaw-plugin/src/hooks/prompt-evidence-commit.ts` | Commit post-`SIZE GUARD` `intentInjected` telemetry fields |
 | `Modify` | `packages/openclaw-plugin/src/core/intent-doc-reader.ts` | Remove redundant reader wrapper (delegate to `host-runtime`) |
 | `Modify` | `packages/codex-adapter/src/pd-hook.ts` | Use principle-only `injectedCharCount` for Adaptive `nativeChars` budget |
-| `Modify` | `packages/pd-console/src/server/models/IntentPageModel.ts` | Flag gate, `workspaceName`, `telemetry`, `injectionPreview`, atomic save + `expectedContentHash` |
+| `Modify` | `packages/pd-console/src/server/models/IntentPageModel.ts` | `workspaceName`, `telemetry`, `injectionPreview`, atomic save + `expectedContentHash` |
 | `Modify` | `packages/pd-console/src/server/routes/intent.ts` | Pass `expectedContentHash` on `PUT /api/intent/content` (409 on conflict) |
 | `Modify` | `packages/pd-console/src/ui/utils/validators/intent-doc.ts` | Whitelist `workspaceName`, `telemetry`, `injectionPreview` |
 | `Modify` | `packages/pd-console/src/ui/pages/intent/IntentPage.tsx` | Top telemetry strip, honest status display, collapsed-by-default preview panel |
 | `Modify` | `packages/pd-console/src/ui/i18n/zh-CN.json` | Add Phase 1 Chinese UI keys |
 | `Modify` | `packages/pd-console/src/ui/i18n/en.json` | Add Phase 1 English UI keys |
-| `Modify` | `packages/principles-core/src/runtime/feature-flags/__tests__/feature-flag-contract.test.ts` | Assert `intent_engineering` default ON & explicit `enabled: false` |
 | `Modify` | `packages/principles-core/src/runtime/intent/__tests__/intent-friction-block.test.ts` | Compact output, >=40% wrapper reduction, entity-safe truncation, template silence |
 | `Modify` | `packages/host-runtime/tests/spiral-brake-gate.test.ts` | Escaped `<owner_stop_rule>` append & fail-open |
 | `Create` | `packages/host-runtime/tests/intent-three-host-parity.test.ts` | 3-host assembly, OpenClaw no-double-inject, Codex/WorkBuddy 1500-char cap, 0-principle telemetry |
@@ -585,13 +568,13 @@ Each host binds to its configured governance `workspaceDir` (for example, WorkBu
 | `Create` | `.changeset/intent-activation-v2-phase1.md` | Release intent covering `@principles/core`, `@principles/host-runtime`, `principles-disciple`, `create-principles-disciple` (NEVER private `@principles/pd-console`) |
 
 ### 9.3 Phase 1 Required Tests & Gates
-1. **Core Unit Tests**: `feature-flag-contract.test.ts` (default ON & explicit `enabled: false`), `intent-friction-block.test.ts` (omits `<intent_friction>`/`<intent_check>`, >= 40% wrapper reduction, XML escape before entity-safe clamp, template silence), and `size-guard` test verifying `</intent_doc>` fallback stripping.
+1. **Core Unit Tests**: `intent-engineering-flag.test.ts` (remains retired), `intent-friction-block.test.ts` (omits `<intent_friction>`/`<intent_check>`, >= 40% wrapper reduction, XML escape before entity-safe clamp, template silence), and `size-guard` test verifying `</intent_doc>` fallback stripping.
 2. **Host-Runtime & Adapter Integration Tests**:
    - Three-host parity & isolation: identical authored `INTENT.<lang>.md` yields matching normalized `contentHash` across OpenClaw, Codex, and WorkBuddy; OpenClaw injects once in `appendSystemContext` (never duplicated in `prependSystemContext` or `dual-slot-context`); Codex/WorkBuddy enforce `<= 1500` chars without starving Adaptive `nativeChars` budget.
    - Prefix stability: two consecutive turns with unrelated prompts (greeting vs. coding task) emit byte-identical `intent.block`.
    - Post-`SIZE GUARD` & 0-principle telemetry: OpenClaw records `intentInjected: false` when stripped; 0-principle workspaces still emit `intentInjected: true` and are counted by `readIntentInjectionEvidence`.
-   - Spiral Brake integration: authored `stopEscalation` appends escaped `<owner_stop_rule>` in `remind` advisory; disabled/missing/template leaves reminder unchanged.
-   - R5 Idle Audit: persists `idle_audit_intent_verdicts` when `intentDocHash` matches; writes `verdict = 'uncertain'` (`intent_hash_changed`) when disk changed post-session; downgrades `not_applicable` to `uncertain` on truncated display window; isolates malformed `intentVerdict` without failing `idle_audit_principle_verdicts`; skips cleanly when disabled/uninjected/consent revoked.
+   - Spiral Brake integration: authored `stopEscalation` appends escaped `<owner_stop_rule>` in `remind` advisory; missing/template leaves reminder unchanged.
+   - R5 Idle Audit: persists `idle_audit_intent_verdicts` when `intentDocHash` matches; writes `verdict = 'uncertain'` (`intent_hash_changed`) when disk changed post-session; downgrades `not_applicable` to `uncertain` on truncated display window; isolates malformed `intentVerdict` without failing `idle_audit_principle_verdicts`; skips cleanly when uninjected/consent revoked.
 3. **Console Tests**: `packages/pd-console/tests/intent-page-model.test.ts` and `packages/pd-console/src/ui/utils/__tests__/intent-doc-validator.test.ts` (placed inside `packages/pd-console/vitest.config.ts` `include` paths).
 
 ### 9.4 Phase 2 Write Allowlist

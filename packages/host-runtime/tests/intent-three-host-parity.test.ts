@@ -76,8 +76,11 @@ describe('INTENT-ACTIVATION-V2 three-host parity & event-level read model', () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('produces matching contentHash across OpenClaw (4000), Codex (1500), and WorkBuddy (1500) even with 0 principles', async () => {
-    writeConfig(tmpDir, true);
+  it.each(['absent', 'stale-false', 'malformed'] as const)('dispatches matching intent across three hosts with 0 principles and %s config', async (kind) => {
+    if (kind !== 'absent') {
+      writeConfig(tmpDir, false);
+      if (kind === 'malformed') fs.writeFileSync(path.join(tmpDir, '.pd', 'config.yaml'), 'features: [');
+    }
     writeIntent(tmpDir, AUTHORED_INTENT_ZH);
 
     const emitted: Record<string, unknown>[] = [];
@@ -160,7 +163,7 @@ describe('INTENT-ACTIVATION-V2 three-host parity & event-level read model', () =
     expect(cxDoc).toContain('[truncated: intent doc exceeds injection budget]');
   });
 
-  it('stays completely silent when features.intent_engineering is disabled or document is unstructured', async () => {
+  it('skips unstructured text but injects authored intent with stale disabled configuration', async () => {
     writeIntent(tmpDir, 'Freeform text with no standard headings.');
     const unstructured = buildActiveIntentPrompt(tmpDir);
     expect(unstructured.injected).toBe(false);
@@ -169,10 +172,9 @@ describe('INTENT-ACTIVATION-V2 three-host parity & event-level read model', () =
 
     writeIntent(tmpDir, AUTHORED_INTENT_ZH);
     writeConfig(tmpDir, false);
-    const disabled = buildActiveIntentPrompt(tmpDir);
-    expect(disabled.flagEnabled).toBe(false);
-    expect(disabled.injected).toBe(false);
-    expect(disabled.block).toBe('');
+    const authored = buildActiveIntentPrompt(tmpDir);
+    expect(authored.injected).toBe(true);
+    expect(authored.block).toContain('<intent_anchor>');
   });
 
   it('readIntentInjectionEvidence counts zero-principle events, dedupes eventId, and reports no_logs honestly', () => {

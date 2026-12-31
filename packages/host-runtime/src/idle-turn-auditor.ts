@@ -559,20 +559,18 @@ export function createIdleTurnAuditor(
         const eventDocHash = firstIntentHash;
         const lang = resolveHostIntentLang(workspaceDir);
         const rawRead = createHostIntentDocReader({ workspaceDir, lang }).readIntentDoc();
-        if (rawRead.flagEnabled !== false) {
-          if (rawRead.ok && rawRead.doc && rawRead.doc.contentHash === eventDocHash) {
-            const summary = buildIntentAuditSummary(rawRead.doc.raw, lang);
-            if (summary.length > 0) {
-              verifiedContemporaneousIntent = { summary, docHash: eventDocHash };
-            }
-          } else {
-            hashMismatchIntentVerdict = {
-              verdict: 'uncertain',
-              sectionKeys: [],
-              reasonCode: 'intent_hash_changed',
-              intentDocHash: eventDocHash,
-            };
+        if (rawRead.ok && rawRead.doc && rawRead.doc.contentHash === eventDocHash) {
+          const summary = buildIntentAuditSummary(rawRead.doc.raw, lang);
+          if (summary.length > 0) {
+            verifiedContemporaneousIntent = { summary, docHash: eventDocHash };
           }
+        } else {
+          hashMismatchIntentVerdict = {
+            verdict: 'uncertain',
+            sectionKeys: [],
+            reasonCode: 'intent_hash_changed',
+            intentDocHash: eventDocHash,
+          };
         }
       }
     } catch (error) {

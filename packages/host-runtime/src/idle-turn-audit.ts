@@ -44,7 +44,7 @@ import {
   type EvidenceRow,
 } from './idle-audit-evidence.js';
 import { extractVerificationFacts, type SessionVerificationFacts } from './verification-evidence-facts.js';
-import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from './pd-config.js';
+import { loadPdConfigForPlugin } from './pd-config.js';
 import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
 import type { IntentDocSections } from '@principles/core/runtime';
 
@@ -1494,45 +1494,37 @@ async function runSingleIdleTurnAuditStep(
       }
 
       if (finding.intentVerdict !== undefined) {
-        let intentFlagEnabled: boolean;
-        try {
-          intentFlagEnabled = loadFeatureFlagFromConfig(input.workspaceDir, 'intent_engineering').enabled;
-        } catch {
-          intentFlagEnabled = true;
-        }
-        if (intentFlagEnabled) {
-          const iv = finding.intentVerdict;
-          const safeReason =
-            typeof iv.reasonCode === 'string' && /^[a-z0-9_:-]{1,64}$/.test(iv.reasonCode)
-              ? iv.reasonCode
-              : null;
-          const uniqueSectionKeys = [...new Set(iv.sectionKeys)];
-          conn
-            .prepare(
-              `INSERT OR IGNORE INTO idle_audit_intent_verdicts (
-                 idempotency_key,
-                 host_kind,
-                 session_id,
-                 intent_doc_hash,
-                 verdict,
-                 section_keys_json,
-                 reason_code,
-                 display_window_truncated,
-                 audited_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              idempotencyKey,
-              candidate.hostKind,
-              candidate.sessionId,
-              iv.intentDocHash,
-              iv.verdict,
-              JSON.stringify(uniqueSectionKeys),
-              safeReason,
-              displayWindowTruncated ? 1 : 0,
-              nowIso,
-            );
-        }
+        const iv = finding.intentVerdict;
+        const safeReason =
+          typeof iv.reasonCode === 'string' && /^[a-z0-9_:-]{1,64}$/.test(iv.reasonCode)
+            ? iv.reasonCode
+            : null;
+        const uniqueSectionKeys = [...new Set(iv.sectionKeys)];
+        conn
+          .prepare(
+            `INSERT OR IGNORE INTO idle_audit_intent_verdicts (
+               idempotency_key,
+               host_kind,
+               session_id,
+               intent_doc_hash,
+               verdict,
+               section_keys_json,
+               reason_code,
+               display_window_truncated,
+               audited_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            idempotencyKey,
+            candidate.hostKind,
+            candidate.sessionId,
+            iv.intentDocHash,
+            iv.verdict,
+            JSON.stringify(uniqueSectionKeys),
+            safeReason,
+            displayWindowTruncated ? 1 : 0,
+            nowIso,
+          );
       }
 
       let admitted = 0;

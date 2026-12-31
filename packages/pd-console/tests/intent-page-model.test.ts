@@ -119,17 +119,16 @@ describe('IntentPageModel (INTENT-ACTIVATION-V2 §4.6)', () => {
     expect(summary.injectionPreview?.observedHosts).toEqual(['openclaw', 'workbuddy']);
   });
 
-  it('returns flag_disabled when features.intent_engineering is false', async () => {
+  it('previews authored intent despite a retired false flag', async () => {
     writeConfig(tmpDir, false);
     fs.mkdirSync(path.join(tmpDir, '.principles'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'), INTENT_ZH, 'utf8');
 
     const model = new IntentPageModel(tmpDir);
     const summary = await model.getSummary('zh-CN');
-    expect(summary.ok).toBe(false);
-    expect(summary.flagEnabled).toBe(false);
-    expect(summary.reason).toBe('flag_disabled');
-    expect(summary.injectionPreview?.text).toBe('');
+    expect(summary.ok).toBe(true);
+    expect(summary.flagEnabled).toBe(true);
+    expect(summary.injectionPreview?.text).toContain('<intent_doc>');
   });
 
   it('enforces expectedContentHash optimistic locking on atomic saveContent', async () => {

@@ -3075,7 +3075,6 @@
       },
       "status": {
         "missing": "尚未创建",
-        "disabled": "已禁用（features.intent_engineering = false）",
         "templateOnly": "仅有模板内容",
         "incomplete": "已填写部分章节，可以使用",
         "configured": "五个章节均有有效内容",
@@ -3094,10 +3093,10 @@
         "degradedAudit": "审计读取降级"
       },
       "preview": {
-        "toggle": "预览 Agent 实际收到的意图文本（约 {{tokens}} tokens）",
+        "toggle": "意图文本预览（约 {{tokens}} 个词元，不同宿主可能截短）",
         "fileLabel": "当前生效文件：{{file}}",
         "runtimeFileMismatch": "注意：运行时实际优先加载的是 {{file}}。",
-        "empty": "当前无有效意图注入（功能已禁用或仅含模板内容）。"
+        "empty": "暂无可预览的意图文本，请在标准章节中填写内容。"
       },
       "sectionStates": {
         "authored": "已填写",

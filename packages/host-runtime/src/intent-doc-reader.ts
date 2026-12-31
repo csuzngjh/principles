@@ -34,7 +34,6 @@ import {
   INTENT_INJECT_MAX_CHARS,
   analyzeIntentDocSections,
   buildIntentFrictionBlock,
-  computeFeatureFlagsFromConfig,
   computeIntentContentHash,
   getIntentFilename,
   parseIntentDocSections,
@@ -46,7 +45,6 @@ import {
   type IntentLang,
 } from '@principles/core/runtime';
 import { escapeXml } from '@principles/core/prompt-builder';
-import { loadFeatureFlagFromConfig } from './pd-config.js';
 
 /** True when a filesystem call failed because the path does not exist. */
 function isEnoent(err: unknown): boolean {
@@ -155,24 +153,6 @@ export interface HostIntentDocReaderOptions {
  * Reads INTENT.md through the TTL+mtime cache (degrading cleanly to `not_found`
  * when absent).
  */
-function isIntentEngineeringEnabled(
-  workspaceDir: string,
-  effectiveConfig?: EffectivePdConfig,
-  logger?: { debug?: (msg: string) => void; warn?: (msg: string) => void },
-): boolean {
-  if (effectiveConfig !== undefined) {
-    const flag = computeFeatureFlagsFromConfig(effectiveConfig).flags.intent_engineering;
-    return flag === undefined ? true : flag.enabled;
-  }
-  try {
-    return loadFeatureFlagFromConfig(workspaceDir, 'intent_engineering').enabled;
-  } catch (error) {
-    // Fail open to default ON if config is missing or unreadable, but emit a diagnostic.
-    logger?.warn?.(`[PD:Intent] Failed to read features.intent_engineering from config; defaulting to enabled: ${String(error)}`);
-    return true;
-  }
-}
-
 export function createHostIntentDocReader(options: HostIntentDocReaderOptions): IntentDocReader {
   const { workspaceDir, logger } = options;
   const { lang: boundLang } = options;
@@ -181,18 +161,6 @@ export function createHostIntentDocReader(options: HostIntentDocReaderOptions): 
     readIntentDoc(): IntentDocReadResult {
       const lang = boundLang ?? resolveHostIntentLang(workspaceDir);
       const cacheKey = `${workspaceDir}:${lang}`;
-      // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.1: check features.intent_engineering
-      // BEFORE cache lookup so disabling the flag takes effect on the next turn.
-      if (!isIntentEngineeringEnabled(workspaceDir, options.effectiveConfig, logger)) {
-        _intentDocCache.delete(cacheKey);
-        return {
-          ok: false,
-          found: false,
-          flagEnabled: false,
-          reason: 'flag_disabled',
-          nextAction: 'Enable features.intent_engineering in .pd/config.yaml.',
-        };
-      }
       const filePath = path.resolve(workspaceDir, INTENT_DIR, getIntentFilename(lang));
       const now = Date.now();
 
@@ -369,13 +337,11 @@ const STOP_ESCALATION_EXCERPT_MAX_CHARS = 240;
 export interface ActiveIntentPromptOptions {
   readonly lang?: IntentLang;
   readonly maxChars?: number;
-  readonly effectiveConfig?: EffectivePdConfig;
 }
 
 export interface ActiveIntentPromptResult {
   readonly block: string;
   readonly injected: boolean;
-  readonly flagEnabled: boolean;
   readonly contentHash?: string;
   readonly authoredSectionCount: number;
   readonly authoredSections: readonly (keyof IntentDocSections)[];
@@ -417,23 +383,10 @@ export function buildActiveIntentPrompt(
   workspaceDir: string,
   options?: ActiveIntentPromptOptions,
 ): ActiveIntentPromptResult {
-  const flagEnabled = isIntentEngineeringEnabled(workspaceDir, options?.effectiveConfig);
-  if (!flagEnabled) {
-    return {
-      block: '',
-      injected: false,
-      flagEnabled: false,
-      authoredSectionCount: 0,
-      authoredSections: [],
-      estimatedTokens: 0,
-    };
-  }
-
   const lang = options?.lang ?? resolveHostIntentLang(workspaceDir);
   const effectiveFile = `${INTENT_DIR}/${getIntentFilename(lang)}`;
   const readResult = createHostIntentDocReader({
     workspaceDir,
-    effectiveConfig: options?.effectiveConfig,
     lang,
   }).readIntentDoc();
 
@@ -441,7 +394,6 @@ export function buildActiveIntentPrompt(
     return {
       block: '',
       injected: false,
-      flagEnabled: readResult.flagEnabled,
       authoredSectionCount: 0,
       authoredSections: [],
       estimatedTokens: 0,
@@ -463,7 +415,6 @@ export function buildActiveIntentPrompt(
     return {
       block: '',
       injected: false,
-      flagEnabled: true,
       contentHash: readResult.doc.contentHash,
       authoredSectionCount: 0,
       authoredSections: [],
@@ -498,7 +449,6 @@ export function buildActiveIntentPrompt(
   return {
     block,
     injected: block.length > 0,
-    flagEnabled: true,
     contentHash: readResult.doc.contentHash,
     authoredSectionCount: authoredSections.length,
     authoredSections,

@@ -64,11 +64,10 @@ function EditEntry({ filePath }: { filePath: string }) {
  * Missing/Error can NEVER be displayed as Template Only — they are keyed off
  * found/ok/reason, not off contentReadiness.
  */
-type IntentUiState = 'error' | 'missing' | 'disabled' | 'templateOnly' | 'incomplete' | 'configured';
+type IntentUiState = 'error' | 'missing' | 'templateOnly' | 'incomplete' | 'configured';
 
 function deriveIntentUiState(summary: IntentSummaryData): IntentUiState {
   if (!summary.ok) {
-    if (summary.reason === 'flag_disabled') return 'disabled';
     if (summary.reason === 'not_found') return 'missing';
     return 'error';
   }
@@ -80,7 +79,6 @@ function deriveIntentUiState(summary: IntentSummaryData): IntentUiState {
 const INTENT_STATE_STYLE: Record<IntentUiState, string> = {
   error: 'border-red-200 text-red-700 bg-red-50',
   missing: 'border-line text-ink-3 bg-surface',
-  disabled: 'border-line text-ink-3 bg-surface',
   templateOnly: 'border-amber/40 text-amber bg-amber/5',
   incomplete: 'border-gov/40 text-gov bg-gov/5',
   configured: 'border-emerald/40 text-emerald bg-emerald/5',
@@ -843,22 +841,8 @@ export function IntentPage() {
           </>
         )}
 
-        {/* Feature flag disabled — non-error state */}
-        {summary && !summary.ok && summary.reason === "flag_disabled" && (
-          <div className="bg-panel border border-line rounded-[6px] p-5" data-testid="intent-flag-disabled">
-            <h2 className="text-ink text-reading font-semibold mb-2">
-              {t("pages.intent.status.disabled")}
-            </h2>
-            {summary.nextAction && (
-              <p className="text-ink-2 text-body leading-relaxed">
-                {summary.nextAction}
-              </p>
-            )}
-          </div>
-        )}
-
         {/* Other error (read_error / parse_error) */}
-        {summary && !summary.ok && summary.reason && summary.reason !== "not_found" && summary.reason !== "oversized" && summary.reason !== "flag_disabled" && (
+        {summary && !summary.ok && summary.reason && summary.reason !== "not_found" && summary.reason !== "oversized" && (
           <div className="bg-panel border border-red-200 rounded-[6px] p-5">
             <h2 className="text-ink text-reading font-semibold mb-2">
               {t("pages.intent.loadError")}

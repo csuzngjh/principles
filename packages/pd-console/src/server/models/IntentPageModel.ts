@@ -20,7 +20,6 @@ import {
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
-  loadFeatureFlagFromConfig,
   readIntentInjectionEvidence,
   resolveHostIntentLang,
   type IntentInjectionEvidenceStatus,
@@ -319,30 +318,6 @@ export class IntentPageModel {
       runtimeEffectiveFile,
       observedHosts,
     };
-
-    let flagEnabled: boolean;
-    try {
-      flagEnabled = loadFeatureFlagFromConfig(this.workspaceDir, 'intent_engineering').enabled;
-    } catch (err) {
-      console.warn('[IntentPageModel] failed to read features.intent_engineering; defaulting to enabled:', err);
-      flagEnabled = true;
-    }
-    if (!flagEnabled) {
-      return {
-        ok: false,
-        found: false,
-        flagEnabled: false,
-        contentReadiness: 'template_only',
-        usableSectionCount: 0,
-        totalSectionCount: INTENT_SECTION_KEYS.length,
-        warnings: [],
-        reason: 'flag_disabled',
-        nextAction: 'Enable features.intent_engineering in .pd/config.yaml.',
-        workspaceName,
-        telemetry,
-        injectionPreview: emptyPreview,
-      };
-    }
 
     try {
       let read: ReturnType<typeof readIntentFileBounded>;

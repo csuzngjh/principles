@@ -246,7 +246,6 @@ describe('computeEffectiveFlags', () => {
       'host.openclaw.adaptive_activation': 'Owner directive 2026-12-22',
       'host.codex.adaptive_activation': 'Owner directive 2026-12-22',
       'host.workbuddy.adaptive_activation': 'Owner directive 2026-12-22',
-      intent_engineering: 'SPEC-PD-INTENT-ACTIVATION-V2-001 §4.1',
     };
     const quietFlags = Object.values(result.flags).filter(f => f.category === 'quiet');
     for (const flag of quietFlags) {

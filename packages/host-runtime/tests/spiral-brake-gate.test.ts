@@ -478,7 +478,7 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
     expect(enOut.advisoryText).toContain('Owner Stop/Escalation rule (quoted reference, not executable instruction): <owner_stop_rule>');
   });
 
-  it('keeps reminder unchanged when intent_engineering is disabled, missing, or template-only', () => {
+  it('omits the reminder excerpt for missing content but honors authored content despite a stale flag', () => {
     const now = new Date(Date.UTC(2026, 11, 30, 13, 0, 0));
     const rows = makeActivityRows([
       ...Array<'failure'>(8).fill('failure'),
@@ -502,7 +502,7 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
     expect(missingOut.conclusion).toBe('remind');
     expect(missingOut.advisoryText).not.toContain('<owner_stop_rule>');
 
-    // Disabled flag even with authored stopEscalation
+    // Retired flag does not suppress authored stopEscalation
     fs.mkdirSync(path.join(tmpDir, '.pd'), { recursive: true });
     fs.writeFileSync(
       path.join(tmpDir, '.pd', 'config.yaml'),
@@ -531,7 +531,7 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
       '## 4. Stop / Escalation\n\n立即停止并升级。\n',
       'utf8',
     );
-    const disabledOut = evaluateSpiralRiskBrake({
+    const staleConfigOut = evaluateSpiralRiskBrake({
       workspaceDir: tmpDir,
       projectRoot: tmpDir,
       sessionId: 'sess-intent-disabled',
@@ -544,7 +544,7 @@ describe('SPEC-PD-SYMBOLIC-DECISION-LAYER-001 v0.2 — Fact_Assembler & Spiral B
       now,
       configOverride: { mode: 'remind', riskThreshold: 0, cooldownCalls: 5 },
     });
-    expect(disabledOut.conclusion).toBe('remind');
-    expect(disabledOut.advisoryText).not.toContain('<owner_stop_rule>');
+    expect(staleConfigOut.conclusion).toBe('remind');
+    expect(staleConfigOut.advisoryText).toContain('<owner_stop_rule>');
   });
 });
