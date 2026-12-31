@@ -494,6 +494,14 @@
       "viewActivationAction": "View activation status & rollback controls →"
     },
     "ingestionStatus": {
+      "idleAudit": {
+        "title": "Idle review · last 7 days",
+        "judgments": "Evidence-backed judgments {{effective}} · recorded outcomes {{recorded}} (includes failures)",
+        "calls": "Budget reservations {{budget}} · observed adapter starts {{starts}} · observed transport attempts {{wire}} · requests unknown for {{unknown}}",
+        "unconfirmed": "Completion unconfirmed: {{count}}; the same observation will not be automatically resent",
+        "last": "Last effective judgment",
+        "unavailable": "Idle review data is not available. Refresh or check pd health."
+      },
       "datasetTitle": "PD Lab · Forward observations in this workspace",
       "datasetPause": "Pause observations",
       "datasetResume": "Resume observations",

@@ -23,7 +23,7 @@ import { getModel, completeSimple } from '@earendil-works/pi-ai/compat';
 import { builtinPiAiProviderIds } from './pi-ai-catalog.js';
 import { resolveProviderApiKey } from '../config/pd-credentials.js';
 import type { PiAiOutputPathStrategy } from '../config/pd-config-types.js';
-import { getPiAiFetchForApi } from './pi-ai-http-transport.js';
+import { getPiAiFetchForApi, supportsCustomFetchTransport } from './pi-ai-http-transport.js';
 import type { Context, UserMessage, AssistantMessage, Model, SimpleStreamOptions, ToolCall, FetchFunction } from '@earendil-works/pi-ai';
 import { Value } from '@sinclair/typebox/value';
 import type { TSchema } from '@sinclair/typebox';
@@ -259,6 +259,10 @@ export interface PiAiRuntimeAdapterConfig {
    * transport behavior.
    */
   fetch?: FetchFunction;
+  /** Optional metadata-only observer; observes actual fetch boundary calls,
+   * including SDK retries. A provider with no custom fetch seam is unknown,
+   * never incorrectly counted as zero. Does not alter configured failover. */
+  onTransportAttempt?: (event: 'attempt' | 'unobservable') => void;
 }
 
 /**
@@ -658,6 +662,23 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
   // A failover attempt is a private single-invocation adapter.
   private modelResponseObserved = false;
   private requestDispatched = false;
+  private fetchForApi(api: string | undefined): FetchFunction {
+    const fetch = this.config.fetch ?? getPiAiFetchForApi(api);
+    const observe = this.config.onTransportAttempt;
+    if (!observe) return fetch;
+    const emit = (event: 'attempt' | 'unobservable') => {
+      try { observe(event); } catch { /* diagnostics never alter the request */ }
+    };
+    if (!supportsCustomFetchTransport(api)) {
+      emit('unobservable');
+      return fetch;
+    }
+    return (input, init) => {
+      emit('attempt');
+      return fetch(input, init);
+    };
+  }
+
   constructor(config: PiAiRuntimeAdapterConfig, private readonly profileFailoverAttempt = false) {
     this.config = config.singleRequest ? { ...config, maxRetries: 0, maxRepairAttempts: 0, outputPathStrategy:'free_form_only' } : config;
     this.eventEmitter = config.eventEmitter ?? storeEmitter;
@@ -794,7 +815,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
         timeoutMs,
         maxRetries: 0,
         maxTokens: this.resolveMaxTokens(),
-        fetch: this.config.fetch ?? getPiAiFetchForApi(model.api),
+        fetch: this.fetchForApi(model.api),
       });
 
       // extractAssistantTextOrThrow normalizes resolved-error responses
@@ -1692,7 +1713,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
         timeoutMs: params.effectiveTimeoutMs,
         maxRetries: 0,
         maxTokens: this.resolveEffectiveMaxTokens(params.input, params.model),
-        fetch: this.config.fetch ?? getPiAiFetchForApi(params.model.api),
+        fetch: this.fetchForApi(params.model.api),
         onPayload: (payload: unknown) => {
           if (typeof payload === 'object' && payload !== null) {
             const p = payload as Record<string, unknown>;
@@ -1799,7 +1820,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
         timeoutMs: params.effectiveTimeoutMs,
         maxRetries: 0,
         maxTokens: this.resolveEffectiveMaxTokens(params.input, params.model),
-        fetch: this.config.fetch ?? getPiAiFetchForApi(params.model.api),
+        fetch: this.fetchForApi(params.model.api),
         onPayload: (payload: unknown) => {
           if (typeof payload === 'object' && payload !== null) {
             const p = payload as Record<string, unknown>;
@@ -1946,7 +1967,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
       // transport (300s-cap bypass fix) AND the AC-6 wire recorder could not
       // count them, so an authorized request budget was not enforceable on
       // the repair path.
-      fetch: this.config.fetch ?? getPiAiFetchForApi(model.api),
+      fetch: this.fetchForApi(model.api),
     });
 
     // extractAssistantTextOrThrow throws:
@@ -2061,7 +2082,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           // immediately and PD records the original message.
           maxRetryDelayMs: PI_AI_MAX_RETRY_DELAY_MS,
           maxTokens: maxTokensBudget, // PRI-621: undefined = pi-ai native model ceiling; PRI-1011: shrinks on rejection
-          fetch: this.config.fetch ?? getPiAiFetchForApi(model.api),
+          fetch: this.fetchForApi(model.api),
         };
         if (this.config.reasoning !== undefined && this.config.reasoning !== false) {
           completeOptions.reasoning = this.config.reasoning;

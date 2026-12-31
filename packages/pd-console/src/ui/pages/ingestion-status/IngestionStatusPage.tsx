@@ -433,6 +433,18 @@ function IngestionOfOneWorkspace() {
         <DatasetHealth key={perceptionRefresh} />
         <PainFlowStatusPanel showFlowSummary refreshVersion={perceptionRefresh} />
       </div>
+      {result?.status==='ok' && <div className="rounded-lg border border-ink-3/20 p-4 my-4 space-y-1 text-sm">
+        <h3 className="font-medium">{t('pages.ingestionStatus.idleAudit.title')}</h3>
+        {result.idleAudit?.readStatus==='ok' ? <>
+          <p>{t('pages.ingestionStatus.idleAudit.judgments',{effective:result.idleAudit.effectiveJudgmentSessions,recorded:result.idleAudit.recordedOutcomes})}</p>
+          <p>{t('pages.ingestionStatus.idleAudit.calls',{budget:result.idleAudit.budgetReservations,starts:result.idleAudit.observedAdapterStarts,wire:result.idleAudit.observedTransportAttempts,unknown:result.idleAudit.unknownTransportSessions})}</p>
+          <p>{t('pages.ingestionStatus.idleAudit.unconfirmed',{count:result.idleAudit.completionUnconfirmed})}</p>
+          <p>{t('pages.ingestionStatus.idleAudit.last')}: {result.idleAudit.lastEffectiveJudgmentAt ? formatDate(result.idleAudit.lastEffectiveJudgmentAt,i18n.language,TIMESTAMP_FORMAT) : '—'}</p>
+          {Object.keys(result.idleAudit.reasons).length>0 && <TechnicalDetails testId="idle-audit-reasons">
+            {Object.entries(result.idleAudit.reasons).map(([reason,count])=><TechnicalRow key={reason} label={reason} value={String(count)} />)}
+          </TechnicalDetails>}
+        </>:<p>{t('pages.ingestionStatus.idleAudit.unavailable')}</p>}
+      </div>}
       <div className="my-4">
         <PrincipleUsagePanel />
       </div>
