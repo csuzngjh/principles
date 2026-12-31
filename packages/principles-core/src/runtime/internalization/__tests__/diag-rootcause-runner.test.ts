@@ -73,7 +73,8 @@ describe('DiagRootCauseRunner V-slice', () => {
     });
     (h.deps._runtimeAdapter.fetchOutput as MockFn).mockImplementation(async () => {
       const req = vi.mocked(h.deps.runtimeAdapter.startRun).mock.calls[0]?.[0];
-      const input = JSON.parse(req?.inputPayload ?? '{}');
+      if (typeof req?.inputPayload !== 'string') throw new Error('Stage A request did not contain serialized input');
+      const input = JSON.parse(req.inputPayload);
       expect(input).not.toHaveProperty('context');
       const copied = input.conversationWindow[0]?.sourceRef;
       expect(copied).toBe(`owner_message:${ts}`);
