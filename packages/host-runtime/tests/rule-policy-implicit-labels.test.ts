@@ -4,6 +4,8 @@ import { deriveImplicitPolicySamples } from '../src/rule-policy-implicit-labels.
 describe('deriveImplicitPolicySamples (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 2)', () => {
   it.each([
     ['go test -list .', false], ['go test -list=.', false], ['pytest --fixtures', false], ['go test ./...', true],
+    ['npx tsc --init', false], ['npx tsc --noEmit', true],
+    ['pytest --markers', false], ['pytest tests', true],
     ['npx vitest run', true], ['npm test', true], ['npm run lint', true],
     ['echo "npm test"', false], ['cat test', false], ['npx vitest run || true', false],
     ['npm test -- --help', false], ['npx vitest --version', false], ['npx vitest --list', false],

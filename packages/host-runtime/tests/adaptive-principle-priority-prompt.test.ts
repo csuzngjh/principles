@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,10 @@ import {
   type ActivatedPrinciple,
 } from '@principles/core/runtime';
 import { escapeXml } from '@principles/core/prompt-builder';
+import type { HostEvent } from '@principles/core/host';
+import { createProductionHostRuntime } from '../src/index.js';
+import { createAdaptivePriorityProviderForConfig } from '../src/adaptive-priority-provider.js';
+import { loadPdConfigForPlugin } from '../src/pd-config.js';
 import {
   buildActivePrinciplePromptContext,
   readPromptActivationCandidates,
@@ -132,6 +136,52 @@ afterEach(() => {
 });
 
 describe('buildActivePrinciplePromptContext adaptive single-target packing', () => {
+  it('offers an actual FIFO gap to the auto-discovered free provider, without explicit workspace model settings', async () => {
+    const workspaceDir = tempWorkspace();
+    vi.stubEnv('PD_EXPERIMENT_ROOT', workspaceDir);
+    vi.stubEnv('CODEX_HOME', path.join(workspaceDir, '.codex'));
+    vi.stubEnv('OPENCLAW_HOME', path.join(workspaceDir, '.openclaw'));
+    vi.stubEnv('OPENCLAW_STATE_DIR', path.join(workspaceDir, '.openclaw'));
+    vi.stubEnv('WORKBUDDY_CONFIG_DIR', path.join(workspaceDir, '.workbuddy'));
+    vi.stubEnv('OPENROUTER_API_KEY', 'fixture-only');
+    try {
+      const config = getDefaultPdConfig();
+      delete config.adaptiveActivation;
+      config.features['host.openclaw.adaptive_activation'] = {enabled: true, category: 'quiet', source: 'owner'};
+      fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+      // The ordinary 2400-char FIFO pack hits a non-fitting long directive before
+      // the short omitted ones. Large corpus also activates the implicit symbolic path.
+      await seedPrinciples(workspaceDir, [
+        { principleId: 'FIRST', text: 'a'.repeat(900) },
+        { principleId: 'SECOND', text: 'b'.repeat(1400) },
+        ...Array.from({length: 14}, (_, i) => ({ principleId: `P-${i}`, text: `Check the release artifacts for target ${i}.` })),
+      ]);
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, {status: 503}));
+      const selected = createAdaptivePriorityProviderForConfig(
+        loadPdConfigForPlugin(workspaceDir).effective.config, workspaceDir,
+        {flag: 'host.openclaw.adaptive_activation', fetchImpl},
+      );
+      if (!selected.ok) throw new Error(selected.reason);
+      const modelContext = {contextTokenBudget: 48_000, contextWindowSource: 'model' as const};
+      const event: HostEvent = {kind: 'before_prompt_build', source: 'openclaw:before_prompt_build', rawPayload: {},
+        context: {workspaceDir, modelContext, sessionId: 'review-session', turnId: 'user-turn', promptContent: 'Verify the actual release artifacts before delivery.'}};
+      const runtime = createProductionHostRuntime({
+        hostKind: 'openclaw', adaptiveGapProvider: selected.provider,
+        async beforePromptBuild(ev, prompt) {
+          return {decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext};
+        },
+      });
+      const native = await buildActivePrinciplePromptContext({workspaceDir, promptBudget: resolvePromptBudget({hostCapacity: modelContext})});
+      const result = await runtime.dispatch(event);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(result.additionalContext).toBe(native.additionalContext); // unavailable endpoint retains Native
+      // Everything fits: no omitted candidates, so the provider must not issue another request.
+      await runtime.dispatch({...event, context: {...event.context,
+        modelContext: {contextTokenBudget: 1_000_000, contextWindowSource: 'model'}}});
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('scores one ordinary Owner swap under full fair rotation and rechecks permission', async () => {
     const workspaceDir = tempWorkspace();
     const config = getDefaultPdConfig();

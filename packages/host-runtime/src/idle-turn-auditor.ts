@@ -373,6 +373,9 @@ export function createIdleTurnAuditor(
   const adapter = options.adapter ?? new PiAiRuntimeAdapter({
     provider: profile.provider,
     model: profile.model,
+    runtimeProfileId: profile.runtimeProfileId,
+    fallbackProfiles: profile.fallbackProfiles,
+    onProfileFailover: (event) => options.log?.('runtime_profile_attempt', JSON.stringify(event)),
     apiKeyEnv: profile.apiKeyEnv,
     timeoutMs,
     maxTokens: auditMaxTokens,

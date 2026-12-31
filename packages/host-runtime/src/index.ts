@@ -45,7 +45,7 @@ import {
 } from '@principles/core/host';
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
+import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { isShortContinuation } from './session-async-principle-selection.js';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
@@ -118,6 +118,7 @@ export * from './signal-classifier.js';
 export * from './signal-rate-limiter.js';
 export * from './adaptive-selection.js';
 export * from './adaptive-priority-provider.js';
+export * from './shared-decision-model.js';
 // PRI-1196: background (async) Adaptive selection for the Codex host. Reuses
 // the same candidates/gate/protocol/revalidation/capacity primitives; the
 // first request goes out as Native and one directive may be appended later in
@@ -583,12 +584,11 @@ export function createProductionHostRuntime(
       const declaredWindow = promptBudgetHostKind === undefined
         ? undefined
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
-      const openclawAdaptiveGapEnabled =
-        options.hostKind === 'openclaw'
-          ? loadedPromptConfig.effective.config.features?.['host.openclaw.adaptive_activation']?.enabled === true
-            && loadedPromptConfig.effective.config.adaptiveActivation !== undefined
-          : true;
-      const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined && openclawAdaptiveGapEnabled;
+      // OpenClaw always wires a gap callback, even when no service is ready. Use
+      // the factory's own resolution (including the single free catalog default).
+      const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined
+        && (options.hostKind !== 'openclaw' || (loadedPromptConfig.ok
+          && resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok));
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,

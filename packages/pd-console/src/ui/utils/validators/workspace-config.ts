@@ -201,12 +201,24 @@ export interface ConfigSummaryWorkspaceIdentity {
   hasConversationActivity: boolean | null;
 }
 
+export interface FallbackRuntimeProfilesUpdateData {
+  fallbackRuntimeProfiles: string[];
+}
+
+export function validateFallbackRuntimeProfilesUpdate(v: unknown): FallbackRuntimeProfilesUpdateData | null {
+  if (!isObject(v) || !Object.hasOwn(v, 'fallbackRuntimeProfiles') || !Array.isArray(v.fallbackRuntimeProfiles)) return null;
+  const ids = validateArray(v.fallbackRuntimeProfiles, (item): string | null => typeof item === 'string' && item.length > 0 ? item : null);
+  if (ids === null || ids.length > 3 || new Set(ids).size !== ids.length) return null;
+  return { fallbackRuntimeProfiles: ids };
+}
+
 export interface ConfigSummaryData {
   version: number;
   source: ConfigSource;
   features: RedactedFeatureSummaryData[];
   runtimeProfiles: RedactedRuntimeProfileSummaryData[];
   defaultRuntime: string;
+  fallbackRuntimeProfiles: string[];
   agents: RedactedAgentSummaryData[];
   ui: { diagnostics: { mode: string } };
   warnings: string[];
@@ -231,6 +243,10 @@ export function validateConfigSummary(v: unknown): ConfigSummaryData | null {
   if (features === null) return null;
   const runtimeProfiles = validateArray(v.runtimeProfiles, validateRuntimeProfileSummary);
   if (runtimeProfiles === null) return null;
+  const fallbackRuntimeProfiles = validateFallbackRuntimeProfilesUpdate({
+    fallbackRuntimeProfiles: Object.hasOwn(v, 'fallbackRuntimeProfiles') ? v.fallbackRuntimeProfiles : [],
+  });
+  if (fallbackRuntimeProfiles === null) return null;
   const agents = validateArray(v.agents, validateAgentSummary);
   if (agents === null) return null;
   const warnings = validateArray(v.warnings, (el): string | null => isString(el) ? el : null);
@@ -269,7 +285,7 @@ export function validateConfigSummary(v: unknown): ConfigSummaryData | null {
 
   return {
     version: v.version, source, features, runtimeProfiles,
-    defaultRuntime: v.defaultRuntime, agents,
+    defaultRuntime: v.defaultRuntime, fallbackRuntimeProfiles: fallbackRuntimeProfiles.fallbackRuntimeProfiles, agents,
     ui: { diagnostics: { mode: ui.diagnostics.mode } },
     warnings, errors,
     ...(workspace !== undefined ? { workspace } : {}),

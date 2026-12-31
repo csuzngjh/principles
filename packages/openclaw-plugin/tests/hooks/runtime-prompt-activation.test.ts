@@ -862,7 +862,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       // A replaceable candidate answers two conditions (value + safety); an
       // append candidate answers one. Both must clear the line to be selected.
       const targetId = `candidate_${target.ref}`;
-      return Response.json({model: 'fixture-model', answers: Object.fromEntries(
+      return Response.json({model: body.model, answers: Object.fromEntries(
         Object.keys(body.questions).map((key) => [key, {
           type: 'noul',
           noul: key === targetId || key === `${targetId}_value` || key === `${targetId}_safety` ? 0.97 : 0.01,
@@ -925,6 +925,20 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
         config.adaptiveActivation.endpoint = 'https://other.test/alpha/decisions';
         fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
         expect(await follow('继续', 'changed-service')).toEqual([]);
+        // The same boundary applies to a machine-wide model change, not just YAML edits.
+        const testHome = path.join(tempWorkspaceDir, 'isolated-home');
+        vi.stubEnv('HOME', testHome);
+        vi.stubEnv('USERPROFILE', testHome);
+        vi.stubEnv('PD_EXPERIMENT_ROOT', undefined);
+        const { saveSharedDecisionModel } = await import('@principles/host-runtime');
+        const shared = { endpoint: 'https://shared.test/decisions', model: 'perplexity/pplx-decider-flash-v1.3:free', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST' };
+        saveSharedDecisionModel(shared);
+        await follow('Please verify delivery', 'shared-first');
+        expect(fetchFixture.mock.calls.at(-1)?.[0]).toBe(shared.endpoint);
+        expect(JSON.parse(String(fetchFixture.mock.calls.at(-1)?.[1]?.body)).model).toBe(shared.model);
+        saveSharedDecisionModel({ ...shared, endpoint: 'https://changed.test/decisions' });
+        expect(await follow('继续', 'shared-changed')).toEqual([]);
+        expect(fetchFixture.mock.calls.at(-1)?.[0]).toBe('https://changed.test/decisions');
       }
     } finally {
       vi.unstubAllGlobals();

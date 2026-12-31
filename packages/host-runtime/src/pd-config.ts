@@ -1,3 +1,4 @@
+import { snapshotDecisionConfig } from './shared-decision-model.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as yaml from 'js-yaml';
@@ -72,10 +73,11 @@ export function resolveNearestPdWorkspace(cwd: string, legacyFallback?: string):
   };
 }
 
-export function loadPdConfigForPlugin(workspaceDir: string): PluginConfigLoadResult {
+export function loadPdConfigForPlugin(workspaceDir: string, env: Readonly<Record<string, string | undefined>> = process.env): PluginConfigLoadResult {
   const configPath = getPdConfigPath(workspaceDir);
   if (!fs.existsSync(configPath)) {
-    const effective = computeEffectivePdConfig(null);
+    const raw = computeEffectivePdConfig(null);
+    const effective = { ...raw, config: snapshotDecisionConfig(raw.config, env) };
     return { ok: true, effective, source: 'defaults', configPath, warnings: effective.warnings, errors: [] };
   }
   let raw: string;
@@ -105,7 +107,8 @@ export function loadPdConfigForPlugin(workspaceDir: string): PluginConfigLoadRes
       errors: validation.errors.map(({ path: errorPath, reason, nextAction }) => ({ path: errorPath, reason, nextAction })),
     };
   }
-  const effective = computeEffectivePdConfig(validation.value);
+  const parsedEffective = computeEffectivePdConfig(validation.value);
+  const effective = { ...parsedEffective, config: snapshotDecisionConfig(parsedEffective.config, env) };
   return { ok: true, effective, source: 'user_config', configPath, warnings: [...effective.warnings, ...validation.warnings], errors: [] };
 }
 

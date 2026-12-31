@@ -57,7 +57,7 @@ const VERIFICATION_TOOL_PATTERN = /^(?:test|vitest|jest|pytest|verify|lint|tsc|c
 // Weak evidence must still be an observed verification. Don't treat printed text,
 // introspection or a compound shell command's final status as a passing test.
 const VERIFICATION_COMMAND = /^(?:(?:npm|pnpm|yarn) (?:run )?(?:test|check|typecheck|lint|verify)(?:$| )|(?:(?:npx|pnpm exec|yarn exec) )?(?:vitest|jest|pytest|tsc)(?:$| )|(?:python3? -m pytest|node --test|go test|cargo test)(?:$| ))/i;
-const INSPECTION_ONLY = /(?:^| )(?:--(?:help|version|list(?:Tests)?|collect-only|showConfig|show-config|listFilesOnly|passWithNoTests|fixtures(?:-per-test)?)|-list|-[hv]|list)(?:$|[ =])/i;
+const INSPECTION_ONLY = /(?:^| )(?:--(?:help|version|list(?:Tests)?|collect-only|markers|init|showConfig|show-config|listFilesOnly|passWithNoTests|fixtures(?:-per-test)?)|-list|-[hv]|list)(?:$|[ =])/i;
 
 function sessionKey(value: {
   readonly hostKind: string;

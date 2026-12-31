@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { AdaptiveActivationViewData } from '../../../src/ui/utils/validators.js';
 
@@ -69,6 +69,37 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe('shared model selector', () => {
+  it('shows the installed shared service in another workspace and requires an explicit alternative to save', async () => {
+    const custom = {
+      id: 'shared:current', label: 'Owner custom', model: 'owner:free', endpoint: 'https://current.test/decisions',
+      apiKeyEnv: 'OWNER_KEY', catalogProvider: null, credentialReady: false
+    };
+    const another = {
+      id: 'catalog:example:new', label: 'Another option', model: 'another:free', endpoint: 'https://new.test/decisions',
+      apiKeyEnv: 'OTHER_KEY', catalogProvider: 'example', credentialReady: true
+    };
+    const view = makeView({
+      sharedModelState: 'selected', codex: { enabled: true, saved: true, serviceConfigured: true, timing: 'sync' },
+      availablePresets: [another, custom], service: {
+        ...makeView().service, model: custom.model, endpoint: custom.endpoint,
+        provider: null, apiKeyEnv: custom.apiKeyEnv
+      }
+    });
+    fetchAdaptiveActivation.mockResolvedValue({ success: true, data: view });
+    updateAdaptiveActivation.mockResolvedValue({ success: true, data: view });
+    renderSection();
+    const select = await screen.findByTestId('adaptive-preset-select');
+    expect((select as HTMLSelectElement).value).toBe(custom.id);
+    const save = screen.getByText('sharedModelSave') as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(select, { target: { value: another.id } });
+    expect(screen.getByText(another.endpoint)).toBeTruthy();
+    fireEvent.click(save);
+    await waitFor(() => expect(updateAdaptiveActivation).toHaveBeenCalledWith({ sharedModelId: another.id }));
+  });
 });
 
 describe('AdaptiveActivationSection evidence states', () => {

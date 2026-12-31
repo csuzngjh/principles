@@ -11,6 +11,7 @@ import {
   fetchConfigCatalog,
   updateAgentBinding,
   updateDefaultRuntime,
+  updateFallbackRuntimeProfiles,
 } from "../../api.js";
 import type {
   ConfigSummaryData,
@@ -33,6 +34,8 @@ import type { ControlCenterDiagnostics } from "../../utils/control-center-helper
 import { WorkflowDiagram } from "./WorkflowDiagram.js";
 import { AgentGroup } from "./AgentGroup.js";
 import { AgentCard, type AgentLocale } from "./AgentCard.js";
+import { FallbackRuntimeSelector } from "./FallbackRuntimeSelector.js";
+import { validateFallbackRuntimeProfilesUpdate } from "../../utils/validators/workspace-config.js";
 import { RuntimeProfileManager } from "./RuntimeProfileManager.js";
 import { DesignGatePanel } from "./DesignGatePanel.js";
 import {
@@ -224,6 +227,10 @@ function validateConfigSummaryData(
   const features = raw.features;
   const runtimeProfiles = raw.runtimeProfiles;
   const defaultRuntime = raw.defaultRuntime;
+  const fallback = validateFallbackRuntimeProfilesUpdate({
+    fallbackRuntimeProfiles: Object.hasOwn(raw, "fallbackRuntimeProfiles") ? raw.fallbackRuntimeProfiles : [],
+  });
+  if (fallback === null) return null;
   const agents = raw.agents;
   const ui = raw.ui;
   const warnings = raw.warnings;
@@ -309,6 +316,7 @@ function validateConfigSummaryData(
     features: validatedFeatures,
     runtimeProfiles: validatedProfiles,
     defaultRuntime,
+    fallbackRuntimeProfiles: fallback.fallbackRuntimeProfiles,
     agents: validatedAgents,
     ui: {
       diagnostics: {
@@ -729,6 +737,7 @@ export function ControlCenterPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savingAgent, setSavingAgent] = useState<string | null>(null);
   const [savingDefault, setSavingDefault] = useState(false);
+  const [savingFallback, setSavingFallback] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoadingState("loading");
@@ -799,6 +808,25 @@ export function ControlCenterPage() {
 
       // Refresh config data after successful update
       await loadData();
+    },
+    [loadData, t],
+  );
+
+  const handleFallbackChange = useCallback(
+    async (profiles: string[]) => {
+      setSavingFallback(true);
+      try {
+        const result = await updateFallbackRuntimeProfiles(profiles);
+        if (!result.success) {
+          toast.error(result.error || t("pages.controlCenter.saveFailed"));
+          return;
+        }
+        await loadData();
+      } catch {
+        toast.error(t("pages.controlCenter.saveFailed"));
+      } finally {
+        setSavingFallback(false);
+      }
     },
     [loadData, t],
   );
@@ -959,7 +987,15 @@ export function ControlCenterPage() {
           currentDefault={configData.defaultRuntime}
           profiles={availableProfiles}
           onDefaultChange={handleDefaultRuntimeChange}
-          saving={savingDefault}
+          saving={savingDefault || savingFallback}
+        />
+        <FallbackRuntimeSelector
+          key={JSON.stringify(configData.fallbackRuntimeProfiles)}
+          current={configData.fallbackRuntimeProfiles}
+          defaultRuntimeId={configData.defaultRuntime}
+          profiles={availableProfiles}
+          onSave={handleFallbackChange}
+          saving={savingDefault || savingFallback}
         />
       </section>
 

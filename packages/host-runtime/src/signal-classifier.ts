@@ -22,6 +22,9 @@ import {
   resolveLlmClassificationPayload,
   pdProviderCredentials,
   safeStringifyPreview,
+  resolveRuntimeConfigForAgent,
+  isRuntimeConfigError,
+  type RuntimeConfig,
   type LlmClassificationResult,
   type Stage2ConversationContext,
 } from '@principles/core/runtime';
@@ -71,6 +74,8 @@ export type SignalLlmClassifier = (
 ) => Promise<LlmClassificationResult | null>;
 
 export interface SignalClassifierProfile {
+  readonly runtimeProfileId?: string;
+  readonly fallbackProfiles?: RuntimeConfig['fallbackProfiles'];
   readonly provider: string;
   readonly model: string;
   readonly apiKeyEnv: string;
@@ -115,6 +120,9 @@ export function createSignalLlmClassifier(
     maxTokens: profile.maxTokens,
     baseUrl: profile.baseUrl,
     workspace: workspaceDir,
+    runtimeProfileId: profile.runtimeProfileId,
+    fallbackProfiles: profile.fallbackProfiles,
+    onProfileFailover: (event) => options.log?.('runtime_profile_attempt', JSON.stringify(event)),
     // Stage-2 emits a 5-field JSON. json_mode_first avoids depending on the
     // provider's tool-call support; one repair attempt bounds latency.
     outputPathStrategy: 'json_mode_first',
@@ -232,7 +240,9 @@ export function createSignalClassifierForWorkspace(
       nextAction: `Set provider and model on runtime profile '${runtimeProfileId}'`,
     };
   }
-  if (pdProviderCredentials.resolve(profile.apiKeyEnv).value === null) {
+  const resolvedRuntime = resolveRuntimeConfigForAgent(configResult.effective, agentName, { getEnvVar: name => process.env[name] });
+  const fallbackProfiles = isRuntimeConfigError(resolvedRuntime) ? undefined : resolvedRuntime.fallbackProfiles;
+  if (pdProviderCredentials.resolve(profile.apiKeyEnv).value === null && !fallbackProfiles?.length) {
     return {
       ok: false,
       readiness: 'needs_setup',
@@ -241,6 +251,7 @@ export function createSignalClassifierForWorkspace(
     };
   }
   const resolved: SignalClassifierProfile = {
+    ...(fallbackProfiles?.length ? { runtimeProfileId, fallbackProfiles } : {}),
     provider: profile.provider,
     model: profile.model,
     apiKeyEnv: profile.apiKeyEnv,

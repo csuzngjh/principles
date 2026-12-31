@@ -377,7 +377,7 @@ async function runReconciliationBudget(
 function createConsumerPiAiAdapter(
   runtime: Exclude<RuntimeConfigResult, RuntimeConfigError>,
   workspaceDir: string,
-  taskKind?: string,
+  options: { taskKind?: string; emitEvent?: InternalizationConsumerCyclePorts['emitEvent'] } = {},
 ): PDRuntimeAdapter {
   const adapterOptions = {
     provider: runtime.provider ?? 'openai',
@@ -388,6 +388,9 @@ function createConsumerPiAiAdapter(
     timeoutMs: runtime.timeoutMs,
     baseUrl: runtime.baseUrl,
     workspace: workspaceDir,
+    runtimeProfileId: runtime.runtimeProfileId,
+    fallbackProfiles: runtime.fallbackProfiles,
+    onProfileFailover: (event: unknown) => options.emitEvent?.('INTERNALIZATION_RUNTIME_PROFILE_ATTEMPT', JSON.stringify(event)),
     // PRI-758: profile reasoning level rides to pi-ai (thinking control
     // for always-thinking zai models, e.g. glm-5.3-flash).
     ...(runtime.reasoning !== undefined ? { reasoning: runtime.reasoning } : {}),
@@ -395,7 +398,7 @@ function createConsumerPiAiAdapter(
     // PRI-633: profile systemPrompt rides as the append layer.
     ...(runtime.systemPrompt ? { systemPrompt: runtime.systemPrompt } : {}),
   };
-  return new PiAiRuntimeAdapter(taskKind === 'owner_brief' ? ownerBriefAdapterConfig(adapterOptions) : adapterOptions);
+  return new PiAiRuntimeAdapter(options.taskKind === 'owner_brief' ? ownerBriefAdapterConfig(adapterOptions) : adapterOptions);
 }
 
 export async function runInternalizationConsumerCycle(
@@ -524,9 +527,7 @@ async function executeConsumerCycle(
         emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));
       }
       try {
-        const auditAdapter = new PiAiRuntimeAdapter({
-          provider: runtimeConfigResult.provider ?? 'openai', model: runtimeConfigResult.model ?? 'gpt-4o', apiKeyEnv: runtimeConfigResult.apiKeyEnv ?? 'OPENAI_API_KEY', maxRetries: runtimeConfigResult.maxRetries, maxTokens: runtimeConfigResult.maxTokens, timeoutMs: runtimeConfigResult.timeoutMs, baseUrl: runtimeConfigResult.baseUrl, workspace: workspaceDir,
-        });
+        const auditAdapter = createConsumerPiAiAdapter(runtimeConfigResult, workspaceDir, { emitEvent });
         const audit = await scanDeclarationAudits({
           workspaceDir,
           adapter: auditAdapter,
@@ -581,7 +582,7 @@ async function executeConsumerCycle(
             });
             if(isRuntimeConfigError(profile)||profile.runtimeKind!=='pi-ai')return false;
             await executePrivateSourceArtificer({
-              stateManager, runtimeAdapter: createConsumerPiAiAdapter(profile, workspaceDir),
+              stateManager, runtimeAdapter: createConsumerPiAiAdapter(profile, workspaceDir, { emitEvent }),
               eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore, workspaceDir,
               evidenceScope: { hostKinds: scope.consentHosts, sourceToolCallId },
               runnerOptions: {
@@ -938,6 +939,10 @@ async function executeConsumerCycle(
             baseUrl: taskRuntimeConfig.baseUrl,
             workspace: workspaceDir,
             totalBudgetMs: taskRuntimeConfig.timeoutMs,
+            ...(taskRuntimeConfig.fallbackProfiles?.length ? { maxTokens: taskRuntimeConfig.maxTokens, reasoning: taskRuntimeConfig.reasoning, maxRetries: taskRuntimeConfig.maxRetries } : {}),
+            runtimeProfileId: taskRuntimeConfig.runtimeProfileId,
+            fallbackProfiles: taskRuntimeConfig.fallbackProfiles,
+            onProfileFailover: (event) => emitEvent('INTERNALIZATION_RUNTIME_PROFILE_ATTEMPT', JSON.stringify(event)),
             // PRI-633: profile systemPrompt rides as the append layer.
             ...(taskRuntimeConfig.systemPrompt ? { systemPrompt: taskRuntimeConfig.systemPrompt } : {}),
           },
@@ -958,7 +963,7 @@ async function executeConsumerCycle(
           },
         );
       } else {
-        adapter = createConsumerPiAiAdapter(taskRuntimeConfig, workspaceDir, wakeResult.taskKind);
+        adapter = createConsumerPiAiAdapter(taskRuntimeConfig, workspaceDir, { taskKind: wakeResult.taskKind, emitEvent });
       }
     } else {
       // ADR-0029 retired every backend except pi-ai; the resolver can only hand
@@ -1096,6 +1101,7 @@ async function executeConsumerCycle(
       taskId,
       taskKind,
       ...runtimeEvidence,
+      ...(taskRuntimeConfig.fallbackProfiles?.length ? { runtimeEvidenceKind: 'planned_primary' } : {}),
     }));
 
     let runResult;

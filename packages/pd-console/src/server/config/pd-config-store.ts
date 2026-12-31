@@ -44,7 +44,7 @@ import type {
   PiAiOutputPathStrategy,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { resolveAdaptiveSelectionModel, type AdaptiveActivationFlag } from '@principles/host-runtime';
+import { bindSharedDecisionModel, decisionServiceId, decisionServiceOf, readSharedDecisionModel, saveSharedDecisionModel, type DecisionService, resolveAdaptiveSelectionModel, type AdaptiveActivationFlag } from '@principles/host-runtime';
 import { errorMessage } from '../utils/response.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -479,6 +479,7 @@ export function updateAgentBinding(
     features: isRecord(rawConfig.features) ? rawConfig.features : {},
     runtimeProfiles: { ...effective.config.runtimeProfiles },
     internalAgents: {
+      ...rawInternalAgents,
       defaultRuntime: effective.config.internalAgents.defaultRuntime,
       agents: agentsMap,
     },
@@ -636,7 +637,12 @@ export function updateDefaultRuntime(
     features: isRecord(rawConfig.features) ? rawConfig.features : {},
     runtimeProfiles: { ...effective.config.runtimeProfiles },
     internalAgents: {
+      ...(isRecord(rawConfig.internalAgents) ? rawConfig.internalAgents : {}),
       defaultRuntime: defaultRuntimeRaw,
+      ...(effective.config.internalAgents.fallbackRuntimeProfiles !== undefined &&
+        effective.config.internalAgents.fallbackRuntimeProfiles.includes(defaultRuntimeRaw)
+        ? { fallbackRuntimeProfiles: effective.config.internalAgents.fallbackRuntimeProfiles.filter(id => id !== defaultRuntimeRaw) }
+        : {}),
       agents: agentsMap,
     },
     ui: { ...effective.config.ui },
@@ -1153,7 +1159,7 @@ export const ADAPTIVE_ACTIVATION_SERVICE_PRESET = {
 
 export type AdaptiveServicePresetId = typeof ADAPTIVE_ACTIVATION_SERVICE_PRESET.id;
 
-const ADAPTIVE_ACTIVATION_UPDATE_KEYS: ReadonlySet<string> = new Set(['enabled', 'service', 'host', 'timing', 'catalogProvider', 'model', 'sendPrincipleContext']);
+const ADAPTIVE_ACTIVATION_UPDATE_KEYS: ReadonlySet<string> = new Set(['enabled', 'service', 'host', 'timing', 'catalogProvider', 'model', 'sendPrincipleContext', 'sharedModelId', 'contextServiceId']);
 
 export interface AdaptiveActivationUpdateResultOk {
   ok: true;
@@ -1324,6 +1330,31 @@ export function updateAdaptiveActivationSettings(
   if (hasTiming && host !== 'codex') {
     return {ok: false, statusCode: 400, error: 'adaptive_timing_unsupported_host', message: 'Selection timing is configurable only for Codex.'};
   }
+  if (Object.hasOwn(payload, 'contextServiceId') && payload.sendPrincipleContext !== true) {
+    return { ok: false, statusCode: 400, error: 'invalid_context_binding', message: 'A service binding applies only when enabling additional project context.' };
+  }
+  const hasShared = Object.hasOwn(payload, 'sharedModelId');
+  if (hasShared) {
+    if (typeof payload.sharedModelId !== 'string' || Object.keys(payload).some(k => k !== 'sharedModelId' && k !== 'host'))
+      return { ok: false, statusCode: 400, error: 'invalid_shared_model', message: 'Choose one shared decision model separately from workspace settings.' };
+    const loaded = loadPdConfig(workspaceDir);
+    if (!loaded.ok) return { ok: false, statusCode: 409, error: 'invalid_workspace_config', message: 'Repair the workspace configuration before saving.' };
+    const local = loaded.effective.config.adaptiveActivation;
+    const id = payload.sharedModelId;
+    let service: DecisionService | undefined;
+    if (local && id === 'workspace:' + decisionServiceId(local)) service = decisionServiceOf(local);
+    else if (id === ADAPTIVE_ACTIVATION_SERVICE_PRESET.id) {
+      const { model, endpoint, apiKeyEnv, provider, responseModels } = ADAPTIVE_ACTIVATION_SERVICE_PRESET;
+      service = { model, endpoint, apiKeyEnv, provider, responseModels: [...responseModels] };
+    } else {
+      const catalog = pdProviderCatalog.listClassifiers().find(c => 'catalog:' + c.provider + ':' + c.id === id);
+      if (catalog) service = { catalogProvider: catalog.provider, model: catalog.id };
+    }
+    if (!service) return { ok: false, statusCode: 409, error: 'stale_shared_model', message: 'The displayed model changed or is unavailable. Refresh and choose again.' };
+    try { saveSharedDecisionModel(service); }
+    catch { return { ok: false, statusCode: 500, error: 'shared_model_not_saved', message: 'The shared decision model could not be saved.' }; }
+    return { ok: true, host, enabled: loaded.effective.config.features[hostFlag]?.enabled === true, serviceConfigured: true };
+  }
   if (!hasEnabled && !hasService && !hasCatalogService && !hasTiming && !hasSendPrincipleContext) {
     return { ok: false, statusCode: 400, error: 'bad_request', message: 'Nothing to update: send enabled, service, catalogProvider+model, timing and/or sendPrincipleContext' };
   }
@@ -1398,7 +1429,14 @@ export function updateAdaptiveActivationSettings(
     return workbuddyIntegrationDisabled();
   }
 
-  const currentSection = config.adaptiveActivation;
+  const shared = readSharedDecisionModel();
+  if (payload.sendPrincipleContext === true && shared.state !== 'unselected'
+    && (shared.state !== 'selected' || payload.contextServiceId !== 'shared:' + decisionServiceId(shared.service))) {
+    return { ok: false, statusCode: 409, error: 'stale_shared_model', message: 'The decision service changed. Refresh before allowing additional project context.' };
+  }
+  if (hasAnyServiceWrite && shared.state !== 'unselected')
+    return { ok: false, statusCode: 409, error: 'shared_model_required', message: 'Change the shared decision model for all hosts in Settings.' };
+  const currentSection = bindSharedDecisionModel(config, shared).adaptiveActivation;
   const replaceableIds = currentSection?.replaceableActivationIds ?? [];
   if (replaceableIds.length > 0 && (hasAnyServiceWrite || enableRequested)) {
     // Replacement mode is an existing Owner decision: preserve it untouched and
@@ -1531,7 +1569,7 @@ export function updateAdaptiveActivationSettings(
     const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
       ? rawConfig.adaptiveActivation
       : {};
-    rawConfig.adaptiveActivation = {...existingSectionRaw, timing: payload.timing};
+    rawConfig.adaptiveActivation = { ...(config.adaptiveActivation || shared.state !== 'selected' ? existingSectionRaw : decisionServiceOf(shared.service)), timing: payload.timing };
   }
   if (hasSendPrincipleContext) {
     if (!isConfiguredSection(effectiveSection)) {
@@ -1546,7 +1584,7 @@ export function updateAdaptiveActivationSettings(
     const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
       ? rawConfig.adaptiveActivation
       : {};
-    rawConfig.adaptiveActivation = {...existingSectionRaw, sendPrincipleContext: payload.sendPrincipleContext === true};
+    rawConfig.adaptiveActivation = { ...(shared.state === 'selected' && (payload.sendPrincipleContext === true || !config.adaptiveActivation) ? currentSection : existingSectionRaw), sendPrincipleContext: payload.sendPrincipleContext === true };
   }
 
   const validation = validatePdConfig(rawConfig);
@@ -1582,7 +1620,7 @@ export function updateAdaptiveActivationSettings(
     ok: true,
     host,
     enabled: confirmed.features[hostFlag]?.enabled === true,
-    serviceConfigured: isConfiguredSection(confirmed.adaptiveActivation),
+    serviceConfigured: isConfiguredSection(bindSharedDecisionModel(confirmed, shared).adaptiveActivation),
   };
 }
 
@@ -1939,6 +1977,58 @@ function readRawConfig(configPath: string): Record<string, unknown> {
   return {};
 }
 
+export type FallbackRuntimeProfilesUpdateResult =
+  | { ok: true; fallbackRuntimeProfiles: string[] }
+  | { ok: false; statusCode: number; error: string; message: string };
+
+/** Saving an ordered backup list does not rebind agents or mutate credentials. */
+export function updateFallbackRuntimeProfiles(
+  workspaceDir: string,
+  payload: unknown,
+): FallbackRuntimeProfilesUpdateResult {
+  if (!isRecord(payload) || !Object.hasOwn(payload, 'fallbackRuntimeProfiles') || !Array.isArray(payload.fallbackRuntimeProfiles)) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: 'fallbackRuntimeProfiles must be an array of profile IDs' };
+  }
+  const list: string[] = [];
+  for (const item of payload.fallbackRuntimeProfiles) {
+    if (typeof item !== 'string' || item.length === 0 || list.includes(item)) {
+      return { ok: false, statusCode: 400, error: 'bad_request', message: 'fallbackRuntimeProfiles must contain unique, non-empty profile IDs' };
+    }
+    list.push(item);
+  }
+  if (list.length > 3) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: 'At most three fallback runtime profiles are supported' };
+  }
+  const loaded = loadPdConfig(workspaceDir);
+  if (!loaded.ok) {
+    return { ok: false, statusCode: 409, error: 'conflict', message: 'Existing config is malformed; fix it before changing backup models' };
+  }
+  const { effective, configPath } = loaded;
+  for (const id of list) {
+    if (id === effective.config.internalAgents.defaultRuntime ||
+        !Object.hasOwn(effective.config.runtimeProfiles, id) ||
+        effective.config.runtimeProfiles[id]?.type !== 'pi-ai') {
+      return { ok: false, statusCode: 400, error: 'bad_request', message: 'Each backup must be an existing pi-ai profile other than the default' };
+    }
+  }
+  const raw = readRawConfig(configPath);
+  const internalAgents = isRecord(raw.internalAgents) ? raw.internalAgents : {};
+  const updated = {
+    ...raw,
+    internalAgents: { ...internalAgents, fallbackRuntimeProfiles: list },
+  };
+  const validation = validatePdConfig(updated);
+  if (!validation.ok) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: validation.errors.map(e => e.reason).join('; ') };
+  }
+  try {
+    writeConfigAtomic(configPath, updated);
+  } catch (err) {
+    return { ok: false, statusCode: 500, error: 'write_error', message: errorMessage(err) };
+  }
+  return { ok: true, fallbackRuntimeProfiles: list };
+}
+
 // Keys that resolve through the object prototype chain instead of the profile
 // map: assigning `profilesMap['__proto__']` would replace the map's prototype
 // rather than add a profile.
@@ -2255,6 +2345,16 @@ export function deleteRuntimeProfile(
       error: 'bad_request',
       message: `Cannot delete runtime profile '${profileId}' because it is the default runtime. Change the default runtime first.`,
       nextAction: 'Use PATCH /api/config/default-runtime to change the default to another profile before deleting',
+    };
+  }
+
+  if (effective.config.internalAgents.fallbackRuntimeProfiles?.includes(profileId)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'bad_request',
+      message: 'This profile is a backup runtime. Remove it from the backup list before deleting.',
+      nextAction: 'Use PATCH /api/config/fallback-runtime-profiles to remove the backup profile first',
     };
   }
 
