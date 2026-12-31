@@ -33,6 +33,12 @@ import {
   getDefaultLexicalContinuationTracker,
   scorePrinciplesLexically,
 } from './local-lexical-principle-scorer.js';
+import {
+  loadSymbolicScorerFormula,
+  readPrincipleAuditStatsFromTrajectory,
+  readSessionSpiralRiskFromTrajectory,
+  scorePrinciplesSymbolically,
+} from './symbolic-principle-scorer.js';
 import type { AdaptiveSelectionModel } from './adaptive-selection.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 
@@ -133,7 +139,7 @@ export interface TieredSelectionReceipt {
   readonly cacheLookup: 'hit_ok' | 'hit_partial' | 'cold_start' | 'corpus_changed' | 'expired' | 'transient_input';
   readonly refreshScheduled: boolean;
   readonly refreshReason: string;
-  readonly scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly scorerBackend?: 'decisions' | 'local_llm' | 'local_lexical' | 'local_symbolic';
   readonly inheritedContinuation?: boolean;
   readonly alwaysOnIncludedIds: readonly string[];
   readonly alwaysOnOverflowIds: readonly string[];
@@ -141,7 +147,7 @@ export interface TieredSelectionReceipt {
 }
 
 export interface SessionSelectionOptions {
-  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical' | 'local_symbolic';
   readonly coordinator?: SessionPrincipleSelectionCoordinator;
   readonly sessionId: string;
   readonly hostKind?: string;
@@ -150,6 +156,9 @@ export interface SessionSelectionOptions {
   readonly transientInput?: true;
   readonly currentInstruction?: string;
   readonly recentToolNames?: readonly string[];
+  readonly recentToolNamesProvider?: () => readonly string[] | undefined;
+  /** True when `local_symbolic` was activated implicitly without explicit config. */
+  readonly isImplicitDefault?: boolean;
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
@@ -637,11 +646,14 @@ export async function buildActivePrinciplePromptContext(input: {
   // noBusyWait (line ~459): that one is an optional enhancement whose
   // fast-fail falls back to the native baseline, so waiting there would risk
   // the hook timeout for no injection benefit.
+  const isLocalZeroNetworkBackend =
+    input.sessionSelection?.backend === 'local_lexical'
+    || input.sessionSelection?.backend === 'local_symbolic';
   const { principles, warnings, aborted, selfReportEnabled, lowRiskArtifactIds } =
     await readPromptActivationCandidates({
       workspaceDir: input.workspaceDir,
       includeAuthority: true,
-      ...(input.sessionSelection?.backend === 'local_lexical' ? { includeTriggerPatterns: true } : {}),
+      ...(isLocalZeroNetworkBackend ? { includeTriggerPatterns: true } : {}),
     });
   if (aborted) {
     return {
@@ -792,11 +804,15 @@ export async function buildActivePrinciplePromptContext(input: {
     && !PLACEHOLDER_SESSION_IDS.has(requestedSessionSelection.sessionId.trim())
     ? requestedSessionSelection
     : undefined;
-  if (requestedSessionSelection !== undefined && ss === undefined) {
+  if (requestedSessionSelection !== undefined && ss === undefined && !requestedSessionSelection.isImplicitDefault) {
     sessionSelectionWarnings.push('session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id');
   }
   const hasAlwaysOnPins = ss?.alwaysOnPrincipleIds !== undefined && ss.alwaysOnPrincipleIds.size > 0;
-  if (ss && principles.length > 0 && (ss.backend === 'local_lexical' || ss.coordinator !== undefined || hasAlwaysOnPins)) {
+  const isLocalBackend = ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic';
+  const implicitDefaultThreshold = ss?.passthroughMaxItems ?? 15;
+  const deferImplicitDefaultToNative =
+    ss?.isImplicitDefault === true && principles.length <= implicitDefaultThreshold;
+  if (ss && !deferImplicitDefaultToNative && principles.length > 0 && (isLocalBackend || ss.coordinator !== undefined || hasAlwaysOnPins)) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
     const blockCharsByActivationId = new Map(
@@ -809,15 +825,16 @@ export async function buildActivePrinciplePromptContext(input: {
     let tieredPlan: ReturnType<typeof selectPromptDirectivesByTier>;
     let receipt: TieredSelectionReceipt;
 
-    if (ss.backend === 'local_lexical') {
+    if (isLocalBackend) {
+      const localBackend = ss.backend;
       const protectedIds = new Set([...(ss.alwaysOnPrincipleIds ?? []), ...(input.mandatoryPrincipleIds ?? [])]);
       const relevanceThreshold = ss.relevanceThreshold ?? DEFAULT_LEXICAL_SCORING_CONFIG.relevanceThreshold;
       const passthroughMaxItems = ss.passthroughMaxItems ?? 0;
       const maxDynamicItems = ss.maxDynamicItems ?? DEFAULT_LEXICAL_SCORING_CONFIG.maxDynamicItems;
-      const skipLexical = typeof ss.currentInstruction !== 'string'
+      const skipLocalScorer = typeof ss.currentInstruction !== 'string'
         || ss.currentInstruction.trim().length === 0;
 
-      if (skipLexical) {
+      if (skipLocalScorer) {
         tieredPlan = selectPromptDirectivesByTier({
           candidates: nativeScanOrder,
           budgetChars,
@@ -831,8 +848,8 @@ export async function buildActivePrinciplePromptContext(input: {
           mode: tieredPlan.mode,
           cacheLookup: 'transient_input',
           refreshScheduled: false,
-          refreshReason: 'local_lexical_skipped',
-          scorerBackend: 'local_lexical',
+          refreshReason: `${localBackend}_skipped`,
+          scorerBackend: localBackend,
           alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
           alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
           withheld: tieredPlan.withheld,
@@ -842,19 +859,39 @@ export async function buildActivePrinciplePromptContext(input: {
         const previous = ss.transientInput ? undefined : tracker.get({
           workspaceDir: input.workspaceDir, sessionId: ss.sessionId, runId: ss.turnId, hostKind: ss.hostKind,
         });
-        const scored = scorePrinciplesLexically(
-          {
-            currentInstruction: ss.currentInstruction ?? '',
-            candidates: nativeScanOrder,
-            ...(ss.recentToolNames !== undefined ? { recentToolNames: ss.recentToolNames } : {}),
-            ...(previous !== undefined ? {
-              previousDynamicActivationIds: previous.lastDynamicIds,
-              consecutiveContinuationDepth: previous.continuationDepth,
-            } : {}),
-            alwaysOnPrincipleIds: protectedIds,
-          },
-          { relevanceThreshold, maxDynamicItems },
-        );
+        let resolvedRecentToolNames = ss.recentToolNames;
+        if (resolvedRecentToolNames === undefined && ss.recentToolNamesProvider !== undefined) {
+          try { resolvedRecentToolNames = ss.recentToolNamesProvider(); }
+          catch { /* Optional host facts never block prompt assembly. */ }
+        }
+        const scorerInput = {
+          currentInstruction: ss.currentInstruction ?? '',
+          candidates: nativeScanOrder,
+          ...(resolvedRecentToolNames !== undefined ? { recentToolNames: resolvedRecentToolNames } : {}),
+          ...(previous !== undefined ? {
+            previousDynamicActivationIds: previous.lastDynamicIds,
+            consecutiveContinuationDepth: previous.continuationDepth,
+          } : {}),
+          alwaysOnPrincipleIds: protectedIds,
+        };
+        const scored = localBackend === 'local_symbolic'
+          ? scorePrinciplesSymbolically(
+              {
+                ...scorerInput,
+                candidates: nativeScanOrder.filter((principle) => {
+                  const chars = blockCharsByActivationId.get(principle.activationId);
+                  return chars !== undefined && baseChars + chars <= budgetChars;
+                }),
+                auditStatsByPrincipleId: readPrincipleAuditStatsFromTrajectory(input.workspaceDir),
+                sessionSpiralRisk: readSessionSpiralRiskFromTrajectory(input.workspaceDir, ss.sessionId),
+              },
+              {
+                relevanceThreshold,
+                maxDynamicItems,
+                formula: loadSymbolicScorerFormula(input.workspaceDir),
+              },
+            )
+          : scorePrinciplesLexically(scorerInput, { relevanceThreshold, maxDynamicItems });
         tieredPlan = selectPromptDirectivesByTier({
           candidates: nativeScanOrder,
           budgetChars,
@@ -883,8 +920,8 @@ export async function buildActivePrinciplePromptContext(input: {
           mode: tieredPlan.mode,
           cacheLookup: ss.transientInput ? 'transient_input' : 'hit_ok',
           refreshScheduled: false,
-          refreshReason: 'local_lexical',
-          scorerBackend: 'local_lexical',
+          refreshReason: localBackend,
+          scorerBackend: localBackend,
           inheritedContinuation: scored.inheritedContinuation,
           alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
           alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
@@ -1020,9 +1057,11 @@ export async function buildActivePrinciplePromptContext(input: {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
-  // This explicitly selected backend owns relevance admission. Do not reintroduce withheld
+  // This active local scorer owns relevance admission. Do not reintroduce withheld
   // items or displace protected ones via an independent gap/priority repack.
-  if (ss?.backend === 'local_lexical') return nativeResult;
+  if (!deferImplicitDefaultToNative && (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic')) {
+    return nativeResult;
+  }
   // Keep only pins that actually fit in the ordinary baseline. A pin that
   // overflowed originally is not a reason to reject every adaptive plan.
   const baselinePins = nativePacking.included.filter((p) => ss?.alwaysOnPrincipleIds?.has(p.principleId));

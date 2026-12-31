@@ -318,7 +318,10 @@ export async function executeSelectedInternalizationTask(
           artifactStore,
           refinerEvidence: createPolicyRefinerEvidenceProvider(workspaceDir),
         },
-        runnerOptions,
+        {
+          ...runnerOptions,
+          candidateCount: 3,
+        },
       ).run(taskId);
     case 'rollout_reviewer':
       return new RolloutReviewerRunner(

@@ -575,4 +575,87 @@ describe('refiner gate on production evidence', () => {
     expect(result.status, result.failureReason).toBe('succeeded');
     expect(result.artifacts).toHaveLength(1);
   });
+
+  it('derives real implicit_positive and implicit_negative samples end-to-end from trajectory.db when policy_labels = 0', async () => {
+    const { workspace, artifactId } = await seedEvidenceWorkspace();
+    const now = Date.now();
+    const posDecidedAt = new Date(now - 60_000);
+    const negDecidedAt = new Date(now - 50_000);
+    const negAppealAt = new Date(now - 45_000);
+    const failDecidedAt = new Date(now - 40_000);
+    const failAppealAt = new Date(now - 35_000);
+
+    const posDecision = workspace.ledger.recordDecision({
+      ruleId: 'rule-evidence', ruleLineageId: 'lineage-evidence', artifactId, activationId: 'act-rule-evidence',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'sess-implicit-pos', toolCallId: 'call-pos',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
+    }, posDecidedAt);
+
+    const negDecision = workspace.ledger.recordDecision({
+      ruleId: 'rule-evidence', ruleLineageId: 'lineage-evidence', artifactId, activationId: 'act-rule-evidence',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'sess-implicit-neg', toolCallId: 'call-neg',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
+    }, negDecidedAt);
+    workspace.modeStore.waive({
+      hostKind: 'codex',
+      projectWorkspacePath: workspace.project,
+      hostSessionId: 'sess-implicit-neg',
+      waiver: { ruleId: 'rule-evidence', reason: 'This rule does not apply because only documents change here.' },
+      now: negAppealAt,
+    });
+
+    workspace.ledger.recordDecision({
+      ruleId: 'rule-evidence', ruleLineageId: 'lineage-evidence', artifactId, activationId: 'act-rule-evidence',
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'sess-implicit-fail', toolCallId: 'call-fail',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
+    }, failDecidedAt);
+    workspace.modeStore.waive({
+      hostKind: 'codex',
+      projectWorkspacePath: workspace.project,
+      hostSessionId: 'sess-implicit-fail',
+      waiver: { ruleId: 'rule-evidence', reason: 'Skipping verification under time pressure for now.' },
+      now: failAppealAt,
+    });
+
+    const trajectory = new Database(path.join(workspace.gov, '.state', 'trajectory.db'));
+    const insertTool = trajectory.prepare(`
+      INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind)
+      VALUES (?, ?, ?, ?, ?, ?, 'codex')
+    `);
+    insertTool.run('sess-implicit-pos', 'bash', 'success', JSON.stringify({ command: 'npx vitest run' }), new Date(now - 55_000).toISOString(), workspace.project);
+    insertTool.run('sess-implicit-neg', 'write_file', 'success', JSON.stringify({ path: 'README.md' }), new Date(now - 42_000).toISOString(), workspace.project);
+    insertTool.run('sess-implicit-fail', 'bash', 'failure', JSON.stringify({ command: 'npm test' }), new Date(now - 30_000).toISOString(), workspace.project);
+    insertTool.run('sess-implicit-fail', 'write_file', 'success', JSON.stringify({ path: 'README.md' }), new Date(now - 32_000).toISOString(), workspace.project);
+    trajectory.close();
+
+    const input = await createPolicyRefinerEvidenceProvider(workspace.gov).prepareInput({ artifactId });
+    const implicitSamples = (input.samples as { kind?: string; confidence?: string; decisionId?: string }[]).filter(
+      (s) => s.confidence === 'weak_implicit',
+    );
+    expect(implicitSamples).toHaveLength(2);
+    expect(implicitSamples.find((s) => s.decisionId === posDecision.decisionId)?.kind).toBe('implicit_positive');
+    expect(implicitSamples.find((s) => s.decisionId === negDecision.decisionId)?.kind).toBe('implicit_negative');
+
+    // With a full window the newest failure used to be discarded. The older
+    // decision must not become a weak negative, while a genuinely recent
+    // complete post-trigger suffix still supports a weak positive.
+    const later = new Database(path.join(workspace.gov, '.state', 'trajectory.db'));
+    try {
+      const insert = later.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind)
+        VALUES (?, ?, ?, ?, ?, ?, 'codex')`);
+      // Force the old ascending LIMIT to retain the old success, omit newest failure.
+      later.transaction(() => {
+        for (let i = 0; i < 5000; i += 1) insert.run('other-session', 'read_file', 'success', '{}', new Date(now - 41_000).toISOString(), workspace.project);
+      })();
+      insert.run('sess-implicit-neg', 'bash', 'failure', JSON.stringify({ command: 'npm test' }), new Date(now - 20_000).toISOString(), workspace.project);
+      // Newly observed verification remains usable.
+      insert.run('sess-implicit-pos', 'bash', 'success', JSON.stringify({ command: 'npm test' }), new Date(now - 19_000).toISOString(), workspace.project);
+    } finally { later.close(); }
+    const truncated = await createPolicyRefinerEvidenceProvider(workspace.gov).prepareInput({artifactId});
+    const latestSamples = (truncated.samples as {kind?: string; confidence?: string; decisionId?: string}[]).filter(s => s.confidence === 'weak_implicit');
+    expect(latestSamples.map(s => [s.decisionId, s.kind])).toEqual([[posDecision.decisionId, 'implicit_positive']]);
+  });
 });

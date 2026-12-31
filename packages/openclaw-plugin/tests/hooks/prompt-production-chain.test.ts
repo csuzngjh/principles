@@ -566,6 +566,42 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
 });
 
 describe('native WebChat message_received -> registered prompt hook -> decision -> final SQLite activation selection', () => {
+  it('appends a prepared-context match without credentials when the large-corpus local scorer has no raw instruction', async () => {
+    const { getDefaultPdConfig } = await import('@principles/core/runtime');
+    await seedOnePrinciple('a'.repeat(900), 'LOCAL-01');
+    await seedOnePrinciple('b'.repeat(1400), 'LOCAL-02');
+    for (let i = 3; i <= 16; i += 1) await seedOnePrinciple(`Other principle ${i}`, `LOCAL-${String(i).padStart(2, '0')}`);
+    sqliteConn.getDb().prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ?').run(
+      JSON.stringify({ principleDraft: { title: 'Local match', statement: 'Verify the delivery manifest.', applicability: ['delivery manifest'] } }),
+      'art-local-16',
+    );
+    const cfg = getDefaultPdConfig();
+    delete cfg.adaptiveActivation;
+    cfg.features['host.openclaw.adaptive_activation'].enabled = true;
+    cfg.promptBudget = { hosts: { openclaw: 48_000 } };
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+    // A temporarily unavailable ordinal is a supported FIFO fallback and leaves
+    // an appendable gap after the first non-fitting directive.
+    trajectoryControl.mode = 'fail_write';
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    const fetchFixture = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchFixture);
+    try {
+      const event = { prompt: 'Please review the delivery manifest', messages: [] };
+      const result = await hook?.(event, makeHookCtx('local-gap', 'prepared'));
+      expect(fakeLogger.info).toHaveBeenCalledWith(expect.stringContaining('local_context:matched_context sends=0'));
+      expect(JSON.stringify(result)).toContain('Verify the delivery manifest.');
+      expect(JSON.stringify(result)).toContain('a'.repeat(900));
+      expect(fetchFixture).not.toHaveBeenCalled();
+      cfg.features['host.openclaw.adaptive_activation'].enabled = false;
+      fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(cfg));
+      vi.mocked(fakeLogger.info).mockClear();
+      await hook?.(event, makeHookCtx('local-gap', 'disabled'));
+      expect(fakeLogger.info).not.toHaveBeenCalledWith(expect.stringContaining('local_context:'));
+      expect(fetchFixture).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+  });
+
   it('only transmits the matched current native instruction and never mixed history or late/duplicate receipts', async () => {
     const { getDefaultPdConfig, renderPrinciplesToDirectives, computeIntentContentHash } = await import('@principles/core/runtime');
     const { escapeXml } = await import('@principles/core/prompt-builder');

@@ -20,10 +20,13 @@ import { DEFAULT_LOCAL_LLM_ENDPOINT } from './local-llm-principle-scorer.js';
 import { SessionPrincipleSelectionCoordinator } from './session-async-principle-selection.js';
 
 const MAX_COORDINATORS = 32;
+const DEFAULT_IMPLICIT_PASSTHROUGH_MAX_ITEMS = 15;
 const coordinatorPool = new Map<string, SessionPrincipleSelectionCoordinator>();
 
 export interface ResolvedConfigSessionSelection {
-  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical';
+  readonly backend?: 'decisions' | 'local_llm' | 'local_lexical' | 'local_symbolic';
+  /** True when `local_symbolic` was activated implicitly (no explicit `backend` or `model` configured). */
+  readonly isImplicitDefault?: boolean;
   readonly coordinator?: SessionPrincipleSelectionCoordinator;
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
@@ -112,9 +115,12 @@ export function resolveSessionSelectionFromConfig(
     ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
     : undefined;
 
-  if (cfg?.backend === 'local_lexical') {
+  const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
+  const modelId = cfg?.model?.trim() || envModel;
+
+  if (cfg?.backend === 'local_lexical' || cfg?.backend === 'local_symbolic') {
     return {
-      backend: 'local_lexical',
+      backend: cfg.backend,
       relevanceThreshold: cfg.relevanceThreshold ?? 0.14,
       passthroughMaxItems: cfg.passthroughMaxItems ?? 0,
       maxDynamicItems: cfg.maxDynamicItems ?? 5,
@@ -122,8 +128,6 @@ export function resolveSessionSelectionFromConfig(
     };
   }
 
-  const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
-  const modelId = cfg?.model?.trim() || envModel;
   // Without a selector WorkBuddy would send every fitting directive even
   // for unrelated requests. Reject zero overlap only. Explicit lexical
   // configuration keeps its stricter threshold and dynamic item limit.
@@ -134,6 +138,21 @@ export function resolveSessionSelectionFromConfig(
       passthroughMaxItems: 0,
       maxDynamicItems: cfg.maxDynamicItems ?? Number.MAX_SAFE_INTEGER,
       ...pinOnly,
+    };
+  }
+
+  // Zero-network default (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3):
+  // when neither an explicit external backend nor a scoring model is configured
+  // (and the user did not configure pin-only alwaysOnPrincipleIds), activate
+  // `local_symbolic` out of the box with scale-aware passthrough (<= 15 items
+  // defer to ordinary Native / rotation packing; > 15 items score & filter).
+  if (!modelId && cfg?.backend === undefined && !pinOnly) {
+    return {
+      backend: 'local_symbolic',
+      isImplicitDefault: true,
+      relevanceThreshold: cfg?.relevanceThreshold ?? 0.14,
+      passthroughMaxItems: cfg?.passthroughMaxItems ?? DEFAULT_IMPLICIT_PASSTHROUGH_MAX_ITEMS,
+      maxDynamicItems: cfg?.maxDynamicItems ?? 5,
     };
   }
   if (!modelId) return pinOnly;

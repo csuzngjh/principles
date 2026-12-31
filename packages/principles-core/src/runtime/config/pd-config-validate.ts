@@ -1447,8 +1447,13 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
       }
       const backendVal = readOwn(sessionSelectionRaw, 'backend');
       if (backendVal !== undefined) {
-        if (backendVal !== 'decisions' && backendVal !== 'local_llm' && backendVal !== 'local_lexical') {
-          errors.push(err('sessionSelection.backend', `backend must be 'decisions', 'local_llm', or 'local_lexical', got ${safePreview(backendVal)}`, "Set sessionSelection.backend to 'decisions', 'local_llm', or 'local_lexical'"));
+        if (
+          backendVal !== 'decisions'
+          && backendVal !== 'local_llm'
+          && backendVal !== 'local_lexical'
+          && backendVal !== 'local_symbolic'
+        ) {
+          errors.push(err('sessionSelection.backend', `backend must be 'decisions', 'local_llm', 'local_lexical', or 'local_symbolic', got ${safePreview(backendVal)}`, "Set sessionSelection.backend to 'decisions', 'local_llm', 'local_lexical', or 'local_symbolic'"));
         } else {
           next.backend = backendVal;
         }

@@ -566,7 +566,7 @@ export interface PdConfig {
    */
   sessionSelection?: {
     enabled?: boolean;
-    backend?: 'decisions' | 'local_llm' | 'local_lexical';
+    backend?: 'decisions' | 'local_llm' | 'local_lexical' | 'local_symbolic';
     endpoint?: string;
     model?: string;
     apiKeyEnv?: string;

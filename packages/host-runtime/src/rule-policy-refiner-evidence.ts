@@ -16,9 +16,17 @@ import {
   type RulePolicyV2,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { loadActivePolicies } from './rule-policy-active.js';
-import { readPolicyReplaySessionTimelines } from './rule-policy-replay-evidence.js';
+import {
+  readPolicyReplaySessionTimelines,
+  readPolicyReplayTrajectoryRows,
+} from './rule-policy-replay-evidence.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
+import {
+  deriveImplicitPolicySamples,
+  type ImplicitSessionTimeline,
+  type ImplicitTimelineEvent,
+} from './rule-policy-implicit-labels.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function nonEmptyString(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
@@ -104,6 +112,7 @@ function buildRefinerSamples(input: {
   }[];
   readonly labels: readonly { readonly labelId: string; readonly targetId: string; readonly label: string; readonly note: string | null }[];
   readonly labelCases: readonly { readonly labelId: string; readonly facts: Readonly<Record<string, unknown>>; readonly description: string }[];
+  readonly timelines?: readonly ImplicitSessionTimeline[];
 }): readonly unknown[] {
   const samples: unknown[] = [];
   const decisionsById = new Map(input.decisions.map((decision) => [decision.decisionId, decision]));
@@ -147,6 +156,16 @@ function buildRefinerSamples(input: {
     const testCase = input.labelCases.find((item) => item.labelId === label.labelId);
     samples.push({ kind: 'missed', labelId: label.labelId, note: label.note, targetId: label.targetId, facts: testCase?.facts ?? null, description: testCase?.description ?? null });
   }
+  const remainingSlots = Math.max(0, 20 - samples.length);
+  if (remainingSlots > 0 && input.timelines && input.timelines.length > 0) {
+    const implicitSamples = deriveImplicitPolicySamples({
+      decisions: input.decisions,
+      appeals: input.appeals,
+      timelines: input.timelines,
+      maxSamples: Math.min(remainingSlots, 8),
+    });
+    samples.push(...implicitSamples);
+  }
   return samples.slice(0, 20);
 }
 
@@ -188,6 +207,64 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         });
         const inputContract = isRecord(artifact.content.inputContract) ? artifact.content.inputContract : {};
         const strictness = loadPdConfigForPlugin(workspaceDir).effective.config.workspace?.strictness ?? 'medium';
+        let implicitTimelines: readonly ImplicitSessionTimeline[] | undefined;
+        if (decisions.length > 0 && labels.length < 20) {
+          try {
+            // Fetch the recent suffix plus one row to detect truncation, ordered
+            // by actual timestamp rather than ISO string/offset spelling.
+            const { rows, skippedUnscopedRows } = readPolicyReplayTrajectoryRows(workspaceDir, {
+              timeWindow: { fromMs: since.getTime() },
+              newestFirst: true,
+              maxRows: 5001,
+            });
+            const retained = rows.slice(0, 5000);
+            const cutoff = retained.at(-1);
+            const completeAfterMs = rows.length + skippedUnscopedRows > 5000 && cutoff
+              ? Date.parse(cutoff.createdAt) : undefined;
+            const grouped = new Map<string, {
+              readonly hostKind: string;
+              readonly projectWorkspacePath: string;
+              readonly hostSessionId: string;
+              readonly events: ImplicitTimelineEvent[];
+              readonly completeAfterMs?: number;
+            }>();
+            for (const row of retained) {
+              const key = `${row.hostKind}\0${row.projectDir}\0${row.sessionId}`;
+              let bucket = grouped.get(key);
+              if (bucket === undefined) {
+                bucket = {
+                  hostKind: row.hostKind,
+                  projectWorkspacePath: row.projectDir,
+                  hostSessionId: row.sessionId,
+                  events: [],
+                  ...(completeAfterMs !== undefined ? { completeAfterMs } : {}),
+                };
+                grouped.set(key, bucket);
+              }
+              let command: string | undefined;
+              try {
+                const parsed: unknown = JSON.parse(row.paramsJson);
+                if (isRecord(parsed)) {
+                  const { command: rawCommand, cmd: rawCmd } = parsed;
+                  if (typeof rawCommand === 'string') command = rawCommand;
+                  else if (typeof rawCmd === 'string') command = rawCmd;
+                }
+              } catch {
+                // Ignore malformed paramsJson when extracting optional shell command.
+              }
+              bucket.events.push({
+                at: row.createdAt,
+                kind: 'tool',
+                tool: row.toolName,
+                outcome: row.outcome,
+                ...(command !== undefined ? { command } : {}),
+              });
+            }
+            implicitTimelines = [...grouped.values()];
+          } catch {
+            // Fail-open: implicit sample enrichment is best-effort and never blocks refinement.
+          }
+        }
         return {
           currentArtifactId: artifactId,
           ruleLineageId: active.ruleLineageId,
@@ -201,7 +278,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
           currentInputContract: artifact.content.inputContract,
           host: readHostCapabilities(artifact.content.inputContract),
           metrics,
-          samples: buildRefinerSamples({ decisions, appeals, labels, labelCases: cases }),
+          samples: buildRefinerSamples({ decisions, appeals, labels, labelCases: cases, ...(implicitTimelines ? { timelines: implicitTimelines } : {}) }),
           rejectionReasons: readOwnerRejectionReasons(connection, active.ruleLineageId),
           labelCases: cases.map((testCase) => ({
             caseId: testCase.caseId,

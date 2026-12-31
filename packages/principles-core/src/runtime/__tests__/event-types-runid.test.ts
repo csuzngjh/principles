@@ -67,7 +67,7 @@ describe('PRI-750 receipt chain event fields (runId / toolCallId)', () => {
       injectedCount: 0, skippedWarnings: [], injectedCharCount: 0, budget: 2000,
     };
     expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, base)).toBe(true);
-    for (const scorerBackend of ['decisions', 'local_llm', 'local_lexical']) {
+    for (const scorerBackend of ['decisions', 'local_llm', 'local_lexical', 'local_symbolic']) {
       expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, { ...base, scorerBackend, inheritedContinuation: false })).toBe(true);
     }
     expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, { ...base, scorerBackend: 'unknown' })).toBe(false);

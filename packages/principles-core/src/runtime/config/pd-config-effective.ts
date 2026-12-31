@@ -231,7 +231,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
 
   const userSessionSelection = userConfig.sessionSelection;
   const sessionSelection: NonNullable<PdConfig['sessionSelection']> =
-    userSessionSelection?.backend === 'local_lexical'
+    userSessionSelection?.backend === 'local_lexical' || userSessionSelection?.backend === 'local_symbolic'
       ? {
           enabled: true,
           persistentCache: true,

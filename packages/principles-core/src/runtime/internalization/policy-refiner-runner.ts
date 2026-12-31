@@ -30,6 +30,7 @@ import type { RulePolicyArtifactContent } from './rule-policy/policy-artifact.js
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import { policyArtifactContent, STRICTNESS_TRIGGER_BUDGETS, type GenerationReport, type WorkspaceStrictness } from './artificer-policy-generation.js';
 import { WAIVER_REASON_MAX } from './rule-policy/mode-declaration.js';
+import { countExpressionNodes, selectParetoChampion, type ParetoCandidate } from './rule-policy/policy-pareto.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -96,6 +97,12 @@ export interface PolicyRefinerRunnerDeps extends PeerRunnerDeps {
 
 export interface PolicyRefinerRunnerOptions extends PeerRunnerOptions {
   readonly effectiveConfig?: EffectivePdConfig;
+  /**
+   * Phase 2 (SPEC-PD-SYMBOLIC-DECISION-LAYER-001): number of distinct candidate
+   * policies to evaluate on the Pareto frontier (1..3). Defaults to 1 so existing
+   * single-shot callers stay unchanged; multi-candidate callers pass 2 or 3.
+   */
+  readonly candidateCount?: number;
 }
 
 interface PolicyRefinerContext {
@@ -158,6 +165,7 @@ function sameLabelCaseSet(left: readonly PolicyRefinerLabelCase[], right: readon
 
 export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, PolicyRefinerRunnerOutput> {
   private readonly refinerEvidence: PolicyRefinerInputProvider;
+  private readonly candidateCount: number;
   private readonly generationStates = new Map<string, PolicyRefinerGenerationState>();
 
   constructor(deps: PolicyRefinerRunnerDeps, options: PolicyRefinerRunnerOptions) {
@@ -169,6 +177,8 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       effectiveConfig: options.effectiveConfig,
     });
     this.refinerEvidence = deps.refinerEvidence;
+    const requested = options.candidateCount ?? 1;
+    this.candidateCount = Number.isInteger(requested) ? Math.max(1, Math.min(3, requested)) : 1;
   }
 
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
@@ -258,26 +268,59 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
     }, null, 2);
     const systemPrompt = renderPolicyRefinerPrompt();
     const attempts: { readonly round: number; readonly failures: readonly PolicyRefinerFailure[] }[] = [];
+    interface PassingCandidate {
+      readonly round: number;
+      readonly handle: RunHandle;
+      readonly output: Extract<PolicyRefinerOutput, { readonly kind: 'revision' }>;
+      readonly enforcement: PolicyEnforcement | null;
+      readonly assessment: PolicyRevisionAssessment;
+    }
+    const passingCandidates: ParetoCandidate<PassingCandidate>[] = [];
+    const diversityHints: readonly string[] = [
+      '',
+      '\n\n[Candidate diversity hint: propose the simplest possible alternative trigger expression with minimal AST nodes (Occam\'s Razor) while still passing every labeled case and test.]',
+      '\n\n[Candidate diversity hint: propose an alternative minimal condition structure that minimizes unnecessary triggers on historical replay while preserving every required catch.]',
+    ];
     let revision = '';
+    let lastAssessment: PolicyRevisionAssessment | undefined;
 
+    let roundsAttempted = 0;
     for (let round = 1; round <= 3; round += 1) {
-      const handle = await this.runtimeAdapter.startRun({
-        agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
-        taskRef: { taskId },
-        inputPayload: `${basePayload}${revision}`,
-        contextItems: [],
-        outputSchemaRef: 'policy-refiner-output',
-        timeoutMs: this.resolvedOptions.timeoutMs,
-        systemPrompt,
-      });
-      const status = await this.pollUntilTerminal(handle);
-      if (status.status !== 'succeeded') return handle;
-      const modelPayload = await this.fetchAndParseOutput(handle.runId, taskId);
+      roundsAttempted = round;
+      const diversityHint = this.candidateCount > 1 && revision.length === 0
+        ? (diversityHints[passingCandidates.length] ?? '')
+        : '';
+      let handle: RunHandle;
+      let modelPayload: unknown;
+      try {
+        handle = await this.runtimeAdapter.startRun({
+          agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
+          taskRef: { taskId },
+          inputPayload: `${basePayload}${revision}${diversityHint}`,
+          contextItems: [],
+          outputSchemaRef: 'policy-refiner-output',
+          timeoutMs: this.resolvedOptions.timeoutMs,
+          systemPrompt,
+        });
+        const status = await this.pollUntilTerminal(handle);
+        if (status.status !== 'succeeded') {
+          if (passingCandidates.length > 0 && status.status !== 'cancelled') break;
+          return handle;
+        }
+        modelPayload = await this.fetchAndParseOutput(handle.runId, taskId);
+      } catch (error) {
+        // Optional exploration must not discard an already assessed candidate.
+        // Cancellation and task/lease/storage errors still follow the normal failure path.
+        if (passingCandidates.length > 0 && error instanceof PDRuntimeError
+          && ['timeout', 'rate_limit', 'runtime_unavailable', 'output_invalid', 'execution_failed'].includes(error.category)) break;
+        throw error;
+      }
       const outer = validatePolicyRefinerOutput(modelPayload);
       if (!outer.ok) {
         const assessment = validationAssessment(outer.errors);
+        lastAssessment = assessment;
         attempts.push({ round, failures: assessment.failures });
-        if (round === 3) {
+        if (round === 3 && passingCandidates.length === 0) {
           throw new PDRuntimeError('input_invalid', `policy_refinement_failed_after_3_rounds: ${failureSummary(assessment)}`, {
             reasonCode: 'policy_refinement_failed_after_3_rounds',
             generationReport: { rounds: round, strictness, attempts },
@@ -287,6 +330,7 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
         continue;
       }
       if (outer.output.kind === 'no_change') {
+        if (passingCandidates.length > 0) break;
         this.generationStates.set(taskId, {
           finalModelOutput: structuredClone(outer.output),
           finalRunId: handle.runId,
@@ -298,8 +342,9 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
       const suggestion = validateSuggestedEnforcement(outer.output.suggestedEnforcement);
       if (!suggestion.ok) {
         const assessment: PolicyRevisionAssessment = { ok: false, failures: [{ kind: 'validation', summary: 'suggestedEnforcement is not a valid PolicyEnforcement' }], warnings: [] };
+        lastAssessment = assessment;
         attempts.push({ round, failures: assessment.failures });
-        if (round === 3) {
+        if (round === 3 && passingCandidates.length === 0) {
           throw new PDRuntimeError('input_invalid', `policy_refinement_failed_after_3_rounds: ${failureSummary(assessment)}`, {
             reasonCode: 'policy_refinement_failed_after_3_rounds',
             generationReport: { rounds: round, strictness, attempts },
@@ -331,8 +376,9 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
         },
       });
       if (!assessment.ok || assessment.policy === undefined || assessment.test === undefined || assessment.matrixFailures === undefined || assessment.replay === undefined) {
+        lastAssessment = assessment;
         attempts.push({ round, failures: assessment.failures });
-        if (round === 3) {
+        if (round === 3 && passingCandidates.length === 0) {
           throw new PDRuntimeError('input_invalid', `policy_refinement_failed_after_3_rounds: ${failureSummary(assessment)}`, {
             reasonCode: 'policy_refinement_failed_after_3_rounds',
             generationReport: { rounds: round, strictness, attempts, lastAssessment: assessment },
@@ -342,43 +388,78 @@ export class PolicyRefinerRunner extends BasePeerRunner<PolicyRefinerContext, Po
         continue;
       }
 
-      const generationReport: GenerationReport = {
-        rounds: round,
-        strictness,
-        triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness],
-        attempts,
-        final: {
-          test: assessment.test,
-          matrixFailures: assessment.matrixFailures,
-          replay: assessment.replay,
+      passingCandidates.push({
+        index: passingCandidates.length,
+        triggerShare: assessment.comparison?.candidateTriggerShare ?? assessment.replay.triggerShare,
+        unknownShare: assessment.comparison?.candidateUnknownShare ?? assessment.replay.unknownShare,
+        nodeCount: countExpressionNodes(assessment.policy.trigger),
+        payload: {
+          round,
+          handle,
+          output: outer.output,
+          enforcement: suggestion.enforcement ?? null,
+          assessment,
         },
-      };
-      const versioning = await this.resolvePolicyRevisionVersioning(context.input);
-      const artifactContent = policyArtifactContent({
-        policy: assessment.policy,
-        versionSequence: versioning.versionSequence,
-        ruleLineageId: versioning.ruleLineageId,
-        inputContract: {
-          ...(isRecord(context.input.currentInputContract) ? context.input.currentInputContract : {}),
-          refinementOfArtifactId: context.input.currentArtifactId,
-          changeSummary: outer.output.changeSummary,
-          evidenceUsed: outer.output.evidenceUsed,
-          suggestedEnforcement: suggestion.enforcement ?? null,
-          comparison: assessment.comparison ?? null,
-        },
-        generationReport,
       });
-      this.generationStates.set(taskId, {
-        finalModelOutput: structuredClone(outer.output),
-        finalRunId: handle.runId,
-        artifactContent,
-      });
-      return handle;
+      revision = '';
+      if (passingCandidates.length >= this.candidateCount) {
+        break;
+      }
     }
-    throw new PDRuntimeError('input_invalid', 'policy_refinement_failed_after_3_rounds: revision loop invariant exhausted', {
-      reasonCode: 'policy_refinement_failed_after_3_rounds',
-      nextAction: 'Inspect the last structured generation report; refine the evidence or reject the candidate instead of rerunning blindly.',
+
+    if (passingCandidates.length === 0) {
+      throw new PDRuntimeError('input_invalid', 'policy_refinement_failed_after_3_rounds: revision loop invariant exhausted', {
+        reasonCode: 'policy_refinement_failed_after_3_rounds',
+        ...(lastAssessment ? { generationReport: { rounds: 3, strictness, attempts, lastAssessment } } : {}),
+        nextAction: 'Inspect the last structured generation report; refine the evidence or reject the candidate instead of rerunning blindly.',
+      });
+    }
+
+    const pareto = selectParetoChampion(passingCandidates);
+    const winner = pareto.champion.payload;
+    if (
+      winner.assessment.policy === undefined
+      || winner.assessment.test === undefined
+      || winner.assessment.matrixFailures === undefined
+      || winner.assessment.replay === undefined
+    ) {
+      throw new PDRuntimeError('input_invalid', 'policy_refinement_failed_after_3_rounds: winner assessment incomplete', {
+        reasonCode: 'policy_refinement_failed_after_3_rounds',
+      });
+    }
+    const generationReport: GenerationReport = {
+      rounds: roundsAttempted,
+      strictness,
+      triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness],
+      attempts,
+      final: {
+        test: winner.assessment.test,
+        matrixFailures: winner.assessment.matrixFailures,
+        replay: winner.assessment.replay,
+      },
+    };
+    const versioning = await this.resolvePolicyRevisionVersioning(context.input);
+    const artifactContent = policyArtifactContent({
+      policy: winner.assessment.policy,
+      versionSequence: versioning.versionSequence,
+      ruleLineageId: versioning.ruleLineageId,
+      inputContract: {
+        ...(isRecord(context.input.currentInputContract) ? context.input.currentInputContract : {}),
+        refinementOfArtifactId: context.input.currentArtifactId,
+        changeSummary: winner.output.changeSummary,
+        evidenceUsed: winner.output.evidenceUsed,
+        suggestedEnforcement: winner.enforcement,
+        comparison: winner.assessment.comparison ?? null,
+        ...(this.candidateCount > 1 ? { paretoSelection: pareto.summary } : {}),
+      },
+      generationReport,
     });
+    this.generationStates.set(taskId, {
+      finalModelOutput: structuredClone(winner.output),
+      finalRunId: winner.handle.runId,
+      artifactContent,
+    });
+    return winner.handle;
   }
 
   async validateOutput(output: unknown, taskId: string, _context: PolicyRefinerContext): Promise<PeerRunnerValidationResult> {

@@ -143,7 +143,7 @@ function stateManager(): RuntimeStateManager {
   }) as unknown as RuntimeStateManager;
 }
 
-async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerInputEvidence = inputEvidence(), evidenceProvider?: PolicyRefinerInputProvider) {
+async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerInputEvidence = inputEvidence(), evidenceProvider?: PolicyRefinerInputProvider, candidateCount = 1) {
   const artifactStore = new MemoryPIArtifactStore();
   const queue = [...outputs];
   const starts: unknown[] = [];
@@ -196,7 +196,7 @@ async function makeRunner(outputs: readonly unknown[], evidence: PolicyRefinerIn
     eventEmitter: { emitTelemetry: vi.fn() },
     artifactStore,
     refinerEvidence: evidenceProvider ?? provider(evidence),
-  }, { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 1, timeoutMs: 1000 });
+  }, { owner: 'test', runtimeKind: 'test-double', pollIntervalMs: 1, timeoutMs: 1000, candidateCount });
   return { runner, artifactStore, starts, manager, factRequests };
 }
 
@@ -215,6 +215,16 @@ describe('PolicyRefinerRunner', () => {
     expect(content.inputContract?.sourceScribeArtifactId).toBe('scribe-artifact-1');
     expect(content.inputContract?.hostCapabilities?.exemptPrefixes).toEqual(['.principles/modes/']);
     expect(artifacts[0]?.validationStatus).toBe('pending');
+  });
+
+  it('keeps the assessed candidate when an optional round returns no output and counts both starts', async () => {
+    const revision = { kind: 'revision', policy: proposal(basePolicy()), changeSummary: 'Keep verified trigger.', evidenceUsed: ['label-1'], suggestedEnforcement: null };
+    const { runner, starts, artifactStore } = await makeRunner([revision, null], inputEvidence(), undefined, 2);
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    expect(starts).toHaveLength(2);
+    const [artifact] = await artifactStore.listBySourceTaskId(TASK_ID);
+    expect(JSON.parse(artifact?.contentJson ?? '{}').generationReport.rounds).toBe(2);
   });
 
   it.each([5, 20])('assembles a compact proposal with %i permanent tests and does not carry a failed proposal forward', async (count) => {

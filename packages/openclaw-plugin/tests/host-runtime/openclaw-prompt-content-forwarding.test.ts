@@ -6,6 +6,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
     let seenPromptContent: string | undefined;
     let seenTurnId: string | undefined;
     let transient: true | undefined;
+    let preparedGap: true | undefined;
 
     const hostRuntime = createOpenClawHostRuntime({
       async beforePromptBuild(_event, _ctx, _prompt) {
@@ -22,6 +23,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
       seenPromptContent = event.context.promptContent;
       seenTurnId = event.context.turnId;
       transient = event.context.transientPromptInput;
+      preparedGap = event.context.preparedContextLocalGap;
       return originalDispatch(event);
     };
 
@@ -42,12 +44,14 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
     expect(seenPromptContent).toBe('admitted owner instruction');
     expect(seenTurnId).toBe('msg-admitted-42');
     expect(transient).toBeUndefined();
+    expect(preparedGap).toBeUndefined();
   });
 
   it('falls back to prompt and context.runId when admitted fields are absent', async () => {
     let seenPromptContent: string | undefined;
     let seenTurnId: string | undefined;
     let transient: true | undefined;
+    let preparedGap: true | undefined;
 
     const hostRuntime = createOpenClawHostRuntime({
       async beforePromptBuild() {
@@ -59,6 +63,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
       seenPromptContent = event.context.promptContent;
       seenTurnId = event.context.turnId;
       transient = event.context.transientPromptInput;
+      preparedGap = event.context.preparedContextLocalGap;
       return originalDispatch(event);
     };
 
@@ -77,6 +82,10 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
     expect(seenPromptContent).toBe('plain user prompt');
     expect(seenTurnId).toBe('run-99');
     expect(transient).toBe(true);
+    expect(preparedGap).toBe(true);
+    await hostRuntime.dispatchBeforePromptBuild({prompt: "background context", messages: []},
+      {workspaceDir: "/tmp/ws", sessionId: "sess-oc-2", trigger: "heartbeat", runId: "heartbeat"});
+    expect(preparedGap).toBeUndefined();
   });
 
   it('degrades a payload whose accessors throw to "absent" forwarding instead of failing the prompt build (PRI-1137 P1-3)', async () => {
