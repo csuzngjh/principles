@@ -112,7 +112,8 @@ export class WorkspaceTelemetryEmitter extends StoreEventEmitter {
    * emit semantics are preserved unchanged).
    */
   emitTelemetry(event: TelemetryEvent): true {
-    if (CRITICAL_EVENT_ALLOWLIST.has(event.eventType)) {
+    if (CRITICAL_EVENT_ALLOWLIST.has(event.eventType) ||
+      (event.eventType === 'runtime_invocation_succeeded' || event.eventType === 'runtime_invocation_failed') && event.payload.runtimeProfileFailover === true) {
       this.persist(event);
     }
     return this.upstream.emitTelemetry(event);

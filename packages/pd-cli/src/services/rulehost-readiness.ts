@@ -21,6 +21,8 @@
 
 import {
   resolveAgentRuntimeBinding,
+  resolveRuntimeConfigForAgent,
+  isRuntimeConfigError,
   checkAgentRuntimeReadiness,
   computeFeatureFlagsFromConfig,
   isFeatureEnabled,
@@ -140,6 +142,11 @@ function checkAgentReadiness(
 
   const readiness = checkAgentRuntimeReadiness(profile, getEnvVar);
   if (readiness.readiness !== 'ready') {
+    const resolved = resolveRuntimeConfigForAgent(effective, agentName, { getEnvVar });
+    if (!isRuntimeConfigError(resolved) && resolved.fallbackProfiles?.some(backup =>
+      checkAgentRuntimeReadiness({ type: 'pi-ai', provider: backup.provider, model: backup.model, apiKeyEnv: backup.apiKeyEnv, baseUrl: backup.baseUrl }, getEnvVar).readiness === 'ready')) {
+      return { status: 'ready', profileId: binding.profileId, profileType, reason: 'Primary credentials unavailable; explicitly configured backup has credentials (connectivity unverified)' };
+    }
     return {
       status: readiness.readiness === 'needs_setup' ? 'needs_setup' : 'not_ready',
       reason: readiness.reason,

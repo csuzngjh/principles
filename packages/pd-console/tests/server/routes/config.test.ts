@@ -756,6 +756,62 @@ describe('GET /api/config/readiness/:agentName', () => {
 // PATCH /api/config/default-runtime
 // ===========================================================================
 
+describe('PATCH /api/config/fallback-runtime-profiles', () => {
+  const fixture = {
+    ...VALID_CONFIG,
+    runtimeProfiles: {
+      ...VALID_CONFIG.runtimeProfiles,
+      primary: { type: 'pi-ai', provider: 'strata', model: 'local', apiKeyEnv: 'LOCAL_KEY', baseUrl: 'https://local.example/v1' },
+      backup2: { type: 'pi-ai', provider: 'strata', model: 'remote', apiKeyEnv: 'REMOTE_KEY', baseUrl: 'https://remote.example/v1' },
+    },
+    internalAgents: { ...VALID_CONFIG.internalAgents, defaultRuntime: 'primary' },
+  };
+  const request = async (method: string, subPath: string, body?: unknown) => {
+    const req = createMockRequest(method, { url: '/api/config' + subPath, ...(body === undefined ? {} : { body }) });
+    const res = createMockResponse();
+    await handleConfigRoute(req, res, { workspaceDir, subPath });
+    return res;
+  };
+  const readConfig = () => fs.readFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), 'utf8');
+  it('persists the requested order and clear without changing profiles, credentials, defaults or bindings', async () => {
+    writeConfig(fixture);
+    const ids = ['backup2', 'anthropic-cloud'];
+    const result = await request('PATCH', '/fallback-runtime-profiles', { fallbackRuntimeProfiles: ids });
+    expect(result.statusCode).toBe(200);
+    expect(okEnvelope<{ fallbackRuntimeProfiles: string[] }>(result).fallbackRuntimeProfiles).toEqual(ids);
+    expect(yaml.load(readConfig())).toEqual({ ...fixture, internalAgents: { ...fixture.internalAgents, fallbackRuntimeProfiles: ids } });
+    const summary = await request('GET', '/summary');
+    expect(okEnvelope<{ fallbackRuntimeProfiles: string[] }>(summary).fallbackRuntimeProfiles).toEqual(ids);
+    expect((await request('PATCH', '/fallback-runtime-profiles', { fallbackRuntimeProfiles: [] })).statusCode).toBe(200);
+    expect(yaml.load(readConfig())).toEqual({ ...fixture, internalAgents: { ...fixture.internalAgents, fallbackRuntimeProfiles: [] } });
+  });
+
+  it('refuses invalid/missing/default/retired/duplicate entries without writing', async () => {
+    writeConfig(fixture);
+    const before = readConfig();
+    for (const ids of [undefined, ['missing'], ['primary'], ['openclaw.default'], ['backup2', 'backup2'], ['backup2', 1], ['a', 'b', 'c', 'd']]) {
+      const res = await request('PATCH', '/fallback-runtime-profiles', { fallbackRuntimeProfiles: ids });
+      expect(res.statusCode).toBe(400);
+      expect(readConfig()).toBe(before);
+    }
+  });
+
+  it('preserves the ordered list across agent edits, refuses deletion, and removes a new default from the backups', async () => {
+    writeConfig({ ...fixture, internalAgents: { ...fixture.internalAgents, fallbackRuntimeProfiles: ['backup2', 'anthropic-cloud'] } });
+    expect((await request('PATCH', '/agents/dreamer/binding', { runtimeProfile: 'primary', enabled: true })).statusCode).toBe(200);
+    const summary1 = await request('GET', '/summary');
+    expect(okEnvelope<{ fallbackRuntimeProfiles: string[] }>(summary1).fallbackRuntimeProfiles).toEqual(['backup2', 'anthropic-cloud']);
+    const before = readConfig();
+    expect((await request('DELETE', '/profiles/backup2')).statusCode).toBe(400);
+    expect(readConfig()).toBe(before);
+    expect((await request('PATCH', '/default-runtime', { defaultRuntime: 'backup2' })).statusCode).toBe(200);
+    const summary2 = await request('GET', '/summary');
+    const updated = okEnvelope<{ defaultRuntime: string; fallbackRuntimeProfiles: string[] }>(summary2);
+    expect(updated.defaultRuntime).toBe('backup2');
+    expect(updated.fallbackRuntimeProfiles).toEqual(['anthropic-cloud']);
+  });
+});
+
 describe('PATCH /api/config/default-runtime', () => {
   it('updates default runtime and persists to config.yaml', async () => {
     writeConfig(VALID_CONFIG);

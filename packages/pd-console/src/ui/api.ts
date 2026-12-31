@@ -24,6 +24,7 @@ import {
   validateConfigCatalog,
   validateAgentBindingUpdate,
   validateDefaultRuntimeUpdate,
+  validateFallbackRuntimeProfilesUpdate,
   validateRuntimeProfileMutation,
   validateReadinessCheck,
   validateFeatureFlagUpdate,
@@ -103,6 +104,7 @@ import type {
   ConfigCatalogData,
   AgentBindingUpdateData,
   DefaultRuntimeUpdateData,
+  FallbackRuntimeProfilesUpdateData,
   RuntimeProfileMutationData,
   ReadinessCheckData,
   FeatureFlagUpdateData,
@@ -397,6 +399,14 @@ async function updateDefaultRuntime(defaultRuntime: string): Promise<ApiResponse
       body: JSON.stringify({ defaultRuntime }),
     },
     validateDefaultRuntimeUpdate,
+  );
+}
+
+async function updateFallbackRuntimeProfiles(fallbackRuntimeProfiles: string[]): Promise<ApiResponse<FallbackRuntimeProfilesUpdateData>> {
+  return request<FallbackRuntimeProfilesUpdateData>(
+    '/api/config/fallback-runtime-profiles',
+    { method: 'PATCH', body: JSON.stringify({ fallbackRuntimeProfiles }) },
+    validateFallbackRuntimeProfilesUpdate,
   );
 }
 
@@ -1091,6 +1101,7 @@ export {
   fetchConfigCatalog,
   updateAgentBinding,
   updateDefaultRuntime,
+  updateFallbackRuntimeProfiles,
   createRuntimeProfile,
   updateRuntimeProfile,
   deleteRuntimeProfile,
@@ -1164,6 +1175,7 @@ export type {
   ConfigCatalogData,
   AgentBindingUpdateData,
   DefaultRuntimeUpdateData,
+  FallbackRuntimeProfilesUpdateData,
   RuntimeProfileMutationData,
   ReadinessCheckData,
   FeatureFlagUpdateData,

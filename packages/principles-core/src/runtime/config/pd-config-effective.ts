@@ -185,6 +185,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
 
   const internalAgents: InternalAgentsConfig = {
     defaultRuntime: userConfig.internalAgents.defaultRuntime,
+    fallbackRuntimeProfiles: [...(userConfig.internalAgents.fallbackRuntimeProfiles ?? [])],
     agents: agents,
   };
 

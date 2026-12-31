@@ -588,6 +588,21 @@ function validateInternalAgents(raw: unknown, path: string): { ok: true; value: 
     errors.push(err(`${path}.defaultRuntime`, `defaultRuntime must be a non-empty string, got ${safePreview(defaultRuntimeRaw)}`, 'Fix defaultRuntime to a valid runtime profile ID'));
   }
 
+  // The backup list is explicit authorization to send the same internal
+  // task context to these existing profiles. It is not the provider catalog.
+  const fallbacksRaw = readOwn(raw, 'fallbackRuntimeProfiles');
+  let fallbackRuntimeProfiles: string[] | undefined;
+  if (fallbacksRaw !== undefined) {
+    if (!Array.isArray(fallbacksRaw) || fallbacksRaw.length > 3 ||
+        !fallbacksRaw.every((id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.trim() === id)) {
+      errors.push(err(`${path}.fallbackRuntimeProfiles`, 'fallbackRuntimeProfiles must contain at most 3 non-empty profile IDs', 'Select up to three existing runtime profiles in order'));
+    } else if (new Set(fallbacksRaw).size !== fallbacksRaw.length || typeof defaultRuntimeRaw === 'string' && fallbacksRaw.includes(defaultRuntimeRaw)) {
+      errors.push(err(`${path}.fallbackRuntimeProfiles`, 'fallbackRuntimeProfiles must be unique and exclude defaultRuntime', 'Remove duplicate entries and the default runtime'));
+    } else {
+      fallbackRuntimeProfiles = [...fallbacksRaw];
+    }
+  }
+
   // agents sub-object
   const agentsRaw = readOwn(raw, 'agents');
   const agents: Record<string, InternalAgentBinding> = {};
@@ -634,7 +649,7 @@ function validateInternalAgents(raw: unknown, path: string): { ok: true; value: 
   }
 
   // Reject unknown keys at internalAgents level
-  const knownTopKeys = new Set<string>(['defaultRuntime', 'agents']);
+  const knownTopKeys = new Set<string>(['defaultRuntime', 'agents', 'fallbackRuntimeProfiles']);
   for (const key of Object.keys(raw)) {
     if (DANGEROUS_KEYS.has(key)) continue;
     if (!knownTopKeys.has(key)) {
@@ -651,6 +666,7 @@ function validateInternalAgents(raw: unknown, path: string): { ok: true; value: 
     warnings,
     value: {
       defaultRuntime: defaultRuntimeRaw as string,
+      ...(fallbackRuntimeProfiles === undefined ? {} : { fallbackRuntimeProfiles }),
       agents: agents,
     },
   };
@@ -1000,6 +1016,12 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
       warnings.push(...agentsResult.warnings);
     } else {
       errors.push(...agentsResult.errors);
+    }
+  }
+
+  for (const id of internalAgents?.fallbackRuntimeProfiles ?? []) {
+    if (!Object.hasOwn(runtimeProfiles, id) || runtimeProfiles[id]?.type !== 'pi-ai') {
+      errors.push(err('internalAgents.fallbackRuntimeProfiles', `backup profile '${id}' does not exist or is not an executable pi-ai profile`, 'Select an existing pi-ai runtime profile'));
     }
   }
 
