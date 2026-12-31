@@ -94,19 +94,20 @@ describe('Owner-requested hard-rule evaluation readback', () => {
       rootCause: 'Design: no deterministic signal', violatedPrinciples: [], evidence: [],
       confidence: 0.9, recommendations: [recommendation], schemaVersion: 'diagnostician-output-v2',
     });
+    const task = {
+      task_id: taskId, task_kind: 'diagnostician', status: 'succeeded',
+      created_at: '2026-06-26T10:01:00.000Z', input_ref: painId,
+    };
     const params = makeBaseParams({
-      painEvents: [], tasks: [{
-        task_id: taskId, task_kind: 'diagnostician', status: 'succeeded',
-        created_at: '2026-06-26T10:01:00.000Z', input_ref: painId,
-      }], diagnosticArtifacts: [artifact],
+      painEvents: [], tasks: [task], diagnosticArtifacts: [artifact],
     });
     const result = assembleEvidenceChain(params);
     expect(result.records.find(r => r.linkedTaskId === taskId)?.hardRuleAssessment).toBe(expected);
     for (const changed of [
       { ...params, diagnosticArtifacts: [] },
       { ...params, diagnosticArtifacts: [makeArtifact(taskId, { recommendations: [recommendation] })] },
-      { ...params, tasks: params.tasks.map(t => ({ ...t, status: 'running' })) },
-      { ...params, tasks: params.tasks.map(t => ({ ...t, input_ref: 'unrelated' })) },
+      { ...params, tasks: [{ ...task, status: 'running' }] },
+      { ...params, tasks: [{ ...task, input_ref: 'unrelated' }] },
     ]) {
       expect(assembleEvidenceChain(changed).records.find(r => r.linkedTaskId === taskId)?.hardRuleAssessment).toBeUndefined();
     }
