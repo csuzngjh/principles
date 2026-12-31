@@ -145,7 +145,7 @@ export interface InternalizationConsumerCyclePorts {
   readonly trustedFacts?: ArtificerTrustedFactsPort;
   /** Workspace-owned vetted provider. Missing provenance never enrolls this lane. */
   readonly sourceRuleEvidence?: IndependentNativeRuleEvidenceReader & {
-    readonly hasCurrentReviewedBoundary: (fact:SourceRuleAssociationFact)=>boolean;
+    readonly draftQuality: (fact:SourceRuleAssociationFact)=>ReturnType<RuleWorkerAdvance['qualify']>;
   };
   /** Log label used in human log prefixes ('AutoConsumer' | 'CodexWorker' | …). */
   readonly logLabel: string;
@@ -503,7 +503,7 @@ async function executeConsumerCycle(
       const maintenance=sourceRuleWorkerRuntime.maintain({
         connection:stateManager.connection,sourceMaterialAuthorization:createConsentLedgerSourceMaterialAuthorization(workspaceDir),
         requeueVerifiedScribes:loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
-        qualifySourceRule:sourceRuleEvidence.hasCurrentReviewedBoundary,
+        qualifySourceRule:fact => sourceRuleEvidence.draftQuality(fact)!==null,
       });
       if(maintenance.cleanupFailed)logger.warn(`[PD:${logLabel}] Could not retire private rule draft bodies this cycle.`);
       if(maintenance.recoveryFailed)logger.warn(`[PD:${logLabel}] Could not recover historical rule source facts; existing decisions are untouched.`);
@@ -572,7 +572,7 @@ async function executeConsumerCycle(
           sourceMaterialAuthorization:createConsentLedgerSourceMaterialAuthorization(workspaceDir),
           now:new Date().toISOString(),ordinaryReady:snapshot.readyTasks.length>0,
           isCapabilityEnabled:()=>loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
-          qualify:sourceRuleEvidence.hasCurrentReviewedBoundary,evidence:sourceRuleEvidence,
+          qualify:sourceRuleEvidence.draftQuality,evidence:sourceRuleEvidence,
           generate:async scope=>{
             const sourceToolCallId=sourceToolCallForPrivatePolicy(scope.evidenceRefs);
             const agentName=AGENT_NAME_FOR_TASK_KIND.artificer;
@@ -1029,7 +1029,7 @@ async function executeConsumerCycle(
         executionInput = {
           taskKind, taskId, workspaceDir, stateManager, runtimeAdapter: adapter,
           eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore, runnerOptions,
-          qualifiesSourceRuleDraft:sourceRuleEvidence.hasCurrentReviewedBoundary,
+          sourceRuleDraftQuality:sourceRuleEvidence.draftQuality,
         };
         break;
       case 'artificer':
