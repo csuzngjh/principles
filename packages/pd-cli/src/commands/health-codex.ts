@@ -84,6 +84,7 @@ interface CodexHealthReport {
   hooksTrust: {
     detectable: boolean;
     trusted?: boolean;
+    reviewRecorded?: boolean;
     reason?: string;
     nextAction?: string;
   };
@@ -201,10 +202,6 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
       nextAction: 'Install Codex CLI (>= 0.147) and run `codex` once to create ~/.codex/, then re-run `pd health --host codex` to verify hook trust state.',
     };
   }
-  // Codex stores hook trust in config.toml under [features] hooks = true|false.
-  // Best-effort text scan (no TOML parser dependency): find the 'hooks' key,
-  // then the next '=' and inspect the value token. Deliberately plain string
-  // operations — no regex over assignment syntax.
   const configTomlPath = path.join(codexConfigDir, 'config.toml');
   if (!fs.existsSync(configTomlPath)) {
     return {
@@ -215,30 +212,30 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
   }
   try {
     const raw = fs.readFileSync(configTomlPath, 'utf8');
-    // Line-by-line scan: a `hooks = <bool>` assignment inside the file, with
-    // comment lines skipped — a commented-out `# hooks = false` legacy note
-    // must not flip the trust verdict (review round 3).
-    let trusted: boolean | undefined;
+    // Only Codex can compare the stored hashes to the effective commands.
+    // Recognize its serialized plugin sections, never unrelated user hooks.
+    const pending = new Set(['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop']);
+    let section = '';
+    let disabled = false;
     for (const rawLine of raw.split('\n')) {
       const line = rawLine.trim();
-      if (line.startsWith('#')) continue;
-      const lowered = line.toLowerCase();
-      const hooksIndex = lowered.indexOf('hooks');
-      if (hooksIndex === -1) continue;
-      const eqIndex = lowered.indexOf('=', hooksIndex);
-      if (eqIndex === -1) continue;
-      const tail = lowered.slice(eqIndex + 1, eqIndex + 12).trim();
-      if (tail.startsWith('true')) { trusted = true; break; }
-      if (tail.startsWith('false')) { trusted = false; break; }
+      if (line.startsWith('[')) section = line;
+      if (/^\[features\]\s*(?:#.*)?$/.test(section) && /^(?:codex_)?hooks\s*=\s*false\s*(?:#.*)?$/.test(line)) disabled = true;
+      const match = /^\[hooks\.state\.(["'])principles-disciple@principles:hooks\/hooks\.json:([a-z_]+):0:0\1\]$/.exec(section);
+      if (!match?.[2]) continue;
+      if (/^enabled\s*=\s*false\s*(?:#.*)?$/.test(line)) disabled = true;
+      if (/^trusted_hash\s*=\s*"sha256:[a-f0-9]{64}"$/.test(line)) pending.delete(match[2]);
     }
-    if (trusted === undefined) {
-      return {
-        detectable: false,
-        reason: 'hooks_setting_not_found_in_config',
-        nextAction: 'Open Codex and run /hooks to trust PD hooks. Codex config.toml exists but has no `hooks` setting under [features].',
-      };
-    }
-    return { detectable: true, trusted };
+    if (disabled) return {
+      detectable: true, trusted: false, reason: 'hooks_disabled',
+      nextAction: 'Enable PD hooks in Codex and check /hooks.',
+    };
+    return {
+      detectable: false,
+      reviewRecorded: pending.size === 0,
+      reason: pending.size ? 'hooks_review_incomplete' : 'hooks_review_recorded_verification_required',
+      nextAction: 'Check /hooks in Codex for disabled or changed PD commands, then run a turn and verify ingestion.',
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
@@ -444,7 +441,7 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
   const codexConfigDir = detectCodexConfigDir(homePaths.codexHome);
   const hooksTrust = detectHooksTrust(codexConfigDir);
   if (hooksTrust.reason) warnings.push(`hooks_trust: ${hooksTrust.reason}`);
-  if (hooksTrust.trusted !== true) noteReadyBlocker('hooks_trust', hooksTrust.reason ?? 'untrusted');
+  if (!hooksTrust.reviewRecorded) noteReadyBlocker('hooks_trust', hooksTrust.reason ?? 'untrusted');
 
   // ── Per-rollout checkpoints + bounded lag (stat only, never content) ───────
   let rollouts: CodexHealthReport['rollouts'];
@@ -670,6 +667,7 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
   line('enforcement.markerPath', report.enforcement.markerPath);
   if (report.enforcement.reason !== undefined) line('enforcement.reason', report.enforcement.reason);
   if (report.enforcement.firstSeenAt !== undefined) line('enforcement.firstSeenAt', report.enforcement.firstSeenAt);
+  if (report.hooksTrust.nextAction) line('hooksTrust.nextAction', report.hooksTrust.nextAction);
   if (report.enforcement.lastSeenAt !== undefined) line('enforcement.lastSeenAt', report.enforcement.lastSeenAt);
   if (report.enforcement.occurrences !== undefined) line('enforcement.occurrences', String(report.enforcement.occurrences));
   if (report.enforcement.unreadableReason !== undefined) line('enforcement.unreadableReason', report.enforcement.unreadableReason);
