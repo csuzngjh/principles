@@ -51,6 +51,7 @@ interface TaskDetail {
   previousMaxAttempts: number;
   /** Persisted error category (not free text); omitted when the task had none. */
   previousLastError?: string;
+  forceApplied?: boolean;
   reason: string;
   nextAction: string;
 }
@@ -124,7 +125,7 @@ export async function handleRuntimeRecoveryFailedTasks(opts: RecoveryFailedTasks
 
   try {
     const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-    const handle = await createRecoverySweepService({ workspaceDir });
+    const handle = await createRecoverySweepService({ workspaceDir, readonly: isDryRun, operator: 'cli' });
     serviceHandle = handle;
 
     const failedTasks = await handle.service.detectFailedTasks();
@@ -140,7 +141,7 @@ export async function handleRuntimeRecoveryFailedTasks(opts: RecoveryFailedTasks
 
     const pushDetail = (
       t: FailedTaskRecoveryInfo,
-      detail: { action: TaskAction; reason: string; nextAction: string },
+      detail: { action: TaskAction; reason: string; nextAction: string; forceApplied?: boolean },
     ): void => {
       taskDetails.push({
         taskId: t.taskId,
@@ -152,58 +153,104 @@ export async function handleRuntimeRecoveryFailedTasks(opts: RecoveryFailedTasks
         // Owner decision B: "有则给" — the key is absent when the task had no
         // persisted error category, so a null is never mistaken for a category.
         ...(t.lastError !== null ? { previousLastError: t.lastError } : {}),
+        ...(detail.forceApplied === undefined ? {} : { forceApplied: detail.forceApplied }),
         reason: detail.reason,
         nextAction: detail.nextAction,
       });
     };
 
-    for (const t of failedTasks) {
-      if (t.isExhausted && !opts.force) {
-        pushDetail(t, {
-          action: 'skipped',
-          reason: `Task has exhausted max attempts (${t.attemptCount}/${t.maxAttempts})`,
-          nextAction: 'Run with --force to recover this task',
+    // Build the complete group before looking at any member's budget.
+    // Stage identity comes from the persisted parent reference and exact ID.
+    const byId = new Map(failedTasks.map((task) => [task.taskId, task]));
+    const grouped = new Map<string, FailedTaskRecoveryInfo[]>();
+    for (const task of failedTasks) {
+      const groupId = isDiagnosticianStageKind(task.taskKind)
+        ? task.inputRef ?? ''
+        : task.taskId;
+      const parent = byId.get(groupId);
+      if (isDiagnosticianStageKind(task.taskKind) &&
+          (!parent || parent.taskKind !== 'diagnostician' || task.taskId !== `${task.taskKind}-${groupId}`)) {
+        failedCount++;
+        pushDetail(task, {
+          action: 'failed',
+          reason: 'Failed stage has no authorized failed diagnosis parent',
+          nextAction: 'Inspect the target group in Console; do not retry a stage independently',
         });
-        skippedCount++;
+        continue;
+      }
+      const group = grouped.get(groupId) ?? [];
+      group.push(task);
+      grouped.set(groupId, group);
+    }
+    for (const [groupId, group] of grouped) {
+      let expectedSnapshot: string | undefined;
+      try {
+        const root = byId.get(groupId);
+        if (root?.taskKind === 'diagnostician') {
+          const plan = await handle.service.inspectFailedDiagnosisRecoveryPlan(groupId);
+          const failedMembers = plan?.members.filter(member => member.status === 'failed') ?? [];
+          if (!plan || failedMembers.length !== group.length ||
+              failedMembers.some(member => !group.some(task => task.taskId === member.taskId &&
+                task.attemptCount === member.attemptCount && task.maxAttempts === member.maxAttempts))) {
+            throw new Error('Diagnosis recovery group changed or contains members outside the enumerated scope');
+          }
+          expectedSnapshot = plan.snapshot;
+        } else {
+          const plan = await handle.service.inspectFailedRecoveryPlan(groupId);
+          const member = plan?.members[0];
+          if (!plan || !member || plan.members.length !== 1 || member.taskId !== groupId ||
+              member.attemptCount !== root?.attemptCount || member.maxAttempts !== root?.maxAttempts) {
+            throw new Error('Recovery target changed during inspection');
+          }
+          expectedSnapshot = plan.snapshot;
+        }
+      } catch (err: unknown) {
+        for (const task of group) {
+          failedCount++;
+          pushDetail(task, { action: 'failed', reason: `Recovery eligibility failed: ${err instanceof Error ? err.message : String(err)}`,
+            nextAction: 'Inspect the recovery target before retrying' });
+        }
+        continue;
+      }
+      if (group.some((task) => task.isExhausted) && !opts.force) {
+        for (const task of group) {
+          skippedCount++;
+          pushDetail(task, { action: 'skipped', reason: 'A member of this recovery group exhausted max attempts',
+            nextAction: 'Preview the complete target group and explicitly authorize any required budget extension' });
+        }
         continue;
       }
       if (!isConfirm) {
-        recoveredCount++;
-        pushDetail(t, {
-          action: 'would_recover',
-          reason: describeBudgetReason(t),
-          nextAction: 'Run with --confirm to recover this task',
-        });
+        for (const task of group) {
+          recoveredCount++;
+          pushDetail(task, { action: 'would_recover', reason: describeBudgetReason(task),
+            nextAction: 'Run with --confirm to authorize recovery of the current failed groups in this workspace' });
+        }
         continue;
       }
-      // cli-5: one task's failure must not erase the tasks already reset in
-      // this sweep — the successful resets stay in `recoveredTaskIds` and in
-      // `tasks`, the run reports ok:false and a non-zero exit code.
       try {
-        const result = await handle.service.recoverFailedTask(t.taskId, opts.force);
-        if (result) {
-          recoveredCount++;
-          recoveredTaskIds.push(t.taskId);
-          pushDetail(t, {
-            action: 'recovered',
-            reason: describeBudgetReason(t),
-            nextAction: `Task recovered to pending. ${buildExecutionNextAction({ taskId: t.taskId, taskKind: t.taskKind, inputRef: t.inputRef })}`,
-          });
-        } else {
-          skippedCount++;
-          pushDetail(t, {
-            action: 'skipped',
-            reason: 'Task recovery skipped (task no longer failed or concurrently modified)',
-            nextAction: 'Verify task status using task list',
-          });
+        const results = await handle.service.recoverFailedTaskGroup(groupId, { force: opts.force === true, authorizedFailedTaskIds: group.map(task => task.taskId), expectedSnapshot });
+        const recovered = new Map(results.map(result => [result.taskId, result]));
+        for (const task of group) {
+          const actual = recovered.get(task.taskId);
+          if (actual) {
+            recoveredCount++;
+            recoveredTaskIds.push(task.taskId);
+            pushDetail(task, { action: 'recovered', forceApplied: actual.forceApplied,
+              reason: actual.auditProjectionFailed ? 'Reset committed; audit projection incomplete (do not repeat recovery)' : actual.forceApplied ? 'Attempt budget explicitly extended; reset to pending' : 'Reset to pending without extending budget',
+              nextAction: actual.auditProjectionFailed ? `Repair the audit only: pd runtime recovery failed-task --task-id ${task.taskId} --repair-audit` : `Task recovered to pending. ${buildExecutionNextAction(task)}` });
+          } else {
+            skippedCount++;
+            pushDetail(task, { action: 'skipped', reason: 'Task recovery skipped (task no longer failed or concurrently modified)',
+              nextAction: 'Verify task status using task list' });
+          }
         }
       } catch (err: unknown) {
-        failedCount++;
-        pushDetail(t, {
-          action: 'failed',
-          reason: `Recovery failed: ${err instanceof Error ? err.message : String(err)}`,
-          nextAction: `Inspect the task, then retry it alone: pd runtime recovery failed-task --task-id ${t.taskId} --confirm`,
-        });
+        for (const task of group) {
+          failedCount++;
+          pushDetail(task, { action: 'failed', reason: `Recovery failed: ${err instanceof Error ? err.message : String(err)}`,
+            nextAction: 'Inspect the target recovery group in Console' });
+        }
       }
     }
 
@@ -259,7 +306,7 @@ export async function handleRuntimeRecoveryFailedTasks(opts: RecoveryFailedTasks
         // cli-6: a partial failure must name the recovery path for the
         // tasks that were NOT reset — "3 recovered then an error" is never
         // reported as a blanket success or a blanket failure.
-        summaryNextAction += ` Retry the ${failedCount} failed task(s) individually: pd runtime recovery failed-task --task-id <taskId> --confirm`;
+        summaryNextAction += ` Inspect the ${failedCount} failed task(s) in Console; authorize complete diagnosis groups rather than isolated stages.`;
       }
     }
 

@@ -462,6 +462,26 @@ describe('P1-02 — corrupted metadata fails closed (invalid_task_metadata)', ()
     }
   });
 
+  it('single-row confirmations cannot recover a failed diagnosis family (S2-A)', async () => {
+    const ws = makeWorkspace();
+    const handle = await createRuntimeStateHandle({ workspaceDir: ws, readonly: false });
+    try {
+      const parentId = 'diag-parent-1';
+      const childId = 'diag_rootcause-' + parentId;
+      await seed(handle, failedArtificer({ taskId: parentId, taskKind: 'diagnostician', attemptCount: 1, diagnosticJson: '{"sourcePainId":"pain_x"}' }));
+      await seed(handle, failedArtificer({ taskId: childId, taskKind: 'diag_rootcause', inputRef: parentId, diagnosticJson: undefined }));
+      expect((await inspectFailedTaskRecovery(handle.stateManager, parentId)).eligible).toBe(false);
+      expect((await recoverSingleFailedTask(handle.stateManager, parentId, { resetBudget: true })).status).toBe('conflict');
+      expect((await recoverSingleFailedTask(handle.stateManager, childId, { resetBudget: true })).status).toBe('conflict');
+      expect((await handle.stateManager.getTask(parentId))?.status).toBe('failed');
+      expect((await handle.stateManager.getTask(childId))?.maxAttempts).toBe(3);
+      const recovered = await handle.stateManager.recoverFailedDiagnosticianFamilyAtomic(parentId, true);
+      expect(recovered.map(row => [row.taskId, row.maxAttempts])).toEqual([[parentId, 3], [childId, 6]]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('dry-run and confirm share the same metadata judgment (T02-G)', async () => {
     const ws = makeWorkspace();
     const handle = await createRuntimeStateHandle({ workspaceDir: ws, readonly: false });
@@ -494,15 +514,17 @@ describe('P1-04 — CAS covers every field the recovery decision depends on', ()
   /** Real race: the wrapped getTask mutates the row AFTER the guard read but
    * BEFORE the CAS runs (interleaving via the await boundary) — through the
    * REAL SQLite store, not a mock. */
-  function raceInjector(mgr: RuntimeStateManager, mutate: (manager: RuntimeStateManager) => Promise<void>): { getTask: GetTaskFn; updateTaskIfDiagnosticJsonUnchanged: CasFn } {
+  function raceInjector(mgr: RuntimeStateManager, mutate: (manager: RuntimeStateManager) => Promise<void>): { getTask: GetTaskFn; updateTaskIfDiagnosticJsonUnchanged: CasFn; inspectFailedDiagnosisRecoveryPlan: RuntimeStateManager['inspectFailedDiagnosisRecoveryPlan'] } {
     return {
       getTask: async (taskId: string) => {
         const task = await mgr.getTask(taskId);
         await mutate(mgr);
         return task;
       },
+      inspectFailedDiagnosisRecoveryPlan: mgr.inspectFailedDiagnosisRecoveryPlan.bind(mgr),
+      // eslint-disable-next-line @typescript-eslint/max-params -- mirrors the existing CAS contract under test.
       updateTaskIfDiagnosticJsonUnchanged: (taskId, expectedDiagnosticJson, patch, options) =>
-        mgr.updateTaskIfDiagnosticJsonUnchanged(taskId, expectedDiagnosticJson, patch as never, options),
+        mgr.updateTaskIfDiagnosticJsonUnchanged(taskId, expectedDiagnosticJson, patch, options),
     };
   }
 
