@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Compass, Focus, Lightbulb, OctagonPause, RotateCcw, Shield, Target } from "lucide-react";
 import { PageShell } from "../../components/layout/page-shell.js";
@@ -621,6 +622,7 @@ export function IntentPage() {
   const [proposalBusyId, setProposalBusyId] = useState<string | null>(null);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [escalatingKey, setEscalatingKey] = useState<string | null>(null);
+  const [evaluationTaskIds, setEvaluationTaskIds] = useState<Record<string, string>>({});
   const [pendingApplyProposal, setPendingApplyProposal] = useState<IntentProposalItemData | null>(null);
 
   const resolveProposalMergeMode = useCallback((proposal: IntentProposalItemData): 'append' | 'replace' => {
@@ -726,12 +728,17 @@ export function IntentPage() {
   }, [data?.contentHash, lang, loadData, t]);
 
   const handleEscalateRulehost = useCallback(async (sectionKey: 'nonNegotiables' | 'stopEscalation', excerpt: string) => {
+    const actualExcerpt = excerpt.trim();
+    if (!actualExcerpt || data?.sectionStates?.[sectionKey] !== "authored") {
+      toast.error(t("pages.intent.escalate.emptyExcerpt"));
+      return;
+    }
     setEscalatingKey(sectionKey);
     const candidate = data?.rulehostEscalationCandidates?.find((c) => c.sectionKey === sectionKey);
     const res = await escalateIntentToRulehost({
       sectionKey,
       lang,
-      excerpt: excerpt.trim() || t(`pages.intent.sections.${sectionKey}`),
+      excerpt: actualExcerpt,
       ...(candidate?.driftedVerdictIds ? { driftedVerdictIds: candidate.driftedVerdictIds } : {}),
     });
     setEscalatingKey(null);
@@ -743,13 +750,19 @@ export function IntentPage() {
       );
       return;
     }
+    if (res.data.taskId) {
+      const { taskId } = res.data;
+      setEvaluationTaskIds(previous => ({ ...previous, [sectionKey]: taskId }));
+    }
     toast.success(
       res.data.enqueued
         ? t("pages.intent.escalate.enqueued")
         : t("pages.intent.escalate.alreadyEnqueued"),
     );
     void loadData();
-  }, [data?.rulehostEscalationCandidates, lang, loadData, t]);
+  }, [data?.rulehostEscalationCandidates, data?.sectionStates, lang, loadData, t]);
+
+  useEffect(() => { setEvaluationTaskIds({}); }, [lang, data?.contentHash]);
 
   useEffect(() => {
     loadData();
@@ -954,7 +967,8 @@ export function IntentPage() {
                                     <button
                                       type="button"
                                       data-testid={`intent-escalate-${key}`}
-                                      disabled={escalatingKey === key}
+                                      disabled={escalatingKey === key || !content?.trim() || summary.sectionStates?.[key] !== "authored"}
+                                      title={t("pages.intent.escalate.hint")}
                                       onClick={() => { void handleEscalateRulehost(key, content ?? ''); }}
                                       className={`rounded-[3px] border px-2 py-1 text-caption transition-colors disabled:opacity-50 ${
                                         hasCandidate
@@ -968,6 +982,13 @@ export function IntentPage() {
                                 </div>
                                 {content !== undefined && content.trim() !== '' && (
                                   <p className={`mt-1 whitespace-pre-wrap leading-relaxed text-ink-2 ${key === "currentStrategicFocus" ? "text-reading" : "text-body"}`}>{content}</p>
+                                )}
+                                {evaluationTaskIds[key] && (
+                                  <Link to={`/pain?taskId=${encodeURIComponent(evaluationTaskIds[key])}`}
+                                    data-testid={`intent-evaluation-result-${key}`}
+                                    className="mt-2 inline-block text-caption text-gov underline underline-offset-4">
+                                    {t("pages.intent.escalate.viewResult")}
+                                  </Link>
                                 )}
                               </div>
                             </div>

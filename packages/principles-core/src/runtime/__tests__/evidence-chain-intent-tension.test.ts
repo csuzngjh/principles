@@ -77,6 +77,42 @@ function makeArtifact(taskId: string, output: Record<string, unknown>): Record<s
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+describe('Owner-requested hard-rule evaluation readback', () => {
+  it.each([
+    { kind: 'defer', expected: 'not_recommended', trigger: '' },
+    { kind: 'rule', expected: 'insufficient_mechanical_evidence', trigger: ' ' },
+    { kind: 'rule', expected: 'rule_recommended', trigger: 'git push main' },
+  ])('reports $expected only from the actual committed V2 diagnosis', ({ kind, expected, trigger }) => {
+    const taskId = 'intent_rh_synthetic';
+    const painId = 'intent_rulehost:nonNegotiables:sha256:abc';
+    const recommendation = kind === 'rule' ? {
+      kind, recommendationRef: 'rec1', description: 'Require a verification gate',
+      triggerPattern: trigger, action: 'block', principleAssociation: { status: 'unresolved', reason: 'insufficient_evidence' },
+    } : { kind, recommendationRef: 'rec1', description: 'Keep this as context, not a rule' };
+    const artifact = makeArtifact(taskId, {
+      valid: true, diagnosisId: 'd-1', summary: 'Owner evaluation',
+      rootCause: 'Design: no deterministic signal', violatedPrinciples: [], evidence: [],
+      confidence: 0.9, recommendations: [recommendation], schemaVersion: 'diagnostician-output-v2',
+    });
+    const params = makeBaseParams({
+      painEvents: [], tasks: [{
+        task_id: taskId, task_kind: 'diagnostician', status: 'succeeded',
+        created_at: '2026-06-26T10:01:00.000Z', input_ref: painId,
+      }], diagnosticArtifacts: [artifact],
+    });
+    const result = assembleEvidenceChain(params);
+    expect(result.records.find(r => r.linkedTaskId === taskId)?.hardRuleAssessment).toBe(expected);
+    for (const changed of [
+      { ...params, diagnosticArtifacts: [] },
+      { ...params, diagnosticArtifacts: [makeArtifact(taskId, { recommendations: [recommendation] })] },
+      { ...params, tasks: params.tasks.map(t => ({ ...t, status: 'running' })) },
+      { ...params, tasks: params.tasks.map(t => ({ ...t, input_ref: 'unrelated' })) },
+    ]) {
+      expect(assembleEvidenceChain(changed).records.find(r => r.linkedTaskId === taskId)?.hardRuleAssessment).toBeUndefined();
+    }
+  });
+});
+
 describe('PRI-469: assembleEvidenceChain intentTension extraction', () => {
   it('extracts valid intentTension from diagnosticArtifacts', () => {
     const params = makeBaseParams({

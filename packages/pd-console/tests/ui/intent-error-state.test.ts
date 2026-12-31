@@ -13,6 +13,7 @@ const { api, tStub, i18nStub } = vi.hoisted(() => ({
     fetchIntentContent: vi.fn(),
     fetchIntentVersions: vi.fn(),
     fetchIntentProposals: vi.fn(),
+    escalateIntentToRulehost: vi.fn(),
   },
   tStub: (key: string) => key,
   i18nStub: { language: 'zh-CN' },
@@ -74,5 +75,28 @@ describe('IntentPage error state recovery (UX-09)', () => {
     });
     expect(api.fetchIntentSummary).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId('intent-error-state')).toBeNull();
+  });
+});
+
+describe('IntentPage hard-rule assessment entry', () => {
+  it('sends only actual Owner text and links to the returned evaluation task', async () => {
+    api.fetchIntentSummary.mockResolvedValue({ success: true, data: {
+      ok: true, found: true, flagEnabled: true, contentReadiness: 'configured',
+      usableSectionCount: 3, totalSectionCount: 5, warnings: [], contentHash: 'hash-x',
+      sections: { nonNegotiables: 'Always verify a test before pushing', stopEscalation: 'Template placeholder' },
+      sectionStates: { nonNegotiables: 'authored', stopEscalation: 'placeholder' },
+      rulehostEscalationCandidates: [],
+    } });
+    api.escalateIntentToRulehost.mockResolvedValue({ success: true, data: { ok: true, enqueued: true, taskId: 'intent_rh_test' } });
+    render(createElement(MemoryRouter, null, createElement(IntentPage)));
+    const button = await screen.findByTestId('intent-escalate-nonNegotiables');
+    expect(button.textContent).toContain('pages.intent.escalate.button');
+    expect(screen.getByTestId('intent-escalate-stopEscalation')).toHaveProperty('disabled', true);
+    await act(async () => { fireEvent.click(button); });
+    expect(api.escalateIntentToRulehost).toHaveBeenCalledWith({
+      sectionKey: 'nonNegotiables', lang: 'zh-CN', excerpt: 'Always verify a test before pushing',
+    });
+    const link = await screen.findByTestId('intent-evaluation-result-nonNegotiables');
+    expect(link.getAttribute('href')).toBe('/pain?taskId=intent_rh_test');
   });
 });

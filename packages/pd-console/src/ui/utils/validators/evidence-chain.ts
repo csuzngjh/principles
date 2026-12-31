@@ -81,6 +81,7 @@ export interface EvidenceChainRecordData {
   rootCauseSummary?: string;
   confidence?: number;
   recommendationKind?: string;
+  hardRuleAssessment?: 'not_recommended' | 'insufficient_mechanical_evidence' | 'rule_recommended';
   /** PRI-380: internalization task linkage */
   internalizationTaskId?: string;
   dreamerTaskStatus?: string;
@@ -277,6 +278,11 @@ export function validateEvidenceChainRecord(v: unknown): EvidenceChainRecordData
   if (Object.hasOwn(v, 'recommendationKind')) {
     if (!isString(v.recommendationKind)) return null;
     result.recommendationKind = v.recommendationKind;
+  }
+  if (Object.hasOwn(v, 'hardRuleAssessment')) {
+    if (v.hardRuleAssessment !== 'not_recommended' && v.hardRuleAssessment !== 'insufficient_mechanical_evidence'
+      && v.hardRuleAssessment !== 'rule_recommended') return null;
+    result.hardRuleAssessment = v.hardRuleAssessment;
   }
 
   // PRI-380: internalization task linkage (all optional)

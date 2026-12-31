@@ -8,6 +8,9 @@
  */
 
 import { Type } from '@sinclair/typebox';
+import { Value } from '@sinclair/typebox/value';
+import { DiagnosticianOutputV2Schema } from '../diagnostician-output.js';
+import { hasRuleMechanicalEvidence } from '../internalization/intake-to-internalization-bridge.js';
 import {
   IntentTensionSchema,
   type IntentTension,
@@ -83,6 +86,8 @@ export interface EvidenceChainRecord {
   rootCauseSummary?: string;
   confidence?: number;
   recommendationKind?: string;
+  /** Derived only from the committed final V2 diagnosis of an Owner-requested rule assessment. */
+  hardRuleAssessment?: 'not_recommended' | 'insufficient_mechanical_evidence' | 'rule_recommended';
   internalizationTaskId?: string;
   dreamerTaskStatus?: string;
   /** PRI-406: Canonical pain identity (e.g. manual_<ts>_<hash>). */
@@ -182,6 +187,11 @@ export const EvidenceChainRecordSchema = Type.Object({
   rootCauseSummary: Type.Optional(Type.String()),
   confidence: Type.Optional(Type.Number()),
   recommendationKind: Type.Optional(Type.String()),
+  hardRuleAssessment: Type.Optional(Type.Union([
+    Type.Literal('not_recommended'),
+    Type.Literal('insufficient_mechanical_evidence'),
+    Type.Literal('rule_recommended'),
+  ])),
   internalizationTaskId: Type.Optional(Type.String()),
   dreamerTaskStatus: Type.Optional(Type.String()),
   canonicalPainId: Type.Optional(Type.String()),
@@ -1030,6 +1040,7 @@ export function assembleEvidenceChain(params: {
 
   // 1. Process tasks into a map
   const taskMap = new Map<string, TaskMapEntry>();
+  const hardRuleAssessments = new Map<string, NonNullable<EvidenceChainRecord['hardRuleAssessment']>>();
   for (const task of tasks) {
     const taskId = readOwnString(task, 'task_id') ?? '';
     const inputRefRaw = getOwnValue(task, 'input_ref');
@@ -1057,6 +1068,15 @@ export function assembleEvidenceChain(params: {
         try {
           const parsed: unknown = JSON.parse(contentJson);
           if (isRecord(parsed)) {
+            // Only a succeeded, explicitly keyed Owner evaluation and its
+            // canonical committed V2 artifact can establish a result. An
+            // absent/malformed/unfinished artifact is NOT a negative verdict.
+            if (inputRef?.startsWith('intent_rulehost:') && readOwnString(task, 'status') === 'succeeded'
+              && Value.Check(DiagnosticianOutputV2Schema, parsed) && parsed.valid) {
+              const rules = parsed.recommendations.filter(r => r.kind === 'rule');
+              hardRuleAssessments.set(taskId, rules.length === 0 ? 'not_recommended'
+                : rules.some(hasRuleMechanicalEvidence) ? 'rule_recommended' : 'insufficient_mechanical_evidence');
+            }
             // rootCause from artifact (canonical, takes precedence).
             // The artifact stores DiagnosticianOutputV2 (router envelope) where rootCause is an
             // object: { summary: string, confidence: number, ... }. Legacy
@@ -1705,6 +1725,11 @@ export function assembleEvidenceChain(params: {
     }
 
     records.push(record);
+  }
+
+  for (const record of records) {
+    const assessment = record.linkedTaskId ? hardRuleAssessments.get(record.linkedTaskId) : undefined;
+    if (assessment !== undefined) record.hardRuleAssessment = assessment;
   }
 
   // Sort by observedAt descending

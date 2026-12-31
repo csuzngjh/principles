@@ -337,9 +337,9 @@
       "activeGuardSummaryOne": "当前有 1 条已批准原则正在守护你的智能体。",
       "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。",
       "intentEscalation": {
-        "title": "意图漂移建议升级为硬规则",
+        "title": "意图漂移值得评估是否适于硬规则",
         "item": "「{{section}}」近 7 天偏离 {{count}} 次",
-        "action": "前往意图页处理"
+        "action": "前往意图页申请评估"
       },
       "rail": {
         "title": "各宿主最近动态",
@@ -3281,11 +3281,22 @@
         "actionFailed": "操作失败，请刷新后重试"
       },
       "escalate": {
-        "button": "升级为硬规则",
-        "enqueued": "已提交至原则诊断与审批队列（需审批后生效）",
-        "alreadyEnqueued": "该条规则已在升级队列中",
+        "button": "评估是否适合硬规则",
+        "enqueued": "已申请评估；尚未生成或启用硬规则",
+        "alreadyEnqueued": "已有评估申请，可查看进度与结果",
+        "hint": "先诊断是否具有可检查的触发条件和动作；只有符合条件的规则建议才继续候选形成和审批。",
+        "emptyExcerpt": "请先填写实际意图内容，再申请评估。",
+        "viewResult": "查看评估进度与结果",
+        "resultUnavailable": "这次评估的记录暂不可读，请刷新后查看；不能据此判断是否适合硬规则。",
+        "resultPending": "尚无可核验的评估结论。请查看下方诊断状态和失败原因（如有）。",
+        "allEvidence": "查看全部痛苦信号",
+        "result": {
+          "not_recommended": "评估结果：未建议硬规则，保持原则或延后处理，不会自动升级为硬规则。",
+          "insufficient_mechanical_evidence": "评估结果：尚缺可检查的触发条件或动作，不能升级为硬规则。",
+          "rule_recommended": "评估结果：诊断提出了具有机械触发和动作证据的规则建议，仍需完成候选形成和所有者审批。"
+        },
         "capabilityDisabled": "请先在配置中启用 code_rule_capability",
-        "failed": "升级提交失败，请稍后重试"
+        "failed": "评估申请提交失败，请稍后重试"
       },
       "wizard": {
         "progressLabel": "第 {{current}}/5 步",

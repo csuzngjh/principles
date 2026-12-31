@@ -21,6 +21,7 @@ import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/ru
 import { captureExplicitOwnerIntentProposal, recordConversationIngestionConsent } from '@principles/host-runtime';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime/trajectory-schema';
 import { IntentPageModel } from '../src/server/models/IntentPageModel.js';
+import { EvidenceChainConsoleModel } from '../src/server/models/EvidenceChainConsoleModel.js';
 import { disposeIntentModels, handleIntentRoute } from '../src/server/routes/intent.js';
 
 function makeReq(method: string, url: string, body?: unknown): IncomingMessage {
@@ -694,6 +695,8 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
         expect(executed.ledgerEntryIds.length).toBeGreaterThanOrEqual(1);
         const seededTasks = await manager.listTasks({ limit: 50 });
         expect(seededTasks.some((t) => t.taskKind !== 'diagnostician')).toBe(true);
+        const chain = await new EvidenceChainConsoleModel(tmpDir).getEvidenceChain();
+        expect(chain.records.find(record => record.linkedTaskId === escData.taskId)?.hardRuleAssessment).toBe('rule_recommended');
       } finally {
         committerConn.close();
       }

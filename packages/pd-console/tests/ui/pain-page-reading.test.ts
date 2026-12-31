@@ -171,3 +171,36 @@ describe('PainPage — Owner decision uses the persisted canonical pain identity
     expect(await screen.findByText('pages.pain.ownerDecisionRecorded')).toBeTruthy();
   });
 });
+
+describe('PainPage — hard-rule evaluation deep link', () => {
+  it('shows the exact requested task and its persisted negative diagnosis result', async () => {
+    mockFetchEvidenceChain.mockResolvedValue({ success: true, data: chain([
+      evidenceRecord({
+        id: 'evaluation', linkedTaskId: 'intent_rh_exact',
+        state: 'diagnosis-succeeded', summary: 'Assessment of the actual Owner intent',
+        hardRuleAssessment: 'not_recommended',
+      }),
+      evidenceRecord({ id: 'unrelated', linkedTaskId: 'other', summary: 'Other evaluation' }),
+    ]) });
+    render(createElement(MemoryRouter, { initialEntries: ['/pain?taskId=intent_rh_exact'] }, createElement(PainPage)));
+    expect(await screen.findByTestId('pain-record-evaluation')).toBeTruthy();
+    expect(screen.getByTestId('intent-rule-assessment-result').textContent).toContain('pages.intent.escalate.result.not_recommended');
+    expect(screen.queryByTestId('pain-record-unrelated')).toBeNull();
+  });
+
+  it('does not equate a pending diagnosis with a hard-rule outcome', async () => {
+    mockFetchEvidenceChain.mockResolvedValue({ success: true, data: chain([
+      evidenceRecord({ id: 'pending', linkedTaskId: 'intent_rh_pending', state: 'diagnosis-queued' }),
+    ]) });
+    render(createElement(MemoryRouter, { initialEntries: ['/pain?taskId=intent_rh_pending'] }, createElement(PainPage)));
+    expect(await screen.findByText('pages.intent.escalate.resultPending')).toBeTruthy();
+    expect(screen.queryByTestId('intent-rule-assessment-result')).toBeNull();
+  });
+
+  it('does not invent a negative result when an assessment is unavailable', async () => {
+    mockFetchEvidenceChain.mockResolvedValue({ success: true, data: chain([]) });
+    render(createElement(MemoryRouter, { initialEntries: ['/pain?taskId=missing'] }, createElement(PainPage)));
+    expect(await screen.findByText('pages.intent.escalate.resultUnavailable')).toBeTruthy();
+    expect(screen.queryByTestId('intent-rule-assessment-result')).toBeNull();
+  });
+});

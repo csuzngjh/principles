@@ -143,7 +143,7 @@ export function listRulehostEscalationCandidatesForWorkspace(args: {
   }
 }
 
-/** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — seed governed RuleHost escalation task. */
+/** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — submit a governed assessment of suitability for a RuleHost rule. */
 export async function escalateIntentToRulehostForWorkspace(args: {
   workspaceDir: string;
   sectionKey: 'nonNegotiables' | 'stopEscalation';
@@ -197,9 +197,10 @@ export async function escalateIntentToRulehostForWorkspace(args: {
   }
 
   const driftedIds = [...new Set(args.driftedVerdictIds ?? [])].slice(0, 20);
-  const reasonSummary = driftedIds.length > 0
-    ? `[intent:${sectionKey}] Escalate Owner intent redline to RuleHost (code_tool_hook; ${driftedIds.length} drifted audit verdict(s): ${driftedIds.slice(0, 5).join(', ')}): ${trimmedExcerpt.slice(0, 400)}`
-    : `[intent:${sectionKey}] Escalate Owner intent redline to RuleHost (code_tool_hook): ${trimmedExcerpt.slice(0, 400)}`;
+  const evaluationReason = driftedIds.length > 0
+    ? `[intent:${sectionKey}] Evaluate whether Owner intent redline is suitable for a mechanically enforceable RuleHost rule (code_tool_hook; ${driftedIds.length} drifted audit verdict(s): ${driftedIds.slice(0, 5).join(', ')}): ${trimmedExcerpt.slice(0, 400)}`
+    : `[intent:${sectionKey}] Evaluate whether Owner intent redline is suitable for a mechanically enforceable RuleHost rule (code_tool_hook): ${trimmedExcerpt.slice(0, 400)}`;
+  const reasonSummary = evaluationReason + ' Only recommend a hard rule if the evidence supports an observable trigger and action; otherwise keep a principle or defer.';
   const ingress = evaluatePainIngress({
     identity: { kind: 'manual_pain_id', painId: idemKey },
     painType: 'principle_deviation',
