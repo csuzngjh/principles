@@ -41,6 +41,7 @@ import {
   type IdleAuditPrincipleVerdict,
   type IdleAuditSessionCandidate,
   type IdleTurnAuditor,
+  type SessionInjectionEvent,
 } from './idle-turn-audit.js';
 import {
   isValidIntentSectionKey,
@@ -161,7 +162,9 @@ function buildIntentAuditSummary(rawDoc: string, lang: 'zh-CN' | 'en'): { text: 
   }
   let end = 0;
   const completeKeys = keys.filter((_, i) => {
-    end += escapeXml(parts[i]!).length + (i === 0 ? 0 : 2);
+    const part = parts[i];
+    if (part === undefined) return false;
+    end += escapeXml(part).length + (i === 0 ? 0 : 2);
     return end <= cut;
   });
   return { text: escaped.slice(0, Math.max(0, cut)) + '…', completeKeys };
@@ -176,7 +179,7 @@ function parseIntentVerdict(args: {
   readonly intentDocHash: string;
   readonly truncated: boolean;
   readonly proof?: { lang: 'zh-CN' | 'en'; completeKeys: readonly (keyof IntentDocSections)[];
-    events: readonly import('./idle-turn-audit.js').SessionInjectionEvent[]; evidence: readonly EvidenceRow[] };
+    events: readonly SessionInjectionEvent[]; evidence: readonly EvidenceRow[] };
 }): IdleAuditIntentVerdictFinding | undefined {
   if (!isRecord(args.raw)) return undefined;
   if (!isValidIntentVerdict(args.raw.verdict)) return undefined;
@@ -194,20 +197,22 @@ function parseIntentVerdict(args: {
     return { verdict: 'uncertain', sectionKeys: [], intentDocHash: args.intentDocHash, reasonCode: 'intent_invalid_section_key' };
   }
   let coverage: IdleAuditIntentVerdictFinding['coverage'];
-  if (args.proof && args.raw.verdict === 'drifted') {
+  const { proof } = args;
+  if (proof && args.raw.verdict === 'drifted') {
     const idx = args.raw.evidenceIndex;
-    const observed = typeof idx === 'number' && Number.isInteger(idx) ? args.proof.evidence[idx] : undefined;
+    const observed = typeof idx === 'number' && Number.isInteger(idx) ? proof.evidence[idx] : undefined;
     const matches = observed?.runId && observed.runId !== 'unknown' && observed.kind !== 'user' && observed.kind !== 'user_turn'
-      ? args.proof.events.filter(ev => ev.runId === observed.runId && ev.intentDelivery?.final === true && ev.eventId
-        && ev.intentDelivery.lang === args.proof!.lang && ev.intentDocHash === args.intentDocHash
+      ? proof.events.filter(ev => ev.runId === observed.runId && ev.intentDelivery?.final === true && ev.eventId
+        && ev.intentDelivery.lang === proof.lang && ev.intentDocHash === args.intentDocHash
         && ev.ts && Date.parse(ev.ts) <= Date.parse(observed.at)) : [];
-    if (matches.length === 1 && sectionKeys.length > 0) {
-      const event = matches[0]!;
-      if (!sectionKeys.every(key => args.proof!.completeKeys.includes(key) && event.intentDelivery!.completeSections.includes(key))) {
+    const [event] = matches;
+    if (matches.length === 1 && event?.eventId && event.runId && event.intentDelivery && sectionKeys.length > 0) {
+      const { completeSections } = event.intentDelivery;
+      if (!sectionKeys.every(key => proof.completeKeys.includes(key) && completeSections.includes(key))) {
         return { verdict: 'uncertain', sectionKeys: [], intentDocHash: args.intentDocHash, reasonCode: 'intent_section_not_proven' };
       }
-      coverage = { lang: args.proof.lang, eventId: event.eventId!, runId: event.runId!, sectionKeys };
-    } else if (args.proof.events.some(ev => ev.intentDelivery !== undefined)) {
+      coverage = { lang: proof.lang, eventId: event.eventId, runId: event.runId, sectionKeys };
+    } else if (proof.events.some(ev => ev.intentDelivery !== undefined)) {
       return { verdict: 'uncertain', sectionKeys: [], intentDocHash: args.intentDocHash, reasonCode: 'intent_delivery_unbound' };
     }
   }
@@ -619,9 +624,10 @@ export function createIdleTurnAuditor(
         };
       } else if (distinctIntentHashes.length === 1 && firstIntentHash !== undefined) {
         const eventDocHash = firstIntentHash;
-        const deliveredLangs = [...new Set(overlappingEvents.filter(ev => ev.intentDelivery?.final === true
-          && ev.intentDocHash === eventDocHash).map(ev => ev.intentDelivery!.lang))];
-        const lang = deliveredLangs.length === 1 ? deliveredLangs[0]! : resolveHostIntentLang(workspaceDir);
+        const deliveredLangs = [...new Set(overlappingEvents.flatMap(ev => ev.intentDelivery?.final === true
+          && ev.intentDocHash === eventDocHash ? [ev.intentDelivery.lang] : []))];
+        const [onlyLang] = deliveredLangs;
+        const lang = deliveredLangs.length === 1 && onlyLang !== undefined ? onlyLang : resolveHostIntentLang(workspaceDir);
         const rawRead = createHostIntentDocReader({ workspaceDir, lang }).readIntentDoc();
         if (rawRead.ok && rawRead.doc && rawRead.doc.contentHash === eventDocHash) {
           const summary = buildIntentAuditSummary(rawRead.doc.raw, lang);

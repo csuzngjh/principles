@@ -477,8 +477,7 @@ export async function handleIntentRoute(
         return;
       }
       const effectiveLang = bodyObj.lang;
-      const mode = bodyObj.mode, expectedContentHash = bodyObj.expectedContentHash;
-      const ownerStatement = bodyObj.ownerStatement;
+      const { mode, expectedContentHash, ownerStatement } = bodyObj;
       if ((effectiveLang !== 'zh-CN' && effectiveLang !== 'en') || (mode !== 'manual' && mode !== 'audit') ||
           typeof expectedContentHash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(expectedContentHash) ||
           (ownerStatement !== undefined && (typeof ownerStatement !== 'string' || ownerStatement.length > 1500))) {

@@ -132,6 +132,7 @@ export function finalizeIntentDeliveryEvent(
   const basis = data.intentDelivery;
   if (!basis || typeof additionalContext !== 'string' || !data.runId?.trim() || data.runId === 'unknown' || !data.sessionId.trim() || data.sessionId === 'unknown' || !data.eventId) return data;
   const blocks = [...additionalContext.matchAll(/<intent_anchor>\n[\s\S]*?<\/intent_anchor>\n\n<intent_doc>\n[\s\S]*?\n<\/intent_doc>/g)];
-  const final = blocks.length === 1 && createHash('sha256').update(blocks[0]![0]).digest('hex') === basis.blockDigest;
+  const block = blocks[0]?.[0];
+  const final = blocks.length === 1 && typeof block === 'string' && createHash('sha256').update(block).digest('hex') === basis.blockDigest;
   return { ...data, intentDelivery: { ...basis, final } };
 }

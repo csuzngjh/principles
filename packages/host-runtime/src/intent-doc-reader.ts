@@ -436,7 +436,7 @@ export function buildActiveIntentPrompt(
   const rendered = /<intent_doc>\n([\s\S]*?)\n<\/intent_doc>/.exec(block)?.[1];
   const renderedSections = rendered === undefined ? {} : parseIntentDocSections(rendered);
   const completeSections = authoredSections.filter(key => typeof parsed[key] === 'string'
-    && renderedSections[key] === escapeXml(parsed[key]!.trim()));
+    && renderedSections[key] === escapeXml(parsed[key].trim()));
   const deliveryBasis = { lang, blockDigest: createHash('sha256').update(block).digest('hex'), completeSections };
   const stopEscalationRaw = authoredSections.includes('stopEscalation')
     ? parsed.stopEscalation

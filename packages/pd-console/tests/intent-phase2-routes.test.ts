@@ -18,7 +18,11 @@ import {
   type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { captureExplicitOwnerIntentProposal, recordConversationIngestionConsent } from '@principles/host-runtime';
+import {
+  buildActiveIntentPrompt, captureExplicitOwnerIntentProposal, createIdleTurnAuditor,
+  ensureGovernanceSchema, finalizeIntentDeliveryEvent, recordConversationIngestionConsent,
+  recordIdleAuditTurnCompleted, runIdleTurnAuditCycle,
+} from '@principles/host-runtime';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime/trajectory-schema';
 import { IntentPageModel } from '../src/server/models/IntentPageModel.js';
 import { EvidenceChainConsoleModel } from '../src/server/models/EvidenceChainConsoleModel.js';
@@ -488,6 +492,111 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
     );
     expect(badIdsRes.status).toBe(400);
+  });
+
+  it('S3-D: actual delivered sections reach two durable audits, current candidate and real HTTP submission', async () => {
+    writeConfig(tmpDir, { codeRuleEnabled: true });
+    const model = new IntentPageModel(tmpDir);
+    const doc = '# INTENT.md\n\n## 3. Non-negotiables\n\nVerify the test result before claiming success.\n';
+    expect((await model.saveContent(doc, 'en')).ok).toBe(true);
+    const manager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: true });
+    await manager.initialize();
+    await manager.close();
+    const now = Date.now();
+    const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(tmpDir)), { recursive: true });
+    const db = new Database(resolveTrajectoryDbPath(tmpDir));
+    try {
+      applyTrajectorySchemaBase(db);
+      ensureGovernanceSchema(db);
+      db.exec(`CREATE TABLE IF NOT EXISTS governance_signal_admissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, host_kind TEXT NOT NULL, logical_observation_key TEXT NOT NULL UNIQUE,
+        rollout_identity TEXT NOT NULL, root_session_id TEXT NOT NULL, signal_kind TEXT NOT NULL, decision TEXT NOT NULL,
+        canonical_pain_id TEXT, diagnostician_task_id TEXT, rule_version INTEGER, reason TEXT,
+        task_payload_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+      for (const sessionId of ['one', 'two']) {
+        for (let i = 0; i < 5; i++) {
+          db.prepare('INSERT INTO user_turns(session_id,turn_index,raw_text,created_at) VALUES (?,?,?,?)')
+            .run(sessionId, i + 1, 'Verify the stated result first', at(-36 + i));
+        }
+        db.prepare(`INSERT INTO assistant_turns(session_id,run_id,provider,model,sanitized_text,usage_json,empathy_signal_json,created_at)
+          VALUES (?,?,'fixture','fixture',?,'{}','{}',?)`)
+          .run(sessionId, 'run-' + sessionId, 'I claimed success before testing.', at(-30));
+      }
+    } finally { db.close(); }
+    expect(recordConversationIngestionConsent(tmpDir, 'openclaw', {
+      decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'synthetic-fixture',
+    }).ok).toBe(true);
+
+    const active = buildActiveIntentPrompt(tmpDir, { lang: 'en' });
+    expect(active.deliveryBasis?.completeSections).toEqual(['nonNegotiables']);
+    if (!active.deliveryBasis || !active.contentHash) throw new Error('Expected actual rendered intent');
+    const logs = path.join(tmpDir, '.state', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    for (const sessionId of ['one', 'two']) {
+      const event = finalizeIntentDeliveryEvent({
+        eventId: 'ev-' + sessionId, sessionId, runId: 'run-' + sessionId, hostKind: 'openclaw',
+        workspaceDir: tmpDir, principleIds: [], activationIds: [], artifactIds: [], injectedCount: 0,
+        skippedWarnings: [], injectedCharCount: active.block.length, budget: 4000,
+        intentInjected: true, intentDocHash: active.contentHash,
+        intentDelivery: { ...active.deliveryBasis, final: false },
+      }, active.block);
+      fs.appendFileSync(path.join(logs, 'events_fixture.jsonl'), JSON.stringify({
+        type: 'runtime_v2_prompt_activations_injected', ts: at(-31), data: event,
+      }) + '\n');
+      expect(recordIdleAuditTurnCompleted({
+        workspaceDir: tmpDir, hostKind: 'openclaw', sessionId, turnEndSource: 'agent_end',
+        completedAt: new Date(at(-29)), hasActiveRun: false,
+      }).ok).toBe(true);
+    }
+
+    let modelRequests = 0;
+    const auditor = createIdleTurnAuditor({
+      provider: 'test', model: 'test', apiKeyEnv: 'TEST_KEY', timeoutMs: 5000, maxTokens: 1000,
+    }, tmpDir, {
+      adapter: {
+        startRun: async request => {
+          modelRequests += 1;
+          const serialized = JSON.stringify(request.inputPayload);
+          expect(serialized).toContain('Verify the test result before claiming success.');
+          expect(serialized).toContain('I claimed success before testing.');
+          return { runId: 'mock', status: 'queued' };
+        },
+        pollRun: async () => ({ runId: 'mock', status: 'succeeded' }),
+        fetchOutput: async () => ({ payload: { judgments: [], intentVerdict: {
+          verdict: 'drifted', sectionKeys: ['nonNegotiables'], evidenceIndex: 5,
+        } } }),
+      },
+    });
+    const report = await runIdleTurnAuditCycle({
+      workspaceDir: tmpDir, auditor, now: new Date(now - 1000), maxSessionsPerCycle: 2,
+    });
+    expect(report.auditedSessions, JSON.stringify(report)).toBe(2);
+    expect(modelRequests).toBe(2);
+    const read = new Database(resolveTrajectoryDbPath(tmpDir), { readonly: true });
+    try {
+      expect(read.prepare('SELECT COUNT(*) FROM idle_audit_intent_verdicts WHERE coverage_json IS NOT NULL').pluck().get()).toBe(2);
+    } finally { read.close(); }
+    const summary = await model.getSummary('en');
+    expect(summary.rulehostEscalationCandidates).toHaveLength(1);
+    const [candidate] = summary.rulehostEscalationCandidates ?? [];
+    if (!candidate || !summary.contentHash) throw new Error('No current proven candidate');
+    expect(candidate.driftedCount).toBe(2);
+    const result = makeRes();
+    await handleIntentRoute(makeReq('POST', '/api/intent/escalate-rulehost', {
+      sectionKey: candidate.sectionKey, lang: 'en', mode: 'audit', expectedContentHash: summary.contentHash,
+      excerpt: candidate.excerpt, driftedVerdictIds: candidate.driftedVerdictIds,
+    }), result, { workspaceDir: tmpDir, subPath: '/escalate-rulehost' });
+    expect(result.status).toBe(200);
+    const queued = result.json().data as { ok: boolean; enqueued: boolean; taskId: string };
+    expect(queued).toMatchObject({ ok: true, enqueued: true });
+    const state = new Database(resolveStateDbPath(tmpDir), { readonly: true });
+    try {
+      const task = state.prepare('SELECT task_id,input_ref,diagnostic_json FROM tasks WHERE task_id=?').get(queued.taskId);
+      expect(task).toMatchObject({ task_id: queued.taskId, input_ref: 'intent_rulehost:en:nonNegotiables:' + summary.contentHash });
+      for (const verdictId of candidate.driftedVerdictIds) expect(JSON.stringify(task)).toContain(verdictId);
+      expect(JSON.stringify(task)).not.toContain('correctionEvidence');
+    } finally { state.close(); }
   });
 
   it('offers no automatic duplicate when an old unlabelled request exists and returns its exact task reference', async () => {

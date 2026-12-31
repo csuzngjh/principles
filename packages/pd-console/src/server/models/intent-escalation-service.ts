@@ -282,10 +282,10 @@ export async function escalateIntentToRulehostForWorkspace(args: {
     // projection (including canonical_pain_id dedup and runtime-task relink
     // after an explicit retry). There is no cross-database transaction.
     let warnings: string[];
-    try { warnings = recordPainSignalObservability({
+    try { ({ warnings } = recordPainSignalObservability({
       workspaceDir, stateDir, data: outcome.data,
       canonicalPainId: idemKey, runtimeTaskId: outcome.taskId,
-    }).warnings; } catch (error) { warnings = [errorMessage(error)]; }
+    })); } catch (error) { warnings = [errorMessage(error)]; }
     return {
       ok: true, enqueued: true, taskId: outcome.taskId,
       ...(warnings.length > 0 ? { observabilityWarnings: warnings } : {}),
