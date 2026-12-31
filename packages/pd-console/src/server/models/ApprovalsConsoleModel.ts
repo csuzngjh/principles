@@ -1,3 +1,4 @@
+import { ApprovalStorageUnavailable } from './approval-storage-unavailable.js';
 import { recordInitialPromptFailure, readInitialPromptReceipt, clearInitialPromptReceipt, promptRecoveryEligible, type InitialPromptReceipt } from './initial-prompt-recovery.js';
 import { Value } from '@sinclair/typebox/value';
 import { approvalReviewMaterial, type ApprovalReviewMaterial } from './approval-review-material.js';
@@ -97,12 +98,6 @@ function describeBudgetBasis(
   }
   // No observation at all: the number is the console's fixed fallback.
   return `budget basis=fixed_fallback (no runtime budget observation for ${hostKind})`;
-}
-
-export class ApprovalStorageUnavailable extends Error {
-  constructor() {
-    super('Approval data is unavailable. Retry after the workspace state is available.');
-  }
 }
 
 type UnsupportedChannelResult = { ok: false; error: 'unsupported_channel'; channel: string };
