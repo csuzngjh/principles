@@ -303,6 +303,22 @@ export function challengerSourceSkipReason(safety: SqliteActivationSafetyStore, 
   }
 }
 
+/** The decided_at of the same Owner decision the gate uses to bind this activation. */
+export function readLatestOwnerDecisionDecidedAt(connection: SqliteConnection, activationId: string): string | null {
+  try {
+    const row: unknown = connection.getDb().prepare(`
+      SELECT d.decided_at AS decided_at
+      FROM activations a
+      LEFT JOIN activation_decisions d ON d.rowid = (${LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL})
+      WHERE a.activation_id = ?
+    `).get(activationId);
+    if (!isRecord(row) || typeof row.decided_at !== 'string' || row.decided_at.length === 0) return null;
+    return row.decided_at;
+  } catch {
+    return null;
+  }
+}
+
 /** Older mixed Core packages cannot certify a challenger, but must not affect live rules. */
 export function effectiveChallengerSourceStatus(safety: SqliteActivationSafetyStore, activationId: string):
   'current' | 'retired' | 'unavailable' {

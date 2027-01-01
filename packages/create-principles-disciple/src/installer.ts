@@ -497,14 +497,14 @@ export async function install(
     if (hostPlan.refreshTargets.includes('openclaw') && !requiresGatewayCheck) {
       throw new Error('OpenClaw host coverage changed after preflight. Re-run the installer to refresh its extension after the gateway check.');
     }
-    // OpenClaw's current payload can itself hold the binding evidence. Read it
-    // before moving that payload to backup; an unverifiable sibling keeps its
-    // old extension and retains the existing refresh-skipped outcome.
+    // Read the binding before the payload moves to backup. An unverifiable
+    // binding still skips the workspace re-bind later, but the extension
+    // payload itself must move with the runtime: leaving the old plugin in
+    // place while state.db advances is what made rule evaluation fail open.
     const openClawRefreshBinding = hostPlan.refreshTargets.includes('openclaw')
       ? resolveExistingHostWorkspaceForRefresh('openclaw')
       : undefined;
-    setActiveHostTarget(options.host, hostPlan.refreshTargets.filter((target) =>
-      target !== 'openclaw' || openClawRefreshBinding?.ok === true));
+    setActiveHostTarget(options.host, hostPlan.refreshTargets);
     installManifestHosts = withDetectedHosts(
       resolveInstallManifestHosts(options.host),
       freshInstallRun ? [] : detectedHostsBeforeRun,

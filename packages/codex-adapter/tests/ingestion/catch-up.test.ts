@@ -506,3 +506,100 @@ it('S4-A: unreadable authorized input cannot report a clean empty workspace', as
   expect(summarizeCodexCatchUpFailures(result)).toHaveLength(1);
   expect(JSON.stringify(summarizeCodexCatchUpFailures(result))).not.toContain('SYNTHETIC_INVALID_DATABASE');
 });
+
+it('S4-B: one grouped alert for 100 real attempts; only durable advancement retires it', async () => {
+  const { readCodexCatchUpWarningWindow } = await import('@principles/host-runtime');
+  const now = new Date('2026-12-31T00:00:00Z'), env = { CODEX_HOME: codexHome };
+  expect(ingestCodexConversation({...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE' },
+    'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  const away = transcriptPath+'.away'; fs.renameSync(transcriptPath,away);
+  const current = () => {
+    const checkpoints=listGovernanceCheckpoints({workspaceDir,hostKind:'codex',readonly:true});
+    if(!checkpoints.ok) throw Error(checkpoints.reason);
+    return readCodexCatchUpWarningWindow(workspaceDir,checkpoints.checkpoints,new Date(+now+1000));
+  };
+  for(let i=0;i<100;i++){
+    const r=await catchUpCodexIngestion({workspaceDir,env,now:new Date(+now+i)});
+    expect(r.status).toBe('degraded');
+  }
+  expect(current().groups).toEqual([expect.objectContaining({session:ROLLOUT_UUID,checkpoint:null,count:100,reason:'catch_up_transcript_missing',firstAt:now.toISOString(),lastAt:new Date(+now+99).toISOString()})]);
+  fs.renameSync(away,transcriptPath);
+  expect(current().groups).toHaveLength(1);
+  expect((await catchUpCodexIngestion({workspaceDir,env,now:new Date(+now+101)})).status).toBe('ok');
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
+  expect(current().groups).toEqual([]);
+},60_000);
+
+it('S4-B: a capped window discloses limits, isolates workspaces and never echoes unverified text', async () => {
+  const { recordCodexCatchUpWarning, readCodexCatchUpWarningWindow }=await import('@principles/host-runtime');
+  const date=new Date('2026-12-31T07:00:00Z');
+  const logs=path.join(workspaceDir,'.state','logs');
+  fs.mkdirSync(logs,{recursive:true});
+  const file=path.join(logs,'events_2026-12-31.jsonl');
+  fs.writeFileSync(file,'non-diagnostic-history'.repeat(20000)+'\n');
+  const ids=Array.from({length:10},(_,i)=>'aaaa0000-0000-4000-8000-'+String(i).padStart(12,'0'));
+  for (const session of ids) recordCodexCatchUpWarning(workspaceDir,{session,checkpoint:125,causes:['catch_up_transcript_missing','catch_up_transcript_missing','PRIVATE_TEXT: payload']},date);
+  const q=readCodexCatchUpWarningWindow(workspaceDir,ids.slice(0,2).map(id=>({rolloutIdentity:id,byteOffset:126})),date);
+  expect(q.partial).toBe(true); expect(q.groups).toHaveLength(8); expect(q.advancedGroups).toBe(4);
+  expect(q.groups.every(g=>g.count===1)).toBe(true);
+  expect(JSON.stringify(q)).not.toMatch(/private|payload/i);
+  expect(readCodexCatchUpWarningWindow(codexHome,[],date)).toEqual({groups:[],partial:false,advancedGroups:0});
+  fs.renameSync(file,file+'.preserved'); fs.mkdirSync(file);
+  expect(readCodexCatchUpWarningWindow(workspaceDir,[],date)).toEqual({groups:[],partial:true,advancedGroups:0});
+});
+
+it.each([false,true])('S4-A: actual mixed cycle (reverse=%s) reports only failures and preserves the conflict boundary',async reverse=>{
+  const env={CODEX_HOME:codexHome}, source=fs.readFileSync(transcriptPath,'utf8');
+  const ids=['0001','0002','0003','0004'].map(i=>'bbbb0000-0000-4000-8000-00000000'+i);
+  if (reverse) ids.reverse();
+  const [lag,missing,conflict,healthy]=ids as [string,string,string,string];
+  const original='Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE';
+  for (const id of ids) {
+    const f=transcriptPath.replace(ROLLOUT_UUID,id);
+    fs.writeFileSync(f,source.replaceAll(ROLLOUT_UUID,id));
+    expect(ingestCodexConversation({...stopPayload({session_id:id,transcript_path:f}),hook_event_name:'UserPromptSubmit',prompt:id===conflict?'different verified live record':original},'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+    if(id===missing) fs.renameSync(f,f+'.missing');
+    if(id===lag){
+      const padding='x'.repeat(16000);
+      const lines=Array.from({length:120},(_,i)=>JSON.stringify({timestamp:'2026-08-28T14:10:00.000Z',ordinal:40+i,type:'turn_context',payload:{turn_id:TURN_1,syntheticPadding:padding}}));
+      fs.appendFileSync(f,lines.join('\n')+'\n');
+    }
+  }
+  const result=await catchUpCodexIngestion({workspaceDir,env,maxRollouts:4});
+  if(result.status==='skipped') throw Error(result.reason);
+  const byId=new Map(result.rollouts.map(row=>[row.rolloutIdentity,row.outcome]));
+  expect(byId.get(lag),JSON.stringify(result.rollouts.map(r=>[r.rolloutIdentity,r.outcome.status,r.outcome.status==='degraded'?r.outcome.reason:r.outcome.status==='ok'?r.outcome.lagBytes:'skipped']))).toMatchObject({status:'ok',lagBytes:expect.any(Number)});
+  expect((byId.get(lag) as {lagBytes:number}).lagBytes).toBeGreaterThan(0);
+  expect(byId.get(healthy)).toMatchObject({status:'ok',lagBytes:0});
+  expect(summarizeCodexCatchUpFailures(result).map(x=>x.reason).sort()).toEqual([`${missing}:catch_up_transcript_missing`,`${conflict}:logical_key_content_conflict`].sort());
+  const checkpoint=(id:string)=>readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:id,readonly:true});
+  expect(checkpoint(conflict)).toBeNull();
+  expect(checkpoint(healthy)).toMatchObject({byteOffset:fs.statSync(transcriptPath.replace(ROLLOUT_UUID,healthy)).size});
+  const {default:Database}=await import('better-sqlite3');
+  const readPain=()=>{ const db=new Database(path.join(workspaceDir,'.state','trajectory.db'),{readonly:true});
+    try{return db.prepare('SELECT count(*) AS n FROM pain_events').get();}finally{db.close();} };
+  const before=readPain();
+  await catchUpCodexIngestion({workspaceDir,env,maxRollouts:4});
+  expect(readPain()).toEqual(before);
+  expect(checkpoint(conflict)).toBeNull();
+});
+
+it('S4-B: a failing warning log cannot pin a completed scan to the same missing root', async () => {
+  const now = new Date('2026-12-31T07:00:00Z');
+  const ids = ['0001', '0002'].map(i => 'bbbb0000-0000-4000-8000-00000000' + i);
+  const seeded = ingestGovernanceObservations({workspaceDir, now, observations: ids.map(id => ({
+    hostKind:'codex', rolloutIdentity:id, rootSessionId:id, hostTurnId:'turn', kind:'user_turn',
+    logicalObservationKey:`codex|${id}|turn|user`, source:'live_hook', completeness:'complete',
+    observedAt:now.toISOString(), visibleText:'Synthetic catch-up fixture',
+  }))});
+  expect(seeded.ok).toBe(true);
+  // An existing directory at the event-file path makes append fail on Windows and Unix.
+  const log = path.join(workspaceDir,'.state','logs','events_2026-12-31.jsonl');
+  fs.mkdirSync(log,{recursive:true});
+  for (const [i,id] of ids.entries()) {
+    const pass = await catchUpCodexIngestion({workspaceDir, env:{CODEX_HOME:codexHome},maxRollouts:1,now:new Date(+now+i*120000)});
+    expect(pass).toMatchObject({status:'degraded',scanDegradation:{reason:'catch_up_warning_log_unavailable'},
+      rollouts:[{rolloutIdentity:id,outcome:{status:'degraded',reason:'catch_up_transcript_missing'}}]});
+    expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:id})).toBeNull();
+  }
+});

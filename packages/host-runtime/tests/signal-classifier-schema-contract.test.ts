@@ -64,6 +64,22 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
         new PDRuntimeError('input_invalid', 'model is not ready'),
         new PDRuntimeError('execution_failed', 'provider', { providerErrorClass: 'provider_upstream' }),
         new PDRuntimeError('timeout', 'deadline'),
+        new PDRuntimeError('execution_failed', 'Configured runtime unavailable before a model response', {
+          profileAvailabilityFailure: 'network_unavailable', statusUnknown: true,
+        }),
+        new PDRuntimeError('execution_failed', 'Configured runtime unavailable before a model response', {
+          profileAvailabilityFailure: 'endpoint_unavailable', httpStatus: 404,
+        }),
+        new PDRuntimeError('execution_failed', 'untyped endpoint failure', { httpStatus: 404 }),
+        new PDRuntimeError('execution_failed', 'unknown availability failure', { profileAvailabilityFailure: 'unknown' }),
+        new PDRuntimeError('execution_failed', 'failure after model response', {
+          profileAvailabilityFailure: 'network_unavailable', modelResponseObserved: true,
+        }),
+        new PDRuntimeError('execution_failed', 'one request budget already spent', {
+          profileAvailabilityFailure: 'endpoint_unavailable', singleRequestBudgetExhausted: true,
+        }),
+        new PDRuntimeError('input_invalid', 'authorization failed', { providerErrorClass: 'provider_auth', httpStatus: 401 }),
+        new PDRuntimeError('input_invalid', 'billing quota refused', { providerErrorClass: 'provider_quota', httpStatus: 429 }),
         new PDRuntimeError('output_invalid', 'model is not ready'),
         new PDRuntimeError('input_invalid', 'invalid schema'),
       ]) {
@@ -74,6 +90,7 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
       expect(await classify('test')).toBeNull();
       expect(onUnavailable.mock.calls.flat()).toEqual([
         'rate_limit', 'connection', 'connection', 'connection', 'model_not_ready', 'upstream', 'timeout',
+        'connection', 'runtime_unavailable',
       ]);
     } finally {
       start.mockRestore();
@@ -136,6 +153,74 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
       expect(logged.some((event) => event.startsWith('SIGNAL_LLM_FAILED'))).toBe(false);
     } finally {
       await fake.close();
+    }
+  });
+
+  it.each([
+    {
+      name: 'real disconnected-socket callback/recovery smoke (not route acceptance)',
+      response: { disconnect: true } as const,
+      profileReason: 'network_unavailable',
+      outageReason: 'connection',
+    },
+    {
+      name: 'confirmed HTTP 404 exhausts both authorized profiles before recovery',
+      response: { status: 404, body: JSON.stringify({ error: { message: 'model not found', code: 'model_not_found' } }) },
+      profileReason: 'endpoint_unavailable',
+      outageReason: 'runtime_unavailable',
+    },
+  ])('$name', async ({ response, profileReason, outageReason }) => {
+    // Synthetic loopback wire; the production Pi adapter and its configured
+    // fallback execute for real, never a remote model or a mocked startRun.
+    const primaryResponses: Array<typeof response | string> = [response];
+    const primary = await startFakeOpenAi(primaryResponses);
+    const backup = await startFakeOpenAi([response]);
+    const logged: string[] = [];
+    const unavailable = vi.fn();
+    try {
+      const classifier = createSignalLlmClassifier({
+        runtimeProfileId: 'primary',
+        provider: 'pd-test-provider', model: MODEL, apiKeyEnv: API_KEY_ENV,
+        timeoutMs: 5_000, baseUrl: primary.baseUrl,
+        fallbackProfiles: [{
+          runtimeProfileId: 'backup', provider: 'pd-test-provider', model: MODEL,
+          apiKeyEnv: API_KEY_ENV, baseUrl: backup.baseUrl,
+        }],
+      }, workspaceDir, { log: (event, detail) => logged.push(`${event}:${detail}`) });
+      expect(await classifier('这是错的，不要自作主张', { onUnavailable: unavailable })).toBeNull();
+      expect(unavailable.mock.calls).toEqual([[outageReason]]);
+      expect(primary.requests.length).toBeGreaterThan(0);
+      const failures = logged.filter((entry) => entry.startsWith('runtime_profile_attempt:') && entry.includes('"status":"unavailable"'));
+      if ('disconnect' in response) {
+        // Real socket smoke: a destroyed connection can surface differently
+        // across SDK/Node versions. Verify callback/recovery above/below and
+        // retain the exact synthetic diagnostic; do not claim this is a
+        // fallback-route acceptance test. The deterministic real adapter
+        // regression for structured network failure is in core.
+        console.info('Synthetic socket callback smoke (not route acceptance)', JSON.stringify({
+          primaryRequests: primary.requests.length, backupRequests: backup.requests.length,
+          events: failures, failureLogs: logged.filter((entry) => entry.startsWith('SIGNAL_LLM_FAILED:')),
+        }));
+      } else {
+        expect(backup.requests.length).toBeGreaterThan(0);
+        expect(failures).toHaveLength(2);
+        expect(failures.every((entry) => entry.includes(`"reason":"${profileReason}"`))).toBe(true);
+        expect(failures[0]).toContain('"profileId":"primary"');
+        expect(failures[1]).toContain('"profileId":"backup"');
+      }
+
+      // Keep the outage persistent for the whole first invocation, regardless
+      // of lower-level SDK connection retries. Recover only after it settled.
+      const primaryBefore = primary.requests.length;
+      const backupBefore = backup.requests.length;
+      primaryResponses.push(CORRECTION_PAYLOAD);
+      const recovered = await classifier('这是错的，不要自作主张', { onUnavailable: unavailable });
+      expect(recovered).toEqual(JSON.parse(CORRECTION_PAYLOAD));
+      expect(unavailable.mock.calls).toEqual([[outageReason]]);
+      expect(primary.requests.length).toBe(primaryBefore + 1);
+      expect(backup.requests.length).toBe(backupBefore);
+    } finally {
+      await Promise.all([primary.close(), backup.close()]);
     }
   });
 

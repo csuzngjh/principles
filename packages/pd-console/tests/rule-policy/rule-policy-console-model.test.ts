@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -47,6 +47,40 @@ function workspace(): string {
   return dir;
 }
 const owner: OwnerPromotionActor = { principal: { kind: 'configured_owner', ownerId: 'owner-test' }, authentication: { method: 'local_owner_session', credentialId: 'cred-test' } };
+
+it('keeps a workspace failure until reset, even after unrelated shadow decisions', () => {
+  const dir = workspace();
+  vi.stubEnv('PD_HOME', path.join(dir, 'home'));
+  const connection = new SqliteConnection(dir);
+  try {
+    connection.getDb();
+    hostRuntime.saveHostToolDeclaration(dir, {
+      version: 1, hostKind: 'codex', mappings: [{ rawToolName: 'Bash', canonicalKind: 'execute' }], declaredAt: new Date().toISOString(),
+    });
+    const model = new RulePolicyConsoleModel(dir, owner);
+    const items = () => model.getAttention().attention?.items;
+    hostRuntime.recordDegradedEnforcement(dir, 'failed', new Date(1000));
+    const first = items();
+    expect(first).toMatchObject([{ kind: 'degraded', approvedAt: null }]);
+    hostRuntime.recordDegradedEnforcement(dir, 'retry', new Date(2000));
+    new SqliteDecisionLedgerStore(connection).recordDecision({
+      ruleId: 'other', ruleLineageId: 'lineage', artifactId: 'artifact', activationId: 'activation',
+      mode: 'shadow', hostKind: 'codex', projectWorkspacePath: dir, hostSessionId: 'session', toolCallId: 'call',
+      exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+    }, new Date(3000));
+    expect(items()).toEqual(first);
+    rmSync(hostRuntime.markerPathFor(dir));
+    expect(items()).toEqual([]);
+    hostRuntime.recordDegradedEnforcement(dir, 'failed', new Date(4000));
+    expect(items()).toMatchObject([{ kind: 'degraded' }]);
+    expect(items()?.[0]?.eventId).not.toBe(first?.[0]?.eventId);
+  } finally {
+    connection.close();
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('RulePolicyConsoleModel strictness', () => {
   it('refuses writes without the configured Owner identity', () => {

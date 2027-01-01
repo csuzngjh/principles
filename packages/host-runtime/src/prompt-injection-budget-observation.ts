@@ -291,7 +291,7 @@ function narrowObservation(parsed: unknown, workspaceDir: string, nowMs: number)
  * is dropped so a half-written JSON line can never be parsed. Returns null
  * when the file cannot be opened/read (the caller skips it loudly elsewhere).
  */
-function readBoundedLogText(filePath: string): { text: string; truncated: boolean } | null {
+export function readBoundedLogText(filePath: string, maxBytes = RUNTIME_BUDGET_OBSERVATION_MAX_FILE_BYTES): { text: string; truncated: boolean } | null {
   let fd: number;
   try {
     // Read-only open. The mode is explicit anyway: this path can be derived
@@ -303,7 +303,7 @@ function readBoundedLogText(filePath: string): { text: string; truncated: boolea
   }
   try {
     const { size } = fs.fstatSync(fd);
-    const start = Math.max(0, size - RUNTIME_BUDGET_OBSERVATION_MAX_FILE_BYTES);
+    const start = Math.max(0, size - maxBytes);
     const length = size - start;
     if (length <= 0) return { text: '', truncated: false };
     const buffer = Buffer.allocUnsafe(length);

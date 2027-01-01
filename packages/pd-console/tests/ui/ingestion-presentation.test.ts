@@ -61,7 +61,10 @@ describe('ingestion-presentation — dictionary coverage', () => {
       const enResult = presentDegradedSection({ ...section, reason: code, nextAction: 'raw guidance' }, tEn);
       expect(enResult.nextAction.text, `en next action for ${code}`).not.toMatch(I18N_KEY_PATTERN);
       // The raw guidance survives in the technical disclosure (rc-9).
-      expect(result.nextAction.technical).toBe('raw guidance');
+      expect(result.nextAction.text, `zh localized next action for ${code}`).not.toBe('raw guidance');
+      expect(enResult.nextAction.text, `en localized next action for ${code}`).not.toBe('raw guidance');
+      expect(result.nextAction.technical, `zh raw guidance for ${code}`).toBe('raw guidance');
+      expect(enResult.nextAction.technical, `en raw guidance for ${code}`).toBe('raw guidance');
     }
   });
 });

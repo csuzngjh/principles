@@ -50,6 +50,8 @@ export const HistoryQueryEntrySchema = Type.Object({
   text: Type.Optional(Type.String()),
   toolName: Type.Optional(Type.String()),
   toolResultSummary: Type.Optional(Type.String()),
+  /** Unique `tool_calls.id` when this tool row matched exactly one native call. */
+  toolCallRowId: Type.Optional(Type.Integer({ minimum: 1 })),
   eventType: Type.Optional(Type.String()),
   /** Deterministically computed from ts <= decisionBoundaryAt and event source kind; never LLM-assigned. */
   visibility: Type.Optional(Type.Union([

@@ -9,11 +9,6 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
-  // Gate 4: this fixture runs pd-setup against the REPO plugin payload (its
-  // historical shape), which now writes mcp-binding.json into the plugin
-  // root — a machine-specific file that must never linger in the checkout.
-  const leakedBinding = path.join(repo, 'plugins', 'principles-disciple', 'mcp-binding.json');
-  if (fs.existsSync(leakedBinding)) fs.rmSync(leakedBinding, { force: true });
 });
 
 function fixture(extraEnv: Record<string, string> = {}) {
@@ -35,7 +30,9 @@ function fixture(extraEnv: Record<string, string> = {}) {
   const manifest = path.join(home, '.pd', 'install.json');
   const previous = { layoutVersion: 1, mode: 'canonical', hosts: ['openclaw'], workspaces: [path.join(home, 'openclaw')], channel: 'stable', releaseMetadataUrl: 'https://example.test/releases' };
   fs.writeFileSync(manifest, JSON.stringify(previous));
-  const pluginData = path.join(home, 'plugin-data');
+  const pluginRoot = path.join(home, '.codex', 'plugins', 'cache', 'principles', 'principles-disciple', '1.0.0');
+  fs.cpSync(path.join(repo, 'plugins', 'principles-disciple'), pluginRoot, { recursive: true });
+  const pluginData = path.join(home, '.codex', 'plugins', 'data', 'principles-disciple-principles');
   const runtime = path.join(pluginData, 'runtime');
   const adapter = path.join(runtime, 'node_modules', '@principles', 'codex-adapter', 'dist');
   fs.mkdirSync(adapter, { recursive: true });
@@ -54,14 +51,23 @@ function fixture(extraEnv: Record<string, string> = {}) {
     fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: `@principles/${name}`, version }));
   }
   fs.writeFileSync(path.join(runtime, '.pd-runtime.json'), JSON.stringify(pins));
-  const run = () => spawnSync(process.execPath, [path.join(repo, 'plugins', 'principles-disciple', 'scripts', 'pd-setup.cjs'), '--plugin-root', path.join(repo, 'plugins', 'principles-disciple'), '--plugin-data', pluginData, '--workspace', workspace, '--skip-init', '--ingest', 'skip', '--json'], {
+  const run = (data = pluginData) => spawnSync(process.execPath, [path.join(repo, 'plugins', 'principles-disciple', 'scripts', 'pd-setup.cjs'), '--plugin-root', pluginRoot, '--plugin-data', data, '--workspace', workspace, '--skip-init', '--ingest', 'skip', '--json'], {
     encoding: 'utf8', timeout: 30_000,
     env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), ...extraEnv },
   });
-  return { home, workspace, manifest, previous, pins, runtime, run };
+  return { pluginRoot, home, workspace, manifest, previous, pins, runtime, run };
 }
 
 describe('real plugin setup registers the workspace for Service-Host-managed processing', () => {
+  it('rejects an undiscoverable data directory before installing the runtime', () => {
+    const { home, run } = fixture();
+    const custom = path.join(home, 'custom');
+    const result = run(custom);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('plugin_data_not_discoverable');
+    expect(fs.existsSync(custom)).toBe(false);
+  });
+
   it('finds the installer-owned CLI without relying on npm global shims', () => {
     const { workspace } = fixture();
     const home = path.resolve(workspace, '..', '..');
@@ -221,7 +227,7 @@ describe('pd-setup repairs a runtime tree npm claimed to install', () => {
   }
 
   it('reinstalls once from a clean tree, then still fails loud when no bytes arrive', () => {
-    const { home, workspace, runtime, pins } = fixture();
+    const { pluginRoot, home, workspace, runtime, pins } = fixture();
     const sources = buildSources(pins);
     // Pre-publish wiring (see fixture): the mcpServer pin is younger than the
     // published cohort here, so the retry resolves it from a local stub source
@@ -236,7 +242,7 @@ describe('pd-setup repairs a runtime tree npm claimed to install', () => {
     fs.rmSync(path.join(runtime, 'node_modules', '@principles', 'core'), { recursive: true, force: true });
     const result = spawnSync(process.execPath, [
       path.join(repo, 'plugins', 'principles-disciple', 'scripts', 'pd-setup.cjs'),
-      '--plugin-root', path.join(repo, 'plugins', 'principles-disciple'),
+      '--plugin-root', pluginRoot,
       '--plugin-data', path.dirname(runtime), '--workspace', workspace, '--skip-init', '--ingest', 'skip',
       '--adapter-source', sources.adapter, '--host-runtime-source', sources.hostRuntime, '--core-source', sources.core,
       '--json',

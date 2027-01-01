@@ -180,7 +180,7 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   stepIndex++;
 
   if (spinner) updateProgress(spinner, stepIndex, 'Installing plugin...');
-  await installPluginToStaging(pluginDir, options.language);
+  await installPluginToStaging(pluginDir, options.language, backupDir);
   stepIndex++;
 
   if (spinner) updateProgress(spinner, stepIndex, 'Preparing core library for plugin...');

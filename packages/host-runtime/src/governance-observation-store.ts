@@ -1102,6 +1102,7 @@ export function ingestGovernanceObservations(
 }
 
 export interface ReadGovernanceCheckpointArgs {
+  readonly readonly?: boolean;
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   readonly rolloutIdentity: string;
@@ -1110,7 +1111,7 @@ export interface ReadGovernanceCheckpointArgs {
 
 export function readGovernanceCheckpoint(args: ReadGovernanceCheckpointArgs): GovernanceCheckpointRecord | null | Degradation {
   const { workspaceDir, hostKind, rolloutIdentity, databaseFactory } = args;
-  const opened = openStore(workspaceDir, databaseFactory);
+  const opened = openStore(workspaceDir, databaseFactory, args.readonly);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
   try {

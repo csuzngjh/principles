@@ -150,6 +150,20 @@ describe('assessCodexInstall — R1 merge-readiness (A1–A4)', () => {
     }
   });
 
+  it('keeps the current CLI separate from an older rollout', () => {
+    const home = makeCodexHome();
+    try {
+      writeRollout(home, '0.150.1', 2000);
+      expect(assessCodexInstall({ CODEX_HOME: home }, undefined, {
+        probeCli: () => '0.164.0', classifyVersion: classifyCodexVersion,
+      })).toMatchObject({
+        currentCliVersion: '0.164.0', lastRolloutCliVersion: '0.150.1', cliStatusSource: 'current_cli',
+      });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('CLI signal: newest historical rollout classifies with explicit rollout provenance (A4)', () => {
     const home = makeCodexHome();
     try {

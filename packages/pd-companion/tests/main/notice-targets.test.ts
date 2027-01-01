@@ -45,7 +45,8 @@ it('verifies the instance and returned binding, rechecks current identity on a c
     if (url.endsWith('/api/health')) return {body: live ? health : undefined};
     if (url.endsWith('/api/console/targets')) return {body: catalog};
     const current = catalog.data.targets.find(row => row.workspaceRef === headers?.['x-pd-workspace-ref'])!;
-    const items = [{kind:'restricted',eventId:'event',activationId:'activation'}];
+    const items = [{kind:'restricted',eventId:'event',activationId:'activation',title:'先调查影响',approvedAt:'2027-01-01T00:00:00.000Z',host:'codex'},
+      {kind:'degraded',eventId:'failure',activationId:'workspace',title:'规则评估持续失败',approvedAt:null,host:'codex'}];
     return {ref:validEcho ? current.workspaceRef : 'stale',revision:current.bindingRevision,
       body:{success:true,data: url.includes('/approvals?') ? {items:[{approvalId:id,status:'pending'}],total:1,stats:{pending:1}}
         : {attention:{items, workspaceKey:current.ruleWorkspaceKey, cursor:attentionKey(JSON.stringify(items))}}}};
@@ -54,12 +55,13 @@ it('verifies the instance and returned binding, rechecks current identity on a c
   let result: TargetReading[] = [];
   await binding.poll(items=>{ result=items; },()=>{});
   expect(result).toHaveLength(2);
-  expect(result[0]?.rules?.current).toHaveLength(1);
+  expect(result[0]?.rules?.current).toHaveLength(2);
   const note = {kind:'approval' as const, target, ids:[id], count:1, countOnly:false};
   const url = new URL((await binding.open(note))!);
   expect([url.searchParams.get('workspaceRef'),url.searchParams.get('lang'),decodeURIComponent(url.hash)]).toEqual([ref(1),'en','#/review/'+ref(1)+'.a:new/item']);
   expect(new URL((await binding.open({...note,ids:[id,'other']}))!).hash).toBe('#/focus');
   expect(new URL((await binding.open({kind:'rule',target,rule:result[0]!.rules!.current[0]!}))!).hash).toBe('#/activation?activationId=activation');
+  expect(new URL((await binding.open({kind:'rule',target,rule:result[0]!.rules!.current[1]!}))!).hash).toBe('#/activation');
   id='closed'; expect(await binding.open(note)).toBeUndefined();
   validEcho=false; await binding.poll(items=>{ result=items; },()=>{});
   expect(result.every(r=>!r.approvals && !r.rules)).toBe(true);

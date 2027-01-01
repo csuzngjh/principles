@@ -24,6 +24,8 @@ import {
   loadPdConfigForPlugin,
   listGovernanceCheckpoints,
   readConversationIngestionConsent,
+  readGovernanceCheckpoint,
+  recordCodexCatchUpWarning,
   listGovernanceUncheckpointedSessions,
 } from '@principles/host-runtime';
 import { resolveCodexHome } from './codex-home.js';
@@ -257,6 +259,24 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
         if (shared) store.set(queueScope, { lastTaskId: lastLive ? 'live' : 'checkpoint', lastUpdatedAt });
       });
     } catch { scanDegradation = cursorFailure('write'); }
+  }
+  // Diagnostics can degrade the report, but cannot prevent an already completed
+  // scan from yielding its slot. Transcript checkpoints are never advanced here.
+  // Report the committed watermark AFTER each failed attempt, not the initial
+  // queue position: a partial read can advance a prefix and fail further on.
+  const degradedRows = rollouts.filter(row => row.outcome.status === 'degraded' || row.admissionDegradations.length);
+  const logConsent = degradedRows.length ? readConversationIngestionConsent(workspaceDir, 'codex') : null;
+  if (logConsent?.ok && logConsent.record?.decision === 'granted') {
+    for (const row of degradedRows) {
+      try {
+        const watermark = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: row.rolloutIdentity, readonly:true });
+        if (watermark && !('byteOffset' in watermark)) throw Error('checkpoint_unavailable'); // unknown is not offset zero
+        const causes = row.outcome.status === 'degraded' ? [row.outcome.reason, ...row.admissionDegradations.map(x => x.reason)] : row.admissionDegradations.map(x => x.reason);
+        recordCodexCatchUpWarning(workspaceDir, {session:row.rolloutIdentity, checkpoint:watermark?.byteOffset ?? null, causes}, options.now);
+      } catch {
+        scanDegradation ??= { reason: 'catch_up_warning_log_unavailable', nextAction: 'Inspect workspace diagnostic log access; the checkpoint was not changed by the warning writer.' };
+      }
+    }
   }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);
 

@@ -218,7 +218,7 @@ export function describeRestoredStateGaps(): string[] {
   return gaps;
 }
 
-export async function installPluginToStaging(pluginDir: string, language: SkillLanguage): Promise<void> {
+export async function installPluginToStaging(pluginDir: string, language: SkillLanguage, backupDir: string | null = null): Promise<void> {
   const builtPluginDir = path.join(pluginDir, 'plugin');
   for (const targetDir of pluginInstallDirs()) {
     await preparePluginInstallTarget(targetDir);
@@ -256,6 +256,14 @@ export async function installPluginToStaging(pluginDir: string, language: SkillL
       const shared = await fse.readFile(path.join(getInstalledPluginDir(), entry));
       const extension = await fse.readFile(path.join(getPluginExtDir(), entry));
       if (!shared.equals(extension)) throw new Error(`OpenClaw extension payload does not match the deployed runtime plugin: ${entry}`);
+    }
+    // The replacement payload omits the machine-local binding.
+    if (backupDir !== null) {
+      const previousBinding = path.join(backupDir, 'mcp-binding.json');
+      const nextBinding = path.join(getPluginExtDir(), 'mcp-binding.json');
+      if (existsSync(previousBinding) && !existsSync(nextBinding)) {
+        copyFileSync(previousBinding, nextBinding);
+      }
     }
   }
 }
