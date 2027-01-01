@@ -18,5 +18,7 @@ describe('rule notification persistence', () => {
     expect(restored).not.toHaveProperty('notifiedApprovalIds');
     expect(JSON.stringify(restored)).not.toContain('secret');
     expect(parseCompanionState({ ruleNotifications: 'true' }).ruleNotifications).not.toBe(true);
+    expect(parseCompanionState({}).ruleNotifications).toBeUndefined();
+    expect(parseCompanionState({ ruleNotifications: false }).ruleNotifications).toBe(false);
   });
 });

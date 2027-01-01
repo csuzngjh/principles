@@ -10,8 +10,8 @@ const launch = { status:'started' as const, scopeMode:'single' as const, host:'1
 const health = { success:true,data:{instance:{...launch,aggregationProtocolVersion:1}} };
 const target = noticeTargets(launch,health)![0]!;
 const key = target.workspaceKey;
-const risk = { kind:'restricted', eventId:'alert:one', activationId:'active:id' };
-const rule = { activationId:risk.activationId,eventKey:attentionKey(risk.eventId) };
+const risk = { kind:'restricted', eventId:'alert:one', activationId:'active:id', title:'先调查影响', approvedAt:'2027-01-01T00:00:00.000Z', host:'codex' };
+const rule = { activationId:risk.activationId,eventKey:attentionKey(risk.eventId), kind:'restricted' as const, title:risk.title, approvedAt:risk.approvedAt, host:risk.host };
 function snapshot(items:unknown[],workspaceKey=key) {
   return {success:true,data:{attention:{workspaceKey,cursor:attentionKey(JSON.stringify(items)),items}}};
 }
@@ -38,10 +38,12 @@ describe('Companion rule activity on the verified notification connection', () =
     expect(applyReadings(resolved.next,reading([risk])).fresh).toEqual(first.currentRules);
   });
   it('does not leak model fields into notifications; quiet preferences and unsupported OS never pop', () => {
-    for (const opted of [undefined,false]) expect(rulePopup([rule],opted,true)).toBeUndefined();
+    expect(rulePopup([rule],false,true)).toBeUndefined();
     expect(rulePopup([rule],true,false)).toBeUndefined();
+    expect(rulePopup([rule],undefined,false)).toBeUndefined();
     expect(rulePopup([],true,true)).toBeUndefined();
-    expect(rulePopup([rule,rule],true,true)).toEqual({target:rule,options:{title:'PD 有待查看的规则提醒',silent:true}});
+    expect(rulePopup([rule,rule],undefined,true)).toEqual({target:rule,options:{title:'PD 有待查看的规则提醒',body:'先调查影响 当前无法按批准的方式执行 · 2027-01-01T00:00:00.000Z · codex',silent:true}});
+    expect(rulePopup([{...rule,kind:'blocked'}],true,true)?.options.body).toContain('首次拦截');
   });
   it('does not retire a valid snapshot on cap, missing fields, cursor mismatch or conflicting identities', () => {
     const items = Array.from({length:500},(_,i)=>({...risk,eventId:'event-'+i}));

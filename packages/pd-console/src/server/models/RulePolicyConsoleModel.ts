@@ -41,6 +41,8 @@ import {
   resolveWorkspaceHostToolSemantics,
   declaredPolicyEnforcementHost,
   resolvePolicyEnforcementHost,
+  readDegradedEnforcement,
+  loadHostToolDeclarations,
   type ChoiceEvidenceStatus,
   type DecisionConsistencyResult,
   type RegistrationStatus,
@@ -444,7 +446,14 @@ export interface RuleActivitySummary {
   readonly attention?: {
     workspaceKey: string;
     cursor: string;
-    items: { activationId: string; eventId: string; kind: 'restricted' }[];
+    items: {
+      activationId: string;
+      eventId: string;
+      kind: 'restricted' | 'blocked' | 'degraded';
+      title: string;
+      approvedAt: string | null;
+      host: string | null;
+    }[];
   };
   readonly hosts: readonly RuleActivityHostSummary[];
   readonly coverage: RuleActivityCoverage;
@@ -1401,6 +1410,67 @@ export class RulePolicyConsoleModel {
     return { ok: true, title: card.title, summary: card.summary, constraint: policyEnforcementConstraintOf(validated.content) };
   }
 
+  private static noticeHostLabel(workspaceDir: string): string | null {
+    const loaded = loadHostToolDeclarations(workspaceDir);
+    if (!loaded.ok) return null;
+    const kinds = [...new Set(loaded.declarations.map((declaration) => declaration.hostKind))].sort();
+    return kinds.length > 0 ? kinds.join(',') : null;
+  }
+
+  private static approvedAtFor(connection: SqliteConnection, activationId: string): string | null {
+    try {
+      const row: unknown = connection.getDb().prepare(`
+        SELECT decided_at FROM activation_decisions
+        WHERE subject_kind = 'activation' AND activation_id = ?
+          AND decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
+          AND principal_kind = 'configured_owner'
+        ORDER BY decided_at DESC, rowid DESC LIMIT 1
+      `).get(activationId);
+      return isRecord(row) && typeof row.decided_at === 'string' && row.decided_at.length > 0 ? row.decided_at : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** First runtime-verified live block for this activation. Shadow trials are not read here. */
+  private static firstLiveBlock(connection: SqliteConnection, activationId: string): { ok: true; evidenceId: string | null } | { ok: false } {
+    try {
+      const present = connection.getDb().prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'intervention_evidence_records'",
+      ).get();
+      if (present === undefined) return { ok: true, evidenceId: null };
+      const rows: unknown[] = connection.getDb().prepare(`
+        SELECT evidence_id, payload_json FROM intervention_evidence_records
+        WHERE activation_id = ? AND record_kind = 'application'
+        ORDER BY recorded_at ASC, evidence_id ASC
+      `).all(activationId);
+      for (const row of rows) {
+        if (!isRecord(row) || typeof row.evidence_id !== 'string' || typeof row.payload_json !== 'string') continue;
+        let payload: unknown;
+        try { payload = JSON.parse(row.payload_json); } catch { continue; }
+        if (isRecord(payload) && payload.proofMethod === 'runtime_verified' && payload.action === 'tool_blocked') {
+          return { ok: true, evidenceId: row.evidence_id };
+        }
+      }
+      return { ok: true, evidenceId: null };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  private static lastPolicyDecisionAt(connection: SqliteConnection): { ok: true; decidedAt: string | null } | { ok: false } {
+    try {
+      const present = connection.getDb().prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'policy_decisions'",
+      ).get();
+      if (present === undefined) return { ok: true, decidedAt: null };
+      const row: unknown = connection.getDb().prepare('SELECT MAX(decided_at) AS decided_at FROM policy_decisions').get();
+      return { ok: true, decidedAt: isRecord(row) && typeof row.decided_at === 'string' && row.decided_at.length > 0 ? row.decided_at : null };
+    } catch {
+      return { ok: false };
+    }
+  }
+
   /**
    * True only when the refused activation is provably a live or shadow rule.
    * Loader faults carry no mode, so read `activations.action`; a challenger is not an
@@ -1637,11 +1707,26 @@ export class RulePolicyConsoleModel {
         }
         const runningState = RulePolicyConsoleModel.runningStateFor(connection, policy.activationId, policy.artifactId);
         if (!card.constraint || runningState.state === 'unknown') complete = false;
+        const approvedAt = RulePolicyConsoleModel.approvedAtFor(connection, policy.activationId);
+        const noticeBase = {
+          activationId: policy.activationId,
+          title: Array.from(card.title).slice(0, 160).join(''),
+          approvedAt,
+          host: RulePolicyConsoleModel.noticeHostLabel(this.workspaceDir),
+        };
         if (policy.mode === 'live' && runningState.state === 'running' && workspaceHost && card.constraint) {
           const restriction = RulePolicyConsoleModel.restrictionOf(policy.enforcement.start, card.constraint, workspaceHost);
           if (restriction) items.push({
-            activationId: policy.activationId, kind: 'restricted',
+            ...noticeBase, kind: 'restricted',
             eventId: hash(JSON.stringify([policy.activationId, policy.enforcement.start, restriction.reason])),
+          });
+        }
+        if (policy.mode === 'live') {
+          const firstBlock = RulePolicyConsoleModel.firstLiveBlock(connection, policy.activationId);
+          if (!firstBlock.ok) complete = false;
+          else if (firstBlock.evidenceId !== null) items.push({
+            ...noticeBase, kind: 'blocked',
+            eventId: hash(JSON.stringify([policy.activationId, 'blocked', firstBlock.evidenceId])),
           });
         }
         // Companion polls configuration and control state only. No trajectory or decision scans.
@@ -1658,6 +1743,22 @@ export class RulePolicyConsoleModel {
           activity: !resolution.ok ? { status: 'unavailable', reason: 'host_declaration_invalid' } : RulePolicyConsoleModel.activityFor(connection, policy, { mode: policy.mode, locale, now, constraint: card.constraint, workspaceHost,
             ...(runningState.state === 'running' ? { operations } : {}) }),
         });
+      }
+      const degraded = readDegradedEnforcement(this.workspaceDir);
+      if (degraded.state === 'unknown') complete = false;
+      if (degraded.state === 'degraded' && typeof degraded.lastSeenAt === 'string') {
+        const lastDecision = RulePolicyConsoleModel.lastPolicyDecisionAt(connection);
+        if (!lastDecision.ok) complete = false;
+        else if (lastDecision.decidedAt === null || degraded.lastSeenAt > lastDecision.decidedAt) {
+          items.push({
+            activationId: 'workspace',
+            kind: 'degraded',
+            eventId: hash(JSON.stringify(['degraded', degraded.lastSeenAt, degraded.reason ?? ''])),
+            title: '规则评估持续失败',
+            approvedAt: degraded.lastSeenAt,
+            host: RulePolicyConsoleModel.noticeHostLabel(this.workspaceDir),
+          });
+        }
       }
       items.sort((a, b) => a.eventId.localeCompare(b.eventId));
       if (unavailable.length > 0) complete = false;

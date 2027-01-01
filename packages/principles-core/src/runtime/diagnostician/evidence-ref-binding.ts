@@ -40,7 +40,14 @@ export function conversationEvidenceRefs(
       case 'user': return `owner_message:${ts}`;
       case 'assistant': return `agent_turn:${ts}`;
       // Failure provenance requires a separate witness; never infer it here.
-      case 'tool': return `tool_call:${ts}`;
+      // A unique native row id is the citation the source-rule path can bind.
+      // An unmatched row keeps the observation-time citation and the rule waits.
+      case 'tool': {
+        const rowId = entry.toolCallRowId;
+        return typeof rowId === 'number' && Number.isSafeInteger(rowId) && rowId > 0
+          ? `tool_call:${rowId}`
+          : `tool_call:${ts}`;
+      }
       case 'system': return `system_event:${ts}`;
       default: return undefined;
     }

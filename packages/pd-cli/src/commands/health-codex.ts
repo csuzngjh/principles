@@ -42,6 +42,7 @@ import {
 } from '@principles/host-runtime';
 import type { DegradedEnforcementReading } from '@principles/host-runtime';
 import { assessCodexInstall, CODEX_INSTALL_NEXT_ACTIONS } from './health-codex-install.js';
+import { readInstalledCodexPluginContentHash } from './codex-plugin-content-hash.js';
 import { assessMcpHealth, formatMcpHealthLines } from './health-mcp.js';
 import type { McpHealthSection } from './health-mcp.js';
 import type * as CodexAdapterModule from '@principles/codex-adapter';
@@ -215,6 +216,7 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
     // Only Codex can compare the stored hashes to the effective commands.
     // Recognize its serialized plugin sections, never unrelated user hooks.
     const pending = new Set(['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop']);
+    const contentHashes = new Map<string, string>();
     let section = '';
     let disabled = false;
     for (const rawLine of raw.split('\n')) {
@@ -225,16 +227,39 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
       if (!match?.[2]) continue;
       if (/^enabled\s*=\s*false\s*(?:#.*)?$/.test(line)) disabled = true;
       if (/^trusted_hash\s*=\s*"sha256:[a-f0-9]{64}"$/.test(line)) pending.delete(match[2]);
+      const content = /^trusted_content_hash\s*=\s*"(sha256:[a-f0-9]{64})"$/.exec(line);
+      if (content?.[1]) contentHashes.set(match[2], content[1]);
     }
     if (disabled) return {
       detectable: true, trusted: false, reason: 'hooks_disabled',
       nextAction: 'Enable PD hooks in Codex and check /hooks.',
     };
-    return {
+    if (pending.size > 0) return {
       detectable: false,
-      reviewRecorded: pending.size === 0,
-      reason: pending.size ? 'hooks_review_incomplete' : 'hooks_review_recorded_verification_required',
-      nextAction: 'Check /hooks in Codex for disabled or changed PD commands, then run a turn and verify ingestion.',
+      reviewRecorded: false,
+      reason: 'hooks_review_incomplete',
+      nextAction: 'Open Codex, run /hooks, and trust the Principles Disciple hooks.',
+    };
+    const current = readInstalledCodexPluginContentHash(codexConfigDir);
+    if (!current.ok) return {
+      detectable: false,
+      reviewRecorded: false,
+      reason: `hooks_content_unreadable: ${current.reason}`,
+      nextAction: 'Reinstall the Principles Disciple plugin, then open Codex and run /hooks to trust it again.',
+    };
+    const mismatched = [...contentHashes.values()].some((hash) => hash !== current.hash);
+    if (contentHashes.size === 0 || mismatched) return {
+      detectable: true,
+      trusted: false,
+      reviewRecorded: false,
+      reason: contentHashes.size === 0 ? 'hooks_content_hash_missing' : 'hooks_content_changed',
+      nextAction: 'The plugin contents no longer match the trusted hash. Open Codex, run /hooks, and trust the Principles Disciple hooks again.',
+    };
+    return {
+      detectable: true,
+      trusted: true,
+      reviewRecorded: true,
+      reason: 'hooks_content_hash_matched',
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

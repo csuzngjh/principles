@@ -935,7 +935,7 @@ function rebuildTrayMenu(): void {
   const binding = ruleBinding;
   const notices = ruleNotices;
   const attentionLabel = rulesPartial ? `部分规则提醒不可读（已读 ${notices?.length ?? 0} 条）` : !notices ? '规则提醒暂不可用，请查看控制台'
-    : notices.length ? `规则受限待查看（${notices.length}）` : '暂无规则受限提醒';
+    : notices.length ? `规则提醒待查看（${notices.length}）` : '暂无规则提醒';
   tray.setToolTip(`PD Companion — ${supervisorLabel} · ${attentionLabel}`);
   const autoStart = app.getLoginItemSettings().openAtLogin;
   const template: MenuItemConstructorOptions[] = [
@@ -944,15 +944,15 @@ function rebuildTrayMenu(): void {
       label: attentionLabel,
       enabled: Boolean(binding && notices?.length),
       submenu: binding && notices?.length ? notices.map((notice, index) => ({
-        label: `查看受限规则 ${index + 1}`,
+        label: notice.kind === 'rule' ? notice.rule.title : `查看规则提醒 ${index + 1}`,
         click: () => openNotice(binding, notice),
       })) : undefined,
     },
     {
-      label: Notification.isSupported() ? '规则受限时显示系统提示' : '系统提示不可用，请查看托盘',
+      label: Notification.isSupported() ? '规则生效时显示系统提示' : '系统提示不可用，请查看托盘',
       type: 'checkbox',
       enabled: Notification.isSupported(),
-      checked: state.ruleNotifications === true,
+      checked: state.ruleNotifications !== false,
       click: menuItem => {
         const previous = state;
         state = { ...state, ruleNotifications: menuItem.checked };

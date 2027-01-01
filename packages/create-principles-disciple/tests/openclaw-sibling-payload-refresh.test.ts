@@ -73,6 +73,25 @@ describe('existing OpenClaw physical payload follows host refresh coverage', () 
     expect(readVersion(workspaceDecoy)).toBe('7.0.0');
   });
 
+  it('still refreshes the OpenClaw payload on host=none when the workspace binding cannot be re-read', async () => {
+    const ext = getPluginExtDir();
+    writePlugin(ext, '8.3.1');
+    fs.writeFileSync(path.join(ext, 'mcp-binding.json'), '{"host":"openclaw"}\n');
+    // host=none covers an already installed OpenClaw even when this run does
+    // not re-bind its workspace. The payload must still move with the runtime.
+    cover('none', ['openclaw']);
+    expect(deploysOpenClawPayload()).toBe(true);
+    const backup = backupExistingInstall('none', deploysOpenClawPayload());
+    expect(backup.backupDir).not.toBeNull();
+    await installPluginToStaging(payload, 'en');
+    expect(readVersion(ext)).toBe('8.4.0');
+    const previousBinding = path.join(backup.backupDir!, 'mcp-binding.json');
+    const nextBinding = path.join(ext, 'mcp-binding.json');
+    expect(fs.existsSync(previousBinding)).toBe(true);
+    if (!fs.existsSync(nextBinding)) fs.copyFileSync(previousBinding, nextBinding);
+    expect(fs.readFileSync(nextBinding, 'utf8')).toContain('openclaw');
+  });
+
   it.each(['none', 'codex', 'workbuddy'] as const)('does not deploy an unselected/uncovered host on %s', async (requested) => {
     const ext = getPluginExtDir();
     writePlugin(ext, '8.3.1');

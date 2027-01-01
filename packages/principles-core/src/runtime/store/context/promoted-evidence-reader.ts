@@ -140,7 +140,36 @@ function describeToolFacts(json: string | null, isCodex: boolean): { toolName?: 
 }
 
 
-function toEntry(row: unknown): HistoryQueryEntry | null {
+/**
+ * The one `tool_calls.id` a promoted tool row may cite.
+ * Host, session and `tool_use_id` must identify exactly one row.
+ * Zero matches or more than one match leaves the row uncited by id.
+ */
+function uniqueNativeToolCallId(
+  db: ReturnType<typeof openTrajectoryDbReadonly>,
+  hostKind: unknown,
+  sessionId: unknown,
+  toolUseId: unknown,
+): number | undefined {
+  if (typeof hostKind !== 'string' || hostKind.length === 0) return undefined;
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
+  if (typeof toolUseId !== 'string' || toolUseId.length === 0) return undefined;
+  try {
+    const rows: unknown[] = db.prepare(`
+      SELECT id FROM tool_calls
+      WHERE host_kind = ? AND session_id = ? AND tool_use_id = ?
+    `).all(hostKind, sessionId, toolUseId);
+    if (rows.length !== 1) return undefined;
+    const id = field(rows[0], 'id');
+    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  } catch {
+    // The conversation window itself was readable. An unmatched tool row keeps
+    // its observation-time citation; the source-rule path continues to wait.
+    return undefined;
+  }
+}
+
+function toEntry(row: unknown, toolCallRowId?: number): HistoryQueryEntry | null {
   const kind = field(row, 'kind');
   const observedAt = field(row, 'observed_at');
   if (typeof kind !== 'string' || typeof observedAt !== 'string' || observedAt.length === 0) return null;
@@ -159,6 +188,7 @@ function toEntry(row: unknown): HistoryQueryEntry | null {
       ...(text !== undefined ? { text } : {}),
       ...(facts.toolName !== undefined ? { toolName: facts.toolName } : {}),
       ...(facts.summary !== undefined ? { toolResultSummary: facts.summary } : {}),
+      ...(toolCallRowId !== undefined ? { toolCallRowId } : {}),
     };
   }
 
@@ -207,9 +237,9 @@ export function readPromotedEvidenceWindow(input: {
       (host) => (input.authorizedHostKinds === undefined || input.authorizedHostKinds.includes(host) ? host : null),
     );
     const rows: unknown[] = db.prepare(`
-      SELECT id, host_kind, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
+      SELECT id, host_kind, root_session_id, tool_use_id, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
       FROM (
-        SELECT id, host_kind, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
+        SELECT id, host_kind, root_session_id, tool_use_id, kind, visible_text, source_order, observed_at, sanitized_tool_facts_json
         FROM governance_observations
         WHERE retention_class = 'promoted' AND promotion_ref = ?
           AND (host_kind = ? OR host_kind = ? OR host_kind = ?)
@@ -219,7 +249,12 @@ export function readPromotedEvidenceWindow(input: {
       ORDER BY source_order IS NULL, source_order ASC, observed_at ASC, id ASC
     `).all(input.painId, ...hostSlots, MAX_HISTORY_PAGE_SIZE);
 
-    const mapped = rows.map(toEntry);
+    const mapped = rows.map((row) => {
+      const toolCallRowId = field(row, 'kind') === 'tool_call'
+        ? uniqueNativeToolCallId(db, field(row, 'host_kind'), field(row, 'root_session_id'), field(row, 'tool_use_id'))
+        : undefined;
+      return toEntry(row, toolCallRowId);
+    });
     const entries = mapped.filter((entry): entry is HistoryQueryEntry => entry !== null);
     const omittedCount = mapped.length - entries.length;
 
@@ -241,3 +276,4 @@ export function readPromotedEvidenceWindow(input: {
     }
   }
 }
+

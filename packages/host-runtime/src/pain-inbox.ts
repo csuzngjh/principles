@@ -376,8 +376,43 @@ function parseJsonSafe(raw: string | null): Record<string, unknown> | null {
 }
 
 function firstEvidenceEntry(sourceRef: string, note: string): PainIngressReport['evidence'] {
-  const entry: IngressEvidenceEntry = { kind: 'behavior_trace', sourceRef, note: Array.from(note).slice(0, 500).join('') };
-  return { status: 'available', entries: [entry] };
+  return evidenceEntries([sourceRef], note);
+}
+
+function evidenceEntries(sourceRefs: readonly string[], note: string): PainIngressReport['evidence'] {
+  const bounded = Array.from(note).slice(0, 500).join('');
+  const entries = sourceRefs.map((sourceRef) => ({ kind: 'behavior_trace' as const, sourceRef, note: bounded }));
+  const [first, ...rest] = entries;
+  if (first === undefined) return { status: 'unavailable', reason: 'evidence_invalid' };
+  return { status: 'available', entries: [first, ...rest] };
+}
+
+/**
+ * The one host observation a stalled tool call may cite beside `tool_call:<id>`.
+ * The stall admission key is not a host source. Zero or several matching
+ * observations leave the host source uncited.
+ */
+function uniqueStallHostSourceRef(
+  db: Database.Database,
+  hostKind: PainInboxHostKind,
+  rootSessionId: string,
+  toolCallId: number,
+): string | null {
+  if (!tableExists(db, 'tool_calls') || !tableExists(db, 'governance_observations')) return null;
+  const call: unknown = db.prepare(
+    'SELECT tool_use_id, session_id, host_kind FROM tool_calls WHERE id = ? LIMIT 1',
+  ).get(toolCallId);
+  if (!isRecord(call) || typeof call.tool_use_id !== 'string' || call.tool_use_id.length === 0) return null;
+  if (call.session_id !== rootSessionId || call.host_kind !== hostKind) return null;
+  const rows: unknown[] = db.prepare(`
+    SELECT logical_key FROM governance_observations
+    WHERE host_kind = ? AND root_session_id = ? AND tool_use_id = ? AND kind = 'tool_call'
+  `).all(hostKind, rootSessionId, call.tool_use_id);
+  if (rows.length !== 1) return null;
+  const logicalKey = isRecord(rows[0]) && typeof rows[0].logical_key === 'string' ? rows[0].logical_key : '';
+  const prefix = hostKind === 'workbuddy' ? 'wb|' : `${hostKind}|`;
+  if (!logicalKey.startsWith(prefix)) return null;
+  return `governance_observation:${logicalKey}`;
 }
 
 function parseDeviationAnchor(value: unknown): { principleId: string; principleVersion: string } | null {
@@ -447,6 +482,7 @@ function evaluateInboxCanonicalAdmission(args: {
 
   let correlation: PainIngressReport['correlation'];
   let evidenceRef = `governance_observation:${args.logicalObservationKey}`;
+  let stallHostSourceRef: string | null = null;
   if (args.hostKind === 'openclaw') {
     correlation = { status: 'bound', hostKind: 'openclaw', sessionId: args.rootSessionId };
     evidenceRef = args.openclawConfirmationId
@@ -465,6 +501,7 @@ function evaluateInboxCanonicalAdmission(args: {
         hostTurnId = isRecord(row) && typeof row.turn_id === 'string' ? row.turn_id : null;
         if (hostTurnId !== null) lineageKey = syntheticObservationKey({ hostKind: args.hostKind, rolloutIdentity: args.rolloutIdentity, hostTurnId, suffix: `stall:${latestToolCallId}` });
         evidenceRef = `tool_call:${latestToolCallId}`;
+        stallHostSourceRef = uniqueStallHostSourceRef(args.db, args.hostKind, args.rootSessionId, latestToolCallId);
       }
     } else if (signalKind === 'idle_audit_deviation') {
       const match = /go:(\d+)$/.exec(args.logicalObservationKey);
@@ -511,7 +548,9 @@ function evaluateInboxCanonicalAdmission(args: {
     score: 75,
     origin: { kind: 'automatic_hook', source: `${args.hostKind}:pain_inbox` },
     correlation,
-    evidence: firstEvidenceEntry(evidenceRef, excerpt),
+    evidence: stallHostSourceRef === null
+      ? firstEvidenceEntry(evidenceRef, excerpt)
+      : evidenceEntries([stallHostSourceRef, evidenceRef], excerpt),
     ...(deviationAnchor ? { deviationAnchor } : {}),
   };
   const decision = evaluatePainIngress(report);

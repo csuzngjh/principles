@@ -89,6 +89,10 @@ vi.mock('@principles/codex-adapter', () => ({
 // PRI-953: the install/version layer is unit-tested against real temp dirs in
 // health-codex-install.test.ts; this report-level suite pins a benign install
 // so the §15 conjunction tests stay focused on their own blockers.
+vi.mock('../../src/commands/codex-plugin-content-hash.js', () => ({
+  readInstalledCodexPluginContentHash: () => ({ ok: true, hash: `sha256:${'b'.repeat(64)}` }),
+}));
+
 vi.mock('../../src/commands/health-codex-install.js', () => ({
   assessCodexInstall: vi.fn(() => ({
     ok: true,
@@ -185,7 +189,7 @@ function greenSetup(): void {
   mockReadFileSync.mockImplementation((candidate: string | Buffer) => {
     const value = String(candidate);
     if (value.endsWith('config.toml')) return ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop']
-      .map(event => `[hooks.state.'principles-disciple@principles:hooks/hooks.json:${event}:0:0']\ntrusted_hash = "sha256:${'a'.repeat(64)}"`).join('\n');
+      .map(event => `[hooks.state.'principles-disciple@principles:hooks/hooks.json:${event}:0:0']\ntrusted_hash = "sha256:${'a'.repeat(64)}"\ntrusted_content_hash = "sha256:${'b'.repeat(64)}"`).join('\n');
     if (value.includes('package.json')) return JSON.stringify({ version: '0.1.0' });
     return '';
   });
@@ -217,7 +221,7 @@ describe('pd health --host codex — §15 ready semantics', () => {
     const report = await runJson();
     expect(report.ready, JSON.stringify(report.readyBlockers)).toBe(true);
     expect(report.readyBlockers).toHaveLength(0);
-    expect(report.hooksTrust).toMatchObject({ detectable: false, reviewRecorded: true });
+    expect(report.hooksTrust).toMatchObject({ detectable: true, trusted: true, reviewRecorded: true });
     expect(report.host).toBe('codex');
     expect(report.codexIngestionMinVersion).toBe('0.148.0');
     // PRI-1071 Gate 4: the shared MCP diagnostics ride along with every report.
@@ -289,6 +293,21 @@ describe('pd health --host codex — §15 ready semantics', () => {
       expect(process.exitCode).toBe(1);
     },
   );
+
+  it('changed plugin contents ⇒ not ready and asks the Owner to trust hooks again', async () => {
+    const previousRead = mockReadFileSync.getMockImplementation()!;
+    mockReadFileSync.mockImplementation((file: string | Buffer) => {
+      const value = previousRead(file);
+      return String(file).endsWith('config.toml')
+        ? String(value).replaceAll(`sha256:${'b'.repeat(64)}`, `sha256:${'c'.repeat(64)}`)
+        : value;
+    });
+    const report = await runJson();
+    expect(report.hooksTrust).toMatchObject({ trusted: false, reviewRecorded: false, reason: 'hooks_content_changed' });
+    expect(String((report.hooksTrust as { nextAction?: string }).nextAction)).toContain('/hooks');
+    expect(report.ready).toBe(false);
+    expect(process.exitCode).toBe(1);
+  });
 
   it('untrusted hooks ⇒ not ready with blocker and exit 1', async () => {
     mockExistsSync.mockImplementation((candidate: string | Buffer) => String(candidate).endsWith('config.toml') || String(candidate).endsWith('.codex'));

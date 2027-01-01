@@ -96,6 +96,16 @@ export function attentionKey(value: string): string {
 export interface RuleNotice {
   eventKey: string;
   activationId: string;
+  kind: 'restricted' | 'blocked' | 'degraded';
+  title: string;
+  approvedAt: string | null;
+  host: string | null;
+}
+
+function boundedNoticeText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  return text.length > 0 && text.length <= max ? text : undefined;
 }
 
 function validIdentifier(value: unknown): value is string {
@@ -112,12 +122,19 @@ export function parseRuleAttention(body: unknown, workspaceKey: string) {
   if (!Array.isArray(items) || items.length > NOTIFIED_IDS_CAP || !isDigest(cursor)) return undefined;
   const byEvent = new Map<string, RuleNotice>();
   for (const item of items) {
-    if (!isRecord(item) || item.kind !== 'restricted'
+    if (!isRecord(item) || (item.kind !== 'restricted' && item.kind !== 'blocked' && item.kind !== 'degraded')
       || !validIdentifier(item.eventId) || !validIdentifier(item.activationId)) return undefined;
+    const title = boundedNoticeText(item.title, 160);
+    if (title === undefined) return undefined;
+    if (item.approvedAt !== null && (typeof item.approvedAt !== 'string' || item.approvedAt.length === 0 || item.approvedAt.length > 40)) return undefined;
+    if (item.host !== null && (typeof item.host !== 'string' || item.host.length === 0 || item.host.length > 40)) return undefined;
     const eventKey = attentionKey(item.eventId);
     const previous = byEvent.get(eventKey);
     if (previous && previous.activationId !== item.activationId) return undefined;
-    byEvent.set(eventKey, { eventKey, activationId: item.activationId });
+    byEvent.set(eventKey, {
+      eventKey, activationId: item.activationId, kind: item.kind, title,
+      approvedAt: item.approvedAt, host: item.host,
+    });
   }
   if (attentionKey(JSON.stringify(items)) !== cursor) return undefined;
   return { cursor, current: [...byEvent.values()] };

@@ -822,12 +822,15 @@ async function main() {
     // Record the new cohort before either replaceable binding is published.
     if (priorBinding?.nativePainDelivery !== undefined) rememberNativePainEnrollment(data.pluginData, priorBinding.workspaceDir);
     if (enrollment.status === 'managed') rememberNativePainEnrollment(data.pluginData, workspaceDir);
+    // The plugin cache directory is part of Codex hook trust. A binding file
+    // written there changes the bundle fingerprint on every setup and Codex
+    // then refuses the hooks until the Owner trusts them again. The durable
+    // copy lives in PLUGIN_DATA, which the launcher already prefers.
     writeFileAtomic(persistentBindingPath, JSON.stringify(mcpBinding, null, 2) + '\n');
-    writeFileAtomic(bindingPath, JSON.stringify(mcpBinding, null, 2) + '\n');
   } catch (error) {
     fail(
       `mcp_binding_write_failed:${String(error && error.message ? error.message : error).slice(0, 160)}`,
-      `The Codex MCP launcher cannot start without its binding. Check write access to ${data.pluginData} and ${root.pluginRoot}, then re-run $pd-control setup.`,
+      `The Codex MCP launcher cannot start without its binding. Check write access to ${data.pluginData}, then re-run $pd-control setup.`,
     );
     return;
   }

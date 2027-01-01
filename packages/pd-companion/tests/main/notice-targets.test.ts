@@ -45,7 +45,7 @@ it('verifies the instance and returned binding, rechecks current identity on a c
     if (url.endsWith('/api/health')) return {body: live ? health : undefined};
     if (url.endsWith('/api/console/targets')) return {body: catalog};
     const current = catalog.data.targets.find(row => row.workspaceRef === headers?.['x-pd-workspace-ref'])!;
-    const items = [{kind:'restricted',eventId:'event',activationId:'activation'}];
+    const items = [{kind:'restricted',eventId:'event',activationId:'activation',title:'先调查影响',approvedAt:'2027-01-01T00:00:00.000Z',host:'codex'}];
     return {ref:validEcho ? current.workspaceRef : 'stale',revision:current.bindingRevision,
       body:{success:true,data: url.includes('/approvals?') ? {items:[{approvalId:id,status:'pending'}],total:1,stats:{pending:1}}
         : {attention:{items, workspaceKey:current.ruleWorkspaceKey, cursor:attentionKey(JSON.stringify(items))}}}};

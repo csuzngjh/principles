@@ -67,6 +67,7 @@ export function parseCompanionState(raw: unknown): CompanionState {
   if (!isRecord(raw)) return state;
   const record = raw;
   if (record.ruleNotifications === true) state.ruleNotifications = true;
+  if (record.ruleNotifications === false) state.ruleNotifications = false;
   const baselines = parseNoticeBaselines(record.noticeBaselines);
   if (baselines) state.noticeBaselines = baselines;
   state.notifiedUpdateVersions = toStringArray(record.notifiedUpdateVersions);
