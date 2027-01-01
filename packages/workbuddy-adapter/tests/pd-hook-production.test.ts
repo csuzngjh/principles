@@ -328,13 +328,15 @@ describe('three MVP paths through the real production runtime', () => {
     // the full success contract: injection + durable evidence rows + the
     // capability declarations for the WorkBuddy host, and NO degradation.
     const { home, governance } = productionHome();
+    fs.mkdirSync(path.join(governance,'.principles'),{recursive:true});
+    fs.writeFileSync(path.join(governance,'.principles','INTENT.en.md'),'# INTENT.md\n\n## 3. Non-negotiables\n\nVerify each actual result before claiming success.\n');
     await activationArtifact(governance, {
       id: 'art-ev-603', kind: 'principle', principleId: 'P_WB_EV_603',
       content: { principleId: 'P_WB_EV_603', text: 'UNIQUE_WB_EVIDENCE_603' },
       channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_WB_EV_603',
     });
     const project = makeProjectDir(home, 'ev');
-    const result = runEntry(home, JSON.stringify(fixturePayload('user-prompt-submit.json', { cwd: project })), 'UserPromptSubmit');
+    const result = runEntry(home, JSON.stringify(fixturePayload('user-prompt-submit.json', { cwd: project, generation_id:'wb-intent-proof' })), 'UserPromptSubmit');
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('UNIQUE_WB_EVIDENCE_603');
     // Evidence append succeeded — no observable degradation (rc-9 would have
@@ -362,6 +364,10 @@ describe('three MVP paths through the real production runtime', () => {
       .flatMap((file) => fs.readFileSync(path.join(logsDir, file), 'utf8').split('\n').filter(Boolean))
       .filter((line) => line.includes('"runtime_v2_prompt_activations_injected"'));
     expect(injectedLines.length).toBeGreaterThan(0);
+    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('Verify each actual result before claiming success.');
+    expect(injectedLines.map(line=>JSON.parse(line).data)).toEqual(expect.arrayContaining([expect.objectContaining({
+      hostKind:'workbuddy',runId:'wb-intent-proof',intentDelivery:{lang:'en',blockDigest:expect.any(String),final:true,completeSections:['nonNegotiables']}
+    })]));
   });
 
   it('deny chain evidence failure never touches the encoded deny (P02 boundary)', async () => {

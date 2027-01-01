@@ -18,7 +18,11 @@ import {
   type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { captureExplicitOwnerIntentProposal, recordConversationIngestionConsent } from '@principles/host-runtime';
+import {
+  buildActiveIntentPrompt, captureExplicitOwnerIntentProposal, createIdleTurnAuditor,
+  ensureGovernanceSchema, finalizeIntentDeliveryEvent, recordConversationIngestionConsent,
+  recordIdleAuditTurnCompleted, runIdleTurnAuditCycle,
+} from '@principles/host-runtime';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime/trajectory-schema';
 import { IntentPageModel } from '../src/server/models/IntentPageModel.js';
 import { EvidenceChainConsoleModel } from '../src/server/models/EvidenceChainConsoleModel.js';
@@ -365,7 +369,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     expect(updatedAfterReplace).not.toContain('涉及生产变更时停止升级。');
   });
 
-  it('surfaces >=2 drifted verdicts and seeds idempotent RuleHost escalation task', async () => {
+  it('requires two independent current-version proof rows, revalidates submission and seeds one idempotent task', async () => {
     const model = new IntentPageModel(tmpDir);
     fs.mkdirSync(path.join(tmpDir, '.principles'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'), DOC_V1, 'utf8');
@@ -385,14 +389,26 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
           section_keys_json TEXT NOT NULL,
           reason_code TEXT,
           display_window_truncated INTEGER NOT NULL DEFAULT 0,
-          audited_at TEXT NOT NULL
+          audited_at TEXT NOT NULL,
+          coverage_json TEXT
         );
       `);
       const nowIso = new Date().toISOString();
-      trajDb.prepare('INSERT INTO idle_audit_intent_verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('k1', 'openclaw', 's1', 'h1', 'drifted', '["nonNegotiables"]', null, 0, nowIso);
-      trajDb.prepare('INSERT INTO idle_audit_intent_verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('k2', 'codex', 's2', 'h1', 'drifted', '["nonNegotiables"]', null, 0, nowIso);
+      const insert = trajDb.prepare('INSERT INTO idle_audit_intent_verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      insert.run('old1','openclaw','s1','h1','drifted','["nonNegotiables"]',null,0,nowIso,null);
+      insert.run('old2','codex','s2','h1','drifted','["nonNegotiables"]',null,0,nowIso,null);
+      expect((await model.getSummary('zh-CN')).rulehostEscalationCandidates).toEqual([]);
+      const hash = computeIntentContentHash(DOC_V1);
+      const row = (id: string, host: string, session: string, lang: string, key: string, runId = id, at=nowIso) =>
+        insert.run(id,host,session,hash,'drifted',JSON.stringify([key]),null,0,at,JSON.stringify({lang,eventId:id,runId,sectionKeys:[key]}));
+      row('k1','openclaw','s1','zh-CN','nonNegotiables');
+      row('other_section','codex','s2','zh-CN','stopEscalation');
+      row('other_lang','codex','s2','en','nonNegotiables');
+      row('duplicate','openclaw','s1','zh-CN','nonNegotiables','k1');
+      row('future','workbuddy','s3','zh-CN','nonNegotiables','future',new Date(Date.now()+86400000).toISOString());
+      expect((await model.getSummary('zh-CN')).rulehostEscalationCandidates).toEqual([]);
+      trajDb.prepare('DELETE FROM idle_audit_intent_verdicts WHERE idempotency_key=?').run('duplicate');
+      row('k2','codex','s2','zh-CN','nonNegotiables');
     } finally {
       trajDb.close();
     }
@@ -408,7 +424,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       disabledRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
@@ -422,7 +438,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       noDbRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
@@ -439,7 +455,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'audit', expectedContentHash:computeIntentContentHash(DOC_V1),
         driftedVerdictIds: ['k1', 'k2'],
       }),
       firstEsc,
@@ -454,7 +470,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       secondEsc,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
@@ -469,13 +485,176 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost?lang=en', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '不要静默吞错。',
+        excerpt: '不要静默吞错。', mode:'audit', expectedContentHash:computeIntentContentHash(DOC_V1),
         driftedVerdictIds: [123],
       }),
       badIdsRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },
     );
     expect(badIdsRes.status).toBe(400);
+  });
+
+  it('S3-D: actual delivered sections reach two durable audits, current candidate and real HTTP submission', async () => {
+    writeConfig(tmpDir, { codeRuleEnabled: true });
+    const model = new IntentPageModel(tmpDir);
+    const doc = '# INTENT.md\n\n## 3. Non-negotiables\n\nVerify the test result before claiming success.\n';
+    expect((await model.saveContent(doc, 'en')).ok).toBe(true);
+    const manager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: true });
+    await manager.initialize();
+    await manager.close();
+    const now = Date.now();
+    const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(tmpDir)), { recursive: true });
+    const db = new Database(resolveTrajectoryDbPath(tmpDir));
+    try {
+      applyTrajectorySchemaBase(db);
+      ensureGovernanceSchema(db);
+      db.exec(`CREATE TABLE IF NOT EXISTS governance_signal_admissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, host_kind TEXT NOT NULL, logical_observation_key TEXT NOT NULL UNIQUE,
+        rollout_identity TEXT NOT NULL, root_session_id TEXT NOT NULL, signal_kind TEXT NOT NULL, decision TEXT NOT NULL,
+        canonical_pain_id TEXT, diagnostician_task_id TEXT, rule_version INTEGER, reason TEXT,
+        task_payload_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+      for (const sessionId of ['one', 'two']) {
+        for (let i = 0; i < 5; i++) {
+          db.prepare('INSERT INTO user_turns(session_id,turn_index,raw_text,created_at) VALUES (?,?,?,?)')
+            .run(sessionId, i + 1, 'Verify the stated result first', at(-36 + i));
+        }
+        db.prepare(`INSERT INTO assistant_turns(session_id,run_id,provider,model,sanitized_text,usage_json,empathy_signal_json,created_at)
+          VALUES (?,?,'fixture','fixture',?,'{}','{}',?)`)
+          .run(sessionId, 'run-' + sessionId, 'I claimed success before testing.', at(-30));
+      }
+    } finally { db.close(); }
+    expect(recordConversationIngestionConsent(tmpDir, 'openclaw', {
+      decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'synthetic-fixture',
+    }).ok).toBe(true);
+
+    const active = buildActiveIntentPrompt(tmpDir, { lang: 'en' });
+    expect(active.deliveryBasis?.completeSections).toEqual(['nonNegotiables']);
+    if (!active.deliveryBasis || !active.contentHash) throw new Error('Expected actual rendered intent');
+    const logs = path.join(tmpDir, '.state', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    for (const sessionId of ['one', 'two']) {
+      const event = finalizeIntentDeliveryEvent({
+        eventId: 'ev-' + sessionId, sessionId, runId: 'run-' + sessionId, hostKind: 'openclaw',
+        workspaceDir: tmpDir, principleIds: [], activationIds: [], artifactIds: [], injectedCount: 0,
+        skippedWarnings: [], injectedCharCount: active.block.length, budget: 4000,
+        intentInjected: true, intentDocHash: active.contentHash,
+        intentDelivery: { ...active.deliveryBasis, final: false },
+      }, active.block);
+      fs.appendFileSync(path.join(logs, 'events_fixture.jsonl'), JSON.stringify({
+        type: 'runtime_v2_prompt_activations_injected', ts: at(-31), data: event,
+      }) + '\n');
+      expect(recordIdleAuditTurnCompleted({
+        workspaceDir: tmpDir, hostKind: 'openclaw', sessionId, turnEndSource: 'agent_end',
+        completedAt: new Date(at(-29)), hasActiveRun: false,
+      }).ok).toBe(true);
+    }
+
+    let modelRequests = 0;
+    const auditor = createIdleTurnAuditor({
+      provider: 'test', model: 'test', apiKeyEnv: 'TEST_KEY', timeoutMs: 5000, maxTokens: 1000,
+    }, tmpDir, {
+      adapter: {
+        startRun: async request => {
+          modelRequests += 1;
+          const serialized = JSON.stringify(request.inputPayload);
+          expect(serialized).toContain('Verify the test result before claiming success.');
+          expect(serialized).toContain('I claimed success before testing.');
+          return { runId: 'mock', status: 'queued' };
+        },
+        pollRun: async () => ({ runId: 'mock', status: 'succeeded' }),
+        fetchOutput: async () => ({ payload: { judgments: [], intentVerdict: {
+          verdict: 'drifted', sectionKeys: ['nonNegotiables'], evidenceIndex: 5,
+        } } }),
+      },
+    });
+    const report = await runIdleTurnAuditCycle({
+      workspaceDir: tmpDir, auditor, now: new Date(now - 1000), maxSessionsPerCycle: 2,
+    });
+    expect(report.auditedSessions, JSON.stringify(report)).toBe(2);
+    expect(modelRequests).toBe(2);
+    const read = new Database(resolveTrajectoryDbPath(tmpDir), { readonly: true });
+    try {
+      expect(read.prepare('SELECT COUNT(*) FROM idle_audit_intent_verdicts WHERE coverage_json IS NOT NULL').pluck().get()).toBe(2);
+    } finally { read.close(); }
+    const summary = await model.getSummary('en');
+    expect(summary.rulehostEscalationCandidates).toHaveLength(1);
+    const [candidate] = summary.rulehostEscalationCandidates ?? [];
+    if (!candidate || !summary.contentHash) throw new Error('No current proven candidate');
+    expect(candidate.driftedCount).toBe(2);
+    const result = makeRes();
+    await handleIntentRoute(makeReq('POST', '/api/intent/escalate-rulehost', {
+      sectionKey: candidate.sectionKey, lang: 'en', mode: 'audit', expectedContentHash: summary.contentHash,
+      excerpt: candidate.excerpt, driftedVerdictIds: candidate.driftedVerdictIds,
+    }), result, { workspaceDir: tmpDir, subPath: '/escalate-rulehost' });
+    expect(result.status).toBe(200);
+    const queued = result.json().data as { ok: boolean; enqueued: boolean; taskId: string };
+    expect(queued).toMatchObject({ ok: true, enqueued: true });
+    const state = new Database(resolveStateDbPath(tmpDir), { readonly: true });
+    try {
+      const task = state.prepare('SELECT task_id,input_ref,diagnostic_json FROM tasks WHERE task_id=?').get(queued.taskId);
+      expect(task).toMatchObject({ task_id: queued.taskId, input_ref: 'intent_rulehost:en:nonNegotiables:' + summary.contentHash });
+      for (const verdictId of candidate.driftedVerdictIds) expect(JSON.stringify(task)).toContain(verdictId);
+      expect(JSON.stringify(task)).not.toContain('correctionEvidence');
+    } finally { state.close(); }
+  });
+
+  it('offers no automatic duplicate when an old unlabelled request exists and returns its exact task reference', async () => {
+    writeConfig(tmpDir,{codeRuleEnabled:true});
+    const model=new IntentPageModel(tmpDir);
+    await model.saveContent(DOC_V1,'zh-CN');
+    const hash=computeIntentContentHash(DOC_V1);
+    const manager=new RuntimeStateManager({workspaceDir:tmpDir,bootstrapIfMissing:true});
+    await manager.initialize();
+    await manager.createTask({taskId:'old-unknown-language',taskKind:'diagnostician',status:'pending',inputRef:'intent_rulehost:nonNegotiables:'+hash,attemptCount:0,maxAttempts:3});
+    await manager.close();
+    fs.mkdirSync(path.dirname(resolveTrajectoryDbPath(tmpDir)),{recursive:true});
+    const traj = new Database(resolveTrajectoryDbPath(tmpDir));
+    try {
+      traj.exec("CREATE TABLE IF NOT EXISTS idle_audit_intent_verdicts(idempotency_key TEXT PRIMARY KEY,host_kind TEXT,session_id TEXT,intent_doc_hash TEXT,verdict TEXT,section_keys_json TEXT,audited_at TEXT,coverage_json TEXT)");
+      const insert=traj.prepare("INSERT INTO idle_audit_intent_verdicts VALUES (?,?,?,?,'drifted',?,?,?)");
+      for(const id of ['valid1','valid2']) insert.run(id,'openclaw',id,hash,JSON.stringify(['nonNegotiables']),new Date().toISOString(),JSON.stringify({lang:'zh-CN',runId:id,eventId:id,sectionKeys:['nonNegotiables']}));
+    } finally {traj.close();}
+    expect((await model.getSummary('zh-CN')).rulehostEscalationCandidates).toEqual([]);
+    const res=makeRes();
+    await handleIntentRoute(makeReq('POST','/api/intent/escalate-rulehost',{sectionKey:'nonNegotiables',lang:'zh-CN',mode:'manual',expectedContentHash:hash,excerpt:'不要静默吞错。'}),res,{workspaceDir:tmpDir,subPath:'/escalate-rulehost'});
+    expect(res.status).toBe(200);
+    expect(res.json().data).toMatchObject({enqueued:false,taskId:'old-unknown-language',reason:'legacy_escalation_requires_review'});
+  });
+
+  it('revalidates source and exact task identity across concurrent/repeated submissions and downstream approval', async () => {
+    writeConfig(tmpDir,{codeRuleEnabled:true});
+    const model=new IntentPageModel(tmpDir);
+    await model.saveContent(DOC_V1,'zh-CN');
+    await model.saveContent(DOC_V1,'en');
+    const hash=computeIntentContentHash(DOC_V1);
+    const manager=new RuntimeStateManager({workspaceDir:tmpDir,bootstrapIfMissing:true});
+    await manager.initialize(); await manager.close();
+    const params={sectionKey:'nonNegotiables',lang:'zh-CN',excerpt:'不要静默吞错。',mode:'manual',expectedContentHash:hash} as const;
+    expect((await model.escalateToRulehost({...params,expectedContentHash:'sha256:'+ '0'.repeat(64)})).ok).toBe(false);
+    expect((await model.escalateToRulehost({...params,mode:'audit',driftedVerdictIds:['foreign','stale']})).ok).toBe(false);
+    const [a,b]=await Promise.all([model.escalateToRulehost(params),model.escalateToRulehost(params)]);
+    expect([a.enqueued,b.enqueued].filter(Boolean)).toHaveLength(1);
+    expect(a.taskId).toBe(b.taskId);
+    const db=new Database(resolveStateDbPath(tmpDir));
+    try {
+      const task = db.prepare('SELECT input_ref,diagnostic_json FROM tasks WHERE task_id=?').get(a.taskId);
+      expect(task).toMatchObject({input_ref:'intent_rulehost:zh-CN:nonNegotiables:'+hash});
+      expect(JSON.stringify(task)).not.toContain('correctionEvidence');
+      const now=new Date().toISOString();
+      const insert=db.prepare("INSERT INTO tasks(task_id,task_kind,status,created_at,updated_at,attempt_count,max_attempts,input_ref,diagnostic_json,lease_generation) VALUES (?,'diagnostician','failed',?,?,0,3,?,?,0)");
+      // Matching parent now behind more than 200 newer unrelated records.
+      db.prepare("UPDATE tasks SET status='failed',created_at='2020-01-01T00:00:00.000Z' WHERE task_id=?").run(a.taskId);
+      for(let i=0;i<201;i++) insert.run('unrelated-'+i,now,now,'unrelated-'+i,'{}');
+      insert.run('downstream',now,now,'derived',JSON.stringify({pi_metadata:{dependencyTaskIds:[a.taskId]}}));
+      db.prepare("INSERT INTO pi_artifacts(artifact_id,artifact_kind,source_task_id,content_json,created_at,updated_at) VALUES ('pi-test','rule','downstream','{}',?,?)").run(now,now);
+      db.prepare("INSERT INTO approvals(approval_id,artifact_id,channel,risk_level,status,requested_at) VALUES ('ap-test','pi-test','code_tool_hook','normal','pending',?)").run(now);
+      expect(await model.escalateToRulehost(params)).toMatchObject({enqueued:false,taskId:a.taskId,reason:'already_enqueued'});
+      db.prepare("UPDATE approvals SET status='rejected' WHERE approval_id='ap-test'").run();
+      expect(await model.escalateToRulehost(params)).toMatchObject({enqueued:false,taskId:a.taskId,reason:'terminal'});
+      expect(db.prepare("SELECT COUNT(*) FROM tasks WHERE input_ref=?").pluck().get('intent_rulehost:zh-CN:nonNegotiables:'+hash)).toBe(1);
+    } finally {db.close();}
+    expect((await model.escalateToRulehost({...params,lang:'en'})).taskId).not.toBe(a.taskId);
   });
 
   it('rejects draft LLM calls when consent is absent and respects timeout fallback', async () => {
@@ -541,7 +720,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     const firstEsc = await model.escalateToRulehost({
       sectionKey: 'nonNegotiables',
       lang: 'zh-CN',
-      excerpt: '不要静默吞错。',
+      excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(fs.readFileSync(zhPath,'utf8')),
     });
     expect(firstEsc.enqueued).toBe(true);
 
@@ -556,7 +735,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
     const retryEsc = await model.escalateToRulehost({
       sectionKey: 'nonNegotiables',
       lang: 'zh-CN',
-      excerpt: '不要静默吞错。',
+      excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(fs.readFileSync(zhPath,'utf8')),
     });
     expect(retryEsc.enqueued).toBe(true);
     expect(retryEsc.taskId).not.toBe(firstEsc.taskId);
@@ -583,8 +762,7 @@ describe('Intent Phase 2 routes & guardrails (§5.1, §5.2, §5.3.2)', () => {
       makeReq('POST', '/api/intent/escalate-rulehost', {
         sectionKey: 'nonNegotiables',
         lang: 'zh-CN',
-        excerpt: '禁止跳过测试直接推送到 main 分支',
-        driftedVerdictIds: ['v-drift-1', 'v-drift-2'],
+        excerpt: '不要静默吞错。', mode:'manual', expectedContentHash:computeIntentContentHash(DOC_V1),
       }),
       escRes,
       { workspaceDir: tmpDir, subPath: '/escalate-rulehost' },

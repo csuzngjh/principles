@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import type { HostEventEmitter } from '@principles/core/host';
 import type { ActivePrinciplePromptResult } from './active-principle-prompt.js';
 
@@ -32,6 +32,7 @@ export interface BuildRuntimeActivationsInjectedEventInput {
     readonly injected: boolean;
     readonly docHash?: string;
     readonly sectionCount?: number;
+    readonly deliveryBasis?: NonNullable<RuntimePromptActivationsInjectedEventData['intentDelivery']>;
   };
 }
 
@@ -110,6 +111,7 @@ export function buildRuntimeActivationsInjectedEvent(
   if (input.intent !== undefined) {
     event.intentInjected = input.intent.injected;
     if (input.intent.injected) {
+      if (input.intent.deliveryBasis !== undefined) event.intentDelivery = input.intent.deliveryBasis;
       if (typeof input.intent.docHash === 'string' && input.intent.docHash.length > 0) {
         event.intentDocHash = input.intent.docHash;
       }
@@ -120,4 +122,17 @@ export function buildRuntimeActivationsInjectedEvent(
   }
 
   return event;
+}
+
+/** At the actual host return boundary only. The digest proves the original
+ * complete rendered block survived; it is not a receipt from the model. */
+export function finalizeIntentDeliveryEvent(
+  data: RuntimePromptActivationsInjectedEventData, additionalContext: unknown,
+): RuntimePromptActivationsInjectedEventData {
+  const basis = data.intentDelivery;
+  if (!basis || typeof additionalContext !== 'string' || !data.runId?.trim() || data.runId === 'unknown' || !data.sessionId.trim() || data.sessionId === 'unknown' || !data.eventId) return data;
+  const blocks = [...additionalContext.matchAll(/<intent_anchor>\n[\s\S]*?<\/intent_anchor>\n\n<intent_doc>\n[\s\S]*?\n<\/intent_doc>/g)];
+  const block = blocks[0]?.[0];
+  const final = blocks.length === 1 && typeof block === 'string' && createHash('sha256').update(block).digest('hex') === basis.blockDigest;
+  return { ...data, intentDelivery: { ...basis, final } };
 }

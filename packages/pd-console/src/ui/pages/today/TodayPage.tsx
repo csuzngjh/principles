@@ -3,6 +3,7 @@
  *
  */
 import { useCallback, useEffect, useState } from 'react';
+import { targetAddress } from '../../utils/console-target.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
@@ -411,16 +412,17 @@ function TodaySpread({ result, retry, retrying }: {
             </h2>
             <ul className="space-y-2">
               {result.rulehostEscalationCandidates?.map((candidate) => (
-                <li key={candidate.sectionKey} className="flex flex-wrap items-center justify-between gap-2 text-body text-ink-2">
+                <li key={(candidate.source?.workspaceRef??'')+candidate.lang+candidate.sectionKey} className="flex flex-wrap items-center justify-between gap-2 text-body text-ink-2">
                   <span>
                     {t('pages.today.intentEscalation.item', {
                       section: t(`pages.intent.sections.${candidate.sectionKey}`),
                       count: candidate.driftedCount,
                     })}
                   </span>
-                  <Link to="/intent" className="text-caption text-gov underline underline-offset-4">
-                    {t('pages.today.intentEscalation.action')}
-                  </Link>
+                  <a href={candidate.source ? targetAddress(window.location.pathname,'#/intent?lang='+candidate.lang,candidate.source.workspaceRef) : '#/intent?lang='+candidate.lang}
+                    className="text-caption text-gov underline underline-offset-4">
+                    {candidate.source?.workspaceName ?? ''} {candidate.lang} {t('pages.today.intentEscalation.action')}
+                  </a>
                 </li>
               ))}
             </ul>

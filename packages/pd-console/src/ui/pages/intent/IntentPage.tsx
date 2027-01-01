@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
@@ -28,6 +28,7 @@ import type {
 } from "../../api.js";
 import { IntentEditor, CreateIntentButton, EditButton } from "./IntentOnboarding.js";
 import { computeVersionDiff } from "@principles/core/runtime/intent-browser";
+import { getConsoleTargetState, readScopeOf, useReadScope } from "../../utils/console-target-store.js";
 import { formatDate } from "../../utils/format-date.js";
 
 // ── Page state ────────────────────────────────────────────────────────────────
@@ -156,6 +157,10 @@ function IntentTelemetryBar({ summary }: { summary: IntentSummaryData }) {
       </span>
       {injectionText && <span data-testid="intent-telemetry-injections">{injectionText}</span>}
       {auditText && <span data-testid="intent-telemetry-audit">{auditText}</span>}
+      {telemetry?.auditStatus === 'available' && telemetry.auditDrifted > 0 && !summary.rulehostEscalationCandidates?.length &&
+        <span data-testid="intent-audit-proof-gap">{preview?.effectiveLang === 'en'
+          ? 'Historical counts only; no eligible current-version evidence pair (or an existing assessment).'
+          : '偏离历史仅供参考；当前无符合条件的同版本证据对，或已有评估。'}</span>}
     </div>
   );
 }
@@ -604,6 +609,9 @@ function DecisionSummarySection() {
 
 export function IntentPage() {
   const { t } = useTranslation();
+  const scope = useReadScope();
+  const scopeKey = scope.kind === 'target' ? scope.target.workspaceRef + ':' + scope.target.bindingRevision : scope.kind;
+  const [loadedScope, setLoadedScope] = useState('');
   const [data, setData] = useState<IntentSummaryData | null>(null);
   const [pageState, setPageState] = useState<PageState>("loading");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -612,7 +620,16 @@ export function IntentPage() {
   const [editorContent, setEditorContent] = useState("");
   const [editorLoading, setEditorLoading] = useState(false);
   // Bilingual: language selector state
-  const [lang, setLang] = useState<'zh-CN' | 'en'>('zh-CN');
+  const [lang, setLang] = useState<'zh-CN' | 'en'>(() => new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('lang') === 'en' ? 'en' : 'zh-CN');
+  const pageKey = scopeKey + ':' + lang;
+  const pageKeyRef = useRef(pageKey);
+  pageKeyRef.current = pageKey;
+  const isWritablePage = () => {
+    const current = readScopeOf(getConsoleTargetState());
+    const currentKey = current.kind === 'target' ? current.target.workspaceRef + ':' + current.target.bindingRevision : current.kind;
+    return (current.kind === 'single' || (current.kind === 'target' && current.target.writable && !current.target.conflict))
+      && loadedScope === currentKey + ':' + lang && pageKeyRef.current === pageKey;
+  };
   // Version history
   const [versions, setVersions] = useState<IntentVersionEntry[]>([]);
   // Phase 2: pending conversational proposals & actions
@@ -646,9 +663,12 @@ export function IntentPage() {
   }, [t]);
 
   const loadData = useCallback(async () => {
+    if (pageKeyRef.current !== pageKey) return;
     setPageState("loading");
+    setLoadedScope('');
     setErrorMsg(null);
     const result = await fetchIntentSummary(lang);
+    if (pageKeyRef.current !== pageKey) return;
     if (!result.success) {
       // ERR-002: graceful degradation with reason
       setErrorMsg(result.error ?? t("pages.intent.loadError"));
@@ -656,34 +676,41 @@ export function IntentPage() {
       return;
     }
     // result.data is already validated by validateIntentSummary in the API layer
+    const current = readScopeOf(getConsoleTargetState());
+    const currentKey = current.kind === 'target' ? current.target.workspaceRef + ':' + current.target.bindingRevision : current.kind;
+    if (currentKey !== scopeKey) return;
+    setLoadedScope(scopeKey + ':' + lang);
     setData(result.data);
     setPageState("loaded");
     // Load version history & pending proposals in parallel (best-effort, never blocks page)
     fetchIntentVersions(lang).then(v => {
-      if (v.success && v.data?.versions) {
+      if (pageKeyRef.current === pageKey && v.success && v.data?.versions) {
         setVersions(v.data.versions);
       }
     }).catch(() => { /* best-effort */ });
     fetchIntentProposals(lang).then(p => {
-      if (p.success && p.data?.proposals) {
+      if (pageKeyRef.current === pageKey && p.success && p.data?.proposals) {
         setProposals(p.data.proposals);
       }
     }).catch(() => { /* best-effort */ });
-  }, [t, lang]);
+  }, [t, lang, scopeKey, pageKey]);
 
   const handleDismissProposal = useCallback(async (proposalId: string) => {
+    if (!isWritablePage()) return;
     setProposalBusyId(proposalId);
     const res = await dismissIntentProposal(proposalId);
     setProposalBusyId(null);
+    if (pageKeyRef.current !== pageKey) return;
     if (!res.success) {
       toast.error(t("pages.intent.proposals.actionFailed"));
       return;
     }
     toast.success(t("pages.intent.proposals.dismissed"));
     setProposals((prev) => prev.filter((p) => p.proposalId !== proposalId));
-  }, [t]);
+  }, [t, loadedScope, pageKey, lang]);
 
   const handleApplyProposal = useCallback(async (proposal: IntentProposalItemData, confirmCooldownOverride = false) => {
+    if (!isWritablePage()) return;
     const reason = (proposalReasons[proposal.proposalId] ?? "").trim();
     if (proposal.layer === 'slow_charter' && reason.length === 0) {
       toast.error(t("pages.intent.proposals.reasonRequired"));
@@ -699,6 +726,7 @@ export function IntentPage() {
       confirmCooldownOverride,
     });
     setProposalBusyId(null);
+    if (pageKeyRef.current !== pageKey) return;
     if (!res.success) {
       if (res.reason === 'slow_layer_cooldown_active' && !confirmCooldownOverride) {
         setPendingApplyProposal(proposal);
@@ -710,38 +738,46 @@ export function IntentPage() {
     setPendingApplyProposal(null);
     toast.success(t("pages.intent.proposals.applied"));
     void loadData();
-  }, [data?.contentHash, lang, loadData, proposalReasons, resolveProposalMergeMode, t]);
+  }, [data?.contentHash, lang, loadData, proposalReasons, resolveProposalMergeMode, t, loadedScope, pageKey]);
 
   const handleRollbackVersion = useCallback(async (versionId: string) => {
+    if (!isWritablePage()) return;
     setRollingBackId(versionId);
     const res = await rollbackIntentVersion(versionId, {
       lang,
       ...(data?.contentHash ? { expectedContentHash: data.contentHash } : {}),
     });
     setRollingBackId(null);
+    if (pageKeyRef.current !== pageKey) return;
     if (!res.success) {
       toast.error(t("pages.intent.versionHistory.rollbackFailed"));
       return;
     }
     toast.success(t("pages.intent.versionHistory.rollbackSuccess"));
     void loadData();
-  }, [data?.contentHash, lang, loadData, t]);
+  }, [data?.contentHash, lang, loadData, t, loadedScope, pageKey]);
 
-  const handleEscalateRulehost = useCallback(async (sectionKey: 'nonNegotiables' | 'stopEscalation', excerpt: string) => {
+  const handleEscalateRulehost = useCallback(async (sectionKey: 'nonNegotiables' | 'stopEscalation', excerpt: string, mode: 'manual' | 'audit' = 'manual') => {
     const actualExcerpt = excerpt.trim();
-    if (!actualExcerpt || data?.sectionStates?.[sectionKey] !== "authored") {
+    const current = readScopeOf(getConsoleTargetState());
+    const writable = current.kind === 'single' || (current.kind === 'target' && current.target.writable && !current.target.conflict);
+    const currentKey = current.kind === 'target' ? current.target.workspaceRef + ':' + current.target.bindingRevision : current.kind;
+    if (!isWritablePage() || !writable || loadedScope !== currentKey + ':' + lang || !actualExcerpt || !data?.contentHash || data?.sectionStates?.[sectionKey] !== "authored") {
       toast.error(t("pages.intent.escalate.emptyExcerpt"));
       return;
     }
     setEscalatingKey(sectionKey);
-    const candidate = data?.rulehostEscalationCandidates?.find((c) => c.sectionKey === sectionKey);
+    const candidate = mode === 'audit' ? data?.rulehostEscalationCandidates?.find((c) => c.sectionKey === sectionKey) : undefined;
+    if (mode === 'audit' && !candidate) { setEscalatingKey(null); return; }
     const res = await escalateIntentToRulehost({
       sectionKey,
       lang,
       excerpt: actualExcerpt,
+      mode, expectedContentHash: data.contentHash,
       ...(candidate?.driftedVerdictIds ? { driftedVerdictIds: candidate.driftedVerdictIds } : {}),
     });
     setEscalatingKey(null);
+    if (pageKeyRef.current !== pageKey) return;
     if (!res.success) {
       toast.error(
         res.reason === 'code_rule_capability_disabled'
@@ -757,12 +793,12 @@ export function IntentPage() {
     toast.success(
       res.data.enqueued
         ? t("pages.intent.escalate.enqueued")
-        : t("pages.intent.escalate.alreadyEnqueued"),
+        : res.data.reason === 'legacy_escalation_requires_review' ? (lang === 'en' ? 'Existing assessment has unknown language; inspect it before starting another.' : '旧评估未明确语言，请先查看原任务。') : res.data.reason === 'terminal' || res.data.reason === 'failed' ? (lang === 'en' ? 'Existing evaluation ended; open its result.' : '已有评估已结束，请查看原结果。') : t("pages.intent.escalate.alreadyEnqueued"),
     );
     void loadData();
-  }, [data?.rulehostEscalationCandidates, data?.sectionStates, lang, loadData, t]);
+  }, [data?.rulehostEscalationCandidates, data?.sectionStates, data?.contentHash, loadedScope, lang, loadData, t, pageKey]);
 
-  useEffect(() => { setEvaluationTaskIds({}); }, [lang, data?.contentHash]);
+  useEffect(() => { setEvaluationTaskIds({}); }, [lang, scopeKey, data?.contentHash]);
 
   useEffect(() => {
     loadData();
@@ -778,20 +814,24 @@ export function IntentPage() {
     setIsEditing(false);
     setEditorContent("");
     setVersions([]);
-  }, [lang]);
+    setProposals([]);
+    setPendingApplyProposal(null);
+  }, [lang, scopeKey]);
 
   // PRI-477: Called when user clicks "Edit" — fetch raw content and open editor
   const handleStartEdit = useCallback(async () => {
+    if (!isWritablePage()) return;
     setEditorLoading(true);
     const result = await fetchIntentContent(lang);
     setEditorLoading(false);
+    if (pageKeyRef.current !== pageKey) return;
     if (!result.success) {
       toast.error(t("pages.intent.loadError"));
       return;
     }
     setEditorContent(result.data.content);
     setIsEditing(true);
-  }, [t, lang]);
+  }, [t, lang, loadedScope, pageKey]);
 
   // PRI-477: Called when template is created — refresh summary; optionally
   // open the editor immediately so the user can start filling.
@@ -803,21 +843,22 @@ export function IntentPage() {
   // exists on disk).
   const handleCreated = useCallback(async (openEditor: boolean) => {
     await loadData();
-    if (!openEditor) return;
+    if (pageKeyRef.current !== pageKey || !openEditor) return;
     setEditorLoading(true);
     const result = await fetchIntentContent(lang);
     setEditorLoading(false);
-    if (result.success) {
+    if (pageKeyRef.current === pageKey && result.success) {
       setEditorContent(result.data.content);
       setIsEditing(true);
     }
-  }, [loadData, lang]);
+  }, [loadData, lang, pageKey]);
 
   // PRI-477: Called after successful save — close editor and refresh summary
   const handleSaved = useCallback(() => {
+    if (pageKeyRef.current !== pageKey) return;
     setIsEditing(false);
     void loadData();
-  }, [loadData]);
+  }, [loadData, pageKey]);
 
   // PRI-477: Called when user cancels editing
   const handleCancelEdit = useCallback(() => {
@@ -825,7 +866,7 @@ export function IntentPage() {
   }, []);
 
   // ── Loading state ────────────────────────────────────────────────────────
-  if (pageState === "loading") {
+  if (pageState === "loading" || pageState === "loaded" && loadedScope !== pageKey) {
     return (
       <PageShell>
         <PageLoading cardCount={3} label={t("common.loading")} />
@@ -902,7 +943,7 @@ export function IntentPage() {
         {summary && <IntentTelemetryBar summary={summary} />}
 
         {/* File not found — PRI-477: add Create button + onboarding */}
-        {summary && !summary.found && summary.reason === "not_found" && (
+        {isWritablePage() && summary && !summary.found && summary.reason === "not_found" && (
           <NotFoundBanner onCreated={handleCreated} lang={lang} />
         )}
 
@@ -915,7 +956,7 @@ export function IntentPage() {
         {summary && summary.ok && summary.sections && (
           <>
             {/* PRI-477: Inline editor — shown when user clicks "Edit" */}
-            {isEditing && (
+            {isEditing && isWritablePage() && (
               <section aria-labelledby="section-editor" className="mb-8">
                 {/* N2 (PR-1083 review): outer SectionTitle removed — IntentEditor
                     already renders its own `<h3 id="section-editor">` carrying the
@@ -939,7 +980,7 @@ export function IntentPage() {
                     <h2 id="section-content" className="text-subtitle font-semibold text-ink">
                       {t("pages.intent.currentPlan")}
                     </h2>
-                    <EditButton onClick={handleStartEdit} loading={editorLoading} />
+                    {isWritablePage() && <EditButton onClick={handleStartEdit} loading={editorLoading} />}
                   </div>
                   <div className={reviewKey ? "grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : undefined}>
                     <div className="min-w-0 space-y-4">
@@ -964,10 +1005,12 @@ export function IntentPage() {
                                     {summary.sectionStates?.[key] !== "authored" && <SectionStateChip state={summary.sectionStates?.[key]} />}
                                   </div>
                                   {canEscalate && (
+                                    <div className="flex flex-wrap gap-2">
+                                    {hasCandidate && <button type="button" data-testid={`intent-audit-escalate-${key}`} disabled={!isWritablePage() || escalatingKey === key} className="rounded border border-amber/60 bg-amber/10 px-2 py-1 text-caption text-amber" onClick={() => { void handleEscalateRulehost(key, content ?? '', 'audit'); }}>{lang === 'en' ? 'Assess audit evidence' : '根据审计记录评估'}</button>}
                                     <button
                                       type="button"
                                       data-testid={`intent-escalate-${key}`}
-                                      disabled={escalatingKey === key || !content?.trim() || summary.sectionStates?.[key] !== "authored"}
+                                      disabled={!isWritablePage() || escalatingKey === key || !content?.trim() || summary.sectionStates?.[key] !== "authored"}
                                       title={t("pages.intent.escalate.hint")}
                                       onClick={() => { void handleEscalateRulehost(key, content ?? ''); }}
                                       className={`rounded-[3px] border px-2 py-1 text-caption transition-colors disabled:opacity-50 ${
@@ -978,6 +1021,7 @@ export function IntentPage() {
                                     >
                                       {t("pages.intent.escalate.button")}
                                     </button>
+                                    </div>
                                   )}
                                 </div>
                                 {content !== undefined && content.trim() !== '' && (

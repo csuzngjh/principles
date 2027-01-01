@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   defaultCompanionState,
-  markApprovalsNotified,
   markUpdateNotified,
   parseCompanionState,
   NOTIFIED_IDS_CAP,
@@ -21,7 +20,7 @@ describe('parseCompanionState (rc-1/rc-4: validate untrusted file content)', () 
       firstRunNoticeShown: true,
       workspaceOverride: 'D:\\ws',
     });
-    expect(s.notifiedApprovalIds).toEqual(['a', 'b']);
+    expect(s).not.toHaveProperty('notifiedApprovalIds');
     expect(s.notifiedUpdateVersions).toEqual(['1.0.0']);
     expect(s.firstRunNoticeShown).toBe(true);
     expect(s.workspaceOverride).toBe('D:\\ws');
@@ -37,36 +36,17 @@ describe('parseCompanionState (rc-1/rc-4: validate untrusted file content)', () 
     expect(parsed.encryptedConsoleToken).toBeUndefined();
   });
 
-  it('enforces the FIFO cap on load', () => {
-    const many = Array.from({ length: NOTIFIED_IDS_CAP + 100 }, (_, i) => `id-${i}`);
-    const s = parseCompanionState({ notifiedApprovalIds: many });
-    expect(s.notifiedApprovalIds.length).toBe(NOTIFIED_IDS_CAP);
-    expect(s.notifiedApprovalIds[0]).toBe(`id-100`);
-    expect(s.notifiedApprovalIds[NOTIFIED_IDS_CAP - 1]).toBe(`id-${NOTIFIED_IDS_CAP + 99}`);
-  });
-});
-
-describe('markApprovalsNotified', () => {
-  it('dedupes ids already recorded and appends new ones', () => {
-    let s = defaultCompanionState();
-    s = markApprovalsNotified(s, ['a', 'b']);
-    s = markApprovalsNotified(s, ['b', 'c']);
-    expect(s.notifiedApprovalIds).toEqual(['a', 'b', 'c']);
-  });
-
-  it('caps at NOTIFIED_IDS_CAP keeping the newest (FIFO eviction)', () => {
-    let s = defaultCompanionState();
-    const first = Array.from({ length: NOTIFIED_IDS_CAP }, (_, i) => `old-${i}`);
-    s = markApprovalsNotified(s, first);
-    s = markApprovalsNotified(s, ['new-1']);
-    expect(s.notifiedApprovalIds.length).toBe(NOTIFIED_IDS_CAP);
-    expect(s.notifiedApprovalIds).not.toContain('old-0');
-    expect(s.notifiedApprovalIds).toContain('new-1');
-  });
-
-  it('returns same state for empty input', () => {
-    const s = defaultCompanionState();
-    expect(markApprovalsNotified(s, [])).toBe(s);
+  it('rejects out-of-bound or ambiguous scoped snapshots without erasing an independently valid type', () => {
+    const key = 'inst_' + 'a'.repeat(24) + '/single/' + 'b'.repeat(64);
+    const rules = { cursor: 'c'.repeat(64), eventKeys: ['d'.repeat(64)] };
+    const valid = { approvals: { count: 2, ids: ['a','b'] }, rules };
+    for (const invalid of [{ count:2,ids:['a','a'] },{ count:2,ids:['a'] },{ count:1,ids:[''] },
+      { count:NOTIFIED_IDS_CAP+1,ids:Array.from({length:NOTIFIED_IDS_CAP+1},(_,i)=>String(i)) }]) {
+      const state = parseCompanionState({noticeBaselines:{[key]:{approvals:invalid,rules}}});
+      expect(state.noticeBaselines?.[key]).toEqual({rules});
+    }
+    expect(parseCompanionState({noticeBaselines:{[key]:valid}}).noticeBaselines?.[key]).toEqual(valid);
+    expect(parseCompanionState({noticeBaselines:{[key]:{approvals:{count:501}}}}).noticeBaselines?.[key]).toEqual({approvals:{count:501}});
   });
 });
 

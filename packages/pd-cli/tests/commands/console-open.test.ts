@@ -1651,7 +1651,7 @@ describe('CLI command wiring — the aggregate entry of a normal install', () =>
       const experimentRun = await open(['--workspace', workspaceA, '--port', String(port)]);
       const parsed = json(experimentRun);
       expect(parsed.status, experimentRun.stdout).toBe('started');
-      expect(parsed).not.toHaveProperty('scopeMode');
+      expect(parsed.scopeMode).toBe('single');
       expect(parsed).not.toHaveProperty('pageUrl');
       expect(starts()[0]?.args).not.toContain('--scope');
       // Nothing of the aggregate machinery is written into an isolated home.
@@ -1666,7 +1666,7 @@ describe('CLI command wiring — the aggregate entry of a normal install', () =>
       runFakeConsole(() => ({ instance: aggregateInstance(), targets: [targetOf(workspaceA, 'openclaw')] }), aggregatePort);
       const exact = json(await open(['--workspace', workspaceA, '--scope', 'single', '--port', String(singlePort)]));
       expect(exact).toMatchObject({ status: 'reused', reused: true, url: `http://127.0.0.1:${singlePort}` });
-      expect(exact).not.toHaveProperty('scopeMode');
+      expect(exact.scopeMode).toBe('single');
       // …but a workspace it is not bound to is never reused, and neither is
       // the aggregate: for `--scope single` it is just another occupied port.
       expect(json(await open(['--workspace', workspaceB, '--scope', 'single', '--port', String(singlePort)])).status).not.toBe('reused');
@@ -1680,7 +1680,7 @@ describe('CLI command wiring — the aggregate entry of a normal install', () =>
       process.env.PD_CONSOLE_SCOPE = 'single';
       const parsed = json(await open(['--workspace', workspaceA, '--port', String(port)]));
       expect(parsed.status).toBe('started');
-      expect(parsed).not.toHaveProperty('scopeMode');
+      expect(parsed.scopeMode).toBe('single');
       expect(starts()[0]?.args).not.toContain('--scope');
     }, 60_000);
   });

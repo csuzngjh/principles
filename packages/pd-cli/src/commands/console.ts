@@ -353,6 +353,7 @@ export interface AggregateLaunch {
   /** On reuse: what to open — the base address, or with the target addressed. */
   readonly pageUrl: string;
   readonly target: ConsolePublicTarget | null;
+  readonly reusedInstanceId?: string | null;
   /** On reuse: what the Owner should know about how current the reused list is, and about a pointer that could not be written. */
   readonly note?: string;
   /** The named workspace once it is resolved on a freshly started instance. */
@@ -425,7 +426,7 @@ export async function planAggregateLaunch(input: {
       const notes = [planned.note, recordWarning].filter((candidate): candidate is string => candidate !== undefined && candidate !== null);
       return withPlan(
         { status: 'reused', url: planned.url, port: planned.port, host: planned.host, reused: true },
-        { pageUrl: planned.pageUrl, target: planned.target, ...(notes.length > 0 ? { note: notes.join('; ') } : {}) },
+        { pageUrl: planned.pageUrl, target: planned.target, reusedInstanceId: planned.instanceId, ...(notes.length > 0 ? { note: notes.join('; ') } : {}) },
       );
     }
     if (planned.status === 'start') {
@@ -764,7 +765,8 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
   if (plan.status === 'reused') {
     // Existing console — verify health one more time (already healthy from plan, but be safe)
     const health = await probeConsoleHealth({ host: plan.host, port: plan.port });
-    if (!health.healthy) {
+    if (!health.healthy || (aggregate !== null && (health.identity?.instanceId !== aggregate.reusedInstanceId
+        || !judgeStartedInstance(health, aggregate.own).ok))) {
       const result: ConsoleLaunchResult = {
         status: 'failed',
         url: '',
@@ -805,7 +807,10 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
       workspaceDir,
       reused: true,
       browserOpened,
-      ...(aggregate !== null ? { scopeMode: 'aggregate' as const, pageUrl } : {}),
+      scopeMode: aggregate !== null ? 'aggregate' : 'single',
+      ...(aggregate !== null ? { pageUrl } : {}),
+      ...(health.identity?.installationId && health.identity.instanceId
+        ? { installationId: health.identity.installationId, instanceId: health.identity.instanceId } : {}),
       ...(aggregate?.target !== null && aggregate?.target !== undefined
         ? { workspaceRef: aggregate.target.workspaceRef, bindingRevision: aggregate.target.bindingRevision }
         : {}),
@@ -949,6 +954,7 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
   // 7) Wait for console ready (bounded poll)
   const readyDeadline = Date.now() + (aggregate !== null ? AGGREGATE_READY_TIMEOUT_MS : READY_TIMEOUT_MS);
   let ready = false;
+  let readyIdentity: Awaited<ReturnType<typeof probeConsoleHealth>>['identity'];
   let readyAuthenticationMode: 'authenticated' | 'no_auth' | undefined;
   while (Date.now() < readyDeadline) {
     if (child.exitCode !== null) break;
@@ -956,6 +962,7 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
     if (h.healthy) {
       ready = true;
       readyAuthenticationMode = h.authenticationMode;
+      readyIdentity = h.identity;
       break;
     }
     await sleep(250);
@@ -1044,6 +1051,7 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
       process.exit(1);
       return;
     }
+    readyIdentity = answered.identity;
     recordWarning = aggregate.remember(answered.identity?.instanceId ?? null, plan.port, plan.host);
     // The launch lock spans "nothing is running" up to this moment: the new
     // instance has answered AND the installation points at it, so a second
@@ -1098,7 +1106,10 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
     workspaceDir,
     reused: false,
     browserOpened,
-    ...(aggregate !== null ? { scopeMode: 'aggregate' as const, pageUrl: startedPageUrl } : {}),
+    scopeMode: aggregate !== null ? 'aggregate' : 'single',
+    ...(aggregate !== null ? { pageUrl: startedPageUrl } : {}),
+    ...(readyIdentity?.installationId && readyIdentity.instanceId
+      ? { installationId: readyIdentity.installationId, instanceId: readyIdentity.instanceId } : {}),
     ...(startedTarget !== null ? { workspaceRef: startedTarget.workspaceRef, bindingRevision: startedTarget.bindingRevision } : {}),
     // Echoed for Companion builds that predate the token removal; see
     // ConsoleAuthenticationMode. Never used for a local decision.

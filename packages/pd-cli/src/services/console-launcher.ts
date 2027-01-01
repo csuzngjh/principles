@@ -69,6 +69,9 @@ export interface ConsoleLaunchResult {
    * `pageUrl` is what to open — the base `url`, with the target addressed.
    */
   scopeMode?: ConsoleScope;
+  /** Successful launch handshake, so the desktop can detect same-port process replacement. */
+  installationId?: string;
+  instanceId?: string;
   workspaceRef?: string;
   bindingRevision?: string;
   pageUrl?: string;

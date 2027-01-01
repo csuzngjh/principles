@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { bindNoticePolling, noticeTargets, type NoticeRead } from '../../../pd-companion/src/main/notice-targets.js';
+import { tryParseConsoleOpenOutput } from '../../../pd-companion/src/lib/launch-result.js';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
 import { ReviewPage } from '../../src/ui/pages/review/ReviewPage.js';
 import { loadReviewData } from '../../src/ui/pages/review/review-data.js';
@@ -55,7 +57,7 @@ const BETA = target(REF_B, 'beta', ['openclaw', 'workbuddy']);
 function catalogOf(targets: ConsoleTarget[]): ConsoleCatalog {
   const parsed = parseConsoleCatalog({
     aggregationProtocolVersion: 1, status: 'ready', sampledAt: NOW, bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
-    dispatchablePrefixes: ['/api/governance', '/api/approvals', '/api/evidence-chain', '/api/config', '/api/principles'],
+    dispatchablePrefixes: ['/api/governance', '/api/approvals', '/api/evidence-chain', '/api/config', '/api/principles', '/api/intent'],
     allScopeReads: ['/api/governance/owner-decisions', '/api/approvals/grouped'],
     targets,
   });
@@ -116,6 +118,8 @@ function script(workspaces: ({ of: ConsoleTarget } & WorkspaceAnswers)[]): (call
     (route === 'decisions' ? answers.decisions ?? decisions([]) : answers.approvals ?? approvals([]));
   return (call) => {
     if (call.method !== 'GET') return undefined;
+    if (call.url.startsWith('/api/intent?')) return {success:true,data:{ok:true,found:true,flagEnabled:true,
+      contentReadiness:'configured',usableSectionCount:5,totalSectionCount:5,warnings:[],rulehostEscalationCandidates:[]}};
     const route = call.url.startsWith('/api/governance/owner-decisions') ? 'decisions' : call.url.startsWith('/api/approvals/grouped') ? 'approvals' : null;
     if (route === null) return undefined;
     if (call.headers['x-pd-scope'] !== 'all') {
@@ -295,13 +299,36 @@ describe('Today and the card in the all-hosts scope', () => {
     expect(screen.getByTestId('today-source-gap').querySelector('[data-testid="source-chip"]')?.textContent).toContain('components.consoleTarget.hosts.codex');
     const reading = calls.filter((call) => call.headers[WORKSPACE_REF_HEADER] === REF_A);
     expect(reading.map((call) => call.url).sort()).toEqual([
-      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity',
+      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/intent?lang=en', '/api/intent?lang=zh-CN', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity',
     ]);
     expect(reading.every((call) => revisionOf(call) === 'bind_aa-v1')).toBe(true);
     expect(reading.every((call) => call.headers['x-pd-scope'] === undefined)).toBe(true);
     // The queue reads are scope reads: no workspace named. (This fixture's catalog registers no evidence read across, so the rail's own chain read is refused unsent — its lines say so.)
     expect(calls.filter((call) => call.headers['x-pd-scope'] === 'all').map((call) => call.url.split('?')[0]).sort())
       .toEqual(['/api/approvals/grouped', '/api/governance/owner-decisions']);
+  });
+
+  it('keeps same-content Intent candidates separate by workspace/language and exposes a lost source', async () => {
+    const calls=installFetch(call=>{
+      if(call.url.startsWith('/api/intent?')){
+        const lang=new URLSearchParams(call.url.split('?')[1]).get('lang');
+        if(addressedTo(call)===REF_B && lang==='en') return {status:503,error:'source_timeout'};
+        return {success:true,data:{ok:true,found:true,flagEnabled:true,
+          contentReadiness:'configured',usableSectionCount:5,totalSectionCount:5,warnings:[],
+          rulehostEscalationCandidates:[{sectionKey:'nonNegotiables',intentDocHash:'same_hash',excerpt:'same section',
+            driftedCount:2,driftedVerdictIds:['v1','v2']}]}};
+      }
+      return script([{of:ALPHA,approvals:approvals([])},{of:BETA,approvals:approvals([])}])(call);
+    });
+    const result=await loadReviewData({t:translate});
+    expect(result.rulehostEscalationCandidates?.map(c=>[c.source?.workspaceRef,c.lang])).toEqual([[REF_A,'zh-CN'],[REF_B,'zh-CN'],[REF_A,'en']]);
+    expect(result.unavailable.some(reason=>reason.includes('beta / Intent (en)'))).toBe(true);
+    await act(async()=>{mountToday()});
+    const box=await screen.findByTestId('today-intent-escalation-candidates');
+    const hrefs=Array.from(box.querySelectorAll('a')).map(a=>a.getAttribute('href'));
+    expect(hrefs).toContain('/?workspaceRef='+REF_A+'#/intent?lang=en');
+    expect(hrefs).toContain('/?workspaceRef='+REF_B+'#/intent?lang=zh-CN');
+    expect(calls.filter(c=>c.url.startsWith('/api/intent?')).every(c=>[REF_A,REF_B].includes(addressedTo(c)) && c.method==='GET')).toBe(true);
   });
 
   it('the day\'s session keys name the workspace, so a record decided in one is not "handled" in the other', async () => {
@@ -315,6 +342,44 @@ describe('Today and the card in the all-hosts scope', () => {
     expect(JSON.parse(localStorage.getItem('pd.review.session') ?? 'null')).toMatchObject({
       queueIds: [`${REF_A}.a:${SAME_ID}`, `${REF_B}.a:${SAME_ID}`],
     });
+  });
+
+  it('an actual Companion click resolves to the target named before the hash, then mounts that Review card', async () => {
+    const beta = { ...BETA, bindingRevision: 'bind_' + 'b'.repeat(24) };
+    const alpha = { ...ALPHA, bindingRevision: 'bind_' + 'a'.repeat(24) };
+    const catalog = catalogOf([alpha,beta]);
+    const verifiedCatalog = { ...catalog, aggregationProtocolVersion:1, bindingRevision: 'bind_' + 'c'.repeat(24), targets: [alpha,beta].map(t => ({ ...t, ruleWorkspaceKey: 'a'.repeat(64) })) };
+    applyConsoleCatalog(catalog);
+    const base = 'http://127.0.0.1:3100';
+    const identity = { installationId: 'inst_' + 'c'.repeat(24), instanceId: 'test-console', scopeMode: 'aggregate',
+      aggregationProtocolVersion: 1, bindingRevision: verifiedCatalog.bindingRevision };
+    const launch = tryParseConsoleOpenOutput(JSON.stringify({ scopeMode:identity.scopeMode, installationId:identity.installationId, instanceId:identity.instanceId, status: 'reused', port: 3100, url: base, pageUrl: base + '/?lang=en' }))!;
+    const health = { success:true, data:{instance:identity} };
+    const targets = { success:true, data:verifiedCatalog };
+    const get: NoticeRead = async (url, headers) => {
+      if (url.endsWith('/api/health')) return {body:health};
+      if (url.endsWith('/api/console/targets')) return {body:targets};
+      return {ref:headers?.['x-pd-workspace-ref'],revision:headers?.['x-pd-binding-revision'],
+        body:{success:true,data:{total:1,stats:{pending:1},items:[{status:'pending',approvalId:SAME_ID}]}}};
+    };
+    const target = noticeTargets(launch,health,targets)?.find(t => t.ref === REF_B);
+    if (!target) throw new Error('unverified fixture');
+    const opened = await bindNoticePolling(launch,get,()=>true).open({target,kind:'approval',ids:[SAME_ID],count:1,countOnly:false});
+    if (!opened) throw new Error('notice refused');
+    const url = new URL(opened);
+    expect(url.searchParams.get('lang')).toBe('en');
+    const chosen = [alpha,beta].find(t => t.workspaceRef === url.searchParams.get('workspaceRef'));
+    if (!chosen) throw new Error('no target in deep link');
+    selectConsoleTarget(chosen);
+    installFetch(script([
+      {of:alpha,approvals:approvals([approvalGroup('pa',SAME_ID,'alpha wording')])},
+      {of:beta,approvals:approvals([approvalGroup('pb',SAME_ID,'beta wording')])},
+    ]));
+    render(createElement(MemoryRouter,{initialEntries:[url.hash.slice(1)]},createElement(Routes,null,
+      createElement(Route,{path:'/review/:id',element:createElement(ReviewPage,{})}))));
+    const card = await screen.findByTestId('review-card');
+    expect(card.getAttribute('data-review-id')).toBe(approvalRouteId(SAME_ID,stampOf(beta)));
+    expect(screen.getByTestId('review-source').textContent).toContain('beta');
   });
 
   it('approving the card of one workspace posts to that workspace — never to the one holding the same id', async () => {
