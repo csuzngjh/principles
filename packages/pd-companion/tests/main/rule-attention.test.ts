@@ -45,6 +45,12 @@ describe('Companion rule activity on the verified notification connection', () =
     expect(rulePopup([rule,rule],undefined,true)).toEqual({target:rule,options:{title:'PD 有待查看的规则提醒',body:'先调查影响 当前无法按批准的方式执行 · 2027-01-01T00:00:00.000Z · codex',silent:true}});
     expect(rulePopup([{...rule,kind:'blocked'}],true,true)?.options.body).toContain('首次拦截');
   });
+  it('uses the producer Unicode code-point title bound without losing other notices', () => {
+    const full = '🚀'.repeat(160);
+    const long = {...risk,eventId:'event-unicode',title:full};
+    expect(parseRuleAttention(snapshot([risk,long]),key)?.current.map(item=>item.title)).toEqual([risk.title,full]);
+    expect(parseRuleAttention(snapshot([risk,{...long,title:full+'🚀'}]),key)).toBeUndefined();
+  });
   it('does not retire a valid snapshot on cap, missing fields, cursor mismatch or conflicting identities', () => {
     const items = Array.from({length:500},(_,i)=>({...risk,eventId:'event-'+i}));
     expect(parseRuleAttention(snapshot(items),key)?.current).toHaveLength(500);
