@@ -1,7 +1,10 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
 import {
@@ -136,6 +139,15 @@ describe('readHostTargetTurnEvidence', () => {
       decidedVia: 'pd_codex_setup',
       disclosureVersion: 'test-v1',
     }).ok).toBe(true);
+
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    try {
+      applyTrajectorySchemaBase(db);
+    } finally {
+      db.close();
+    }
 
     const longText = 'A'.repeat(2500);
     const logicalKey = 'codex|sess_1|turn_1|user_turn';
