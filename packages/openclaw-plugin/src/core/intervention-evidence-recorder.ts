@@ -11,6 +11,7 @@ import {
   getInterventionEvidenceIngress,
   recordHostEnforcementEvidence,
   recordHostPromptDeliveryEvidence,
+  resolveHostEvidenceOccurredAt,
   type HostEvidenceAdapterProfile,
 } from '@principles/host-runtime';
 import type {
@@ -175,6 +176,8 @@ export interface SelfReportEvidenceInput {
  */
 export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
   const ingress = getInterventionEvidenceIngress();
+  const recordedAt = new Date().toISOString();
+  const occurredAt = resolveHostEvidenceOccurredAt(input.occurredAt, recordedAt);
   const activationRef = input.deliveryRefs?.activationRef ?? (input.activationId
     ? ingress.resolveActivationOccurrenceRef(input.workspaceDir, input.activationId)
     : null);
@@ -187,7 +190,7 @@ export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     },
     principleId: input.principleId,
-    ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
+    ...(occurredAt !== undefined ? { occurredAt } : {}),
     ...(input.activationId && !activationRef ? { activationId: input.activationId } : {}),
     ...(activationRef ? { activationRef } : {}),
     ...(input.deliveryRefs ? { contentRef: input.deliveryRefs.contentRef } : {}),
@@ -199,5 +202,6 @@ export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
     observations: [observation],
     warn: input.logger?.warn ? (msg) => input.logger?.warn?.(msg) : undefined,
     sourceKind: 'openclaw_application_ledger',
+    recordedAt,
   });
 }

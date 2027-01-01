@@ -118,10 +118,13 @@ export interface CodexDenyEvidenceInput {
  * encoded to the Codex stdout channel. The proof boundary is the encoded
  * permissionDecision — PD does not claim the host executed anything broader.
  */
+const CODEX_MISSING_TOOL_USE_ID_WARN =
+  '[PD:Evidence] codex deny chain skipped: no toolUseId — episode identity would lack a native event key';
+
 export function recordCodexDenyEvidence(input: CodexDenyEvidenceInput): void {
   if (!input.activationId || !input.principleId) return;
   if (!input.toolUseId) {
-    input.warn('[PD:Evidence] codex deny chain skipped: no toolUseId — episode identity would lack a native event key');
+    input.warn(CODEX_MISSING_TOOL_USE_ID_WARN);
     return;
   }
   if (!input.evidenceEnabled) return;
@@ -139,6 +142,6 @@ export function recordCodexDenyEvidence(input: CodexDenyEvidenceInput): void {
     resultSummary: 'deny encoded to Codex permission decision',
     observationSummary: `rule ${input.ruleId ?? 'unknown'} denied ${input.toolName}`,
     warn: input.warn,
-    missingToolCallIdWarn: '[PD:Evidence] codex deny chain skipped: no toolUseId — episode identity would lack a native event key',
+    missingToolCallIdWarn: CODEX_MISSING_TOOL_USE_ID_WARN,
   });
 }

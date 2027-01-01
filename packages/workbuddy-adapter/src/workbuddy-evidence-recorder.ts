@@ -112,10 +112,13 @@ export interface WorkbuddyDenyEvidenceInput {
  * permissionDecision (probe P02 verified the host honors it by blocking the
  * tool) — PD claims exactly that, nothing broader.
  */
+const WORKBUDDY_MISSING_TOOL_CALL_ID_WARN =
+  '[PD:Evidence] workbuddy deny chain skipped: no toolCallId — episode identity would lack a native event key';
+
 export function recordWorkbuddyDenyEvidence(input: WorkbuddyDenyEvidenceInput): void {
   if (!input.activationId || !input.principleId) return;
   if (!input.toolCallId) {
-    input.warn('[PD:Evidence] workbuddy deny chain skipped: no toolCallId — episode identity would lack a native event key');
+    input.warn(WORKBUDDY_MISSING_TOOL_CALL_ID_WARN);
     return;
   }
   if (!input.evidenceEnabled) return;
@@ -133,6 +136,6 @@ export function recordWorkbuddyDenyEvidence(input: WorkbuddyDenyEvidenceInput): 
     resultSummary: 'deny encoded to WorkBuddy permission decision (P02 verified blocking)',
     observationSummary: `rule ${input.ruleId ?? 'unknown'} denied ${input.toolName}`,
     warn: input.warn,
-    missingToolCallIdWarn: '[PD:Evidence] workbuddy deny chain skipped: no toolCallId — episode identity would lack a native event key',
+    missingToolCallIdWarn: WORKBUDDY_MISSING_TOOL_CALL_ID_WARN,
   });
 }
