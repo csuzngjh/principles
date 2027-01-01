@@ -1,6 +1,6 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import {
-  computeCandidateEvidenceFingerprint,
   createPainSignalBridge,
   createRuntimeStateHandle,
   PrincipleTreeLedgerAdapter,
@@ -20,6 +20,37 @@ export interface WaitingForEvidenceReconcileResult {
   readonly checked: number;
   readonly reopened: number;
   readonly expired: number;
+}
+
+function computeCandidateEvidenceFingerprint(input: {
+  readonly sourceTaskDiagnosticJson: string | null;
+  readonly sourceTaskStatus: string | null;
+  readonly resolvedPrincipleId: string | null;
+  readonly resolvedPrincipleEligible: boolean;
+}): string {
+  let evidencePayload: unknown = null;
+  if (typeof input.sourceTaskDiagnosticJson === 'string' && input.sourceTaskDiagnosticJson.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(input.sourceTaskDiagnosticJson);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        evidencePayload = {
+          evidence: Reflect.get(parsed, 'evidence') ?? null,
+          correctionEvidence: Reflect.get(parsed, 'correctionEvidence') ?? null,
+          decisionBoundaryAt: Reflect.get(parsed, 'decisionBoundaryAt') ?? null,
+        };
+      }
+    } catch {
+      evidencePayload = 'unreadable';
+    }
+  }
+  return createHash('sha256')
+    .update(JSON.stringify({
+      sourceTaskStatus: input.sourceTaskStatus,
+      evidencePayload,
+      resolvedPrincipleId: input.resolvedPrincipleId,
+      resolvedPrincipleEligible: input.resolvedPrincipleEligible,
+    }))
+    .digest('hex');
 }
 
 /**
@@ -82,8 +113,6 @@ export function reconcileWaitingForEvidenceCandidates(
     value !== null && typeof value === 'object' && !Array.isArray(value);
 
   for (const row of rows) {
-    const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-      v !== null && typeof v === 'object' && !Array.isArray(v);
     let doc: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(row.admission_json);

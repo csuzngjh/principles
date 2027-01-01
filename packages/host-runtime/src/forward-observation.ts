@@ -13,14 +13,17 @@ import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from './workspace-database.js';
 import {
-  closeObservationOpportunity,
   recordCoverageDiagnostic,
   recordObservationOpportunity,
   recordOpportunityGateDecision,
   markTurnCloseObserved,
   type PdGateAction,
 } from '@principles/core/runtime/forward-evidence';
-import { forwardObservationScopeAuthorized as coreForwardObservationScopeAuthorized, inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
+import {
+  forwardObservationCloseRuleApproved,
+  forwardObservationScopeAuthorized as coreForwardObservationScopeAuthorized,
+  inspectForwardObservationAuthorization,
+} from '@principles/core/runtime/forward-observation-scope';
 import { convergeTrajectorySchemaVersion, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
@@ -413,20 +416,46 @@ export function tryCloseObservationOpportunityWhenAuthorized(args: {
           ? 'openclaw_stop_candidate'
           : 'workbuddy_stop_exact';
 
-      if (args.hostKind === 'workbuddy' && typeof args.closeRuleId === 'string' && args.closeRuleId.trim().length > 0) {
-        for (const row of matchedRows) {
-          if (typeof row.native_tool_call_id === 'string' && row.native_tool_call_id.trim().length > 0) {
-            closeObservationOpportunity(database, {
-              hostKind: 'workbuddy',
-              sessionId: args.sessionId,
-              turnId,
-              nativeToolCallId: row.native_tool_call_id,
-              closeEvidenceKind,
-              workspaceDir: args.workspaceDir,
-              closeRuleId: args.closeRuleId,
-            });
-          }
-        }
+      if (
+        args.hostKind === 'workbuddy'
+        && typeof args.closeRuleId === 'string'
+        && args.closeRuleId.trim().length > 0
+        && forwardObservationCloseRuleApproved({
+          workspaceDir: args.workspaceDir,
+          ruleId: args.closeRuleId,
+          closeEvidenceKind,
+          hostKind: 'workbuddy',
+        })
+      ) {
+        const at = new Date().toISOString();
+        const sameSessionPainExists = database
+          .prepare('SELECT 1 AS ok FROM pain_events WHERE host_kind = ? AND session_id = ? LIMIT 1')
+          .get('workbuddy', args.sessionId) !== undefined;
+        database.prepare(`
+          UPDATE observation_opportunities SET
+            close_state = 'CLOSED',
+            close_evidence_kind = ?,
+            close_reason = ?,
+            closed_at = COALESCE(closed_at, ?),
+            behavior_classification = CASE
+              WHEN pain_state = 'none_observed' AND ? = 0 AND behavior_classification IN ('UNEVALUATED', 'NO_PAIN_SIGNAL') THEN 'NO_PAIN_SIGNAL'
+              ELSE behavior_classification END,
+            updated_at = ?
+          WHERE host_kind = 'workbuddy'
+            AND host_session_id = ?
+            AND turn_id = ?
+            AND identity_status = 'complete'
+            AND pain_state != 'ambiguous'
+            AND close_state != 'CLOSED'
+        `).run(
+          closeEvidenceKind,
+          `approved_close_rule:${args.closeRuleId}`,
+          at,
+          sameSessionPainExists ? 1 : 0,
+          at,
+          args.sessionId,
+          turnId,
+        );
       }
       markTurnCloseObserved(database, {
         hostKind: args.hostKind,
