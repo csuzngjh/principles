@@ -20,6 +20,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fetchRuleActivitySummary } from '../../api.js';
+import type { ConsoleTarget } from '../../utils/console-target.js';
 import { readScopeOf, useConsoleTargetState } from '../../utils/console-target-store.js';
 import { stampOfTarget, useTargetReads } from '../../utils/scope-read.js';
 import { SourceChip } from '../../components/scope/source-chip.js';
@@ -65,7 +66,7 @@ function verdictCountOf(entry: UiRuleActivityEntry): number {
 }
 
 /** The verdict body for one summary — shared by the single scope and each workspace row of an aggregate scope. */
-function RuleGlanceBody({ summary }: { readonly summary: UiRuleActivitySummary | null }) {
+function RuleGlanceBody({ summary, target = null }: { readonly summary: UiRuleActivitySummary | null; readonly target?: ConsoleTarget | null }) {
   const { t } = useTranslation();
   const kind = glanceKind(summary);
   const totals = summary === null ? null : glanceTotals(summary);
@@ -123,7 +124,9 @@ function RuleGlanceBody({ summary }: { readonly summary: UiRuleActivitySummary |
           <p className="space-x-4">
             {firstRestricted !== undefined && (
               <Link
-                to={`/activation?activationId=${encodeURIComponent(firstRestricted.activationId)}`}
+                to={target === null
+                  ? `/activation?activationId=${encodeURIComponent(firstRestricted.activationId)}`
+                  : `/activation?activationId=${encodeURIComponent(firstRestricted.activationId)}&workspaceRef=${encodeURIComponent(target.workspaceRef)}`}
                 className="inline-block text-gov underline underline-offset-4"
                 data-testid="rule-glance-review-enforcement"
               >
@@ -131,7 +134,13 @@ function RuleGlanceBody({ summary }: { readonly summary: UiRuleActivitySummary |
               </Link>
             )}
             {firstRestricted !== undefined && firstVerdicts > 0 && (
-              <Link to={RULE_OVERVIEW_PATH} className="inline-block text-gov underline underline-offset-4" data-testid="rule-glance-view-verdicts">
+              <Link
+                to={target === null
+                  ? RULE_OVERVIEW_PATH
+                  : `/activation?workspaceRef=${encodeURIComponent(target.workspaceRef)}#rule-overview`}
+                className="inline-block text-gov underline underline-offset-4"
+                data-testid="rule-glance-view-verdicts"
+              >
                 {t('pages.today.rules.viewVerdicts', { count: firstVerdicts })}
               </Link>
             )}
@@ -205,11 +214,13 @@ function ScopedRuleGlance() {
             {target !== null && <SourceChip source={stampOfTarget(target)} className="today-rule-glance-chip" />}
             <div className="today-rule-glance-body">
               {read.status === 'ok' && read.data !== null
-                ? <RuleGlanceBody summary={read.data} />
+                ? <RuleGlanceBody summary={read.data} target={target} />
                 : <p data-testid="rule-glance-workspace-unavailable">
-                  {read.error
-                    ? t('pages.today.rules.workspaceUnavailable', { reason: read.error })
-                    : t('pages.today.rules.unavailable')}
+                  {read.status === 'timeout'
+                    ? t('pages.today.rules.workspaceUnavailable', { reason: t('components.scope.reason.timeout') })
+                    : read.error
+                      ? t('pages.today.rules.workspaceUnavailable', { reason: read.error })
+                      : t('pages.today.rules.unavailable')}
                 </p>}
             </div>
           </div>

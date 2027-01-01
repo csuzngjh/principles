@@ -30,10 +30,11 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   const target = reflectionReviewTarget(verified.candidate.expectedReview);
   if (!target || !proposal) return null;
   if (isPurelyTechnical(proposal)) return { kind: 'technical' as const };
+  const workspace = item.source === null ? '' : `&workspaceRef=${encodeURIComponent(item.source.workspaceRef)}`;
   return {
     kind: 'ready' as const,
     host: episode.hostKind, date: new Date(original.occurredAt || episode.observedAt),
-    target: { to: target.to, state: { ...target.state, source: sourceKey(episode) } },
+    target: { to: `${target.to}${workspace}`, state: { ...target.state, source: sourceKey(episode) } },
     original,
     proposal,
   };
@@ -120,6 +121,7 @@ export function TodayReading({ item, source, onOpenOriginal, remainingAfter, lef
       {clauses.map((clause, index) => <span key={index} className="today-phrase">{clause}</span>)}
     </h2>
     <div className="today-byline">
+      {item.source !== null && <SourceChip source={item.source} />}
       <span className="today-byline-source">
         {t(original.ownerManual ? 'pages.today.bylineOwner' : 'pages.today.bylineRecord', { host: hostLabel })}
       </span>

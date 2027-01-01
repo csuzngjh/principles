@@ -120,6 +120,7 @@
   line-height: 1.42;
   letter-spacing: .01em;
   color: var(--color-ink);
+  white-space: pre-wrap;
   text-wrap: wrap;
 }
 .today-spread.today-folio .today-phrase {

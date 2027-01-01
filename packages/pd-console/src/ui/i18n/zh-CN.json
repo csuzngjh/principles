@@ -359,6 +359,7 @@
         "effectNone": "近 7 天没有规则执行记录",
         "effectPartiallyUnread": "（另有 {{count}} 条规则的记录暂时读不到）",
         "checking": "正在读取…",
+        "attentionStatus": "需要关注",
         "unavailable": "暂时读不到",
         "unavailableReason": "暂时读不到：{{reason}}",
         "notRead": "没读到（{{reason}}）",

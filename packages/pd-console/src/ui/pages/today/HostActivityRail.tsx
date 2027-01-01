@@ -147,6 +147,7 @@ function HostActivityLetters({ scope, catalog }: { readonly scope: ActiveScope; 
         workspaceFailed = true;
         parts.push(t("pages.today.rail.unavailable"));
       } else {
+        if (metric.status === "unavailable") workspaceFailed = true;
         parts.push(`${t("pages.today.rail.interactionLabel")}${interactionLine(metric, t)}`);
         if (metric.status === "known" && ((metric.value ?? 0) > 0 || (metric.knownLowerBound ?? 0) > 0)) hasActivity = true;
       }
@@ -170,6 +171,9 @@ function HostActivityLetters({ scope, catalog }: { readonly scope: ActiveScope; 
       if (ruleRead === undefined || ruleRead.status !== "ok" || ruleRead.data === null) {
         workspaceFailed = true;
       } else {
+        if (ruleRead.data.entries.some((entry) => entry.activity.status === "unavailable")) {
+          workspaceFailed = true;
+        }
         const checked = ruleRead.data.entries.reduce((sum, entry) => sum + (entry.activity.status === "ok" ? entry.activity.checkedCount : 0), 0);
         if (checked > 0) hasActivity = true;
       }
@@ -215,6 +219,9 @@ function HostActivityLetters({ scope, catalog }: { readonly scope: ActiveScope; 
                   onClick={() => setExpandedKey(isOpen ? null : host)}
                 >
                   <span className={`today-host-dot today-host-dot--${summary.tone}`} aria-hidden="true" />
+                  {summary.tone === "attention" && (
+                    <span className="sr-only">{t("pages.today.rail.attentionStatus", { defaultValue: "Needs attention" })}</span>
+                  )}
                   <span className="today-host-summary-copy">
                     <span className="today-host-summary-name">{t(`components.consoleTarget.hosts.${host}`, { defaultValue: host })}</span>
                     <span className="today-host-summary-brief">{summary.brief}</span>

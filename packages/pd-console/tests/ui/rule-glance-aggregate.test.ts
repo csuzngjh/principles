@@ -159,8 +159,9 @@ describe('RuleGlance in the aggregate scope', () => {
 
     // A restriction in the second workspace is still surfaced with its links.
     expect(screen.getByTestId('rule-glance-restricted').textContent).toContain('1 条规则的执行方式无法按批准的方式生效。');
-    expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe('/activation?activationId=act-d01');
+    expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe(`/activation?activationId=act-d01&workspaceRef=${encodeURIComponent(REF_B)}`);
     expect(screen.getByTestId('rule-glance-view-verdicts').textContent).toBe('查看这 59 次判断');
+    expect(screen.getByTestId('rule-glance-view-verdicts').getAttribute('href')).toBe(`/activation?workspaceRef=${encodeURIComponent(REF_B)}#rule-overview`);
     expect(screen.getByTestId('rule-glance-link').getAttribute('href')).toBe('/activation#rule-overview');
   });
 

@@ -359,6 +359,7 @@
         "effectNone": "no rule activity in the last 7 days",
         "effectPartiallyUnread": "(records of {{count}} other rules are not readable right now)",
         "checking": "Reading…",
+        "attentionStatus": "Needs attention",
         "unavailable": "not readable right now",
         "unavailableReason": "not readable right now: {{reason}}",
         "notRead": "not read ({{reason}})",
