@@ -47,7 +47,7 @@ import { DefaultRecoverySweep } from './lifecycle/recovery-sweep.js';
 import { SqliteCommitStore } from './commit/sqlite-commit-store.js';
 import { SqliteCandidateStore } from './candidate/sqlite-candidate-store.js';
 import { SqliteReconciliationCursorStore } from './reconciliation-cursor-store.js';
-import { reopenDiagnosticianFamilyInConnection, recoverFailedDiagnosticianFamilyInConnection, inspectFailedDiagnosisRecoveryPlanInConnection, type FailedDiagnosisRecoveryPlan } from './task/sqlite-family-reopen.js';
+import { reconcileDiagnosisEvidenceInConnection, reopenDiagnosticianFamilyInConnection, recoverFailedDiagnosticianFamilyInConnection, inspectFailedDiagnosisRecoveryPlanInConnection, type FailedDiagnosisRecoveryPlan } from './task/sqlite-family-reopen.js';
 import type { FailedTaskRecoveryResult } from '../recovery-sweep-service.js';
 import { SqliteArtifactStore } from './artifact/sqlite-artifact-store.js';
 import { SqlitePIArtifactStore } from './artifact/sqlite-pi-artifact-store.js';
@@ -953,6 +953,11 @@ export class RuntimeStateManager {
   > {
     this.assertInitialized();
     return this._candidateStore.completeOwnerDecision(candidateId, decisionId, input);
+  }
+
+  reconcileDiagnosisEvidence(input: Parameters<typeof reconcileDiagnosisEvidenceInConnection>[1]): boolean {
+    this.assertInitialized();
+    return reconcileDiagnosisEvidenceInConnection(this._connection, input);
   }
 
   async reopenDiagnosticianFamilyAtomic(input: {

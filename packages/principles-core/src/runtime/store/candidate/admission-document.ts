@@ -100,6 +100,8 @@ export interface AdmissionProcessingRecord {
   blockedReason?: string;
   /** Durable SHA-256 fingerprint of source task evidence + ledger eligibility when waiting_for_evidence. */
   lastObservedEvidenceFingerprint?: string;
+  observedSourceDigests?: string[];
+  deferredAt?: string;
   /** Fingerprint for which this candidate was already reopened (at-most-once per fingerprint). */
   reopenedForFingerprint?: string;
 }
@@ -301,6 +303,15 @@ export function parseAdmissionDocument(raw: unknown): ParseAdmissionDocumentResu
       || !VALID_ADMISSION_PROCESSING_STATES.has((processing as Record<string, unknown>).state as string))) {
     return { ok: false, document: null, reason: 'admission_json_processing_invalid' };
   }
+  if (processing && typeof processing === 'object') {
+    const deferred: unknown = Reflect.get(processing, 'deferredAt');
+    const digests: unknown = Reflect.get(processing, 'observedSourceDigests');
+    if ((deferred !== undefined && (typeof deferred !== 'string' || !Number.isFinite(Date.parse(deferred))))
+      || (digests !== undefined && (!Array.isArray(digests)
+        || digests.some(v => typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v))))) {
+      return { ok: false, document: null, reason: 'admission_json_processing_invalid' };
+    }
+  }
   // Phase 7.2 P1-01 — ownerDecisions is optional (older documents predate it)
   // but, when present, every record must carry the typed lifecycle minimum;
   // a malformed decision history fails the WHOLE document (rc-3 fail-closed:
@@ -374,6 +385,24 @@ export function serializeAdmissionDocument(document: CandidateAdmissionDocument)
 
 export function fingerprintMaterial(parts: readonly string[]): string {
   return createHash('sha256').update(parts.join('\u0000')).digest('hex');
+}
+
+// Only new source identities justify another model run. Reordering, removal,
+// edits to notes and ledger availability changes are not new observations.
+export function diagnosisSourceDigests(json: string | null | undefined): string[] {
+  if (!json) return [];
+  const doc: unknown = JSON.parse(json);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('invalid_diagnosis_source');
+  const evidence: unknown = Reflect.get(doc, 'evidence');
+  if (evidence == null) return [];
+  if (!Array.isArray(evidence)) throw new Error('invalid_diagnosis_evidence');
+  const ids = new Set<string>();
+  for (const item of evidence) {
+    const ref: unknown = item && typeof item === 'object' ? Reflect.get(item, 'sourceRef') : undefined;
+    if (typeof ref !== 'string' || !ref.trim()) throw new Error('invalid_diagnosis_source_ref');
+    ids.add(fingerprintMaterial([ref.trim()]));
+  }
+  return [...ids].sort();
 }
 
 export function fingerprintStatement(statementText: string): string {

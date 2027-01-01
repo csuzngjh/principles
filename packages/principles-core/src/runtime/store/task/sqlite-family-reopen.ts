@@ -148,6 +148,48 @@ export function reopenDiagnosticianFamilyInConnection(
   return { reopened, leased };
 }
 
+// The evidence scan races ordinary Pain recovery and the diagnostic Worker.
+// Only the latest successful round may spend new evidence. Reopening and
+// recording its receipt must succeed together, including across split stages.
+export function reconcileDiagnosisEvidenceInConnection(connection: SqliteConnection, input: {
+  candidateId: string;
+  parentTaskId: string;
+  painId: string;
+  sourceJson: string | null;
+  admissionJson: string;
+  nextJson: string;
+  changed: boolean;
+}): boolean {
+  const db = connection.getDb();
+  return db.transaction(() => {
+    const eligible = db.prepare(`
+      SELECT 1 FROM principle_candidates c
+      JOIN tasks t ON t.task_id = c.task_id
+      JOIN tasks parent ON parent.task_id = ?
+      WHERE c.candidate_id = ? AND c.status = 'pending' AND c.admission_json = ?
+        AND (t.task_id = parent.task_id OR
+          (t.task_kind IN ('diag_router','diag_distiller','diag_rootcause') AND t.input_ref = parent.task_id))
+        AND parent.task_kind = 'diagnostician' AND parent.status = 'succeeded'
+        AND parent.input_ref = ? AND parent.diagnostic_json IS ?
+        AND c.source_run_id = (SELECT run_id FROM runs WHERE task_id = t.task_id
+          AND execution_status = 'succeeded' ORDER BY started_at DESC, rowid DESC LIMIT 1)
+    `).get(input.parentTaskId, input.candidateId, input.admissionJson, input.painId, input.sourceJson);
+    if (!eligible) return false;
+    if (input.changed) {
+      const result = reopenDiagnosticianFamilyInConnection(connection, {
+        parentTaskId: input.parentTaskId,
+        stageTaskIds: ['diag_rootcause', 'diag_distiller', 'diag_router'].map(stage => `${stage}-${input.parentTaskId}`),
+        parentPatch: {},
+      });
+      if (!result.reopened) return false;
+    }
+    const receipt = db.prepare('UPDATE principle_candidates SET admission_json = ? WHERE candidate_id = ? AND admission_json = ?')
+      .run(input.nextJson, input.candidateId, input.admissionJson);
+    if (receipt.changes !== 1) throw new Error('evidence_recovery_receipt_conflict');
+    return input.changed;
+  }).immediate();
+}
+
 /**
  * ONE patch builder for the failed→pending reset — the legacy batch path and
  * the strict single-task path share this so the mutation content has exactly

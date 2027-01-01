@@ -581,6 +581,7 @@ export {
   pendingOwnerDecision,
   appliedOwnerDecision,
   computeCandidateEvidenceFingerprint,
+  diagnosisSourceDigests,
   fingerprintMaterial as fingerprintAdmissionMaterial,
   fingerprintStatement,
 } from './store/candidate/admission-document.js';

@@ -463,14 +463,15 @@ export function classifyCandidateAdmissionDisposition(input: {
   const revision = evalRec?.materialFingerprint ?? evalRec?.evaluationId ?? 'none';
 
   if (state === 'awaiting_owner' && blockedReason === 'reuse_pending_owner') {
+    const deferred = typeof processing?.deferredAt === 'string' && Number.isFinite(Date.parse(processing.deferredAt));
     return {
       subject: `candidate/${input.candidateId}`,
       subjectKind: 'candidate',
       ...(input.hostKind ? { hostKind: input.hostKind } : {}),
       stage: 'candidate_reuse',
       capability: input.recommendationKind === 'rule' ? 'code_tool_hook' : 'text_principle',
-      disposition: 'requires_owner',
-      reasonCode: 'reuse_pending_owner',
+      disposition: deferred ? 'wait_for_change' : 'requires_owner',
+      reasonCode: deferred ? 'reuse_deferred' : 'reuse_pending_owner',
       rawReason: blockedReason,
       missingFacts: ['owner_reuse_or_create_decision'],
       allowedNext: ['approve_reuse', 'approve_create'],
@@ -478,8 +479,8 @@ export function classifyCandidateAdmissionDisposition(input: {
       stopWhen: 'owner_decision_recorded',
       evidenceRevision: revision,
       checkedAt: input.checkedAt,
-      nextAction: '请在复用现有原则与新建原则之间做出选择。',
-      ownerAction: {
+      nextAction: deferred ? '已暂缓，可在工作台的暂缓列表中继续处理。' : '请在复用现有原则与新建原则之间做出选择。',
+      ownerAction: deferred ? null : {
         actionId: 'decide_reuse_or_create',
         label: '决定复用或新建',
         surface: 'candidate_reuse',

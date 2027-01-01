@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createRuntimeStateHandle,
   getDefaultPdConfig,
+  pickDiagnosticianCandidate,
   SqliteContextAssembler,
   SqliteHistoryQuery,
 } from '@principles/core/runtime';
@@ -17,7 +18,8 @@ import {
 } from '@principles/core/runtime/forward-evidence';
 import { addPrincipleToLedger, type LedgerPrinciple } from '@principles/core/principle-tree-ledger';
 import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
-import { reconcileWaitingForEvidenceCandidates } from '../src/diagnosis-post-processing.js';
+import { loadPdConfigForPlugin } from '../src/pd-config.js';
+import { runSucceededDiagnosisPostProcessing, reconcileWaitingForEvidenceCandidates } from '../src/diagnosis-post-processing.js';
 import { admitOwnerApprovedInboxCandidate } from '../src/pain-inbox.js';
 import { ensureGovernanceSchema, recordConversationIngestionConsent } from '../src/index.js';
 import { ensureGovernanceAdmissionSchema } from '../src/governance-admission-storage.js';
@@ -273,11 +275,42 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
         }),
         nowIso,
       );
+      db.prepare(`INSERT INTO tasks (task_id, task_kind, status, input_ref, attempt_count, max_attempts, created_at, updated_at, lease_owner, lease_expires_at)
+        VALUES ('diag_router-t-old','diag_router','leased','t-old',1,3,?,?,'active-worker','2099-01-01T00:00:00Z')`).run(oldIso, oldIso);
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir, handle).reopened).toBe(0);
+      db.exec("UPDATE tasks SET status='succeeded',lease_owner=NULL,lease_expires_at=NULL WHERE task_id='diag_router-t-old'");
+      db.exec(`CREATE TRIGGER reject_round BEFORE UPDATE OF status ON tasks
+        WHEN NEW.task_kind='diagnostician' BEGIN SELECT RAISE(ABORT,'test interrupted queue'); END`);
+      expect(() => reconcileWaitingForEvidenceCandidates(workspaceDir, handle)).toThrow('test interrupted queue');
+      const events: string[] = [];
+      await runSucceededDiagnosisPostProcessing({
+        workspaceDir, owner: 'recovery-test', effectiveConfig: loadPdConfigForPlugin(workspaceDir).effective,
+        sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+        emitEvent: (name, detail) => { if (name === 'POST_PROCESSING') events.push(detail); },
+      });
+      expect(events).toContainEqual(expect.stringContaining('evidence_reconciliation_failed'));
+      expect(await handle.stateManager.getTask('t-old')).toMatchObject({ status: 'succeeded' });
+      db.exec('DROP TRIGGER reject_round');
       const r2 = reconcileWaitingForEvidenceCandidates(workspaceDir, handle, Date.parse('2027-01-01T12:05:00.000Z'));
       expect(r2.reopened).toBe(1);
       const agedAfter2 = JSON.parse((db.prepare(`SELECT admission_json FROM principle_candidates WHERE candidate_id='c-aged'`).get() as { admission_json: string }).admission_json);
-      expect(agedAfter2.processing.state).toBe('not_started');
+      expect(agedAfter2.processing.state).toBe('waiting_for_evidence');
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir, handle).reopened).toBe(0);
+      const queued = db.prepare("SELECT input_ref, diagnostic_json FROM tasks WHERE task_kind='diagnostician' AND status='pending'").all();
+      expect(queued).toEqual([{ input_ref: 'p-old', diagnostic_json: expect.stringContaining('tool_call:99') }]);
 
+      expect(await handle.stateManager.getTask('diag_router-t-old')).toMatchObject({ status: 'pending' });
+      expect(await pickDiagnosticianCandidate(handle.stateManager, 10, nowIso)).toMatchObject({
+        inputRef: 'p-old', taskKind: 'diagnostician', status: 'pending',
+      });
+      db.exec("UPDATE tasks SET status='succeeded' WHERE task_id='t-old'");
+      // Removing or reordering references and changing notes cannot spend another diagnosis.
+      for (const refs of [['tool_call:99'], ['tool_call:99', 'ev-1']]) {
+        db.prepare("UPDATE tasks SET diagnostic_json = ? WHERE task_id='t-old'").run(JSON.stringify({
+          sourcePainId: 'p-old', evidence: refs.map(sourceRef => ({ sourceRef, note: 'edited' })),
+        }));
+        expect(reconcileWaitingForEvidenceCandidates(workspaceDir, handle).reopened).toBe(0);
+      }
       // Owner-decided candidate stayed untouched
       const ownerAfter = JSON.parse((db.prepare(`SELECT admission_json FROM principle_candidates WHERE candidate_id='c-owner-decided'`).get() as { admission_json: string }).admission_json);
       expect(ownerAfter.processing.state).toBe('waiting_for_evidence');

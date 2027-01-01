@@ -23,6 +23,7 @@ import {
   pendingOwnerDecision,
   type AdmissionEvaluationRecord,
   computeCandidateEvidenceFingerprint,
+  diagnosisSourceDigests,
   isAdmissionProcessingRetryDeferred,
   type AdmissionProcessingRecord,
 } from './store/candidate/admission-document.js';
@@ -1127,12 +1128,11 @@ export class PainSignalBridge {
           // SPEC-PD-EVIDENCE-RECOVERY-001 FR-02: mechanical evidence shortages
           // enter `waiting_for_evidence` (not `awaiting_owner`) so they do not
           // spam Owner review and can be woken cleanly when new evidence arrives.
-          // Low-confidence (`confidence_below_threshold`) cannot be fixed by
-          // mechanical in-place re-evaluation without a controlled new diagnosis
-          // round, so it stays out of mechanical `waiting_for_evidence`.
+          const lowConfidence = admission.admission.reason.startsWith('confidence_below_threshold');
+          let observedSourceDigests: string[] | undefined;
           const isMechanicalEvidenceWait = admission.admission.decision === 'needs_evidence'
             && (
-              admission.admission.reason.startsWith('claim_evidence_insufficient')
+              lowConfidence || admission.admission.reason.startsWith('claim_evidence_insufficient')
               || admission.admission.reason.startsWith('input_evidence_empty')
               || admission.admission.reason.startsWith('evidence_array_empty')
             );
@@ -1162,6 +1162,7 @@ export class PainSignalBridge {
                   : false;
               }
             }
+            if (lowConfidence) observedSourceDigests = diagnosisSourceDigests(sourceTask?.diagnosticJson);
             baselineFp = computeCandidateEvidenceFingerprint({
               sourceTaskDiagnosticJson: sourceTask?.diagnosticJson ?? null,
               sourceTaskStatus: sourceTask?.status ?? null,
@@ -1173,6 +1174,7 @@ export class PainSignalBridge {
             state: isMechanicalEvidenceWait ? 'waiting_for_evidence' : 'awaiting_owner',
             attempts: 0,
             blockedReason: `${admission.admission.decision}:${admission.admission.reason}`,
+            ...(observedSourceDigests ? { observedSourceDigests } : {}),
             ...(baselineFp !== undefined ? { lastObservedEvidenceFingerprint: baselineFp } : {}),
             ...(prevProcessing?.reopenedForFingerprint !== undefined
               ? { reopenedForFingerprint: prevProcessing.reopenedForFingerprint }

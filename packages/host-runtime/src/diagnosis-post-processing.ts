@@ -1,6 +1,8 @@
 import path from 'node:path';
 import {
   computeCandidateEvidenceFingerprint,
+  diagnosisSourceDigests,
+  fingerprintAdmissionMaterial,
   createPainSignalBridge,
   createRuntimeStateHandle,
   PrincipleTreeLedgerAdapter,
@@ -45,6 +47,8 @@ export function reconcileWaitingForEvidenceCandidates(
   const cursor = cursors.get(WAITING_FOR_EVIDENCE_CURSOR_SCOPE);
   const rows = db.prepare(`
     SELECT c.candidate_id, c.task_id, c.recommendation_kind, c.admission_json, c.created_at,
+           COALESCE(parent_t.task_id, t.task_id) AS diagnosis_id,
+           COALESCE(parent_t.input_ref, t.input_ref) AS pain_id,
            CASE WHEN parent_t.task_id IS NOT NULL THEN parent_t.status ELSE t.status END AS source_task_status,
            CASE WHEN parent_t.task_id IS NOT NULL THEN parent_t.diagnostic_json ELSE t.diagnostic_json END AS source_task_diagnostic_json
     FROM principle_candidates c
@@ -65,6 +69,8 @@ export function reconcileWaitingForEvidenceCandidates(
     recommendation_kind: string;
     admission_json: string;
     created_at: string;
+    diagnosis_id: string | null;
+    pain_id: string | null;
     source_task_status: string | null;
     source_task_diagnostic_json: string | null;
   }[];
@@ -81,54 +87,119 @@ export function reconcileWaitingForEvidenceCandidates(
   const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value);
 
+  const failures: unknown[] = [];
   for (const row of rows) {
-    let doc: Record<string, unknown>;
     try {
-      const parsed: unknown = JSON.parse(row.admission_json);
-      if (!isPlainRecord(parsed)) continue;
-      doc = parsed;
-    } catch {
-      continue;
-    }
+      const doc: unknown = JSON.parse(row.admission_json);
+      if (!isPlainRecord(doc)) throw new Error('invalid_admission_document');
 
-    // Never bypass or override an existing Owner decision.
-    const existingOwnerDecisions = doc.ownerDecisions;
-    if (Array.isArray(existingOwnerDecisions) && existingOwnerDecisions.length > 0) {
-      continue;
-    }
-
-    const { processing } = doc;
-    if (!isPlainRecord(processing)) continue;
-    const blockedReason = typeof processing.blockedReason === 'string' ? processing.blockedReason : '';
-
-    let resolvedPrincipleId: string | null = null;
-    let resolvedPrincipleEligible = false;
-    if (ledgerAvailable) {
-      const resolved = ledger.resolveCandidatePrincipleIdentity(row.candidate_id, row.recommendation_kind);
-      if (resolved.status === 'resolved') {
-        resolvedPrincipleId = resolved.principleId;
-        resolvedPrincipleEligible = ledger.getCanonicalPrincipleEligibility(resolved.principleId).eligible;
+      // Never bypass or override an existing Owner decision.
+      const existingOwnerDecisions = doc.ownerDecisions;
+      if (existingOwnerDecisions !== undefined && (!Array.isArray(existingOwnerDecisions) || existingOwnerDecisions.length > 0)) {
+        continue;
       }
-    }
 
-    const currentFingerprint = computeCandidateEvidenceFingerprint({
-      sourceTaskDiagnosticJson: row.source_task_diagnostic_json,
-      sourceTaskStatus: row.source_task_status,
-      resolvedPrincipleId,
-      resolvedPrincipleEligible,
-    });
-    const lastObservedFp = typeof processing.lastObservedEvidenceFingerprint === 'string'
-      ? processing.lastObservedEvidenceFingerprint
-      : undefined;
-    const reopenedForFp = typeof processing.reopenedForFingerprint === 'string'
-      ? processing.reopenedForFingerprint
-      : undefined;
+      const { processing } = doc;
+      if (!isPlainRecord(processing)) continue;
+      const blockedReason = typeof processing.blockedReason === 'string' ? processing.blockedReason : '';
 
-    // Already re-evaluated for this exact fingerprint -> zero work.
-    if (reopenedForFp === currentFingerprint) continue;
+      // A frozen diagnosis cannot gain confidence by retrying intake.
+      // Reopen its existing family so all stages recompute under the usual gates.
+      if (blockedReason.startsWith('needs_evidence:confidence_below_threshold')) {
+        if (!row.diagnosis_id || !row.pain_id || row.source_task_status !== 'succeeded') continue;
+        const refs = diagnosisSourceDigests(row.source_task_diagnostic_json);
+        const previous: unknown = processing.observedSourceDigests;
+        if (previous !== undefined && (!Array.isArray(previous) || previous.some(v => typeof v !== 'string'))) {
+          throw new Error('invalid_observed_source_digests');
+        }
+        const seen = new Set<string>(Array.isArray(previous) ? previous : []);
+        const changed = previous !== undefined && refs.some(ref => !seen.has(ref));
+        if (previous !== undefined && !changed) continue;
+        const round = fingerprintAdmissionMaterial([row.pain_id, ...refs]);
+        const next = JSON.stringify({ ...doc, processing: {
+          ...processing, observedSourceDigests: [...new Set([...seen, ...refs])],
+          ...(changed ? { reopenedForFingerprint: round } : {}),
+        } });
+        const queued = handle.stateManager.reconcileDiagnosisEvidence({
+          candidateId: row.candidate_id,
+          parentTaskId: row.diagnosis_id,
+          painId: row.pain_id,
+          sourceJson: row.source_task_diagnostic_json,
+          admissionJson: row.admission_json,
+          nextJson: next,
+          changed,
+        });
+        if (queued) reopened += 1;
+        continue;
+      }
 
-    // Case 1: Prompt target principle identity resolved & eligible -> reopen once for this fingerprint.
-    if (blockedReason === 'prompt_target_principle_missing' && resolvedPrincipleEligible) {
+      let resolvedPrincipleId: string | null = null;
+      let resolvedPrincipleEligible = false;
+      if (ledgerAvailable) {
+        const resolved = ledger.resolveCandidatePrincipleIdentity(row.candidate_id, row.recommendation_kind);
+        if (resolved.status === 'resolved') {
+          resolvedPrincipleId = resolved.principleId;
+          resolvedPrincipleEligible = ledger.getCanonicalPrincipleEligibility(resolved.principleId).eligible;
+        }
+      }
+
+      const currentFingerprint = computeCandidateEvidenceFingerprint({
+        sourceTaskDiagnosticJson: row.source_task_diagnostic_json,
+        sourceTaskStatus: row.source_task_status,
+        resolvedPrincipleId,
+        resolvedPrincipleEligible,
+      });
+      const lastObservedFp = typeof processing.lastObservedEvidenceFingerprint === 'string'
+        ? processing.lastObservedEvidenceFingerprint
+        : undefined;
+      const reopenedForFp = typeof processing.reopenedForFingerprint === 'string'
+        ? processing.reopenedForFingerprint
+        : undefined;
+
+      // Already re-evaluated for this exact fingerprint -> zero work.
+      if (reopenedForFp === currentFingerprint) continue;
+
+      // Case 1: Prompt target principle identity resolved & eligible -> reopen once for this fingerprint.
+      if (blockedReason === 'prompt_target_principle_missing' && resolvedPrincipleEligible) {
+        const nextProcessing: Record<string, unknown> = {
+          ...processing,
+          state: 'not_started',
+          lastObservedEvidenceFingerprint: currentFingerprint,
+          reopenedForFingerprint: currentFingerprint,
+        };
+        delete nextProcessing.blockedReason;
+        const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
+        const info = db.prepare(`
+          UPDATE principle_candidates
+          SET admission_json = ?
+          WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
+        `).run(nextJson, row.candidate_id, row.admission_json);
+        if (info.changes === 1) reopened += 1;
+        continue;
+      }
+
+      // Case 2: Stamp the baseline on first observation. A missing principle
+      // can only be reopened by the eligibility gate above, regardless of
+      // unrelated evidence changes.
+      if (lastObservedFp === undefined
+        || (blockedReason === 'prompt_target_principle_missing' && lastObservedFp !== currentFingerprint)) {
+        const nextProcessing: Record<string, unknown> = {
+          ...processing,
+          lastObservedEvidenceFingerprint: currentFingerprint,
+        };
+        const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
+        db.prepare(`
+          UPDATE principle_candidates
+          SET admission_json = ?
+          WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
+        `).run(nextJson, row.candidate_id, row.admission_json);
+        continue;
+      }
+
+      // Case 3: Material fingerprint unchanged -> zero writes, zero LLM calls.
+      if (lastObservedFp === currentFingerprint) continue;
+
+      // Case 4: Real material changed since last observation -> reopen AT MOST ONCE for this fingerprint.
       const nextProcessing: Record<string, unknown> = {
         ...processing,
         state: 'not_started',
@@ -143,45 +214,10 @@ export function reconcileWaitingForEvidenceCandidates(
         WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
       `).run(nextJson, row.candidate_id, row.admission_json);
       if (info.changes === 1) reopened += 1;
-      continue;
+    } catch (err) {
+      // A corrupt row cannot starve the rest of this page or the next one.
+      failures.push(err);
     }
-
-    // Case 2: Stamp the baseline on first observation. A missing principle
-    // can only be reopened by the eligibility gate above, regardless of
-    // unrelated evidence changes.
-    if (lastObservedFp === undefined
-      || (blockedReason === 'prompt_target_principle_missing' && lastObservedFp !== currentFingerprint)) {
-      const nextProcessing: Record<string, unknown> = {
-        ...processing,
-        lastObservedEvidenceFingerprint: currentFingerprint,
-      };
-      const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
-      db.prepare(`
-        UPDATE principle_candidates
-        SET admission_json = ?
-        WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
-      `).run(nextJson, row.candidate_id, row.admission_json);
-      continue;
-    }
-
-    // Case 3: Material fingerprint unchanged -> zero writes, zero LLM calls.
-    if (lastObservedFp === currentFingerprint) continue;
-
-    // Case 4: Real material changed since last observation -> reopen AT MOST ONCE for this fingerprint.
-    const nextProcessing: Record<string, unknown> = {
-      ...processing,
-      state: 'not_started',
-      lastObservedEvidenceFingerprint: currentFingerprint,
-      reopenedForFingerprint: currentFingerprint,
-    };
-    delete nextProcessing.blockedReason;
-    const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
-    const info = db.prepare(`
-      UPDATE principle_candidates
-      SET admission_json = ?
-      WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
-    `).run(nextJson, row.candidate_id, row.admission_json);
-    if (info.changes === 1) reopened += 1;
   }
 
   if (rows.length < WAITING_FOR_EVIDENCE_BATCH) {
@@ -192,6 +228,7 @@ export function reconcileWaitingForEvidenceCandidates(
       cursors.set(WAITING_FOR_EVIDENCE_CURSOR_SCOPE, { lastUpdatedAt: '', lastTaskId: last.candidate_id });
     }
   }
+  if (failures.length > 0) throw failures[0];
   return { checked: rows.length, reopened, expired: 0 };
 }
 
@@ -232,9 +269,16 @@ export async function runSucceededDiagnosisPostProcessing(
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
   try {
     try {
-      reconcileWaitingForEvidenceCandidates(workspaceDir, handle);
-    } catch {
-      // Non-fatal: waiting_for_evidence reconcile retries next cycle.
+      const scan = reconcileWaitingForEvidenceCandidates(workspaceDir, handle);
+      if (scan.reopened > 0) emitEvent('POST_PROCESSING', JSON.stringify({ phase: 'evidence_recovery', ...scan }));
+    } catch (error) {
+      const detail = JSON.stringify({
+        phase: 'evidence_recovery', reason: 'evidence_reconciliation_failed',
+        errorKind: error instanceof Error ? error.name : 'unknown',
+        nextAction: 'retry_next_worker_cycle',
+      });
+      try { emitEvent('POST_PROCESSING', detail); }
+      catch { reportCriticalTelemetryFailure(options, detail); }
     }
     const { eligible, corrupt, pausedAutomatic = [] } = await handle.stateManager.listDiagnosisPostProcessingBacklog({
       limit: BACKLOG_REPORT_LIMIT,

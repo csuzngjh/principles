@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
@@ -37,6 +37,10 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
     : dispositionParam;
 
   const [items, setItems] = useState<readonly CandidateReuseQueueItemData[]>([]);
+  const [deferred, setDeferred] = useState(false);
+  const [activeTotal, setActiveTotal] = useState(0);
+  const [deferredTotal, setDeferredTotal] = useState(0);
+  const requestId = useRef(0);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -47,14 +51,18 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const load = useCallback(async (offset = 0, append = false) => {
+    const id = ++requestId.current;
     if (append) setLoadingMore(true);
     else setLoading(true);
     try {
-      const res = await fetchCandidateReuseQueue({ offset });
+      const res = await fetchCandidateReuseQueue({ offset, deferred, target: targetCandidateId });
+      if (requestId.current !== id) return;
       if (res.success) {
         const page = res.data;
         setLoadError(null);
         setUnavailable(page.unavailable);
+        setActiveTotal(page.activeTotal);
+        setDeferredTotal(page.deferredTotal);
         setTotal(page.total);
         setHasMore(page.hasMore);
         setItems((prev) => (append ? [...prev, ...page.items] : page.items));
@@ -71,25 +79,33 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
         setLoadError(res.error || '复用待办队列读取失败，请重试。');
       }
     } catch (err: unknown) {
+      if (requestId.current !== id) return;
       setLoadError(err instanceof Error ? err.message : '复用待办队列读取失败，请重试。');
     } finally {
-      if (append) setLoadingMore(false);
-      else setLoading(false);
+      if (requestId.current === id) {
+        setLoadingMore(false);
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [deferred, targetCandidateId]);
+
+  useEffect(() => {
+    setDeferred(false);
+  }, [targetCandidateId]);
 
   useEffect(() => {
     void load(0, false);
+    return () => { requestId.current += 1; };
   }, [load]);
 
   useEffect(() => {
     onStateChange?.({
-      count: total,
+      count: activeTotal,
       loading,
       error: loadError,
       unavailableCount: unavailable.length,
     });
-  }, [total, loading, loadError, unavailable.length, onStateChange]);
+  }, [activeTotal, loading, loadError, unavailable.length, onStateChange]);
 
   useEffect(() => {
     if (!targetCandidateId || loading) return;
@@ -99,8 +115,14 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
     }
   }, [targetCandidateId, loading, items.length]);
 
+  useEffect(() => {
+    if (loading || loadingMore || busyKey || !items.some(item => item.recommendedAction === 'unavailable')) return;
+    const timer = window.setTimeout(() => { void load(); }, 60000);
+    return () => window.clearTimeout(timer);
+  }, [items, loading, loadingMore, busyKey, load]);
+
   if (loading) return null;
-  if (items.length === 0 && loadError === null && unavailable.length === 0) return null;
+  if (!deferred && deferredTotal === 0 && items.length === 0 && loadError === null && unavailable.length === 0) return null;
 
   async function submit(item: CandidateReuseQueueItemData, action: 'reuse' | 'create' | 'defer') {
     const selectedPrincipleId = selectedByCandidate[item.candidateId] ?? item.matches[0]?.principleId;
@@ -123,7 +145,7 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
           ? '已合并到所选原则。'
           : action === 'create'
             ? '已创建为新原则并进入后续流程。'
-            : '已暂缓处理，保留在待办列表中。',
+            : '已移入暂缓列表，可随时继续处理。',
       );
       await load();
       onChanged?.();
@@ -140,11 +162,15 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
     >
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="text-reading font-medium text-ink">
-          原则合并与新建决定（{total > items.length ? `${items.length}/${total}` : items.length}）
+          {deferred ? '已暂缓的建议' : '原则合并与新建决定'}（{total > items.length ? `${items.length}/${total}` : items.length}）
         </h2>
-        <span className="text-caption text-ink-3">
-          仅展示真正需要你判断“复用还是新建”的建议；系统等待中的记录不会打扰你。
-        </span>
+        {(deferred || deferredTotal > 0) && (
+          <button type="button" disabled={busyKey !== null || loadingMore}
+            className="text-caption font-medium text-gov hover:underline"
+            onClick={() => setDeferred(!deferred)}>
+            {deferred ? `返回待办（${activeTotal}）` : `查看已暂缓（${deferredTotal}）`}
+          </button>
+        )}
       </div>
 
       {loadError !== null && (
@@ -205,7 +231,7 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
 
             <div className="rounded-[4px] border border-line bg-surface-2 px-3 py-2 text-caption text-ink-2">
               <span className="font-medium text-ink">
-                系统建议：{item.recommendedAction === 'reuse' ? '复用已有原则' : '新建为独立原则'}
+                {item.recommendedAction === 'unavailable' ? '暂时无法比较' : item.recommendedAction === 'reuse' ? '建议复用已有原则' : '建议新建为独立原则'}
               </span>
               <span className="ml-2">{item.recommendationRationale}</span>
             </div>
@@ -259,20 +285,20 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
               )}
               <button
                 type="button"
-                disabled={locked || busyKey !== null}
+                disabled={locked || busyKey !== null || item.recommendedAction === 'unavailable'}
                 onClick={() => void submit(item, 'create')}
                 className="rounded-[4px] border border-line bg-surface px-3 py-1.5 text-caption font-medium text-ink hover:border-gov disabled:opacity-50"
               >
                 {busyKey === `${item.candidateId}:create` ? '处理中…' : '新建为独立原则'}
               </button>
-              <button
+              {!deferred && <button
                 type="button"
-                disabled={busyKey !== null}
+                disabled={locked || busyKey !== null}
                 onClick={() => void submit(item, 'defer')}
                 className="rounded-[4px] border border-line bg-transparent px-3 py-1.5 text-caption text-ink-3 hover:text-ink disabled:opacity-50"
               >
                 {busyKey === `${item.candidateId}:defer` ? '处理中…' : '暂缓处理'}
-              </button>
+              </button>}
             </div>
           </article>
         );

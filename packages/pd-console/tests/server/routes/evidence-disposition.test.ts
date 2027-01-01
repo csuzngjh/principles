@@ -3,7 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as runtime from '@principles/core/runtime';
 import { createRuntimeStateHandle } from '@principles/core/runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { handleEvidenceDispositionRoute } from '../../../src/server/routes/evidence-disposition.js';
@@ -177,6 +178,30 @@ describe('Console /api/governance/evidence-disposition & reuse-queue operation l
     expect(reuseItem.impacts.create).toBeTruthy();
     expect(reuseItem.impacts.defer).toBeTruthy();
 
+    const failedComparison = createMockRes();
+    const shortlist = vi.spyOn(runtime, 'buildReuseShortlist').mockImplementationOnce(() => {
+      throw new Error('comparison read interrupted');
+    });
+    try {
+      await handleEvidenceDispositionRoute(
+        createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue?limit=1'),
+        failedComparison.res, { workspaceDir, subPath: '/reuse-queue' },
+      );
+      expect(failedComparison.read().json.data?.items).toEqual([
+        expect.objectContaining({ recommendedAction: 'unavailable', matches: [] }),
+      ]);
+    } finally {
+      shortlist.mockRestore();
+    }
+
+    const target = items[1]!.candidateId;
+    const linked = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue?limit=1&target=' + target),
+      linked.res, { workspaceDir, subPath: '/reuse-queue' },
+    );
+    expect(linked.read().json.data?.items).toEqual([expect.objectContaining({ candidateId: target })]);
+
     // 3. POST /reuse-queue/c-reuse-1/decide (defer)
     const deferRes = createMockRes();
     await handleEvidenceDispositionRoute(
@@ -188,6 +213,21 @@ describe('Console /api/governance/evidence-disposition & reuse-queue operation l
     expect(deferOut.statusCode).toBe(200);
     expect(deferOut.json.success).toBe(true);
     expect(deferOut.json.data?.status).toBe('deferred');
+
+    for (const [query, expected] of [['', 'c-create-1'], ['?deferred=1', 'c-reuse-1']]) {
+      const queue = createMockRes();
+      await handleEvidenceDispositionRoute(
+        createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue' + query),
+        queue.res, { workspaceDir, subPath: '/reuse-queue' },
+      );
+      expect(queue.read().json.data?.items).toEqual([expect.objectContaining({ candidateId: expected })]);
+    }
+    const attention = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('GET', '/api/governance/evidence-disposition?surface=companion'),
+      attention.res, { workspaceDir, subPath: '' },
+    );
+    expect(attention.read().json.data?.attention).toHaveLength(1);
 
     // 4. POST /reuse-queue/c-reuse-1/decide (reuse onto existing principle)
     const reuseRes = createMockRes();

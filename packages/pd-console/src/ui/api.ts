@@ -173,7 +173,7 @@ export interface CandidateReuseQueueItemData {
   readonly description: string;
   readonly createdAt: string;
   readonly deferredAt: string | null;
-  readonly recommendedAction: 'reuse' | 'create';
+  readonly recommendedAction: 'reuse' | 'create' | 'unavailable';
   readonly recommendationRationale: string;
   readonly matches: readonly CandidateReuseMatchData[];
   readonly impacts: {
@@ -192,6 +192,8 @@ export interface CandidateReuseQueueResponseData {
   readonly checkedAt: string;
   readonly items: readonly CandidateReuseQueueItemData[];
   readonly total: number;
+  readonly activeTotal: number;
+  readonly deferredTotal: number;
   readonly offset: number;
   readonly limit: number;
   readonly hasMore: boolean;
@@ -221,7 +223,7 @@ function parseCandidateReuseQueueItem(raw: unknown): CandidateReuseQueueItemData
     || typeof raw.description !== 'string'
     || typeof raw.createdAt !== 'string'
     || (raw.deferredAt !== null && typeof raw.deferredAt !== 'string')
-    || (raw.recommendedAction !== 'reuse' && raw.recommendedAction !== 'create')
+    || (raw.recommendedAction !== 'reuse' && raw.recommendedAction !== 'create' && raw.recommendedAction !== 'unavailable')
     || typeof raw.recommendationRationale !== 'string'
     || !Array.isArray(raw.matches)
     || !isPlainRecord(raw.impacts)
@@ -252,6 +254,9 @@ function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseD
   if (!isPlainRecord(raw) || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.items)) {
     throw new Error('Invalid candidate reuse queue response');
   }
+  if (typeof raw.activeTotal !== 'number' || typeof raw.deferredTotal !== 'number'
+    || !Number.isSafeInteger(raw.activeTotal) || !Number.isSafeInteger(raw.deferredTotal)
+    || raw.activeTotal < 0 || raw.deferredTotal < 0) throw new Error('Invalid reuse queue counts');
   const items = raw.items.map(parseCandidateReuseQueueItem);
   const unavailable: CandidateReuseQueueUnavailableEntry[] = [];
   if (Array.isArray(raw.unavailable)) {
@@ -264,6 +269,7 @@ function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseD
   return {
     checkedAt: raw.checkedAt,
     items,
+    activeTotal: raw.activeTotal, deferredTotal: raw.deferredTotal,
     total: typeof raw.total === 'number' ? raw.total : items.length,
     offset: typeof raw.offset === 'number' ? raw.offset : 0,
     limit: typeof raw.limit === 'number' ? raw.limit : 50,
@@ -273,10 +279,14 @@ function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseD
 }
 
 export function fetchCandidateReuseQueue(options?: {
+  deferred?: boolean;
+  target?: string;
   offset?: number;
   limit?: number;
 }): Promise<ApiResponse<CandidateReuseQueueResponseData>> {
   const params = new URLSearchParams();
+  if (options?.deferred) params.set('deferred', '1');
+  if (options?.target) params.set('target', options.target);
   if (options?.offset !== undefined && options.offset > 0) params.set('offset', String(options.offset));
   if (options?.limit !== undefined && options.limit > 0) params.set('limit', String(options.limit));
   const qs = params.toString();

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { PainSignalBridge } from '../../pain-signal-bridge.js';
 import type { RuntimeStateManager, CandidateRecord } from '../../store/runtime-state-manager.js';
 import type { CandidateIntakeService } from '../../candidate-intake-service.js';
@@ -156,6 +156,7 @@ describe('PainSignalBridge admission gate integration', () => {
       output: makeLowConfidenceOutput(),
     });
 
+    const updates = vi.spyOn(deps.stateManager, 'updateAdmissionProcessing');
     const bridge = new PainSignalBridge({
       stateManager: deps.stateManager,
       runner: deps.runner,
@@ -177,6 +178,9 @@ describe('PainSignalBridge admission gate integration', () => {
     expect(result.admissionResults).toBeDefined();
     const admitted = result.admissionResults?.filter((a) => a.admission.decision === 'admitted') ?? [];
     expect(admitted).toHaveLength(0);
+    expect(updates).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      state: 'waiting_for_evidence', blockedReason: expect.stringContaining('confidence_below_threshold'),
+    }));
   });
 
   it('admitted diagnosis creates expected candidate/ledger evidence', async () => {

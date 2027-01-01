@@ -58,7 +58,7 @@ export interface CandidateReuseQueueItem {
   readonly description: string;
   readonly createdAt: string;
   readonly deferredAt: string | null;
-  readonly recommendedAction: 'reuse' | 'create';
+  readonly recommendedAction: 'reuse' | 'create' | 'unavailable';
   readonly recommendationRationale: string;
   readonly matches: readonly CandidateReuseMatchView[];
   readonly impacts: {
@@ -105,10 +105,20 @@ async function handleReuseQueueList(
     includeRecoveryPreview: false,
     busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
   });
+  const deferred = urlObj.searchParams.get('deferred') === '1';
+  const target = urlObj.searchParams.get('target');
+  const activeTotal = report.items.filter(item => item.reasonCode === 'reuse_pending_owner').length;
+  const deferredTotal = report.items.filter(item => item.reasonCode === 'reuse_deferred').length;
   const allReuseSubjects = report.items
-    .filter((item) => item.disposition === 'requires_owner' && item.reasonCode === 'reuse_pending_owner')
+    .filter(item => item.reasonCode === (deferred ? 'reuse_deferred' : 'reuse_pending_owner'))
     .map((item) => item.subject.startsWith('candidate/') ? item.subject.slice('candidate/'.length) : '')
     .filter((id) => id.length > 0);
+  // Keep the same ordering across subsequent pages of a notification link.
+  const index = target ? allReuseSubjects.indexOf(target) : -1;
+  if (index > 0 && target) {
+    allReuseSubjects.splice(index, 1);
+    allReuseSubjects.unshift(target);
+  }
   const total = allReuseSubjects.length;
   const reuseSubjects = allReuseSubjects.slice(offset, offset + limit);
   const hasMore = offset + reuseSubjects.length < total;
@@ -117,7 +127,7 @@ async function handleReuseQueueList(
     sendSuccess(res, {
       checkedAt: report.checkedAt,
       items: [],
-      total,
+      total, activeTotal, deferredTotal,
       offset,
       limit,
       hasMore,
@@ -143,7 +153,7 @@ async function handleReuseQueueList(
       const deferredAt = readDeferredAt(rawRow?.admission_json ?? null);
 
       const matches: CandidateReuseMatchView[] = [];
-      let recommendedAction: 'reuse' | 'create' = 'create';
+      let recommendedAction: 'reuse' | 'create' | 'unavailable' = 'create';
       let recommendationRationale = '暂无高匹配已有原则，建议新建为独立原则以便后续独立评估与生效。';
 
       try {
@@ -178,7 +188,9 @@ async function handleReuseQueueList(
             : `系统检测到与已有原则存在重合（匹配度 ${Math.round(top.score * 100)}%），建议复用以持续强化同一原则。`;
         }
       } catch {
-        // Keep honest fallback rationale when proposal review cannot compute matches.
+        matches.length = 0;
+        recommendedAction = 'unavailable';
+        recommendationRationale = '暂时无法比较已有原则，已保留这条建议，稍后会自动重试。';
       }
 
       items.push({
@@ -201,7 +213,7 @@ async function handleReuseQueueList(
     sendSuccess(res, {
       checkedAt: report.checkedAt,
       items,
-      total,
+      total, activeTotal, deferredTotal,
       offset,
       limit,
       hasMore,
@@ -284,6 +296,10 @@ async function handleReuseQueueDecide(
       }
       if (!isRecord(doc) || !isRecord(doc.processing)) {
         sendError(res, 409, 'admission_corrupt', 'Candidate admission processing state is missing.');
+        return;
+      }
+      if (doc.processing.state !== 'awaiting_owner' || doc.processing.blockedReason !== 'reuse_pending_owner') {
+        sendError(res, 409, 'candidate_not_awaiting_reuse', '该建议已不需要复用决定。');
         return;
       }
       const nowIso = new Date().toISOString();
