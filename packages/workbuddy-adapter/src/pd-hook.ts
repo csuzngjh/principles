@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, SqliteConnection } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -638,6 +638,8 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     }
     const hostVersionValue = typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'version') : undefined;
     const hostVersion = typeof hostVersionValue === 'string' && hostVersionValue.trim().length > 0 ? hostVersionValue : null;
+    const baseEmitter = workbuddyEventEmitter(stateDir, evidenceContext, () => adaptiveTurnFact);
+    let pendingIntentEvent: Parameters<HostEventEmitter['recordRuntimeActivationsInjected']>[0] | undefined;
     const result: HostEventResult = await createProductionHostRuntime({
       ...(adaptive?.ok ? { adaptiveGapProvider: adaptive.provider } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
@@ -650,7 +652,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         modelConfigDigest: environmentFactDigestOrNull(event.context.modelContext),
         featureFlagsDigest: environmentFactDigestOrNull(flags),
       },
-      events: workbuddyEventEmitter(stateDir, evidenceContext, () => adaptiveTurnFact),
+      events: { ...baseEmitter, recordRuntimeActivationsInjected(data) { pendingIntentEvent = data; } },
       // SPEC-RULECODE-HOST-PROMOTION-001 C: the V2 rule context provider over
       // WorkBuddy's own observable trajectory (same-session tool_calls rows
       // the shared afterToolCall path records). No designGate fact is
@@ -935,6 +937,12 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
         receiptDiagnostics.push(diagnostic('degraded', `pain_receipt_fallback_failed:${errorMessage(error)}`, 'The hook decision is unaffected; identity recovery for this call did not complete and is not retried automatically — the submission stays legally unbound.'));
       }
     }
+    const finalOutput = receiptOutput(encoded);
+    if (pendingIntentEvent) {
+      const output = finalOutput;
+      try { baseEmitter.recordRuntimeActivationsInjected(finalizeIntentDeliveryEvent(pendingIntentEvent, output?.hookSpecificOutput?.additionalContext)); }
+      catch (error) { evidenceDiagnostics.push(diagnostic('degraded','intent_delivery_record_failed', errorMessage(error))); }
+    }
     const stderr = [
       ...annotateContextWarnings(result.warnings ?? []).slice(0, 16).map((warning) => diagnostic('degraded', warning, 'Inspect the PD governance workspace state and retry; the hook stayed permissive (allow+warnings is degraded health, not fail-closed).')),
       ...evaluationDiagnostics,
@@ -943,7 +951,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       ...toolSemanticsDiagnostics,
       ...receiptDiagnostics,
     ];
-    return { stdout: receiptOutput(encoded), exitCode: 0, stderr: [...stderr, ...(ownerReceipt === undefined ? [] : [ownerReceipt])] };
+    return { stdout: finalOutput, exitCode: 0, stderr: [...stderr, ...(ownerReceipt === undefined ? [] : [ownerReceipt])] };
   } catch (error) {
     const reason = error instanceof WorkBuddyEncoderError ? error.reason : `runtime_failed:${errorMessage(error)}`;
     const nextAction = error instanceof WorkBuddyEncoderError ? error.nextAction : 'Inspect the PD governance workspace state and retry.';

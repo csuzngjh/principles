@@ -3,6 +3,7 @@
  *
  */
 import { useCallback, useEffect, useState } from 'react';
+import { targetAddress } from '../../utils/console-target.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
@@ -452,7 +453,7 @@ function TodaySpread({ result, retry, retrying }: {
           <section className="today-colophon-intent" data-testid="today-intent-escalation-candidates">
             <ul className="today-intent-list">
               {result.rulehostEscalationCandidates?.map((candidate) => (
-                <li key={candidate.sectionKey} className="today-intent-item">
+                <li key={(candidate.source?.workspaceRef ?? '') + candidate.lang + candidate.sectionKey} className="today-intent-item">
                   <span className="today-intent-dot" aria-hidden="true" />
                   <span>
                     {t('pages.today.intentEscalation.item', {
@@ -460,9 +461,12 @@ function TodaySpread({ result, retry, retrying }: {
                       count: candidate.driftedCount,
                     })}
                   </span>
-                  <Link to="/intent" className="today-text-link">
-                    {t('pages.today.intentEscalation.action')}
-                  </Link>
+                  <a
+                    href={candidate.source ? targetAddress(window.location.pathname, `#/intent?lang=${candidate.lang}`, candidate.source.workspaceRef) : `#/intent?lang=${candidate.lang}`}
+                    className="today-text-link"
+                  >
+                    {candidate.source?.workspaceName ?? ''} {candidate.lang} {t('pages.today.intentEscalation.action')}
+                  </a>
                 </li>
               ))}
             </ul>

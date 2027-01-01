@@ -1,3 +1,4 @@
+import { ruleAttentionWorkspaceKey } from './rule-attention-workspace-key.js';
 /**
  * RulePolicy Console model — Owner-facing activation/session governance reads
  * and writes. All mutations require the authenticated configured Owner actor
@@ -1661,7 +1662,7 @@ export class RulePolicyConsoleModel {
       items.sort((a, b) => a.eventId.localeCompare(b.eventId));
       if (unavailable.length > 0) complete = false;
       return {
-        ...(complete ? { attention: { workspaceKey: hash(path.resolve(this.workspaceDir)), cursor: hash(JSON.stringify(items)), items } } : {}),
+        ...(complete ? { attention: { workspaceKey: ruleAttentionWorkspaceKey(this.workspaceDir), cursor: hash(JSON.stringify(items)), items } } : {}),
         operationCount: operations.size,
         generatedAt,
         windowDays: ACTIVITY_WINDOW_DAYS,

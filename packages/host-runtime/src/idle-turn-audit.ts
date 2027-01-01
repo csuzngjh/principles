@@ -230,6 +230,7 @@ export interface SessionInjectionEvent {
   readonly intentInjected?: boolean;
   readonly intentDocHash?: string;
   readonly intentSectionCount?: number;
+  readonly intentDelivery?: { lang: 'zh-CN' | 'en'; blockDigest: string; completeSections: readonly string[]; final: boolean };
 }
 
 export interface SessionInjectionContext {
@@ -278,6 +279,8 @@ export interface IdleAuditIntentVerdictFinding {
   readonly sectionKeys: readonly (keyof IntentDocSections)[];
   readonly reasonCode?: string;
   readonly intentDocHash: string;
+  /** Native output/audit intersection; not proof of model receipt. */
+  readonly coverage?: { lang: 'zh-CN' | 'en'; eventId: string; runId: string; sectionKeys: readonly (keyof IntentDocSections)[] };
 }
 
 export interface IdleAuditIntentPreferenceCandidate {
@@ -390,7 +393,8 @@ const IDLE_AUDIT_SCHEMA_STATEMENTS: readonly string[] = [
     section_keys_json TEXT NOT NULL,
     reason_code TEXT,
     display_window_truncated INTEGER NOT NULL DEFAULT 0,
-    audited_at TEXT NOT NULL
+    audited_at TEXT NOT NULL,
+    coverage_json TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_idle_audit_intent_verdicts_audited_at
     ON idle_audit_intent_verdicts (audited_at)`,
@@ -417,6 +421,12 @@ function tableExists(db: Database.Database, name: string): boolean {
 export function ensureIdleAuditSchema(db: Database.Database): void {
   for (const stmt of IDLE_AUDIT_SCHEMA_STATEMENTS) {
     db.exec(stmt);
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('idle_audit_intent_verdicts') WHERE name='coverage_json'").get()) {
+    try { db.exec('ALTER TABLE idle_audit_intent_verdicts ADD COLUMN coverage_json TEXT'); }
+    catch (error) {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('idle_audit_intent_verdicts') WHERE name='coverage_json'").get()) throw error;
+    }
   }
   ensureIntentProposalSchema(db);
 }
@@ -643,7 +653,14 @@ export function readSessionInjectionEvents(params: {
           ? data.intentSectionCount
           : undefined;
 
+      const rawDelivery = data.intentDelivery;
+      const intentDelivery: SessionInjectionEvent['intentDelivery'] = isRecord(rawDelivery) && (rawDelivery.lang === 'zh-CN' || rawDelivery.lang === 'en')
+        && typeof rawDelivery.blockDigest === 'string' && /^[a-f0-9]{64}$/.test(rawDelivery.blockDigest)
+        && isStringArray(rawDelivery.completeSections) && typeof rawDelivery.final === 'boolean'
+        ? { lang: rawDelivery.lang, blockDigest: rawDelivery.blockDigest, completeSections: rawDelivery.completeSections, final: rawDelivery.final }
+        : undefined;
       events.push({
+        ...(intentDelivery !== undefined ? { intentDelivery } : {}),
         principleIds: principleIds ?? [],
         activationIds: activationIds ?? [],
         artifactIds: artifactIds ?? [],
@@ -1534,8 +1551,8 @@ async function runSingleIdleTurnAuditStep(
                section_keys_json,
                reason_code,
                display_window_truncated,
-               audited_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               audited_at, coverage_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             idempotencyKey,
@@ -1547,6 +1564,7 @@ async function runSingleIdleTurnAuditStep(
             safeReason,
             displayWindowTruncated ? 1 : 0,
             nowIso,
+            iv.coverage === undefined ? null : JSON.stringify(iv.coverage),
           );
       }
       if (finding.intentPreferenceCandidate !== undefined) {
