@@ -35,7 +35,11 @@ export function transportAvailability(message: string, status?: unknown): Profil
   if (observed === 429) return providerQuotaRefusal(message) ? undefined : 'rate_limit';
   if (observed >= 500 && observed <= 599) return 'provider_unavailable';
   if (Number.isFinite(observed)) return undefined; // auth, billing, malformed input, etc.
-  if (/^(?:Connection error\.?|fetch failed|Failed to fetch|Network request failed|Provider finish_reason: network_error)$/i.test(message.trim()) ||
+  // Node/Undici may append the known socket-closure cause to the SDK's
+  // connection-error envelope. Accept this observed full shape, not arbitrary
+  // mentions of UND_ERR_SOCKET within model text or provider responses.
+  if (/^Connection error\.: other side closed \(UND_ERR_SOCKET\)$/i.test(message.trim()) ||
+      /^(?:Connection error\.?|fetch failed|Failed to fetch|Network request failed|Provider finish_reason: network_error)$/i.test(message.trim()) ||
       /^(?:connect |getaddrinfo )?(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT)\b/.test(message.trim())) return 'network_unavailable';
   return undefined;
 }

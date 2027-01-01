@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:http';
 
 // Only the SDK transport seam is scripted. The actual Pi adapter, model
 // profile router, structured-output ladder, deadlines and registry all run.
@@ -28,7 +29,7 @@ vi.mock('@earendil-works/pi-ai/compat', async importActual => {
 });
 import { registerFauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/compat';
 import { PiAiRuntimeAdapter, type OutputPathStrategy } from '../../adapter/pi-ai-runtime-adapter.js';
-import type { ProfileFailoverEvent } from '../../adapter/profile-failover.js';
+import { transportAvailability, type ProfileFailoverEvent } from '../../adapter/profile-failover.js';
 
 const primary = { runtimeProfileId: 'primary', provider: 'faux', model: 'local', apiKeyEnv: 'PD_SDK_THROW_PRIMARY' };
 const backup = { runtimeProfileId: 'backup', provider: 'faux', model: 'backup', apiKeyEnv: 'PD_SDK_THROW_BACKUP' };
@@ -38,6 +39,47 @@ const input = {
   outputSchemaRef: 'signal-classification-output',
 };
 const verdict = { is_feedback: true, type: 'correction', confidence: 0.95, reason: 'synthetic correction' };
+
+// Actual Node22 CI diagnostic from #3414's synthetic socket smoke.
+const undiciSocketClosed = 'Connection error.: other side closed (UND_ERR_SOCKET)';
+
+async function socketEndpoint(disconnect: boolean) {
+  let requests = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      requests += 1;
+      if (disconnect) {
+        req.socket.destroy();
+        return;
+      }
+      const base = { id: 'synthetic', object: 'chat.completion.chunk', created: 1, model: 'pd-test-model' };
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({
+        ...base, choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(verdict) }, finish_reason: null }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('loopback server did not bind');
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests: () => requests,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.closeAllConnections?.();
+      server.close(error => error ? reject(error) : resolve());
+    }),
+  };
+}
 
 describe('configured profile failover for thrown SDK transport exceptions', () => {
   let registration: ReturnType<typeof registerFauxProvider>;
@@ -97,6 +139,84 @@ describe('configured profile failover for thrown SDK transport exceptions', () =
       expect(sdk.calls).toEqual(['local', 'backup', 'local']);
     },
   );
+
+  it('recognizes the exact observed Undici socket-closure AssistantMessage and calls the authorized backup', async () => {
+    registration.setResponses([
+      { ...fauxAssistantMessage(''), content: [], stopReason: 'error', errorMessage: undiciSocketClosed },
+      fauxAssistantMessage(JSON.stringify(verdict)),
+    ]);
+    const runtime = adapter('json_mode_first');
+    const handle = await runtime.startRun(input);
+    expect((await runtime.fetchOutput(handle.runId))?.payload).toEqual(verdict);
+    expect(sdk.calls).toEqual(['local', 'backup']);
+    expect(events.map(event => [event.profileId, event.status, event.reason])).toEqual([
+      ['primary', 'unavailable', 'network_unavailable'],
+      ['backup', 'selected', undefined],
+    ]);
+  });
+
+  it('routes an actual disconnected Node loopback socket to a separate authorized healthy endpoint', async () => {
+    const disconnected = await socketEndpoint(true);
+    const healthy = await socketEndpoint(false);
+    try {
+      const runtime = new PiAiRuntimeAdapter({
+        ...primary, workspace: root, provider: 'pd-loopback-provider', model: 'pd-test-model',
+        baseUrl: disconnected.baseUrl,
+        fallbackProfiles: [{
+          ...backup, provider: 'pd-loopback-provider', model: 'pd-test-model', baseUrl: healthy.baseUrl,
+        }],
+        maxRetries: 0, maxRepairAttempts: 0, outputPathStrategy: 'json_mode_first',
+        onProfileFailover: event => events.push(event),
+      });
+      const handle = await runtime.startRun(input);
+      expect((await runtime.fetchOutput(handle.runId))?.payload).toEqual(verdict);
+      expect(disconnected.requests()).toBeGreaterThan(0);
+      expect(healthy.requests()).toBe(1);
+      expect(events.map(event => [event.profileId, event.status, event.reason])).toEqual([
+        ['primary', 'unavailable', 'network_unavailable'],
+        ['backup', 'selected', undefined],
+      ]);
+    } finally {
+      await Promise.all([disconnected.close(), healthy.close()]);
+    }
+  });
+
+  it('does not interpret incidental or status-bearing socket-like text as a new network outage', () => {
+    expect(transportAvailability(undiciSocketClosed)).toBe('network_unavailable');
+    expect(transportAvailability(`model mentioned ${undiciSocketClosed}`)).toBeUndefined();
+    expect(transportAvailability(`${undiciSocketClosed} in output`)).toBeUndefined();
+    expect(transportAvailability('Connection error.: other side closed (UND_ERR_OTHER)')).toBeUndefined();
+    expect(transportAvailability('Connection error.: different failure (UND_ERR_SOCKET)')).toBeUndefined();
+    expect(transportAvailability(undiciSocketClosed, 401)).toBeUndefined();
+    expect(transportAvailability(`${undiciSocketClosed} insufficient balance`, 429)).toBeUndefined();
+    expect(transportAvailability(undiciSocketClosed, 429)).toBe('rate_limit'); // existing status policy
+  });
+
+  it.each([
+    { message: `provider body mentions ${undiciSocketClosed}`, category: 'execution_failed' },
+    { message: `401: ${undiciSocketClosed}`, category: 'input_invalid' },
+    { message: `429 insufficient balance: ${undiciSocketClosed}`, category: 'input_invalid' },
+  ])('does not treat a resolved nonavailability AssistantMessage as a socket outage: $message', async ({ message, category }) => {
+    registration.setResponses([
+      { ...fauxAssistantMessage(''), content: [], stopReason: 'error', errorMessage: message },
+      fauxAssistantMessage(JSON.stringify(verdict)),
+    ]);
+    await expect(adapter('free_form_only').startRun(input)).rejects.toMatchObject({ category });
+    expect(sdk.calls).toEqual(['local']);
+    expect(events).toEqual([]);
+  });
+
+  it('does not route away after a real partial response even with the exact socket-closure message', async () => {
+    registration.setResponses([
+      { ...fauxAssistantMessage('partial model output'), stopReason: 'error', errorMessage: undiciSocketClosed },
+      fauxAssistantMessage(JSON.stringify(verdict)),
+    ]);
+    await expect(adapter('free_form_only').startRun(input)).rejects.toMatchObject({
+      details: { modelResponseObserved: true },
+    });
+    expect(sdk.calls).toEqual(['local']);
+    expect(events).toEqual([]);
+  });
 
   it('preserves the structured error when both configured routes really fail before output', async () => {
     sdk.errors.push(new Error('Connection error.'), Object.assign(new Error('404 model not found'), { status: 404 }));
