@@ -22,7 +22,12 @@
  */
 
 import * as path from 'path';
-import { RuntimeStateManager, ownerRetryNeedsHumanReviewTask } from '@principles/core/runtime';
+import {
+  RuntimeStateManager,
+  ownerRetryNeedsHumanReviewTask,
+  isScribeSystemWaitTask,
+  isOwnerActionableNeedsHumanReviewTask,
+} from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 
 export interface InternalizationRetryOptions {
@@ -95,6 +100,30 @@ export async function handleRuntimeInternalizationRetry(opts: InternalizationRet
     }
 
     if (!opts.confirm) {
+      if (isScribeSystemWaitTask(task.taskKind, task.diagnosticJson ?? null)) {
+        const out: InternalizationRetryOutput = {
+          status: 'skipped',
+          taskId: opts.taskId,
+          taskKind: task.taskKind,
+          previousStatus: task.status,
+          reason: 'scribe_system_wait_not_retryable',
+          nextAction: 'This Scribe task is waiting on system evidence/source-rule verification, not a manual retry. Inspect via: pd runtime disposition --json',
+        };
+        emit(out, opts.json);
+        return;
+      }
+      if (isOwnerActionableNeedsHumanReviewTask({ taskKind: task.taskKind, diagnosticJson: task.diagnosticJson ?? null })) {
+        const out: InternalizationRetryOutput = {
+          status: 'skipped',
+          taskId: opts.taskId,
+          taskKind: task.taskKind,
+          previousStatus: task.status,
+          reason: 'owner_decision_required_not_retryable',
+          nextAction: 'Use the Owner decision surface (Console Focus / pd runtime internalization evidence) instead of manual retry.',
+        };
+        emit(out, opts.json);
+        return;
+      }
       const out: InternalizationRetryOutput = {
         status: 'dry_run',
         taskId: opts.taskId,

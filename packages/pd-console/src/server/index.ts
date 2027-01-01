@@ -52,6 +52,7 @@ import { handleReceiptsRoute, disposeReceiptsModels } from './routes/receipts.js
 import { handleApprovalsGroupedRoute, disposeApprovalsGroupedModels } from './routes/approvals-grouped.js';
 import { handleGovernanceRoute, handleGovernanceExperienceRoute, resolveOwnerConfigSnapshot, disposeGovernanceModels } from './routes/governance.js';
 import { handleOwnerDecisionsRoute } from './routes/owner-decisions.js';
+import { handleEvidenceDispositionRoute } from './routes/evidence-disposition.js';
 import { handleRuleCandidateBindingsRoute } from './routes/rule-candidate-bindings.js';
 import { handleEvidenceOutcomesRoute } from './routes/evidence-outcomes.js';
 import { handleDesignGateRoute } from './routes/design-gate.js';
@@ -962,6 +963,11 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
           ownerIdentity: ownerId !== null && credentialId !== null
             ? { ownerId, credentialId } : null,
         }))(req, res);
+        return;
+      }
+
+      if (routePath === '/api/governance/evidence-disposition') {
+        handleEvidenceDispositionRoute(req, res, { workspaceDir });
         return;
       }
 

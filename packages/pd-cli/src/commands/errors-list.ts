@@ -371,9 +371,11 @@ export async function handleErrorsList(opts: ErrorsListOptions): Promise<void> {
     if (warning) {
       result.workerStatusWarning = warning;
     }
-    // cli-6-output-next-action: include nextAction only when there are no errors.
+    // cli-6-output-next-action: never claim overall pipeline health from
+    // failed/NHR rows alone — pending tasks may be blocked on failed upstream
+    // dependencies or candidates may be waiting on evidence.
     if (total === 0) {
-      result.nextAction = 'No errors found. PD pipeline is healthy.';
+      result.nextAction = 'No failed or needs_human_review tasks found. Run `pd runtime disposition --recovery-preview` to verify dependency-blocked tasks and waiting candidates.';
     }
 
     if (opts.json) {

@@ -4,6 +4,67 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "readStateEvidenceDisposition",
+      "kind": "value",
+      "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/host-runtime/src/evidence-disposition-projection.ts"
+      ],
+      "whyNotInternal": "Host-runtime composes the single cross-store evidence disposition projection for Console, CLI, and Companion by delegating state.db task/candidate/approval classification to core.",
+      "alternativeConsidered": "Duplicating state.db classification logic in host-runtime, Console, and CLI caused split-brain counts (Scribe system waits counted as Owner review ready)."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isScribeSystemWaitTask",
+      "kind": "value",
+      "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-internalization-retry.ts"
+      ],
+      "whyNotInternal": "CLI retry dry-run must refuse Scribe system-wait parks using the same core classification rule used by the disposition read model.",
+      "alternativeConsidered": "Repeating the Scribe reason-code set in pd-cli would drift from core and Console."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isOwnerActionableNeedsHumanReviewTask",
+      "kind": "value",
+      "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/pd-console/src/server/models/GovernanceConsoleModel.ts",
+        "packages/pd-cli/src/commands/runtime-internalization-retry.ts"
+      ],
+      "whyNotInternal": "Console governance queue and CLI retry dry-run must agree on which needs_human_review tasks genuinely require Owner action.",
+      "alternativeConsidered": "Counting all NHR rows as Owner-actionable in Console produced false owner_review_ready signals for system waits."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "EvidenceDispositionRecord",
+      "kind": "type",
+      "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/host-runtime/src/evidence-disposition-projection.ts"
+      ],
+      "whyNotInternal": "Host-runtime types its companionAttention and extended projection directly against the core disposition item contract.",
+      "alternativeConsidered": "Duplicating the record interface in host-runtime would risk silent schema drift."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StateEvidenceDispositionReport",
+      "kind": "type",
+      "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/host-runtime/src/evidence-disposition-projection.ts"
+      ],
+      "whyNotInternal": "WorkspaceEvidenceDispositionReport extends the core StateEvidenceDispositionReport contract.",
+      "alternativeConsidered": "Redeclaring the core report fields in host-runtime would create a second contract."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "projectRecoveryRecordsOnce",
       "kind": "value",
       "addedIn": "SPEC-PD-STABILITY-AND-SIMPLIFICATION-001",

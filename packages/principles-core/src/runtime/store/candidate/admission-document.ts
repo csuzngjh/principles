@@ -76,7 +76,16 @@ export interface AdmissionEvaluationRecord {
   claimAssessment?: ClaimAssessmentSummary;
 }
 
-export type AdmissionProcessingState = 'not_started' | 'in_progress' | 'awaiting_owner' | 'complete' | 'exhausted';
+export type AdmissionProcessingState = 'not_started' | 'in_progress' | 'waiting_for_evidence' | 'awaiting_owner' | 'complete' | 'exhausted';
+
+const VALID_ADMISSION_PROCESSING_STATES: ReadonlySet<string> = new Set([
+  'not_started',
+  'in_progress',
+  'waiting_for_evidence',
+  'awaiting_owner',
+  'complete',
+  'exhausted',
+]);
 
 export interface AdmissionProcessingRecord {
   state: AdmissionProcessingState;
@@ -246,7 +255,9 @@ export function parseAdmissionDocument(raw: unknown): ParseAdmissionDocumentResu
   }
   const {processing} = record;
   if (processing !== undefined
-    && (typeof processing !== 'object' || processing === null || typeof (processing as Record<string, unknown>).state !== 'string')) {
+    && (typeof processing !== 'object' || processing === null
+      || typeof (processing as Record<string, unknown>).state !== 'string'
+      || !VALID_ADMISSION_PROCESSING_STATES.has((processing as Record<string, unknown>).state as string))) {
     return { ok: false, document: null, reason: 'admission_json_processing_invalid' };
   }
   // Phase 7.2 P1-01 — ownerDecisions is optional (older documents predate it)

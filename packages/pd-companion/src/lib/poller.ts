@@ -139,3 +139,58 @@ export function parseRuleAttention(body: unknown, workspaceKey: string) {
   if (attentionKey(JSON.stringify(items)) !== cursor) return undefined;
   return { cursor, current: [...byEvent.values()] };
 }
+
+export interface DispositionNotice {
+  readonly key: string;
+  readonly subject: string;
+  readonly disposition: 'requires_owner';
+  readonly reasonCode: string;
+  readonly evidenceRevision: string;
+  readonly nextAction: string;
+  readonly ownerAction: {
+    readonly actionId: string;
+    readonly label: string;
+    readonly surface: string;
+  };
+}
+
+/**
+ * Parse read-only Owner-actionable items from
+ * GET /api/governance/evidence-disposition?surface=companion.
+ * Deduplicates strictly by stable `key` (subject + disposition + evidenceRevision)
+ * so repeated polling cycles never re-notify on unchanged items.
+ */
+export function parseDispositionAttention(body: unknown): DispositionNotice[] | undefined {
+  if (!isRecord(body) || body.success !== true || !isRecord(body.data)) return undefined;
+  const raw = body.data.attention;
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: DispositionNotice[] = [];
+  for (const item of raw) {
+    if (!isRecord(item) || item.disposition !== 'requires_owner') continue;
+    const key = boundedNoticeText(item.key, 512);
+    const subject = boundedNoticeText(item.subject, 256);
+    const reasonCode = boundedNoticeText(item.reasonCode, 128);
+    const evidenceRevision = boundedNoticeText(item.evidenceRevision, 256);
+    const nextAction = boundedNoticeText(item.nextAction, 500);
+    const action = isRecord(item.ownerAction) ? item.ownerAction : undefined;
+    const actionId = action ? boundedNoticeText(action.actionId, 128) : undefined;
+    const label = action ? boundedNoticeText(action.label, 128) : undefined;
+    const surface = action ? boundedNoticeText(action.surface, 64) : undefined;
+    if (!key || !subject || !reasonCode || !evidenceRevision || !nextAction || !actionId || !label || !surface) {
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      key,
+      subject,
+      disposition: 'requires_owner',
+      reasonCode,
+      evidenceRevision,
+      nextAction,
+      ownerAction: { actionId, label, surface },
+    });
+  }
+  return out;
+}

@@ -306,10 +306,11 @@ export class PainSignalBridge {
         continue;
       }
       const processingState = admission.document?.processing?.state;
-      if (processingState === 'complete' || processingState === 'awaiting_owner' || processingState === 'exhausted') {
+      if (processingState === 'complete' || processingState === 'awaiting_owner' || processingState === 'waiting_for_evidence' || processingState === 'exhausted') {
         // A raw-kind repair is not itself Owner authorization to resume. Only
         // the explicit audited recovery transition may move this row from
-        // awaiting_owner to the existing in_progress worker backlog.
+        // awaiting_owner to the existing in_progress worker backlog;
+        // waiting_for_evidence is released only by evidence-change reconcile.
         skipped.push({ candidateId: candidate.candidateId, reason: `processing_${processingState}` });
         continue;
       }
@@ -820,6 +821,7 @@ export class PainSignalBridge {
     return processing?.ownerCreateTailDecisionId !== undefined || pendingOwnerDecision(read.document ?? null) !== null
       || processing?.state === 'complete'
       || processing?.state === 'exhausted'
+      || processing?.state === 'waiting_for_evidence'
       || (options.finishingOwnSeedFailure !== true && isAdmissionProcessingRetryDeferred(processing))
       || (processing?.state === 'awaiting_owner' && (
         options.protectAllOwnerParks === true || blocker === 'reuse_pending_owner'
@@ -866,7 +868,7 @@ export class PainSignalBridge {
       const read = await this.stateManager.getAdmissionDocument(candidateId);
       if (!read.ok) return;
       const current = read.document?.processing;
-      if (current?.state === 'awaiting_owner' || current?.state === 'complete' || current?.state === 'exhausted'
+      if (current?.state === 'awaiting_owner' || current?.state === 'waiting_for_evidence' || current?.state === 'complete' || current?.state === 'exhausted'
         || isAdmissionProcessingRetryDeferred(current)
         || pendingOwnerDecision(read.document ?? null) !== null) return;
       const attempts = (current?.attempts ?? 0) + 1;
@@ -1121,10 +1123,18 @@ export class PainSignalBridge {
 
         if (admission.admission.decision !== 'admitted') {
           this.emitAdmissionEvent(candidate.candidateId, admission.admission);
-          // CR-03: a non-admitted disposition is a saved, explainable terminal
-          // state for this material — the worker must not keep rescanning it.
+          // SPEC-PD-EVIDENCE-RECOVERY-001 FR-02: mechanical evidence shortages
+          // enter `waiting_for_evidence` (not `awaiting_owner`) so they do not
+          // spam Owner review and can be woken cleanly when new evidence arrives.
+          const isMechanicalEvidenceWait = admission.admission.decision === 'needs_evidence'
+            && (
+              admission.admission.reason.startsWith('confidence_below_threshold')
+              || admission.admission.reason.startsWith('claim_evidence_insufficient')
+              || admission.admission.reason.startsWith('input_evidence_empty')
+              || admission.admission.reason.startsWith('evidence_array_empty')
+            );
           await this.safeUpdateAdmissionProcessing(candidate.candidateId, {
-            state: 'awaiting_owner',
+            state: isMechanicalEvidenceWait ? 'waiting_for_evidence' : 'awaiting_owner',
             attempts: 0,
             blockedReason: `${admission.admission.decision}:${admission.admission.reason}`,
           });
@@ -1929,7 +1939,7 @@ export class PainSignalBridge {
                 // The evidence is durable but consumption is a separate
                 // worker effect. It is neither a failed intake nor completion.
                 const cannotAutoResume = processing?.state === 'exhausted'
-                  || processing?.state === 'awaiting_owner' || processing?.state === 'complete';
+                  || processing?.state === 'awaiting_owner' || processing?.state === 'waiting_for_evidence' || processing?.state === 'complete';
                 otherOutcomes.set(candidate.candidateId, {
                   candidateId: candidate.candidateId, decision: 'admitted',
                   reason: 'reuse_resolution_pending',

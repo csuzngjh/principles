@@ -2412,3 +2412,12 @@ export { ownerBrief } from './internalization/owner-brief/projection.js';
 export { ownerBriefAdapterConfig } from './internalization/owner-brief/owner-brief-adapter-config.js';
 export type { BriefSubjectRows } from './internalization/owner-brief/owner-brief-input.js';
 export { sourceRuleWorkerRuntime, sourceRuleOwnerReview } from './internalization/rule-policy/source-rule-runtime-services.js';
+export {
+  readStateEvidenceDisposition,
+  isScribeSystemWaitTask,
+  isOwnerActionableNeedsHumanReviewTask,
+} from './evidence-disposition-read-model.js';
+export type {
+  EvidenceDispositionRecord,
+  StateEvidenceDispositionReport,
+} from './evidence-disposition-read-model.js';

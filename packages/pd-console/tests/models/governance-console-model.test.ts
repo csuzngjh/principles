@@ -678,18 +678,24 @@ describe('GovernanceConsoleModel — needs_human_review owner-attention signal (
     const conn = createTestDb();
     const db = conn.getDb();
     const now = new Date().toISOString();
+    const rolloutDecisionDiag = JSON.stringify({
+      pi_metadata: {
+        channel: 'code_tool_hook',
+        correlationId: 'c-rollout-1',
+        humanReviewContext: { reasonCode: 'rollout_revision_budget_exhausted', detail: 'budget spent' },
+      },
+    });
 
-    db.exec(`
-      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count)
-      VALUES ('task-rollout-1', 'rollout_reviewer', 'needs_human_review', '${now}', '${now}', 2)
-    `);
+    db.prepare(`
+      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, diagnostic_json)
+      VALUES ('task-rollout-1', 'rollout_reviewer', 'needs_human_review', ?, ?, 2, ?)
+    `).run(now, now, rolloutDecisionDiag);
 
     conn.close();
 
     const result = await model.getGovernanceQueue();
 
-    // Previously: no stage's needs_human_review task reached this queue, and
-    // rollout_reviewer was missing from the kind list entirely (both fixed).
+    // Only genuine Owner-actionable needs_human_review tasks enter this queue.
     expect(result.pendingHumanReviewCount).toBe(1);
     expect(result.pendingReviewCount).toBe(0);
     expect(result.governanceState).toBe('owner_review_ready');
@@ -698,25 +704,39 @@ describe('GovernanceConsoleModel — needs_human_review owner-attention signal (
     expect(result.stateReason).toContain('1');
   });
 
-  it('counts needs_human_review across all peer-runner kinds without a time window', async () => {
+  it('counts only Owner-actionable needs_human_review tasks without a time window and excludes Scribe system waits', async () => {
     const conn = createTestDb();
     const db = conn.getDb();
     const now = new Date().toISOString();
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
 
-    db.exec(`
-      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count)
-      VALUES
-        ('task-eval-1', 'evaluator', 'needs_human_review', '${now}', '${now}', 1),
-        ('task-dreamer-1', 'dreamer', 'needs_human_review', '${thirtyDaysAgo}', '${thirtyDaysAgo}', 1),
-        ('task-rollout-1', 'rollout_reviewer', 'needs_human_review', '${thirtyDaysAgo}', '${thirtyDaysAgo}', 2)
+    const evalDiag = JSON.stringify({
+      pi_metadata: { humanReviewContext: { reasonCode: 'evaluator_repair_budget_exhausted' } },
+    });
+    const artEvidenceDiag = JSON.stringify({
+      pi_metadata: { humanReviewContext: { reasonCode: 'owner_behavior_examples_required' } },
+    });
+    const rolloutDiag = JSON.stringify({
+      pi_metadata: { humanReviewContext: { reasonCode: 'rollout_revision_budget_exhausted' } },
+    });
+    const scribeWaitDiag = JSON.stringify({
+      identityPreflight: { reason: 'source_rule_waiting_for_evidence' },
+    });
+
+    const insert = db.prepare(`
+      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, diagnostic_json)
+      VALUES (?, ?, 'needs_human_review', ?, ?, 1, ?)
     `);
+    insert.run('task-eval-1', 'evaluator', now, now, evalDiag);
+    insert.run('task-art-1', 'artificer', thirtyDaysAgo, thirtyDaysAgo, artEvidenceDiag);
+    insert.run('task-rollout-1', 'rollout_reviewer', thirtyDaysAgo, thirtyDaysAgo, rolloutDiag);
+    insert.run('task-scribe-wait', 'scribe', now, now, scribeWaitDiag);
 
     conn.close();
 
     const result = await model.getGovernanceQueue();
 
-    // Owner-attention items persist until the owner acts — no PRI-556 window
+    // Owner-attention items persist until the owner acts — Scribe system waits are excluded.
     expect(result.pendingHumanReviewCount).toBe(3);
     expect(result.governanceState).toBe('owner_review_ready');
     expect(result.stateReasonCode).toBe('tasks_need_human_review');
@@ -726,11 +746,14 @@ describe('GovernanceConsoleModel — needs_human_review owner-attention signal (
     const conn = createTestDb();
     const db = conn.getDb();
     const now = new Date().toISOString();
+    const rolloutDiag = JSON.stringify({
+      pi_metadata: { humanReviewContext: { reasonCode: 'rollout_revision_budget_exhausted' } },
+    });
 
-    db.exec(`
-      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count)
-      VALUES ('task-rollout-1', 'rollout_reviewer', 'needs_human_review', '${now}', '${now}', 2)
-    `);
+    db.prepare(`
+      INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, diagnostic_json)
+      VALUES ('task-rollout-1', 'rollout_reviewer', 'needs_human_review', ?, ?, 2, ?)
+    `).run(now, now, rolloutDiag);
     db.exec(`
       INSERT INTO approvals (approval_id, artifact_id, channel, risk_level, status, requested_at)
       VALUES ('apr-1', 'artifact-1', 'prompt', 'low', 'pending', '${now}')

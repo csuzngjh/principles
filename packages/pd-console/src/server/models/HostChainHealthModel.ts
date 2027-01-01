@@ -362,7 +362,7 @@ function buildHostChain(host: HostChainHostKind, sources: ChainSources): HostCha
     const waiting = countOf(waits.row.n);
     stages.push(stage('awaiting_evidence', 'observed', {
       evidenceRef: `awaits:${waiting}`,
-      ...(waiting > 0 ? { reasonCode: 'evidence_wait', nextActionCode: 'await_stop_commit', blocking: true, unverifiedHint: `oldest ${isoOrNull(waits.row.oldest_at) ?? 'unknown'}; next check ${isoOrNull(waits.row.next_check_at) ?? 'unknown'}` } : {}),
+      ...(waiting > 0 ? { reasonCode: 'evidence_wait', nextActionCode: 'await_stop_commit', blocking: false, unverifiedHint: `oldest ${isoOrNull(waits.row.oldest_at) ?? 'unknown'}; next check ${isoOrNull(waits.row.next_check_at) ?? 'unknown'}` } : {}),
     }));
   }
 

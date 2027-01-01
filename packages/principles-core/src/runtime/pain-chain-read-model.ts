@@ -144,6 +144,14 @@ async function summarizeCandidateAdmissions(
     // no ledger entry is EXPECTED, so the candidate must NOT count into the
     // admitted set either (counting it made the no-ledger-row chain classify
     // as `ledger_write_failed` instead of "awaiting Owner review").
+    if (read.document?.processing?.state === 'waiting_for_evidence') {
+      stop ??= {
+        decision: 'needs_evidence',
+        reason: read.document.processing.blockedReason ?? 'waiting_for_evidence',
+        nextAction: 'System waits for verifiable new evidence; no Owner action required.',
+      };
+      continue;
+    }
     if (read.document?.processing?.state === 'awaiting_owner') {
       stop ??= {
         decision: 'awaiting_owner',
