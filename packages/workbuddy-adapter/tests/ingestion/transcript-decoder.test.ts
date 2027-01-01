@@ -484,3 +484,37 @@ it('binds a reviewed CLI plain input to its request, never a continuation or wra
     expect(decode(changes)?.nativeTriggerKey).toBeUndefined();
   }
 });
+
+it('preserves complete desktop observations but binds only consistent nonempty native request identities', () => {
+  const sid = 'aabbccdd-2222-4333-8444-555555555555';
+  const request = '01a2c68570ce79ccb6a3abb91b3b8272';
+  const providerData = { agent: 'desktop', startsNewUserRequest: true, conversationRequestId: request };
+  const row = { type: 'message', role: 'user', sessionId: sid, timestamp: 1780000001000,
+    id: '22222222-2222-4333-8444-555555555555', providerData,
+    content: [{ type: 'input_text', text: '<user_query>Synthetic correction</user_query>' }],
+    _meta: { baggage: `codebuddy.session_id=${sid},codebuddy.conversation_request_id=${request}` } };
+  const decode = (changes: Record<string, unknown>) => decodeWorkbuddyTranscriptWindow({
+    bytes: line({ ...row, ...changes }), fileOffset: 0, byteBoundReached: false,
+    sessionIdentity: sid, startOrdinal: 0, nowIso: NOW_ISO,
+  });
+  const ordinary = decode({});
+  expect(ordinary.observations[0]).toMatchObject({ completeness: 'complete', nativeTriggerKey: expect.any(String) });
+  const caseVariant = decode({ sessionId: sid.toUpperCase() });
+  expect(caseVariant.observations[0]?.nativeTriggerKey).toBe(ordinary.observations[0]?.nativeTriggerKey);
+
+  const wrongRecordSession = decode({ sessionId: SESSION });
+  expect(wrongRecordSession.observations[0]).toMatchObject({ completeness: 'complete', visibleText: 'Synthetic correction' });
+  expect(wrongRecordSession.observations[0]?.nativeTriggerKey).toBeUndefined();
+  expect(wrongRecordSession.warnings).toContain('wb_native_trigger_session_mismatch:1');
+
+  const emptyRequest = decode({
+    providerData: { agent: 'desktop', startsNewUserRequest: true },
+    _meta: { baggage: `codebuddy.session_id=${sid},codebuddy.conversation_request_id= ` },
+  });
+  expect(emptyRequest.observations[0]).toMatchObject({ completeness: 'complete', visibleText: 'Synthetic correction' });
+  expect(emptyRequest.observations[0]?.nativeTriggerKey).toBeUndefined();
+  expect(emptyRequest.warnings).toContain('wb_native_trigger_unproven:1');
+  const followUp = decode({ providerData: { ...providerData, startsNewUserRequest: false } });
+  expect(followUp.observations[0]).toMatchObject({ completeness: 'complete', visibleText: 'Synthetic correction' });
+  expect(followUp.observations[0]?.nativeTriggerKey).toBeUndefined();
+});
