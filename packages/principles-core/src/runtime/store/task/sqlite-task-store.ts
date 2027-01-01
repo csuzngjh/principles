@@ -708,19 +708,19 @@ export class SqliteTaskStore implements TaskStore {
     const kinds = ['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer'];
     const placeholders = kinds.map(() => '?').join(', ');
     // SPEC-PD-EVIDENCE-RECOVERY-001 FR-06 §5 (V10): separate runnable pending
-    // tasks from those blocked by a failed/NHR upstream dependency; count,
+    // tasks from those blocked by any missing or not-yet-successful dependency; count,
     // oldestPendingCreatedAt, and oldestPendingTaskKind MUST share the same runnable filter.
     const pendingRow = db.prepare(
       `SELECT COUNT(*) as cnt, MIN(t.created_at) as oldest, ` +
       `(SELECT t2.task_kind FROM tasks t2 WHERE t2.status = 'pending' AND t2.task_kind IN (${placeholders}) ` +
       ` AND NOT (json_valid(t2.diagnostic_json) AND EXISTS (` +
       `   SELECT 1 FROM json_each(t2.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
-      `   JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      `   LEFT JOIN tasks up ON up.task_id = dep.value WHERE up.task_id IS NULL OR up.status <> 'succeeded'` +
       ` )) ORDER BY t2.created_at ASC LIMIT 1) as oldest_kind ` +
       `FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
       `AND NOT (json_valid(t.diagnostic_json) AND EXISTS (` +
       `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
-      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      `  LEFT JOIN tasks up ON up.task_id = dep.value WHERE up.task_id IS NULL OR up.status <> 'succeeded'` +
       `))`,
       // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown; narrowing to Record<string, unknown> | undefined is type-only (cnt/oldest/oldest_kind are validated below via typeof checks)
     ).get(...kinds, ...kinds) as Record<string, unknown> | undefined;
@@ -728,7 +728,7 @@ export class SqliteTaskStore implements TaskStore {
       `SELECT COUNT(*) as cnt FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
       `AND json_valid(t.diagnostic_json) AND EXISTS (` +
       `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
-      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      `  LEFT JOIN tasks up ON up.task_id = dep.value WHERE up.task_id IS NULL OR up.status <> 'succeeded'` +
       `)`,
       // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown
     ).get(...kinds) as Record<string, unknown> | undefined;

@@ -29,6 +29,7 @@ import {
   createRuntimeStateHandle,
   createPITaskDiagnosticJson,
   hydratePITaskRecord,
+  type RuntimeStateManager,
   type StoreEventEmitter,
   type TelemetryEvent,
 } from '../../index.js';
@@ -332,6 +333,7 @@ function collectingEmitter(): StoreEventEmitter {
 interface RunOverrides {
   trustedFacts?: ArtificerTrustedFactsPort;
   artifactStoreFault?: Error;
+  beforePreflight?: (stateManager: RuntimeStateManager) => void;
 }
 
 async function runPreflight(workspaceDir: string, overrides: RunOverrides = {}) {
@@ -343,6 +345,7 @@ async function runPreflight(workspaceDir: string, overrides: RunOverrides = {}) 
     if (!task) throw new Error('fixture task missing');
     const piTask = hydratePITaskRecord(task);
     if (!piTask) throw new Error('fixture piTask did not hydrate');
+    overrides.beforePreflight?.(stateManager);
     return await preflightArtificerIntentBasis({
       taskId: TASK_ID,
       piTask,
@@ -441,6 +444,32 @@ describe('preflightArtificerIntentBasis — stop points (Q01/Q20)', () => {
     expect(verdict.reasonCode).toBe('trusted_fact_provider_absent');
     const task = await readTask(workspaceDir);
     expect(task?.status).toBe('needs_human_review');
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+    try {
+      expect(handle.stateManager.connection.getDb().prepare('SELECT observe, request_count FROM fact_requests').all()).toEqual([
+        { observe: `trusted_fact_provider_absent:${TASK_ID}`, request_count: 1 },
+      ]);
+    } finally { await handle.close(); }
+  });
+
+  it.each(['lost_cas', 'fact_write_failure'] as const)('does not independently commit a fact or parked task when %s', async fault => {
+    const workspaceDir = makeWorkspace();
+    await seedArtificerTask(workspaceDir, conditionsScribeContent([
+      { factKind: 'design_approval', required: true, textualBasis: 'complex changes require confirmed design before implementation' },
+    ], { approval: true }));
+    const verdict = await runPreflight(workspaceDir, {
+      beforePreflight: stateManager => {
+        const db = stateManager.connection.getDb();
+        if (fault === 'lost_cas') db.prepare("UPDATE tasks SET diagnostic_json = diagnostic_json || ' ' WHERE task_id = ?").run(TASK_ID);
+        else db.exec("CREATE TRIGGER reject_fact BEFORE INSERT ON fact_requests BEGIN SELECT RAISE(ABORT, 'fixture_write_failure'); END");
+      },
+    });
+    expect(verdict).toMatchObject({ decision: 'blocked', reasonCode: 'trusted_fact_provider_absent', reviewPersisted: false });
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+    try {
+      expect((await handle.stateManager.getTask(TASK_ID))?.status).toBe('pending');
+      expect(handle.stateManager.connection.getDb().prepare('SELECT COUNT(*) AS n FROM fact_requests').get()).toEqual({ n: 0 });
+    } finally { await handle.close(); }
   });
 
   it('a legacy resolution-only port does not establish design_approval capability', async () => {

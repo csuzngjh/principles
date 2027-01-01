@@ -75,6 +75,18 @@ describe('SqliteFactRequestStore', () => {
     expect(merged.requestCount).toBe(2);
   });
 
+  it('does not count the same task twice even after its fact falls outside the 1000-item display window', () => {
+    const store = new SqliteFactRequestStore(connection);
+    const first = store.recordFactRequest(input({ observe: 'trusted_fact_provider_absent:old-task' }), { countDuplicate: false });
+    for (let i = 0; i < 1000; i += 1) {
+      store.recordFactRequest(input({ observe: 'trusted_fact_provider_absent:new-' + i, now: new Date(NOW.getTime() + i + 1) }), { countDuplicate: false });
+    }
+    expect(store.listFactRequests({ limit: 1000 }).some(record => record.requestId === first.requestId)).toBe(false);
+    const replay = store.recordFactRequest(input({ observe: first.observe, now: new Date(NOW.getTime() + 2000) }), { countDuplicate: false });
+    expect(replay).toEqual(first);
+    expect(store.recordFactRequest(input({ observe: first.observe })).requestCount).toBe(2); // ordinary aggregation is unchanged
+  });
+
   it('keeps different observe text as different requests', () => {
     const store = new SqliteFactRequestStore(connection);
     const one = store.recordFactRequest(input());

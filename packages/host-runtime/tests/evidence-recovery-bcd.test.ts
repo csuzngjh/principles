@@ -118,7 +118,7 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Batches B/C/D regressions', () => {
     expect(recognizeCodeModeWriteCalls(esm)).toEqual({ status: 'complete', writes: [] });
   });
 
-  it('B.1 (V01/V04): readPluginCorrection recovers exact run tool_calls and excludes post-correction calls', () => {
+  it('B.1 (V01/V04): readPluginCorrection recovers exact run tool_calls and excludes post-reply and post-correction calls', () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ev-corr-'));
     dirs.push(workspaceDir);
     const trajPath = resolveTrajectoryDbPath(workspaceDir);
@@ -134,6 +134,9 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Batches B/C/D regressions', () => {
       db.prepare(`INSERT INTO assistant_turns VALUES (10, 's1', 'run-1', '2027-01-01T00:01:00.000Z', 'reply text')`).run();
       db.prepare(`INSERT INTO user_turns VALUES (20, 's1', 2, 10, '2027-01-01T00:02:00.000Z', 'wrong', 'wrong', 1)`).run();
       db.prepare(`INSERT INTO tool_calls VALUES (101, 'openclaw', 's1', 'run-1', 'exec', 'tu-1', 'success', NULL, '{}', '2027-01-01T00:00:30.000Z')`).run();
+      // A same-run call observed BETWEEN the cited reply and the correction
+      // must not be presented as evidence preceding that earlier reply.
+      db.prepare(`INSERT INTO tool_calls VALUES (104, 'openclaw', 's1', 'run-1', 'exec', 'tu-4', 'success', NULL, '{}', '2027-01-01T00:01:30.000Z')`).run();
       // Post-correction tool call must be excluded
       db.prepare(`INSERT INTO tool_calls VALUES (102, 'openclaw', 's1', 'run-1', 'exec', 'tu-2', 'success', NULL, '{}', '2027-01-01T00:03:00.000Z')`).run();
       // Different run in same session must be excluded

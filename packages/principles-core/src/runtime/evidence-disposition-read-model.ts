@@ -761,6 +761,18 @@ export function readStateEvidenceDisposition(
       if (taskId && lastError) lastErrorById.set(taskId, lastError);
     }
 
+    // Completed parents are deliberately omitted from the displayed task rows.
+    // Resolve just the referenced dependencies missing from that projection.
+    const dependencyStatus = db.prepare('SELECT status FROM tasks WHERE task_id = ?');
+    const getDependencyStatus = (depId: string): string => {
+      const known = statusById.get(depId);
+      if (known !== undefined) return known;
+      const row = dependencyStatus.get(depId);
+      const status = isRecord(row) ? asNonEmptyString(row.status) ?? 'missing' : 'missing';
+      statusById.set(depId, status);
+      return status;
+    };
+
     for (const raw of taskRows) {
       if (!isRecord(raw)) continue;
       const taskId = asNonEmptyString(raw.task_id);
@@ -774,14 +786,14 @@ export function readStateEvidenceDisposition(
 
       if (status === 'pending' || status === 'retry_wait') {
         const deps = extractDependencyIds(diagnosticJson);
-        const blockingDeps = deps.filter((depId) => statusById.get(depId) !== 'succeeded');
+        const blockingDeps = deps.filter((depId) => getDependencyStatus(depId) !== 'succeeded');
         if (blockingDeps.length > 0) {
           dependencyFailedPending += 1;
           const isDiagChild = taskKind === 'diag_distiller' || taskKind === 'diag_router';
           if (isDiagChild) diagFamilyBlockedPending += 1;
-          const failedDeps = blockingDeps.filter((depId) => statusById.get(depId) === 'failed');
+          const failedDeps = blockingDeps.filter((depId) => getDependencyStatus(depId) === 'failed');
           const primaryDep = failedDeps[0] ?? blockingDeps[0] ?? 'unknown';
-          const primaryDepStatus = statusById.get(primaryDep) ?? 'missing';
+          const primaryDepStatus = getDependencyStatus(primaryDep);
           const isFailedDep = primaryDepStatus === 'failed';
           const parentErr = isFailedDep
             ? (lastErrorById.get(primaryDep) ?? 'parent_failed')
@@ -1175,12 +1187,14 @@ export function readStateEvidenceDisposition(
     }
   }
 
-  // Always preserve requires_owner items so historical failed/diagnostic tasks
-  // can never crowd out Owner-actionable items before consumer filtering.
-  const ownerItems = items.filter((item) => item.disposition === 'requires_owner');
-  const nonOwnerItems = items.filter((item) => item.disposition !== 'requires_owner');
-  const remainingBudget = Math.max(0, maxItems - ownerItems.length);
-  const boundedItems = [...ownerItems, ...nonOwnerItems.slice(0, remainingBudget)];
+  // Preserve the Owner review list before consumer pagination. Deferred
+  // reuse remains a passive wait and does not count as active Owner work.
+  const isReviewItem = (item: EvidenceDispositionRecord): boolean =>
+    item.disposition === 'requires_owner' || item.reasonCode === 'reuse_deferred';
+  const reviewItems = items.filter(isReviewItem);
+  const diagnosticItems = items.filter((item) => !isReviewItem(item));
+  const remainingBudget = Math.max(0, maxItems - reviewItems.length);
+  const boundedItems = [...reviewItems, ...diagnosticItems.slice(0, remainingBudget)];
   return {
     checkedAt,
     readOnly: true,

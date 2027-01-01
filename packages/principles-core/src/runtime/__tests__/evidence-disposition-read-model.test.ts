@@ -9,6 +9,7 @@ import {
   isOwnerActionableNeedsHumanReviewTask,
 } from '../index.js';
 import { parseAdmissionDocument } from '../store/candidate/admission-document.js';
+import { SqliteTaskStore } from '../store/task/sqlite-task-store.js';
 
 const tempDirs: string[] = [];
 
@@ -27,6 +28,36 @@ afterEach(() => {
 });
 
 describe('evidence-disposition-read-model (SPEC-PD-EVIDENCE-RECOVERY-001 Batch A)', () => {
+  it('uses the same successful, missing and unfinished upstream states in disposition and health', async () => {
+    const { connection } = createWorkspace();
+    try {
+      const db = connection.getDb();
+      const old = '2026-12-01T00:00:00.000Z';
+      const now = '2027-01-01T00:00:00.000Z';
+      const insert = db.prepare(`INSERT INTO tasks
+        (task_id, task_kind, status, input_ref, attempt_count, max_attempts, diagnostic_json, created_at, updated_at)
+        VALUES (?, ?, ?, 'input', 0, 3, ?, ?, ?)`);
+      const add = (id: string, kind: string, { status, deps, at }: { status: string; deps: string[]; at: string }) =>
+        insert.run(id, kind, status, JSON.stringify({ pi_metadata: { dependencyTaskIds: deps } }), at, at);
+      for (const status of ['succeeded', 'pending', 'leased', 'retry_wait', 'needs_human_review', 'failed']) {
+        add('parent-' + status, 'diagnostician', { status, deps: [], at: old });
+        add('child-' + status, 'artificer', { status: 'pending', deps: ['parent-' + status], at: status === 'succeeded' ? now : old });
+      }
+      add('child-missing', 'artificer', { status: 'pending', deps: ['parent-missing'], at: old });
+      add('ready-independent', 'scribe', { status: 'pending', deps: [], at: now });
+      const report = readStateEvidenceDisposition(connection, { nowIso: now });
+      expect(report.items.some(item => item.subject === 'task/child-succeeded')).toBe(false);
+      for (const status of ['pending', 'leased', 'retry_wait', 'needs_human_review', 'failed', 'missing']) {
+        expect(report.items.find(item => item.subject === 'task/child-' + status)?.recoveryPreview?.eligible).toBe(false);
+      }
+      expect(report.summary.runnablePending).toBe(3); // succeeded child, independent, pending parent
+      expect(report.summary.dependencyBlockedPending).toBe(6);
+      expect(await new SqliteTaskStore(connection).aggregatePipelineHealth()).toMatchObject({
+        pendingCount: 2, dependencyBlockedCount: 6, oldestPendingCreatedAt: now,
+      });
+    } finally { connection.close(); }
+  });
+
   it('strictly validates admission processing.state enum including waiting_for_evidence', () => {
     const valid = JSON.stringify({
       schemaVersion: 1,

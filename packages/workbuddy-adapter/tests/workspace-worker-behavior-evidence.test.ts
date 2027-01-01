@@ -52,16 +52,21 @@ describe('WorkBuddy worker behaviorEvidence production wiring (R2-4)', () => {
     });
     expect(result.mode).toBe('ready');
     expect(result.report?.downstream).not.toBeNull();
-    expect(result.report?.downstream?.skipReason).not.toBe('evidence_source_unavailable');
+    expect(result.report?.downstream?.skipReason).toBe('artificer_blocked_on_owner_evidence');
+    expect(events.filter((e) => e.event === 'INTERNALIZATION_CONSUMER_EVIDENCE_BLOCKED')
+      .map((e) => JSON.parse(e.payload))).toEqual([expect.objectContaining({
+      taskId: 'artificer-wb-1',
+      reasonCode: 'owner_behavior_examples_required',
+      reviewPersisted: true,
+    })]);
     const skipEvents = events.filter((e) => e.event === 'INTERNALIZATION_CONSUMER_SKIP');
     expect(skipEvents.some((e) => e.payload.includes('evidence_source_unavailable'))).toBe(false);
     // Verify the task was actually picked up by the consumer (not rejected as invalid metadata)
     const verifyHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
     try {
       const task = await verifyHandle.stateManager.getTask('artificer-wb-1');
-      expect(task).not.toBeNull();
-      // With behaviorEvidence wired, the task moves past metadata parsing and reaches preflight/execution
-      expect(result.report?.downstream?.consumedCount ?? 0).toBeGreaterThanOrEqual(0);
+      // The preflight, not an LLM attempt or a metadata skip, owns this transition.
+      expect(task).toMatchObject({ status: 'needs_human_review', attemptCount: 0 });
     } finally {
       await verifyHandle.close();
     }

@@ -202,6 +202,48 @@ describe('Console /api/governance/evidence-disposition & reuse-queue operation l
     );
     expect(linked.read().json.data?.items).toEqual([expect.objectContaining({ candidateId: target })]);
 
+    // A late queued notification targets the 51st actual candidate. Keep
+    // ordinary ordering, total and offset boundaries; no duplicate target.
+    const pagingHandle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+    try {
+      const db = pagingHandle.stateManager.connection.getDb();
+      const add = db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, source_recommendation_json, idempotency_key, recommendation_kind, status, admission_json, created_at)
+        SELECT ?, artifact_id, task_id, source_run_id, title, description, source_recommendation_json, ?, recommendation_kind, status, admission_json, ? FROM principle_candidates WHERE candidate_id = 'c-reuse-1'`);
+      for (let i = 1; i <= 49; i++) {
+        const id = 'c-page-' + String(i).padStart(2, '0');
+        add.run(id, id, '2027-01-02T00:00:00.000Z');
+      }
+      const page = async (query: string) => {
+        const result = createMockRes();
+        await handleEvidenceDispositionRoute(createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue?' + query), result.res, { workspaceDir, subPath: '/reuse-queue' });
+        expect(result.read().statusCode).toBe(200);
+        return result.read().json.data as { items: { candidateId: string }[]; total: number; activeTotal: number; deferredTotal: number; hasMore: boolean };
+      };
+      const ordinary = await page('offset=0');
+      expect(ordinary.total).toBe(51);
+      expect(ordinary.activeTotal).toBe(51);
+      expect(ordinary.deferredTotal).toBe(0);
+      expect(ordinary.items).toHaveLength(50);
+      expect(ordinary.items.some(x => x.candidateId === 'c-page-49')).toBe(false);
+      const targeted = await page('offset=0&target=c-page-49');
+      expect(targeted.items[0]?.candidateId).toBe('c-page-49');
+      expect(targeted.total).toBe(51);
+      expect(targeted.activeTotal).toBe(51);
+      expect(targeted.hasMore).toBe(true);
+      const tail = await page('offset=50&target=c-page-49');
+      expect(tail.hasMore).toBe(false);
+      expect(new Set([...targeted.items, ...tail.items].map(x => x.candidateId)).size).toBe(51);
+      expect(tail.items).toHaveLength(1);
+      expect((await page('target=another-workspace-candidate')).items).toEqual(ordinary.items);
+      db.prepare("UPDATE principle_candidates SET status='consumed', consumed_at='2027-01-02T00:01:00.000Z' WHERE candidate_id='c-page-49'").run();
+      const consumed = await page('target=c-page-49');
+      expect(consumed.total).toBe(50);
+      expect(consumed.activeTotal).toBe(50);
+      expect(consumed.items.some(x => x.candidateId === 'c-page-49')).toBe(false);
+      expect(consumed.hasMore).toBe(false);
+      db.prepare("DELETE FROM principle_candidates WHERE candidate_id LIKE 'c-page-%'").run();
+    } finally { await pagingHandle.close(); }
+
     // 3. POST /reuse-queue/c-reuse-1/decide (defer)
     const deferRes = createMockRes();
     await handleEvidenceDispositionRoute(
@@ -228,6 +270,35 @@ describe('Console /api/governance/evidence-disposition & reuse-queue operation l
       attention.res, { workspaceDir, subPath: '' },
     );
     expect(attention.read().json.data?.attention).toHaveLength(1);
+
+    // Deferred is a user-recoverable list, not an engineering sample.
+    // Even when old failures fill the diagnostic cap, its one candidate
+    // must remain discoverable in the existing deferred queue (and not
+    // count as an active Owner notice).
+    const deferredHandle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+    try {
+      const db = deferredHandle.stateManager.connection.getDb();
+      const addFailure = db.prepare(`INSERT INTO tasks (task_id, task_kind, status, input_ref, attempt_count, max_attempts, created_at, updated_at)
+        VALUES (?, 'diagnostician', 'failed', 'p-1', 3, 3, ?, ?)`);
+      for (let i = 0; i < 250; i++) {
+        addFailure.run('deferred-cap-fixture-' + i, '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z');
+      }
+      const held = createMockRes();
+      await handleEvidenceDispositionRoute(
+        createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue?deferred=1'),
+        held.res, { workspaceDir, subPath: '/reuse-queue' },
+      );
+      expect(held.read().json.data).toMatchObject({
+        total: 1, activeTotal: 1, deferredTotal: 1,
+        items: [expect.objectContaining({ candidateId: 'c-reuse-1' })],
+      });
+      const afterFailure = createMockRes();
+      await handleEvidenceDispositionRoute(createMockReq('GET', '/api/governance/evidence-disposition?surface=companion'), afterFailure.res, {workspaceDir, subPath:''});
+      expect(afterFailure.read().json.data?.attention).toEqual([expect.objectContaining({subject:'candidate/c-create-1'})]);
+    } finally {
+      deferredHandle.stateManager.connection.getDb().prepare("DELETE FROM tasks WHERE task_id LIKE 'deferred-cap-fixture-%'").run();
+      await deferredHandle.close();
+    }
 
     // 4. POST /reuse-queue/c-reuse-1/decide (reuse onto existing principle)
     const reuseRes = createMockRes();
