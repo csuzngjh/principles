@@ -1,5 +1,34 @@
 # @principles/workbuddy-adapter
 
+## 0.13.4
+
+### Patch Changes
+
+- ebec7a1: Settle worker liveness for its own invocation, even when a cycle throws or the supervisor confirms termination. Do not clear a later cycle.
+- 250b3eb: Bind intent drift assessments to complete delivered sections and current workspace/language/version, and preserve exact rule-assessment task lineage and explicit manual submission.
+- fa698d0: Keep idle audit preparation, unique observation reservation, daily budget, transport attempts, verified results, and completion uncertainty distinct. All three hosts use the same bounded selection, dispatch deadline and authoritative read report. No new audit retry loop, model substitution, or permission layer.
+- 5c0e654: Allow all three hosts to prepare source-linked rule review drafts through the ordinary authorized native replay path, without a pilot-only permit or fixed reviewed phrase. Preserve independently verified pilot reviews, exact source and approval checks, and shadow-before-enforcement.
+- 56d9e0d: Keep Codex and WorkBuddy Stage-2 correction candidates pending during explicitly reported classifier service outages, matching OpenClaw batch confirmation. Retain existing semantic retry and expiry boundaries and resume the same candidate when service recovers.
+- d74aed9: Preserve the configured profile adapter's confirmed pre-response network and endpoint availability reasons in the shared signal classifier. All three hosts can distinguish exhausted authorized routes from semantic classifier failure without guessing provider messages or changing fallback policy.
+- cbbe6d7: Keep WorkBuddy transcript observations while refusing impossible native trigger bindings when the record session conflicts or the baggage request ID is empty.
+- Updated dependencies [ebec7a1]
+- Updated dependencies [b84e238]
+- Updated dependencies [828fa0b]
+- Updated dependencies [01145e4]
+- Updated dependencies [5d1218b]
+- Updated dependencies [250b3eb]
+- Updated dependencies [fa698d0]
+- Updated dependencies [95556da]
+- Updated dependencies [d0615be]
+- Updated dependencies [496a60e]
+- Updated dependencies [5c0e654]
+- Updated dependencies [f1bcde7]
+- Updated dependencies [71650ef]
+- Updated dependencies [56d9e0d]
+- Updated dependencies [d74aed9]
+  - @principles/host-runtime@6.10.1
+  - @principles/core@14.9.1
+
 ## 0.13.3
 
 ### Patch Changes

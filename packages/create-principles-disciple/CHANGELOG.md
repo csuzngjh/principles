@@ -1,5 +1,32 @@
 # create-principles-disciple
 
+## 1.162.1
+
+### Patch Changes
+
+- ebec7a1: Settle worker liveness for its own invocation, even when a cycle throws or the supervisor confirms termination. Do not clear a later cycle.
+- 06fb486: Fuse the Console Today page with the editorial reading layout, bundled serif typography, and updated artwork controls.
+- 01145e4: Group repeated Codex catch-up warnings from bounded workspace logs and retire alerts only after verified checkpoint advancement.
+- 9a1cf8c: Distinguish unavailable approval storage from a genuinely empty inbox in Console and reject incomplete approval snapshots in Companion.
+- c18f7ec: Bind Companion approval and rule notifications to the workspace and verified Console instance that actually produced them. Keep release monitoring independent of approval reads.
+- 5d1218b: Consolidate equivalent principle scoring batch accounting, remove unused duplicate intervention schema definitions, and keep independent Owner decisions visible beside pending approvals. Preserve the authoritative recovery, evidence and audit implementations in main.
+- 250b3eb: Bind intent drift assessments to complete delivered sections and current workspace/language/version, and preserve exact rule-assessment task lineage and explicit manual submission.
+- fa698d0: Keep idle audit preparation, unique observation reservation, daily budget, transport attempts, verified results, and completion uncertainty distinct. All three hosts use the same bounded selection, dispatch deadline and authoritative read report. No new audit retry loop, model substitution, or permission layer.
+- 95556da: Use the existing profile availability contract for explicit pre-response SDK transport exceptions in the Pi adapter, rather than repeatedly trying output formats on a known unavailable route. Preserve the authorized profile order and existing response, deadline, single-request, and nonavailability guards.
+- d0615be: Restrict stall host-source citations to active (`operational`/`promoted`) observations, enable Windows `codex.cmd` version probing with `windowsHide`, filter first live-block evidence in SQLite without loading full history, and validate custom `PLUGIN_DATA` directories in Codex setup before runtime installation.
+- 496a60e: <!-- coderabbit-ai-generated:v1 -->
+  
+  <!-- coderabbit-ai-generated-section:v1:fbace3bceae75c173af7d386ee04b49f6b6b7f37f1242828de8f3a20558085f2 -->
+  
+  Show Companion notices by default. First live blocks and host restrictions include the rule name and approval time. Workspace evaluation failures show a failure title without an approval time and open the enforcement status panel. Cite a unique native `tool_call:<id>` in diagnosis prompts, keep the host source on stall inbox admissions, keep Codex plugin bindings out of the trusted bundle, and refresh an existing OpenClaw plugin when the workspace schema upgrades.
+  
+  <!-- /coderabbit-ai-generated:v1 -->
+- 5c0e654: Allow all three hosts to prepare source-linked rule review drafts through the ordinary authorized native replay path, without a pilot-only permit or fixed reviewed phrase. Preserve independently verified pilot reviews, exact source and approval checks, and shadow-before-enforcement.
+- f1bcde7: Keep failed diagnosis recovery atomic and explicitly scoped. Preview the full current family, preserve completed stages, reject stale confirmations and unapproved attempt-budget extensions, and report the actual recovered members.
+- 56d9e0d: Keep Codex and WorkBuddy Stage-2 correction candidates pending during explicitly reported classifier service outages, matching OpenClaw batch confirmation. Retain existing semantic retry and expiry boundaries and resume the same candidate when service recovers.
+- d74aed9: Preserve the configured profile adapter's confirmed pre-response network and endpoint availability reasons in the shared signal classifier. All three hosts can distinguish exhausted authorized routes from semantic classifier failure without guessing provider messages or changing fallback policy.
+- cbbe6d7: Keep WorkBuddy transcript observations while refusing impossible native trigger bindings when the record session conflicts or the baggage request ID is empty.
+
 ## 1.162.0
 
 ### Minor Changes
