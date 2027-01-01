@@ -235,6 +235,7 @@ describe('PRI-1283 core — promoted evidence window honors authorized hosts (re
       kind TEXT NOT NULL,
       visible_text TEXT,
       sanitized_tool_facts_json TEXT,
+      tool_use_id TEXT,
       source TEXT,
       completeness TEXT,
       observed_at TEXT NOT NULL,

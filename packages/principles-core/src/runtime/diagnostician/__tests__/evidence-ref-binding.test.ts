@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DiagnosticianContextPayload } from '../../context-payload.js';
 import {
   collectTrustedEvidenceRefs,
+  conversationEvidenceRefs,
   findUnboundEvidenceRefs,
   formatUnboundEvidenceRefErrors,
 } from '../evidence-ref-binding.js';
@@ -124,6 +125,12 @@ describe('evidence reference binding (PRI-1059)', () => {
     expect(findUnboundEvidenceRefs(makeOutput('owner_message:2026-10-30T13:22:00.000Z'), trusted)).toEqual([]);
     expect(findUnboundEvidenceRefs(makeOutput('agent_turn:2026-10-30T13:22:05.000Z'), trusted)).toEqual([]);
     expect(findUnboundEvidenceRefs(makeOutput('tool_call:2026-10-30T13:22:06.000Z'), trusted)).toEqual([]);
+    expect(conversationEvidenceRefs([
+      { ts: '2026-10-30T13:22:06.000Z', role: 'tool', toolName: 'bash', toolCallRowId: 7 },
+    ])).toEqual(['tool_call:7']);
+    expect(conversationEvidenceRefs([
+      { ts: '2026-10-30T13:22:06.000Z', role: 'tool', toolName: 'bash' },
+    ])).toEqual(['tool_call:2026-10-30T13:22:06.000Z']);
     // A tool entry alone is not a failure witness; that label must come from
     // pain evidence carrying tool_call_failure:<ts>.
     expect(findUnboundEvidenceRefs(makeOutput('tool_call_failure:2026-10-30T13:22:06.000Z'), trusted)).not.toEqual([]);

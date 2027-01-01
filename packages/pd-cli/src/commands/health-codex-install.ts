@@ -83,13 +83,6 @@ export const CODEX_INSTALL_NEXT_ACTIONS = {
     'The Codex CLI is newer than the verified ingestion contract of this PD release. Update PD (the release whose adapter verifies this Codex version); conversation ingestion stays off until then. Hook enforcement surfaces are separate and unaffected.',
 } as const;
 
-/** A4: CURRENT CLI version probe placeholder. A direct `codex --version`
- *  spawn is prohibited by the security write-gate in this file (spawnSync +
- *  shell flag pattern-matches as command injection). Until a safe
- *  alternative exists, the current CLI version is always UNKNOWN — the
- *  caller MUST NOT fall back to lastRolloutCliVersion for this field
- *  (A4: don't misrepresent history as the current binary). */
-
 export function assessCodexInstall(env: Readonly<Record<string, string | undefined>>, homeDir?: string, deps: {
   fsMod?: Pick<typeof fs, 'existsSync' | 'readdirSync' | 'readFileSync' | 'statSync' | 'openSync' | 'readSync' | 'closeSync'>;
   probeCli?: () => string | null;
@@ -157,13 +150,10 @@ export function assessCodexInstall(env: Readonly<Record<string, string | undefin
       } catch { lastRolloutCliVersion = null; }
     }
   }
-  // A4: CURRENT CLI version is UNAVAILABLE — spawnSync-based probing is
-  // prohibited by the security write-gate. Report null; do NOT fall back to
-  // lastRolloutCliVersion for this field (A4: don't misrepresent history).
-  const currentCliVersion: string | null = null;
-  const classificationInput = lastRolloutCliVersion;
+  const currentCliVersion = deps.probeCli?.() ?? null;
+  const classificationInput = currentCliVersion ?? lastRolloutCliVersion;
   const cliStatus: CodexCliStatus = classificationInput && classifyVersion ? classifyVersion(classificationInput).status : 'unknown';
-  const cliStatusSource: 'current_cli' | 'last_rollout' | 'none' = lastRolloutCliVersion ? 'last_rollout' : 'none';
+  const cliStatusSource: 'current_cli' | 'last_rollout' | 'none' = currentCliVersion ? 'current_cli' : lastRolloutCliVersion ? 'last_rollout' : 'none';
   return {
     ok: true,
     installMode,

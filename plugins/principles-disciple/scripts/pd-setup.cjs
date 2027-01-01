@@ -32,6 +32,25 @@ const { pathToFileURL } = require('url');
 const readline = require('node:readline/promises');
 const { codexDir, ensurePluginData, locatePluginRoot, locateWorkspace, openclawDir, pdCliCommand, requireFlagValue, resetInstalledRuntime, verifyInstalledRuntime } = require('./pd-locate.cjs');
 
+// MCP may start without PLUGIN_DATA. Match the launcher's cache-based
+// discovery before installing anything into an explicit data directory.
+function launcherCanFindData(pluginRoot, pluginData) {
+  const cache = path.join(codexDir(), 'plugins', 'cache');
+  const parts = path.relative(cache, pluginRoot).split(path.sep);
+  if (parts.length !== 3 || parts[1] !== 'principles-disciple' || !/^[A-Za-z0-9._-]+$/.test(parts[0]) || parts[0] === '..') return false;
+  const dataRoot = path.join(codexDir(), 'plugins', 'data');
+  const canonical = `principles-disciple-${parts[0]}`;
+  const name = path.basename(pluginData);
+  if (path.relative(dataRoot, pluginData) !== name) return false;
+  if (name === canonical) return true;
+  try {
+    const matches = fs.readdirSync(dataRoot).filter(entry => entry.startsWith('principles-disciple-'));
+    return matches.length === 1 && matches[0] === name;
+  } catch {
+    return false;
+  }
+}
+
 function fail(reason, nextAction) {
   console.error(`[PD:setup] status=failed reason=${reason}`);
   console.error(`[PD:setup] nextAction=${nextAction}`);
@@ -543,6 +562,10 @@ async function main() {
   // leave the machine byte-identical.
   const mcpConflict = checkCodexMcpServerConflict(root.pluginRoot);
   if (!mcpConflict.ok) { fail(mcpConflict.reason, mcpConflict.nextAction); return; }
+  if (args.pluginData && (!path.isAbsolute(args.pluginData) || !launcherCanFindData(root.pluginRoot, args.pluginData))) {
+    fail('plugin_data_not_discoverable', 'Run setup from the installed Codex plugin without --plugin-data so the MCP launcher can locate its binding.');
+    return;
+  }
   const data = ensurePluginData(args.pluginData, root);
   if (!data.ok) { fail(data.reason, data.nextAction); return; }
 
@@ -822,12 +845,15 @@ async function main() {
     // Record the new cohort before either replaceable binding is published.
     if (priorBinding?.nativePainDelivery !== undefined) rememberNativePainEnrollment(data.pluginData, priorBinding.workspaceDir);
     if (enrollment.status === 'managed') rememberNativePainEnrollment(data.pluginData, workspaceDir);
+    // The plugin cache directory is part of Codex hook trust. A binding file
+    // written there changes the bundle fingerprint on every setup and Codex
+    // then refuses the hooks until the Owner trusts them again. The durable
+    // copy lives in PLUGIN_DATA, which the launcher already prefers.
     writeFileAtomic(persistentBindingPath, JSON.stringify(mcpBinding, null, 2) + '\n');
-    writeFileAtomic(bindingPath, JSON.stringify(mcpBinding, null, 2) + '\n');
   } catch (error) {
     fail(
       `mcp_binding_write_failed:${String(error && error.message ? error.message : error).slice(0, 160)}`,
-      `The Codex MCP launcher cannot start without its binding. Check write access to ${data.pluginData} and ${root.pluginRoot}, then re-run $pd-control setup.`,
+      `The Codex MCP launcher cannot start without its binding. Check write access to ${data.pluginData}, then re-run $pd-control setup.`,
     );
     return;
   }

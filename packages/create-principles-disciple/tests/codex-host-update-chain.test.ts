@@ -614,17 +614,13 @@ describe('Codex marketplace update chain', () => {
     const result = await installer.install({ ...ctx, workspaceDir: installWorkspace });
 
     expect(result.success, result.reason).toBe(true);
-    const binding = JSON.parse(fs.readFileSync(path.join(payload, 'mcp-binding.json'), 'utf8')) as {
-      schemaVersion: string; host: string; runtimeDir: string;
-    };
-    expect(binding.schemaVersion).toBe('pd.mcp-binding.v1');
-    expect(binding.host).toBe('codex');
-    expect(binding.runtimeDir).toBe(runtimeDir);
-    // PRI-1248: the SAME real setup also writes the host-persistent copy that
-    // survives a payload cache rebuild, and it records this host's workspace.
+    // The payload directory participates in Codex's bundle content hash, so
+    // setup must not write the machine-local binding there.
+    expect(fs.existsSync(path.join(payload, 'mcp-binding.json'))).toBe(false);
     const durable = JSON.parse(fs.readFileSync(path.join(pluginDataRoot(), 'mcp-binding.json'), 'utf8')) as {
-      host: string; workspaceDir: string; runtimeDir: string;
+      schemaVersion: string; host: string; workspaceDir: string; runtimeDir: string;
     };
+    expect(durable.schemaVersion).toBe('pd.mcp-binding.v1');
     expect(durable.host).toBe('codex');
     expect(durable.workspaceDir).toBe(installWorkspace);
     expect(durable.runtimeDir).toBe(runtimeDir);

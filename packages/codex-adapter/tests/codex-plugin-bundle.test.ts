@@ -1401,9 +1401,10 @@ describe('first-run $pd-control setup (real user flow)', () => {
     }
     expect(installedInstallLayout.version).toBe(localInstallLayout.version);
 
-    // Gate 4 (PRI-1071): the setup wrote the PD-owned MCP binding beside the
-    // plugin payload, pointing the launcher at the installed server entry.
-    const mcpBinding: unknown = JSON.parse(fs.readFileSync(path.join(cachePlugin, 'mcp-binding.json'), 'utf8'));
+    // The binding stays out of the hashed plugin cache. Codex pins hook trust
+    // to that directory, so a setup rewrite there would invalidate /hooks.
+    expect(fs.existsSync(path.join(cachePlugin, 'mcp-binding.json'))).toBe(false);
+    const mcpBinding: unknown = JSON.parse(fs.readFileSync(path.join(pluginData, 'mcp-binding.json'), 'utf8'));
     if (isRecord(mcpBinding)) {
       expect(mcpBinding.schemaVersion).toBe('pd.mcp-binding.v1');
       expect(mcpBinding.host).toBe('codex');
