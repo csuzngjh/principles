@@ -390,7 +390,7 @@ export async function finalizeAdaptiveDelivery(input: FinalizeAdaptiveDeliveryIn
         restore(adaptiveSafeFallback, 'replacement_changed');
       } else if (input.adaptiveDisplaced && (!replacementConfig || !sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission
         || adaptiveReplacementPermission(replacementConfig, sharedActivePrinciplePrompt.selectionPolicy,
-          input.adaptiveDisplaced.activationId, 'openclaw') !== sharedActivePrinciplePrompt.adaptivePacking.replacementPermission)) {
+          {activationId: input.adaptiveDisplaced.activationId, hostKind: 'openclaw'}) !== sharedActivePrinciplePrompt.adaptivePacking.replacementPermission)) {
         restore(adaptiveSafeFallback, 'replacement_permission_changed');
       } else if (adaptiveOutcome?.addedTarget && input.adaptiveBaseline
         && prependSystemContext.length + prependContext.length + appendSystemContext.length

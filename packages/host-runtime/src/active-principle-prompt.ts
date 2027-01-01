@@ -570,11 +570,11 @@ export function packSharedDirectives(input: {
 export function adaptiveReplacementPermission(
   config: ReturnType<typeof loadPdConfigForPlugin>,
   selectionPolicy: PromptSelectionPolicy | undefined,
-  activationId: string,
-  hostKind?: GovernanceHostKind,
+  target: { activationId: string; hostKind: GovernanceHostKind | undefined },
 ): AdaptivePackingReport['replacementPermission'] {
   if (!config.ok) return undefined;
   const {features, adaptiveActivation} = config.effective.config;
+  const {activationId, hostKind} = target;
   if (!adaptiveActivation) return undefined;
   const list = adaptiveActivation.replaceableActivationIds;
   if (list !== undefined) return list.includes(activationId) ? 'listed' : undefined;
@@ -1093,7 +1093,7 @@ export async function buildActivePrinciplePromptContext(input: {
     const nativeChars = nativePacking.additionalContext.length || sharedDirectiveBaseChars(renderOptions);
     const remaining = budgetChars - nativeChars;
     const config = loadPdConfigForPlugin(input.workspaceDir);
-    const permissionFor = (p: ActivatedPrinciple) => adaptiveReplacementPermission(config, selectionPolicy, p.activationId, input.hostKind);
+    const permissionFor = (p: ActivatedPrinciple) => adaptiveReplacementPermission(config, selectionPolicy, {activationId: p.activationId, hostKind: input.hostKind});
     // Prefer the last authorized ordinary Native directive that can cover
     // the shortfall. Each question scores one concrete plan, never a free-form removal.
     const replaceable = nativePacking.included.slice().reverse()
@@ -1281,7 +1281,7 @@ export async function buildActivePrinciplePromptContext(input: {
   if (outgoingOutcome !== 'valid') return withoutTarget('replacement_changed');
   if (outgoing) {
     const config = loadPdConfigForPlugin(input.workspaceDir);
-    if (!replacementPermission || adaptiveReplacementPermission(config, selectionPolicy, outgoing.activationId, input.hostKind) !== replacementPermission) {
+    if (!replacementPermission || adaptiveReplacementPermission(config, selectionPolicy, {activationId: outgoing.activationId, hostKind: input.hostKind}) !== replacementPermission) {
       return withoutTarget('replacement_permission_changed');
     }
     if (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) return withoutTarget('deadline');
