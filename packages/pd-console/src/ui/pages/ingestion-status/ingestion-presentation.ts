@@ -122,6 +122,8 @@ const NEXT_ACTION_CODE_SUFFIXES: ReadonlySet<string> = new Set([
   "lagUndeterminable",
   "transcriptRecordTooLarge",
   "transcriptRecordMalformed",
+  "catchUpTranscriptMissing",
+  "catchUpContentConflict",
   "transcriptReadFailed",
   "checkpointInconsistent",
   "ingestionAssessmentFailed",

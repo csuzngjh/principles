@@ -652,6 +652,8 @@
         "lagUndeterminable": "展开技术详情查看具体原因。",
         "transcriptRecordTooLarge": "该会话保持原位不动，不影响其他会话；若反复出现请反馈问题。",
         "transcriptRecordMalformed": "该会话会在记录恢复完整后自动继续，其他会话不受影响。",
+        "catchUpTranscriptMissing": "确认宿主仍能读取原转录文件。文件可读后刷新本页，只有采集水位实际推进才算恢复。",
+        "catchUpContentConflict": "不要修改或覆盖两份冲突记录。若告警持续出现，请附上技术详情反馈问题。",
         "transcriptReadFailed": "确认宿主转录文件可读，然后刷新本页。",
         "checkpointInconsistent": "刷新本页重试；若持续出现请反馈问题。",
         "ingestionAssessmentFailed": "刷新本页重试；若持续出现请运行安装器修复。",

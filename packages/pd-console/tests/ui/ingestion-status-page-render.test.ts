@@ -80,6 +80,9 @@ const { fixture } = vi.hoisted(() => {
           codex: {...monitored,checkpoints:{...monitored.checkpoints,warningWindow:{advancedGroups:1,partial:true,groups:[{
             session:checkpointSession.rolloutIdentity, reason:'catch_up_transcript_missing', count:100,
             checkpoint:50, firstAt:'2026-11-11T18:00:00.000Z', lastAt:'2026-11-11T19:00:00.000Z'
+          }, {
+            session:checkpointSession.rolloutIdentity, reason:'logical_key_content_conflict', count:2,
+            checkpoint:50, firstAt:'2026-11-11T19:01:00.000Z', lastAt:'2026-11-11T19:02:00.000Z'
           }]}}},
           workbuddy: monitored,
           openclaw: { status: 'not_wired', reason: 'p3', nextAction: 'na' },
@@ -145,6 +148,9 @@ describe('IngestionStatusPage — degraded facts reach the rendered card', () =>
     expect(text).toContain('100 attempts');
     expect(text).toContain('1 groups have since advanced');
     expect(text).toContain('The session transcript file could not be found.');
+    expect(text).toContain('Two versions of the same record disagree; the original was not overwritten.');
+    expect(text).toContain('aaaaaaaa-0000-4000-8000-0000000000f1 · catch_up_transcript_missing');
+    expect(text).toContain('aaaaaaaa-0000-4000-8000-0000000000f1 · logical_key_content_conflict');
     expect(text).toContain('not lifetime totals');
     expect(text).toContain('Fix YAML syntax');
     expect(text).toContain('Flag diagnostics');

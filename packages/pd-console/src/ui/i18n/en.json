@@ -652,6 +652,8 @@
         "lagUndeterminable": "Open the technical details for the concrete reason.",
         "transcriptRecordTooLarge": "The session stays where it is and others are unaffected; report it if this keeps happening.",
         "transcriptRecordMalformed": "The session resumes automatically once the record is intact; other sessions are unaffected.",
+        "catchUpTranscriptMissing": "Check that the host can still read the original transcript file. Refresh after it is available; recovery is confirmed only when the checkpoint advances.",
+        "catchUpContentConflict": "Keep both versions of the record unchanged. If the warning persists, report the conflict with the technical details.",
         "transcriptReadFailed": "Make sure the host's transcript file is readable, then refresh this page.",
         "checkpointInconsistent": "Refresh this page to retry; report it if this keeps happening.",
         "ingestionAssessmentFailed": "Refresh this page to retry; if it persists, re-run the installer to repair.",
