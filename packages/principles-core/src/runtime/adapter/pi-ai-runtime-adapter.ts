@@ -932,6 +932,24 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
       'Configured runtime unavailable before a model response', { ...evidence, profileAvailabilityFailure: reason });
   }
 
+  /**
+   * SDKs can throw before producing an AssistantMessage. Use the same explicit
+   * transport authority as observeProfileResponse before the structured-output
+   * ladder treats that failure as a format fallback or serializes the error.
+   */
+  private throwProfileTransportException(error: unknown, signal?: AbortSignal, statusEvidence?: Record<string, unknown>): void {
+    if (!this.profileFailoverAttempt || this.modelResponseObserved || signal?.aborted
+      || (this.config.singleRequest && this.requestDispatched) || error instanceof PDRuntimeError) return;
+    const message = error instanceof Error ? error.message : String(error);
+    const evidence = statusEvidence ?? providerStatusEvidence(message, error);
+    if (evidence.providerErrorClass === 'provider_quota') return;
+    const reason = transportAvailability(message, evidence.httpStatus);
+    if (reason) throw new PDRuntimeError(
+      reason === 'timeout' ? 'timeout' : reason === 'rate_limit' ? 'rate_limit' : 'execution_failed',
+      'Configured runtime unavailable before a model response', { ...evidence, profileAvailabilityFailure: reason },
+    );
+  }
+
   private async startRunSingle(input: StartRunInput): Promise<RunHandle> {
     const runId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
@@ -1776,6 +1794,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
       return { success: true, output: protectedArgs, usage: usageSummaryOf(response.usage) };
     } catch (err) {
+      this.throwProfileTransportException(err, params.signal);
       if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota' || err.details?.providerContentFiltered === true))) {
         throw err;
       }
@@ -1865,6 +1884,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
 
       return { success: true, output: protectedParsed, usage: usageSummaryOf(response.usage) };
     } catch (err) {
+      this.throwProfileTransportException(err, params.signal);
       if (err instanceof PDRuntimeError && (err.category === 'timeout' || err.category === 'runtime_unavailable' || this.profileFailoverAttempt && (profileAvailabilityFailure(err) || err.details?.providerErrorClass === 'provider_quota' || err.details?.providerContentFiltered === true))) {
         throw err;
       }
@@ -2337,6 +2357,15 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           }
         }
 
+        this.throwProfileTransportException(err, options.signal, {
+          retryAttempt: attempt,
+          transportMaxRetries,
+          retryOwnership: 'pi-ai',
+          elapsedMs: elapsedMsAfter,
+          providerEvidence: safeStringifyPreview(err, 300),
+          finalFailureReason: 'pi_ai_retries_exhausted',
+          ...statusEvidence,
+        });
         const catchCategory = statusClassification && statusClassification.category !== 'rate_limit'
           ? statusClassification.category
           : isRateLimitCatch
