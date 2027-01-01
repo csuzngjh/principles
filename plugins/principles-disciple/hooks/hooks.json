@@ -46,6 +46,7 @@
             "type": "command",
             "command": "node \"${PLUGIN_ROOT}/hooks/pd-hook.cjs\"",
             "timeout": 30,
+            "additionalContextLimit": 5000,
             "statusMessage": "PD: workspace health"
           }
         ]

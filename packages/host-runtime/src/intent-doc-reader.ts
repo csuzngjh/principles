@@ -338,6 +338,7 @@ const STOP_ESCALATION_EXCERPT_MAX_CHARS = 240;
 export interface ActiveIntentPromptOptions {
   readonly lang?: IntentLang;
   readonly maxChars?: number;
+  readonly maxUtf8Bytes?: number;
 }
 
 export interface ActiveIntentPromptResult {
@@ -348,6 +349,7 @@ export interface ActiveIntentPromptResult {
   readonly authoredSections: readonly (keyof IntentDocSections)[];
   /** Full escaped sections of this exact delivered block, not the whole document. */
   readonly deliveryBasis?: { lang: IntentLang; blockDigest: string; completeSections: readonly (keyof IntentDocSections)[] };
+  readonly byteLength: number;
   readonly estimatedTokens: number;
   readonly effectiveLang?: IntentLang;
   readonly effectiveFile?: string;
@@ -399,6 +401,7 @@ export function buildActiveIntentPrompt(
       injected: false,
       authoredSectionCount: 0,
       authoredSections: [],
+      byteLength: 0,
       estimatedTokens: 0,
       effectiveLang: lang,
       effectiveFile,
@@ -421,6 +424,7 @@ export function buildActiveIntentPrompt(
       contentHash: readResult.doc.contentHash,
       authoredSectionCount: 0,
       authoredSections: [],
+      byteLength: 0,
       estimatedTokens: 0,
       effectiveLang: lang,
       effectiveFile,
@@ -431,7 +435,9 @@ export function buildActiveIntentPrompt(
     rawIntentMd: readResult.doc.raw,
     lang,
     maxChars: options?.maxChars ?? INTENT_INJECT_MAX_CHARS,
+    ...(options?.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: options.maxUtf8Bytes } : {}),
   });
+  const byteLength = Buffer.byteLength(block, 'utf8');
 
   const rendered = /<intent_doc>\n([\s\S]*?)\n<\/intent_doc>/.exec(block)?.[1];
   const renderedSections = rendered === undefined ? {} : parseIntentDocSections(rendered);
@@ -461,7 +467,8 @@ export function buildActiveIntentPrompt(
     authoredSectionCount: authoredSections.length,
     authoredSections,
     deliveryBasis,
-    estimatedTokens: Math.ceil(block.length / 4),
+    byteLength,
+    estimatedTokens: Math.ceil(byteLength / 4),
     effectiveLang: lang,
     effectiveFile,
     ...(stopEscalationExcerpt !== undefined ? { stopEscalationExcerpt } : {}),

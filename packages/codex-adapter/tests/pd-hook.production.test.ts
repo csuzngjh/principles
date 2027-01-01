@@ -333,6 +333,45 @@ describe('pd-hook executable shared MVP paths', () => {
       expect(e.data['selectionRoundSource']).toBeUndefined();
     }
   });
+
+  it('Phase 2: Codex SessionStart injects intent once, UserPromptSubmit deduplicates and hot-reloads on edit, compact re-injects', async () => {
+    const root = workspace();
+    const intentDir = path.join(root, '.principles');
+    fs.mkdirSync(intentDir, { recursive: true });
+    const intentPath = path.join(intentDir, 'INTENT.en.md');
+    fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nShip Phase 2 SessionStart intent injection.\n');
+    await artifact(root, { id: 'art-prompt-phase2', kind: 'principle', principleId: 'P_CODEX_PHASE2', content: { principleId: 'P_CODEX_PHASE2', text: 'CODEX_PHASE2_DIRECTIVE' }, channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_CODEX_PHASE2' });
+
+    const sessionPayload = { ...base(root), session_id: 'codex-phase2-sess', hook_event_name: 'SessionStart', source: 'startup' };
+    const startRes = invoke(sessionPayload);
+    expect(startRes.status).toBe(0);
+    const startOut = JSON.parse(startRes.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
+    expect(startOut.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(startOut.hookSpecificOutput.additionalContext).toContain('<intent_anchor');
+    expect(startOut.hookSpecificOutput.additionalContext).toContain('Ship Phase 2 SessionStart intent injection.');
+
+    // Same session UserPromptSubmit must NOT duplicate <intent_anchor>, while still injecting prompt activations.
+    const turn1 = invoke({ ...base(root), session_id: 'codex-phase2-sess', turn_id: 'turn-1', hook_event_name: 'UserPromptSubmit', prompt: 'hello' });
+    expect(turn1.status).toBe(0);
+    const turn1Out = JSON.parse(turn1.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
+    expect(turn1Out.hookSpecificOutput.additionalContext).toContain('CODEX_PHASE2_DIRECTIVE');
+    expect(turn1Out.hookSpecificOutput.additionalContext).not.toContain('<intent_anchor');
+
+    // Editing INTENT.en.md mid-session triggers hot-reload on the next UserPromptSubmit.
+    fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nUpdated mid-session intent goal.\n');
+    const turn2 = invoke({ ...base(root), session_id: 'codex-phase2-sess', turn_id: 'turn-2', hook_event_name: 'UserPromptSubmit', prompt: 'next step' });
+    expect(turn2.status).toBe(0);
+    const turn2Out = JSON.parse(turn2.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
+    expect(turn2Out.hookSpecificOutput.additionalContext).toContain('<intent_anchor');
+    expect(turn2Out.hookSpecificOutput.additionalContext).toContain('Updated mid-session intent goal.');
+
+    // SessionStart(compact) re-injects even when INTENT.en.md has not changed since turn-2.
+    const compactRes = invoke({ ...base(root), session_id: 'codex-phase2-sess', hook_event_name: 'SessionStart', source: 'compact' });
+    expect(compactRes.status).toBe(0);
+    const compactOut = JSON.parse(compactRes.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
+    expect(compactOut.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(compactOut.hookSpecificOutput.additionalContext).toContain('Updated mid-session intent goal.');
+  });
 });
 
 describe('PRI-813 shared shadow evidence reconnection', () => {

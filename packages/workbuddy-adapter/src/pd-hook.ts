@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, SqliteConnection } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { buildActiveIntentPrompt, decideSessionIntentInjection, recordSessionIntentInjected, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -497,11 +497,45 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
 
   try {
     if (event.kind === 'session_start') {
-      // SPEC §4.2: health check only — first version injects NO body, and the
-      // neutral result is an EMPTY stdout (any stdout is context-injected).
+      // Phase 2 (SPEC-PD-INTENT-ACTIVATION-V2-001): health check + verified
+      // SessionStart additionalContext injection (P04 contract). Neutral
+      // result when no intent is authored remains EMPTY stdout.
       const health = await createProductionHostRuntime({ hostKind: 'workbuddy' }).health(resolution.workspaceDir);
       if (!health.ok) return neutralWithDiagnostics([diagnostic('degraded', health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the governance workspace runtime.')]);
-      return neutralWithDiagnostics([]);
+      const intentDiagnostics: string[] = [];
+      let sessionStartIntentBlock: string | undefined;
+      try {
+        const intent = buildActiveIntentPrompt(resolution.workspaceDir);
+        const decision = decideSessionIntentInjection({
+          workspaceDir: resolution.workspaceDir,
+          hostKind: 'workbuddy',
+          sessionId: event.context.sessionId,
+          eventKind: 'session_start',
+          ...(typeof event.context.source === 'string' ? { sessionStartSource: event.context.source } : {}),
+          intent,
+          warn: (msg) => intentDiagnostics.push(diagnostic('degraded', msg, 'Inspect .state/intent-session-injections.json; SessionStart remains non-blocking.')),
+        });
+        if (decision.shouldInject && intent.contentHash) {
+          sessionStartIntentBlock = intent.block;
+          recordSessionIntentInjected({
+            workspaceDir: resolution.workspaceDir,
+            hostKind: 'workbuddy',
+            sessionId: event.context.sessionId,
+            contentHash: intent.contentHash,
+            warn: (msg) => intentDiagnostics.push(diagnostic('degraded', msg, 'Inspect .state/intent-session-injections.json; SessionStart remains non-blocking.')),
+          });
+        }
+      } catch (intentErr) {
+        intentDiagnostics.push(diagnostic('degraded', `session_start_intent_failed:${errorMessage(intentErr)}`, 'Inspect .principles/INTENT.<lang>.md; SessionStart remains non-blocking.'));
+      }
+      if (sessionStartIntentBlock === undefined) {
+        return neutralWithDiagnostics(intentDiagnostics);
+      }
+      const encodedUnknown = adapter.encodeOutput({ decision: 'modify', source: event.source, additionalContext: sessionStartIntentBlock }, 'session_start');
+      if (encodedUnknown !== null && !isWorkBuddyHookOutput(encodedUnknown)) {
+        throw new WorkBuddyEncoderError('encodeOutput produced a non-whitelisted document', 'Encode only the frozen hookSpecificOutput contract.');
+      }
+      return { stdout: encodedUnknown, exitCode: 0, stderr: intentDiagnostics };
     }
 
     if (event.kind === 'turn_complete') {

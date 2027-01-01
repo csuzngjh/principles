@@ -55,9 +55,11 @@ export function encodeWorkbuddyOutput(result: HostEventResult, kind: string): Wo
     throw new WorkBuddyEncoderError('reason without deny is unsupported', 'Drop reason for a non-deny decision.');
   }
   if (result.additionalContext !== undefined) {
-    if (kind !== 'before_prompt_build') throw new WorkBuddyEncoderError(`additionalContext is unsupported for ${kind} in v1`, 'Only the verified UserPromptSubmit injection channel is enabled (SPEC §4.3).');
+    if (kind !== 'before_prompt_build' && kind !== 'session_start') {
+      throw new WorkBuddyEncoderError(`additionalContext is unsupported for ${kind}`, 'Only verified UserPromptSubmit and SessionStart injection channels are enabled (P04 contract).');
+    }
     if (!nonEmpty(result.additionalContext)) throw new WorkBuddyEncoderError('additionalContext must be non-empty', 'Drop or populate additionalContext.');
-    return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: result.additionalContext } };
+    return { hookSpecificOutput: { hookEventName, additionalContext: result.additionalContext } };
   }
   return null;
 }

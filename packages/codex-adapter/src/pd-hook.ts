@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { buildActiveIntentPrompt, CODEX_INTENT_SAFE_UTF8_BYTES, decideSessionIntentInjection, recordSessionIntentInjected, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -613,7 +613,39 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       clearStaleAdaptiveAppendState(resolution.workspaceDir, Date.now());
       const health = await createProductionHostRuntime({ hostKind: 'codex' }).health(resolution.workspaceDir);
       if (!health.ok) return { stdout: {}, exitCode: 0, stderr: [...clearDiagnostics, diagnostic(health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the Workspace runtime.')] };
-      return { stdout: adapter.encodeOutput({ decision: 'allow', source: event.source }, 'session_start'), exitCode: 0, stderr: clearDiagnostics };
+      // Phase 2 (SPEC-PD-INTENT-ACTIVATION-V2-001): inject Owner Intent once on
+      // SessionStart (startup|clear|compact always; resume|fork on hash change)
+      // with a UTF-8 byte ceiling so multibyte docs never trigger output_spill.
+      const intentDiagnostics: string[] = [];
+      let sessionStartIntentBlock: string | undefined;
+      try {
+        const intent = buildActiveIntentPrompt(resolution.workspaceDir, { maxUtf8Bytes: CODEX_INTENT_SAFE_UTF8_BYTES });
+        const decision = decideSessionIntentInjection({
+          workspaceDir: resolution.workspaceDir,
+          hostKind: 'codex',
+          sessionId: event.context.sessionId,
+          eventKind: 'session_start',
+          ...(typeof event.context.source === 'string' ? { sessionStartSource: event.context.source } : {}),
+          intent,
+          warn: (msg) => intentDiagnostics.push(diagnostic(msg, 'Inspect .state/intent-session-injections.json; SessionStart remains non-blocking.')),
+        });
+        if (decision.shouldInject && intent.contentHash) {
+          sessionStartIntentBlock = intent.block;
+          recordSessionIntentInjected({
+            workspaceDir: resolution.workspaceDir,
+            hostKind: 'codex',
+            sessionId: event.context.sessionId,
+            contentHash: intent.contentHash,
+            warn: (msg) => intentDiagnostics.push(diagnostic(msg, 'Inspect .state/intent-session-injections.json; SessionStart remains non-blocking.')),
+          });
+        }
+      } catch (intentErr) {
+        intentDiagnostics.push(diagnostic(`session_start_intent_failed:${errorMessage(intentErr)}`, 'Inspect .principles/INTENT.<lang>.md; SessionStart remains non-blocking.'));
+      }
+      const sessionStartResult = sessionStartIntentBlock !== undefined
+        ? { decision: 'modify' as const, source: event.source, additionalContext: sessionStartIntentBlock }
+        : { decision: 'allow' as const, source: event.source };
+      return { stdout: adapter.encodeOutput(sessionStartResult, 'session_start'), exitCode: 0, stderr: [...clearDiagnostics, ...intentDiagnostics] };
     }
 
     // SPEC-CODEX-PAIN-CLOSURE-001 CR-07: the explicit Owner statement entry
