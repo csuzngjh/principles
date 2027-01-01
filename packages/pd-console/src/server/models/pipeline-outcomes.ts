@@ -1,4 +1,7 @@
-import type { SqliteConnection } from '@principles/core/runtime';
+import {
+  type SqliteConnection,
+  parseAdmissionDocument,
+} from '@principles/core/runtime';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 function record(row: unknown): row is Record<string, unknown> {
@@ -129,9 +132,43 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
         (SELECT COUNT(*) FROM policy_labels WHERE created_at BETWEEN ? AND ?) AS labels
     `).get(since, until, since, until, since, until);
     if (!record(inventory)) throw new Error('invalid_pipeline_inventory');
+    const pendingCandidateRows = db.prepare(`
+      SELECT admission_json FROM principle_candidates WHERE status='pending'
+    `).all();
+    const candidateDispositions = {
+      admitted: 0,
+      waitingForEvidence: 0,
+      reusePendingOwner: 0,
+      needsEvidenceHistorical: 0,
+      otherPending: 0,
+      corrupt: 0,
+    };
+    for (const row of pendingCandidateRows) {
+      if (!record(row)) continue;
+      if (typeof row.admission_json !== 'string' || row.admission_json.trim() === '') {
+        candidateDispositions.otherPending += 1;
+        continue;
+      }
+      const parsed = parseAdmissionDocument(row.admission_json);
+      if (!parsed.ok || !parsed.document) {
+        candidateDispositions.corrupt += 1;
+        continue;
+      }
+      const pState = parsed.document.processing?.state ?? 'not_started';
+      const blocked = parsed.document.processing?.blockedReason ?? '';
+      const ev = parsed.document.currentEvaluationId === null
+        ? undefined
+        : parsed.document.evaluations.find((entry) => entry.evaluationId === parsed.document?.currentEvaluationId);
+      if (pState === 'awaiting_owner' && blocked === 'reuse_pending_owner') candidateDispositions.reusePendingOwner += 1;
+      else if (pState === 'waiting_for_evidence') candidateDispositions.waitingForEvidence += 1;
+      else if (pState === 'awaiting_owner' && ev?.decision === 'needs_evidence') candidateDispositions.needsEvidenceHistorical += 1;
+      else if (ev?.decision === 'admitted') candidateDispositions.admitted += 1;
+      else candidateDispositions.otherPending += 1;
+    }
     return {
       since, until, queue, cohort, artifacts, decisions, reviewedApprovals: count(inventory.reviewed),
       modelCalls: null, modelCost: null, costUnavailableReason: 'run_records_do_not_identify_billable_requests', pendingCandidates: count(inventory.candidates),
+      candidateDispositions,
       pendingApprovals: count(inventory.approvals), runs: count(inventory.runs), labels: count(inventory.labels),
       hostOutcome: 'INCONCLUSIVE', reason: 'independent_task_and_host_receipts_required',
     };

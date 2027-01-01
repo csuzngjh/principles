@@ -156,21 +156,26 @@ export function analyzeTurnEndMessages(input: {
       const writeCandidates: { readonly params: Record<string, unknown>; readonly targetProven?: boolean }[] = [];
       if (kind === 'write') writeCandidates.push({ params: call.params });
       if (kind === 'execute' && input.recognizeCodeModeWrite !== undefined) {
-        let recognized: ReturnType<CodeModeWriteRecognizer>;
-        try {
-          recognized = input.recognizeCodeModeWrite(call.params.code);
-        } catch {
-          recognized = { status: 'incomplete', writes: [], reason: 'code_mode_write_recognizer_threw' };
-        }
-        if (recognized.status === 'incomplete') {
-          malformedWriteEvidence = true;
-          incompleteRecognitionReason ??= recognized.reason ?? 'code_mode_write_recognition_incomplete';
-        }
-        for (const write of recognized.writes) {
-          writeCandidates.push({
-            params: write.path === undefined ? call.params : { ...call.params, path: write.path },
-            targetProven: write.targetProven,
-          });
+        const execOutcomeKnown = call.id !== null && success.byId.has(call.id);
+        const execOutcome = call.id === null ? undefined : success.byId.get(call.id);
+        const execProvenFailed = execOutcomeKnown && execOutcome?.successful === false;
+        if (!execProvenFailed) {
+          let recognized: ReturnType<CodeModeWriteRecognizer>;
+          try {
+            recognized = input.recognizeCodeModeWrite(call.params.code);
+          } catch {
+            recognized = { status: 'incomplete', writes: [], reason: 'code_mode_write_recognizer_threw' };
+          }
+          if (recognized.status === 'incomplete') {
+            malformedWriteEvidence = true;
+            incompleteRecognitionReason ??= recognized.reason ?? 'code_mode_write_recognition_incomplete';
+          }
+          for (const write of recognized.writes) {
+            writeCandidates.push({
+              params: write.path === undefined ? call.params : { ...call.params, path: write.path },
+              targetProven: write.targetProven,
+            });
+          }
         }
       }
       if (writeCandidates.length === 0) continue;

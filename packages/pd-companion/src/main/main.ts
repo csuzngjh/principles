@@ -763,6 +763,15 @@ async function pollTick(binding: NonNullable<typeof ruleBinding>): Promise<void>
     for (const notice of result.fresh) {
       if (notice.kind === 'approval') {
         notifyApprovals(notice, () => openNotice(binding, notice));
+      } else if (notice.kind === 'disposition') {
+        if (!Notification.isSupported()) continue;
+        const notification = new Notification({
+          title: notice.disposition.ownerAction?.label ?? '有待你确认的原则建议',
+          body: notice.disposition.nextAction,
+        });
+        notification.on('click', () => openNotice(binding, notice));
+        notification.on('failed', () => log('disposition_notification_failed'));
+        notification.show();
       } else {
         const popup = rulePopup([notice.rule], state.ruleNotifications, Notification.isSupported());
         if (!popup) continue;

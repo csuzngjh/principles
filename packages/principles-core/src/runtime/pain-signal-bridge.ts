@@ -22,6 +22,8 @@ import {
   fingerprintStatement,
   pendingOwnerDecision,
   type AdmissionEvaluationRecord,
+  computeCandidateEvidenceFingerprint,
+  diagnosisSourceDigests,
   isAdmissionProcessingRetryDeferred,
   type AdmissionProcessingRecord,
 } from './store/candidate/admission-document.js';
@@ -306,10 +308,11 @@ export class PainSignalBridge {
         continue;
       }
       const processingState = admission.document?.processing?.state;
-      if (processingState === 'complete' || processingState === 'awaiting_owner' || processingState === 'exhausted') {
+      if (processingState === 'complete' || processingState === 'awaiting_owner' || processingState === 'waiting_for_evidence' || processingState === 'exhausted') {
         // A raw-kind repair is not itself Owner authorization to resume. Only
         // the explicit audited recovery transition may move this row from
-        // awaiting_owner to the existing in_progress worker backlog.
+        // awaiting_owner to the existing in_progress worker backlog;
+        // waiting_for_evidence is released only by evidence-change reconcile.
         skipped.push({ candidateId: candidate.candidateId, reason: `processing_${processingState}` });
         continue;
       }
@@ -820,6 +823,7 @@ export class PainSignalBridge {
     return processing?.ownerCreateTailDecisionId !== undefined || pendingOwnerDecision(read.document ?? null) !== null
       || processing?.state === 'complete'
       || processing?.state === 'exhausted'
+      || processing?.state === 'waiting_for_evidence'
       || (options.finishingOwnSeedFailure !== true && isAdmissionProcessingRetryDeferred(processing))
       || (processing?.state === 'awaiting_owner' && (
         options.protectAllOwnerParks === true || blocker === 'reuse_pending_owner'
@@ -827,11 +831,32 @@ export class PainSignalBridge {
       ));
   }
 
-  private async safeUpdateAdmissionProcessing(candidateId: string, processing: AdmissionProcessingRecord): Promise<void> {
+  private async safeUpdateAdmissionProcessing(
+    candidateId: string,
+    processing: AdmissionProcessingRecord,
+    recovery?: { evaluated?: { reopenedForFingerprint?: string } },
+  ): Promise<void> {
     try {
       await this.withCandidateCoordination(candidateId, async () => {
         if (await this.automaticProcessingProtected(candidateId)) return;
-        await this.stateManager.updateAdmissionProcessing(candidateId, processing);
+        let nextProcessing = processing;
+        if (recovery !== undefined) {
+          const doc = await this.stateManager.getAdmissionDocument(candidateId);
+          if (!doc.ok) return;
+          const current = doc.document?.processing;
+          // A new recovery round supersedes any stale verdict from the old
+          // round, even if its source snapshot was internally consistent.
+          if (recovery.evaluated !== undefined
+            && current?.reopenedForFingerprint !== recovery.evaluated.reopenedForFingerprint) return;
+          nextProcessing = {
+            ...processing,
+            ...(processing.lastObservedEvidenceFingerprint === undefined && current?.lastObservedEvidenceFingerprint !== undefined
+              ? { lastObservedEvidenceFingerprint: current.lastObservedEvidenceFingerprint } : {}),
+            ...(current?.reopenedForFingerprint !== undefined
+              ? { reopenedForFingerprint: current.reopenedForFingerprint } : {}),
+          };
+        }
+        await this.stateManager.updateAdmissionProcessing(candidateId, nextProcessing);
       });
     } catch {
       // Failed coordination or persistence never falls back to an unlocked write.
@@ -866,7 +891,7 @@ export class PainSignalBridge {
       const read = await this.stateManager.getAdmissionDocument(candidateId);
       if (!read.ok) return;
       const current = read.document?.processing;
-      if (current?.state === 'awaiting_owner' || current?.state === 'complete' || current?.state === 'exhausted'
+      if (current?.state === 'awaiting_owner' || current?.state === 'waiting_for_evidence' || current?.state === 'complete' || current?.state === 'exhausted'
         || isAdmissionProcessingRetryDeferred(current)
         || pendingOwnerDecision(read.document ?? null) !== null) return;
       const attempts = (current?.attempts ?? 0) + 1;
@@ -918,8 +943,12 @@ export class PainSignalBridge {
 
   private async onDiagnosisCompleteInner(opts: Parameters<PainSignalBridge['onDiagnosisComplete']>[0]): Promise<PainSignalBridgeResult> {
     const { taskId, diagnosticianOutput, painId, provenance } = opts;
-    const admissionTask = await this.stateManager.getTask(taskId);
-    const target = admissionTask && resolvePersistedBehaviorTarget(admissionTask, this.stateManager.workspaceDir ?? this.workspaceDir);
+    const targetTask = await this.stateManager.getTask(taskId);
+    let admissionTask = targetTask;
+    if (admissionTask && (admissionTask.taskKind === 'diag_router' || admissionTask.taskKind === 'diag_distiller' || admissionTask.taskKind === 'diag_rootcause') && admissionTask.inputRef) {
+      admissionTask = await this.stateManager.getTask(admissionTask.inputRef) ?? admissionTask;
+    }
+    const target = targetTask && resolvePersistedBehaviorTarget(targetTask, this.stateManager.workspaceDir ?? this.workspaceDir);
     if (target?.status === 'unverified' && !target.independentOwner) {
       return { status: 'skipped', taskId, painId, candidateIds: [], ledgerEntryIds: [], message: 'target_identity_unverified' };
     }
@@ -957,6 +986,7 @@ export class PainSignalBridge {
     const candidateRounds = new Map<string, Extract<CandidateRunResolution, { ok: true }>>();
     const assessmentsByCandidate = new Map<string, ClaimAwareEvidenceAssessment>();
     const admissionResults: CandidateAdmissionResult[] = [];
+    const evaluatedWaitFingerprints = new Map<string, { fingerprint: string; reopenedForFingerprint?: string; observedSourceDigests?: string[] }>();
     // PRI-1319: the parent task's own lineage ids — evidence citing them is
     // self-reference (lineage metadata), never behavior evidence.
     let parentRunIds: string[];
@@ -981,6 +1011,8 @@ export class PainSignalBridge {
         continue;
       }
       candidateRounds.set(candidate.candidateId, resolved);
+      const docAtEvaluation = await this.stateManager.getAdmissionDocument(candidate.candidateId);
+      const reopenedAtEvaluation = docAtEvaluation.ok ? docAtEvaluation.document?.processing?.reopenedForFingerprint : undefined;
       const evidenceAssessment = buildClaimAssessmentForAdmission({
         diagnosticJson: independent ? undefined : admissionTask?.diagnosticJson,
         outputEvidence: Array.isArray(resolved.output.evidence) ? resolved.output.evidence : [],
@@ -995,7 +1027,47 @@ export class PainSignalBridge {
         ...(ownerStatementPresent ? { ownerStatementPresent } : {}),
         evidenceAssessment,
       });
-      if (admission !== undefined) admissionResults.push(admission);
+      if (admission !== undefined) {
+        admissionResults.push(admission);
+        // Capture the same source snapshot used above for claim assessment.
+        // Reading the task again after persisting the verdict can swallow
+        // evidence arriving between evaluation and the waiting-state write.
+        const lowConfidence = admission.admission.reason.startsWith('confidence_below_threshold');
+        const mechanicalEvidenceWait = admission.admission.decision === 'needs_evidence'
+          && (
+            lowConfidence || admission.admission.reason.startsWith('claim_evidence_insufficient')
+            || admission.admission.reason.startsWith('input_evidence_empty')
+            || admission.admission.reason.startsWith('evidence_array_empty')
+          );
+        if (mechanicalEvidenceWait) {
+          let resolvedPrincipleId: string | null = null;
+          let resolvedPrincipleEligible = false;
+          const adapterWithCheck: {
+            isAvailable?: () => boolean;
+            resolveCandidatePrincipleIdentity?: (id: string, kind: string) => { status: string; principleId?: string };
+            getCanonicalPrincipleEligibility?: (id: string) => { eligible: boolean };
+          } = this.ledgerAdapter;
+          const available = typeof adapterWithCheck.isAvailable === 'function' ? adapterWithCheck.isAvailable() : true;
+          if (available && typeof adapterWithCheck.resolveCandidatePrincipleIdentity === 'function') {
+            const resolvedIdentity = adapterWithCheck.resolveCandidatePrincipleIdentity(candidate.candidateId, candidate.recommendationKind);
+            if (resolvedIdentity.status === 'resolved' && typeof resolvedIdentity.principleId === 'string') {
+              resolvedPrincipleId = resolvedIdentity.principleId;
+              resolvedPrincipleEligible = typeof adapterWithCheck.getCanonicalPrincipleEligibility === 'function'
+                ? adapterWithCheck.getCanonicalPrincipleEligibility(resolvedIdentity.principleId).eligible
+                : false;
+            }
+          }
+          evaluatedWaitFingerprints.set(candidate.candidateId, { fingerprint: computeCandidateEvidenceFingerprint({
+            sourceTaskDiagnosticJson: admissionTask?.diagnosticJson ?? null,
+            sourceTaskStatus: admissionTask?.status ?? null,
+            resolvedPrincipleId,
+            resolvedPrincipleEligible,
+          }),
+            ...(reopenedAtEvaluation !== undefined ? { reopenedForFingerprint: reopenedAtEvaluation } : {}),
+            ...(lowConfidence ? { observedSourceDigests: diagnosisSourceDigests(admissionTask?.diagnosticJson) } : {}),
+          });
+        }
+      }
     }
 
     // SPEC-CODEX-PAIN-CLOSURE-001 CR-03 (PRI-958): persist every full-gate
@@ -1057,10 +1129,13 @@ export class PainSignalBridge {
             throw new Error('state_manager_admission_persistence_unavailable');
           }
           const persisted = await this.withCandidateCoordination(candidate.candidateId, async () => {
-            if (opts.candidateIds !== undefined
+            const evaluated = evaluatedWaitFingerprints.get(candidate.candidateId);
+            if ((opts.candidateIds !== undefined || evaluated !== undefined)
               && typeof this.stateManager.getAdmissionDocument === 'function') {
               const current = await this.stateManager.getAdmissionDocument(candidate.candidateId);
               if (current.ok && isAdmissionProcessingRetryDeferred(current.document?.processing)) return null;
+              if (evaluated !== undefined && (!current.ok
+                || current.document?.processing?.reopenedForFingerprint !== evaluated.reopenedForFingerprint)) return null;
             }
             return this.stateManager.appendAdmissionEvaluation(candidate.candidateId, evaluation);
           });
@@ -1119,21 +1194,20 @@ export class PainSignalBridge {
         const admission = admissionResults[i];
         if (!candidate || !admission) continue;
 
+        if (admissionPersistBlocked.has(candidate.candidateId)) continue;
         if (admission.admission.decision !== 'admitted') {
           this.emitAdmissionEvent(candidate.candidateId, admission.admission);
-          // CR-03: a non-admitted disposition is a saved, explainable terminal
-          // state for this material — the worker must not keep rescanning it.
+          // Mechanical gaps can re-evaluate in place; low confidence waits
+          // for a genuinely new source and reopens the existing diagnosis family.
+          // Both baselines describe the exact source evaluated in this round.
+          const evaluated = evaluatedWaitFingerprints.get(candidate.candidateId);
           await this.safeUpdateAdmissionProcessing(candidate.candidateId, {
-            state: 'awaiting_owner',
+            state: evaluated !== undefined ? 'waiting_for_evidence' : 'awaiting_owner',
             attempts: 0,
             blockedReason: `${admission.admission.decision}:${admission.admission.reason}`,
-          });
-          continue;
-        }
-
-        // CR-03 (SPEC §7.1): the disposition itself failed to persist — no
-        // Ledger write, no consume, no seed for this candidate this round.
-        if (admissionPersistBlocked.has(candidate.candidateId)) {
+            ...(evaluated !== undefined ? { lastObservedEvidenceFingerprint: evaluated.fingerprint } : {}),
+            ...(evaluated?.observedSourceDigests !== undefined ? { observedSourceDigests: evaluated.observedSourceDigests } : {}),
+          }, { evaluated });
           continue;
         }
 
@@ -1400,7 +1474,22 @@ export class PainSignalBridge {
               }
               const identityOptional = identity.status !== 'resolved'
                 && identity.reason === 'missing'
-                && rawKind !== 'principle';
+                && rawKind === 'rule';
+              // SPEC-PD-EVIDENCE-RECOVERY-001 FR-03: prompt candidates without a
+              // formal Ledger principle identity must NOT be silently marked
+              // consumed/complete and seeded into a doomed rollout refusal.
+              if (identity.status !== 'resolved' && identity.reason === 'missing' && rawKind === 'prompt') {
+                await this.stateManager.updateAdmissionProcessing(candidate.candidateId, {
+                  state: 'waiting_for_evidence',
+                  attempts: processing?.attempts ?? 0,
+                  blockedReason: 'prompt_target_principle_missing',
+                });
+                seedRefusedByCandidate.set(candidate.candidateId, {
+                  reason: 'candidate_seed_authority_unavailable',
+                  nextAction: 'Retained as waiting text advice (prompt_target_principle_missing) until a formal target principle is recorded in the Ledger; no Dreamer/Scribe/Rollout task was seeded.',
+                });
+                return;
+              }
               if (identity.status !== 'resolved' && !identityOptional) {
                 const nextAction = `Ledger identity is ${identity.reason}; inspect and repair the Principle Ledger or candidate binding before seeding. No Dreamer task was created.`;
                 seedRefusedByCandidate.set(candidate.candidateId, {
@@ -1929,7 +2018,7 @@ export class PainSignalBridge {
                 // The evidence is durable but consumption is a separate
                 // worker effect. It is neither a failed intake nor completion.
                 const cannotAutoResume = processing?.state === 'exhausted'
-                  || processing?.state === 'awaiting_owner' || processing?.state === 'complete';
+                  || processing?.state === 'awaiting_owner' || processing?.state === 'waiting_for_evidence' || processing?.state === 'complete';
                 otherOutcomes.set(candidate.candidateId, {
                   candidateId: candidate.candidateId, decision: 'admitted',
                   reason: 'reuse_resolution_pending',

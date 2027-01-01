@@ -37,6 +37,7 @@ import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import { invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import {
   checkIngressTopLevelConsistency,
   createDiagnosticianTaskId,
@@ -326,6 +327,7 @@ function isOpenClawInboxRow(value: unknown): value is OpenClawInboxRow {
 
 interface OpenClawConfirmationRow extends OpenClawInboxRow {
   readonly status: string;
+  readonly references_assistant_turn_id?: number | null;
 }
 
 function isOpenClawConfirmationRow(value: unknown): value is OpenClawConfirmationRow {
@@ -1315,7 +1317,7 @@ export async function admitOwnerApprovedInboxCandidate(
     const confirmationId = parsedId.rawKey;
     const rawOcRow: unknown = db
       .prepare(
-        `SELECT id, session_id, user_turn_rowid, excerpt, status, resolution, created_at
+        `SELECT id, session_id, user_turn_rowid, excerpt, status, resolution, references_assistant_turn_id, created_at
          FROM signal_confirmations
          WHERE id = ?
          LIMIT 1`,
@@ -1497,6 +1499,64 @@ export async function admitOwnerApprovedInboxCandidate(
       }
     })();
 
+    // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #3: restore verified OpenClaw user_turn
+    // and referenced assistant_turn anchor from trajectory.db. Never guess the
+    // latest assistant turn or tool call; when no verified anchor exists, omit
+    // referencesAssistantTurnId so prose principle learning still proceeds cleanly.
+    let verifiedCorrectionEvidence: {
+      text: string;
+      sessionId: string;
+      turnIndex?: number;
+      referencesAssistantTurnId?: number;
+      occurredAt?: string;
+    } | undefined;
+    if (tableExists(db, 'user_turns') && tableExists(db, 'assistant_turns')) {
+      const userTurnRow: unknown = db.prepare(
+        `SELECT id, turn_index, references_assistant_turn_id, created_at
+         FROM user_turns
+         WHERE id = ? AND session_id = ?
+         LIMIT 1`,
+      ).get(ocRow.user_turn_rowid, ocRow.session_id);
+      if (isRecord(userTurnRow)) {
+        const turnIndexRaw = own(userTurnRow, 'turn_index');
+        const userRefRaw = own(userTurnRow, 'references_assistant_turn_id');
+        const userCreatedAtRaw = own(userTurnRow, 'created_at');
+        const turnIndex = typeof turnIndexRaw === 'number' && Number.isSafeInteger(turnIndexRaw) && turnIndexRaw >= 0
+          ? turnIndexRaw : undefined;
+        const occurredAt = typeof userCreatedAtRaw === 'string' && userCreatedAtRaw.length > 0
+          ? userCreatedAtRaw : undefined;
+        const candidateAssistantId =
+          typeof ocRow.references_assistant_turn_id === 'number' && Number.isSafeInteger(ocRow.references_assistant_turn_id) && ocRow.references_assistant_turn_id > 0
+            ? ocRow.references_assistant_turn_id
+            : typeof userRefRaw === 'number' && Number.isSafeInteger(userRefRaw) && userRefRaw > 0
+              ? userRefRaw
+              : undefined;
+        let verifiedAssistantId: number | undefined;
+        if (candidateAssistantId !== undefined && occurredAt !== undefined) {
+          const assistantRow: unknown = db.prepare(
+            `SELECT id, created_at FROM assistant_turns WHERE id = ? AND session_id = ? LIMIT 1`,
+          ).get(candidateAssistantId, ocRow.session_id);
+          if (isRecord(assistantRow)) {
+            const assistantCreatedAt = own(assistantRow, 'created_at');
+            const assistantMs = typeof assistantCreatedAt === 'string' ? Date.parse(assistantCreatedAt) : Number.NaN;
+            const userMs = Date.parse(occurredAt);
+            if (Number.isFinite(assistantMs) && Number.isFinite(userMs) && assistantMs < userMs) {
+              verifiedAssistantId = candidateAssistantId;
+            }
+          }
+        }
+        if (feedback.length > 0) {
+          verifiedCorrectionEvidence = {
+            text: feedback,
+            sessionId: ocRow.session_id,
+            ...(turnIndex !== undefined ? { turnIndex } : {}),
+            ...(verifiedAssistantId !== undefined ? { referencesAssistantTurnId: verifiedAssistantId } : {}),
+            ...(occurredAt !== undefined ? { occurredAt } : {}),
+          };
+        }
+      }
+    }
+
     const bridgePayload = {
       canonicalPainId: painId,
       sessionId: canonical.sessionId ?? ocRow.session_id,
@@ -1508,6 +1568,7 @@ export async function admitOwnerApprovedInboxCandidate(
       excerpt: feedback,
       evidence: canonical.evidence.map((entry) => ({ sourceRef: entry.sourceRef, note: entry.note })),
       painIngress: canonical.painIngress,
+      ...(verifiedCorrectionEvidence !== undefined ? { correctionEvidence: verifiedCorrectionEvidence } : {}),
       origin: { kind: 'automatic_hook', source: 'openclaw:pain_inbox' },
       ownerApproval: {
         approvedAt: nowIso,
@@ -1541,6 +1602,14 @@ export async function admitOwnerApprovedInboxCandidate(
             nowIso,
           );
         }
+        // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #7: late Pain invalidates any
+        // prior NO_PAIN_SIGNAL / NON_PAIN_CONFIRMED observation in the same session.
+        invalidateSessionNoPainLabelsAfterPain(db, {
+          hostKind: 'openclaw',
+          sessionId: canonical.sessionId ?? ocRow.session_id,
+          reason: 'late_pain_invalidates_session_no_pain_label',
+          observedAt: nowIso,
+        });
       }
       // W3 Bridge: persist canonical_pain_id + diagnostician_task_id + ownerApproval on
       // governance_signal_admissions (never writing nonexistent columns to signal_confirmations).

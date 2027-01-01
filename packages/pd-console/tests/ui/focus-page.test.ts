@@ -896,7 +896,8 @@ describe("SPEC-PD-UIUX-001 R2: Focus page reading order contract", () => {
 
   it("labels work item counts and keeps decisions and attention visible when locked", () => {
     expect(src).toContain('data-testid="focus-conclusion-counts"');
-    expect(src).toContain("count: workItems.length");
+    expect(src).toContain("const ownerWorkCount = workItems.length + reuseQueueState.count;");
+    expect(src).toContain("count: ownerWorkCount");
     expect(src).toContain("<OwnerWorkbench items={workItems}");
     expect(src).toContain("sourcesUncertain");
     expect(src).toContain("ownerActionsLockedReason");

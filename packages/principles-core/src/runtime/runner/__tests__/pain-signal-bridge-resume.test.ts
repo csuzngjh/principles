@@ -18,7 +18,7 @@ import type { LedgerAdapter, LedgerPrincipleEntry } from '../../candidate-intake
 import type { RuntimeStateManager, CandidateRecord } from '../../store/runtime-state-manager.js';
 import type { RunnerResult } from '../../runner/runner-result.js';
 import type { DiagnosticianOutputV2 } from '../../diagnostician-output.js';
-import type { CandidateAdmissionDocument } from '../../store/candidate/admission-document.js';
+import { computeCandidateEvidenceFingerprint, diagnosisSourceDigests, type CandidateAdmissionDocument } from '../../store/candidate/admission-document.js';
 
 const TASK_ID = 'diagnosis_pain_cr05';
 const PAIN_ID = 'pain_cr05';
@@ -86,12 +86,15 @@ function makeHarness(overrides: {
   intakeImpl?: (candidateId: string) => Promise<never>;
   processingState?: string;
   existingLedger?: string[];
+  evidenceAfterEvaluation?: string;
+  reopenedBeforeCommit?: string;
 } = {}): Harness {
   const runnerCalls: string[] = [];
   const intakeCalls: string[] = [];
   const ledgerWritten: string[] = overrides.existingLedger ?? [];
   const admissions = new Map<string, CandidateAdmissionDocument | null>();
   const processingUpdates: string[] = [];
+  let admissionReads = 0;
   const taskRecord = {
     taskId: TASK_ID,
     status: 'succeeded',
@@ -100,7 +103,7 @@ function makeHarness(overrides: {
   };
 
   const stateManager = {
-    getTask: async () => taskRecord,
+    getTask: async () => ({ ...taskRecord }),
     createTask: async () => { return; },
     updateTask: async () => { return; },
     getCandidatesByTaskId: async () => [makeCandidate('c-cr05')],
@@ -113,7 +116,17 @@ function makeHarness(overrides: {
       ? { artifactId, runId: 'run-c-cr05', taskId: TASK_ID }
       : null,
     updateCandidateStatus: async () => { return; },
-    getAdmissionDocument: async (candidateId: string) => ({ ok: true, document: admissions.get(candidateId) ?? null }),
+    getAdmissionDocument: async (candidateId: string) => {
+      admissionReads += 1;
+      if (overrides.reopenedBeforeCommit !== undefined && admissionReads === 2) {
+        const existing = admissions.get(candidateId);
+        admissions.set(candidateId, {
+          schemaVersion: 1, evaluations: existing?.evaluations ?? [], currentEvaluationId: existing?.currentEvaluationId ?? null,
+          processing: { state: 'not_started', attempts: 0, reopenedForFingerprint: overrides.reopenedBeforeCommit },
+        });
+      }
+      return { ok: true, document: admissions.get(candidateId) ?? null };
+    },
     appendAdmissionEvaluation: async (candidateId: string, evaluation: { decision: string; materialFingerprint: string; policyVersion: string; evaluationId: string }) => {
       const existing = admissions.get(candidateId) ?? null;
       const evaluations = existing?.evaluations ?? [];
@@ -130,6 +143,7 @@ function makeHarness(overrides: {
         processing: existing?.processing,
       };
       admissions.set(candidateId, document);
+      if (overrides.evidenceAfterEvaluation !== undefined) taskRecord.diagnosticJson = overrides.evidenceAfterEvaluation;
       return { status: 'appended' as const, document };
     },
     updateAdmissionProcessing: async (candidateId: string, processing: { state: string }) => {
@@ -198,6 +212,69 @@ describe('CR-05 resumeSucceededDiagnosisPostProcessing', () => {
     expect(h.ledgerWritten).toContain('c-cr05');
     expect(h.admissions.get('c-cr05')?.currentEvaluationId).toBeTruthy();
     expect(h.processingUpdates).toContain('c-cr05:complete');
+  });
+
+  it('binds a mechanical wait to the evaluated source even if verified material arrives before parking', async () => {
+    const original = makeDiagnosticJson();
+    const newEvidence = makeDiagnosticJson({ evidence: [{ sourceRef: 'new-tool-call', note: 'verified after assessment' }] });
+    const h = makeHarness({
+      diagnosticJson: original,
+      outputPayload: JSON.stringify({ ...makeOutput(), evidence: [] }),
+      evidenceAfterEvaluation: newEvidence,
+    });
+    await h.bridge.resumeSucceededDiagnosisPostProcessing({ taskId: TASK_ID });
+    const fingerprint = (diagnosticJson: string) => computeCandidateEvidenceFingerprint({
+      sourceTaskDiagnosticJson: diagnosticJson, sourceTaskStatus: 'succeeded',
+      resolvedPrincipleId: null, resolvedPrincipleEligible: false,
+    });
+    expect(h.taskRecord.diagnosticJson).toBe(newEvidence);
+    expect(h.admissions.get('c-cr05')?.processing).toMatchObject({
+      state: 'waiting_for_evidence', lastObservedEvidenceFingerprint: fingerprint(original),
+    });
+    expect(h.admissions.get('c-cr05')?.processing?.lastObservedEvidenceFingerprint).not.toBe(fingerprint(newEvidence));
+  });
+
+  it('keeps low-confidence new-source tracking bound to the actual diagnosis evidence snapshot', async () => {
+    const first = { sourceRef: 'verified-source-A', note: 'already evaluated' };
+    const second = { sourceRef: 'verified-source-B', note: 'arrives after assessment' };
+    const original = makeDiagnosticJson({ evidence: [first] });
+    const newEvidence = makeDiagnosticJson({ evidence: [first, second] });
+    const h = makeHarness({
+      diagnosticJson: original,
+      outputPayload: JSON.stringify({ ...makeOutput(), confidence: 0.35 }),
+      evidenceAfterEvaluation: newEvidence,
+    });
+    await h.bridge.onDiagnosisComplete({
+      taskId: TASK_ID, diagnosticianOutput: undefined, painId: PAIN_ID,
+      provenance: 'owner_reported_no_host_trace', inputEvidenceCount: 1,
+    });
+    expect(h.taskRecord.diagnosticJson).toBe(newEvidence);
+    expect(h.admissions.get('c-cr05')?.processing).toMatchObject({
+      state: 'waiting_for_evidence',
+      blockedReason: expect.stringContaining('confidence_below_threshold'),
+      observedSourceDigests: diagnosisSourceDigests(original),
+      lastObservedEvidenceFingerprint: computeCandidateEvidenceFingerprint({
+        sourceTaskDiagnosticJson: original, sourceTaskStatus: 'succeeded',
+        resolvedPrincipleId: null, resolvedPrincipleEligible: false,
+      }),
+    });
+    expect(h.admissions.get('c-cr05')?.processing?.observedSourceDigests).not.toEqual(diagnosisSourceDigests(newEvidence));
+  });
+
+  it('does not persist an older verdict if the candidate has been reopened before its coordinated commit', async () => {
+    const h = makeHarness({
+      outputPayload: JSON.stringify({ ...makeOutput(), evidence: [] }),
+      reopenedBeforeCommit: 'new-material-fingerprint',
+    });
+    await h.bridge.onDiagnosisComplete({
+      taskId: TASK_ID, diagnosticianOutput: undefined, painId: PAIN_ID,
+      provenance: 'owner_reported_no_host_trace', inputEvidenceCount: 0,
+    });
+    expect(h.admissions.get('c-cr05')).toMatchObject({
+      evaluations: [], currentEvaluationId: null,
+      processing: { state: 'not_started', reopenedForFingerprint: 'new-material-fingerprint' },
+    });
+    expect(h.processingUpdates).toEqual([]);
   });
 
   it('is idempotent: a second resume neither re-runs the LLM nor duplicates the ledger write (A09/A18)', async () => {

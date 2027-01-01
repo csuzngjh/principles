@@ -52,6 +52,7 @@ import type { PITaskRecord } from './peer-runner-contracts.js';
 import type { HumanReviewContext } from './pitask-metadata.js';
 import { parseSeedSourcePainId } from './pitask-metadata.js';
 import { DESIGN_GATE_FACT_SCHEMA_VERSION } from './design-gate-facts.js';
+import { SqliteFactRequestStore } from '../store/rule-policy/sqlite-fact-request-store.js';
 import {
   resolveFormationContext,
   type FormationArtifactReader,
@@ -261,7 +262,11 @@ async function patchTaskMetadata(
       taskId,
       readDiagnosticJson(piTask),
       { diagnosticJson: createPITaskDiagnosticJson(merged) },
-      { expectedStatus },
+      {
+        expectedStatus,
+        expectedLeaseOwner: null,
+        expectedAttemptCount: piTask.attemptCount,
+      },
     );
     if (updated !== null) return true;
   }
@@ -777,7 +782,51 @@ export async function preflightArtificerIntentBasis(
     detail: boundedDetail(assessment.detail),
     createdAt: new Date().toISOString(),
   };
-  const reviewPersisted = await transitionToNeedsHumanReview(params, reviewContext, clearBackoff);
+  // The park and its deterministic information need share the task store's
+  // existing write transaction. A failed park must not leave an orphan request;
+  // a failed request must not strand the task. The task-scoped observe key
+  // makes replays idempotent without scanning or capping the facts ledger.
+  let factRequestPersisted: boolean | undefined;
+  let factRequestError: string | undefined;
+  let reviewPersisted: boolean;
+  const transactionalManager = params.stateManager as typeof params.stateManager
+    & Partial<Pick<RuntimeStateManager, 'connection' | 'withWriteTransaction'>>;
+  const conn = transactionalManager.connection;
+  if (assessment.reasonCode === 'trusted_fact_provider_absent' && conn !== undefined) {
+    try {
+      if (!transactionalManager.withWriteTransaction) throw new Error('fact request requires the task write transaction');
+      reviewPersisted = await transactionalManager.withWriteTransaction(async () => {
+        const parked = await transitionToNeedsHumanReview(params, reviewContext, clearBackoff);
+        if (!parked) return false;
+        // A lost CAS can observe another already-parked task. Only the exact
+        // preflight reason/epoch authorizes this task-scoped fact request.
+        const current = await params.stateManager.getTask(taskId);
+        const metadata = current && hydratePITaskRecord(current);
+        const recorded = metadata && metadata.humanReviewContext;
+        if (current?.status !== 'needs_human_review'
+          || !recorded || recorded.reasonCode !== reviewContext.reasonCode
+          || recorded.sourceRunId !== reviewContext.sourceRunId
+          || recorded.revisionEpoch !== reviewContext.revisionEpoch
+          || metadata?.correlationId !== piTask.correlationId) {
+          throw new Error('fact request park no longer matches the evaluated task');
+        }
+        new SqliteFactRequestStore(conn).recordFactRequest({
+          observe: `trusted_fact_provider_absent:${taskId}`,
+          why: boundedDetail(assessment.detail, 240),
+          possibleSource: 'host_trusted_facts_port',
+          principleId: piTask.correlationId ?? taskId,
+        }, { countDuplicate: false });
+        return true;
+      });
+      factRequestPersisted = reviewPersisted;
+    } catch (err: unknown) {
+      reviewPersisted = false;
+      factRequestPersisted = false;
+      factRequestError = err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200);
+    }
+  } else {
+    reviewPersisted = await transitionToNeedsHumanReview(params, reviewContext, clearBackoff);
+  }
 
   eventEmitter.emitTelemetry({
     eventType: 'artificer_blocked_on_intent_basis',
@@ -796,6 +845,8 @@ export async function preflightArtificerIntentBasis(
       detail: boundedDetail(assessment.detail),
       nextAction: withNhrOutEdge(assessment.nextAction),
       reviewPersisted,
+      ...(factRequestPersisted !== undefined ? { factRequestPersisted } : {}),
+      ...(factRequestError !== undefined ? { factRequestError } : {}),
     },
   });
 
@@ -960,7 +1011,11 @@ export async function consumeSourceFaultBackoffSkip(
       taskId,
       readDiagnosticJson(piTask),
       { diagnosticJson: createPITaskDiagnosticJson(merged) },
-      { expectedStatus },
+      {
+        expectedStatus,
+        expectedLeaseOwner: null,
+        expectedAttemptCount: piTask.attemptCount,
+      },
     );
     if (updated !== null) return true;
   }

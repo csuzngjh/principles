@@ -95,7 +95,13 @@ export function createRulePolicyGenerationEvidenceProvider(workspaceDir:string,s
       policy,
       options: { toolSemantics: current.toolSemantics, neededFactIds: ALL_FACT_IDS },
     });
-    if (sourceCase === null) throw new Error(`policy_source_tool_call_missing:${toolCallId}`);
+    if (sourceCase === null) {
+      const existsInRows = current.rows.some((r) => r.id === toolCallId);
+      if (!existsInRows) {
+        throw new Error(`policy_source_tool_call_missing:${toolCallId}`);
+      }
+      throw new Error(`policy_source_route_not_admitted:${toolCallId}`);
+    }
     return sourceCase;
   };
 

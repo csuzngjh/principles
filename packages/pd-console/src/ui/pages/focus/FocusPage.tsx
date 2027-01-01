@@ -32,6 +32,7 @@ import { InitialShadowContinuation } from './InitialShadowContinuation.js';
 import { ApprovalSubjectReading } from "./ApprovalSubjectReading.js";
 import type { RuleBindingQueueView } from "../../../shared/rule-candidate-binding-contract.js";
 import { OwnerDecisionCard } from "./OwnerDecisionCard.js";
+import { CandidateReusePanel, type CandidateReuseQueueStateSummary } from "./CandidateReusePanel.js";
 import { RuleCandidateBindingPanel, deriveRuleBindingCardState } from './RuleCandidateBindingPanel.js';
 import { PromptCapacitySection } from "./PromptCapacitySection.js";
 
@@ -447,6 +448,12 @@ function FullWorkbench() {
   // D1: the page reads once per visit and states when; it never polls.
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [painNotice, setPainNotice] = useState<{ kind: 'inbox' | 'paused' | 'workbuddy_consent'; count?: number } | null>(null);
+  const [reuseQueueState, setReuseQueueState] = useState<CandidateReuseQueueStateSummary>({
+    count: 0,
+    loading: true,
+    error: null,
+    unavailableCount: 0,
+  });
 
   useEffect(() => {
     let active = true;
@@ -643,7 +650,8 @@ function FullWorkbench() {
   const conclusionDisplay = deriveConclusionDisplay({ ownerInbox, ownerInboxError });
 
   const sourcesUncertain = pendingSources.length > 0 || conclusionDisplay.mode === 'degraded' || experienceData?.dataQuality.degraded === true
-    || ruleCodeErrorReason !== null || errorMessage !== null || ownerDecisionError !== null || groupedErrorReason !== null || bindingError !== null || ownerInboxError !== null;
+    || ruleCodeErrorReason !== null || errorMessage !== null || ownerDecisionError !== null || groupedErrorReason !== null || bindingError !== null || ownerInboxError !== null
+    || (!quiet && (reuseQueueState.loading || reuseQueueState.error !== null || reuseQueueState.unavailableCount > 0));
   const recoveryItems:OwnerWorkItem[] = (groupedData?.groups ?? []).flatMap(group => group.records
     .filter(record => record.initialPromptPending === true && record.status === 'approved' && record.channel === 'prompt')
     .map(record => ({key:'prompt-recovery:'+record.id, title:splitReadingTitleBody(selectApprovalGroupDisplayTitle(group) ?? t('pages.focus.untitledCandidate')).title,
@@ -683,6 +691,7 @@ function FullWorkbench() {
       kind: 'binding' as const, summary: item.pain.text ?? t('pages.focus.workbench.bindingSummary'), reference: item.candidateId,
       content: <RuleCandidateBindingPanel key={item.candidateId} candidateId={item.candidateId} onChanged={() => { void loadData(); }} /> })),
   ];
+  const ownerWorkCount = workItems.length + reuseQueueState.count;
 
   if (quiet) {
     const chosen = workItems.find(item => item.key === selectedKey);
@@ -783,12 +792,12 @@ function FullWorkbench() {
             role="status"
             data-testid="focus-conclusion-badge"
           >
-            {sourcesUncertain ? t('pages.focus.workbench.sourcesPending') : workItems.length > 0 ? t('pages.focus.workbench.title') : experienceData !== null
+            {sourcesUncertain ? t('pages.focus.workbench.sourcesPending') : ownerWorkCount > 0 ? t('pages.focus.workbench.title') : experienceData !== null
               ? t(EXPERIENCE_ATTENTION[experienceData.summary.primaryAttention].labelKey)
               : t('pages.focus.stateLabel.none')}
           </span>
           <div className="text-ink-2 text-body leading-relaxed" data-testid="focus-conclusion-counts">
-            <span className="font-medium">{t('pages.focus.workbench.count', { count: workItems.length })}</span>
+            <span className="font-medium">{t('pages.focus.workbench.count', { count: ownerWorkCount })}</span>
           </div>
         </div>
         {(sourcesUncertain || (conclusionDisplay.mode === 'degraded' && conclusionDisplay.degraded) || ownerActionsLockedReason !== null || errorMessage || bindingError || groupedErrorReason) && (
@@ -826,7 +835,15 @@ function FullWorkbench() {
         <p>{t('pages.focus.workbench.safetyAlert', { count: ruleCodeAlerts.length })}</p>
         <Link to="/activation" className="mt-2 inline-block text-gov underline">{t('pages.focus.workbench.openActivation')}</Link>
       </section>}
-      <OwnerWorkbench items={workItems} completed={completedMessage} uncertain={sourcesUncertain} />
+      {(workItems.length > 0 || ownerWorkCount === 0) && (
+        <OwnerWorkbench items={workItems} completed={completedMessage} uncertain={sourcesUncertain} />
+      )}
+
+      <CandidateReusePanel
+        onChanged={() => { void loadData(); }}
+        onStateChange={setReuseQueueState}
+        actionsLockedReason={ownerActionsLockedReason}
+      />
 
       {/* PRI-629: 需要你决定 — 统一 Owner Inbox。两种治理摘要模式下都渲染;
           N = 真实可执行决策数 (INV-01),不是 lifecycle/NHR/failed 计数。 */}
@@ -934,11 +951,11 @@ function FullWorkbench() {
           <details className="mb-6"><summary className="cursor-pointer text-sm text-gov">{t('pages.focus.ruleBinding.title')}</summary><RuleCandidateBindingPanel onChanged={() => { void loadData(); }} /></details>
       {/* Governance blocker/recovery follows the actual decision index so the
           first actionable card remains visible in common Companion viewports. */}
-      {experienceData !== null && !(experienceData.summary.primaryAttention === 'all_clear' && (sourcesUncertain || workItems.length > 0)) && (
+      {experienceData !== null && !(experienceData.summary.primaryAttention === 'all_clear' && (sourcesUncertain || ownerWorkCount > 0)) && (
         <ExperienceSummaryCard snapshot={experienceData} />
       )}
 
-      {experienceData !== null && experienceData.summary.primaryAttention === "all_clear" && !sourcesUncertain && workItems.length === 0 && (
+      {experienceData !== null && experienceData.summary.primaryAttention === "all_clear" && !sourcesUncertain && ownerWorkCount === 0 && (
         <div className="mt-4">
           <OnboardingGuide />
         </div>

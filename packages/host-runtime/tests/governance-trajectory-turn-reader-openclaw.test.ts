@@ -87,7 +87,7 @@ describe('openclaw plugin-tables fallback (audit B-2)', () => {
     expect(reader.readOpenClawCorrection?.('other', 333, 806)?.assistantTurns).toEqual([]);
     grantConsent('revoked');
     try {
-      expect(reader.readOpenClawCorrection?.(session, 333, 806)).toEqual({ userTurns: [], assistantTurns: [] });
+      expect(reader.readOpenClawCorrection?.(session, 333, 806)).toEqual({ userTurns: [], assistantTurns: [], sourceProvenanceReason: 'source_provenance_unavailable' });
     } finally { grantConsent(); }
   });
 

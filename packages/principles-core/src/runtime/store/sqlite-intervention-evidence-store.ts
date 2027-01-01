@@ -162,7 +162,7 @@ function parseOptionalJsonColumn(column: unknown, rowId: string): Record<string,
 
 function parseNativeRefs(column: unknown, rowId: string): InterventionNativeRefs {
   const raw = parseJsonColumn(typeof column === 'string' ? column : '', rowId);
-  if (raw.hostKind !== 'openclaw' && raw.hostKind !== 'codex') {
+  if (raw.hostKind !== 'openclaw' && raw.hostKind !== 'codex' && raw.hostKind !== 'workbuddy') {
     throw new PDRuntimeError('storage_unavailable', `Malformed intervention evidence row ${rowId}: native host is invalid`, {
       nextAction: 'The ledger row is corrupted; preserve the raw source, then quarantine and re-record from the durable source batch.',
     });
@@ -548,7 +548,7 @@ export class SqliteInterventionEvidenceStore {
       return null;
     }
     if (!isRecord(refs)) return null;
-    return refs.hostKind === 'openclaw' || refs.hostKind === 'codex' ? refs.hostKind : null;
+    return refs.hostKind === 'openclaw' || refs.hostKind === 'codex' || refs.hostKind === 'workbuddy' ? refs.hostKind : null;
   }
 
   /**

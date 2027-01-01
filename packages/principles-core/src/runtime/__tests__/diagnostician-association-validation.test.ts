@@ -54,7 +54,33 @@ describe('opt-in V2 association reference checks', () => {
     expect(validateDiagnosticianAssociations(canonical, context)).toMatchObject({ ok: true, checks: [{ status: 'linked' }] });
     expect(validateDiagnosticianAssociations(canonical, { ...context, principleIds: ['newly-added'] })).toMatchObject({ checks: [{ reason: 'principle_not_in_context' }] });
     canonical.violatedPrinciples = [];
-    expect(validateDiagnosticianAssociations(canonical, context)).toMatchObject({ checks: [{ reason: 'principle_not_in_context' }] });
+    expect(validateDiagnosticianAssociations(canonical, context)).toMatchObject({ checks: [{ reason: 'principle_not_in_violated_principles' }] });
+  });
+  it('distinguishes principle_id_invalid from principle_not_in_context and validates prompt principleAssociation', () => {
+    const invalidId = output({ type: 'canonical_principle', principleId: 'not-a-uuid' });
+    invalidId.violatedPrinciples = [{ principleId: 'not-a-uuid', rationale: 'r' }];
+    expect(validateDiagnosticianAssociations(invalidId, { ...context, principleIds: ['not-a-uuid'] }))
+      .toMatchObject({ checks: [{ status: 'unresolved', reason: 'principle_id_invalid' }] });
+
+    const promptWithAssoc = {
+      ...output(),
+      recommendations: [
+        {
+          kind: 'prompt',
+          recommendationRef: 'pm',
+          description: 'Prompt guidance',
+          principleAssociation: {
+            status: 'linked',
+            relation: 'implements',
+            target: { type: 'canonical_principle', principleId: '11111111-1111-4111-8111-111111111111' },
+            rationale: 'implements canonical principle',
+            evidenceRefs: ['e'],
+          },
+        },
+      ],
+    };
+    expect(validateDiagnosticianAssociations(promptWithAssoc, context))
+      .toMatchObject({ ok: true, checks: [{ recommendationRef: 'pm', status: 'linked', reason: 'references_valid' }] });
   });
   it.each(['missing', 'r'])('rejects a missing or non-principle ref %s', (ref) => {
     expect(validateDiagnosticianAssociations(output({ type: 'recommendation_ref', recommendationRef: ref }), context))

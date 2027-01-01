@@ -141,8 +141,9 @@ function workbuddyEventEmitter(
               ? {appendedActivationId: fact.targetActivationId}
               : {}),
           };
+      const occurredAt = new Date().toISOString();
       appendEventLogLine(stateDir, {
-        ts: new Date().toISOString(),
+        ts: occurredAt,
         type: 'runtime_v2_prompt_activations_injected',
         category: 'injected',
         sessionId: data.sessionId,
@@ -164,6 +165,7 @@ function workbuddyEventEmitter(
             sessionId: data.sessionId,
             ...(data.runId ? { turnId: data.runId } : {}),
             injected,
+            occurredAt,
             evidenceEnabled: evidence.evidenceEnabled,
             warn: evidence.warn,
           });

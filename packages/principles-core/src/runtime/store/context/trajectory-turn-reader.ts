@@ -29,11 +29,32 @@ export interface TrajectoryAssistantTurn {
   createdAt: string;
 }
 
+export interface OpenClawTurnToolCall {
+  readonly id: number;
+  readonly toolName: string;
+  readonly toolUseId: string | null;
+  readonly outcome: string | null;
+  readonly errorMessage: string | null;
+  readonly paramsSummary: string | null;
+  readonly createdAt: string;
+  readonly uniqueIdentity: boolean;
+  readonly excludedReason?: string;
+}
+
+export interface OpenClawCorrectionReadResult {
+  readonly userTurns: TrajectoryUserTurn[];
+  readonly assistantTurns: TrajectoryAssistantTurn[];
+  readonly turnToolCalls?: readonly OpenClawTurnToolCall[];
+  readonly toolCallsTruncated?: boolean;
+  readonly toolCallsReadError?: string;
+  readonly totalTurnToolCalls?: number;
+  readonly governedHostSourceRef?: string;
+  readonly sourceProvenanceReason?: string;
+}
+
 export interface TrajectoryTurnReader {
   /** Bounded plugin-table lookup; never mix governance observation ids with native ids. */
-  readOpenClawCorrection?(sessionId: string, turnIndex: number, replyId: number): {
-    userTurns: TrajectoryUserTurn[]; assistantTurns: TrajectoryAssistantTurn[];
-  };
+  readOpenClawCorrection?(sessionId: string, turnIndex: number, replyId: number): OpenClawCorrectionReadResult;
   /**
    * PRI-1319: optional host scoping for session-level reads. When the
    * diagnosis knows the pain's hostKind, it passes it through so a reader

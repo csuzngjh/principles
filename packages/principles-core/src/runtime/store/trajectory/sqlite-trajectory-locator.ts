@@ -169,10 +169,15 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
 
     // Case A: sessionId is provided — use JSON extraction on diagnostic_json
     if (query.sessionId) {
+      // SPEC-PD-EVIDENCE-RECOVERY-001 FR-01: diagnostician and diag_* tasks
+      // are diagnosis tasks, NOT host source execution tasks. Excluding them
+      // eliminates spurious `sourcePainId mismatch` warnings on multi-pain
+      // host sessions while preserving real source-task lookup when one exists.
       const rows = db
         .prepare(
           `SELECT DISTINCT task_id FROM tasks
-           WHERE json_extract(diagnostic_json, '$.sessionIdHint') = ?`,
+           WHERE json_extract(diagnostic_json, '$.sessionIdHint') = ?
+             AND task_kind NOT IN ('diagnostician', 'diag_rootcause', 'diag_distiller', 'diag_router')`,
         )
         .all(query.sessionId) as { task_id: string }[];
 

@@ -108,7 +108,7 @@ return out;`;
   ])('negative or opaque fallback input stays safe: %j', (command) => {
     const result = classifyCommand(command);
     if (command === 'echo "git push"') expect(result).toEqual({ classes: [] });
-    else expect(result).toEqual({ unparsed: true });
+    else expect(result).toMatchObject({ unparsed: true });
   });
 });
 

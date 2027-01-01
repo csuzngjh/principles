@@ -161,8 +161,9 @@ function codexEventEmitter(
               ? {appendedActivationId: fact.targetActivationId}
               : {}),
           };
+      const occurredAt = new Date().toISOString();
       appendEventLogLine(stateDir, {
-        ts: new Date().toISOString(),
+        ts: occurredAt,
         type: 'runtime_v2_prompt_activations_injected',
         category: 'injected',
         sessionId: data.sessionId,
@@ -185,6 +186,7 @@ function codexEventEmitter(
             sessionId: data.sessionId,
             ...(data.runId ? { turnId: data.runId } : {}),
             injected,
+            occurredAt,
             evidenceEnabled: evidence.evidenceEnabled,
             warn: evidence.warn,
           });
@@ -1003,7 +1005,9 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // turn. The claim rename makes replay/concurrency emit at most once.
     if (backgroundTurnKey && event.kind === 'after_tool_call' && event.context.toolCallId !== undefined
       && !adaptiveTurnEnded(backgroundTurnKey)) {
-      const claimed = claimAdaptiveAppendResult({...backgroundTurnKey, now: Date.now()});
+      const appendNowMs = Date.now();
+      const appendOccurredAt = new Date(appendNowMs).toISOString();
+      const claimed = claimAdaptiveAppendResult({...backgroundTurnKey, now: appendNowMs});
       if (claimed.status === 'invalid') {
         // The claim already withdrew the unreadable result; without a fact the
         // console would keep showing "waiting for the next request" (rc-9, P2-2).
@@ -1066,6 +1070,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
                 sessionId: event.context.sessionId,
                 turnId: backgroundTurnKey.turnId,
                 injected: [consumed.target],
+                occurredAt: appendOccurredAt,
                 evidenceEnabled: evidenceContext.evidenceEnabled,
                 warn: evidenceContext.warn,
               });

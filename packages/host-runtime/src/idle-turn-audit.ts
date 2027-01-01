@@ -883,18 +883,31 @@ function extractPrincipleVersionFromArtifactContent(args: {
 }): string | null {
   try {
     const parsed: unknown = JSON.parse(args.contentJson);
-    if (!isRecord(parsed) || (args.source ?? parsed.principleId) !== args.id
-      || (parsed.principleId !== undefined && parsed.principleId !== args.id)) return null;
+    if (!isRecord(parsed)) return null;
+    const targetId = args.id.trim().toLowerCase();
+    const rowSource = typeof args.source === 'string' && args.source.trim().length > 0
+      ? args.source.trim().toLowerCase()
+      : undefined;
+    const parsedPrincipleId = typeof parsed.principleId === 'string' && parsed.principleId.trim().length > 0
+      ? parsed.principleId.trim().toLowerCase()
+      : undefined;
+    const parsedSourcePrincipleId = typeof parsed.sourcePrincipleId === 'string' && parsed.sourcePrincipleId.trim().length > 0
+      ? parsed.sourcePrincipleId.trim().toLowerCase()
+      : undefined;
+    const resolvedId = rowSource ?? parsedPrincipleId ?? parsedSourcePrincipleId;
+    if (resolvedId !== targetId) return null;
+    if (parsedPrincipleId !== undefined && parsedPrincipleId !== targetId) return null;
     const version = parsed.principleVersion;
     if (typeof version === 'string' && /^v?\d+$/.test(version)) return version;
     if (typeof version === 'number' && Number.isSafeInteger(version) && version >= 0) return String(version);
-    // Scribe principle drafts and compiled rule artifacts are immutable pi_artifacts
-    // records that do not carry a top-level principleVersion field. Never treat
-    // schemaVersion as principleVersion.
-    if (parsed.schemaVersion === undefined && args.artifactId.trim().length > 0) {
+    // Immutable pi_artifacts records (Scribe draft, compiled rule, or validated
+    // prompt artifact) use `artifact:<artifactId>` as their immutable version
+    // anchor — NEVER borrow the current mutable Ledger version.
+    if (args.artifactId.trim().length > 0) {
       const isScribeDraft = isRecord(parsed.principleDraft);
       const isRuleArtifact = typeof parsed.ruleId === 'string' && typeof parsed.ruleLineageId === 'string';
-      if (isScribeDraft || isRuleArtifact) {
+      const isPromptTextArtifact = typeof parsed.text === 'string' && parsed.text.trim().length > 0;
+      if (isScribeDraft || isRuleArtifact || isPromptTextArtifact) {
         return `artifact:${args.artifactId.trim()}`;
       }
     }

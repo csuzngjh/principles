@@ -113,7 +113,18 @@ function readRows(input: {
 
 // Native correction identities belong to the plugin tables. Query backwards
 // from both keys in one snapshot, even after the first 200 rows have expired.
-export function readPluginCorrection(workspaceDir: string, keys: { sessionId: string; turnIndex: number; replyId: number }) {
+const MAX_TURN_TOOL_CANDIDATES = 50;
+
+export function readPluginCorrection(
+  workspaceDir: string,
+  keys: {
+    sessionId: string;
+    turnIndex: number;
+    replyId: number;
+    /** Optional live consent check; governed host refs are NEVER emitted without it. */
+    openclawSourceAuthorized?: boolean;
+  },
+) {
   const { sessionId, turnIndex, replyId } = keys;
   const opened = openReadonly(workspaceDir);
   if (!opened.ok) return { userTurns: [], assistantTurns: [] };
@@ -132,13 +143,158 @@ export function readPluginCorrection(workspaceDir: string, keys: { sessionId: st
           correctionDetected: row.correction_detected === 1, correctionCue: null });
       }
       for (const row of readRows({ db, sessionId, through: replyId, limit: MAX_TURNS_PER_SESSION,
-        sql: `SELECT id, created_at, sanitized_text FROM assistant_turns
+        sql: `SELECT id, run_id, created_at, sanitized_text FROM assistant_turns
           WHERE session_id = ? AND id <= ? ORDER BY id DESC LIMIT ?` })) {
         if (typeof row.id !== 'number' || typeof row.created_at !== 'string' || typeof row.sanitized_text !== 'string') continue;
+        const runId = typeof row.run_id === 'string' && row.run_id !== 'unknown' ? row.run_id.trim() : '';
         assistantTurns.push({ id: row.id, createdAt: row.created_at, sanitizedText: row.sanitized_text,
-          sessionId, runId: '', provider: '', model: '' });
+          sessionId, runId, provider: '', model: '' });
       }
-      return { userTurns, assistantTurns };
+      // SPEC-PD-EVIDENCE-RECOVERY-001 FR-01.2 / FR-01.4 / FR-01.5:
+      // Recover bounded native tool calls belonging strictly to the cited
+      // assistant turn's exact (host_kind='openclaw', session_id, turn_id=run_id).
+      const targetUser = userTurns.find((u) => u.turnIndex === turnIndex);
+      const targetReply = assistantTurns.find((a) => a.id === replyId && a.sessionId === sessionId);
+      const turnToolCalls: {
+        id: number;
+        toolName: string;
+        toolUseId: string | null;
+        outcome: string | null;
+        errorMessage: string | null;
+        paramsSummary: string | null;
+        createdAt: string;
+        uniqueIdentity: boolean;
+        excludedReason?: string;
+      }[] = [];
+      let toolCallsTruncated = false;
+      let totalTurnToolCalls = 0;
+      let toolCallsReadError: string | undefined;
+
+      if (targetReply && targetReply.runId.length > 0 && targetUser) {
+        const correctedAtMs = Date.parse(targetUser.createdAt);
+        const replyAtMs = Date.parse(targetReply.createdAt);
+        try {
+          const hasObservationOpportunities = db.prepare(
+            `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities' LIMIT 1`,
+          ).get() !== undefined;
+          let hasOpportunityIdentityCols = false;
+          if (hasObservationOpportunities) {
+            const cols = db.prepare(`PRAGMA table_info(observation_opportunities)`).all() as { name?: string }[];
+            const colNames = new Set(cols.map((c) => c.name));
+            hasOpportunityIdentityCols = colNames.has('host_kind')
+              && colNames.has('host_session_id')
+              && colNames.has('turn_id')
+              && colNames.has('native_tool_call_id');
+          }
+          const oppJoinPredicate = hasOpportunityIdentityCols
+            ? `(oo.tool_call_rowid = tc.id OR (tc.tool_use_id IS NOT NULL AND oo.host_kind = 'openclaw' AND oo.host_session_id = tc.session_id AND oo.turn_id = tc.turn_id AND oo.native_tool_call_id = tc.tool_use_id))`
+            : `oo.tool_call_rowid = tc.id`;
+          const toolRows = hasObservationOpportunities
+            ? db.prepare(`
+                SELECT tc.id, tc.tool_name, tc.tool_use_id, tc.outcome, tc.error_message,
+                       tc.params_json, tc.created_at,
+                       (SELECT COUNT(*) FROM tool_calls dup
+                        WHERE dup.host_kind = 'openclaw'
+                          AND dup.session_id = tc.session_id
+                          AND dup.tool_use_id IS NOT NULL
+                          AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
+                       EXISTS(
+                         SELECT 1 FROM observation_opportunities oo
+                         WHERE ${oppJoinPredicate}
+                           AND (COALESCE(oo.conflict_count, 0) != 0
+                                OR (oo.invalid_reason IS NOT NULL AND oo.invalid_reason != '')
+                                OR oo.correlation_status IN ('ambiguous', 'evidence_withdrawn'))
+                       ) AS opp_quarantined
+                FROM tool_calls tc
+                WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
+                ORDER BY tc.created_at ASC, tc.id ASC
+                LIMIT ?
+              `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1)
+            : db.prepare(`
+                SELECT tc.id, tc.tool_name, tc.tool_use_id, tc.outcome, tc.error_message,
+                       tc.params_json, tc.created_at,
+                       (SELECT COUNT(*) FROM tool_calls dup
+                        WHERE dup.host_kind = 'openclaw'
+                          AND dup.session_id = tc.session_id
+                          AND dup.tool_use_id IS NOT NULL
+                          AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
+                       0 AS opp_quarantined
+                FROM tool_calls tc
+                WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
+                ORDER BY tc.created_at ASC, tc.id ASC
+                LIMIT ?
+              `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1);
+
+          toolCallsTruncated = toolRows.length > MAX_TURN_TOOL_CANDIDATES;
+          const boundedRows = toolCallsTruncated ? toolRows.slice(0, MAX_TURN_TOOL_CANDIDATES) : toolRows;
+          totalTurnToolCalls = boundedRows.length;
+
+          for (const raw of boundedRows) {
+            if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue;
+            const r = raw as Record<string, unknown>;
+            if (typeof r.id !== 'number' || typeof r.tool_name !== 'string' || typeof r.created_at !== 'string') continue;
+            const callMs = Date.parse(r.created_at);
+            if (!Number.isFinite(callMs)) continue;
+            // Temporal boundary: never leak post-reply or post-correction calls into pre-decision input.
+            if (Number.isFinite(correctedAtMs) && callMs > correctedAtMs) continue;
+            if (Number.isFinite(replyAtMs) && callMs > replyAtMs) continue;
+            if (r.opp_quarantined === 1 || r.opp_quarantined === true) {
+              continue;
+            }
+            const toolUseId = typeof r.tool_use_id === 'string' && r.tool_use_id.trim().length > 0
+              ? r.tool_use_id.trim()
+              : null;
+            const idCopies = typeof r.id_copies === 'number' ? r.id_copies : 0;
+            // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #6: a truncated turn tool-call
+            // set can NEVER claim uniqueIdentity for any remaining element (cropping
+            // a 51+ call turn down to 1 surviving row must not impersonate uniqueness).
+            const uniqueIdentity = !toolCallsTruncated && toolUseId !== null && idCopies === 1;
+            const rawParams = typeof r.params_json === 'string' ? r.params_json.slice(0, 240) : null;
+            turnToolCalls.push({
+              id: r.id,
+              toolName: r.tool_name,
+              toolUseId,
+              outcome: typeof r.outcome === 'string' ? r.outcome : null,
+              errorMessage: typeof r.error_message === 'string' ? r.error_message.slice(0, 200) : null,
+              paramsSummary: rawParams,
+              createdAt: r.created_at,
+              uniqueIdentity,
+              ...(!uniqueIdentity
+                ? {
+                  excludedReason: toolCallsTruncated
+                    ? 'turn_tool_calls_truncated_uniqueness_unproven'
+                    : toolUseId === null
+                      ? 'tool_use_id_missing'
+                      : 'ambiguous_duplicate_tool_use_id',
+                }
+                : {}),
+            });
+          }
+        } catch (error) {
+          // Missing observation_opportunities column/table or read error: surface
+          // explicitly via toolCallsReadError (EP-03 / rc-9) rather than
+          // crashing the entire text correction read or failing silently.
+          toolCallsReadError = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 200);
+        }
+      }
+
+      const governedHostSourceRef = targetReply && keys.openclawSourceAuthorized === true
+        ? `plugin_trajectory:openclaw|${sessionId}|assistant-turn-row:${targetReply.id}|assistant`
+        : undefined;
+      const sourceProvenanceReason = targetReply && keys.openclawSourceAuthorized === false
+        ? 'source_provenance_unavailable'
+        : undefined;
+
+      return {
+        userTurns,
+        assistantTurns,
+        ...(turnToolCalls.length > 0 ? { turnToolCalls } : {}),
+        ...(toolCallsTruncated ? { toolCallsTruncated } : {}),
+        ...(toolCallsReadError !== undefined ? { toolCallsReadError } : {}),
+        totalTurnToolCalls,
+        ...(governedHostSourceRef ? { governedHostSourceRef } : {}),
+        ...(sourceProvenanceReason ? { sourceProvenanceReason } : {}),
+      };
     })();
   } catch {
     return { userTurns: [], assistantTurns: [] };

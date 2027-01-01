@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { BINDING_REVISION_PATTERN, CONSOLE_AGGREGATION_PROTOCOL_VERSION, WORKSPACE_REF_PATTERN } from '@principles/install-layout';
 import { pageToOpen, type ConsoleOpenResult } from '../lib/launch-result.js';
-import { attentionKey, parseApprovalsResponse, parseRuleAttention, type RuleNotice, diffPendingApprovals } from '../lib/poller.js';
+import { attentionKey, parseApprovalsResponse, parseRuleAttention, parseDispositionAttention, type RuleNotice, type DispositionNotice, diffPendingApprovals } from '../lib/poller.js';
 import { isDigest, NOTIFIED_IDS_CAP, type NoticeBaseline, type CompanionState } from '../lib/state-store.js';
 
 export interface NoticeTarget { key: string; workspaceKey: string; unreadable?: boolean; ref?: string; revision?: string }
@@ -47,14 +47,23 @@ export function noticeTargets(launch: ConsoleOpenResult, health: unknown, catalo
   return targets;
 }
 export async function readNoticeTarget(launch: ConsoleOpenResult, read: NoticeRead, target: NoticeTarget) {
-  if (target.unreadable) return { target, approvals: undefined, rules: undefined };
+  if (target.unreadable) return { target, approvals: undefined, rules: undefined, disposition: undefined };
   const headers = target.ref && target.revision ? { 'x-pd-workspace-ref': target.ref, 'x-pd-binding-revision': target.revision } : undefined;
   const get = async (route: string) => {
     const reply = await read(launch.url + route, headers);
     return !target.ref || (reply.ref === target.ref && reply.revision === target.revision) ? reply.body : undefined;
   };
-  const [approvals, rules] = await Promise.all([get('/api/approvals?status=pending&pageSize=0'), get('/api/rule-policy/attention')]);
-  return { target, approvals: parseApprovalsResponse(approvals), rules: parseRuleAttention(rules, target.workspaceKey) };
+  const [approvals, rules, dispositionBody] = await Promise.all([
+    get('/api/approvals?status=pending&pageSize=0'),
+    get('/api/rule-policy/attention'),
+    get('/api/governance/evidence-disposition?surface=companion').catch(() => undefined),
+  ]);
+  return {
+    target,
+    approvals: parseApprovalsResponse(approvals),
+    rules: parseRuleAttention(rules, target.workspaceKey),
+    disposition: parseDispositionAttention(dispositionBody),
+  };
 }
 export function noticeAddress(launch: ConsoleOpenResult, target: NoticeTarget, route: string): string {
   const url = new URL(pageToOpen(launch));
@@ -67,7 +76,8 @@ export function noticeAddress(launch: ConsoleOpenResult, target: NoticeTarget, r
 export type TargetReading = Awaited<ReturnType<typeof readNoticeTarget>>;
 export type ScopedNotice =
   | { target: NoticeTarget; kind: 'approval'; ids: string[]; count: number; countOnly: boolean }
-  | { target: NoticeTarget; kind: 'rule'; rule: RuleNotice };
+  | { target: NoticeTarget; kind: 'rule'; rule: RuleNotice }
+  | { target: NoticeTarget; kind: 'disposition'; disposition: DispositionNotice };
 
 export function applyReadings(previous: Record<string, NoticeBaseline>, readings: TargetReading[], catalogScope?: Pick<ConsoleOpenResult, 'scopeMode' | 'installationId' | 'workspaceRef'>) {
   const next: Record<string, NoticeBaseline> = { ...previous };
@@ -79,7 +89,7 @@ export function applyReadings(previous: Record<string, NoticeBaseline>, readings
   const fresh: ScopedNotice[] = [];
   const currentRules: ScopedNotice[] = [];
   let partialRules = false;
-  for (const { target, approvals, rules } of readings) {
+  for (const { target, approvals, rules, disposition } of readings) {
     const old = previous[target.key];
     const mark = { ...old };
     if (approvals) {
@@ -101,7 +111,24 @@ export function applyReadings(previous: Record<string, NoticeBaseline>, readings
       }
       mark.rules = { cursor: rules.cursor, eventKeys: rules.current.map(item => item.eventKey) };
     } else partialRules = true;
-    if (mark.approvals || mark.rules) next[target.key] = mark;
+    if (disposition !== undefined) {
+      // Only genuine Owner-actionable dispositions may trigger notifications;
+      // system_waiting / engineering items never disturb the Owner.
+      const ownerItems = disposition.filter((item) => item.disposition === 'requires_owner');
+      const knownSubjects = old?.dispositions ? new Set(old.dispositions.subjects) : undefined;
+      const uniqueSubjects: string[] = [];
+      const seenSubjects = new Set<string>();
+      for (const item of ownerItems) {
+        if (seenSubjects.has(item.subject)) continue;
+        seenSubjects.add(item.subject);
+        if (uniqueSubjects.length < NOTIFIED_IDS_CAP) uniqueSubjects.push(item.subject);
+        if (knownSubjects && !knownSubjects.has(item.subject)) {
+          fresh.push({ target, kind: 'disposition', disposition: item });
+        }
+      }
+      mark.dispositions = { subjects: uniqueSubjects };
+    }
+    if (mark.approvals || mark.rules || mark.dispositions) next[target.key] = mark;
   }
   return { next, fresh, currentRules, partialRules };
 }
@@ -150,7 +177,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
         if (!active()) return;
         if (!last) { unavailable(); return; }
         const seen = new Map(results.map(result => [result.target.key, result]));
-        onResult(last.map(target => (!target.unreadable ? seen.get(target.key) : undefined) ?? { target, approvals: undefined, rules: undefined }), launch);
+        onResult(last.map(target => (!target.unreadable ? seen.get(target.key) : undefined) ?? { target, approvals: undefined, rules: undefined, disposition: undefined }), launch);
       } finally { busy = false; }
     },
     async open(notice: ScopedNotice) {
@@ -164,6 +191,9 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
         route = notice.rule.activationId === 'workspace'
           ? '#/activation'
           : '#/activation?activationId=' + encodeURIComponent(notice.rule.activationId);
+      } else if (notice.kind === 'disposition') {
+        if (!confirmed.disposition?.some(x => x.subject === notice.disposition.subject && x.disposition === 'requires_owner')) return;
+        route = '#/workbench?disposition=' + encodeURIComponent(notice.disposition.subject);
       } else {
         if (!confirmed.approvals?.pendingCount || (!notice.countOnly && !notice.ids.some(id => confirmed.approvals?.approvalIds.includes(id)))) return;
         const [id] = notice.ids;

@@ -115,7 +115,7 @@ export class SqliteFactRequestStore implements FactRequestRecorder, FactRequestR
   }
 
   /** Append-only information need, merged atomically by normalized observe fingerprint. */
-  recordFactRequest(input: FactRequestWrite): FactRequestRecord {
+  recordFactRequest(input: FactRequestWrite, options: { readonly countDuplicate?: boolean } = {}): FactRequestRecord {
     const observe = nonEmpty(input.observe, 'observe');
     const why = nonEmpty(input.why, 'why');
     const possibleSource = nonEmpty(input.possibleSource, 'possibleSource');
@@ -128,6 +128,7 @@ export class SqliteFactRequestStore implements FactRequestRecorder, FactRequestR
       const existingRow: unknown = db.prepare('SELECT * FROM fact_requests WHERE fingerprint = ?').get(fingerprint);
       if (existingRow !== undefined) {
         const existing = parseRow(existingRow);
+        if (options.countDuplicate === false) return existing;
         const principleIds = existing.principleIds.includes(principleId)
           ? existing.principleIds
           : [...existing.principleIds, principleId];

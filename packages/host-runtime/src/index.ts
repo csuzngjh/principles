@@ -919,3 +919,13 @@ export {
   type RegistrationStatus,
   type ResolveApplicableRuleForActionInput,
 } from './decision-consistency.js';
+export {
+  projectWorkspaceEvidenceDisposition,
+  type DispositionHostKind,
+  type HostAuthorizationSummary,
+  type ObservationCoverageSummary,
+  type IdleAuditSummary,
+  type SignalAdmissionSummary,
+  type WorkspaceEvidenceDispositionReport,
+  type ProjectWorkspaceEvidenceDispositionInput,
+} from './evidence-disposition-projection.js';

@@ -158,6 +158,169 @@ import { isPlainRecord, request } from './api-client.js';
 export function fetchRuleBindingQueue(): Promise<ApiResponse<RuleBindingQueueView>> {
   return request('/api/governance/rule-candidate-bindings', undefined, validateBindingQueue);
 }
+
+export interface CandidateReuseMatchData {
+  readonly principleId: string;
+  readonly text: string;
+  readonly status: string;
+  readonly score: number;
+  readonly reasons: readonly string[];
+}
+
+export interface CandidateReuseQueueItemData {
+  readonly candidateId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly createdAt: string;
+  readonly deferredAt: string | null;
+  readonly recommendedAction: 'reuse' | 'create' | 'unavailable';
+  readonly recommendationRationale: string;
+  readonly matches: readonly CandidateReuseMatchData[];
+  readonly impacts: {
+    readonly reuse: string;
+    readonly create: string;
+    readonly defer: string;
+  };
+}
+
+export interface CandidateReuseQueueUnavailableEntry {
+  readonly source: string;
+  readonly reason: string;
+}
+
+export interface CandidateReuseQueueResponseData {
+  readonly checkedAt: string;
+  readonly items: readonly CandidateReuseQueueItemData[];
+  readonly total: number;
+  readonly activeTotal: number;
+  readonly deferredTotal: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly unavailable: readonly CandidateReuseQueueUnavailableEntry[];
+}
+
+function parseCandidateReuseMatch(raw: unknown): CandidateReuseMatchData {
+  if (
+    !isPlainRecord(raw)
+    || typeof raw.principleId !== 'string'
+    || typeof raw.text !== 'string'
+    || typeof raw.status !== 'string'
+    || typeof raw.score !== 'number'
+    || !Array.isArray(raw.reasons)
+  ) {
+    throw new Error('Invalid candidate reuse match');
+  }
+  const reasons = raw.reasons.filter((entry): entry is string => typeof entry === 'string');
+  return { principleId: raw.principleId, text: raw.text, status: raw.status, score: raw.score, reasons };
+}
+
+function parseCandidateReuseQueueItem(raw: unknown): CandidateReuseQueueItemData {
+  if (
+    !isPlainRecord(raw)
+    || typeof raw.candidateId !== 'string'
+    || typeof raw.title !== 'string'
+    || typeof raw.description !== 'string'
+    || typeof raw.createdAt !== 'string'
+    || (raw.deferredAt !== null && typeof raw.deferredAt !== 'string')
+    || (raw.recommendedAction !== 'reuse' && raw.recommendedAction !== 'create' && raw.recommendedAction !== 'unavailable')
+    || typeof raw.recommendationRationale !== 'string'
+    || !Array.isArray(raw.matches)
+    || !isPlainRecord(raw.impacts)
+    || typeof raw.impacts.reuse !== 'string'
+    || typeof raw.impacts.create !== 'string'
+    || typeof raw.impacts.defer !== 'string'
+  ) {
+    throw new Error('Invalid candidate reuse queue item');
+  }
+  return {
+    candidateId: raw.candidateId,
+    title: raw.title,
+    description: raw.description,
+    createdAt: raw.createdAt,
+    deferredAt: raw.deferredAt,
+    recommendedAction: raw.recommendedAction,
+    recommendationRationale: raw.recommendationRationale,
+    matches: raw.matches.map(parseCandidateReuseMatch),
+    impacts: {
+      reuse: raw.impacts.reuse,
+      create: raw.impacts.create,
+      defer: raw.impacts.defer,
+    },
+  };
+}
+
+function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseData {
+  if (!isPlainRecord(raw) || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.items)) {
+    throw new Error('Invalid candidate reuse queue response');
+  }
+  if (typeof raw.activeTotal !== 'number' || typeof raw.deferredTotal !== 'number'
+    || !Number.isSafeInteger(raw.activeTotal) || !Number.isSafeInteger(raw.deferredTotal)
+    || raw.activeTotal < 0 || raw.deferredTotal < 0) throw new Error('Invalid reuse queue counts');
+  const items = raw.items.map(parseCandidateReuseQueueItem);
+  const unavailable: CandidateReuseQueueUnavailableEntry[] = [];
+  if (Array.isArray(raw.unavailable)) {
+    for (const entry of raw.unavailable) {
+      if (isPlainRecord(entry) && typeof entry.source === 'string' && typeof entry.reason === 'string') {
+        unavailable.push({ source: entry.source, reason: entry.reason });
+      }
+    }
+  }
+  return {
+    checkedAt: raw.checkedAt,
+    items,
+    activeTotal: raw.activeTotal, deferredTotal: raw.deferredTotal,
+    total: typeof raw.total === 'number' ? raw.total : items.length,
+    offset: typeof raw.offset === 'number' ? raw.offset : 0,
+    limit: typeof raw.limit === 'number' ? raw.limit : 50,
+    hasMore: raw.hasMore === true,
+    unavailable,
+  };
+}
+
+export function fetchCandidateReuseQueue(options?: {
+  deferred?: boolean;
+  target?: string;
+  offset?: number;
+  limit?: number;
+}): Promise<ApiResponse<CandidateReuseQueueResponseData>> {
+  const params = new URLSearchParams();
+  if (options?.deferred) params.set('deferred', '1');
+  if (options?.target) params.set('target', options.target);
+  if (options?.offset !== undefined && options.offset > 0) params.set('offset', String(options.offset));
+  if (options?.limit !== undefined && options.limit > 0) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  return request(
+    `/api/governance/evidence-disposition/reuse-queue${qs ? `?${qs}` : ''}`,
+    undefined,
+    validateCandidateReuseQueue,
+  );
+}
+
+export function decideCandidateReuse(
+  candidateId: string,
+  body: { action: 'reuse' | 'create' | 'defer'; selectedPrincipleId?: string; reason?: string },
+): Promise<ApiResponse<{ status: string; candidateId: string; principleId?: string; nextAction?: string }>> {
+  return request(
+    `/api/governance/evidence-disposition/reuse-queue/${encodeURIComponent(candidateId)}/decide`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    (raw) => {
+      if (!isPlainRecord(raw) || typeof raw.status !== 'string' || typeof raw.candidateId !== 'string') {
+        throw new Error('Invalid candidate reuse decision response');
+      }
+      return {
+        status: raw.status,
+        candidateId: raw.candidateId,
+        ...(typeof raw.principleId === 'string' ? { principleId: raw.principleId } : {}),
+        ...(typeof raw.nextAction === 'string' ? { nextAction: raw.nextAction } : {}),
+      };
+    },
+  );
+}
 export function fetchRuleBindingReview(candidateId: string, search = ''): Promise<ApiResponse<RuleBindingReviewView>> {
   return request(`/api/governance/rule-candidate-bindings/${encodeURIComponent(candidateId)}/review?search=${encodeURIComponent(search)}`, undefined, validateBindingReview);
 }

@@ -69,7 +69,7 @@ interface Harness {
   telemetryEvents: Record<string, unknown>[];
 }
 
-function makeHarness(candidates: CandidateRecord[]): Harness {
+function makeHarness(candidates: CandidateRecord[], resolvedIdentity?: { principleId: string; version: string }): Harness {
   const createTaskCalls: Record<string, unknown>[] = [];
   const telemetryEvents: Record<string, unknown>[] = [];
 
@@ -112,7 +112,7 @@ function makeHarness(candidates: CandidateRecord[]): Harness {
 
   const ledgerAdapter = {
     existsForCandidate: () => null,
-    resolveCandidatePrincipleIdentity: () => ({ status: 'unresolved', reason: 'missing', nextAction: 'none' }),
+    resolveCandidatePrincipleIdentity: () => (resolvedIdentity ? { status: 'resolved', ...resolvedIdentity } : { status: 'unresolved', reason: 'missing', nextAction: 'none' }),
   } as unknown as LedgerAdapter;
 
   const runner = {
@@ -177,7 +177,7 @@ describe('D4 — automatic seed entry refuses invalid RAW kinds with zero Dreame
   });
 
   it('legal raw prompt kind keeps seeding (route unchanged, negative control)', async () => {
-    const harness = makeHarness([makeSplitCandidate('c-prompt', 'prompt', 'prompt')]);
+    const harness = makeHarness([makeSplitCandidate('c-prompt', 'prompt', 'prompt')], { principleId: 'prin-prompt-1', version: 'v1' });
     await harness.bridge.onDiagnosisComplete({
       taskId: TASK_ID,
       diagnosticianOutput: makeOutput(),

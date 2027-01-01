@@ -151,7 +151,13 @@ export const DiagnosticianRecommendationV2Schema = Type.Union([
   }, { additionalProperties: false }),
   Type.Object({
     ...DiagnosticianRecommendationBaseSchema.properties,
-    kind: Type.Union([Type.Literal('implementation'), Type.Literal('prompt'), Type.Literal('defer')]),
+    kind: Type.Literal('prompt'),
+    recommendationRef: Type.String({ minLength: 1 }),
+    principleAssociation: Type.Optional(PrincipleAssociationSchema),
+  }, { additionalProperties: false }),
+  Type.Object({
+    ...DiagnosticianRecommendationBaseSchema.properties,
+    kind: Type.Union([Type.Literal('implementation'), Type.Literal('defer')]),
     recommendationRef: Type.String({ minLength: 1 }),
   }, { additionalProperties: false }),
 ]);

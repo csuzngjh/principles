@@ -142,7 +142,7 @@ export class MemoryCandidateStore implements CandidateStore {
     for (const candidate of this.candidates.values()) {
       const document = this.admissions.get(candidate.candidateId) ?? null;
       const state = document?.processing?.state ?? null;
-      const terminal = state === 'complete' || state === 'awaiting_owner' || state === 'exhausted';
+      const terminal = state === 'complete' || state === 'awaiting_owner' || state === 'waiting_for_evidence' || state === 'exhausted';
       if (terminal) continue;
       const openProcessing = document !== null
         && (state === 'not_started' || state === 'in_progress')

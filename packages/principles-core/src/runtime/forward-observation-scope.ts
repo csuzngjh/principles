@@ -311,12 +311,13 @@ export function inspectForwardObservationAuthorization(workspaceDir: string, hos
   return inspected.ok ? { ...inspected, generationDigest: loaded.generationDigest } : inspected;
 }
 
-function readValidForwardObservationAuthorization(workspaceDir: string, hostKind?: string): Record<string, unknown> | null {
+function readValidForwardObservationAuthorization(workspaceDir: string, hostKind?: string, expectedGeneration?: string): Record<string, unknown> | null {
   try {
     const loaded = readAuthorizationFile(workspaceDir);
     if (loaded.status !== 'present') return null;
     const inspected = inspectForwardObservationAuthorization(workspaceDir, hostKind);
-    if (!inspected.ok || inspected.generationDigest !== loaded.generationDigest) return null;
+    if (!inspected.ok || inspected.generationDigest !== loaded.generationDigest
+      || (expectedGeneration !== undefined && inspected.generationDigest !== expectedGeneration)) return null;
     return inspected.mode === 'real_pilot' || inspected.mode === 'synthetic_fixture' ? loaded.parsed : null;
   } catch {
     return null;
@@ -328,16 +329,35 @@ export function forwardObservationScopeAuthorized(workspaceDir: string, hostKind
   return inspectForwardObservationAuthorization(workspaceDir, hostKind).ok;
 }
 
-/** Verify that a close rule is explicitly approved by the currently valid workspace authorization. */
-export function forwardObservationCloseRuleApproved(input: { workspaceDir: string; ruleId: string; closeEvidenceKind: string; hostKind?: string }): boolean {
-  const { workspaceDir, ruleId, closeEvidenceKind, hostKind } = input;
-  const parsed = readValidForwardObservationAuthorization(workspaceDir, hostKind);
-  if (parsed === null || !Array.isArray(parsed.closeRules)) return false;
-  return parsed.closeRules.some((rule) => {
-    if (!isRecordRow(rule)) return false;
-    return rule.ruleId === ruleId
+/**
+ * Resolve a close rule only from the currently valid workspace grant. Natural
+ * Stop hooks do not carry approval IDs; a unique applicable rule is enough.
+ * The caller's expected generation is checked against the same validated read.
+ */
+export function resolveApprovedForwardObservationCloseRule(input: {
+  workspaceDir: string;
+  closeEvidenceKind: string;
+  hostKind?: string;
+  ruleId?: string;
+  expectedGeneration?: string;
+}): string | undefined {
+  const { workspaceDir, ruleId, closeEvidenceKind, hostKind, expectedGeneration } = input;
+  const parsed = readValidForwardObservationAuthorization(workspaceDir, hostKind, expectedGeneration);
+  if (parsed === null || !Array.isArray(parsed.closeRules)) return undefined;
+  const ids = new Set<string>();
+  for (const rule of parsed.closeRules) {
+    if (!isRecordRow(rule) || typeof rule.ruleId !== 'string') continue;
+    if ((ruleId === undefined || ruleId === rule.ruleId)
       && Array.isArray(rule.closeEvidenceKinds)
       && rule.closeEvidenceKinds.includes(closeEvidenceKind)
-      && rule.painSettlement === 'close_boundary';
-  });
+      && rule.painSettlement === 'close_boundary') ids.add(rule.ruleId);
+  }
+  return ids.size === 1 ? [...ids][0] : undefined;
+}
+
+/** Verify that a close rule is explicitly approved by the currently valid workspace authorization. */
+export function forwardObservationCloseRuleApproved(input: {
+  workspaceDir: string; ruleId: string; closeEvidenceKind: string; hostKind?: string; expectedGeneration?: string;
+}): boolean {
+  return resolveApprovedForwardObservationCloseRule(input) === input.ruleId;
 }

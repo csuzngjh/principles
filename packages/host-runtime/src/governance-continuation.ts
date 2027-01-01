@@ -87,7 +87,15 @@ export function isGovernanceTaskPayload(value: unknown): value is GovernanceTask
     && typeof correctionText === 'string' && correctionText.length > 0
     && own(correctionEvidence, 'ownerConfirmation') === undefined
     && !isOwnerManualCorrectionEvidence(correctionEvidence);
-  if (correctionEvidence !== undefined && !hasOwnerStatement && !isAgentDerivedStatement) return false;
+  // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #3: verified OpenClaw Pain Inbox
+  // confirmation carries the exact user_turn + referenced assistant_turn anchor
+  // (never guessed). Allow it through the task payload validator.
+  const isOpenClawAnchoredCorrection = isRecord(correctionEvidence)
+    && hostKind === 'openclaw'
+    && typeof correctionText === 'string' && correctionText.length > 0
+    && (own(correctionEvidence, 'turnIndex') === undefined || Number.isSafeInteger(own(correctionEvidence, 'turnIndex')))
+    && (own(correctionEvidence, 'referencesAssistantTurnId') === undefined || Number.isSafeInteger(own(correctionEvidence, 'referencesAssistantTurnId')));
+  if (correctionEvidence !== undefined && !hasOwnerStatement && !isAgentDerivedStatement && !isOpenClawAnchoredCorrection) return false;
   const evidence = own(value, 'evidence');
   // An explicit submission — owner-confirmed OR agent-derived (CR-02) — is a
   // first-class input basis, so the evidence array may legitimately be empty
@@ -549,6 +557,7 @@ export type PromoteAdmittedEvidenceResult =
  */
 export function promoteAdmittedGovernanceEvidence(input: {
   workspaceDir: string;
+  hostKind?: 'codex' | 'workbuddy';
   rolloutIdentity: string;
   triggerLogicalKey: string;
   canonicalPainId: string;
@@ -556,7 +565,7 @@ export function promoteAdmittedGovernanceEvidence(input: {
 }): PromoteAdmittedEvidenceResult {
   const result = promoteGovernanceEvidence({
     workspaceDir: input.workspaceDir,
-    hostKind: 'codex',
+    hostKind: input.hostKind ?? 'codex',
     rolloutIdentity: input.rolloutIdentity,
     triggerLogicalKey: input.triggerLogicalKey,
     painRef: input.canonicalPainId,
@@ -574,6 +583,8 @@ export interface EnsureGovernanceContinuationInput {
   readonly canonicalPainId: string;
   /** Current Owner consent for Codex conversation evidence. Required to prevent reconciliation from promoting old observations after opt-out. */
   readonly codexConversationIngestionEnabled: boolean;
+  /** Current Owner consent for WorkBuddy conversation evidence. */
+  readonly workbuddyConversationIngestionEnabled?: boolean;
   /**
    * Legacy alias from before the host-scoped rename. It means the SAME thing as
    * the field above — Codex conversation-evidence consent only, never consent
@@ -620,14 +631,19 @@ export async function ensureGovernanceContinuation(input: EnsureGovernanceContin
     // the consent LEDGER is re-read here so a revocation recorded against a
     // still-enabled flag cannot keep promoting old observations (the flag is
     // runtime authority for ingestion; the ledger is the governance record).
-    const codexFlagConsent = typeof input.codexConversationIngestionEnabled === 'boolean'
-      ? input.codexConversationIngestionEnabled
-      : input.conversationIngestionEnabled === true;
-    const codexLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'codex' });
-    const codexConsent = codexFlagConsent && codexLedgerConsent.status === 'authorized';
-    const promoted = codexConsent
+    const markerHostRaw = rowField(marker, 'host_kind');
+    const markerHost: 'codex' | 'workbuddy' = markerHostRaw === 'workbuddy' ? 'workbuddy' : 'codex';
+    const hostFlagConsent = markerHost === 'workbuddy'
+      ? input.workbuddyConversationIngestionEnabled === true
+      : typeof input.codexConversationIngestionEnabled === 'boolean'
+        ? input.codexConversationIngestionEnabled
+        : input.conversationIngestionEnabled === true;
+    const hostLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: markerHost });
+    const hostConsent = hostFlagConsent && hostLedgerConsent.status === 'authorized';
+    const promoted = hostConsent
       ? promoteAdmittedGovernanceEvidence({
         workspaceDir,
+        hostKind: markerHost,
         rolloutIdentity,
         triggerLogicalKey: input.logicalObservationKey,
         canonicalPainId: input.canonicalPainId,
@@ -659,6 +675,8 @@ export interface ReconcileGovernanceContinuationInput {
    * overridden by a stale `true`.
    */
   readonly conversationIngestionEnabled?: boolean;
+  /** Independent WorkBuddy conversation-ingestion consent flag (never borrows Codex consent). */
+  readonly workbuddyConversationIngestionEnabled?: boolean;
   /** Bounded work per pass (default 50 admitted pains). */
   readonly limit?: number;
   readonly databaseFactory?: ObservationDatabaseFactory;
@@ -703,6 +721,9 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
     : input.conversationIngestionEnabled === true;
   const codexLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'codex' });
   const codexConsent = codexFlagConsent && codexLedgerConsent.status === 'authorized';
+  const workbuddyFlagConsent = input.workbuddyConversationIngestionEnabled === true;
+  const workbuddyLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'workbuddy' });
+  const workbuddyConsent = workbuddyFlagConsent && workbuddyLedgerConsent.status === 'authorized';
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
   if (!('db' in opened)) {
     return { ok: false, reason: opened.reason, nextAction: opened.nextAction, tasksEnsured: 0, linksRepaired: 0, pendingTails: 0, completedTails: 0, staleTails: 0, degradations: [opened.reason] };
@@ -742,8 +763,11 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
     // not retry pending tails, so pending-tail markers do not block later
     // markers. Stale tails are NOT auto-recoverable (substrate refuses to
     // re-arm them): they are counted separately below and reported.
-    const promotionRecoveryClause = codexConsent
-      ? `OR (a.host_kind = 'codex'
+    const promotionHosts: string[] = [];
+    if (codexConsent) promotionHosts.push("'codex'");
+    if (workbuddyConsent) promotionHosts.push("'workbuddy'");
+    const promotionRecoveryClause = promotionHosts.length > 0
+      ? `OR (a.host_kind IN (${promotionHosts.join(', ')})
               AND NOT EXISTS (SELECT 1 FROM governance_observations o
                   WHERE o.promotion_ref = a.canonical_pain_id))`
       : '';
@@ -763,7 +787,9 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
       // the task-ensure seam ONLY: there is no promotion substrate to recover,
       // and routing them through ensureGovernanceContinuation would report a
       // permanent rollout_not_found degradation despite a healthy task link.
-      if (rowField(row, 'host_kind') !== 'codex') {
+      const markerHost = rowField(row, 'host_kind');
+      const canPromoteHost = markerHost === 'codex' || (markerHost === 'workbuddy' && workbuddyConsent);
+      if (!canPromoteHost) {
         const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId });
         if (ensured.ok) {
           if (ensured.created) tasksEnsured += 1;
@@ -773,7 +799,7 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
         }
         continue;
       }
-      const cont = await ensureGovernanceContinuation({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId, codexConversationIngestionEnabled: codexConsent });
+      const cont = await ensureGovernanceContinuation({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId, codexConversationIngestionEnabled: codexConsent, workbuddyConversationIngestionEnabled: workbuddyConsent });
       if (cont.ok) {
         // Only count REAL actions: a task actually created, a link actually
         // repaired (task existed but the marker link was missing). Healthy

@@ -212,7 +212,9 @@ describe('HostChainHealthModel (§7.1 每宿主可展开链路)', () => {
 
     const chains = await chainOf(workspaceDir);
     const codexById = new Map(chains.codex.stages.map((s) => [s.id, s]));
-    expect(codexById.get('awaiting_evidence')).toMatchObject({ evidenceRef: 'awaits:1', reasonCode: 'evidence_wait', blocking: true });
+    // SPEC-PD-EVIDENCE-RECOVERY-001 FR-07: bounded awaiting_evidence is a
+    // legitimate wait, NOT a blocking pipeline fault.
+    expect(codexById.get('awaiting_evidence')).toMatchObject({ evidenceRef: 'awaits:1', reasonCode: 'evidence_wait', blocking: false });
     for (const host of ['workbuddy', 'openclaw'] as const) {
       const byId = new Map(chains[host].stages.map((s) => [s.id, s]));
       expect(byId.get('awaiting_evidence')).toMatchObject({ evidenceRef: 'awaits:0', blocking: false });

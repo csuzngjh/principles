@@ -130,8 +130,15 @@ export function createGovernanceTrajectoryTurnReader(args: GovernanceTrajectoryT
   const port = args.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   return {
     readOpenClawCorrection(sessionId, turnIndex, replyId) {
-      if (!port.isHostSourceMaterialAuthorized('openclaw').authorized) return { userTurns: [], assistantTurns: [] };
-      return readPluginCorrection(args.workspaceDir, { sessionId, turnIndex, replyId });
+      if (!port.isHostSourceMaterialAuthorized('openclaw').authorized) {
+        return { userTurns: [], assistantTurns: [], sourceProvenanceReason: 'source_provenance_unavailable' };
+      }
+      return readPluginCorrection(args.workspaceDir, {
+        sessionId,
+        turnIndex,
+        replyId,
+        openclawSourceAuthorized: true,
+      });
     },
     listUserTurnsForSession(sessionId: string, hostKind?: 'openclaw' | 'codex' | 'workbuddy'): TrajectoryUserTurn[] {
       return readTurnRows(args.workspaceDir, 'user_turn', { sessionId, port, ...(hostKind !== undefined ? { hostKind } : {}) }).map((row, index) => ({

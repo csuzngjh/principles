@@ -76,7 +76,16 @@ export interface AdmissionEvaluationRecord {
   claimAssessment?: ClaimAssessmentSummary;
 }
 
-export type AdmissionProcessingState = 'not_started' | 'in_progress' | 'awaiting_owner' | 'complete' | 'exhausted';
+export type AdmissionProcessingState = 'not_started' | 'in_progress' | 'waiting_for_evidence' | 'awaiting_owner' | 'complete' | 'exhausted';
+
+const VALID_ADMISSION_PROCESSING_STATES: ReadonlySet<string> = new Set([
+  'not_started',
+  'in_progress',
+  'waiting_for_evidence',
+  'awaiting_owner',
+  'complete',
+  'exhausted',
+]);
 
 export interface AdmissionProcessingRecord {
   state: AdmissionProcessingState;
@@ -89,6 +98,49 @@ export interface AdmissionProcessingRecord {
   completedAt?: string;
   /** Bounded structured blocker when state is 'awaiting_owner' or 'exhausted'. */
   blockedReason?: string;
+  /** Durable SHA-256 fingerprint of source task evidence + ledger eligibility when waiting_for_evidence. */
+  lastObservedEvidenceFingerprint?: string;
+  observedSourceDigests?: string[];
+  deferredAt?: string;
+  /** Fingerprint for which this candidate was already reopened (at-most-once per fingerprint). */
+  reopenedForFingerprint?: string;
+}
+
+/**
+ * Compute the durable material fingerprint for a `waiting_for_evidence` candidate
+ * from its source diagnostician task + ledger eligibility. Shared by both
+ * `pain-signal-bridge.ts` (baseline at wait entry) and `diagnosis-post-processing.ts`
+ * (reconciliation scan) so evidence arriving before the first scan is never swallowed.
+ */
+export function computeCandidateEvidenceFingerprint(input: {
+  readonly sourceTaskDiagnosticJson: string | null;
+  readonly sourceTaskStatus: string | null;
+  readonly resolvedPrincipleId: string | null;
+  readonly resolvedPrincipleEligible: boolean;
+}): string {
+  let evidencePayload: unknown = null;
+  if (typeof input.sourceTaskDiagnosticJson === 'string' && input.sourceTaskDiagnosticJson.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(input.sourceTaskDiagnosticJson);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        evidencePayload = {
+          evidence: Reflect.get(parsed, 'evidence') ?? null,
+          correctionEvidence: Reflect.get(parsed, 'correctionEvidence') ?? null,
+          decisionBoundaryAt: Reflect.get(parsed, 'decisionBoundaryAt') ?? null,
+        };
+      }
+    } catch {
+      evidencePayload = 'unreadable';
+    }
+  }
+  return createHash('sha256')
+    .update(JSON.stringify({
+      sourceTaskStatus: input.sourceTaskStatus,
+      evidencePayload,
+      resolvedPrincipleId: input.resolvedPrincipleId,
+      resolvedPrincipleEligible: input.resolvedPrincipleEligible,
+    }))
+    .digest('hex');
 }
 
 /** A durable deadline belongs to the candidate, even when a sibling is ready. */
@@ -246,8 +298,19 @@ export function parseAdmissionDocument(raw: unknown): ParseAdmissionDocumentResu
   }
   const {processing} = record;
   if (processing !== undefined
-    && (typeof processing !== 'object' || processing === null || typeof (processing as Record<string, unknown>).state !== 'string')) {
+    && (typeof processing !== 'object' || processing === null
+      || typeof (processing as Record<string, unknown>).state !== 'string'
+      || !VALID_ADMISSION_PROCESSING_STATES.has((processing as Record<string, unknown>).state as string))) {
     return { ok: false, document: null, reason: 'admission_json_processing_invalid' };
+  }
+  if (processing && typeof processing === 'object') {
+    const deferred: unknown = Reflect.get(processing, 'deferredAt');
+    const digests: unknown = Reflect.get(processing, 'observedSourceDigests');
+    if ((deferred !== undefined && (typeof deferred !== 'string' || !Number.isFinite(Date.parse(deferred))))
+      || (digests !== undefined && (!Array.isArray(digests)
+        || digests.some(v => typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v))))) {
+      return { ok: false, document: null, reason: 'admission_json_processing_invalid' };
+    }
   }
   // Phase 7.2 P1-01 — ownerDecisions is optional (older documents predate it)
   // but, when present, every record must carry the typed lifecycle minimum;
@@ -322,6 +385,24 @@ export function serializeAdmissionDocument(document: CandidateAdmissionDocument)
 
 export function fingerprintMaterial(parts: readonly string[]): string {
   return createHash('sha256').update(parts.join('\u0000')).digest('hex');
+}
+
+// Only new source identities justify another model run. Reordering, removal,
+// edits to notes and ledger availability changes are not new observations.
+export function diagnosisSourceDigests(json: string | null | undefined): string[] {
+  if (!json) return [];
+  const doc: unknown = JSON.parse(json);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('invalid_diagnosis_source');
+  const evidence: unknown = Reflect.get(doc, 'evidence');
+  if (evidence == null) return [];
+  if (!Array.isArray(evidence)) throw new Error('invalid_diagnosis_evidence');
+  const ids = new Set<string>();
+  for (const item of evidence) {
+    const ref: unknown = item && typeof item === 'object' ? Reflect.get(item, 'sourceRef') : undefined;
+    if (typeof ref !== 'string' || !ref.trim()) throw new Error('invalid_diagnosis_source_ref');
+    ids.add(fingerprintMaterial([ref.trim()]));
+  }
+  return [...ids].sort();
 }
 
 export function fingerprintStatement(statementText: string): string {

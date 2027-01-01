@@ -52,6 +52,7 @@ import { handleReceiptsRoute, disposeReceiptsModels } from './routes/receipts.js
 import { handleApprovalsGroupedRoute, disposeApprovalsGroupedModels } from './routes/approvals-grouped.js';
 import { handleGovernanceRoute, handleGovernanceExperienceRoute, resolveOwnerConfigSnapshot, disposeGovernanceModels } from './routes/governance.js';
 import { handleOwnerDecisionsRoute } from './routes/owner-decisions.js';
+import { handleEvidenceDispositionRoute } from './routes/evidence-disposition.js';
 import { handleRuleCandidateBindingsRoute } from './routes/rule-candidate-bindings.js';
 import { handleEvidenceOutcomesRoute } from './routes/evidence-outcomes.js';
 import { handleDesignGateRoute } from './routes/design-gate.js';
@@ -661,7 +662,16 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         return;
       }
       const { workspaceDir, target } = targetResolution;
-      if (target !== null && req.method === 'GET' && (routePath === '/api/approvals' || routePath === '/api/rule-policy/attention')) {
+      if (
+        target !== null
+        && req.method === 'GET'
+        && (
+          routePath === '/api/approvals'
+          || routePath === '/api/rule-policy/attention'
+          || routePath === '/api/governance/evidence-disposition'
+          || routePath.startsWith('/api/governance/evidence-disposition/')
+        )
+      ) {
         // Echo the resolved binding, never the incoming request. A read can race a directory refresh.
         res.setHeader(WORKSPACE_REF_HEADER, target.workspaceRef);
         res.setHeader(BINDING_REVISION_HEADER, target.bindingRevision);
@@ -969,6 +979,18 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
           ownerIdentity: ownerId !== null && credentialId !== null
             ? { ownerId, credentialId } : null,
         }))(req, res);
+        return;
+      }
+
+      if (routePath === '/api/governance/evidence-disposition' || routePath.startsWith('/api/governance/evidence-disposition/')) {
+        const subPath = routePath === '/api/governance/evidence-disposition'
+          ? ''
+          : routePath.slice('/api/governance/evidence-disposition'.length);
+        const dispIdentity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
+        const ownerIdentity = dispIdentity.ownerId !== null && dispIdentity.credentialId !== null
+          ? { ownerId: dispIdentity.ownerId, credentialId: dispIdentity.credentialId }
+          : null;
+        asyncHandler(() => handleEvidenceDispositionRoute(req, res, { workspaceDir, subPath, ownerIdentity }))(req, res);
         return;
       }
 

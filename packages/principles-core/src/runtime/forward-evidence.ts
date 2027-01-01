@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 import { sanitizeToolParams } from './evidence-sanitizer.js';
-import { forwardObservationCloseRuleApproved } from './forward-observation-scope.js';
+import { forwardObservationCloseRuleApproved, resolveApprovedForwardObservationCloseRule } from './forward-observation-scope.js';
 
 export const OPPORTUNITY_SCHEMA_VERSION = 'pd-observation-opportunity.v1';
 export const OPPORTUNITY_CORRELATION_RULE_VERSION = 'pd-exact-native-correlation.v1';
@@ -564,6 +564,8 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
   workspaceDir?: string;
   /** Rule id inside that authorization; never a caller-supplied approval boolean. */
   closeRuleId?: string;
+  /** Bind settlement to the grant inspected at the host write boundary. */
+  authorizationGeneration?: string;
 }): { status: 'closed' | 'indeterminate' | 'not_closable' | 'not_found' } {
   const identity = opportunityTuple(input, true);
   if (identity.identityKey === null) return { status: 'not_closable' };
@@ -574,7 +576,7 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
   const approvedExactClose = !isCandidateClose
     && input.workspaceDir !== undefined
     && input.closeRuleId !== undefined
-    && forwardObservationCloseRuleApproved({ workspaceDir: input.workspaceDir, ruleId: input.closeRuleId, closeEvidenceKind: input.closeEvidenceKind, hostKind: input.hostKind });
+    && forwardObservationCloseRuleApproved({ workspaceDir: input.workspaceDir, ruleId: input.closeRuleId, closeEvidenceKind: input.closeEvidenceKind, hostKind: input.hostKind, expectedGeneration: input.authorizationGeneration });
   const sameSessionPainExists = input.sessionId !== undefined && input.sessionId !== null
     && db.prepare('SELECT 1 AS ok FROM pain_events WHERE host_kind = ? AND session_id = ? LIMIT 1').get(input.hostKind, input.sessionId) !== undefined;
   if (approvedExactClose && row.pain_state !== 'ambiguous') {
@@ -690,19 +692,34 @@ export function provenanceFirstEvidenceMissing(db: Database, hostKind: string, s
   }
 }
 
-/** Record a host turn boundary without treating it as Non-Pain proof. */
+/** Record a host turn boundary. An explicitly authorized exact WorkBuddy Stop may settle each native opportunity via the existing close primitive; a candidate Stop alone never proves Non-Pain. */
 export function markTurnCloseObserved(db: Database, input: {
   hostKind: string;
   sessionId: string;
   turnId: string;
   closeEvidenceKind: 'codex_stop_candidate' | 'workbuddy_stop_exact' | 'openclaw_stop_candidate';
   observedAt?: string;
+  /** Optional settlement input; the grant and exact identity are validated in Core. */
+  settlement?: { workspaceDir: string; authorizationGeneration: string; closeRuleId?: string };
 }): { observed: number } {
-  const rows = db.prepare(`SELECT opportunity_id, close_state FROM observation_opportunities
-    WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND identity_status = 'complete'`).all(input.hostKind, input.sessionId, input.turnId) as { opportunity_id: string; close_state: string }[];
+  const rows = db.prepare(`SELECT opportunity_id, close_state, native_tool_call_id FROM observation_opportunities
+    WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND identity_status = 'complete'`).all(input.hostKind, input.sessionId, input.turnId) as { opportunity_id: string; close_state: string; native_tool_call_id: string | null }[];
   const at = input.observedAt ?? new Date().toISOString();
+  const { settlement } = input;
+  const closeRule = settlement && input.hostKind === 'workbuddy' && input.closeEvidenceKind === 'workbuddy_stop_exact'
+    ? resolveApprovedForwardObservationCloseRule({
+      workspaceDir: settlement.workspaceDir, hostKind: input.hostKind, closeEvidenceKind: input.closeEvidenceKind,
+      ruleId: settlement.closeRuleId, expectedGeneration: settlement.authorizationGeneration,
+    }) : undefined;
   let observed = 0;
   for (const row of rows) {
+    if (settlement && closeRule !== undefined && row.native_tool_call_id !== null && row.close_state !== 'CLOSED') {
+      closeObservationOpportunity(db, {
+        hostKind: input.hostKind, sessionId: input.sessionId, turnId: input.turnId,
+        toolCallId: row.native_tool_call_id, closeEvidenceKind: input.closeEvidenceKind, closedAt: at,
+        workspaceDir: settlement.workspaceDir, closeRuleId: closeRule, authorizationGeneration: settlement.authorizationGeneration,
+      });
+    }
     // Duplicate Stop is naturally idempotent: an already annotated row is not
     // rewritten. The close is only candidate evidence because Pain-channel
     // settlement is a separate authorized lifecycle input in E0.

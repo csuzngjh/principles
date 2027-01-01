@@ -21,8 +21,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
+import { recordObservationOpportunity } from '@principles/core/runtime/forward-evidence';
+import { buildForwardObservationRealAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { escapeXml } from '@principles/core/prompt-builder';
-import { readPromptActivationCandidates, saveSharedDecisionModel } from '@principles/host-runtime';
+import { readPromptActivationCandidates, saveSharedDecisionModel, recordConversationIngestionConsent } from '@principles/host-runtime';
 import {
   SqliteActivationSafetyStore,
   SqliteApprovalQueueStore,
@@ -57,6 +59,54 @@ function productionHome(): { home: string; governance: string } {
 }
 
 describe('three MVP paths through the real production runtime', () => {
+  it.each([false, true])('settles an authorized exact native Stop without requiring a rule id in the host payload (ingestion=%s)', (ingestion) => {
+    const { home, governance } = productionHome();
+    makeTrajectory(governance);
+    // The hook must settle the recorded tool with or without transcript ingestion.
+    const config = getDefaultPdConfig();
+    config.features['host.workbuddy'].enabled = true;
+    config.features.workbuddy_conversation_ingestion.enabled = ingestion;
+    fs.writeFileSync(path.join(governance, '.pd', 'config.yaml'), JSON.stringify(config));
+    const sessionId = 'a1b2c3d4-1111-4222-8333-444455556677';
+    const turnId = 'wb-native-generation';
+    const file = path.join(governance, '.state', 'trajectory.db');
+    const db = new Database(file);
+    try {
+      recordObservationOpportunity(db, { hostKind: 'workbuddy', sessionId, turnId, toolCallId: 'wb-tool', toolName: 'Read', params: {}, preReceivedAt: new Date().toISOString() });
+    } finally { db.close(); }
+    fs.writeFileSync(path.join(governance, '.state', 'forward-observation-authorization.json'), JSON.stringify(buildForwardObservationRealAuthorization({
+      workspaceDir: governance, decisionId: 'test-stop', purpose: 'isolated-native-fixture',
+      hostKinds: ['workbuddy'], effectiveAt: new Date(Date.now() - 1000).toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      closeRules: [{ ruleId: 'native-stop', closeEvidenceKinds: ['workbuddy_stop_exact'], painSettlement: 'close_boundary' }],
+    })));
+    let transcriptPath: string | null = null;
+    if (ingestion) {
+      const consent = recordConversationIngestionConsent(governance, 'workbuddy', {
+        decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'wb-fixture', evidenceRef: 'test authorized transcript',
+      });
+      expect(consent.ok).toBe(true);
+      const project = path.join(home, '.workbuddy', 'projects', 'd-Synth-wb');
+      fs.mkdirSync(project, { recursive: true });
+      transcriptPath = path.join(project, sessionId + '.jsonl');
+      const now = Date.now();
+      fs.writeFileSync(transcriptPath, [
+        JSON.stringify({ id: '00000000-0000-4000-8000-000000000001', timestamp: now, type: 'message', role: 'user', sessionId, content: [{ type: 'input_text', text: '<system-reminder data-role="user-context"><user_info>OS Version: win32</user_info></system-reminder>\n<user_query>Read the test fixture.</user_query>' }] }),
+        JSON.stringify({ id: '00000000-0000-4000-8000-000000000002', timestamp: now + 1, type: 'message', role: 'assistant', sessionId, content: [{ type: 'output_text', text: 'Read completed.' }] }),
+      ].join('\n') + '\n');
+    }
+    const result = runEntry(home, JSON.stringify({ hook_event_name: 'Stop', session_id: sessionId, generation_id: turnId, transcript_path: transcriptPath, stop_hook_active: false }), 'Stop');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).not.toContain('status=degraded');
+    const check = new Database(file, { readonly: true });
+    try {
+      expect(check.prepare('SELECT close_state, close_reason FROM observation_opportunities WHERE host_session_id=? AND turn_id=?').get(sessionId, turnId)).toEqual({
+        close_state: 'CLOSED', close_reason: 'approved_close_rule:native-stop',
+      });
+    } finally { check.close(); }
+  });
+
   it('injects an owner-approved prompt principle into the UserPromptSubmit channel', async () => {
     const { home, governance } = productionHome();
     await activationArtifact(governance, {

@@ -22,6 +22,7 @@ export interface CommitOpenClawRuntimeEvidenceInput {
   adaptiveInvocationId?: string;
   selection: NonNullable<BuildRuntimeActivationsInjectedEventInput['selectionOverrides']>;
   intent?: BuildRuntimeActivationsInjectedEventInput['intent'];
+  occurredAt?: string;
 }
 
 /** Commit the four independent fail-open Runtime evidence side channels for one final prompt state. */
@@ -39,6 +40,7 @@ export function commitOpenClawRuntimeEvidence(input: CommitOpenClawRuntimeEviden
     adaptiveInvocationId,
     selection,
     intent,
+    occurredAt,
   } = input;
   if (!sharedPrompt) return;
 
@@ -102,6 +104,7 @@ export function commitOpenClawRuntimeEvidence(input: CommitOpenClawRuntimeEviden
         sessionId,
         ...(runId ? { runId } : {}),
         injected: evidenceInjected,
+        ...(occurredAt ? { occurredAt } : {}),
         logger,
       });
     }

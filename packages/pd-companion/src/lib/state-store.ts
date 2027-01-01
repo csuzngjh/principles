@@ -37,6 +37,7 @@ function toStringArray(value: unknown): string[] {
 export interface NoticeBaseline {
   approvals?: { count: number; ids?: string[] };
   rules?: { cursor: string; eventKeys: string[] };
+  dispositions?: { subjects: string[] };
 }
 
 function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | undefined {
@@ -45,7 +46,7 @@ function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | un
   for (const [key, value] of Object.entries(raw)) {
     if (!/^inst_[a-f0-9]{24}\/(?:ws_[a-f0-9]{24}\/bind_[a-f0-9]{24}|single\/[a-f0-9]{64})$/.test(key) || !isRecord(value)) continue;
     const next: NoticeBaseline = {};
-    const { approvals, rules } = value;
+    const { approvals, rules, dispositions } = value;
     if (isRecord(approvals) && typeof approvals.count === 'number' && Number.isSafeInteger(approvals.count) && approvals.count >= 0) {
       const { ids } = approvals;
       if (approvals.count > NOTIFIED_IDS_CAP && ids === undefined) next.approvals = { count: approvals.count };
@@ -56,7 +57,11 @@ function parseNoticeBaselines(raw: unknown): Record<string, NoticeBaseline> | un
     if (isRecord(rules) && isDigest(rules.cursor) && Array.isArray(rules.eventKeys) && rules.eventKeys.length <= NOTIFIED_IDS_CAP
       && rules.eventKeys.every(isDigest) && new Set(rules.eventKeys).size === rules.eventKeys.length)
       next.rules = { cursor: rules.cursor, eventKeys: rules.eventKeys };
-    if (next.approvals || next.rules) entries[key] = next;
+    if (isRecord(dispositions) && Array.isArray(dispositions.subjects) && dispositions.subjects.length <= NOTIFIED_IDS_CAP
+      && dispositions.subjects.every((s: unknown) => typeof s === 'string' && s.trim().length > 0)
+      && new Set(dispositions.subjects).size === dispositions.subjects.length)
+      next.dispositions = { subjects: dispositions.subjects };
+    if (next.approvals || next.rules || next.dispositions) entries[key] = next;
   }
   return entries;
 }

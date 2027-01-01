@@ -5,6 +5,7 @@ import {
   ApprovalQueue,
 } from '@principles/core/runtime';
 import type { ApprovalRecord, PIArtifactRecord } from '@principles/core/runtime';
+import { isOwnerActionableNeedsHumanReviewTask } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { openTrajectoryDbReadonly, TrajectoryDbUnavailableError } from '@principles/core/trajectory-store';
 import * as fs from 'node:fs';
@@ -310,18 +311,23 @@ export class GovernanceConsoleModel {
       let pendingHumanReviewCount = 0;
       try {
         const tasks = db.prepare(
-          `SELECT task_id, task_kind, status, last_error, updated_at FROM tasks WHERE task_kind IN ('dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer')`
-        ).all() as { task_id: string; task_kind: string; status: string; last_error: string | null; updated_at: string }[];
+          `SELECT task_id, task_kind, status, last_error, updated_at, diagnostic_json FROM tasks WHERE task_kind IN ('dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer')`
+        ).all() as { task_id: string; task_kind: string; status: string; last_error: string | null; updated_at: string; diagnostic_json: string | null }[];
 
         hasInternalizationTasks = tasks.length > 0;
         const actionableCutoff = Date.now() - DEGRADED_SIGNAL_WINDOW_MS;
 
         for (const task of tasks) {
           if (task.status === 'needs_human_review') {
-            // Owner-attention item — NO time window: it waits for an explicit
-            // recovery decision (unlike terminal `failed` rows, which PRI-556
-            // windowed to avoid permanent signal pollution).
-            pendingHumanReviewCount += 1;
+            // SPEC-PD-EVIDENCE-RECOVERY-001 FR-07: only genuine Owner-actionable
+            // decisions (never Scribe system waits or engineering capability gaps)
+            // count toward pendingHumanReviewCount / owner_review_ready.
+            if (isOwnerActionableNeedsHumanReviewTask({
+              taskKind: task.task_kind,
+              diagnosticJson: task.diagnostic_json,
+            })) {
+              pendingHumanReviewCount += 1;
+            }
             continue;
           }
           if (task.status !== 'retry_wait' && task.status !== 'failed') continue;

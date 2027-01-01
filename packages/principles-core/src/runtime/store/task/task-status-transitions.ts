@@ -72,6 +72,14 @@ export const TRANSITION_AUTHORITIES = {
     edges: [['needs_human_review', 'pending']],
   },
   /**
+   * SPEC-PD-EVIDENCE-RECOVERY-001 FR-06: bounded machine-sourced reopen for
+   * tasks parked strictly on resolvable evidence/identity waits (never Owner
+   * decisions, never already-dispatched or revoked tasks).
+   */
+  machine_evidence_reopen: {
+    edges: [['needs_human_review', 'pending']],
+  },
+  /**
    * Causal-idempotent revision reopening: reopenTaskForRevision, rule-binding
    * revision, rule-source correction, orchestrator revise-epoch. The reopen
    * state matrix (revision-reopen-preview-confirm-parity.test.ts) is the

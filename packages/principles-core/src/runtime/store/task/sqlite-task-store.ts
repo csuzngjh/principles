@@ -695,6 +695,7 @@ export class SqliteTaskStore implements TaskStore {
    */
   async aggregatePipelineHealth(): Promise<{
     pendingCount: number;
+    dependencyBlockedCount: number;
     oldestPendingCreatedAt: string | null;
     oldestPendingTaskKind: string | null;
     lastSucceededAt: string | null;
@@ -706,10 +707,33 @@ export class SqliteTaskStore implements TaskStore {
     const db = this.connection.getDb();
     const kinds = ['dreamer', 'philosopher', 'scribe', 'artificer', 'evaluator', 'rollout_reviewer'];
     const placeholders = kinds.map(() => '?').join(', ');
+    // SPEC-PD-EVIDENCE-RECOVERY-001 FR-06 §5 (V10): separate runnable pending
+    // tasks from those blocked by any missing or not-yet-successful dependency; count,
+    // oldestPendingCreatedAt, and oldestPendingTaskKind MUST share the same runnable filter.
     const pendingRow = db.prepare(
-      `SELECT COUNT(*) as cnt, MIN(created_at) as oldest, (SELECT task_kind FROM tasks WHERE status = 'pending' AND task_kind IN (${placeholders}) ORDER BY created_at ASC LIMIT 1) as oldest_kind FROM tasks WHERE status = 'pending' AND task_kind IN (${placeholders})`
+      `SELECT COUNT(*) as cnt, MIN(t.created_at) as oldest, ` +
+      `(SELECT t2.task_kind FROM tasks t2 WHERE t2.status = 'pending' AND t2.task_kind IN (${placeholders}) ` +
+      ` AND NOT (json_valid(t2.diagnostic_json) AND EXISTS (` +
+      `   SELECT 1 FROM json_each(t2.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `   LEFT JOIN tasks up ON up.task_id = dep.value WHERE up.task_id IS NULL OR up.status <> 'succeeded'` +
+      ` )) ORDER BY t2.created_at ASC LIMIT 1) as oldest_kind ` +
+      `FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
+      `AND NOT (json_valid(t.diagnostic_json) AND EXISTS (` +
+      `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `  LEFT JOIN tasks up ON up.task_id = dep.value WHERE up.task_id IS NULL OR up.status <> 'succeeded'` +
+      `))`,
       // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown; narrowing to Record<string, unknown> | undefined is type-only (cnt/oldest/oldest_kind are validated below via typeof checks)
     ).get(...kinds, ...kinds) as Record<string, unknown> | undefined;
+    const depBlockedRow = db.prepare(
+      `SELECT COUNT(*) as cnt FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
+      `AND json_valid(t.diagnostic_json) AND EXISTS (` +
+      `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `  LEFT JOIN tasks up ON up.task_id = dep.value WHERE up.task_id IS NULL OR up.status <> 'succeeded'` +
+      `)`,
+      // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown
+    ).get(...kinds) as Record<string, unknown> | undefined;
+    const dependencyBlockedCount = typeof depBlockedRow?.cnt === 'number' && Number.isInteger(depBlockedRow.cnt)
+      ? depBlockedRow.cnt : 0;
     if (!pendingRow || typeof pendingRow.cnt !== 'number' || !Number.isInteger(pendingRow.cnt)) {
       throw new PDRuntimeError(
         'storage_unavailable',
@@ -736,7 +760,8 @@ export class SqliteTaskStore implements TaskStore {
     const nhrRaw = unresolvedRow?.nhr_cnt;
     const retryRaw = unresolvedRow?.retry_cnt;
     return {
-      pendingCount: pendingRow.cnt,
+      pendingCount: Math.max(0, pendingRow.cnt),
+      dependencyBlockedCount,
       oldestPendingCreatedAt: typeof oldestRaw === 'string' && oldestRaw.length > 0 ? oldestRaw : null,
       oldestPendingTaskKind: typeof pendingRow.oldest_kind === 'string' && pendingRow.oldest_kind.length > 0 ? pendingRow.oldest_kind : null,
       lastSucceededAt,
