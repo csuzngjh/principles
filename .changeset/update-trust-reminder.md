@@ -1,5 +1,4 @@
 ---
-'@principles/pd-console': patch
 'create-principles-disciple': patch
 ---
 
