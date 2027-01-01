@@ -951,7 +951,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         // A replay after a config change must also withdraw any old result.
         markAdaptiveTurnEnded(backgroundTurnKey);
         clearAdaptiveAppendTurn(backgroundTurnKey);
-        emitBackgroundFact(backgroundTurnKey, {resultCode: 'skipped:background_shared_selector', scored: false, budget: injection.budget, injectedCharCount: 0});
+        reportBackgroundDrop(backgroundTurnKey, {reason: 'shared_selector', scored: false, budget: injection.budget});
       } else {
         // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: use principle-only char count
         // so prepended INTENT.md / situation guidance never starves Codex Adaptive budget.
