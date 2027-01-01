@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { buildActiveIntentPrompt, decideSessionIntentInjection, recordSessionIntentInjected, matchesIntentOutputDigest, type RecordSessionIntentInjectedInput, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { buildActiveIntentPrompt, decideSessionIntentInjection, invalidateFreshSessionIntent, recordSessionIntentInjected, matchesIntentOutputDigest, type RecordSessionIntentInjectedInput, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -613,12 +613,16 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       // A SessionStart payload carries no turn_id, so per-turn cleanup is not
       // addressable; sweep only residue above the age bound (P2-3).
       clearStaleAdaptiveAppendState(resolution.workspaceDir, Date.now());
+      const intentDiagnostics: string[] = [];
+      invalidateFreshSessionIntent({
+        workspaceDir: resolution.workspaceDir, hostKind: 'codex', sessionId: event.context.sessionId,
+        warn: (msg) => intentDiagnostics.push(diagnostic(msg, 'Inspect the session intent dedup cache.')),
+      }, typeof event.context.source === 'string' ? event.context.source : undefined);
       const health = await createProductionHostRuntime({ hostKind: 'codex' }).health(resolution.workspaceDir);
-      if (!health.ok) return { stdout: {}, exitCode: 0, stderr: [...clearDiagnostics, diagnostic(health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the Workspace runtime.')] };
+      if (!health.ok) return { stdout: {}, exitCode: 0, stderr: [...clearDiagnostics, ...intentDiagnostics, diagnostic(health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the Workspace runtime.')] };
       // Phase 2 (SPEC-PD-INTENT-ACTIVATION-V2-001): inject Owner Intent once on
       // SessionStart (startup|clear|compact always; resume|fork on hash change)
       // with a UTF-8 byte ceiling so multibyte docs never trigger output_spill.
-      const intentDiagnostics: string[] = [];
       let sessionStartIntentBlock: string | undefined;
       let intentWrite: RecordSessionIntentInjectedInput | undefined;
       try {

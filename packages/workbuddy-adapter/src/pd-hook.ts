@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, SqliteConnection } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { buildActiveIntentPrompt, decideSessionIntentInjection, recordSessionIntentInjected, matchesIntentOutputDigest, type RecordSessionIntentInjectedInput, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { buildActiveIntentPrompt, decideSessionIntentInjection, invalidateFreshSessionIntent, recordSessionIntentInjected, matchesIntentOutputDigest, type RecordSessionIntentInjectedInput, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -500,9 +500,13 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       // Phase 2 (SPEC-PD-INTENT-ACTIVATION-V2-001): health check + verified
       // SessionStart additionalContext injection (P04 contract). Neutral
       // result when no intent is authored remains EMPTY stdout.
-      const health = await createProductionHostRuntime({ hostKind: 'workbuddy' }).health(resolution.workspaceDir);
-      if (!health.ok) return neutralWithDiagnostics([diagnostic('degraded', health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the governance workspace runtime.')]);
       const intentDiagnostics: string[] = [];
+      invalidateFreshSessionIntent({
+        workspaceDir: resolution.workspaceDir, hostKind: 'workbuddy', sessionId: event.context.sessionId,
+        warn: (msg) => intentDiagnostics.push(diagnostic('degraded', msg, 'Inspect the session intent dedup cache.')),
+      }, typeof event.context.source === 'string' ? event.context.source : undefined);
+      const health = await createProductionHostRuntime({ hostKind: 'workbuddy' }).health(resolution.workspaceDir);
+      if (!health.ok) return neutralWithDiagnostics([...intentDiagnostics, diagnostic('degraded', health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the governance workspace runtime.')]);
       let sessionStartIntentBlock: string | undefined;
       let intentWrite: RecordSessionIntentInjectedInput | undefined;
       try {

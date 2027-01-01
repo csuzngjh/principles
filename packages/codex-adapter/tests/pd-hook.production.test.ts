@@ -373,6 +373,15 @@ describe('pd-hook executable shared MVP paths', () => {
     expect(turn1Out.hookSpecificOutput.additionalContext).toContain('CODEX_PHASE2_DIRECTIVE');
     expect(turn1Out.hookSpecificOutput.additionalContext).not.toContain('<intent_anchor');
 
+    // Existing H from the previous history must not suppress recovery after a failed compact/clear.
+    for (const source of ['compact', 'clear']) {
+      const resetLost = invoke({ ...sessionPayload, source }, { failStdout: true });
+      expect(resetLost.stdout).toBe('');
+      expect(resetLost.stderr).toContain('hook_stream_failed');
+      const recovered = invoke({ ...base(root), session_id: sessionPayload.session_id, turn_id: 'after-' + source, hook_event_name: 'UserPromptSubmit', prompt: 'continue' });
+      expect(JSON.parse(recovered.stdout).hookSpecificOutput.additionalContext).toContain('Ship Phase 2 SessionStart intent injection.');
+    }
+
     // Editing INTENT.en.md mid-session triggers hot-reload on the next UserPromptSubmit.
     fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nUpdated mid-session intent goal.\n');
     const turn2 = invoke({ ...base(root), session_id: 'codex-phase2-sess', turn_id: 'turn-2', hook_event_name: 'UserPromptSubmit', prompt: 'next step' });

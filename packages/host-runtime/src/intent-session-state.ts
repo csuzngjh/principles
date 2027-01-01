@@ -199,25 +199,44 @@ export interface RecordSessionIntentInjectedInput {
   readonly warn?: (message: string) => void;
 }
 
-/**
- * Persist that `(hostKind, sessionId)` has now received `contentHash`.
- * Atomic temp-file write; fails open with an observable warning on error.
- */
+/** History reset precedes delivery: if the new write fails, an old successful
+ * handoff must not suppress the next UserPromptSubmit. Only this session is invalidated. */
+export function invalidateFreshSessionIntent(
+  input: Pick<RecordSessionIntentInjectedInput, 'workspaceDir' | 'hostKind' | 'sessionId' | 'warn'>,
+  source: string | undefined,
+): void {
+  const normalized = source?.trim().toLowerCase();
+  if (normalized && !FRESH_SESSION_START_SOURCES.has(normalized)) return;
+  updateSessionIntentEntry(input, undefined, Date.now());
+}
+
+/** After a successful adapter stdout handoff; not a receipt from the native model. */
 export function recordSessionIntentInjected(input: RecordSessionIntentInjectedInput): void {
+  if (input.contentHash.length === 0) return;
+  updateSessionIntentEntry(input, input.contentHash, input.now ?? Date.now());
+}
+
+function updateSessionIntentEntry(
+  input: Pick<RecordSessionIntentInjectedInput, 'workspaceDir' | 'hostKind' | 'sessionId' | 'warn'>,
+  contentHash: string | undefined,
+  now: number,
+): void {
   const normalizedSessionId = input.sessionId.trim();
-  if (normalizedSessionId.length === 0 || input.contentHash.length === 0) return;
-  const now = input.now ?? Date.now();
+  if (normalizedSessionId.length === 0) return;
+  const key = makeSessionKey(input.hostKind, normalizedSessionId);
   const filePath = stateFilePath(input.workspaceDir);
   const stateDir = path.dirname(filePath);
   const tmpPath = `${filePath}.${process.pid}.${now}.tmp`;
   try {
-    fs.mkdirSync(stateDir, { recursive: true });
     const current = readStateMap(input.workspaceDir, input.warn);
-    current[makeSessionKey(input.hostKind, normalizedSessionId)] = {
-      contentHash: input.contentHash,
-      updatedAt: now,
-    };
+    if (contentHash === undefined) {
+      if (!Object.hasOwn(current, key)) return;
+      delete current[key];
+    } else {
+      current[key] = { contentHash, updatedAt: now };
+    }
     const next = pruneStateMap(current, now);
+    fs.mkdirSync(stateDir, { recursive: true });
     fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
