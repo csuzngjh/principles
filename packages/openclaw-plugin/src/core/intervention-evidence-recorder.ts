@@ -11,7 +11,6 @@ import {
   getInterventionEvidenceIngress,
   recordHostEnforcementEvidence,
   recordHostPromptDeliveryEvidence,
-  resolveHostEvidenceOccurredAt,
   type HostEvidenceAdapterProfile,
 } from '@principles/host-runtime';
 import type {
@@ -177,7 +176,9 @@ export interface SelfReportEvidenceInput {
 export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
   const ingress = getInterventionEvidenceIngress();
   const recordedAt = new Date().toISOString();
-  const occurredAt = resolveHostEvidenceOccurredAt(input.occurredAt, recordedAt);
+  // This is the durable source row's identity, not a hook-entry timestamp.
+  // Replays compare it exactly, including after a small wall-clock rollback.
+  const occurredAt = input.occurredAt;
   const activationRef = input.deliveryRefs?.activationRef ?? (input.activationId
     ? ingress.resolveActivationOccurrenceRef(input.workspaceDir, input.activationId)
     : null);
