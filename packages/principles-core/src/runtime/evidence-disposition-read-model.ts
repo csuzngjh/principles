@@ -604,7 +604,14 @@ export function readStateEvidenceDisposition(
   let recoverableBacklog = 0;
   let inconclusiveOrEnded = 0;
 
-  const recordGroup = (hostKind: string, purpose: string, reasonCode: string, subject: string, nextAction: string): void => {
+  const recordGroup = (input: {
+    hostKind: string;
+    purpose: string;
+    reasonCode: string;
+    subject: string;
+    nextAction: string;
+  }): void => {
+    const { hostKind, purpose, reasonCode, subject, nextAction } = input;
     const key = `${hostKind}::${purpose}::${reasonCode}`;
     const existing = groupMap.get(key);
     if (existing) {
@@ -751,7 +758,7 @@ export function readStateEvidenceDisposition(
                 : `pd runtime recovery failed-task --task-id ${firstFailedDep}`,
             },
           });
-          recordGroup(hostKind ?? 'workspace', taskKind, 'upstream_dependency_failed', `task/${taskId}`, '先排查并恢复失败的上游父任务。');
+          recordGroup({ hostKind: hostKind ?? 'workspace', purpose: taskKind, reasonCode: 'upstream_dependency_failed', subject: `task/${taskId}`, nextAction: '先排查并恢复失败的上游父任务。' });
         } else if (status === 'pending') {
           runnablePending += 1;
         }
@@ -797,7 +804,7 @@ export function readStateEvidenceDisposition(
             commandHint: `pd runtime recovery failed-task --task-id ${taskId}`,
           },
         });
-        recordGroup(hostKind ?? 'workspace', taskKind, reasonCode, `task/${taskId}`, '查看失败详情与恢复预览。');
+        recordGroup({ hostKind: hostKind ?? 'workspace', purpose: taskKind, reasonCode, subject: `task/${taskId}`, nextAction: '查看失败详情与恢复预览。' });
         continue;
       }
 
@@ -812,7 +819,7 @@ export function readStateEvidenceDisposition(
         createdAt: asNonEmptyString(raw.created_at) ?? checkedAt,
         updatedAt,
         diagnosticJson: diagnosticJson ?? undefined,
-      } as Parameters<typeof hydratePITaskRecord>[0]);
+      });
       const reviewContext = piTask?.humanReviewContext ?? extractHumanReviewContext(diagnosticJson);
       const preflightReason = extractIdentityPreflightReason(diagnosticJson);
       const reviewReason = reviewContext?.reasonCode ?? preflightReason ?? 'needs_human_review';
@@ -874,7 +881,7 @@ export function readStateEvidenceDisposition(
           },
         });
         if (mapped.disposition === 'requires_engineering' || mapped.disposition === 'restricted') {
-          recordGroup(hostKind ?? 'workspace', 'code_tool_hook', effectiveReason, `task/${taskId}`, mapped.nextAction);
+          recordGroup({ hostKind: hostKind ?? 'workspace', purpose: 'code_tool_hook', reasonCode: effectiveReason, subject: `task/${taskId}`, nextAction: mapped.nextAction });
         }
         continue;
       }
@@ -938,7 +945,7 @@ export function readStateEvidenceDisposition(
             reason: reviewReason,
           },
         });
-        recordGroup(hostKind ?? 'workspace', 'artificer_fact_provider', reviewReason, `task/${taskId}`, '补齐宿主可信事实提供方，或仅保留文字原则。');
+        recordGroup({ hostKind: hostKind ?? 'workspace', purpose: 'artificer_fact_provider', reasonCode: reviewReason, subject: `task/${taskId}`, nextAction: '补齐宿主可信事实提供方，或仅保留文字原则。' });
         continue;
       }
 
@@ -971,7 +978,7 @@ export function readStateEvidenceDisposition(
             reason: `rollout_dispatch_refused:${detail}`,
           },
         });
-        recordGroup(hostKind ?? 'workspace', piTask?.channel ?? 'prompt', 'rollout_dispatch_refused', `task/${taskId}`, '等待目标原则落账后安全恢复派发。');
+        recordGroup({ hostKind: hostKind ?? 'workspace', purpose: piTask?.channel ?? 'prompt', reasonCode: 'rollout_dispatch_refused', subject: `task/${taskId}`, nextAction: '等待目标原则落账后安全恢复派发。' });
         continue;
       }
 
