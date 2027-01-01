@@ -130,8 +130,9 @@ export function resolveSessionSelectionFromConfig(
   // Zero-network default (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3):
   // when neither an explicit external backend nor a scoring model is configured
   // (and the user did not configure pin-only alwaysOnPrincipleIds), activate
-  // `local_symbolic` out of the box with scale-aware passthrough (<= 15 items
-  // defer to ordinary Native / rotation packing; > 15 items score & filter).
+  // `local_symbolic` out of the box. When current input is available, even a
+  // small corpus uses the shared relevance gate; missing input or an unbound
+  // short input without a usable match retains Native.
   if (!modelId && cfg?.backend === undefined && !pinOnly) {
     return {
       backend: 'local_symbolic',
