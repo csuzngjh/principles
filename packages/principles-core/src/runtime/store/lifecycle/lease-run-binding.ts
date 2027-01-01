@@ -84,19 +84,19 @@ export function readRunningRunOwnership(db: Database, runId?: string): {
   ownership: 'live' | 'expired' | 'orphaned' | 'unverified';
 }[] {
   const hasBindings = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_lease_run_bindings'").get() !== undefined;
-  const bindingColumns = hasBindings
-    ? 'b.lease_generation AS bound_generation, b.lease_owner AS bound_owner'
-    : 'NULL AS bound_generation, NULL AS bound_owner';
-  const bindingJoin = hasBindings
-    ? 'LEFT JOIN task_lease_run_bindings b ON b.task_id = r.task_id AND b.run_id = r.run_id'
-    : '';
-  const rows = db.prepare(`
+  const query = hasBindings ? db.prepare(`
     SELECT r.run_id, r.task_id, r.ended_at, t.status AS task_status, t.lease_generation, t.lease_owner,
-           t.lease_expires_at, ${bindingColumns}
+           t.lease_expires_at, b.lease_generation AS bound_generation, b.lease_owner AS bound_owner
     FROM runs r LEFT JOIN tasks t ON t.task_id = r.task_id
-    ${bindingJoin}
+    LEFT JOIN task_lease_run_bindings b ON b.task_id = r.task_id AND b.run_id = r.run_id
     WHERE r.execution_status = 'running' AND (? IS NULL OR r.run_id = ?)
-  `).all(runId ?? null, runId ?? null) as {
+  `) : db.prepare(`
+    SELECT r.run_id, r.task_id, r.ended_at, t.status AS task_status, t.lease_generation, t.lease_owner,
+           t.lease_expires_at, NULL AS bound_generation, NULL AS bound_owner
+    FROM runs r LEFT JOIN tasks t ON t.task_id = r.task_id
+    WHERE r.execution_status = 'running' AND (? IS NULL OR r.run_id = ?)
+  `);
+  const rows = query.all(runId ?? null, runId ?? null) as {
     run_id: string; task_id: string; ended_at: string | null; task_status: string | null;
     lease_generation: number | null; lease_owner: string | null; lease_expires_at: string | null;
     bound_generation: number | null; bound_owner: string | null;

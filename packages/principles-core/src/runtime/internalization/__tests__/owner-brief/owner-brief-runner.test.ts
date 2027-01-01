@@ -164,7 +164,7 @@ describe('happy path: briefer passes validation, reviewer passes', () => {
     const { runner, starts, updateRun } = makeRunner({ rows, script: { briefer: [goodFor(rows)], reviewer: [reviewAnswer('pass')] } });
     await runner.run(TASK_ID);
     expect(starts[0]?.inputPayload).toContain("principle");
-    expect(updateRun).toHaveBeenCalledWith(expect.any(String), { inputPayload: expect.stringMatching(/^\{"digest":"[a-f0-9]{64}"\}$/) });
+    expect(updateRun).toHaveBeenCalledWith(expect.any(String), { inputPayload: expect.stringMatching(/^\{"digest":"[a-f0-9]{64}"\}$/) }, { taskId: TASK_ID, owner: 'test', leaseGeneration: 1 });
   });
 
   it('sends the prompts verbatim and a payload without system-internal fields', async () => {
