@@ -205,10 +205,12 @@ describe('buildActivePrinciplePromptContext adaptive single-target packing', () 
     } finally { vi.unstubAllEnvs(); }
   });
 
-  it('scores one ordinary Owner swap under full fair rotation and rechecks permission', async () => {
+  it.each(['openclaw', 'codex', 'workbuddy'] as const)('scores one ordinary Owner swap under full fair rotation and rechecks %s permission', async (hostKind) => {
     const workspaceDir = tempWorkspace();
     const config = getDefaultPdConfig();
-    config.features['host.openclaw.adaptive_activation'] = {enabled: true, category: 'quiet', source: 'owner'};
+    for (const host of ['openclaw', 'codex', 'workbuddy'] as const) {
+      config.features[`host.${host}.adaptive_activation`] = {enabled: host === hostKind, category: 'quiet', source: 'owner'};
+    }
     config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture', apiKeyEnv: 'TEST_KEY'};
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
     await seedPrinciples(workspaceDir, [
@@ -218,7 +220,7 @@ describe('buildActivePrinciplePromptContext adaptive single-target packing', () 
       {principleId: 'TARGET', text: 't'.repeat(150), approved: true},
     ]);
     const {principles, selfReportEnabled} = await readPromptActivationCandidates({workspaceDir, includeAuthority: true});
-    const input = {workspaceDir, roundKey: 4, mandatoryPrincipleIds: ['REQUIRED'],
+    const input = {workspaceDir, hostKind, roundKey: 4, mandatoryPrincipleIds: ['REQUIRED'],
       promptBudget: exactBudget(principles.slice(0, 3), selfReportEnabled)};
     const native = await buildActivePrinciplePromptContext(input);
     const scored = await buildActivePrinciplePromptContext({...input,
@@ -229,6 +231,43 @@ describe('buildActivePrinciplePromptContext adaptive single-target packing', () 
       },
     });
     expect(scored.principleIds).toEqual(['REQUIRED', 'POLICY', 'TARGET']);
+    expect(scored.adaptivePacking?.replacementPermission).toBe('fair_rotation');
+    // The exact same candidates and round do not inherit another host's grant.
+    const other = hostKind === 'openclaw' ? 'codex' : 'openclaw';
+    const notAuthorized = await buildActivePrinciplePromptContext({...input, hostKind: other, async selectNativeGap(candidates) {
+      expect(candidates).toEqual([]); return undefined;
+    }});
+    expect(notAuthorized.additionalContext).toBe(native.additionalContext);
+    const noHost = await buildActivePrinciplePromptContext({...input, hostKind: undefined, async selectNativeGap(candidates) {
+      expect(candidates).toEqual([]); return undefined;
+    }});
+    expect(noHost.additionalContext).toBe(native.additionalContext);
+    const noOrdinal = await buildActivePrinciplePromptContext({...input, roundKey: undefined, async selectNativeGap(candidates) {
+      expect(candidates).toEqual([]); return undefined;
+    }});
+    expect(noOrdinal.selectionPolicy).toBe('legacy_fifo_prefix_v1');
+    expect(noOrdinal.additionalContext).toBe(native.additionalContext);
+    expect(noOrdinal.adaptivePacking).toBeUndefined();
+    // Production shared dispatch carries the adapter's own host identity. The
+    // synthetic provider supplies the SAME known ordinal, not a guessed ID.
+    const runtime = createProductionHostRuntime({ hostKind, roundKeyProvider: () => 4,
+      sessionSelection: { alwaysOnPrincipleIds: new Set(['REQUIRED']) },
+      adaptiveGapProvider: async (_event, candidates) => {
+        expect(candidates.map(candidate => candidate.principleId)).toContain('TARGET');
+        return targetFor('TARGET');
+      },
+      beforePromptBuild(event, prompt) {
+        expect(prompt.adaptivePacking?.replacementPermission).toBe('fair_rotation');
+        expect(prompt.principleIds).toEqual(expect.arrayContaining(['REQUIRED', 'POLICY', 'TARGET']));
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    const delivered = await runtime.dispatch({kind: 'before_prompt_build', source: `${hostKind}:test`, rawPayload: {},
+      context: {workspaceDir, sessionId: 'real-session-fixture', turnId: 'real-turn-fixture', promptContent: 'Verify the real target',
+        modelContext: {contextTokenBudget: input.promptBudget.budgetChars * 20, contextWindowSource: 'model'}},
+    });
+    expect(delivered.additionalContext?.match(/<directive id="TARGET"/g)).toHaveLength(1);
+
     expect(scored.additionalContext.length).toBeLessThanOrEqual(input.promptBudget.budgetChars);
     const abstain = await buildActivePrinciplePromptContext({...input, selectNativeGap: async () => undefined});
     expect(abstain.additionalContext).toBe(native.additionalContext);
