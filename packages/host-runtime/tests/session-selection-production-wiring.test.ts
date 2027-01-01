@@ -172,6 +172,49 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
     expect(gap).not.toHaveBeenCalled();
   });
 
+  it('does not start a scoring wave when an existing operator priority owns the turn', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, Array.from({length: 8}, (_, i) => ({statement: defaultStatement(i), approved: true})));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', {status: 503}));
+    const gap = vi.fn(async () => undefined);
+    const observed: ActivePrinciplePromptResult[] = [];
+    const priority = { artifactId: 'art-2', activationId: 'act-2' };
+    const runtime = createProductionHostRuntime({ hostKind: 'openclaw', adaptivePriorityProvider: async () => priority, adaptiveGapProvider: gap,
+      sessionSelection: { coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set([pids[0]!]), fetchImpl },
+      beforePromptBuild(event, prompt) { observed.push(prompt); return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }; },
+    });
+    await runtime.dispatch({ kind: 'before_prompt_build', source: 'openclaw:test', rawPayload: {},
+      context: { workspaceDir, sessionId: 'sess-operator-priority', turnId: 'turn-1', promptContent: 'verify the release invariants',
+        modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' } },
+    });
+    await coordinator.flush(workspaceDir, 'sess-operator-priority');
+    expect(observed[0]?.tieredSelection).toMatchObject({refreshScheduled: false, refreshReason: 'adaptive_priority_claimed'});
+    expect(observed[0]?.adaptivePacking?.status).toBe('target_present');
+    expect(observed[0]?.principleIds).toContain(pids[0]);
+    expect(observed[0]?.activationIds).toContain(priority.activationId);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(gap).not.toHaveBeenCalled();
+  });
+
+  it('applies the same documented small-corpus Native passthrough for unrelated input on all hosts', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, Array.from({length: 3}, (_, i) => ({statement: defaultStatement(i), approved: true})));
+    const observed: ActivePrinciplePromptResult[] = [];
+    for (const hostKind of ['openclaw', 'codex', 'workbuddy'] as const) {
+      const runtime = createProductionHostRuntime({ hostKind,
+        beforePromptBuild(event, prompt) { observed.push(prompt); return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }; },
+      });
+      await runtime.dispatch({ kind: 'before_prompt_build', source: `${hostKind}:test`, rawPayload: {},
+        context: { workspaceDir, sessionId: 'sess-small', turnId: 'turn-1', promptContent: '给紫色主题起一个新名字',
+          modelContext: { contextTokenBudget: 1_000_000, contextWindowSource: 'model' } },
+      });
+    }
+    expect(observed.map(prompt => prompt.principleIds)).toEqual([pids, pids, pids]);
+    expect(observed.map(prompt => prompt.tieredSelection)).toEqual([undefined, undefined, undefined]);
+    expect(new Set(observed.map(prompt => prompt.additionalContext)).size).toBe(1);
+  });
+
   it('keeps Always-On tiers but neither consults nor updates the session scorer on unbound OpenClaw input', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivations(workspaceDir, 8);
