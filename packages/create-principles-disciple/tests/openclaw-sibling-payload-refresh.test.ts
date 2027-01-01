@@ -83,13 +83,10 @@ describe('existing OpenClaw physical payload follows host refresh coverage', () 
     expect(deploysOpenClawPayload()).toBe(true);
     const backup = backupExistingInstall('none', deploysOpenClawPayload());
     expect(backup.backupDir).not.toBeNull();
-    await installPluginToStaging(payload, 'en');
+    await installPluginToStaging(payload, 'en', backup.backupDir);
     expect(readVersion(ext)).toBe('8.4.0');
-    const previousBinding = path.join(backup.backupDir!, 'mcp-binding.json');
-    const nextBinding = path.join(ext, 'mcp-binding.json');
-    expect(fs.existsSync(previousBinding)).toBe(true);
-    if (!fs.existsSync(nextBinding)) fs.copyFileSync(previousBinding, nextBinding);
-    expect(fs.readFileSync(nextBinding, 'utf8')).toContain('openclaw');
+    expect(fs.readFileSync(path.join(ext, 'mcp-binding.json')))
+      .toEqual(fs.readFileSync(path.join(backup.backupDir!, 'mcp-binding.json')));
   });
 
   it.each(['none', 'codex', 'workbuddy'] as const)('does not deploy an unselected/uncovered host on %s', async (requested) => {

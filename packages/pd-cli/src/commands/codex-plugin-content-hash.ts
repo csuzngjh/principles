@@ -1,5 +1,5 @@
 /**
- * Codex plugin bundle fingerprint used by hook trust (Codex 0.163+).
+ * Codex plugin bundle fingerprint used by hook trust (Codex 0.164.0+).
  * Byte-for-byte the algorithm in codex-rs hooks/src/engine/plugin_fingerprint.rs:
  * hash every bundle entry except generated Python bytecode, .venv, and .egg-info.
  */

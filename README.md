@@ -144,7 +144,13 @@ Then in a Codex session: use $pd-control setup once per workspace and trust the 
 
 Blocking is dynamic and owner-governed: when you approve a principle into the RuleHost channel, PD evaluates that rule against every write/bash/agent tool call and can block risky edits before they run. Which edits get blocked is entirely determined by the principles you approved — PD ships no hardcoded gate of its own.
 
-A rule takes effect in two steps. Approval starts it in shadow, where it only observes. It enforces only after you promote it to live and choose observe, remind, block, or pushback. PD Companion notifies you by default when a live rule blocks for the first time, when rule evaluation keeps failing, or when the current host cannot carry out the approved level. The notice includes the rule name and approval time. You can turn notices off from the tray; they stay off only after you explicitly disable them.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:76976e9e9a96d5d601d221b9b5b906fa96686d4f75f57616f739860c05d681e0 -->
+
+A rule takes effect in two steps. Approval starts it in shadow, where it only observes. It enforces only after you promote it to live and choose observe, remind, block, or pushback. PD Companion notifies you by default when a live rule blocks for the first time, when rule evaluation keeps failing, or when the current host cannot carry out the approved level. Rule notices include the rule name and approval time. Workspace evaluation failures show “规则评估持续失败” without an approval time. Open the notice to see the cause, count, and recovery steps. You can turn notices off from the tray; they stay off only after you explicitly disable them.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 This protects important files such as agent identity files, memory files, strategy files, project plans, and custom high-risk paths.
 

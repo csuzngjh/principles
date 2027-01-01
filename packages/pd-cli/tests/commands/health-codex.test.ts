@@ -93,6 +93,7 @@ vi.mock('../../src/commands/codex-plugin-content-hash.js', () => ({
   readInstalledCodexPluginContentHash: () => ({ ok: true, hash: `sha256:${'b'.repeat(64)}` }),
 }));
 
+const cli = vi.hoisted(() => ({ version: '0.164.0' }));
 vi.mock('../../src/commands/health-codex-install.js', () => ({
   assessCodexInstall: vi.fn(() => ({
     ok: true,
@@ -101,7 +102,7 @@ vi.mock('../../src/commands/health-codex-install.js', () => ({
     marketplacePinAdapterVersion: '0.5.3',
     staleInstall: false,
     canonicalAdapterVersion: '0.5.3',
-    currentCliVersion: '0.150.1',
+    currentCliVersion: cli.version,
     currentCliVersionSource: 'codex_version_probe',
     lastRolloutCliVersion: '0.150.1',
     cliStatus: 'supported',
@@ -293,6 +294,33 @@ describe('pd health --host codex — §15 ready semantics', () => {
       expect(process.exitCode).toBe(1);
     },
   );
+
+  it.each(['0.148.0', '0.163.0', '0.164.0'])('checks command-only review on %s', async version => {
+    const read = mockReadFileSync.getMockImplementation()!;
+    mockReadFileSync.mockImplementation(file => String(file).endsWith('config.toml')
+      ? String(read(file)).replace(/^trusted_content_hash.*$/gm, '')
+      : read(file));
+    cli.version = version;
+    try {
+      const report = await runJson();
+      const older = version !== '0.164.0';
+      expect(report.ready).toBe(older);
+      expect(report.hooksTrust).toMatchObject({ reviewRecorded: older });
+      if (older) expect(report.hooksTrust).not.toHaveProperty('nextAction');
+    } finally {
+      cli.version = '0.164.0';
+    }
+  });
+
+  it('requires a content hash for every hook from 0.164.0', async () => {
+    const read = mockReadFileSync.getMockImplementation()!;
+    mockReadFileSync.mockImplementation(file => String(file).endsWith('config.toml')
+      ? String(read(file)).replace(/^trusted_content_hash.*$/m, '')
+      : read(file));
+    const report = await runJson();
+    expect(report.hooksTrust).toMatchObject({ reviewRecorded: false, reason: 'hooks_content_hash_missing' });
+    expect(report.ready).toBe(false);
+  });
 
   it('changed plugin contents ⇒ not ready and asks the Owner to trust hooks again', async () => {
     const previousRead = mockReadFileSync.getMockImplementation()!;

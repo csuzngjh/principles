@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, statSync } from 'fs';
+import { existsSync, statSync } from 'fs';
 import fse from 'fs-extra';
 import * as path from 'path';
 import { execFileSync, type ChildProcess } from 'child_process';
@@ -15,7 +15,7 @@ import { provisionBootstrapTrustRoot, TrustRootValidationError } from '../update
 import { findRecoveryPendingTransactionIds, writeRecoveryResolution } from '../update/transaction-journal.js';
 import { resolveProvisioningTargets, readManifestWorkspacesForProvisioning, mergeInstallManifestWorkspacesFor, writeInstallManifest, commitInstallerActiveRecord, persistReleaseMetadataSource } from './manifest-and-hosts.js';
 import type { UpgradeHostPlan } from './manifest-and-hosts.js';
-import { activeHostTarget, deploysOpenClawPayload, installsOpenClaw } from './host-target.js';
+import { activeHostTarget, installsOpenClaw } from './host-target.js';
 import { RUNTIME_CHAIN_VERIFICATION_TIMEOUT_MS } from './primitives.js';
 import { resolveBootstrapExecutorSourceDir, deliverBootstrapExecutor } from './bootstrap-and-repair.js';
 import { installBundledLayoutPackage, installLayoutDependencies } from './payload-dependencies.js';
@@ -180,16 +180,7 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   stepIndex++;
 
   if (spinner) updateProgress(spinner, stepIndex, 'Installing plugin...');
-  await installPluginToStaging(pluginDir, options.language);
-  // The shipped payload does not carry the machine-local OpenClaw binding.
-  // Replacing the extension must not drop the binding the previous tree held.
-  if (backupDir !== null && deploysOpenClawPayload()) {
-    const previousBinding = path.join(backupDir, 'mcp-binding.json');
-    const nextBinding = path.join(getPluginExtDir(), 'mcp-binding.json');
-    if (existsSync(previousBinding) && !existsSync(nextBinding)) {
-      copyFileSync(previousBinding, nextBinding);
-    }
-  }
+  await installPluginToStaging(pluginDir, options.language, backupDir);
   stepIndex++;
 
   if (spinner) updateProgress(spinner, stepIndex, 'Preparing core library for plugin...');

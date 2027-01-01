@@ -1448,19 +1448,6 @@ export class RulePolicyConsoleModel {
     }
   }
 
-  private static lastPolicyDecisionAt(connection: SqliteConnection): { ok: true; decidedAt: string | null } | { ok: false } {
-    try {
-      const present = connection.getDb().prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'policy_decisions'",
-      ).get();
-      if (present === undefined) return { ok: true, decidedAt: null };
-      const row: unknown = connection.getDb().prepare('SELECT MAX(decided_at) AS decided_at FROM policy_decisions').get();
-      return { ok: true, decidedAt: isRecord(row) && typeof row.decided_at === 'string' && row.decided_at.length > 0 ? row.decided_at : null };
-    } catch {
-      return { ok: false };
-    }
-  }
-
   /**
    * True only when the refused activation is provably a live or shadow rule.
    * Loader faults carry no mode, so read `activations.action`; a challenger is not an
@@ -1736,19 +1723,17 @@ export class RulePolicyConsoleModel {
       }
       const degraded = readDegradedEnforcement(this.workspaceDir);
       if (degraded.state === 'unknown') complete = false;
-      if (degraded.state === 'degraded' && typeof degraded.lastSeenAt === 'string') {
-        const lastDecision = RulePolicyConsoleModel.lastPolicyDecisionAt(connection);
-        if (!lastDecision.ok) complete = false;
-        else if (lastDecision.decidedAt === null || degraded.lastSeenAt > lastDecision.decidedAt) {
-          items.push({
-            activationId: 'workspace',
-            kind: 'degraded',
-            eventId: hash(JSON.stringify(['degraded', degraded.lastSeenAt, degraded.reason ?? ''])),
-            title: '规则评估持续失败',
-            approvedAt: degraded.lastSeenAt,
-            host: RulePolicyConsoleModel.noticeHostLabel(this.workspaceDir),
-          });
-        }
+      // Only resetting the workspace marker ends this episode. A later
+      // policy decision may belong to an unrelated rule or host.
+      if (degraded.state === 'degraded' && degraded.firstSeenAt) {
+        items.push({
+          activationId: 'workspace',
+          kind: 'degraded',
+          eventId: hash(JSON.stringify(['degraded', degraded.firstSeenAt])),
+          title: '规则评估持续失败',
+          approvedAt: null,
+          host: RulePolicyConsoleModel.noticeHostLabel(this.workspaceDir),
+        });
       }
       items.sort((a, b) => a.eventId.localeCompare(b.eventId));
       if (unavailable.length > 0) complete = false;

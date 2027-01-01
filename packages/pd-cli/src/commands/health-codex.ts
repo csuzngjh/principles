@@ -24,6 +24,7 @@
  * - cli-5: failure paths do not mutate state (read-only throughout).
  * - cli-6: every degraded/unknown section carries reason + nextAction.
  */
+import { execFileSync } from 'node:child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -195,7 +196,18 @@ function detectCodexConfigDir(codexHome: string): string | undefined {
   return undefined;
 }
 
-function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport['hooksTrust'] {
+function probeCodexVersion(): string | null {
+  try {
+    const output = execFileSync('codex', ['--version'], {
+      encoding: 'utf8', timeout: 2000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(output.trim())?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function detectHooksTrust(codexConfigDir: string | undefined, cliVersion: string | null): CodexHealthReport['hooksTrust'] {
   if (!codexConfigDir) {
     return {
       detectable: false,
@@ -215,7 +227,8 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
     const raw = fs.readFileSync(configTomlPath, 'utf8');
     // Only Codex can compare the stored hashes to the effective commands.
     // Recognize its serialized plugin sections, never unrelated user hooks.
-    const pending = new Set(['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop']);
+    const required = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop'];
+    const pending = new Set(required);
     const contentHashes = new Map<string, string>();
     let section = '';
     let disabled = false;
@@ -240,6 +253,21 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
       reason: 'hooks_review_incomplete',
       nextAction: 'Open Codex, run /hooks, and trust the Principles Disciple hooks.',
     };
+    // Older Codex records only command review. A historical rollout
+    // cannot establish which binary will run these hooks today.
+    const minor = /^0\.(\d+)\.\d+/.exec(cliVersion ?? '')?.[1];
+    if (minor && Number(minor) < 164) return {
+      detectable: false,
+      reviewRecorded: true,
+      reason: 'hooks_review_recorded_verification_required',
+    };
+    if (required.some(event => !contentHashes.has(event))) return {
+      detectable: true, trusted: false, reviewRecorded: false,
+      reason: 'hooks_content_hash_missing',
+      nextAction: cliVersion === null
+        ? 'Make codex --version available and re-run pd health --host codex.'
+        : 'Open Codex, run /hooks, and trust the Principles Disciple hooks.',
+    };
     const current = readInstalledCodexPluginContentHash(codexConfigDir);
     if (!current.ok) return {
       detectable: false,
@@ -248,11 +276,11 @@ function detectHooksTrust(codexConfigDir: string | undefined): CodexHealthReport
       nextAction: 'Reinstall the Principles Disciple plugin, then open Codex and run /hooks to trust it again.',
     };
     const mismatched = [...contentHashes.values()].some((hash) => hash !== current.hash);
-    if (contentHashes.size === 0 || mismatched) return {
+    if (mismatched) return {
       detectable: true,
       trusted: false,
       reviewRecorded: false,
-      reason: contentHashes.size === 0 ? 'hooks_content_hash_missing' : 'hooks_content_changed',
+      reason: 'hooks_content_changed',
       nextAction: 'The plugin contents no longer match the trusted hash. Open Codex, run /hooks, and trust the Principles Disciple hooks again.',
     };
     return {
@@ -464,7 +492,8 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
 
   // ── Hook trust ─────────────────────────────────────────────────────────────
   const codexConfigDir = detectCodexConfigDir(homePaths.codexHome);
-  const hooksTrust = detectHooksTrust(codexConfigDir);
+  const install = assessCodexInstall(process.env, os.homedir(), { probeCli: probeCodexVersion, classifyVersion: classifyCodexVersion });
+  const hooksTrust = detectHooksTrust(codexConfigDir, install.ok ? install.currentCliVersion : null);
   if (hooksTrust.reason) warnings.push(`hooks_trust: ${hooksTrust.reason}`);
   if (!hooksTrust.reviewRecorded) noteReadyBlocker('hooks_trust', hooksTrust.reason ?? 'untrusted');
 
@@ -541,7 +570,6 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
   // is a §15 ready blocker with a nextAction — fail-open fake health is the
   // F2 defect class. With ingestion disabled these stay warnings: hook
   // enforcement permission semantics are independent of ingestion.
-  const install = assessCodexInstall(process.env, os.homedir(), { classifyVersion: classifyCodexVersion });
   if (install.ok) {
     const installReason =
       install.installMode === 'STALE_INSTALL'

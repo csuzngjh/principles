@@ -162,7 +162,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
       if (notice.kind === 'rule') {
         if (!confirmed.rules?.current.some(x => x.eventKey === notice.rule.eventKey && x.activationId === notice.rule.activationId)) return;
         route = notice.rule.activationId === 'workspace'
-          ? '#/'
+          ? '#/activation'
           : '#/activation?activationId=' + encodeURIComponent(notice.rule.activationId);
       } else {
         if (!confirmed.approvals?.pendingCount || (!notice.countOnly && !notice.ids.some(id => confirmed.approvals?.approvalIds.includes(id)))) return;
