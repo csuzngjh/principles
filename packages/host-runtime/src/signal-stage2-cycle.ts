@@ -13,7 +13,7 @@
  * (B4). A missing classifier does NOT fail the cycle: candidates with a
  * durable review result are still settled without any LLM call.
  */
-import type { SignalLlmClassifier } from './signal-classifier.js';
+import type { SignalClassifierOutage, SignalLlmClassifier } from './signal-classifier.js';
 import { hydrateStage2ContextWithStatus } from './stage2-context-hydrator.js';
 import { scanWorkspaceTrajectoryStalls } from './trajectory-stall-detector.js';
 import {
@@ -146,6 +146,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   let skipped = 0;
   let contextDeferred = 0;
   const degradations: string[] = [];
+  let classifierPaused = false;
 
   /**
    * Release our claim when classification has NOT started. The release is
@@ -184,9 +185,9 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     try {
       let review = candidate.reviewResult;
       if (review === null) {
-        if (input.classifier === null) {
-          // No LLM configured/available: release the claim (no attempt
-          // consumed) so a later cycle can retry immediately. NOT a verdict.
+        if (input.classifier === null || classifierPaused) {
+          // No LLM configured/available, or a known outage paused this cycle.
+          // Release without consuming an attempt. NOT a verdict.
           releaseClaim(candidate);
           skipped += 1;
           continue;
@@ -285,10 +286,25 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
           }));
         }
         const stage2Context = hydration.context;
+        const outage: { reason?: SignalClassifierOutage } = {};
         const llm = await withTimeout(
-          input.classifier(candidate.text, { timeoutMs, context: stage2Context }),
+          input.classifier(candidate.text, {
+            timeoutMs, context: stage2Context,
+            onUnavailable: (reason) => { outage.reason = reason; },
+          }),
           timeoutMs,
         );
+        if (llm === null && outage.reason !== undefined) {
+          // A known service outage is not a semantic classification attempt.
+          // Match OpenClaw batch confirmation (#3222): keep the same candidate,
+          // release our claim, and pause new dispatch for this cycle. Existing
+          // durable verdicts can still settle below on later candidates.
+          classifierPaused = true;
+          releaseClaim(candidate);
+          degradations.push(`${candidate.logicalObservationKey}:classifier_unavailable:${outage.reason}`);
+          skipped += 1;
+          continue;
+        }
         const { claimToken } = candidate;
         if (claimToken === null) {
           // A freshly claimed candidate always carries a token; its absence
