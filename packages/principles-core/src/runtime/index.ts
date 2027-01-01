@@ -610,7 +610,7 @@ export { PruningReadModel, removeOrphanReferencesFromLedger } from './pruning-re
 export type { PrinciplePruningSignal, PruningHealthSummary, PruningReadModelOptions, PruningRiskLevel, OrphanDerivedCandidate, OrphanDetectionResult, RemovedOrphanReference } from './pruning-read-model.js';
 
 // Recovery actions audit log (Governance Recovery Actions v1)
-export { appendRecoveryAction, listRecoveryActions } from './recovery-actions-log.js';
+export { appendRecoveryAction, listRecoveryActions, projectRecoveryRecordsOnce } from './recovery-actions-log.js';
 export type {
   RecoveryActionRecord,
   RecoveryActionKind,

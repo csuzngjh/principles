@@ -263,6 +263,13 @@ function refuseExit(opts: PainRetryOptions, payload: { status?: string; painId: 
 // ── Handler ────────────────────────────────────────────────────────────────────
 
 export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
+  if (opts.dryRun === true && (opts.ownerStatement === undefined || opts.confirm === true)) {
+    return refuseExit(opts, {
+      painId: opts.painId,
+      reason: 'invalid_recovery_preview',
+      nextAction: 'Use --dry-run only with --owner-statement and without --confirm. Inspect ordinary failed recovery using pd runtime recovery failed-tasks --dry-run.',
+    });
+  }
   const workspaceDir = resolveWorkspaceDir(opts.workspace);
 
   // Step 1: Resolve painId → taskId
@@ -297,7 +304,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
   }
 
   // Step 2: Look up task and validate
-  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
+  const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir, readonly: opts.dryRun === true });
 
   try {
     await stateManager.initialize();
@@ -945,7 +952,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       task = await stateManager.getTask(taskId);
       console.error(`[PD] owner statement attached to ${taskId}; authorized recovery re-opened the diagnosis family atomically`);
     } else if (task && (task.status === 'failed' || task.status === 'retry_wait')) {
-      const family = await stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, true, true);
+      const family = await stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, false, { allowRetryWait: true, operator: 'cli' });
       recoveredTasks.push(...family.map(({ taskId: recoveredId, forceApplied }) => ({ taskId: recoveredId, forceApplied })));
     }
 
