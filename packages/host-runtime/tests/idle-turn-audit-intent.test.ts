@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import * as yaml from 'js-yaml';
 import {
   buildActiveIntentPrompt,
+  finalizeIntentDeliveryEvent,
   createIdleTurnAuditor,
   recordIdleAuditTurnCompleted,
   resetHostIntentDocCacheForTest,
@@ -176,7 +177,7 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
               judgments: [],
               intentVerdict: {
                 verdict: 'not_applicable',
-                sectionKeys: ['nonNegotiables', 'nonNegotiables', 'bad_key'],
+                sectionKeys: ['nonNegotiables', 'nonNegotiables'],
                 reasonCode: 'no_relevant_action',
               },
             },
@@ -192,6 +193,41 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
       reasonCode: 'display_window_truncated',
       intentDocHash: intentHash,
     });
+  });
+
+  it.each([
+    ['full', 100, 4000, true, 'r1', ['stopEscalation'], true],
+    ['host truncation', 900, 256, true, 'r1', ['stopEscalation'], false],
+    ['audit truncation', 2000, 4000, true, 'r1', ['stopEscalation'], false],
+    ['both truncated', 5000, 4000, true, 'r1', ['stopEscalation'], false],
+    ['prepared only', 100, 4000, false, 'r1', ['stopEscalation'], false],
+    ['wrong run', 100, 4000, true, 'r2', ['stopEscalation'], false],
+    ['mixed unavailable', 900, 256, true, 'r1', ['why','stopEscalation'], false],
+    ['invalid key', 100, 4000, true, 'r1', ['stopEscalation','made_up'], false],
+  ] as const)('validates actual host block and bounded audit intersection: %s', async (_, length, maxChars, deliver, runId, keys, valid) => {
+    setupWorkspace(tmpDir);
+    const raw=INTENT_CONTENT.replace('禁止静默失败。', '&'.repeat(length/5) + '禁止静默失败。');
+    fs.writeFileSync(path.join(tmpDir,'.principles','INTENT.zh-CN.md'),raw);
+    resetHostIntentDocCacheForTest();
+    const active=buildActiveIntentPrompt(tmpDir,{lang:'zh-CN',maxChars});
+    expect(active.deliveryBasis).toBeDefined();
+    const candidate=makeCandidate(computeIntentContentHash(raw));
+    const event = candidate.preloadedInjectionContext!.events[0]!;
+    const delivery = { ...active.deliveryBasis!, final:false };
+    const finalized = finalizeIntentDeliveryEvent({
+      eventId:event.eventId!, runId, sessionId:candidate.sessionId, hostKind:'openclaw', workspaceDir:tmpDir,
+      principleIds:[], activationIds:[], artifactIds:[], injectedCount:0, skippedWarnings:[], injectedCharCount:active.block.length,
+      budget:{}, intentDelivery:delivery,
+    } as Parameters<typeof finalizeIntentDeliveryEvent>[0], deliver ? active.block : 'no host output');
+    const inputCandidate={...candidate,preloadedInjectionContext:{...candidate.preloadedInjectionContext!,
+      events:[{...event,runId,intentDelivery:finalized.intentDelivery}]}};
+    const auditor=createIdleTurnAuditor({provider:'test',model:'test-model',apiKeyEnv:'TEST_KEY',timeoutMs:5000,maxTokens:1000},tmpDir,{
+      adapter:{startRun:async()=>({runId:'test',status:'queued'}),pollRun:async()=>({runId:'test',status:'succeeded'}),
+        fetchOutput:async()=>({payload:{judgments:[],intentVerdict:{verdict:'drifted',sectionKeys:[...keys],evidenceIndex:1}}})}
+    });
+    const finding=await auditor(inputCandidate);
+    expect(Boolean(finding?.intentVerdict?.coverage)).toBe(valid);
+    if(valid) expect(finding?.intentVerdict?.coverage).toMatchObject({lang:'zh-CN',eventId:'ev-1',runId:'r1',sectionKeys:['stopEscalation']});
   });
 
   it('returns uncertain intent_hash_changed with 0 LLM calls when disk INTENT changed post-session', async () => {
@@ -351,17 +387,23 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
       hasActiveRun: false,
     });
 
+    const active=buildActiveIntentPrompt(tmpDir);
+    const candidate=makeCandidate(intentHash);
+    const event=candidate.preloadedInjectionContext!.events[0]!;
+    const delivery=finalizeIntentDeliveryEvent({
+      eventId:event.eventId!, runId:event.runId!, sessionId:candidate.sessionId, hostKind:'openclaw',workspaceDir:tmpDir,
+      intentDelivery:{...active.deliveryBasis!,final:false}, principleIds:[],activationIds:[],artifactIds:[],
+      injectedCount:0,skippedWarnings:[],injectedCharCount:active.block.length,budget:{},
+    } as Parameters<typeof finalizeIntentDeliveryEvent>[0], active.block);
+    const auditor=createIdleTurnAuditor({provider:'test',model:'test-model',apiKeyEnv:'TEST_KEY',timeoutMs:5000,maxTokens:1000},tmpDir,{
+      adapter:{startRun:async()=>({runId:'fixture',status:'queued'}),pollRun:async()=>({runId:'fixture',status:'succeeded'}),
+        fetchOutput:async()=>({payload:{judgments:[],intentVerdict:{verdict:'drifted',sectionKeys:['stopEscalation'],reasonCode:'observed_drift',evidenceIndex:1}}})}
+    });
     const report = await runIdleTurnAuditCycle({
       workspaceDir: tmpDir,
-      auditor: async () => ({
-        judgments: [],
-        intentVerdict: {
-          verdict: 'aligned',
-          sectionKeys: ['stopEscalation'],
-          reasonCode: 'followed_owner_rule',
-          intentDocHash: intentHash,
-        },
-      }),
+      auditor: async actual => auditor({...actual,preloadedEvidence:candidate.preloadedEvidence,
+        preloadedEvidenceCoverage:candidate.preloadedEvidenceCoverage,
+        preloadedInjectionContext:{...candidate.preloadedInjectionContext!,events:[{...event,intentDelivery:delivery.intentDelivery}]} }),
       now: new Date('2026-12-30T10:15:00.000Z'),
     });
 
@@ -373,18 +415,20 @@ describe('R5 idle turn audit intent verdict closed-loop', () => {
       section_keys_json: string;
       reason_code: string;
       intent_doc_hash: string;
+      coverage_json:string;
     }[];
     try {
-      rows = readDb.prepare('SELECT verdict, section_keys_json, reason_code, intent_doc_hash FROM idle_audit_intent_verdicts').all() as typeof rows;
+      rows = readDb.prepare('SELECT verdict, section_keys_json, reason_code, intent_doc_hash, coverage_json FROM idle_audit_intent_verdicts').all() as typeof rows;
     } finally {
       readDb.close();
     }
     expect(rows).toEqual([
       {
-        verdict: 'aligned',
+        verdict: 'drifted',
         section_keys_json: '["stopEscalation"]',
-        reason_code: 'followed_owner_rule',
+        reason_code: 'intent_delivery_and_audit_overlap',
         intent_doc_hash: intentHash,
+        coverage_json: JSON.stringify({lang:'zh-CN',eventId:'ev-1',runId:'r1',sectionKeys:['stopEscalation']}),
       },
     ]);
   });

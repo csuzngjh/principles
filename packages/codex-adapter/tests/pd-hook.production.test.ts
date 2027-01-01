@@ -301,6 +301,8 @@ describe('pd-hook executable shared MVP paths', () => {
     // (a) injection still works, and (b) the emitted event reports the legacy
     // policy with NO rotation provenance. It does NOT claim Codex fairness.
     const root = workspace();
+    fs.mkdirSync(path.join(root,'.principles'),{recursive:true});
+    fs.writeFileSync(path.join(root,'.principles','INTENT.en.md'),'# INTENT.md\n\n## 3. Non-negotiables\n\nVerify each actual result before claiming success.\n');
     await artifact(root, { id: 'art-prompt-904', kind: 'principle', principleId: 'P_CODEX_FAIRNESS_904', content: { principleId: 'P_CODEX_FAIRNESS_904', text: 'UNIQUE_CODEX_FAIRNESS_TEXT_904' }, channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_CODEX_FAIRNESS_904' });
 
     const result = invoke({ ...base(root), hook_event_name: 'UserPromptSubmit', prompt: 'help' });
@@ -313,6 +315,7 @@ describe('pd-hook executable shared MVP paths', () => {
       },
     });
 
+    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('Verify each actual result before claiming success.');
     // (b) the emitted injection event must not claim fair rotation
     const logsDir = path.join(root, '.state', 'logs');
     const events = fs.readdirSync(logsDir)
@@ -321,6 +324,8 @@ describe('pd-hook executable shared MVP paths', () => {
       .filter((e) => e.type === 'runtime_v2_prompt_activations_injected');
     expect(events.length).toBeGreaterThanOrEqual(1);
     for (const e of events) {
+      expect(e.data).toMatchObject({hostKind:'codex',sessionId:'codex-session-523',runId:'codex-turn-523',
+        intentDelivery:{lang:'en',final:true,completeSections:['nonNegotiables']}});
       expect(e.data['selectionPolicy']).toBe('legacy_fifo_prefix_v1');
       expect(e.data['rotationStartIndex']).toBeUndefined();
       expect(e.data['selectionRoundOrdinal']).toBeUndefined();

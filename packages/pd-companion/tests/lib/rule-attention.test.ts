@@ -6,13 +6,16 @@ const cursor = 'c'.repeat(64);
 const eventKey = 'a'.repeat(64);
 describe('rule notification persistence', () => {
   it('restores opt-in and isolated cursors without approval ids or sensitive payloads', () => {
-    const mark = { workspaceKey, cursor, eventKeys: [eventKey] };
+    const key = 'inst_' + 'a'.repeat(24) + '/single/' + workspaceKey;
+    const rules = { cursor, eventKeys: [eventKey] };
     const restored = parseCompanionState({
-      ruleNotifications: true, ruleAttention: [{ ...mark, title: 'secret' }, { ...mark, eventKeys: ['secret'] }],
+      ruleNotifications: true, noticeBaselines: { [key]:{ rules:{ ...rules,title:'secret' } }, invalid:{ rules:{ ...rules,eventKeys:['secret'] } } },
+      ruleAttention:[{workspaceKey,cursor,eventKeys:[eventKey]}], notifiedApprovalIds:['legacy'],
     });
-    expect(restored.ruleAttention).toEqual([mark]);
+    expect(restored.noticeBaselines).toEqual({[key]:{rules}});
+    expect(restored).not.toHaveProperty('ruleAttention');
     expect(restored.ruleNotifications).toBe(true);
-    expect(restored.notifiedApprovalIds).toEqual([]);
+    expect(restored).not.toHaveProperty('notifiedApprovalIds');
     expect(JSON.stringify(restored)).not.toContain('secret');
     expect(parseCompanionState({ ruleNotifications: 'true' }).ruleNotifications).not.toBe(true);
   });

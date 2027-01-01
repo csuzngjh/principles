@@ -478,11 +478,12 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
     ? options.idleTurnAuditor
     : (idleResolution?.ok === true ? idleResolution.auditor : null);
   if (idleResolution !== null && !idleResolution.ok) {
-    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ reason: idleResolution.reason, readiness: idleResolution.readiness }));
+    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ readiness: idleResolution.readiness }));
   }
   const idleAudit = await runIdleTurnAuditCycle({
     workspaceDir,
     auditor: idleAuditor,
+    ...(idleResolution?.ok === false ? { auditorReadiness: idleResolution.readiness } : {}),
   });
 
   const degradedReason: string | undefined

@@ -1,3 +1,4 @@
+import { ApprovalStorageUnavailable } from './approval-storage-unavailable.js';
 import { listInitialPromptReceiptKeys, readInitialPromptReceipt, promptRecoveryEligible } from './initial-prompt-recovery.js';
 import {
   SqliteConnection,
@@ -394,7 +395,7 @@ export class ApprovalsGroupedConsoleModel {
   async getApprovalsGrouped(targetHost?: PromptInjectionTargetHost): Promise<ApprovalsGroupedResponse> {
     const stateDbPath = resolveStateDbPath(this.workspaceDir);
     if (!fs.existsSync(stateDbPath)) {
-      return { groups: [], generatedAt: new Date().toISOString(), note: 'state.db not found — workspace may not be initialized' };
+      throw new ApprovalStorageUnavailable();
     }
 
     const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, busyTimeoutMs: READ_BUSY_TIMEOUT_MS });
@@ -408,7 +409,7 @@ export class ApprovalsGroupedConsoleModel {
         allApprovals = await queue.listAll();
       } catch (err) {
         if (isMissingTableError(err)) {
-          return { groups: [], generatedAt: new Date().toISOString(), note: 'approval table not found — workspace may not be initialized' };
+          throw new ApprovalStorageUnavailable();
         }
         throw err;
       }

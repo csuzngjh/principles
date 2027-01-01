@@ -20,6 +20,24 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       service: {
         detectFailedTasks: mockDetectFailedTasks,
         recoverFailedTask: mockRecoverFailedTask,
+        inspectFailedTaskRecovery: vi.fn().mockResolvedValue({ eligible: true }),
+        inspectFailedRecoveryPlan: vi.fn(async (taskId: string) => {
+          const tasks = await mockDetectFailedTasks();
+          return { snapshot: 'test-plan', members: tasks.filter((task: { taskId: string }) => task.taskId === taskId) };
+        }),
+        inspectFailedDiagnosisRecoveryPlan: vi.fn(async (taskId: string) => {
+          const tasks = await mockDetectFailedTasks();
+          return { snapshot: 'test-plan', members: tasks.filter((task: { taskId: string; inputRef?: string }) =>
+            task.taskId === taskId || task.inputRef === taskId) };
+        }),
+        recoverFailedTaskGroup: vi.fn(async (_taskId: string, options: { force: boolean; authorizedFailedTaskIds: string[] }) => {
+          const results = [];
+          for (const memberId of options.authorizedFailedTaskIds) {
+            const result = await mockRecoverFailedTask(memberId, options.force);
+            if (result) results.push({ ...result, taskId: memberId });
+          }
+          return results;
+        }),
       },
       close: mockServiceClose,
     }),
@@ -105,7 +123,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
       taskId: 'task-1',
       action: 'recovered',
     });
-    expect(mockRecoverFailedTask).toHaveBeenCalledWith('task-1', undefined);
+    expect(mockRecoverFailedTask).toHaveBeenCalledWith('task-1', false);
     expect(mockServiceClose).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(0);
   });
@@ -237,10 +255,9 @@ describe('pd runtime recovery failed-tasks command contract', () => {
       await handleRuntimeRecoveryFailedTasks({ workspace: '/fake/workspace', confirm: true, json: true });
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
-      const nextAction: string = output.tasks[0].nextAction;
-      expect(nextAction).toContain('diagnosis_pain-001');
-      expect(nextAction).toContain('pd diagnose run --task-id diagnosis_pain-001');
-      expect(nextAction).not.toContain('run-once');
+      expect(output.tasks[0].action).toBe('failed');
+      expect(output.tasks[0].reason).toContain('no authorized failed diagnosis parent');
+      expect(mockRecoverFailedTask).not.toHaveBeenCalled();
     });
 
     it('diag_* stage task falls back to diag_<stage>-<parent> ID convention when inputRef is null', async () => {
@@ -251,9 +268,9 @@ describe('pd runtime recovery failed-tasks command contract', () => {
       await handleRuntimeRecoveryFailedTasks({ workspace: '/fake/workspace', confirm: true, json: true });
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
-      const nextAction: string = output.tasks[0].nextAction;
-      expect(nextAction).toContain('diagnosis_pain-007');
-      expect(nextAction).toContain('pd diagnose run --task-id diagnosis_pain-007');
+      expect(output.tasks[0].action).toBe('failed');
+      expect(output.tasks[0].reason).toContain('no authorized failed diagnosis parent');
+      expect(mockRecoverFailedTask).not.toHaveBeenCalled();
     });
 
     it('diag_* stage task with no inputRef and non-conventional ID reports unresolved parent instead of a guessed command', async () => {
@@ -264,11 +281,9 @@ describe('pd runtime recovery failed-tasks command contract', () => {
       await handleRuntimeRecoveryFailedTasks({ workspace: '/fake/workspace', confirm: true, json: true });
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
-      const nextAction: string = output.tasks[0].nextAction;
-      expect(nextAction).toContain('could not be resolved');
-      expect(nextAction).toContain('pd diagnose status --task-id weird-stage-id');
-      expect(nextAction).not.toContain('pd diagnose run --task-id');
-      expect(nextAction).not.toContain('run-once');
+      expect(output.tasks[0].action).toBe('failed');
+      expect(output.tasks[0].reason).toContain('no authorized failed diagnosis parent');
+      expect(mockRecoverFailedTask).not.toHaveBeenCalled();
     });
 
     it('internalization task points at run-once with its runner kind', async () => {
@@ -392,6 +407,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
         'previousAttemptCount',
         'previousMaxAttempts',
         'previousLastError',
+        'forceApplied',
         'reason',
         'nextAction',
       ]);
@@ -406,6 +422,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
         'previousStatus',
         'previousAttemptCount',
         'previousMaxAttempts',
+        'forceApplied',
         'reason',
         'nextAction',
       ]);
@@ -457,7 +474,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
       expect(output.tasks.map((t: { action: string }) => t.action)).toEqual(['recovered', 'failed']);
       expect(output.tasks[1].reason).toContain('database is locked');
       // cli-6: the operator gets the recovery path for the task that failed.
-      expect(output.nextAction).toContain('pd runtime recovery failed-task --task-id <taskId> --confirm');
+      expect(output.nextAction).toContain('Inspect the');
       expect(process.exitCode).toBe(1);
     });
 

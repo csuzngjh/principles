@@ -8,7 +8,7 @@
  * and are identity here; this file is about what the rail makes of answers.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { HostActivityRail, effectLine, interactionLine, latestRecord } from '../../src/ui/pages/today/HostActivityRail.js';
@@ -50,6 +50,7 @@ const translate = (key: string, options?: Record<string, unknown>): string => (o
 const REF_A = `ws_${'a'.repeat(24)}`;
 const REF_B = `ws_${'b'.repeat(24)}`;
 const REF_C = `ws_${'c'.repeat(24)}`;
+const REF_D = `ws_${'d'.repeat(24)}`;
 const NOW = '2026-12-29T03:00:00.000Z';
 
 function target(workspaceRef: string, name: string, hostKinds: string[], overrides: Partial<ConsoleTarget> = {}): ConsoleTarget {
@@ -61,6 +62,7 @@ function target(workspaceRef: string, name: string, hostKinds: string[], overrid
 const ALPHA = target(REF_A, 'alpha', ['codex']);
 const BETA = target(REF_B, 'beta', ['openclaw', 'workbuddy']);
 const GAMMA = target(REF_C, 'gamma', ['codex'], { readable: false, writable: false, discoveryVerdict: 'denied', reason: 'binding_unreadable' });
+const DELTA = target(REF_D, 'delta', ['codex']);
 
 function installCatalog(targets: ConsoleTarget[]): void {
   setConsoleScopeMode('aggregate');
@@ -249,6 +251,41 @@ describe('the rail in the all-hosts scope', () => {
     expect(alpha.textContent).not.toContain('"count":3');
   });
 
+  it('a host bound to several readable workspaces discloses them without summing and reflects each in its tone', async () => {
+    installCatalog([ALPHA, DELTA]);
+    installFetch((call) => {
+      const ref = addressedTo(call);
+      if (call.url.startsWith('/api/ingestion/flow-status')) {
+        return { success: true, data: flowOf({
+          codex: metric({ value: ref === REF_A ? 2 : 0, status: ref === REF_A ? 'known' : 'empty' }),
+          openclaw: metric({ status: 'empty' }),
+          workbuddy: metric({ status: 'empty' }),
+        }) };
+      }
+      if (call.url.startsWith('/api/rule-policy/activity')) return { success: true, data: ruleActivity([]) };
+      if (call.url.startsWith('/api/evidence-chain')) {
+        return chain([evidence(ALPHA), evidence(DELTA)], [
+          // The second, otherwise quiet workspace has something waiting for review:
+          // the host's own tone must reflect it, not only the lead workspace's.
+          row(DELTA, 'codex', 'owner-reviewable', '2026-12-28T09:00:00.000Z'),
+        ]);
+      }
+      return undefined;
+    });
+    render(createElement(MemoryRouter, null, createElement(HostActivityRail)));
+    await waitFor(() => { expect(screen.queryAllByText('pages.today.rail.checking')).toHaveLength(0); });
+
+    expect(screen.getAllByTestId('host-activity')).toHaveLength(1);
+    const host = screen.getByTestId('host-activity');
+    const brief = host.querySelector('.today-host-summary-brief')?.textContent ?? '';
+    expect(brief).toContain('pages.today.rail.interaction|{"count":2}');
+    expect(brief).toContain('pages.today.rail.otherWorkspacesOne');
+    // No cross-workspace sum or per-workspace breakdown in the one-line brief.
+    expect(brief.match(/pages\.today\.rail\.interactionLabel/g)).toHaveLength(1);
+    expect(host.querySelector('.today-host-dot')?.className).toContain('today-host-dot--attention');
+    expect(screen.getAllByTestId('host-activity-workspace').map((node) => node.getAttribute('data-workspace'))).toEqual(['alpha', 'delta']);
+  });
+
   it('a host tab narrows the rail to that host', async () => {
     installCatalog([ALPHA, BETA]);
     selectHostKind('codex');
@@ -256,6 +293,52 @@ describe('the rail in the all-hosts scope', () => {
     render(createElement(MemoryRouter, null, createElement(HostActivityRail)));
     await waitFor(() => { expect(screen.getAllByTestId('host-activity')).toHaveLength(1); });
     expect(screen.getByTestId('host-activity').getAttribute('data-host')).toBe('codex');
+  });
+
+  it('keeps every host summary mounted and visible while one detail panel expands in place', async () => {
+    installCatalog([ALPHA, BETA]);
+    installFetch((call) => {
+      if (call.url.startsWith('/api/ingestion/flow-status')) {
+        return { success: true, data: flowOf({
+          codex: metric({ value: addressedTo(call) === REF_A ? 12 : 0, status: addressedTo(call) === REF_A ? 'known' : 'empty' }),
+          openclaw: metric({ value: 3, status: 'known' }),
+          workbuddy: metric({ value: 1, status: 'known' }),
+        }) };
+      }
+      if (call.url.startsWith('/api/rule-policy/activity')) return { success: true, data: ruleActivity([]) };
+      if (call.url.startsWith('/api/evidence-chain')) return chain([evidence(ALPHA), evidence(BETA)], []);
+      return undefined;
+    });
+    const { container } = render(createElement(MemoryRouter, null, createElement(HostActivityRail)));
+    await waitFor(() => { expect(screen.queryAllByText('pages.today.rail.checking')).toHaveLength(0); });
+
+    const nodes = screen.getAllByTestId('host-activity');
+    expect(nodes.map((node) => node.getAttribute('data-host'))).toEqual(['openclaw', 'codex', 'workbuddy']);
+    const buttons = nodes.map((node) => node.querySelector('button') as HTMLButtonElement);
+    expect(buttons.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true);
+    expect(buttons.every((button) => !button.hasAttribute('hidden') && button.closest('[hidden]') === null)).toBe(true);
+    expect(nodes.every((node) => !node.textContent?.includes('运行平稳'))).toBe(true);
+
+    // Collapsed panels are still in the DOM with all four facts readable.
+    const codexPanel = container.querySelector<HTMLElement>('#today-host-detail-codex') as HTMLElement;
+    expect(codexPanel.hidden).toBe(true);
+    expect(codexPanel.querySelectorAll('dd')).toHaveLength(4);
+    expect(codexPanel.textContent).toContain('pages.today.rail.interaction|{"count":12}');
+
+    fireEvent.click(buttons[1] as HTMLButtonElement);
+    expect(buttons[1]?.getAttribute('aria-expanded')).toBe('true');
+    expect(codexPanel.hidden).toBe(false);
+    expect(codexPanel.hasAttribute('hidden')).toBe(false);
+    // The other two host summaries remain on screen (still mounted, still closed).
+    expect(buttons[0]?.getAttribute('aria-expanded')).toBe('false');
+    expect(buttons[2]?.getAttribute('aria-expanded')).toBe('false');
+    expect(buttons[0]?.closest('[hidden]')).toBeNull();
+    expect(buttons[2]?.closest('[hidden]')).toBeNull();
+    expect(screen.getAllByTestId('host-activity')).toHaveLength(3);
+
+    fireEvent.click(buttons[1] as HTMLButtonElement);
+    expect(buttons[1]?.getAttribute('aria-expanded')).toBe('false');
+    expect(codexPanel.hidden).toBe(true);
   });
 });
 
@@ -271,6 +354,7 @@ describe('the rail in the one-target view and on a single-workspace instance', (
     render(createElement(MemoryRouter, null, createElement(HostActivityRail)));
     await waitFor(() => { expect(screen.getByTestId('host-activity-workspace').textContent).toContain('pages.today.rail.interaction|{"count":9}'); });
     expect(screen.getAllByTestId('host-activity').map((node) => node.getAttribute('data-host'))).toEqual(['codex']);
+    expect(screen.getByTestId('host-activity-rail').textContent).toContain('pages.today.rail.sourcesCountOne');
     expect(calls.filter((call) => call.url.startsWith('/api/evidence-chain')).map(addressedTo)).toEqual([REF_A]);
     expect(calls.every((call) => call.headers[SCOPE_HEADER] === undefined)).toBe(true);
   });

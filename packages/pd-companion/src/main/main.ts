@@ -9,8 +9,8 @@
  * with the SYSTEM Node (better-sqlite3 ABI constraint) and supervises it.
  */
 
-import { bindRuleAttention, rulePopup } from './rule-attention.js';
-import type { RuleNotice } from '../lib/poller.js';
+import { rulePopup } from './rule-attention.js';
+import { acceptReadings, bindNoticePolling, type ScopedNotice, type NoticeReply } from './notice-targets.js';
 import { createFeedbackDraftWindow, sendFeedbackPrivate } from './feedback-draft-window.js';
 import type { LocalDraftScopeReader } from '../lib/local-feedback-draft.js';
 import { app, BrowserWindow, Menu, Notification, Tray, nativeImage } from 'electron';
@@ -42,14 +42,11 @@ import { judgeReleaseWatch, readActiveRelease, type ActiveReleaseRead, type Rele
 import { buildDegradedPageHtml, describeDegraded } from '../lib/degraded.js';
 import {
   defaultCompanionState,
-  markApprovalsNotified,
   markUpdateNotified,
   parseCompanionState,
   type CompanionState,
 } from '../lib/state-store.js';
 import {
-  diffPendingApprovals,
-  parseApprovalsResponse,
   parseUpdateCheckResponse,
   shouldNotifyUpdate,
 } from '../lib/poller.js';
@@ -72,14 +69,14 @@ let extDir: string | undefined;
 let installedPluginDir: string | undefined;
 /** `~/.pd/active.json` — the installation authority the version watch decides on (PRI-1016). */
 let activeRecordPath: string | undefined;
-let ruleBinding: ReturnType<typeof bindRuleAttention>;
-let ruleNotices: RuleNotice[] | undefined;
+let ruleBinding: ReturnType<typeof bindNoticePolling> | undefined;
+let ruleNotices: ScopedNotice[] | undefined;
+let rulesPartial = false;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let updateTimer: ReturnType<typeof setInterval> | undefined;
 /** The single pending restart retry (see scheduleRestartRetry). */
 let restartRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let quitting = false;
-let baselineRecorded = false;
 let consecutivePollFailures = 0;
 /**
  * The plugin component version the currently running Console was launched
@@ -141,10 +138,12 @@ function loadState(): void {
   }
 }
 
-function saveState(): boolean {
+function saveState(candidate: CompanionState = state): boolean {
   try {
     fs.mkdirSync(path.dirname(stateFilePath), { recursive: true });
-    fs.writeFileSync(stateFilePath, JSON.stringify(state, null, 2), 'utf8');
+    const pending = stateFilePath + '.new';
+    fs.writeFileSync(pending, JSON.stringify(candidate, null, 2), 'utf8');
+    fs.renameSync(pending, stateFilePath);
     return true;
   } catch (err) {
     log('state_save_failed', { message: err instanceof Error ? err.message : String(err) });
@@ -479,7 +478,6 @@ function spawnCli(): void {
   const args = [entry, ...buildConsoleOpenArgs({
     workspaceDir: validatedWorkspaceOverride(),
   })];
-  baselineRecorded = false;
   consecutivePollFailures = 0;
   log('spawning_cli', { port: currentPort });
 
@@ -704,118 +702,84 @@ function restartFromTray(): boolean {
 
 // ─── Polling: approvals + health + version watch + update check ─────────────
 
-async function fetchJson(url: string): Promise<unknown> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
+async function readNotice(url: string, headers?: Record<string, string>): Promise<NoticeReply> {
   try {
-    const res = await fetch(url, { signal: controller.signal, redirect: 'error' });
-    if (!res.ok) return undefined;
-    return (await res.json());
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8_000), redirect: 'error' });
+    if (!res.ok) return {};
+    return { body: await res.json(), ref: res.headers.get('x-pd-workspace-ref'), revision: res.headers.get('x-pd-binding-revision') };
+  } catch (err) {
+    const cause = err instanceof Error ? err.cause : undefined;
+    return { refused: typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ECONNREFUSED' };
   }
+}
+
+async function fetchJson(url: string): Promise<unknown> {
+  return (await readNotice(url)).body;
 }
 
 function startPolling(launch: ConsoleOpenResult): void {
   const running = supervisor.getState();
   ruleNotices = undefined;
-  const binding = bindRuleAttention(launch, fetchJson, () =>
+  rulesPartial = false;
+  const binding = bindNoticePolling(launch, readNotice, () =>
     !quitting && running.kind === 'running' && running.url === launch.url && running.port === launch.port
       && supervisor.getState() === running && ruleBinding === binding);
   ruleBinding = binding;
   if (pollTimer !== undefined) clearInterval(pollTimer);
-  pollTimer = setInterval(() => void pollTick(), POLL_INTERVAL_MS);
-  void pollTick();
+  pollTimer = setInterval(() => void pollTick(binding), POLL_INTERVAL_MS);
+  void pollTick(binding);
   if (updateTimer === undefined) {
     updateTimer = setInterval(() => void updateCheckTick(), UPDATE_CHECK_INTERVAL_MS);
     setTimeout(() => void updateCheckTick(), 15_000);
   }
 }
 
-function openRule(binding: NonNullable<typeof ruleBinding>, notice: RuleNotice): void {
-  void binding.open(notice, showWindow).then(opened => {
-    if (opened) return;
-    log('rule_attention_target_unavailable');
-    if (binding === ruleBinding) {
-      ruleNotices = undefined;
-      rebuildTrayMenu();
-    }
-  });
-}
-
-function pollRules(): void {
-  const binding = ruleBinding;
-  if (!binding) return;
-  void binding.poll(state.ruleAttention ?? [], result => {
-    const wasUnavailable = !ruleNotices;
-    ruleNotices = result?.current;
-    if (!result) {
-      if (!wasUnavailable) rebuildTrayMenu();
-      log('rule_attention_unavailable');
+function openNotice(binding: NonNullable<typeof ruleBinding>, notice: ScopedNotice): void {
+  void binding.open(notice).then(url => {
+    if (!url || binding !== ruleBinding) {
+      log('notice_target_no_longer_pending_or_bound');
+      tray?.displayBalloon({ title: '提醒已变化', content: '原工作区或待办已变化，未打开其他记录。' });
       return;
     }
-    if (wasUnavailable || result.changed) rebuildTrayMenu();
-    if (!result.changed) return;
-    const previous = state;
-    state = { ...state, ruleAttention: result.marks };
-    if (!saveState()) {
-      state = previous;
-      return;
-    }
-    const popup = rulePopup(result.fresh, state.ruleNotifications, Notification.isSupported());
-    if (!popup) return;
-    // The OS may suppress delivery. Never report attention, reading or task completion.
-    const notification = new Notification(popup.options);
-    notification.on('click', () => openRule(binding, popup.target));
-    notification.on('failed', () => log('rule_notification_failed'));
-    notification.show();
-  }).catch(() => log('rule_attention_poll_failed'));
+    void mainWindow?.loadURL(url).catch(() => log('notice_navigation_failed'));
+    showWindow();
+  }).catch(() => log('notice_navigation_failed'));
 }
 
-async function pollTick(): Promise<void> {
-  pollRules();
-  const s = supervisor.getState();
-  if (s.kind !== 'running' || currentPort === undefined) return;
-  const base = `http://127.0.0.1:${currentPort}`;
-  const body = await fetchJson(`${base}/api/approvals?status=pending`);
-  if (body === undefined) {
-    consecutivePollFailures += 1;
-    log('poll_failed', { consecutive: consecutivePollFailures });
-    if (consecutivePollFailures >= CONSECUTIVE_POLL_FAILURES_BEFORE_RESTART && s.mode === 'attached') {
-      // attached server is gone — take over with a fresh managed spawn
-      const delay = supervisor.onServerExit(null);
-      if (delay !== undefined) {
-        log('attached_server_lost_restart', { delayMs: delay });
-        scheduleRestartRetry(delay, 'attached_server_lost');
+async function pollTick(binding: NonNullable<typeof ruleBinding>): Promise<void> {
+  if (binding !== ruleBinding) return;
+  // Release monitoring and transport liveness do not depend on a business snapshot.
+  watchInstalledRelease();
+  await binding.poll((items, scope) => {
+    const result = acceptReadings({ state, readings: items, scope, save: saveState });
+    ({ state } = result);
+    ruleNotices = result.currentRules;
+    rulesPartial = result.partialRules;
+    rebuildTrayMenu();
+    if (result.failed) {
+      log('notice_baseline_not_saved', { mayRepeat: true });
+      return;
+    }
+    for (const notice of result.fresh) {
+      if (notice.kind === 'approval') {
+        notifyApprovals(notice, () => openNotice(binding, notice));
+      } else {
+        const popup = rulePopup([notice.rule], state.ruleNotifications, Notification.isSupported());
+        if (!popup) continue;
+        const notification = new Notification(popup.options);
+        notification.on('click', () => openNotice(binding, notice));
+        notification.on('failed', () => log('rule_notification_failed'));
+        notification.show();
       }
     }
-    return;
-  }
-  consecutivePollFailures = 0;
-  const snapshot = parseApprovalsResponse(body);
-  if (snapshot === undefined) {
-    log('poll_response_invalid');
-    return;
-  }
-  const known = new Set(state.notifiedApprovalIds);
-  const diff = diffPendingApprovals({ hasBaseline: baselineRecorded, knownIds: known, snapshotIds: snapshot.approvalIds });
-  if (diff.baselineIds !== undefined) {
-    baselineRecorded = true;
-    if (diff.baselineIds.length > 0) {
-      state = markApprovalsNotified(state, diff.baselineIds);
-      saveState();
-      log('baseline_recorded', { count: diff.baselineIds.length });
+  }, refused => {
+    consecutivePollFailures = refused ? consecutivePollFailures + 1 : 0;
+    const s = supervisor.getState();
+    if (s.kind === 'running' && s.mode === 'attached' && consecutivePollFailures >= CONSECUTIVE_POLL_FAILURES_BEFORE_RESTART) {
+      const delay = supervisor.onServerExit(null);
+      if (delay !== undefined) scheduleRestartRetry(delay, 'attached_server_lost');
     }
-    return;
-  }
-  if (diff.notifyIds.length > 0) {
-    state = markApprovalsNotified(state, diff.notifyIds);
-    saveState();
-    notifyApprovals(diff.notifyIds.length, snapshot.pendingCount);
-  }
-  watchInstalledRelease();
+  }, () => { ruleNotices = undefined; rulesPartial = false; rebuildTrayMenu(); }).catch(() => log('notice_poll_unavailable'));
 }
 
 /**
@@ -911,17 +875,19 @@ function watchInstalledRelease(): void {
   }
 }
 
-function notifyApprovals(newCount: number, pendingTotal: number): void {
+function notifyApprovals(notice: Extract<ScopedNotice, { kind: 'approval' }>, open: () => void): void {
+  const newCount = notice.ids.length;
+  const pendingTotal = notice.count;
   if (!Notification.isSupported()) {
     log('notification_unsupported');
     return;
   }
   const notification = new Notification({
     title: 'PD 有新的待审批项',
-    body: `新增 ${newCount} 条待审批，当前共 ${pendingTotal} 条待处理。点击查看。`,
+    body: notice.countOnly ? `当前共有 ${pendingTotal} 条待处理，超过逐条提醒上限。点击查看。` : `新增 ${newCount} 条待审批，当前共 ${pendingTotal} 条待处理。点击查看。`,
     icon: nativeImage.createFromPath(iconPath()),
   });
-  notification.on('click', () => showWindow('#/focus'));
+  notification.on('click', open);
   notification.show();
   log('notified_approvals', { newCount, pendingTotal });
 }
@@ -968,7 +934,7 @@ function rebuildTrayMenu(): void {
           : '控制台未运行';
   const binding = ruleBinding;
   const notices = ruleNotices;
-  const attentionLabel = !notices ? '规则提醒暂不可用，请查看控制台'
+  const attentionLabel = rulesPartial ? `部分规则提醒不可读（已读 ${notices?.length ?? 0} 条）` : !notices ? '规则提醒暂不可用，请查看控制台'
     : notices.length ? `规则受限待查看（${notices.length}）` : '暂无规则受限提醒';
   tray.setToolTip(`PD Companion — ${supervisorLabel} · ${attentionLabel}`);
   const autoStart = app.getLoginItemSettings().openAtLogin;
@@ -979,7 +945,7 @@ function rebuildTrayMenu(): void {
       enabled: Boolean(binding && notices?.length),
       submenu: binding && notices?.length ? notices.map((notice, index) => ({
         label: `查看受限规则 ${index + 1}`,
-        click: () => openRule(binding, notice),
+        click: () => openNotice(binding, notice),
       })) : undefined,
     },
     {

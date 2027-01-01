@@ -214,7 +214,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
       leaseOwner: 'runner-1',
       leaseExpiresAt: '2026-09-08T01:00:00.000Z',
       resultRef: 'artifact://partial',
-      diagnosticJson: '{"pi_metadata":{}}',
+      diagnosticJson: '{"sourcePainId":"pain_x"}',
     }));
     mockUpdateTaskIfDiagnosticJsonUnchanged.mockImplementation(async (
       taskId: string,
@@ -226,7 +226,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
 
     expect(mockUpdateTaskIfDiagnosticJsonUnchanged).toHaveBeenCalledWith(
       'diag-parent',
-      '{"pi_metadata":{}}',
+      '{"sourcePainId":"pain_x"}',
       {
         status: 'pending',
         attemptCount: 0,
@@ -242,6 +242,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
         expectedMaxAttempts: 3,
         expectedLeaseOwner: 'runner-1',
         expectedLeaseExpiresAt: '2026-09-08T01:00:00.000Z',
+        expectedLeaseGeneration: 0,
         // SPEC-002 §4.3: the recovery authority must be declared at the store —
         // this assertion pins the routing.
         transitionAuthority: 'failed_task_recovery',

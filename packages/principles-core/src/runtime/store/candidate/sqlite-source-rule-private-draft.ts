@@ -67,7 +67,10 @@ export function ensureSourceRulePrivateDraftSchema(connection: SqliteConnection)
 }
 
 /** Consent, lineage and lease; no caller-provided approval or expected test result. */
+export type SourceRuleDraftQuality = 'independent' | 'standard_replay';
+
 type DraftContext = {
+  readonly qualityKind?: SourceRuleDraftQuality;
   readonly connection: SqliteConnection;
   readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
   readonly fact: SourceRuleAssociationFact;
@@ -142,6 +145,7 @@ export function finishSourceRulePrivateDraft(input: DraftContext, contentJson: s
       fence: input.fence, runId: input.runId, errorCategory: null, failureReason: 'source_rule_awaiting_independent_quality',
       diagnosticJson: JSON.stringify({ ...metadata, identityPreflight: {
         reason: 'source_rule_awaiting_independent_quality', detail: 'verified_source_private_draft',
+        ...(input.qualityKind === undefined ? {} : { qualityKind: input.qualityKind }),
         generated: true, modelRequests: 1, stage: 'awaiting_independent_quality', candidateId:input.fact.candidateId,
       } }),
     });
@@ -201,6 +205,7 @@ export function clearSourceRulePrivateDraftBodies(input: {
 export interface SourcePrivateScribeDesign {
   readonly scribeTaskId: string;
   readonly scribeRunId: string;
+  readonly qualityKind: SourceRuleDraftQuality;
   readonly fact: SourceRuleAssociationFact;
   readonly designDigest: string;
   readonly consentGeneration: string;
@@ -265,23 +270,23 @@ function usingPrivateScribeDesign<T>(input: PrivateScribeScope, use: (design: So
     if (source.status !== 'already_recorded') return null;
     // Query the body ONLY after the current source/fact and scope were established.
     const row = db.prepare(`
-      SELECT d.content_json, d.run_id FROM source_rule_private_drafts d
+      SELECT d.content_json, d.run_id, json_extract(t.diagnostic_json, '$.identityPreflight.qualityKind') AS quality_kind FROM source_rule_private_drafts d
       JOIN tasks t ON t.task_id=d.task_id JOIN runs r ON r.run_id=d.run_id AND r.task_id=t.task_id
       WHERE d.task_id=? AND d.fact_digest=? AND d.consent_generation=? AND d.source_hosts=?
       AND d.phase='awaiting_quality' AND d.expires_at>=? AND t.status='needs_human_review'
       AND CASE WHEN json_valid(t.diagnostic_json) THEN
         json_extract(t.diagnostic_json, '$.identityPreflight.reason')='source_rule_awaiting_independent_quality' ELSE 0 END
     `).get(input.scribeTaskId,sha(source.fact),generation,metadata.source_hosts,new Date().toISOString()) as {
-      content_json: string | null; run_id: string;
+      content_json: string | null; run_id: string; quality_kind: unknown;
     } | undefined;
-    if (!row?.content_json) return null;
+    if (!row?.content_json || (row.quality_kind !== null && row.quality_kind !== 'independent' && row.quality_kind !== 'standard_replay')) return null;
     let output: unknown;
     try { output=JSON.parse(row.content_json); } catch { return null; }
     if (!Value.Check(ScribeOutputV1Schema, output) || output.taskId !== input.scribeTaskId) return null;
     const evidenceRefs=verifiedEvidenceRefs(input.connection,source.fact);
     if(!evidenceRefs)return null;
     return use({
-      scribeTaskId: input.scribeTaskId, scribeRunId: row.run_id, fact: source.fact, designDigest: sha(output), output,
+      scribeTaskId: input.scribeTaskId, scribeRunId: row.run_id, qualityKind: row.quality_kind === 'standard_replay' ? 'standard_replay' : 'independent', fact: source.fact, designDigest: sha(output), output,
       consentGeneration:generation, consentHosts:hosts,
       evidenceRefs,
     });
@@ -308,6 +313,7 @@ function saveQualityResume(connection:SqliteConnection,design:SourcePrivateScrib
   readonly artifact:RulePolicyArtifactContent;readonly body:string;
 }):void{
   const {artifact,body}=result;
+  if (design.qualityKind !== 'independent') return;
   const reference=readOwnerReviewedRuleBoundary(connection,design.fact);
   const dreamerId=design.output.sourceTrace.dreamerArtifactId;
   const contract=artifact.inputContract;
@@ -392,7 +398,7 @@ export function readPrivateSourcePolicyDraft(input: PrivateScribeScope): Private
 }
 
 type CompactQualityDraft = Omit<PrivateSourcePolicyDraft,'design'>&{
-  readonly design:Pick<SourcePrivateScribeDesign,'fact'|'consentGeneration'|'consentHosts'|'evidenceRefs'> & {readonly dreamerArtifactId:string|null};
+  readonly design:Pick<SourcePrivateScribeDesign,'fact'|'consentGeneration'|'consentHosts'|'evidenceRefs'|'qualityKind'> & {readonly dreamerArtifactId:string|null};
 };
 
 /** Resume quality evaluation without recovering or resending any model payload. */
@@ -421,7 +427,8 @@ export function usingSourceRuleQualityDraft<T>(input:PrivateScribeScope,use:(dra
           AND p.content_json IS NULL AND t.status='needs_human_review'
           AND CASE WHEN json_valid(t.diagnostic_json) THEN
             json_extract(t.diagnostic_json,'$.identityPreflight.candidateId')=?
-            AND json_extract(t.diagnostic_json,'$.identityPreflight.reason')='source_rule_awaiting_independent_quality' ELSE 0 END
+            AND json_extract(t.diagnostic_json,'$.identityPreflight.reason')='source_rule_awaiting_independent_quality'
+            AND COALESCE(json_extract(t.diagnostic_json,'$.identityPreflight.qualityKind'),'independent')='independent' ELSE 0 END
       `).get(input.scribeTaskId,sha(source.fact),consentGeneration,scope.source_hosts,new Date().toISOString(),input.candidateId) as {
         exact_boundary_digest:string;provider_result_digest:string;dreamer_artifact_id:string;generation_sessions_json:string;verified_totals_json:string;
       }|undefined;
@@ -455,7 +462,7 @@ export function usingSourceRuleQualityDraft<T>(input:PrivateScribeScope,use:(dra
       });
       if(!artifact.ok)return null;
       return use({artifact:artifact.content,artifactDigest:receipt.provider_result_digest,design:{
-        fact:source.fact,consentGeneration,consentHosts:hosts,evidenceRefs,dreamerArtifactId:receipt.dreamer_artifact_id,
+        fact:source.fact,qualityKind:'independent',consentGeneration,consentHosts:hosts,evidenceRefs,dreamerArtifactId:receipt.dreamer_artifact_id,
       }});
     }))??null;
 }
@@ -469,7 +476,7 @@ interface SourceRuleWorkerPosition {
 
 /** Bounded restart-stable selection; no draft bodies or active task state read. */
 export function sourceRuleWorkerWindow(connection:SqliteConnection,now:string,
-  forward:{codex:string|null;workbuddy:string|null}):readonly SourceRuleWorkerPosition[] {
+  forward:{codex:string|null;workbuddy:string|null;openclaw:string|null}):readonly SourceRuleWorkerPosition[] {
   const db=connection.getDb();
   const row=db.prepare('SELECT after_id FROM source_rule_worker_cursor WHERE singleton=1').get() as {after_id:string}|undefined;
   return db.prepare(`
@@ -498,7 +505,7 @@ export function sourceRuleWorkerWindow(connection:SqliteConnection,now:string,
           AND json_valid(ap.content_json) THEN
             json_type(ap.content_json,'$.inputContract.forwardScopeGenerationDigest')='text'
             AND length(json_extract(ap.content_json,'$.inputContract.forwardScopeGenerationDigest'))=64
-            AND CASE r.source_hosts_json WHEN '["codex"]' THEN @codex WHEN '["workbuddy"]' THEN @workbuddy ELSE NULL END
+            AND CASE r.source_hosts_json WHEN '["codex"]' THEN @codex WHEN '["workbuddy"]' THEN @workbuddy WHEN '["openclaw"]' THEN @openclaw ELSE NULL END
               <> json_extract(ap.content_json,'$.inputContract.forwardScopeGenerationDigest')
         ELSE 0 END,0)
     )

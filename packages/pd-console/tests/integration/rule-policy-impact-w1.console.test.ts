@@ -44,6 +44,9 @@ import { readPipelineOutcomes } from '../../src/server/models/pipeline-outcomes.
 import { closeServices, handleRequest, initServices } from '../../src/server/index.js';
 import zhCN from '../../src/ui/i18n/zh-CN.json';
 import en from '../../src/ui/i18n/en.json';
+import { bindNoticePolling, type NoticeRead, type TargetReading } from '../../../pd-companion/src/main/notice-targets.js';
+import { tryParseConsoleOpenOutput } from '../../../pd-companion/src/lib/launch-result.js';
+import { createAggregateFixture, cleanupConsoleFixtures } from '../server/helpers/aggregate-console-fixture.js';
 import { validPolicyArtifact } from '../helpers/policy-artifact.js';
 import { seedApprovedRulePolicyShadow } from '../helpers/evaluability-seed.js';
 
@@ -292,6 +295,43 @@ describe('T01: the installed anomaly reads the same everywhere, and never as 59 
   }, 30_000);
 
   afterAll(() => removeWorkspace(dir));
+
+  it('S1-A: single and addressed aggregate return a real nonempty rule projection to Companion; an unscoped aggregate still refuses', async () => {
+    vi.stubEnv('PD_OWNER_ID', 'owner-d01');
+    vi.stubEnv('PD_OWNER_CREDENTIAL_ID', 'cred-d01');
+    try { for (const scopeMode of ['single', 'aggregate'] as const) {
+      const fixture = await createAggregateFixture({ scopeMode, alpha: dir, withLedgers: true });
+      const services = scopeMode === 'single' ? { ...fixture.services, workspaceDir: dir } : fixture.services;
+      const server = http.createServer(handleRequest(services));
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('missing test listener');
+        const url = 'http://127.0.0.1:' + address.port;
+        const statuses: number[] = [];
+        const read: NoticeRead = async (at, headers) => {
+          const response = await fetch(at, { headers });
+          if (at.includes('/api/approvals?') || at.includes('/api/rule-policy/attention')) statuses.push(response.status);
+          return { body: await response.json(), ref: response.headers.get('x-pd-workspace-ref'), revision: response.headers.get('x-pd-binding-revision') };
+        };
+        if (scopeMode === 'aggregate') expect((await fetch(url + '/api/approvals?status=pending&pageSize=0')).status).toBe(428);
+        const health = await read(url + '/api/health');
+        const identity = partOf(partOf(health.body, 'data', 'health'), 'instance', 'health');
+        const launch = tryParseConsoleOpenOutput(JSON.stringify({ status: 'started', port: address.port, url, workspaceDir: scopeMode === 'single' ? dir : '',
+          scopeMode, installationId: identity.installationId, instanceId: identity.instanceId }));
+        if (!launch) throw new Error('launch handshake was incomplete');
+        let results: TargetReading[] = [];
+        await bindNoticePolling(launch, read, () => true).poll(rows => { results = rows; }, () => {});
+        expect(statuses).toEqual(scopeMode === 'single' ? [200,200] : [200,200,200,200]);
+        const row = scopeMode === 'aggregate' ? results.find(r => r.target.ref === fixture.target(dir).workspaceRef) : results[0];
+        expect(row?.approvals?.pendingCount).toBe(0);
+        expect(row?.rules?.current).toMatchObject([{ activationId: D01_ACTIVATION }]);
+      } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        cleanupConsoleFixtures();
+      }
+    } } finally { vi.unstubAllEnvs(); }
+  }, 60000);
 
   it('the activity model reports 59 verdicts that could not act, 55 not triggered and 32 undecidable, and no block', () => {
     expect(summary.unavailable).toEqual([]);

@@ -67,7 +67,7 @@ import {
 } from './source-authorization-boundary.js';
 
 import { recordSourceRuleAssociationFact, type SourceRuleAssociationFact } from '../store/candidate/sqlite-source-rule-association.js';
-import { finishSourceRulePrivateDraft, sourceRulePrivateDraftAlreadyDispatched, startSourceRulePrivateDraft } from '../store/candidate/sqlite-source-rule-private-draft.js';
+import { finishSourceRulePrivateDraft, sourceRulePrivateDraftAlreadyDispatched, startSourceRulePrivateDraft, type SourceRuleDraftQuality } from '../store/candidate/sqlite-source-rule-private-draft.js';
 
 class SourceRuleDraftDeferred extends Error {}
 
@@ -82,6 +82,7 @@ function privateDraftWait(task: TaskRecord): PeerRunnerResult<ScribeOutputV1, 'w
 interface ScribeContext {
   readonly identityAtStart?: CandidatePrincipleIdentityResolution;
   readonly sourceRuleDraftFact?: SourceRuleAssociationFact;
+  readonly sourceRuleDraftQuality?: SourceRuleDraftQuality;
   readonly sourceRuleWait?: boolean;
 
   readonly contextHash: string;
@@ -310,7 +311,7 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
   readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
   /** Internal workspace composition checks the existing Code Rule capability. */
   readonly isSourceRuleDraftCapabilityEnabled?: () => boolean;
-  readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean;
+  readonly sourceRuleDraftQuality?: (fact:SourceRuleAssociationFact)=>SourceRuleDraftQuality|null;
 
 }
 
@@ -321,8 +322,13 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
   private readonly ledgerIdentity?: ScribeRunnerDeps['ledgerIdentity'];
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
   private readonly isSourceRuleDraftCapabilityEnabled?: () => boolean;
-  private readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean;
+  private readonly sourceRuleDraftQuality?: (fact:SourceRuleAssociationFact)=>SourceRuleDraftQuality|null;
   private selectedSourceRuleDraft: SourceRuleAssociationFact | undefined;
+  private selectedSourceRuleQuality: SourceRuleDraftQuality | undefined;
+
+  private draftQuality(fact: SourceRuleAssociationFact): SourceRuleDraftQuality|null {
+    return this.sourceRuleDraftQuality === undefined ? 'independent' : this.sourceRuleDraftQuality(fact);
+  }
 
 
   constructor(deps: ScribeRunnerDeps, options: ScribeRunnerOptions) {
@@ -337,12 +343,13 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
     this.ledgerIdentity = deps.ledgerIdentity;
     this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
     this.isSourceRuleDraftCapabilityEnabled = deps.isSourceRuleDraftCapabilityEnabled;
-    this.qualifiesSourceRuleDraft = deps.qualifiesSourceRuleDraft;
+    this.sourceRuleDraftQuality = deps.sourceRuleDraftQuality;
   }
 
   /** Identity absence awaits Owner action and consumes no model attempt. */
   override async run(taskId: string): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>> {
     this.selectedSourceRuleDraft = undefined;
+    this.selectedSourceRuleQuality = undefined;
     if (this.ledgerIdentity?.resolveForCandidate) {
       const task = await this.stateManager.getTask(taskId);
       if (task && (task.status === 'pending' || task.status === 'retry_wait') && hydratePITaskRecord(task)?.channel === 'code_tool_hook') {
@@ -370,6 +377,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
             return privateDraftWait(task);
           }
           this.selectedSourceRuleDraft = context.sourceRuleDraftFact;
+          this.selectedSourceRuleQuality = context.sourceRuleDraftQuality;
           return super.run(taskId);
         }
         if (identity && identity.status !== 'resolved') {
@@ -571,8 +579,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
           connection: this.stateManager.connection, candidateId, sourceMaterialAuthorization: this.sourceMaterialAuthorization,
         });
         if (persisted.status !== 'waiting') {
-          return (this.qualifiesSourceRuleDraft?.(persisted.fact)??true)
-            ? { ...context, identityAtStart, sourceRuleDraftFact:persisted.fact }
+          const quality = this.draftQuality(persisted.fact);
+          return quality !== null
+            ? { ...context, identityAtStart, sourceRuleDraftFact:persisted.fact, sourceRuleDraftQuality: quality }
             : { ...context, identityAtStart, sourceRuleWait: true };
         }
         // No faithful v2 receipt means this is not a new machine-source candidate.
@@ -989,7 +998,8 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
     if (this.selectedSourceRuleDraft !== undefined || context.sourceRuleDraftFact !== undefined || context.sourceRuleWait) {
       const fact = context.sourceRuleDraftFact;
       if (fact === undefined || this.selectedSourceRuleDraft?.sourceDigest !== fact.sourceDigest || !this.isSourceRuleDraftCapabilityEnabled?.()
-        || !(this.qualifiesSourceRuleDraft?.(fact)??true)) {
+        || this.selectedSourceRuleQuality === undefined || context.sourceRuleDraftQuality !== this.selectedSourceRuleQuality
+        || this.draftQuality(fact) !== this.selectedSourceRuleQuality) {
         throw new SourceRuleDraftDeferred();
       }
       const dispatched = startSourceRulePrivateDraft({
@@ -1097,9 +1107,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
 
     if (this.selectedSourceRuleDraft !== undefined) {
       const draft = context.strategicAnchoring ? this.assembleStrategicContract(taskId, output, context) : output;
-      const final = context.sourceRuleDraftFact === undefined || !this.isSourceRuleDraftCapabilityEnabled?.() ? 'not_started' : finishSourceRulePrivateDraft({
+      const final = context.sourceRuleDraftFact === undefined || this.selectedSourceRuleQuality === undefined || !this.isSourceRuleDraftCapabilityEnabled?.() ? 'not_started' : finishSourceRulePrivateDraft({
         connection: this.stateManager.connection, sourceMaterialAuthorization: this.sourceMaterialAuthorization,
-        fact: context.sourceRuleDraftFact, evidenceSourceRefs: context.evidenceSourceRefs, fence: this.requireLeaseFence(), runId,
+        fact: context.sourceRuleDraftFact, qualityKind: this.selectedSourceRuleQuality, evidenceSourceRefs: context.evidenceSourceRefs, fence: this.requireLeaseFence(), runId,
       }, JSON.stringify(draft));
       if (final !== 'awaiting_quality') {
         const current = await this.stateManager.getTask(taskId) ?? task;

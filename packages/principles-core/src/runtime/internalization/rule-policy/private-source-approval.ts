@@ -10,6 +10,7 @@ import { withRecordedSourceRuleAssociation } from '../../store/candidate/sqlite-
 import type { SourceMaterialHostKind } from '../../source-material-authorization.js';
 import type { CandidateIdentityReceipt } from '../../types/rule-candidate-binding.js';
 import { gradePrivateSourcePolicy, type IndependentNativeRuleEvidence } from './private-source-quality.js';
+import type { RulePolicyV2 } from './rule-policy.js';
 import { validateRulePolicyArtifactContent } from './policy-artifact.js';
 
 type PrivateApprovalScope = Parameters<typeof usingSourceRuleQualityDraft>[0];
@@ -17,6 +18,11 @@ type QualityDraft = Parameters<Parameters<typeof usingSourceRuleQualityDraft>[1]
 export interface IndependentNativeRuleEvidenceReader {
   /** Read the exact current generation from the existing host authority. */
   readCurrentForwardScopeGeneration?(host: SourceMaterialHostKind): string | null;
+  /** Standard source replay: an exact native source digest, never independent evidence. */
+  readStandardSourceEvidence?(input:{
+    readonly workspaceDir:string;readonly allowedHosts:readonly SourceMaterialHostKind[];
+    readonly sourceEvidenceRefs:readonly string[];readonly policy:RulePolicyV2;
+  }):string|null;
   /** Trusted local current view; never dispatches another model, writes, or calls the user. */
   read(input: {
     readonly workspaceDir: string;
@@ -56,18 +62,38 @@ function formalCandidate(scope: PrivateRuleGovernance, draft: QualityDraft): {
   const exposure: unknown = draft.artifact.inputContract && typeof draft.artifact.inputContract === 'object'
     ? Reflect.get(draft.artifact.inputContract,'generationSessionDigests') : null;
   if (!Array.isArray(exposure) || !exposure.every(value=>typeof value==='string' && /^[0-9a-f]{64}$/.test(value))) return null;
-  const evidence = scope.independentEvidence.read({ workspaceDir, sourceDigest: fact.sourceDigest,
-    principleId: fact.principleId, principleVersion: fact.principleVersion,
-    principleDigest: fact.principleDigest, artifactDigest: draft.artifactDigest,allowedHosts:draft.design.consentHosts,
-    sourceEvidenceRefs:draft.design.evidenceRefs,generationSessionDigests:exposure });
-  if (evidence === null) return null;
-  const forwardScope = evidence.forwardScopeGenerationDigest;
+  let independentDigest = '';
+  let standardDigest:string|undefined;
+  let forwardScope:string|undefined;
+  let cases:readonly string[]=[];
+  let reference:RulePolicyV2|undefined;
   const [host,otherHost] = draft.design.consentHosts;
-  if (scope.independentEvidence.readCurrentForwardScopeGeneration && (
-    !host || otherHost || !forwardScope || !/^[a-f0-9]{64}$/.test(forwardScope)
-    || scope.independentEvidence.readCurrentForwardScopeGeneration(host) !== forwardScope)) return null;
-  const quality = gradePrivateSourcePolicy({ workspaceDir,draft,evidence });
-  if (quality.status !== 'passed') return null;
+  if(draft.design.qualityKind==='standard_replay'){
+    // A scoped experiment must never be downgraded to an ordinary card.
+    // The private result was produced by the shared deterministic assessment;
+    // re-prove the actual source independently of the persisted model result.
+    if(!host||otherHost||scope.independentEvidence.readCurrentForwardScopeGeneration?.(host)
+      ||draft.artifact.generationReport.final.replay.sourceCaseMissingFactIds.length!==0)return null;
+    const digest=scope.independentEvidence.readStandardSourceEvidence?.({workspaceDir,allowedHosts:draft.design.consentHosts,
+      sourceEvidenceRefs:draft.design.evidenceRefs,policy:draft.artifact.rulePolicy});
+    if(!digest||!/^[a-f0-9]{64}$/.test(digest))return null;
+    standardDigest=digest;
+  }else{
+    const evidence = scope.independentEvidence.read({ workspaceDir, sourceDigest: fact.sourceDigest,
+      principleId: fact.principleId, principleVersion: fact.principleVersion,
+      principleDigest: fact.principleDigest, artifactDigest: draft.artifactDigest,allowedHosts:draft.design.consentHosts,
+      sourceEvidenceRefs:draft.design.evidenceRefs,generationSessionDigests:exposure });
+    if(evidence===null)return null;
+    forwardScope=evidence.forwardScopeGenerationDigest;
+    if (scope.independentEvidence.readCurrentForwardScopeGeneration && (
+      !host || otherHost || !forwardScope || !/^[a-f0-9]{64}$/.test(forwardScope)
+      || scope.independentEvidence.readCurrentForwardScopeGeneration(host) !== forwardScope)) return null;
+    const quality=gradePrivateSourcePolicy({ workspaceDir,draft,evidence });
+    if(quality.status!=='passed')return null;
+    independentDigest=quality.independentEvidenceDigest;
+    cases=evidence.cases.map(sample=>sample.nativeOccurrenceId).sort();
+    reference=evidence.referencePolicy;
+  }
   const dreamerId = draft.design.dreamerArtifactId;
   if (!dreamerId) return null;
   const dreamer = scope.connection.getDb().prepare(`
@@ -76,7 +102,7 @@ function formalCandidate(scope: PrivateRuleGovernance, draft: QualityDraft): {
   `).get(dreamerId) as { diagnostic_json:string | null } | undefined;
   if (candidateIdFromDreamerSeed(dreamer?.diagnostic_json) !== fact.candidateId) return null;
   const association = createHash('sha256').update(computeRuleCandidateReviewDigest([
-    fact,draft.artifactDigest,quality.independentEvidenceDigest,dreamerId,
+    fact,draft.artifactDigest,standardDigest===undefined?independentDigest:['standard_replay',standardDigest],dreamerId,
   ])).digest('hex');
   const receipt: CandidateIdentityReceipt = {
     basis:'source_declared_relation', candidateId:fact.candidateId, principleId:fact.principleId,
@@ -87,19 +113,20 @@ function formalCandidate(scope: PrivateRuleGovernance, draft: QualityDraft): {
   const envelope = validateRulePolicyArtifactContent({
     ...draft.artifact, ruleId, ruleLineageId:artifactId, meta:{ruleId,ruleLineageId:artifactId,versionSequence:1},
     rulePolicy:{...draft.artifact.rulePolicy,
-      obligation:{...draft.artifact.rulePolicy.obligation,label:evidence.referencePolicy.obligation.label},
-      messages:evidence.referencePolicy.messages,
+      ...(reference===undefined?{}:{obligation:{...draft.artifact.rulePolicy.obligation,label:reference.obligation.label},
+        messages:reference.messages}),
       suggestedEnforcement:{start:'observe',escalateAfterReminders:null,waiverQuota:0}},
     identityResolution:receipt,sourceTrace:{dreamerArtifactId:dreamerId},
     // The evidence pack and private draft stay out of the Owner's artifact.
     inputContract: {
       sourceEvidenceRefs: draft.design.evidenceRefs,
+      ...(standardDigest===undefined?{}:{sourceRuleQuality:'standard_replay',standardSourceDigest:standardDigest}),
       ...(forwardScope === undefined ? {} : { forwardScopeGenerationDigest:forwardScope }),
     },
   });
   return envelope.ok ? { receipt,artifactId,ruleId,dreamerId,contentJson:JSON.stringify(envelope.content),
-    caseIds:evidence.cases.map(sample=>sample.nativeOccurrenceId).sort(),
-    independentDigest:quality.independentEvidenceDigest,generationDigests:exposure,
+    caseIds:cases,
+    independentDigest,generationDigests:exposure,
     ...(forwardScope === undefined ? {} : { forwardScopeGenerationDigest:forwardScope }),
     summary:envelope.content.rulePolicy.messages.why,
   } : null;
@@ -220,7 +247,9 @@ export function enqueueIndependentlyVerifiedSourceRule(scope: PrivateRuleGoverna
       const queued = approval.enqueueSync({
         artifactId:artifact.artifactId,expectedArtifactDigest:digest,channel,
         riskLevel:getChannelRiskLevel(channel),summary:candidate.summary,
-        effectDescription:'A rule draft is ready for your review. It cannot change live behavior without your approval and a separate enable decision.',
+        effectDescription:candidate.independentDigest===''
+          ? 'Source replay and deterministic rule checks passed; independent validation is not claimed. Approval only starts observation (shadow); enforcement requires a separate enable decision.'
+          : 'A rule draft is ready for your review. It cannot change live behavior without your approval and a separate enable decision.',
       },now);
       if(candidate.forwardScopeGenerationDigest!==undefined){
         const [host]=draft.design.consentHosts;
@@ -251,9 +280,9 @@ function isDurableReviewReceipt(value: unknown): value is DurableReviewReceipt {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const keys = [
     'scribe_task_id', 'candidate_id', 'source_fact_digest', 'formal_artifact_digest', 'private_artifact_digest',
-    'independent_evidence_digest', 'consent_epoch', 'source_hosts_json', 'case_refs_json', 'generation_sessions_json',
+    'consent_epoch', 'source_hosts_json', 'case_refs_json', 'generation_sessions_json',
   ] as const satisfies readonly (keyof DurableReviewReceipt)[];
-  return keys.every(key => {
+  return typeof Reflect.get(value,'independent_evidence_digest')==='string' && keys.every(key => {
     const field: unknown = Reflect.get(value, key);
     return Object.hasOwn(value, key) && typeof field === 'string' && field.length > 0;
   });
@@ -294,6 +323,14 @@ function withCurrentFormalRuleReview<T>(input:SourceGovernancePorts & { resumeIn
   const caseIds=readStringList(receipt.case_refs_json);
   const generation=readStringList(receipt.generation_sessions_json);
   if (!hosts || !hosts.every(isHost) || !caseIds || !generation) return null;
+  const contract=validated.content.inputContract;
+  const qualityMarker:unknown=contract&&typeof contract==='object'?Reflect.get(contract,'sourceRuleQuality'):undefined;
+  const standardDigest:unknown=contract&&typeof contract==='object'?Reflect.get(contract,'standardSourceDigest'):undefined;
+  const standard=qualityMarker==='standard_replay';
+  if(standard){
+    if(validated.content.generationReport.final.replay.sourceCaseMissingFactIds.length!==0||receipt.independent_evidence_digest!==''||caseIds.length!==0||hosts.length!==1||typeof standardDigest!=='string'
+      ||!/^[a-f0-9]{64}$/.test(standardDigest)||(contract!==null&&typeof contract==='object'&&Object.hasOwn(contract,'forwardScopeGenerationDigest')))return null;
+  }else if(qualityMarker!==undefined||standardDigest!==undefined||!receipt.independent_evidence_digest||caseIds.length<3)return null;
   if (input.resumeInitial !== undefined) {
     const [approvedHost] = hosts;
     // The continuation scope comes from the durable evidence, not the request.
@@ -321,9 +358,14 @@ function withCurrentFormalRuleReview<T>(input:SourceGovernancePorts & { resumeIn
       const persisted:unknown=db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(artifact.artifactId);
       if(!isPiArtifactRow(persisted)||computeArtifactDigest(mapPiArtifactRow(persisted))!==receipt.formal_artifact_digest)return null;
       const {workspaceDir}=input.connection;
-      const contract=validated.content.inputContract;
       const evidenceRefs:unknown=contract&&typeof contract==='object'?Reflect.get(contract,'sourceEvidenceRefs'):null;
       if(!Array.isArray(evidenceRefs)||!evidenceRefs.every(ref=>typeof ref==='string'))return null;
+      if(standard){
+        const sourceDigest=input.independentEvidence.readStandardSourceEvidence?.({workspaceDir,allowedHosts:hosts,
+          sourceEvidenceRefs:evidenceRefs,policy:validated.content.rulePolicy});
+        if(!sourceDigest||sourceDigest!==standardDigest)return null;
+        return use(claimed);
+      }
       const evidence=input.independentEvidence.read({workspaceDir,sourceDigest:fact.sourceDigest,principleId:fact.principleId,
         principleVersion:fact.principleVersion,principleDigest:fact.principleDigest,artifactDigest:receipt.private_artifact_digest,
         allowedHosts:hosts,sourceEvidenceRefs:evidenceRefs,generationSessionDigests:generation,caseOccurrenceIds:caseIds});
