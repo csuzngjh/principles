@@ -15,7 +15,7 @@ import type { TaskStoreUpdatePatch } from './task-store.js';
 import type { FailedTaskRecoveryResult } from '../../recovery-sweep-service.js';
 import { PDRuntimeError } from '../../error-categories.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { hydratePITaskRecord, mergePITaskMetadata, createPITaskDiagnosticJson, FAILED_TASK_RECOVERY_RETENTION } from '../../internalization/pitask-metadata.js';
+import { hydratePITaskRecord, mergePITaskMetadata, createPITaskDiagnosticJson, parsePITaskMetadata, FAILED_TASK_RECOVERY_RETENTION } from '../../internalization/pitask-metadata.js';
 
 /** TaskRecord.diagnosticJson is optional — normalize to the store's null contract. */
 export function readRawDiagnosticJson(task: TaskRecord): string | null {
@@ -281,12 +281,30 @@ export function isSingleDiagnosisRecoveryPlan(plan: FailedDiagnosisRecoveryPlan 
     member.status === 'succeeded' || member.status === 'pending');
 }
 
+/**
+ * Owner briefs describe a pending approval, not the principle lifecycle itself.
+ * Only an exact, already-decided approval subject proves this brief is obsolete.
+ * Missing/malformed/other input references are not evidence of a settled approval.
+ */
+export function isDecidedOwnerBriefInConnection(connection: SqliteConnection, taskId: string): boolean {
+  const row: unknown = connection.getDb().prepare(`
+    SELECT t.input_ref, t.diagnostic_json
+    FROM tasks t JOIN approvals a ON a.approval_id = t.input_ref
+    WHERE t.task_id = ? AND t.task_kind = 'owner_brief'
+      AND a.status IN ('approved', 'rejected', 'cancelled')
+  `).get(taskId);
+  if (!Value.Check(Type.Object({ input_ref: Type.String(), diagnostic_json: Type.String() }), row)) return false;
+  const refs = parsePITaskMetadata(row.diagnostic_json)?.inputArtifactRefs;
+  return refs?.length === 1 && refs[0]?.artifactType === 'approval_subject' && refs[0].ref === row.input_ref;
+}
+
 /** Caller is already in the write transaction, so the same family qualification
  * cannot be invalidated by insertion of another stage before the CAS. */
 export function isSingleRecoveryScopeInConnection(connection: SqliteConnection, taskId: string): boolean {
   const row = connection.getDb().prepare('SELECT task_kind FROM tasks WHERE task_id = ?').get(taskId);
   if (!Value.Check(Type.Object({ task_kind: Type.String() }), row)) return false;
   if (['diag_rootcause', 'diag_distiller', 'diag_router'].includes(row.task_kind)) return false;
+  if (row.task_kind === 'owner_brief') return !isDecidedOwnerBriefInConnection(connection, taskId);
   if (row.task_kind !== 'diagnostician') return true;
   try {
     const plan = readDiagnosisRecoveryPlan(connection, taskId);

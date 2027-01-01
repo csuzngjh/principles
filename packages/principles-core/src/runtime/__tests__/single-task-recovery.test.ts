@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createRuntimeStateHandle,
+  createRecoverySweepService,
   createPITaskDiagnosticJson,
   inspectFailedTaskRecovery,
   recoverFailedTask,
@@ -662,5 +663,68 @@ describe('P1-04 — CAS covers every field the recovery decision depends on', ()
     } finally {
       await handle.close();
     }
+  });
+});
+
+
+describe('owner brief recovery for a completed approval', () => {
+  async function seedBrief(handle: Awaited<ReturnType<typeof createRuntimeStateHandle>>, id: string, approvalStatus: string) {
+    const db = handle.stateManager.connection.getDb();
+    db.prepare("INSERT INTO approvals (approval_id, artifact_id, channel, risk_level, status, requested_at) VALUES (?, 'art', 'prompt', 'low', ?, ?)").run(id, approvalStatus, new Date().toISOString());
+    return await seed(handle, failedArtificer({
+      taskId: 'owner-brief-' + id, taskKind: 'owner_brief', inputRef: id, attemptCount: 1, maxAttempts: 1, lastError: 'input_invalid',
+      diagnosticJson: createPITaskDiagnosticJson({channel: 'prompt', dependencyTaskIds: [], timeoutMs: 300000, inputArtifactRefs: [{ artifactType: 'approval_subject', ref: id }], outputArtifactRefs: []}),
+    }));
+  }
+
+  it.each(['approved', 'rejected', 'cancelled'])('does not recover a brief for a %s approval', async (status) => {
+    const ws = makeWorkspace();
+    const handle = await createRuntimeStateHandle({ workspaceDir: ws, readonly: false });
+    try {
+      const task = await seedBrief(handle, 'decided-subject', status);
+      const { service, close } = await createRecoverySweepService({ workspaceDir: ws, operator: 'console' });
+      try {
+        // This is the very same preview used by the Console POST route.
+        const inspection = await service.inspectFailedTaskRecovery(task.taskId);
+        expect(inspection).toMatchObject({eligible: false, reasonCode: 'approval_already_decided'});
+        await expect(service.inspectFailedRecoveryPlan(task.taskId)).rejects.toThrow('already decided');
+        expect(await service.detectFailedTasks()).toEqual([]);
+        expect(await recoverFailedTask(handle.stateManager, task.taskId, true)).toBeNull();
+        expect(await recoverSingleFailedTask(handle.stateManager, task.taskId, {resetBudget:true})).toMatchObject({status:'conflict'});
+        expect(await service.recoverFailedTaskGroup(task.taskId,{force:true,authorizedFailedTaskIds:[task.taskId]})).toEqual([]);
+        expect(await handle.stateManager.getTask(task.taskId)).toEqual(task);
+      } finally { await close(); }
+    } finally { await handle.close(); }
+  });
+
+  it('preserves pending briefs, unproven approval linkage, and unrelated input_invalid recovery', async () => {
+    const handle = await createRuntimeStateHandle({ workspaceDir: makeWorkspace(), readonly: false });
+    try {
+      const pending = await seedBrief(handle, 'pending-subject', 'pending');
+      const mismatch = await seedBrief(handle, 'wrong-subject', 'approved');
+      await handle.stateManager.updateTaskDiagnosticJson(mismatch.taskId, createPITaskDiagnosticJson({channel:'prompt',dependencyTaskIds:[],timeoutMs:300000,inputArtifactRefs:[{artifactType:'approval_subject',ref:'pending-subject'}],outputArtifactRefs:[]}));
+      const unrelated = await seed(handle, failedArtificer({taskId:'unrelated',inputRef:'wrong-subject',lastError:'input_invalid'}));
+      for (const task of [pending,mismatch,unrelated]) {
+        expect(await inspectFailedTaskRecovery(handle.stateManager,task.taskId)).toMatchObject({eligible:true,reasonCode:'eligible_budget_reset_required'});
+        expect(await recoverFailedTask(handle.stateManager,task.taskId,true)).toMatchObject({newStatus:'pending'});
+      }
+    } finally { await handle.close(); }
+  });
+
+  it('rechecks current approval inside the CAS when approval changes after preview', async () => {
+    const ws = makeWorkspace();
+    const handle = await createRuntimeStateHandle({workspaceDir:ws,readonly:false});
+    try {
+      const task = await seedBrief(handle,'concurrent-subject','pending');
+      const {service,close} = await createRecoverySweepService({workspaceDir:ws,operator:'console'});
+      try {
+        const plan = await service.inspectFailedRecoveryPlan(task.taskId);
+        expect(plan?.members).toEqual([{taskId:task.taskId,status:'failed',attemptCount:1,maxAttempts:1}]);
+        // Independent SQLite connection settles the approval after preview.
+        handle.stateManager.connection.getDb().prepare("UPDATE approvals SET status='approved' WHERE approval_id=?").run('concurrent-subject');
+        expect(await service.recoverFailedTaskGroup(task.taskId,{force:true,authorizedFailedTaskIds:[task.taskId],expectedSnapshot:plan?.snapshot})).toEqual([]);
+        expect(await handle.stateManager.getTask(task.taskId)).toEqual(task);
+      } finally { await close(); }
+    } finally { await handle.close(); }
   });
 });
