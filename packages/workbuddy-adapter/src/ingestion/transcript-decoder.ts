@@ -286,13 +286,15 @@ function nativeTriggerKeyOf(context: DecodeContext, record: Record<string, unkno
   }
   const sessionId = values.get('codebuddy.session_id');
   const generationId = values.get('codebuddy.conversation_request_id');
-  if (sessionId === undefined || generationId === undefined) {
+  if (sessionId === undefined || generationId === undefined || generationId.length === 0) {
     warnAggregated(context, 'wb_native_trigger_unproven');
     return null;
   }
   // Lineage consistency (rc-6): the trigger session must be THIS rollout, and
   // the two host spellings of the request id must agree.
-  if (sessionId.toLowerCase() !== context.sessionIdentity) {
+  const recordSessionId = nonEmptyString(own(record, 'sessionId'));
+  if (sessionId.toLowerCase() !== context.sessionIdentity
+    || (recordSessionId !== null && recordSessionId.toLowerCase() !== context.sessionIdentity)) {
     warnAggregated(context, 'wb_native_trigger_session_mismatch');
     return null;
   }
