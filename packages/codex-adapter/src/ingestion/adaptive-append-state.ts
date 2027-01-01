@@ -530,8 +530,9 @@ export function clearAdaptiveAppendTurn(input: {workspaceDir: string; sessionId:
   }
   for (const name of entries) {
     if (!name.startsWith(PREFIX) || !name.includes(keys)) continue;
-    // The ended marker outlives the turn's state: a late selector reads it.
-    if (name.startsWith(`${PREFIX}ended_`)) continue;
+    // Ended and one-shot terminal-report markers survive cleanup until
+    // the existing TTL sweep, including replayed callbacks and Stop.
+    if (name.startsWith(`${PREFIX}ended_`) || name.startsWith(`${PREFIX}reported_`)) continue;
     unlinkQuietly(path.join(dir, name));
   }
 }

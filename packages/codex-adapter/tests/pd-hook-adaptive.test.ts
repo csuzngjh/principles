@@ -125,7 +125,10 @@ async function fixture(options: FixtureOptions): Promise<string> {
     ...(options.replaceableActivationIds ? {replaceableActivationIds: [...options.replaceableActivationIds]} : {}),
   };
   config.promptBudget = { hosts: { codex: Math.max(1024, Math.round(options.budgetChars * CHARS_PER_TOKEN)) } };
-  if (options.sessionSelection !== undefined) config.sessionSelection = options.sessionSelection;
+  // These fixtures compare the unchanged Native pack with the separate
+  // Adaptive gap contribution. Isolate that contract from the independently
+  // default-on session scorer; tests of the latter explicitly keep its config.
+  config.sessionSelection = options.sessionSelection ?? {enabled: false};
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
   return root;
 }
@@ -305,7 +308,7 @@ function readInjectedEventData(root: string): Array<Record<string, unknown>> {
 }
 
 describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
-  it('Adaptive OFF (the default) leaves Native byte-identical with zero model requests', async () => {
+  it('With the separate session scorer disabled, Adaptive OFF leaves Native byte-identical with zero model requests', async () => {
     const budgetChars = await nativeMissesDelivery();
     const defaultRoot = await fixture({ label: 'off-default', adaptive: false, budgetChars });
     const explicitRoot = await fixture({ label: 'off-explicit', adaptive: false, budgetChars });
@@ -317,6 +320,26 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
     // Byte-identical: the default config and an explicitly disabled flag are the same path.
     expect(JSON.stringify(explicit)).toBe(JSON.stringify(baseline));
     expect(baseline.stderr.join('')).not.toContain('adaptive_selection');
+  });
+
+  it('uses the default shared symbolic selector for small-corpus actionable Codex turns, with no remote gap', async () => {
+    const root = await fixture({label:'native-default-symbolic', adaptive:false, budgetChars:4000,
+      order:['SCOPE','DELIVERY','TESTS'], sessionSelection:getDefaultPdConfig().sessionSelection});
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', {status:503}));
+    const submit = (turn_id: string, prompt: string) => processHookInvocation(
+      input(root,{turn_id,prompt}),envFor(root),root,{fetchImpl});
+    const uncertain = await submit('t-unknown','verify');
+    expect(additionalContext(uncertain)).toContain(TEXT.SCOPE);
+    expect(additionalContext(uncertain)).toContain(TEXT.TESTS);
+    const unrelated = await submit('t-unrelated','给紫色主题起一个新名字');
+    for (const statement of [TEXT.SCOPE,TEXT.DELIVERY,TEXT.TESTS]) expect(additionalContext(unrelated)).not.toContain(statement);
+    const related = await submit('t-related',TEXT.TESTS);
+    expect(additionalContext(related)).toContain(TEXT.TESTS);
+    expect(additionalContext(related)).not.toContain(TEXT.SCOPE);
+    const continuation = await submit('t-continue','继续');
+    expect(additionalContext(continuation)).toContain(TEXT.TESTS);
+    expect(additionalContext(continuation)).not.toContain(TEXT.SCOPE);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each(['ok', 'rate_limited', 'timeout'] as const)('sends the real admitted input only to the explicitly selected machine service (%s)', async outcome => {

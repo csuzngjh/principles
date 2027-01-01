@@ -49,7 +49,6 @@ import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from 
 import { buildActiveIntentPrompt, type ActiveIntentPromptResult } from './intent-doc-reader.js';
 import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
-import { isShortContinuation } from './session-async-principle-selection.js';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
@@ -447,6 +446,8 @@ export function createProductionHostRuntime(
      */
     roundKeyProvider?: (event: HostEvent) => number | undefined | Promise<number | undefined>;
     adaptiveGapProvider?: AdaptivePriorityProvider;
+    /** The adapter has an authorized, ready deferred Native-gap delivery path. */
+    deferredAdaptiveGap?: true;
     /** Optional, already-scoped single prompt target from the host adapter. Errors fail closed to Native. */
     adaptivePriorityProvider?: (event: HostEvent) => {
       artifactId: string;
@@ -596,17 +597,14 @@ export function createProductionHostRuntime(
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
       // OpenClaw always wires a gap callback, even when no service is ready. Use
       // the factory's own resolution (including the single free catalog default).
-      const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined
+      const hasActiveAdaptiveGap = options.deferredAdaptiveGap === true || (options.adaptiveGapProvider !== undefined
         && (options.hostKind !== 'openclaw' || (loadedPromptConfig.ok
           && loadedPromptConfig.effective.config.features['host.openclaw.adaptive_activation']?.enabled === true
           && (event.context.preparedContextLocalGap === true
-            || resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok)));
+            || resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok))));
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,
-        options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider && !options.adaptiveGapProvider
-          && typeof event.context.promptContent === 'string'
-          && !isShortContinuation(event.context.promptContent),
       );
       const preliminarySessionSelection = options.sessionSelection ?? configSessionSelection;
       const isExplicitLocalScorerBackend =
@@ -657,6 +655,7 @@ export function createProductionHostRuntime(
       }
       const prompt = await buildActivePrinciplePromptContext({
         workspaceDir: event.context.workspaceDir,
+        ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
         ...(roundKey !== undefined ? { roundKey } : {}),
         ...(options.adaptiveGapProvider ? {
           async selectNativeGap(candidates, gapOptions) {
