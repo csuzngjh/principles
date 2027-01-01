@@ -15,6 +15,7 @@
  *   - A/B project isolation on one governance workspace (P06);
  *   - degraded config never masquerades as healthy and never writes elsewhere.
  */
+import { intentParityCases } from '../../../tests/helpers/intent-parity-fixture.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -372,14 +373,14 @@ describe('three MVP paths through the real production runtime', () => {
     expect(environmentRows).toHaveLength(0);
   });
 
-  it('delivery evidence lands durably through the frozen workbuddy source kind (schema CHECK migrated for the third host)', async () => {
+  it.each(intentParityCases)('delivery evidence lands durably through the frozen workbuddy source kind (schema CHECK migrated for the third host) ($label)', async ({ parityBlock, parityDigest, parityIntent, paritySections }) => {
     // The shared evidence schema now accepts workbuddy host rows (the
     // pre-workbuddy CHECK was migrated in principles-core); this test pins
     // the full success contract: injection + durable evidence rows + the
     // capability declarations for the WorkBuddy host, and NO degradation.
     const { home, governance } = productionHome();
     fs.mkdirSync(path.join(governance,'.principles'),{recursive:true});
-    fs.writeFileSync(path.join(governance,'.principles','INTENT.en.md'),'# INTENT.md\n\n## 3. Non-negotiables\n\nVerify each actual result before claiming success.\n');
+    fs.writeFileSync(path.join(governance,'.principles','INTENT.en.md'),parityIntent);
     await activationArtifact(governance, {
       id: 'art-ev-603', kind: 'principle', principleId: 'P_WB_EV_603',
       content: { principleId: 'P_WB_EV_603', text: 'UNIQUE_WB_EVIDENCE_603' },
@@ -414,9 +415,9 @@ describe('three MVP paths through the real production runtime', () => {
       .flatMap((file) => fs.readFileSync(path.join(logsDir, file), 'utf8').split('\n').filter(Boolean))
       .filter((line) => line.includes('"runtime_v2_prompt_activations_injected"'));
     expect(injectedLines.length).toBeGreaterThan(0);
-    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('Verify each actual result before claiming success.');
+    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
     expect(injectedLines.map(line=>JSON.parse(line).data)).toEqual(expect.arrayContaining([expect.objectContaining({
-      hostKind:'workbuddy',runId:'wb-intent-proof',intentDelivery:{lang:'en',blockDigest:expect.any(String),final:true,completeSections:['nonNegotiables']}
+      hostKind:'workbuddy',runId:'wb-intent-proof',intentDelivery:{lang:'en',blockDigest:parityDigest,final:true,completeSections:paritySections}
     })]));
   });
 
