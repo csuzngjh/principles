@@ -1,31 +1,434 @@
 /**
- * Read-only route: GET /api/governance/evidence-disposition
+ * Unified Evidence Disposition & Candidate Reuse Operation Routes
+ * (SPEC-PD-EVIDENCE-RECOVERY-001 FR-07 / FR-08 / Round 2 #8):
  *
- * Exposes the single shared `projectWorkspaceEvidenceDisposition` projection
- * (SPEC-PD-EVIDENCE-RECOVERY-001 FR-07 / FR-08) with optional
- * `?includeRecoveryPreview=true` and `?surface=companion`.
+ *   GET  /api/governance/evidence-disposition
+ *   GET  /api/governance/evidence-disposition/reuse-queue
+ *   POST /api/governance/evidence-disposition/reuse-queue/:candidateId/decide
  *
- * Strictly read-only: zero DB mutations, zero LLM calls.
+ * All read views derive from the single shared `projectWorkspaceEvidenceDisposition`
+ * authority. Mutations reuse the existing core three-phase Owner decision
+ * lifecycle (`buildOwnerDecisionIntent` → `recordOwnerDecision` →
+ * `CandidateIntakeService.intake` → `completeOwnerDecision`) with server-side
+ * Owner identity resolution.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as path from 'node:path';
+import {
+  buildOwnerDecisionIntent,
+  buildReuseProposal,
+  buildReuseShortlist,
+  CandidateIntakeError,
+  CandidateIntakeService,
+  createRuntimeStateHandle,
+  extractIntakeRecommendation,
+  PrincipleTreeLedgerAdapter,
+} from '@principles/core/runtime';
+import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { projectWorkspaceEvidenceDisposition } from '@principles/host-runtime';
-import { sendSuccess, sendError, sendMethodNotAllowed, errorMessage } from '../utils/response.js';
+import {
+  sendSuccess,
+  sendError,
+  sendMethodNotAllowed,
+  sendBadRequest,
+  errorMessage,
+} from '../utils/response.js';
+import { readBody } from '../utils/request.js';
 import { READ_BUSY_TIMEOUT_MS } from '../read-busy-timeout.js';
 
 export interface EvidenceDispositionRouteContext {
   readonly workspaceDir: string;
+  readonly subPath?: string;
+  readonly ownerIdentity?: { readonly ownerId: string; readonly credentialId: string } | null;
 }
 
-export function handleEvidenceDispositionRoute(
+export interface CandidateReuseMatchView {
+  readonly principleId: string;
+  readonly text: string;
+  readonly status: string;
+  readonly score: number;
+  readonly reasons: readonly string[];
+}
+
+export interface CandidateReuseQueueItem {
+  readonly candidateId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly createdAt: string;
+  readonly deferredAt: string | null;
+  readonly recommendedAction: 'reuse' | 'create';
+  readonly recommendationRationale: string;
+  readonly matches: readonly CandidateReuseMatchView[];
+  readonly impacts: {
+    readonly reuse: string;
+    readonly create: string;
+    readonly defer: string;
+  };
+}
+
+const MAX_REUSE_QUEUE_ITEMS = 50;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readDeferredAt(admissionJson: string | null): string | null {
+  if (!admissionJson) return null;
+  try {
+    const parsed: unknown = JSON.parse(admissionJson);
+    if (!isRecord(parsed)) return null;
+    const { processing } = parsed;
+    if (!isRecord(processing)) return null;
+    return typeof processing.deferredAt === 'string' && processing.deferredAt.length > 0
+      ? processing.deferredAt
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleReuseQueueList(
+  res: ServerResponse,
+  workspaceDir: string,
+): Promise<void> {
+  const report = projectWorkspaceEvidenceDisposition({
+    workspaceDir,
+    includeRecoveryPreview: false,
+    busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
+  });
+  const reuseSubjects = report.items
+    .filter((item) => item.disposition === 'requires_owner' && item.reasonCode === 'reuse_pending_owner')
+    .map((item) => item.subject.startsWith('candidate/') ? item.subject.slice('candidate/'.length) : '')
+    .filter((id) => id.length > 0)
+    .slice(0, MAX_REUSE_QUEUE_ITEMS);
+
+  if (reuseSubjects.length === 0) {
+    sendSuccess(res, {
+      checkedAt: report.checkedAt,
+      items: [],
+      summary: report.summary,
+    });
+    return;
+  }
+
+  const handle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+  try {
+    const stateDir = path.join(workspaceDir, '.state');
+    const ledger = loadLedger(stateDir);
+    const db = handle.stateManager.connection.getDb();
+    const items: CandidateReuseQueueItem[] = [];
+
+    for (const candidateId of reuseSubjects) {
+      const candidate = await handle.stateManager.getCandidate(candidateId);
+      if (!candidate || candidate.status !== 'pending') continue;
+      const rawRow = db
+        .prepare('SELECT admission_json FROM principle_candidates WHERE candidate_id = ?')
+        .get(candidateId) as { admission_json: string | null } | undefined;
+      const deferredAt = readDeferredAt(rawRow?.admission_json ?? null);
+
+      const matches: CandidateReuseMatchView[] = [];
+      let recommendedAction: 'reuse' | 'create' = 'create';
+      let recommendationRationale = '暂无高匹配已有原则，建议新建为独立原则以便后续独立评估与生效。';
+
+      try {
+        const artifact = await handle.stateManager.getArtifact(candidate.artifactId);
+        const extracted = artifact ? extractIntakeRecommendation(candidate, artifact) : null;
+        const recText = extracted?.ok && extracted.recommendation.text
+          ? extracted.recommendation.text
+          : candidate.description || candidate.title;
+        const recTrigger = extracted?.ok ? (extracted.recommendation.triggerPattern ?? '') : '';
+        const recAction = extracted?.ok ? (extracted.recommendation.action ?? '') : '';
+        const shortlist = buildReuseShortlist(
+          { text: recText, triggerPattern: recTrigger, action: recAction },
+          stateDir,
+          { recommendationKind: candidate.rawRecommendationKind },
+        );
+        const proposal = buildReuseProposal(candidateId, shortlist);
+        for (const entry of proposal.candidates) {
+          const principle = ledger.tree.principles[entry.principleId];
+          matches.push({
+            principleId: entry.principleId,
+            text: principle?.text ?? entry.principleId,
+            status: principle?.status ?? 'active',
+            score: entry.score,
+            reasons: [...entry.reasons],
+          });
+        }
+        const [top] = matches;
+        if (top) {
+          recommendedAction = 'reuse';
+          recommendationRationale = top.reasons.length > 0
+            ? `与已有原则高度相关（匹配度 ${Math.round(top.score * 100)}%）：${top.reasons.slice(0, 2).join('；')}。建议直接复用以避免重复原则。`
+            : `系统检测到与已有原则存在重合（匹配度 ${Math.round(top.score * 100)}%），建议复用以持续强化同一原则。`;
+        }
+      } catch {
+        // Keep honest fallback rationale when proposal review cannot compute matches.
+      }
+
+      items.push({
+        candidateId,
+        title: candidate.title,
+        description: candidate.description,
+        createdAt: candidate.createdAt,
+        deferredAt,
+        recommendedAction,
+        recommendationRationale,
+        matches,
+        impacts: {
+          reuse: '将本次经验合并到所选已有原则，不新增条目，累积已有原则的行为证据。',
+          create: '创建为一条独立的新原则，进入后续审阅与生效流程，不影响现有原则。',
+          defer: '暂时搁置本次决定，保留候选记录不创建也不合并，可稍后随时回来处理。',
+        },
+      });
+    }
+
+    sendSuccess(res, {
+      checkedAt: report.checkedAt,
+      items,
+      summary: report.summary,
+    });
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+async function handleReuseQueueDecide(
   req: IncomingMessage,
   res: ServerResponse,
-  ctx: EvidenceDispositionRouteContext,
-): void {
-  if (req.method !== 'GET') {
+  target: { ctx: EvidenceDispositionRouteContext; candidateId: string },
+): Promise<void> {
+  const { ctx, candidateId } = target;
+  if (req.method !== 'POST') {
     sendMethodNotAllowed(res);
     return;
   }
+  const rawBody = await readBody(req);
+  let parsed: unknown;
   try {
+    parsed = rawBody.trim().length > 0 ? JSON.parse(rawBody) : {};
+  } catch {
+    sendBadRequest(res, 'Request body must be valid JSON.');
+    return;
+  }
+  if (!isRecord(parsed)) {
+    sendBadRequest(res, 'Request body must be a JSON object.');
+    return;
+  }
+  const { action } = parsed;
+  if (action !== 'reuse' && action !== 'create' && action !== 'defer') {
+    sendBadRequest(res, 'action must be one of: reuse, create, defer.');
+    return;
+  }
+  const selectedPrincipleId = typeof parsed.selectedPrincipleId === 'string' && parsed.selectedPrincipleId.trim().length > 0
+    ? parsed.selectedPrincipleId.trim()
+    : undefined;
+  const reason = typeof parsed.reason === 'string' && parsed.reason.trim().length > 0
+    ? parsed.reason.trim().slice(0, 400)
+    : action === 'reuse'
+      ? 'Owner chose to reuse existing principle via Console.'
+      : action === 'create'
+        ? 'Owner chose to create new principle via Console.'
+        : 'Owner deferred decision via Console.';
+
+  if (action === 'reuse' && !selectedPrincipleId) {
+    sendBadRequest(res, 'selectedPrincipleId is required when action is reuse.');
+    return;
+  }
+
+  const handle = await createRuntimeStateHandle({ workspaceDir: ctx.workspaceDir, readonly: false, bootstrapIfMissing: false });
+  try {
+    const candidate = await handle.stateManager.getCandidate(candidateId);
+    if (!candidate) {
+      sendError(res, 404, 'candidate_not_found', 'Candidate not found.');
+      return;
+    }
+
+    if (action === 'defer') {
+      const db = handle.stateManager.connection.getDb();
+      const row = db
+        .prepare('SELECT admission_json FROM principle_candidates WHERE candidate_id = ?')
+        .get(candidateId) as { admission_json: string | null } | undefined;
+      if (!row?.admission_json) {
+        sendError(res, 409, 'admission_missing', 'Candidate has no admission document to defer.');
+        return;
+      }
+      let doc: unknown;
+      try { doc = JSON.parse(row.admission_json); } catch {
+        sendError(res, 409, 'admission_corrupt', 'Candidate admission document is unreadable.');
+        return;
+      }
+      if (!isRecord(doc) || !isRecord(doc.processing)) {
+        sendError(res, 409, 'admission_corrupt', 'Candidate admission processing state is missing.');
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const nextDoc = {
+        ...doc,
+        processing: {
+          ...doc.processing,
+          deferredAt: nowIso,
+          deferredReason: reason,
+        },
+      };
+      const updated = db
+        .prepare('UPDATE principle_candidates SET admission_json = ? WHERE candidate_id = ? AND admission_json = ?')
+        .run(JSON.stringify(nextDoc), candidateId, row.admission_json);
+      if (updated.changes !== 1) {
+        sendError(res, 409, 'concurrent_modification', 'Candidate state changed concurrently; refresh and retry.');
+        return;
+      }
+      sendSuccess(res, {
+        status: 'deferred',
+        candidateId,
+        deferredAt: nowIso,
+        nextAction: '已暂缓处理，原候选记录保持不变。',
+      });
+      return;
+    }
+
+    if (!ctx.ownerIdentity) {
+      sendError(res, 409, 'owner_identity_missing', 'Owner identity must be configured before confirming reuse or create decisions.', {
+        nextAction: 'Open Console Settings to register your local Owner identity, then retry.',
+      });
+      return;
+    }
+
+    const stateDir = path.join(ctx.workspaceDir, '.state');
+    const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    const intent = buildOwnerDecisionIntent({
+      candidateId,
+      decision: action,
+      ...(action === 'reuse' ? { selectedPrincipleId } : {}),
+      ownerId: ctx.ownerIdentity.ownerId,
+      identitySource: 'console_owner_session',
+      reason,
+    });
+    const recorded = await handle.stateManager.recordOwnerDecision(candidateId, intent);
+    if (recorded.status === 'refused') {
+      sendError(res, 409, 'owner_decision_refused', `Owner decision could not be recorded: ${recorded.reason}`);
+      return;
+    }
+
+    const service = new CandidateIntakeService({
+      stateManager: handle.stateManager,
+      ledgerAdapter,
+      reuseStateDir: stateDir,
+    });
+    let painIdHint: string | undefined;
+    const sourceTask = await handle.stateManager.getTask(candidate.taskId);
+    if (sourceTask) {
+      if (typeof sourceTask.diagnosticJson === 'string' && sourceTask.diagnosticJson.trim().length > 0) {
+        try {
+          const diag: unknown = JSON.parse(sourceTask.diagnosticJson);
+          if (isRecord(diag) && typeof diag.sourcePainId === 'string' && diag.sourcePainId.trim().length > 0) {
+            painIdHint = diag.sourcePainId.trim();
+          }
+        } catch {
+          // fall back to inputRef below
+        }
+      }
+      if (!painIdHint && typeof sourceTask.inputRef === 'string' && sourceTask.inputRef.trim().length > 0) {
+        painIdHint = sourceTask.inputRef.trim();
+      }
+    }
+    let intakeResult;
+    try {
+      intakeResult = await service.intake(candidateId, {
+        ownerDecision: { decisionId: recorded.decision.decisionId },
+        ...(painIdHint ? { painIdHint } : {}),
+      });
+    } catch (err: unknown) {
+      if (err instanceof CandidateIntakeError) {
+        sendError(res, 409, 'candidate_intake_refused', err.message);
+        return;
+      }
+      throw err;
+    }
+
+    const resultingPrincipleId =
+      intakeResult.outcome === 'refused' && intakeResult.reason === 'reuse_selected'
+        ? (intakeResult.selectedPrincipleId ?? selectedPrincipleId)
+        : intakeResult.outcome === 'ledger_entry'
+          ? intakeResult.entry.id
+          : undefined;
+
+    if (!resultingPrincipleId) {
+      sendError(res, 409, 'candidate_intake_incomplete', `Candidate intake returned ${intakeResult.outcome}; decision remains pending for retry.`);
+      return;
+    }
+
+    const completed = await handle.stateManager.completeOwnerDecision(
+      candidateId,
+      recorded.decision.decisionId,
+      {
+        resultingPrincipleId,
+        queueCreateTail: action === 'create',
+      },
+    );
+    if (completed.status === 'refused') {
+      sendError(res, 409, 'owner_decision_completion_refused', completed.reason);
+      return;
+    }
+    if (action === 'reuse' || action === 'create') {
+      handle.stateManager.connection
+        .getDb()
+        .prepare("UPDATE principle_candidates SET status = 'consumed', consumed_at = COALESCE(consumed_at, ?) WHERE candidate_id = ? AND status = 'pending'")
+        .run(new Date().toISOString(), candidateId);
+    }
+
+    sendSuccess(res, {
+      status: action === 'reuse' ? 'reused' : 'created',
+      candidateId,
+      decisionId: recorded.decision.decisionId,
+      principleId: resultingPrincipleId,
+      nextAction: action === 'reuse'
+        ? '已合并到所选原则，后续将持续累积该原则的行为证据。'
+        : '已创建为新原则，系统将继续推进后续审阅与生效流程。',
+    });
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+export async function handleEvidenceDispositionRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: EvidenceDispositionRouteContext,
+): Promise<void> {
+  try {
+    const subPath = ctx.subPath ?? '';
+    if (subPath === '/reuse-queue') {
+      if (req.method !== 'GET') {
+        sendMethodNotAllowed(res);
+        return;
+      }
+      await handleReuseQueueList(res, ctx.workspaceDir);
+      return;
+    }
+    const decideMatch = /^\/reuse-queue\/([^/]+)\/decide$/.exec(subPath);
+    if (decideMatch) {
+      let candidateId: string;
+      try {
+        candidateId = decodeURIComponent(decideMatch[1] ?? '');
+      } catch {
+        sendBadRequest(res, 'Invalid candidate ID encoding.');
+        return;
+      }
+      if (!candidateId) {
+        sendBadRequest(res, 'Candidate ID is required.');
+        return;
+      }
+      await handleReuseQueueDecide(req, res, { ctx, candidateId });
+      return;
+    }
+    if (subPath !== '') {
+      sendError(res, 404, 'not_found', 'Evidence disposition route not found.');
+      return;
+    }
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res);
+      return;
+    }
     const urlStr = req.url ?? '/';
     const qIdx = urlStr.indexOf('?');
     const params = qIdx >= 0 ? new URLSearchParams(urlStr.slice(qIdx + 1)) : new URLSearchParams();

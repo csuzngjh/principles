@@ -171,24 +171,56 @@ function readFrozenSession(db:Database.Database,host:GovernanceHostKind,toolCall
   return typeof sessionId==='string'&&sessionId.length>0&&typeof projectDir==='string'&&projectDir.length>0?{sessionId,projectDir}:null;
 }
 
-/** Ordinary product evidence is the exact native source, not a pilot case or a guessed ID. */
-function readUniqueNativeSource(workspaceDir:string,host:GovernanceHostKind,id:number):PolicyReplayTrajectoryRow|null{
-  const [row]=readPolicyReplayTrajectoryRows(workspaceDir,{hostKinds:[host],toolCallId:id}).rows;
-  if(!row||!row.toolUseId||!row.projectDir||!row.sessionId||row.sessionId==='openclaw:session-unavailable'||!canonicalInstant(row.createdAt))return null;
-  const db=openWorkspaceTrajectoryDatabase(workspaceDir,{readonly:true,busyTimeoutMs:100});
-  try{
-    const copies=db.prepare('SELECT count(*) FROM tool_calls WHERE host_kind=? AND session_id=? AND tool_use_id=?')
-      .pluck().get(host,row.sessionId,row.toolUseId);
-    if(copies!==1)return null;
-    // If the producer has a native opportunity, never ignore an observed conflict.
-    // Missing forward observations are not invented; the ordinary source replay
-    // uses the native tool row, not an independently proven Pre/Post interval.
-    const conflicts=db.prepare(`SELECT count(*) FROM observation_opportunities
+function classifySqliteFailure(err: unknown): 'schema_table_missing' | 'storage_busy' | 'storage_unreadable' {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/no such table|no such column/i.test(msg)) return 'schema_table_missing';
+  if (/SQLITE_BUSY|database is locked/i.test(msg)) return 'storage_busy';
+  return 'storage_unreadable';
+}
+
+type NativeSourceInspection =
+  | { readonly ok: true; readonly row: PolicyReplayTrajectoryRow }
+  | { readonly ok: false; readonly reason: 'schema_table_missing' | 'storage_busy' | 'storage_unreadable' | 'native_row_missing' | 'native_identity_ambiguous'; readonly detail?: string };
+
+function inspectUniqueNativeSource(workspaceDir: string, host: GovernanceHostKind, id: number): NativeSourceInspection {
+  let rows: readonly PolicyReplayTrajectoryRow[];
+  try {
+    ({ rows } = readPolicyReplayTrajectoryRows(workspaceDir, { hostKinds: [host], toolCallId: id }));
+  } catch (err) {
+    return { ok: false, reason: classifySqliteFailure(err), detail: err instanceof Error ? err.message : String(err) };
+  }
+  const [row] = rows;
+  if (!row) return { ok: false, reason: 'native_row_missing', detail: `${host}:${id}` };
+  if (!row.toolUseId || !row.projectDir || !row.sessionId || row.sessionId === 'openclaw:session-unavailable' || !canonicalInstant(row.createdAt)) {
+    return { ok: false, reason: 'native_identity_ambiguous', detail: `${host}:${id}:incomplete_native_fields` };
+  }
+  let db: Database.Database | undefined;
+  try {
+    db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
+    const copies = db.prepare('SELECT count(*) FROM tool_calls WHERE host_kind=? AND session_id=? AND tool_use_id=?')
+      .pluck().get(host, row.sessionId, row.toolUseId);
+    if (copies !== 1) {
+      return { ok: false, reason: 'native_identity_ambiguous', detail: `${host}:${id}:duplicate_tool_use_id` };
+    }
+    const conflicts = db.prepare(`SELECT count(*) FROM observation_opportunities
       WHERE host_kind=? AND host_session_id=? AND native_tool_call_id=?
         AND (conflict_count<>0 OR invalid_reason IS NOT NULL OR correlation_status IN ('ambiguous','evidence_withdrawn'))`)
-      .pluck().get(host,row.sessionId,row.toolUseId);
-    return conflicts===0?row:null;
-  }finally{db.close();}
+      .pluck().get(host, row.sessionId, row.toolUseId);
+    if (conflicts !== 0) {
+      return { ok: false, reason: 'native_identity_ambiguous', detail: `${host}:${id}:opportunity_conflict` };
+    }
+    return { ok: true, row };
+  } catch (err) {
+    return { ok: false, reason: classifySqliteFailure(err), detail: err instanceof Error ? err.message : String(err) };
+  } finally {
+    try { db?.close(); } catch { /* best-effort */ }
+  }
+}
+
+/** Ordinary product evidence is the exact native source, not a pilot case or a guessed ID. */
+function readUniqueNativeSource(workspaceDir:string,host:GovernanceHostKind,id:number):PolicyReplayTrajectoryRow|null{
+  const inspected = inspectUniqueNativeSource(workspaceDir, host, id);
+  return inspected.ok ? inspected.row : null;
 }
 
 const allSourceFacts=new Set(Object.values(FACT_CATALOG).map(fact=>fact.id));
@@ -227,13 +259,18 @@ function caseRowId(ref:string):number|null{
 }
 
 export type SourceRuleQualityBlockReason =
+  | 'schema_table_missing'
+  | 'storage_busy'
+  | 'storage_unreadable'
   | 'native_scope_missing'
+  | 'native_host_ambiguous'
+  | 'native_tool_call_not_unique'
+  | 'native_row_missing'
+  | 'native_identity_ambiguous'
   | 'source_material_unauthorized'
   | 'scope_conflict'
   | 'forward_authorization_unavailable'
-  | 'independent_boundary_missing'
-  | 'native_row_missing'
-  | 'storage_busy_or_unreadable';
+  | 'independent_boundary_missing';
 
 export type SourceRuleDraftQualityAssessment =
   | { readonly ok: true; readonly quality: NonNullable<ReturnType<Advance['qualify']>> }
@@ -247,8 +284,13 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
   const authorization=createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   const assessDraftQuality=(fact:SourceRuleAssociationFact):SourceRuleDraftQualityAssessment=>{
     try{
-      const {nativeSource,reference}=sourceRuleWorkerRuntime.readObservationBoundary(connection,fact,fact);
-      if(!nativeSource)return{ok:false,reason:'native_scope_missing'};
+      const {nativeSource,nativeScopeInspection,reference}=sourceRuleWorkerRuntime.readObservationBoundary(connection,fact,fact);
+      if(!nativeSource){
+        const scopeReason = nativeScopeInspection && !nativeScopeInspection.ok
+          ? nativeScopeInspection.reason
+          : 'native_scope_missing';
+        return { ok: false, reason: scopeReason };
+      }
       if(!authorization.isHostSourceMaterialAuthorized(nativeSource.host).authorized){
         return{ok:false,reason:'source_material_unauthorized',detail:nativeSource.host};
       }
@@ -268,12 +310,13 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
       if(ordinary.mode!=='local_owner_default'){
         return{ok:false,reason:'forward_authorization_unavailable',detail:ordinary.mode};
       }
-      if(readUniqueNativeSource(workspaceDir,host,toolCallId)===null){
-        return{ok:false,reason:'native_row_missing',detail:`${host}:${toolCallId}`};
+      const nativeCheck = inspectUniqueNativeSource(workspaceDir, host, toolCallId);
+      if(!nativeCheck.ok){
+        return{ok:false,reason:nativeCheck.reason,...(nativeCheck.detail!==undefined?{detail:nativeCheck.detail}:{})};
       }
       return{ok:true,quality:'standard_replay'};
     }catch(err){
-      return{ok:false,reason:'storage_busy_or_unreadable',detail:err instanceof Error?err.message:String(err)};
+      return{ok:false,reason:classifySqliteFailure(err),detail:err instanceof Error?err.message:String(err)};
     }
   };
   return {

@@ -1224,7 +1224,7 @@ export class CandidateIntakeService {
               const refusal = automaticGateRefusal(candidateId, context);
               if (refusal !== null) return refusal;
 
-              const painId = await this.#resolveReusePainId(candidateId, candidate);
+              const painId = await this.#resolveReusePainId(candidateId, candidate, opts.painIdHint);
               let evidence: ReuseEvidenceEntry;
               try {
                 const appended = this.#ledgerAdapter.appendReuseEvidence(decision.selectedPrincipleId, {
@@ -1406,7 +1406,7 @@ export class CandidateIntakeService {
             { candidateId, selectedPrincipleId, reason: 'selected_principle_not_in_proposal' },
           );
         }
-        const painId = await this.#resolveReusePainId(candidateId, candidate);
+        const painId = await this.#resolveReusePainId(candidateId, candidate, opts.painIdHint);
         let evidence: ReuseEvidenceEntry;
         try {
           const appended = this.#ledgerAdapter.appendReuseEvidence(selectedPrincipleId, {

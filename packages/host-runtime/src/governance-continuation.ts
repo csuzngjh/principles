@@ -87,7 +87,15 @@ export function isGovernanceTaskPayload(value: unknown): value is GovernanceTask
     && typeof correctionText === 'string' && correctionText.length > 0
     && own(correctionEvidence, 'ownerConfirmation') === undefined
     && !isOwnerManualCorrectionEvidence(correctionEvidence);
-  if (correctionEvidence !== undefined && !hasOwnerStatement && !isAgentDerivedStatement) return false;
+  // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #3: verified OpenClaw Pain Inbox
+  // confirmation carries the exact user_turn + referenced assistant_turn anchor
+  // (never guessed). Allow it through the task payload validator.
+  const isOpenClawAnchoredCorrection = isRecord(correctionEvidence)
+    && hostKind === 'openclaw'
+    && typeof correctionText === 'string' && correctionText.length > 0
+    && (own(correctionEvidence, 'turnIndex') === undefined || Number.isSafeInteger(own(correctionEvidence, 'turnIndex')))
+    && (own(correctionEvidence, 'referencesAssistantTurnId') === undefined || Number.isSafeInteger(own(correctionEvidence, 'referencesAssistantTurnId')));
+  if (correctionEvidence !== undefined && !hasOwnerStatement && !isAgentDerivedStatement && !isOpenClawAnchoredCorrection) return false;
   const evidence = own(value, 'evidence');
   // An explicit submission — owner-confirmed OR agent-derived (CR-02) — is a
   // first-class input basis, so the evidence array may legitimately be empty

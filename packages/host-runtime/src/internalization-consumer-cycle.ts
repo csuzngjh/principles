@@ -303,10 +303,18 @@ const PENDING_IDENTITY_ROLLOUT_SCOPE = 'pending-identity-prompt-reconcile';
 const PENDING_IDENTITY_ROLLOUT_BATCH = 8;
 
 /**
- * SPEC-PD-EVIDENCE-RECOVERY-001 FR-03 / FR-06 (V06): bounded, zero-LLM
- * reopen for rollout_reviewer tasks parked strictly on missing principle
- * identity (`rollout_dispatch_refused` / `missing` or `prompt_target_principle_missing`).
- * Preserves `completionIntent` so the runner dispatches without replaying LLM calls.
+ * SPEC-PD-EVIDENCE-RECOVERY-001 FR-03 / FR-06 (Round 2 #1): bounded,
+ * cursor-paged, zero-LLM reopen for rollout_reviewer tasks parked strictly on
+ * missing principle identity (`pi_metadata.humanReviewContext.reasonCode ===
+ * 'rollout_dispatch_refused'` with `detail === 'missing'`, or
+ * `prompt_target_principle_missing`).
+ *
+ * - Hydrates via real `hydratePITaskRecord` (reads `pi_metadata.humanReviewContext`).
+ * - Skips active (unexpired) leases; clears expired leases atomically inside CAS.
+ * - Verifies resolved canonical principle is STILL eligible (`candidate`/`probation`/`active`).
+ * - Preserves `completionIntent` so dispatch proceeds with zero LLM replay.
+ * - Advances a durable `SqliteReconciliationCursorStore` cursor across pages so
+ *   unresolved early rows never starve later resolvable rows.
  */
 async function reconcilePendingIdentityRollouts(
   workspaceDir: string,
@@ -316,49 +324,83 @@ async function reconcilePendingIdentityRollouts(
   const { logger, emitEvent, logLabel } = ports;
   let reopened = 0;
   try {
-    const candidates = await stateManager.listTasks({
-      status: 'needs_human_review',
-      taskKind: 'rollout_reviewer',
-      limit: PENDING_IDENTITY_ROLLOUT_BATCH,
-    });
-    if (candidates.length === 0) return 0;
+    const conn = stateManager.connection;
+    const db = conn.getDb();
+    const cursors = new SqliteReconciliationCursorStore(conn);
+    const cursor = cursors.get(PENDING_IDENTITY_ROLLOUT_SCOPE);
+    const rawRows = db.prepare(`
+      SELECT task_id, updated_at
+      FROM tasks
+      WHERE task_kind = 'rollout_reviewer'
+        AND status = 'needs_human_review'
+        AND (updated_at > ? OR (updated_at = ? AND task_id > ?))
+      ORDER BY updated_at ASC, task_id ASC
+      LIMIT ?
+    `).all(
+      cursor?.lastUpdatedAt ?? '',
+      cursor?.lastUpdatedAt ?? '',
+      cursor?.lastTaskId ?? '',
+      PENDING_IDENTITY_ROLLOUT_BATCH,
+    ) as { task_id: string; updated_at: string }[];
+
+    if (rawRows.length === 0) {
+      if (cursor !== null) cursors.clear(PENDING_IDENTITY_ROLLOUT_SCOPE);
+      return 0;
+    }
+
     const ledger = new PrincipleTreeLedgerAdapter({ stateDir: `${workspaceDir}/.state` });
-    if (!ledger.isAvailable()) return 0;
-    for (const task of candidates) {
-      if (task.leaseOwner || task.leaseExpiresAt || !task.diagnosticJson) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(task.diagnosticJson);
-      } catch {
+    const ledgerAvailable = ledger.isAvailable();
+    const nowMs = Date.now();
+
+    for (const row of rawRows) {
+      if (!ledgerAvailable) break;
+      const task = await stateManager.getTask(row.task_id);
+      if (!task || task.status !== 'needs_human_review' || !task.diagnosticJson) continue;
+
+      // Active (unexpired) lease: another worker owns this task right now — skip.
+      const leaseExpiryMs = task.leaseExpiresAt ? Date.parse(task.leaseExpiresAt) : Number.NaN;
+      const hasActiveLease = Boolean(task.leaseOwner) && Number.isFinite(leaseExpiryMs) && leaseExpiryMs > nowMs;
+      if (hasActiveLease) continue;
+
+      const piTask = hydratePITaskRecord(task);
+      if (!piTask) continue;
+
+      const hr = piTask.humanReviewContext;
+      const isIdentityMissing =
+        (hr?.reasonCode === 'rollout_dispatch_refused' && hr.detail === 'missing') ||
+        hr?.reasonCode === 'prompt_target_principle_missing';
+      if (!isIdentityMissing) continue;
+
+      // Only reopen tasks whose pending rollout approval intent is still intact.
+      if (piTask.completionIntent?.decision !== 'approve_rollout' || piTask.completionIntent.status !== 'pending') {
         continue;
       }
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      const reason = Reflect.get(parsed, 'failureReason');
-      const humanCtx = Reflect.get(parsed, 'humanReviewContext');
-      const ctxReason = humanCtx !== null && typeof humanCtx === 'object' && !Array.isArray(humanCtx)
-        ? Reflect.get(humanCtx, 'reasonCode')
-        : undefined;
-      const isIdentityWait =
-        (typeof reason === 'string' && (reason.includes('rollout_dispatch_refused') || reason.includes('prompt_target_principle_missing'))) ||
-        ctxReason === 'prompt_target_principle_missing' ||
-        ctxReason === 'rollout_dispatch_refused';
-      if (!isIdentityWait) continue;
-      const meta = Reflect.get(parsed, 'pi_metadata');
-      const candidateId = meta !== null && typeof meta === 'object' && !Array.isArray(meta)
-        ? Reflect.get(meta, 'correlationId')
-        : undefined;
+
+      const candidateId = piTask.correlationId;
       if (typeof candidateId !== 'string' || candidateId.trim().length === 0) continue;
+
       const candidate = await stateManager.getCandidate(candidateId);
-      const resolution = ledger.resolveCandidatePrincipleIdentity(candidateId, candidate?.rawRecommendationKind);
+      const effectiveKind = candidate?.rawRecommendationKind ?? (piTask.channel === 'prompt' ? 'prompt' : undefined);
+      const resolution = ledger.resolveCandidatePrincipleIdentity(candidateId, effectiveKind);
       if (resolution.status !== 'resolved') continue;
+
+      // Target principle must still be in an active/eligible lifecycle state.
+      const eligibility = ledger.getCanonicalPrincipleEligibility(resolution.principleId);
+      if (!eligibility.eligible) continue;
+
       const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
         task.taskId,
         task.diagnosticJson,
-        { status: 'pending' },
+        {
+          status: 'pending',
+          leaseOwner: null,
+          leaseExpiresAt: null,
+        },
         {
           expectedStatus: 'needs_human_review',
-          expectedLeaseOwner: null,
-          expectedLeaseExpiresAt: null,
+          expectedLeaseOwner: task.leaseOwner ?? null,
+          expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+          expectedAttemptCount: task.attemptCount,
           transitionAuthority: 'machine_evidence_reopen',
         },
       );
@@ -369,8 +411,18 @@ async function reconcilePendingIdentityRollouts(
           taskId: task.taskId,
           candidateId,
           principleId: resolution.principleId,
+          clearedExpiredLease: Boolean(task.leaseOwner || task.leaseExpiresAt),
         }));
         logger.info(`[PD:${logLabel}] Reopened rollout task ${task.taskId} via machine_evidence_reopen (principle ${resolution.principleId}).`);
+      }
+    }
+
+    if (rawRows.length < PENDING_IDENTITY_ROLLOUT_BATCH) {
+      if (cursor !== null) cursors.clear(PENDING_IDENTITY_ROLLOUT_SCOPE);
+    } else {
+      const last = rawRows.at(-1);
+      if (last !== undefined) {
+        cursors.set(PENDING_IDENTITY_ROLLOUT_SCOPE, { lastUpdatedAt: last.updated_at, lastTaskId: last.task_id });
       }
     }
   } catch (err) {

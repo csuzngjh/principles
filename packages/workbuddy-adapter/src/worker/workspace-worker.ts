@@ -59,6 +59,7 @@ import {
   createSignalClassifierForWorkspace,
   createConsentLedgerSourceMaterialAuthorization,
   resolveWorkspacePipelineHostDeps,
+  createWorkspaceBehaviorEvidencePort,
   saveHostToolDeclaration,
   HOST_TOOL_DECLARATION_VERSION,
   createWorkerLogger,
@@ -456,6 +457,7 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
     emitEvent,
     toolSemantics: WORKBUDDY_TOOL_SEMANTICS,
     hostKinds: ['workbuddy'],
+    behaviorEvidence: createWorkspaceBehaviorEvidencePort(workspaceDir, WORKBUDDY_TOOL_SEMANTICS),
   });
 
   // R5: one bounded idle-turn audit per worker cycle, after every

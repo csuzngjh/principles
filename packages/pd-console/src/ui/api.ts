@@ -158,6 +158,66 @@ import { isPlainRecord, request } from './api-client.js';
 export function fetchRuleBindingQueue(): Promise<ApiResponse<RuleBindingQueueView>> {
   return request('/api/governance/rule-candidate-bindings', undefined, validateBindingQueue);
 }
+
+export interface CandidateReuseMatchData {
+  readonly principleId: string;
+  readonly text: string;
+  readonly status: string;
+  readonly score: number;
+  readonly reasons: readonly string[];
+}
+
+export interface CandidateReuseQueueItemData {
+  readonly candidateId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly createdAt: string;
+  readonly deferredAt: string | null;
+  readonly recommendedAction: 'reuse' | 'create';
+  readonly recommendationRationale: string;
+  readonly matches: readonly CandidateReuseMatchData[];
+  readonly impacts: {
+    readonly reuse: string;
+    readonly create: string;
+    readonly defer: string;
+  };
+}
+
+export interface CandidateReuseQueueResponseData {
+  readonly checkedAt: string;
+  readonly items: readonly CandidateReuseQueueItemData[];
+}
+
+function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseData {
+  if (!isPlainRecord(raw) || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.items)) {
+    throw new Error('Invalid candidate reuse queue response');
+  }
+  return raw as unknown as CandidateReuseQueueResponseData;
+}
+
+export function fetchCandidateReuseQueue(): Promise<ApiResponse<CandidateReuseQueueResponseData>> {
+  return request('/api/governance/evidence-disposition/reuse-queue', undefined, validateCandidateReuseQueue);
+}
+
+export function decideCandidateReuse(
+  candidateId: string,
+  body: { action: 'reuse' | 'create' | 'defer'; selectedPrincipleId?: string; reason?: string },
+): Promise<ApiResponse<{ status: string; candidateId: string; principleId?: string; nextAction?: string }>> {
+  return request(
+    `/api/governance/evidence-disposition/reuse-queue/${encodeURIComponent(candidateId)}/decide`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    (raw) => {
+      if (!isPlainRecord(raw) || typeof raw.status !== 'string') {
+        throw new Error('Invalid candidate reuse decision response');
+      }
+      return raw as unknown as { status: string; candidateId: string; principleId?: string; nextAction?: string };
+    },
+  );
+}
 export function fetchRuleBindingReview(candidateId: string, search = ''): Promise<ApiResponse<RuleBindingReviewView>> {
   return request(`/api/governance/rule-candidate-bindings/${encodeURIComponent(candidateId)}/review?search=${encodeURIComponent(search)}`, undefined, validateBindingReview);
 }

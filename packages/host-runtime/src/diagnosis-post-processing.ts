@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import {
   createPainSignalBridge,
   createRuntimeStateHandle,
@@ -14,7 +15,6 @@ const DEFAULT_POST_PROCESSING_LIMIT = 2;
 const BACKLOG_REPORT_LIMIT = 200;
 const WAITING_FOR_EVIDENCE_CURSOR_SCOPE = 'waiting-for-evidence-candidates';
 const WAITING_FOR_EVIDENCE_BATCH = 8;
-const WAITING_FOR_EVIDENCE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 export interface WaitingForEvidenceReconcileResult {
   readonly checked: number;
@@ -22,35 +22,78 @@ export interface WaitingForEvidenceReconcileResult {
   readonly expired: number;
 }
 
+function computeCandidateEvidenceFingerprint(input: {
+  readonly sourceTaskDiagnosticJson: string | null;
+  readonly sourceTaskStatus: string | null;
+  readonly resolvedPrincipleId: string | null;
+  readonly resolvedPrincipleEligible: boolean;
+}): string {
+  let evidencePayload: unknown = null;
+  if (typeof input.sourceTaskDiagnosticJson === 'string' && input.sourceTaskDiagnosticJson.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(input.sourceTaskDiagnosticJson);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        evidencePayload = {
+          evidence: Reflect.get(parsed, 'evidence') ?? null,
+          correctionEvidence: Reflect.get(parsed, 'correctionEvidence') ?? null,
+          decisionBoundaryAt: Reflect.get(parsed, 'decisionBoundaryAt') ?? null,
+        };
+      }
+    } catch {
+      evidencePayload = 'unreadable';
+    }
+  }
+  return createHash('sha256')
+    .update(JSON.stringify({
+      sourceTaskStatus: input.sourceTaskStatus,
+      evidencePayload,
+      resolvedPrincipleId: input.resolvedPrincipleId,
+      resolvedPrincipleEligible: input.resolvedPrincipleEligible,
+    }))
+    .digest('hex');
+}
+
 /**
- * SPEC-PD-EVIDENCE-RECOVERY-001 FR-02 / FR-06 (V05): bounded, zero-LLM
- * wakeup and natural-window expiry for `waiting_for_evidence` candidates.
- * Uses CAS on `admission_json` so concurrent writers never clobber state.
+ * SPEC-PD-EVIDENCE-RECOVERY-001 FR-02 / FR-06 (Round 2 #2): bounded, zero-LLM
+ * evidence-change recovery for `waiting_for_evidence` candidates.
+ *
+ * - NEVER expires purely based on `created_at` age.
+ * - NEVER bypasses or overrides existing `ownerDecisions`.
+ * - Computes a durable material fingerprint from the source task's evidence +
+ *   principle ledger resolution:
+ *     * Unchanged material → zero LLM calls, zero re-evaluations.
+ *     * Valid material change → reopens AT MOST ONCE per distinct fingerprint
+ *       (recording `reopenedForFingerprint`) via CAS on `admission_json`.
  */
 export function reconcileWaitingForEvidenceCandidates(
   workspaceDir: string,
   handle: Awaited<ReturnType<typeof createRuntimeStateHandle>>,
-  nowMs: number = Date.now(),
+  _nowMs: number = Date.now(),
 ): WaitingForEvidenceReconcileResult {
   const conn = handle.stateManager.connection;
   const db = conn.getDb();
   const cursors = new SqliteReconciliationCursorStore(conn);
   const cursor = cursors.get(WAITING_FOR_EVIDENCE_CURSOR_SCOPE);
   const rows = db.prepare(`
-    SELECT candidate_id, recommendation_kind, admission_json, created_at
-    FROM principle_candidates
-    WHERE status = 'pending'
-      AND candidate_id > ?
-      AND admission_json IS NOT NULL
-      AND json_valid(admission_json)
-      AND json_extract(admission_json, '$.processing.state') = 'waiting_for_evidence'
-    ORDER BY candidate_id ASC
+    SELECT c.candidate_id, c.task_id, c.recommendation_kind, c.admission_json, c.created_at,
+           t.status AS source_task_status, t.diagnostic_json AS source_task_diagnostic_json
+    FROM principle_candidates c
+    LEFT JOIN tasks t ON t.task_id = c.task_id
+    WHERE c.status = 'pending'
+      AND c.candidate_id > ?
+      AND c.admission_json IS NOT NULL
+      AND json_valid(c.admission_json)
+      AND json_extract(c.admission_json, '$.processing.state') = 'waiting_for_evidence'
+    ORDER BY c.candidate_id ASC
     LIMIT ?
   `).all(cursor?.lastTaskId ?? '', WAITING_FOR_EVIDENCE_BATCH) as {
     candidate_id: string;
+    task_id: string;
     recommendation_kind: string;
     admission_json: string;
     created_at: string;
+    source_task_status: string | null;
+    source_task_diagnostic_json: string | null;
   }[];
 
   if (rows.length === 0) {
@@ -61,7 +104,6 @@ export function reconcileWaitingForEvidenceCandidates(
   const ledger = new PrincipleTreeLedgerAdapter({ stateDir: path.join(workspaceDir, '.state') });
   const ledgerAvailable = ledger.isAvailable();
   let reopened = 0;
-  let expired = 0;
 
   for (const row of rows) {
     let doc: Record<string, unknown>;
@@ -72,51 +114,107 @@ export function reconcileWaitingForEvidenceCandidates(
     } catch {
       continue;
     }
+
+    // Never bypass or override an existing Owner decision.
+    const existingOwnerDecisions = doc.ownerDecisions;
+    if (Array.isArray(existingOwnerDecisions) && existingOwnerDecisions.length > 0) {
+      continue;
+    }
+
     const processingRaw = doc.processing;
     if (processingRaw === null || typeof processingRaw !== 'object' || Array.isArray(processingRaw)) continue;
     const processing = processingRaw as Record<string, unknown>;
     const blockedReason = typeof processing.blockedReason === 'string' ? processing.blockedReason : '';
-    const createdMs = Date.parse(row.created_at);
 
-    // Wakeup when canonical principle identity is now resolved.
-    if (blockedReason === 'prompt_target_principle_missing' && ledgerAvailable) {
+    let resolvedPrincipleId: string | null = null;
+    let resolvedPrincipleEligible = false;
+    if (ledgerAvailable) {
       const resolved = ledger.resolveCandidatePrincipleIdentity(row.candidate_id, row.recommendation_kind);
       if (resolved.status === 'resolved') {
-        const nextProcessing: Record<string, unknown> = { ...processing, state: 'not_started' };
-        delete nextProcessing.blockedReason;
-        const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
-        const info = db.prepare(`
-          UPDATE principle_candidates
-          SET admission_json = ?
-          WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
-        `).run(nextJson, row.candidate_id, row.admission_json);
-        if (info.changes === 1) reopened += 1;
-        continue;
+        resolvedPrincipleId = resolved.principleId;
+        resolvedPrincipleEligible = ledger.getCanonicalPrincipleEligibility(resolved.principleId).eligible;
       }
     }
 
-    // Natural-window stopWhen expiry (14 days with no new evidence).
-    if (Number.isFinite(createdMs) && nowMs - createdMs > WAITING_FOR_EVIDENCE_MAX_AGE_MS) {
-      const nextProcessing = {
+    const currentFingerprint = computeCandidateEvidenceFingerprint({
+      sourceTaskDiagnosticJson: row.source_task_diagnostic_json,
+      sourceTaskStatus: row.source_task_status,
+      resolvedPrincipleId,
+      resolvedPrincipleEligible,
+    });
+    const lastObservedFp = typeof processing.lastObservedEvidenceFingerprint === 'string'
+      ? processing.lastObservedEvidenceFingerprint
+      : undefined;
+    const reopenedForFp = typeof processing.reopenedForFingerprint === 'string'
+      ? processing.reopenedForFingerprint
+      : undefined;
+
+    // Already re-evaluated for this exact fingerprint -> zero work.
+    if (reopenedForFp === currentFingerprint) continue;
+
+    // Case 1: Prompt target principle identity resolved & eligible -> reopen once for this fingerprint.
+    if (blockedReason === 'prompt_target_principle_missing' && resolvedPrincipleEligible) {
+      const nextProcessing: Record<string, unknown> = {
         ...processing,
-        state: 'exhausted',
-        blockedReason: 'expired_no_evidence',
+        state: 'not_started',
+        lastObservedEvidenceFingerprint: currentFingerprint,
+        reopenedForFingerprint: currentFingerprint,
       };
+      delete nextProcessing.blockedReason;
       const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
       const info = db.prepare(`
         UPDATE principle_candidates
         SET admission_json = ?
         WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
       `).run(nextJson, row.candidate_id, row.admission_json);
-      if (info.changes === 1) expired += 1;
+      if (info.changes === 1) reopened += 1;
+      continue;
     }
+
+    // Case 2: First time observing this waiting candidate -> stamp baseline fingerprint without triggering LLM.
+    if (lastObservedFp === undefined) {
+      const nextProcessing: Record<string, unknown> = {
+        ...processing,
+        lastObservedEvidenceFingerprint: currentFingerprint,
+      };
+      const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
+      db.prepare(`
+        UPDATE principle_candidates
+        SET admission_json = ?
+        WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
+      `).run(nextJson, row.candidate_id, row.admission_json);
+      continue;
+    }
+
+    // Case 3: Material fingerprint unchanged -> zero writes, zero LLM calls.
+    if (lastObservedFp === currentFingerprint) continue;
+
+    // Case 4: Real material changed since last observation -> reopen AT MOST ONCE for this fingerprint.
+    const nextProcessing: Record<string, unknown> = {
+      ...processing,
+      state: 'not_started',
+      lastObservedEvidenceFingerprint: currentFingerprint,
+      reopenedForFingerprint: currentFingerprint,
+    };
+    delete nextProcessing.blockedReason;
+    const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
+    const info = db.prepare(`
+      UPDATE principle_candidates
+      SET admission_json = ?
+      WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
+    `).run(nextJson, row.candidate_id, row.admission_json);
+    if (info.changes === 1) reopened += 1;
   }
 
-  const last = rows.at(-1);
-  if (last !== undefined) {
-    cursors.set(WAITING_FOR_EVIDENCE_CURSOR_SCOPE, { lastUpdatedAt: '', lastTaskId: last.candidate_id });
+  if (rows.length < WAITING_FOR_EVIDENCE_BATCH) {
+    if (cursor !== null) cursors.clear(WAITING_FOR_EVIDENCE_CURSOR_SCOPE);
+  } else {
+    const last = rows.at(-1);
+    if (last !== undefined) {
+      cursors.set(WAITING_FOR_EVIDENCE_CURSOR_SCOPE, { lastUpdatedAt: '', lastTaskId: last.candidate_id });
+    }
   }
-  return { checked: rows.length, reopened, expired };
+  return { checked: rows.length, reopened, expired: 0 };
 }
 
 export interface DiagnosisPostProcessingReport {

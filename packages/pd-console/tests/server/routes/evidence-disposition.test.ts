@@ -1,0 +1,232 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createRuntimeStateHandle } from '@principles/core/runtime';
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
+import { handleEvidenceDispositionRoute } from '../../../src/server/routes/evidence-disposition.js';
+
+const dirs: string[] = [];
+
+function createMockReq(method: string, url: string, body?: unknown): IncomingMessage {
+  const payload = body === undefined ? '' : JSON.stringify(body);
+  const stream = Readable.from([Buffer.from(payload, 'utf8')]) as unknown as IncomingMessage;
+  stream.method = method;
+  stream.url = url;
+  stream.headers = { 'content-type': 'application/json' };
+  return stream;
+}
+
+function createMockRes() {
+  let statusCode = 200;
+  let body = '';
+  const res = {
+    writeHead(code: number) { statusCode = code; return res; },
+    end(chunk?: string) { if (chunk) body += chunk; },
+  } as unknown as ServerResponse;
+  return {
+    res,
+    read() {
+      return { statusCode, json: JSON.parse(body) as { success: boolean; data?: Record<string, unknown>; error?: string } };
+    },
+  };
+}
+
+afterEach(() => {
+  while (dirs.length > 0) {
+    const dir = dirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('Console /api/governance/evidence-disposition & reuse-queue operation loop (R2-8)', () => {
+  it('lists reuse_pending_owner candidates with recommendation & impacts and executes defer via server authority', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-console-disp-'));
+    dirs.push(workspaceDir);
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
+    try {
+      const db = handle.stateManager.connection.getDb();
+      const now = '2027-01-01T00:00:00.000Z';
+      const stateDir = path.join(workspaceDir, '.state');
+      fs.mkdirSync(stateDir, { recursive: true });
+      addPrincipleToLedger(stateDir, {
+        id: '11111111-1111-4111-8111-111111111111',
+        version: 1,
+        text: 'Check tests before committing changes',
+        triggerPattern: 'before git commit',
+        action: 'run unit tests',
+        status: 'active',
+        priority: 'P1',
+        scope: 'general',
+        evaluability: 'manual_only',
+        valueScore: 0,
+        adherenceRate: 0,
+        painPreventedCount: 0,
+        derivedFromPainIds: ['p-orig'],
+        ruleIds: [],
+        conflictsWithPrincipleIds: [],
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const recReuse = {
+        kind: 'principle',
+        recommendationRef: 'p-reuse-1',
+        description: 'Always run unit tests before committing code changes',
+        abstractedPrinciple: 'Check tests before committing changes',
+        triggerPattern: 'before git commit',
+        action: 'run unit tests',
+      };
+      const recCreate = {
+        kind: 'principle',
+        recommendationRef: 'p-create-1',
+        description: 'Check table schema before running migrations',
+        abstractedPrinciple: 'Verify SQLite schema before running any database migration',
+        triggerPattern: 'before db migration',
+        action: 'inspect sqlite_master',
+      };
+      const validEnvelope = JSON.stringify({
+        valid: true,
+        diagnosisId: 't-1',
+        schemaVersion: 'diagnostician-output-v2',
+        summary: 'test diagnosis',
+        rootCause: 'test root cause',
+        confidence: 0.9,
+        violatedPrinciples: [],
+        evidence: [{ sourceRef: 'ev-1', note: 'test' }],
+        recommendations: [recReuse, recCreate],
+      });
+      const validAdmission = JSON.stringify({
+        schemaVersion: 1,
+        currentEvaluationId: 'ae-1',
+        evaluations: [{
+          evaluationId: 'ae-1',
+          decision: 'admitted',
+          reason: 'admitted',
+          nextAction: 'intake',
+          evaluatedAt: now,
+          policyVersion: 'v1',
+          provenance: 'test',
+          inputEvidenceCount: 1,
+          ownerStatementPresent: true,
+          recommendationKind: 'principle',
+          confidence: 0.9,
+          materialFingerprint: 'fp-1',
+        }],
+        processing: { state: 'awaiting_owner', attempts: 1, blockedReason: 'reuse_pending_owner' },
+      });
+      db.prepare(`INSERT INTO tasks (task_id, task_kind, status, input_ref, attempt_count, max_attempts, created_at, updated_at)
+        VALUES ('t-1', 'diagnostician', 'succeeded', 'p-1', 0, 3, ?, ?)`).run(now, now);
+      db.prepare(`INSERT INTO runs (run_id, task_id, runtime_kind, attempt_number, started_at, ended_at, execution_status, output_payload, created_at, updated_at)
+        VALUES ('r-1', 't-1', 'pi-ai', 1, ?, ?, 'succeeded', ?, ?, ?)`).run(now, now, validEnvelope, now, now);
+      db.prepare(`INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at)
+        VALUES ('a-1', 'r-1', 't-1', 'diagnosis', ?, ?)`).run(validEnvelope, now);
+      db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, source_recommendation_json, idempotency_key, recommendation_kind, status, admission_json, created_at)
+        VALUES ('c-reuse-1', 'a-1', 't-1', 'r-1', 'Check tests before commit', 'Always run unit tests before committing code changes', ?, 'idem-1', 'principle', 'pending', ?, ?)`).run(
+        JSON.stringify(recReuse),
+        validAdmission,
+        now,
+      );
+      db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, source_recommendation_json, idempotency_key, recommendation_kind, status, admission_json, created_at)
+        VALUES ('c-create-1', 'a-1', 't-1', 'r-1', 'Verify SQLite schema before migration', 'Check table schema before running migrations', ?, 'idem-2', 'principle', 'pending', ?, ?)`).run(
+        JSON.stringify(recCreate),
+        validAdmission,
+        now,
+      );
+    } finally {
+      await handle.close();
+    }
+
+    // 1. GET /api/governance/evidence-disposition?surface=companion
+    const compRes = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('GET', '/api/governance/evidence-disposition?surface=companion'),
+      compRes.res,
+      { workspaceDir, subPath: '' },
+    );
+    const compOut = compRes.read();
+    expect(compOut.statusCode).toBe(200);
+    expect(compOut.json.success).toBe(true);
+    expect((compOut.json.data?.attention as unknown[]).length).toBe(2);
+
+    // 2. GET /api/governance/evidence-disposition/reuse-queue
+    const listRes = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue'),
+      listRes.res,
+      { workspaceDir, subPath: '/reuse-queue' },
+    );
+    const listOut = listRes.read();
+    expect(listOut.statusCode).toBe(200);
+    expect(listOut.json.success).toBe(true);
+    const items = listOut.json.data?.items as Array<{
+      candidateId: string;
+      recommendedAction: string;
+      recommendationRationale: string;
+      matches: Array<{ principleId: string; text: string }>;
+      impacts: { reuse: string; create: string; defer: string };
+    }>;
+    expect(items).toHaveLength(2);
+    const reuseItem = items.find((i) => i.candidateId === 'c-reuse-1')!;
+    expect(reuseItem.recommendationRationale.length).toBeGreaterThan(5);
+    expect(reuseItem.matches.length).toBeGreaterThanOrEqual(1);
+    expect(reuseItem.matches[0]?.principleId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(reuseItem.impacts.reuse).toBeTruthy();
+    expect(reuseItem.impacts.create).toBeTruthy();
+    expect(reuseItem.impacts.defer).toBeTruthy();
+
+    // 3. POST /reuse-queue/c-reuse-1/decide (defer)
+    const deferRes = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('POST', '/api/governance/evidence-disposition/reuse-queue/c-reuse-1/decide', { action: 'defer' }),
+      deferRes.res,
+      { workspaceDir, subPath: '/reuse-queue/c-reuse-1/decide', ownerIdentity: { ownerId: 'owner-1', credentialId: 'cred-1' } },
+    );
+    const deferOut = deferRes.read();
+    expect(deferOut.statusCode).toBe(200);
+    expect(deferOut.json.success).toBe(true);
+    expect(deferOut.json.data?.status).toBe('deferred');
+
+    // 4. POST /reuse-queue/c-reuse-1/decide (reuse onto existing principle)
+    const reuseRes = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('POST', '/api/governance/evidence-disposition/reuse-queue/c-reuse-1/decide', {
+        action: 'reuse',
+        selectedPrincipleId: '11111111-1111-4111-8111-111111111111',
+      }),
+      reuseRes.res,
+      { workspaceDir, subPath: '/reuse-queue/c-reuse-1/decide', ownerIdentity: { ownerId: 'owner-1', credentialId: 'cred-1' } },
+    );
+    const reuseOut = reuseRes.read();
+    expect(reuseOut.statusCode).toBe(200);
+    expect(reuseOut.json.success).toBe(true);
+    expect(reuseOut.json.data?.status).toBe('reused');
+    expect(reuseOut.json.data?.principleId).toBe('11111111-1111-4111-8111-111111111111');
+
+    // 5. POST /reuse-queue/c-create-1/decide (create new principle)
+    const createRes = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('POST', '/api/governance/evidence-disposition/reuse-queue/c-create-1/decide', {
+        action: 'create',
+      }),
+      createRes.res,
+      { workspaceDir, subPath: '/reuse-queue/c-create-1/decide', ownerIdentity: { ownerId: 'owner-1', credentialId: 'cred-1' } },
+    );
+    const createOut = createRes.read();
+    expect(createOut.statusCode).toBe(200);
+    expect(createOut.json.success).toBe(true);
+    expect(createOut.json.data?.status).toBe('created');
+    expect(typeof createOut.json.data?.principleId).toBe('string');
+
+    // 6. Queue is now empty after both items were resolved!
+    const afterRes = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('GET', '/api/governance/evidence-disposition/reuse-queue'),
+      afterRes.res,
+      { workspaceDir, subPath: '/reuse-queue' },
+    );
+    expect((afterRes.read().json.data?.items as unknown[]).length).toBe(0);
+  });
+});

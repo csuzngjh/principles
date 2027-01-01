@@ -32,6 +32,7 @@ import { InitialShadowContinuation } from './InitialShadowContinuation.js';
 import { ApprovalSubjectReading } from "./ApprovalSubjectReading.js";
 import type { RuleBindingQueueView } from "../../../shared/rule-candidate-binding-contract.js";
 import { OwnerDecisionCard } from "./OwnerDecisionCard.js";
+import { CandidateReusePanel } from "./CandidateReusePanel.js";
 import { RuleCandidateBindingPanel, deriveRuleBindingCardState } from './RuleCandidateBindingPanel.js';
 import { PromptCapacitySection } from "./PromptCapacitySection.js";
 
@@ -827,6 +828,8 @@ function FullWorkbench() {
         <Link to="/activation" className="mt-2 inline-block text-gov underline">{t('pages.focus.workbench.openActivation')}</Link>
       </section>}
       <OwnerWorkbench items={workItems} completed={completedMessage} uncertain={sourcesUncertain} />
+
+      <CandidateReusePanel onChanged={() => { void loadData(); }} actionsLockedReason={ownerActionsLockedReason} />
 
       {/* PRI-629: 需要你决定 — 统一 Owner Inbox。两种治理摘要模式下都渲染;
           N = 真实可执行决策数 (INV-01),不是 lifecycle/NHR/failed 计数。 */}

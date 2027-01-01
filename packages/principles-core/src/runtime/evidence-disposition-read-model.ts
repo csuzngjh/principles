@@ -314,11 +314,50 @@ function mapScribeAssociationReasonToDisposition(reason: string): {
     case 'native_scope_missing':
     case 'native_tool_call_not_unique':
       return {
-        disposition: 'wait_for_change',
+        disposition: 'inconclusive',
         missingFacts: ['unique_native_tool_call_ref'],
-        wakeOn: ['verified_source_revision', 'native_trajectory_recovered'],
+        wakeOn: ['verified_source_revision'],
         stopWhen: 'source_retention_ends',
-        nextAction: '缺少唯一、可验证的原生工具调用引用。保留文字原则，等待新证据或到期结束核查，无需 Owner 处理。',
+        nextAction: '缺少唯一、可验证的原生工具调用引用。仅保留文字原则，不伪造规则分支，无需 Owner 处理。',
+        bucket: 'terminal_or_ineligible',
+      };
+    case 'native_host_ambiguous':
+    case 'native_identity_ambiguous':
+    case 'native_row_missing':
+      return {
+        disposition: 'requires_engineering',
+        missingFacts: [reason],
+        wakeOn: ['storage_recovered', 'native_trajectory_recovered'],
+        stopWhen: 'engineering_resolved',
+        nextAction: `原生工具引用或轨迹记录存在结构性缺口/歧义（${reason}），不能作为暂时等待，需由工程侧排查。`,
+        bucket: 'engineering_required',
+      };
+    case 'schema_table_missing':
+    case 'storage_unreadable':
+      return {
+        disposition: 'requires_engineering',
+        missingFacts: ['valid_trajectory_schema'],
+        wakeOn: ['storage_recovered'],
+        stopWhen: 'engineering_resolved',
+        nextAction: `轨迹库缺表或不可读（${reason}），属于结构性工程错误而非暂时等待。`,
+        bucket: 'engineering_required',
+      };
+    case 'storage_busy':
+      return {
+        disposition: 'wait_for_change',
+        missingFacts: ['unlocked_trajectory_store'],
+        wakeOn: ['storage_recovered'],
+        stopWhen: 'recovery_budget_exhausted',
+        nextAction: '轨迹库短暂锁忙，系统将在后续周期自动重试，无需 Owner 处理。',
+        bucket: 'system_waiting',
+      };
+    case 'independent_boundary_missing':
+      return {
+        disposition: 'wait_for_change',
+        missingFacts: ['owner_reviewed_rule_boundary'],
+        wakeOn: ['owner_boundary_reviewed'],
+        stopWhen: 'source_retention_ends',
+        nextAction: '独立质检试点模式下缺少已审阅规则边界；先完成文字原则审阅或等待边界落盘，无需额外手动操作。',
         bucket: 'system_waiting',
       };
     case 'storage_busy_or_unreadable':
@@ -327,8 +366,8 @@ function mapScribeAssociationReasonToDisposition(reason: string): {
         missingFacts: ['readable_trajectory_store'],
         wakeOn: ['storage_recovered'],
         stopWhen: 'recovery_budget_exhausted',
-        nextAction: '轨迹库暂忙或不可读。系统保留现有草稿并在后续周期重试。',
-        bucket: 'auto_recoverable',
+        nextAction: '轨迹库不可读，需由工程侧排查。',
+        bucket: 'engineering_required',
       };
     default:
       return {
@@ -851,9 +890,12 @@ export function readStateEvidenceDisposition(
             );
             effectiveReason = assoc.reason;
           } catch (err) {
-            effectiveReason = err instanceof Error && err.message.includes('SQLITE_BUSY')
-              ? 'storage_busy_or_unreadable'
-              : effectiveReason;
+            const msg = err instanceof Error ? err.message : String(err);
+            effectiveReason = /no such table|no such column/i.test(msg)
+              ? 'schema_table_missing'
+              : /SQLITE_BUSY|database is locked/i.test(msg)
+                ? 'storage_busy'
+                : 'storage_unreadable';
           }
         }
         const mapped = mapScribeAssociationReasonToDisposition(effectiveReason);

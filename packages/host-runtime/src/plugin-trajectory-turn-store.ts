@@ -173,23 +173,43 @@ export function readPluginCorrection(
       if (targetReply && targetReply.runId.length > 0 && targetUser) {
         const correctedAtMs = Date.parse(targetUser.createdAt);
         try {
-          const toolRows = db.prepare(`
-            SELECT tc.id, tc.tool_name, tc.tool_use_id, tc.outcome, tc.error_message,
-                   tc.params_json, tc.created_at,
-                   (SELECT COUNT(*) FROM tool_calls dup
-                    WHERE dup.host_kind = 'openclaw'
-                      AND dup.session_id = tc.session_id
-                      AND dup.tool_use_id IS NOT NULL
-                      AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
-                   oo.correlation_status AS opp_status,
-                   oo.conflict_count AS opp_conflicts,
-                   oo.invalid_reason AS opp_invalid_reason
-            FROM tool_calls tc
-            LEFT JOIN observation_opportunities oo ON oo.tool_call_rowid = tc.id
-            WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
-            ORDER BY tc.created_at ASC, tc.id ASC
-            LIMIT ?
-          `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1);
+          const hasObservationOpportunities = db.prepare(
+            `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities' LIMIT 1`,
+          ).get() !== undefined;
+          const toolRows = hasObservationOpportunities
+            ? db.prepare(`
+                SELECT tc.id, tc.tool_name, tc.tool_use_id, tc.outcome, tc.error_message,
+                       tc.params_json, tc.created_at,
+                       (SELECT COUNT(*) FROM tool_calls dup
+                        WHERE dup.host_kind = 'openclaw'
+                          AND dup.session_id = tc.session_id
+                          AND dup.tool_use_id IS NOT NULL
+                          AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
+                       oo.correlation_status AS opp_status,
+                       oo.conflict_count AS opp_conflicts,
+                       oo.invalid_reason AS opp_invalid_reason
+                FROM tool_calls tc
+                LEFT JOIN observation_opportunities oo ON oo.tool_call_rowid = tc.id
+                WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
+                ORDER BY tc.created_at ASC, tc.id ASC
+                LIMIT ?
+              `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1)
+            : db.prepare(`
+                SELECT tc.id, tc.tool_name, tc.tool_use_id, tc.outcome, tc.error_message,
+                       tc.params_json, tc.created_at,
+                       (SELECT COUNT(*) FROM tool_calls dup
+                        WHERE dup.host_kind = 'openclaw'
+                          AND dup.session_id = tc.session_id
+                          AND dup.tool_use_id IS NOT NULL
+                          AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
+                       NULL AS opp_status,
+                       0 AS opp_conflicts,
+                       NULL AS opp_invalid_reason
+                FROM tool_calls tc
+                WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
+                ORDER BY tc.created_at ASC, tc.id ASC
+                LIMIT ?
+              `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1);
 
           toolCallsTruncated = toolRows.length > MAX_TURN_TOOL_CANDIDATES;
           const boundedRows = toolCallsTruncated ? toolRows.slice(0, MAX_TURN_TOOL_CANDIDATES) : toolRows;
@@ -213,7 +233,10 @@ export function readPluginCorrection(
               ? r.tool_use_id.trim()
               : null;
             const idCopies = typeof r.id_copies === 'number' ? r.id_copies : 0;
-            const uniqueIdentity = toolUseId !== null && idCopies === 1;
+            // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #6: a truncated turn tool-call
+            // set can NEVER claim uniqueIdentity for any remaining element (cropping
+            // a 51+ call turn down to 1 surviving row must not impersonate uniqueness).
+            const uniqueIdentity = !toolCallsTruncated && toolUseId !== null && idCopies === 1;
             const rawParams = typeof r.params_json === 'string' ? r.params_json.slice(0, 240) : null;
             turnToolCalls.push({
               id: r.id,
@@ -224,7 +247,15 @@ export function readPluginCorrection(
               paramsSummary: rawParams,
               createdAt: r.created_at,
               uniqueIdentity,
-              ...(!uniqueIdentity ? { excludedReason: toolUseId === null ? 'tool_use_id_missing' : 'ambiguous_duplicate_tool_use_id' } : {}),
+              ...(!uniqueIdentity
+                ? {
+                  excludedReason: toolCallsTruncated
+                    ? 'turn_tool_calls_truncated_uniqueness_unproven'
+                    : toolUseId === null
+                      ? 'tool_use_id_missing'
+                      : 'ambiguous_duplicate_tool_use_id',
+                }
+                : {}),
             });
           }
         } catch (error) {

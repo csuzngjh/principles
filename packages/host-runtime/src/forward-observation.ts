@@ -283,65 +283,201 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
   return warnings;
 }
 
-/** Best-effort close-boundary observation for Stop/turn_complete hooks. */
-export function observeForwardTurnClose(args: {
-  workspaceDir: string;
-  hostKind: 'codex' | 'workbuddy' | 'openclaw';
-  sessionId: string;
-  turnId?: string;
-}): string[] {
-  if (!forwardObservationScopeAuthorized(args.workspaceDir, args.hostKind)) return [];
-  if (args.turnId === undefined || args.turnId.trim().length === 0) {
-    return ['forward_close_incomplete:turn_id_missing'];
-  }
-  const {turnId} = args;
-  const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
-  if (!fs.existsSync(dbPath)) return [];
-  let db: Database.Database | undefined;
-  try {
-    db = openSqliteDatabase(dbPath, { busyTimeoutMs: 100, wal: false });
-    const database = db;
-    database.transaction(() => {
-      // Close evidence is forward-only: validate inside the write-lock boundary.
-      if (!forwardObservationScopeAuthorized(args.workspaceDir, args.hostKind)) return;
-      const closeEvidenceKind = args.hostKind === 'codex'
-        ? 'codex_stop_candidate'
-        : args.hostKind === 'openclaw'
-          ? 'openclaw_stop_candidate'
-          : 'workbuddy_stop_exact';
-      markTurnCloseObserved(database, {
-        hostKind: args.hostKind,
-        sessionId: args.sessionId,
-        turnId,
-        closeEvidenceKind,
-      });
-    }).immediate();
-    return [];
-  } catch (error) {
-    return [`forward_close_write_failed:${bounded(error)}`];
-  } finally {
-    try { db?.close(); } catch { /* best-effort */ }
-  }
+export interface ForwardObservationCloseResult {
+  readonly closed: boolean;
+  readonly status:
+    | 'closed'
+    | 'indeterminate'
+    | 'unauthorized'
+    | 'turn_id_missing'
+    | 'trajectory_db_missing'
+    | 'no_matching_opportunity'
+    | 'write_failed';
+  readonly matched: number;
+  readonly closedCount: number;
+  readonly indeterminateCount: number;
+  readonly reason?: string;
+  readonly warnings: readonly string[];
 }
 
 /**
- * SPEC-PD-EVIDENCE-RECOVERY-001 FR-05 (V12): explicit authorization-gated
- * close helper that delegates to `observeForwardTurnClose`. Returns structured
- * status without writing any row when consent is absent or revoked.
+ * SPEC-PD-EVIDENCE-RECOVERY-001 FR-05 / Round 2 #7: authoritative, read-back
+ * verified behavior observation close routine used by all production Stop /
+ * agent_end hooks (`observeForwardTurnClose` delegates directly here).
+ *
+ * Never reports `closed: true` when:
+ *   - consent is absent/revoked;
+ *   - trajectory.db does not exist;
+ *   - no matching complete-identity opportunity exists;
+ *   - rows only transitioned to INDETERMINATE (candidate stop without approved
+ *     Pain-settlement close rule);
+ *   - read-back cannot prove every matched row reached close_state='CLOSED'.
  */
 export function tryCloseObservationOpportunityWhenAuthorized(args: {
   workspaceDir: string;
   hostKind: 'codex' | 'workbuddy' | 'openclaw';
   sessionId: string;
   turnId?: string;
-}): { readonly closed: boolean; readonly reason?: string; readonly warnings: readonly string[] } {
-  const grant = inspectForwardObservationAuthorization(args.workspaceDir, args.hostKind);
-  if (!grant.ok) {
-    return { closed: false, reason: 'forward_observation_unauthorized', warnings: [] };
+  closeRuleId?: string;
+}): ForwardObservationCloseResult {
+  const initialGrant = inspectForwardObservationAuthorization(args.workspaceDir, args.hostKind);
+  if (!initialGrant.ok) {
+    return {
+      closed: false,
+      status: 'unauthorized',
+      matched: 0,
+      closedCount: 0,
+      indeterminateCount: 0,
+      reason: 'forward_observation_unauthorized',
+      warnings: [],
+    };
   }
-  const warnings = observeForwardTurnClose(args);
-  if (warnings.length > 0) {
-    return { closed: false, reason: warnings[0], warnings };
+  if (args.turnId === undefined || args.turnId.trim().length === 0) {
+    return {
+      closed: false,
+      status: 'turn_id_missing',
+      matched: 0,
+      closedCount: 0,
+      indeterminateCount: 0,
+      reason: 'forward_close_incomplete:turn_id_missing',
+      warnings: ['forward_close_incomplete:turn_id_missing'],
+    };
   }
-  return { closed: true, warnings: [] };
+  const { turnId } = args;
+  const dbPath = resolveTrajectoryDbPath(args.workspaceDir);
+  if (!fs.existsSync(dbPath)) {
+    return {
+      closed: false,
+      status: 'trajectory_db_missing',
+      matched: 0,
+      closedCount: 0,
+      indeterminateCount: 0,
+      reason: 'trajectory_db_missing',
+      warnings: [],
+    };
+  }
+  let db: Database.Database | undefined;
+  try {
+    db = openSqliteDatabase(dbPath, { busyTimeoutMs: 100, wal: false });
+    const database = db;
+    const outcome = database.transaction((): ForwardObservationCloseResult => {
+      // Close evidence is forward-only: re-verify authorization inside the write lock.
+      const writeGrant = inspectForwardObservationAuthorization(args.workspaceDir, args.hostKind);
+      if (!writeGrant.ok || writeGrant.generationDigest !== initialGrant.generationDigest) {
+        return {
+          closed: false,
+          status: 'unauthorized',
+          matched: 0,
+          closedCount: 0,
+          indeterminateCount: 0,
+          reason: 'forward_observation_revoked_before_write',
+          warnings: [],
+        };
+      }
+      const hasTable = database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities'")
+        .get() !== undefined;
+      if (!hasTable) {
+        return {
+          closed: false,
+          status: 'no_matching_opportunity',
+          matched: 0,
+          closedCount: 0,
+          indeterminateCount: 0,
+          reason: 'no_matching_opportunity',
+          warnings: [],
+        };
+      }
+      const matchedRows = database.prepare(`
+        SELECT opportunity_id, native_tool_call_id
+        FROM observation_opportunities
+        WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND identity_status = 'complete'
+      `).all(args.hostKind, args.sessionId, turnId) as { opportunity_id: string; native_tool_call_id: string | null }[];
+
+      if (matchedRows.length === 0) {
+        return {
+          closed: false,
+          status: 'no_matching_opportunity',
+          matched: 0,
+          closedCount: 0,
+          indeterminateCount: 0,
+          reason: 'no_matching_opportunity',
+          warnings: [],
+        };
+      }
+
+      const closeEvidenceKind = args.hostKind === 'codex'
+        ? 'codex_stop_candidate'
+        : args.hostKind === 'openclaw'
+          ? 'openclaw_stop_candidate'
+          : 'workbuddy_stop_exact';
+
+      markTurnCloseObserved(database, {
+        hostKind: args.hostKind,
+        sessionId: args.sessionId,
+        turnId,
+        closeEvidenceKind,
+      });
+
+      // Read back actual persisted close_state to verify outcome honestly.
+      const readBack = database.prepare(`
+        SELECT close_state
+        FROM observation_opportunities
+        WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND identity_status = 'complete'
+      `).all(args.hostKind, args.sessionId, turnId) as { close_state: string }[];
+
+      let closedCount = 0;
+      let indeterminateCount = 0;
+      for (const row of readBack) {
+        if (row.close_state === 'CLOSED') closedCount += 1;
+        else if (row.close_state === 'INDETERMINATE') indeterminateCount += 1;
+      }
+
+      const allClosed = matchedRows.length > 0 && closedCount === matchedRows.length;
+      if (allClosed) {
+        return {
+          closed: true,
+          status: 'closed',
+          matched: matchedRows.length,
+          closedCount,
+          indeterminateCount,
+          warnings: [],
+        };
+      }
+      return {
+        closed: false,
+        status: 'indeterminate',
+        matched: matchedRows.length,
+        closedCount,
+        indeterminateCount,
+        reason: 'indeterminate_pain_settlement_unproven',
+        warnings: [],
+      };
+    }).immediate();
+    return outcome;
+  } catch (error) {
+    const warn = `forward_close_write_failed:${bounded(error)}`;
+    return {
+      closed: false,
+      status: 'write_failed',
+      matched: 0,
+      closedCount: 0,
+      indeterminateCount: 0,
+      reason: warn,
+      warnings: [warn],
+    };
+  } finally {
+    try { db?.close(); } catch { /* best-effort */ }
+  }
+}
+
+/** Best-effort close-boundary observation for Stop/turn_complete hooks. */
+export function observeForwardTurnClose(args: {
+  workspaceDir: string;
+  hostKind: 'codex' | 'workbuddy' | 'openclaw';
+  sessionId: string;
+  turnId?: string;
+  closeRuleId?: string;
+}): string[] {
+  return [...tryCloseObservationOpportunityWhenAuthorized(args).warnings];
 }

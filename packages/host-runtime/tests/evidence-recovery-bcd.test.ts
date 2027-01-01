@@ -250,7 +250,7 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Batches B/C/D regressions', () => {
     expect(fs.existsSync(resolveTrajectoryDbPath(workspaceDir))).toBe(false);
   });
 
-  it('C.1 (V05): reconcileWaitingForEvidenceCandidates leaves fresh waits untouched and expires past-window waits', async () => {
+  it('C.1 (V05): reconcileWaitingForEvidenceCandidates never expires purely by created_at age and keeps unchanged waits at zero LLM cost', async () => {
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ev-wfe-'));
     dirs.push(workspaceDir);
     const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
@@ -276,16 +276,13 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Batches B/C/D regressions', () => {
       );
 
       const res = reconcileWaitingForEvidenceCandidates(workspaceDir, handle, Date.parse('2027-01-01T12:00:00.000Z'));
-      expect(res).toEqual({ checked: 2, reopened: 0, expired: 1 });
+      expect(res).toEqual({ checked: 2, reopened: 0, expired: 0 });
 
       const freshRow = db.prepare(`SELECT admission_json FROM principle_candidates WHERE candidate_id = 'c-fresh'`).get() as { admission_json: string };
       expect(JSON.parse(freshRow.admission_json).processing.state).toBe('waiting_for_evidence');
 
       const oldRow = db.prepare(`SELECT admission_json FROM principle_candidates WHERE candidate_id = 'c-old'`).get() as { admission_json: string };
-      expect(JSON.parse(oldRow.admission_json).processing).toMatchObject({
-        state: 'exhausted',
-        blockedReason: 'expired_no_evidence',
-      });
+      expect(JSON.parse(oldRow.admission_json).processing.state).toBe('waiting_for_evidence');
     } finally {
       await handle.close();
     }

@@ -7,7 +7,7 @@ import {
   machineSourceRuleAssociationManaged, recoverCommittedSourceRuleAssociationFacts, recoverParkedSourceRuleAssociationFacts, type SourceRuleAssociationFact,
 } from '../../store/candidate/sqlite-source-rule-association.js';
 import {
-  clearSourceRulePrivateDraftBodies, markSourceRuleWorkerExamined, readPrivateSourcePolicyDraft,
+  clearSourceRulePrivateDraftBodies, inspectSourceRuleNativeToolScope, markSourceRuleWorkerExamined, readPrivateSourcePolicyDraft,
   readSourceRuleNativeToolScope, readVerifiedSourcePrivateScribeDesign, sourceRuleWorkerWindow, takeSourceRuleWorkerSlot,
 } from '../../store/candidate/sqlite-source-rule-private-draft.js';
 import {
@@ -37,9 +37,11 @@ function maintainWorkerScope(scope: WorkerScope & WorkerQualifier): {
 
 function readObservationBoundary(connection: SqliteConnection, scope: Pick<SourceRuleAssociationFact,
   'principleId' | 'principleVersion' | 'principleDigest'>, fact?: SourceRuleAssociationFact) {
+  const nativeScopeInspection = fact === undefined ? null : inspectSourceRuleNativeToolScope(connection, fact);
   return {
     reference: readOwnerReviewedRuleBoundary(connection, scope),
     nativeSource: fact === undefined ? null : readSourceRuleNativeToolScope(connection, fact),
+    nativeScopeInspection,
   };
 }
 

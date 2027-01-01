@@ -410,7 +410,8 @@ export class SqliteContextAssembler implements ContextAssembler {
     // OpenClaw automatic corrections name a plugin-table row, not a host
     // turn id. A later diagnostic retry must not substitute its own history.
     const correction = !mcp && !usedPromotedWindow && !dt.targetTurnId
-      && dt.hostKind === 'openclaw' && dt.source === 'user_correction'
+      && dt.hostKind === 'openclaw'
+      && (dt.source === 'user_correction' || dt.source === 'mid_confidence_correction')
       && diagnosisTarget.correctionEvidence?.referencesAssistantTurnId !== undefined
       ? diagnosisTarget.correctionEvidence : undefined;
     if (correction) {
@@ -1140,8 +1141,13 @@ export class SqliteContextAssembler implements ContextAssembler {
       // downstream never infers uniqueness from a truncated subset.
       const toolBudget = Math.max(0, maxEntries - 1);
       if (toolEntries.length > toolBudget) {
-        ambiguityNotes.push(`turn_tool_calls_truncated_for_budget:kept=${toolBudget};total=${toolEntries.length}`);
-        entries.push(...toolEntries.slice(-toolBudget));
+        // SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 #6: cropping a multi-tool turn
+        // for window budget must NEVER leave a single surviving entry carrying
+        // `toolCallRowId` as if it were the unique call of the original turn.
+        ambiguityNotes.push(`turn_tool_calls_truncated_for_budget:kept=${toolBudget};total=${toolEntries.length};uniqueness_unproven`);
+        entries.push(
+          ...toolEntries.slice(-toolBudget).map(({ toolCallRowId: _omitted, ...entryWithoutId }) => entryWithoutId),
+        );
       } else {
         entries.push(...toolEntries);
       }

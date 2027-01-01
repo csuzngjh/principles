@@ -966,8 +966,15 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         return;
       }
 
-      if (routePath === '/api/governance/evidence-disposition') {
-        handleEvidenceDispositionRoute(req, res, { workspaceDir });
+      if (routePath === '/api/governance/evidence-disposition' || routePath.startsWith('/api/governance/evidence-disposition/')) {
+        const subPath = routePath === '/api/governance/evidence-disposition'
+          ? ''
+          : routePath.slice('/api/governance/evidence-disposition'.length);
+        const dispIdentity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
+        const ownerIdentity = dispIdentity.ownerId !== null && dispIdentity.credentialId !== null
+          ? { ownerId: dispIdentity.ownerId, credentialId: dispIdentity.credentialId }
+          : null;
+        asyncHandler(() => handleEvidenceDispositionRoute(req, res, { workspaceDir, subPath, ownerIdentity }))(req, res);
         return;
       }
 
