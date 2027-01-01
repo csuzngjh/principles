@@ -1017,6 +1017,23 @@ describe('handleFailedTasksRoute', () => {
       return res;
     }
 
+    it('refuses recovery of a decided approval brief, including approval after preview', async () => {
+      const taskId = 'owner-brief-case';
+      const approvalId = 'owner-brief-approval';
+      const db = stateManager.connection.getDb();
+      db.prepare("INSERT INTO approvals (approval_id,artifact_id,channel,risk_level,status,requested_at) VALUES (?, 'art', 'prompt', 'low', 'pending', ?)").run(approvalId,new Date().toISOString());
+      await seedTask({ taskId, taskKind:'owner_brief', inputRef:approvalId, status:'failed', maxAttempts:1,
+        meta:{inputArtifactRefs:[{artifactType:'approval_subject',ref:approvalId}]} });
+      const plan = okEnvelope<{snapshot:string}>(await previewFamilyViaRoute(taskId));
+      const before = await stateManager.getTask(taskId);
+      db.prepare("UPDATE approvals SET status='approved' WHERE approval_id=?").run(approvalId);
+      const preview = await previewFamilyViaRoute(taskId);
+      expect(preview.statusCode).toBe(409);
+      expect(errorEnvelope(preview)).toMatchObject({error:'task_not_recoverable'});
+      expect((await recoverFamilyViaRoute(taskId,true,plan.snapshot)).statusCode).toBe(409);
+      expect(await stateManager.getTask(taskId)).toEqual(before);
+    });
+
     it('rejects a stale preview after a child budget changes without mutating either task', async () => {
       const id = 'stale_family';
       await seedFailedFamily(id);

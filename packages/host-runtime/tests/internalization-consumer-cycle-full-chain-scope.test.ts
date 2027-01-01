@@ -27,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createRuntimeStateHandle,
+  createRecoverySweepService,
   createPITaskDiagnosticJson,
   SqliteConnection,
   DreamerRunner,
@@ -342,4 +343,26 @@ it('a queued brief whose subject changed before it runs fails without a model ca
   // The current revision already has its own queued task, so the Owner sees excerpts
   // of the current material with "being prepared", never anything from the old revision.
   expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'pending',statement:BRIEF_REVISED});
+});
+
+it('recovery of a completed approval brief must be ineligible and not repeat its failed worker run', async () => {
+  const workspace = await seedBriefSubject();
+  await withState(workspace, sm => scanOwnerBriefs(workspace, sm));
+  const [{task_id: taskId}] = await briefTasks(workspace);
+  await withState(workspace, async sm => {
+    sm.connection.getDb().prepare("UPDATE approvals SET status='approved' WHERE approval_id='apr'").run();
+  });
+  const invoke = vi.spyOn(OwnerBriefRunner.prototype, 'invokeRuntime');
+  expect(await cycle(workspace)).toMatchObject({ran:true,taskKind:'owner_brief',runStatus:'failed'});
+  const {service,close} = await createRecoverySweepService({workspaceDir:workspace,operator:'console'});
+  try {
+    await expect(service.inspectFailedRecoveryPlan(taskId)).rejects.toThrow('already decided');
+    expect(await service.recoverFailedTaskGroup(taskId, {force:true,authorizedFailedTaskIds:[taskId]})).toEqual([]);
+    expect((await cycle(workspace)).ran).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+    // The first stale run remains as history; recovery must not create a second one.
+    await withState(workspace,async sm => {
+      expect(sm.connection.getDb().prepare("SELECT count(*) AS n FROM runs WHERE task_id=?").get(taskId)).toEqual({n:1});
+    });
+  } finally {await close();}
 });

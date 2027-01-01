@@ -2,7 +2,7 @@ import { createRuntimeStateHandle } from './runtime-state-handle.js';
 import type { RuntimeStateHandle } from './runtime-state-handle.js';
 import type { RecoveryResult } from './store/lifecycle/recovery-sweep.js';
 import type { TaskRecord } from './task-status.js';
-import { buildFailedRecoveryPatch, readRawDiagnosticJson, assessRecoveryMetadataGuard, addFailedRecoveryAuditFact, isSingleDiagnosisRecoveryPlan, type FailedDiagnosisRecoveryPlan } from './store/task/sqlite-family-reopen.js';
+import { buildFailedRecoveryPatch, readRawDiagnosticJson, assessRecoveryMetadataGuard, addFailedRecoveryAuditFact, isSingleDiagnosisRecoveryPlan, isDecidedOwnerBriefInConnection, type FailedDiagnosisRecoveryPlan } from './store/task/sqlite-family-reopen.js';
 import { PDRuntimeError } from './error-categories.js';
 import { isRunnerKind } from './internalization/peer-runner-contracts.js';
 import { ownerRetryNeedsHumanReviewTask } from './internalization/owner-retry.js';
@@ -272,7 +272,7 @@ async function singleRecoveryFamilyConflict(
  * guard unprovable — the CAS still protects the mutation).
  */
 export async function inspectFailedTaskRecovery(
-  stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged' | 'inspectFailedDiagnosisRecoveryPlan'>,
+  stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged' | 'inspectFailedDiagnosisRecoveryPlan' | 'connection'>,
   taskId: string,
 ): Promise<FailedTaskRecoveryInspection> {
   const task = await stateManager.getTask(taskId);
@@ -328,6 +328,10 @@ export async function inspectFailedTaskRecovery(
   }
   if (metadataGuard.state === 'valid' && metadataGuard.piTask.completionIntent?.status === 'pending') {
     return { ...base, eligible: false, reasonCode: 'completion_intent_pending', nextAction: 'A runner verdict completion intent is still pending — let the runner resume it, or resolve it via the governance focus before recovering' };
+  }
+  if (task.taskKind === 'owner_brief' && isDecidedOwnerBriefInConnection(stateManager.connection, taskId)) {
+    return { ...base, eligible: false, reasonCode: 'approval_already_decided',
+      nextAction: 'This approval is already decided; its old briefing no longer needs recovery.' };
   }
   if (await singleRecoveryFamilyConflict(stateManager, task)) {
     return { ...base, eligible: false, reasonCode: 'diagnosis_family_required',
@@ -444,6 +448,7 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
       // the parent 'diagnostician' task (a TaskRecord kind, not a RunnerKind).
       // Unrelated kinds (e.g. principle_candidate_intake) stay excluded.
       .filter(t => isRunnerKind(t.taskKind) || t.taskKind === 'diagnostician')
+      .filter(t => t.taskKind !== 'owner_brief' || !isDecidedOwnerBriefInConnection(this.stateManager.connection, t.taskId))
       .map(t => ({
         taskId: t.taskId,
         taskKind: t.taskKind,
