@@ -43,6 +43,7 @@ import {
   resolvePolicyEnforcementHost,
   readDegradedEnforcement,
   loadHostToolDeclarations,
+  readLatestOwnerDecisionDecidedAt,
   type ChoiceEvidenceStatus,
   type DecisionConsistencyResult,
   type RegistrationStatus,
@@ -1418,18 +1419,7 @@ export class RulePolicyConsoleModel {
   }
 
   private static approvedAtFor(connection: SqliteConnection, activationId: string): string | null {
-    try {
-      const row: unknown = connection.getDb().prepare(`
-        SELECT decided_at FROM activation_decisions
-        WHERE subject_kind = 'activation' AND activation_id = ?
-          AND decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
-          AND principal_kind = 'configured_owner'
-        ORDER BY decided_at DESC, rowid DESC LIMIT 1
-      `).get(activationId);
-      return isRecord(row) && typeof row.decided_at === 'string' && row.decided_at.length > 0 ? row.decided_at : null;
-    } catch {
-      return null;
-    }
+    return readLatestOwnerDecisionDecidedAt(connection, activationId);
   }
 
   /** First runtime-verified live block for this activation. Shadow trials are not read here. */

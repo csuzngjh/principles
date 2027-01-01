@@ -1793,6 +1793,8 @@ function seedGovernanceObservations(workspaceDir: string, rows: SeededObservatio
       source_order INTEGER,
       observed_at TEXT NOT NULL,
       sanitized_tool_facts_json TEXT,
+      root_session_id TEXT,
+      tool_use_id TEXT,
       retention_class TEXT NOT NULL DEFAULT 'operational',
       promotion_ref TEXT
     )`);
