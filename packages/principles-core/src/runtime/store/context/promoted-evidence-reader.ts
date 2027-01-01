@@ -145,12 +145,13 @@ function describeToolFacts(json: string | null, isCodex: boolean): { toolName?: 
  * Host, session and `tool_use_id` must identify exactly one row.
  * Zero matches or more than one match leaves the row uncited by id.
  */
-function uniqueNativeToolCallId(
-  db: ReturnType<typeof openTrajectoryDbReadonly>,
-  hostKind: unknown,
-  sessionId: unknown,
-  toolUseId: unknown,
-): number | undefined {
+function uniqueNativeToolCallId(input: {
+  db: ReturnType<typeof openTrajectoryDbReadonly>;
+  hostKind: unknown;
+  sessionId: unknown;
+  toolUseId: unknown;
+}): number | undefined {
+  const { db, hostKind, sessionId, toolUseId } = input;
   if (typeof hostKind !== 'string' || hostKind.length === 0) return undefined;
   if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
   if (typeof toolUseId !== 'string' || toolUseId.length === 0) return undefined;
@@ -251,7 +252,9 @@ export function readPromotedEvidenceWindow(input: {
 
     const mapped = rows.map((row) => {
       const toolCallRowId = field(row, 'kind') === 'tool_call'
-        ? uniqueNativeToolCallId(db, field(row, 'host_kind'), field(row, 'root_session_id'), field(row, 'tool_use_id'))
+        ? uniqueNativeToolCallId({
+          db, hostKind: field(row, 'host_kind'), sessionId: field(row, 'root_session_id'), toolUseId: field(row, 'tool_use_id'),
+        })
         : undefined;
       return toEntry(row, toolCallRowId);
     });
