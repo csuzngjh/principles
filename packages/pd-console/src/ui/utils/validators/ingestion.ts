@@ -7,6 +7,8 @@
  */
 
 import { isBoolean, isNumber, isObject, isString } from './primitives.js';
+import type {IdleAuditExecutionSummary} from '@principles/host-runtime';
+import {isIdleAuditExecutionSummary} from '../../../shared/idle-audit-health-contract.js';
 
 // ── PRI-1171 ticket ⑦: unified three-host ingestion health (read-only status,
 // never trajectory browsing — SPEC G6). The CLI report is the authority; this
@@ -89,6 +91,7 @@ export interface IngestionHealthResultData {
   generatedAt?: string;
   workspace?: string;
   ingestion?: IngestionHealthSectionData;
+  idleAudit?:IdleAuditExecutionSummary;
   reason?: string;
   nextAction?: string;
 }
@@ -243,5 +246,6 @@ export function validateIngestionHealth(v: unknown): IngestionHealthResultData |
     generatedAt: snapshot.generatedAt,
     workspace: snapshot.workspace,
     ingestion: { codex, workbuddy, openclaw },
+    ...(isIdleAuditExecutionSummary(snapshot.idleAudit)?{idleAudit:snapshot.idleAudit}:{}),
   };
 }

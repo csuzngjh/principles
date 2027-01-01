@@ -409,13 +409,24 @@ function collectGovernanceWindow(db: Database.Database, candidate: IdleAuditSess
   if (!tableExists(db, 'governance_observations')) {
     return { factRows: [], factWindowTruncated: false, firstGoal: null, firstGoalAvailable: false };
   }
+  // WorkBuddy transcript message IDs are not hook generations. Only an
+  // unambiguous native call ID present once on BOTH sides of the same host /
+  // session can bind a tool action to its actual live-hook generation.
+  // No text, timestamp matching or synthesis of assistant turn identity.
+  const hasNativeCalls = candidate.hostKind === 'workbuddy' && tableExists(db,'tool_calls')
+    && Boolean(db.prepare("SELECT 1 FROM pragma_table_info('governance_observations') WHERE name='tool_use_id'").get())
+    && Number(db.prepare("SELECT COUNT(*) FROM pragma_table_info('tool_calls') WHERE name IN ('tool_use_id','turn_id','host_kind')").pluck().get()) === 3;
+  const nativeCallTurn = hasNativeCalls ? db.prepare(`
+    SELECT turn_id FROM tool_calls WHERE host_kind='workbuddy' AND session_id=? AND tool_use_id=?
+      AND (SELECT COUNT(*) FROM governance_observations WHERE host_kind='workbuddy' AND root_session_id=? AND kind='tool_call' AND tool_use_id=?)=1
+    LIMIT 2`) : null;
   const limit = MAX_FACT_ROWS + 1;
   // Fetch the latest bounded window by host time/id, then order it by the
   // verifiable transcript source order where both rows carry one. Arrival /
   // observed time is only the fallback for rows without source_order and the
   // tie-breaker — it never reorders two rows that both carry source_order.
   const raw: unknown = db.prepare(
-    `SELECT id, kind, host_turn_id, visible_text, sanitized_tool_facts_json, observed_at, source_order, source_ordinal
+    `SELECT id, kind, host_turn_id, visible_text, sanitized_tool_facts_json, observed_at, source_order, source_ordinal, ${hasNativeCalls ? 'tool_use_id' : 'NULL AS tool_use_id'}
      FROM governance_observations
      WHERE host_kind = ? AND root_session_id = ? AND rollout_identity = ?
        AND kind IN ('user_turn', 'assistant_turn', 'tool_call')
@@ -460,7 +471,11 @@ function collectGovernanceWindow(db: Database.Database, candidate: IdleAuditSess
     const at = value.observed_at;
     const rowKey = `gov:${id}`;
     // WorkBuddy message IDs do not identify hook generations.
-    const run = candidate.hostKind === 'codex' ? value.host_turn_id : null;
+    let run = candidate.hostKind === 'codex' ? value.host_turn_id : null;
+    if (nativeCallTurn !== null && value.kind === 'tool_call' && typeof value.tool_use_id === 'string' && value.tool_use_id.trim()) {
+      const hits: unknown[] = nativeCallTurn.all(candidate.sessionId,value.tool_use_id,candidate.sessionId,value.tool_use_id);
+      if (hits.length === 1 && isRecord(hits[0]) && typeof hits[0].turn_id === 'string') run = hits[0].turn_id;
+    }
     if (value.kind === 'tool_call') {
       const outer = objectValue(value.sanitized_tool_facts_json);
       const facts = isRecord(outer.facts) ? outer.facts : outer;

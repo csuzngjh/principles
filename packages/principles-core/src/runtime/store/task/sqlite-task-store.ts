@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Value } from '@sinclair/typebox/value';
 import { TaskRecordSchema, type TaskRecord, type PDTaskStatus } from '../../task-status.js';
 import { PDRuntimeError } from '../../error-categories.js';
+import { isSingleRecoveryScopeInConnection } from './sqlite-family-reopen.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task-store.js';
 import { assertStatusTransitionLegal, isStatusTransitionLegal, legalTransitionSql, type TaskTransitionAuthority, type TransitionWriteOptions } from './task-status-transitions.js';
@@ -417,9 +418,12 @@ export class SqliteTaskStore implements TaskStore {
       values.push(...legality.params);
     }
 
+    const isSingleRecovery = input.transitionAuthority === 'failed_task_recovery';
+
     // Single conditional mutation: `IS` gives NULL-safe equality, so the
     // precondition covers both a NULL column and a byte-equal JSON string.
     const write = () => {
+      if (isSingleRecovery && !isSingleRecoveryScopeInConnection(this.connection, taskId)) return null;
       if (input.verdictAuthority) assertVerdictAuthority(db, input.verdictAuthority, 'revision');
       return db
       .prepare(`UPDATE tasks SET ${sets.join(', ')}
@@ -432,9 +436,9 @@ export class SqliteTaskStore implements TaskStore {
         ${artifactConditions.map((condition) => `AND ${condition}`).join('\n')}${transitionSql}`)
       .run(...values);
     };
-    const result = input.verdictAuthority ? db.transaction(write).immediate() : write();
+    const result = input.verdictAuthority || isSingleRecovery ? db.transaction(write).immediate() : write();
 
-      if (result.changes === 0) {
+      if (result === null || result.changes === 0) {
         if (patch.status !== undefined) {
           // A null return conflates a genuine CAS miss with an illegal-edge
           // refusal. Disambiguate for diagnostics: if the row exists and the

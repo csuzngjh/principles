@@ -1392,11 +1392,11 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
     });
   });
 
-  it('REC-01: failed parent → family reset (parent + 3 stages, force) BEFORE the runner executes', async () => {
+  it('REC-01: failed parent → family reset (parent + 3 stages, no implicit budget extension) BEFORE the runner executes', async () => {
     mockGetTask.mockResolvedValue(FAILED_TASK);
     mockRecoverFailedTask.mockImplementation(async (_sm: unknown, taskId: string) => ({
       taskId, previousStatus: 'failed', newStatus: 'pending',
-      attemptCount: 0, maxAttempts: 6, forceApplied: true,
+      attemptCount: 0, maxAttempts: 3, forceApplied: false,
     }));
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -1416,10 +1416,9 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
       'diag_distiller-diagnosis_test-pain-failed',
       'diag_router-diagnosis_test-pain-failed',
     ]);
-    // force=true: an explicit pain retry IS the operator recovery decision
-    // (stage tasks are typically budget-exhausted).
+    // Ordinary Pain Retry cannot implicitly authorize extending the family budget.
     for (const call of mockRecoverFailedTask.mock.calls) {
-      expect(call[2]).toBe(true);
+      expect(call[2]).toBe(false);
     }
     // Recovery precedes execution — otherwise the parent lease acquisition
     // fails on the still-failed status (the original dead end).
@@ -1429,10 +1428,10 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
     const output = JSON.parse(logSpy.mock.calls[0][0]);
     expect(output.status).toBe('succeeded');
     expect(output.recoveredTasks).toEqual([
-      { taskId: 'diagnosis_test-pain-failed', forceApplied: true },
-      { taskId: 'diag_rootcause-diagnosis_test-pain-failed', forceApplied: true },
-      { taskId: 'diag_distiller-diagnosis_test-pain-failed', forceApplied: true },
-      { taskId: 'diag_router-diagnosis_test-pain-failed', forceApplied: true },
+      { taskId: 'diagnosis_test-pain-failed', forceApplied: false },
+      { taskId: 'diag_rootcause-diagnosis_test-pain-failed', forceApplied: false },
+      { taskId: 'diag_distiller-diagnosis_test-pain-failed', forceApplied: false },
+      { taskId: 'diag_router-diagnosis_test-pain-failed', forceApplied: false },
     ]);
     expect(exitSpy).not.toHaveBeenCalledWith(1);
 

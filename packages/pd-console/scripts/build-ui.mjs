@@ -81,6 +81,16 @@ for (const page of ["today", "evidence", "principles"]) {
   }
 }
 
+// Self-hosted reading serif for the Today folio (SIL OFL 1.1). The CSS
+// references these by absolute /assets/fonts/ URL — the console must render
+// offline, so they are copied as static assets rather than bundled or hotlinked.
+const fontsOutDir = path.join(assetsDir, "fonts");
+rmSync(fontsOutDir, { recursive: true, force: true });
+mkdirSync(fontsOutDir, { recursive: true });
+for (const fontFile of ["noto-serif-sc-regular-subset.woff2", "noto-serif-sc-medium-subset.woff2", "OFL.txt"]) {
+  copyFileSync(path.join(rootDir, "src", "ui", "assets", "fonts", fontFile), path.join(fontsOutDir, fontFile));
+}
+
 // Provider logos (PRI-1213): bundled static assets, served same-origin from
 // /assets/providers/. The console must render them offline — never hotlink.
 const providersOutDir = path.join(assetsDir, "providers");

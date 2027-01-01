@@ -1,3 +1,4 @@
+import { ApprovalStorageUnavailable } from '../models/approval-storage-unavailable.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ApprovalsGroupedConsoleModel } from '../models/ApprovalsGroupedConsoleModel.js';
 import { sendSuccess, sendError, sendNotFound, sendBadRequest, errorMessage } from '../utils/response.js';
@@ -45,8 +46,8 @@ export async function handleApprovalsGroupedRoute(
     const result = await model.getApprovalsGrouped(targetHost);
     sendSuccess(res, result);
   } catch (err: unknown) {
-    const message = errorMessage(err);
-    sendError(res, 500, 'approvals_grouped_error', message);
+    if (err instanceof ApprovalStorageUnavailable) sendError(res, 503, 'approval_list_unavailable', err.message);
+    else sendError(res, 500, 'approvals_grouped_error', errorMessage(err));
   }
 }
 

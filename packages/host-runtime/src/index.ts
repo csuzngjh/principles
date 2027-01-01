@@ -781,7 +781,9 @@ export function createProductionHostRuntime(
           ...(intent !== undefined ? {
             intent: {
               injected: intent.injected,
-              ...(intent.injected ? { docHash: intent.contentHash, sectionCount: intent.authoredSectionCount } : {}),
+              ...(intent.injected ? { docHash: intent.contentHash, sectionCount: intent.authoredSectionCount,
+                ...(intent.deliveryBasis ? { deliveryBasis: { ...intent.deliveryBasis, final: false } } : {}),
+              } : {}),
             },
           } : {}),
         }));

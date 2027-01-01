@@ -315,7 +315,8 @@
         "restrictedOthers": "另有 {{count}} 条规则同样无法按批准的方式生效。",
         "reviewEnforcement": "检查执行方式",
         "viewVerdicts": "查看这 {{count}} 次判断",
-        "unreadableItems": "有规则的活动读不出来，上面没有算进去。"
+        "unreadableItems": "有规则的活动读不出来，上面没有算进去。",
+        "workspaceUnavailable": "这个工作区的规则状态暂时读不到：{{reason}}"
       },
       "finished": {
         "title": "今天的 {{count}} 条都看过了。",
@@ -342,7 +343,7 @@
         "action": "前往意图页申请评估"
       },
       "rail": {
-        "title": "各宿主最近动态",
+        "title": "各处近况",
         "interactionLabel": "近 7 天交互：",
         "interaction": "{{count}} 次",
         "interactionAtLeast": "至少 {{count}} 次（部分来源暂不可读）",
@@ -358,10 +359,28 @@
         "effectNone": "近 7 天没有规则执行记录",
         "effectPartiallyUnread": "（另有 {{count}} 条规则的记录暂时读不到）",
         "checking": "正在读取…",
+        "attentionStatus": "需要关注",
         "unavailable": "暂时读不到",
         "unavailableReason": "暂时读不到：{{reason}}",
-        "notRead": "没读到（{{reason}}）"
-      }
+        "notRead": "没读到（{{reason}}）",
+        "sourcesCount": "{{count}} 个来源",
+        "otherWorkspacesOne": "另有 1 个工作区",
+        "otherWorkspaces": "另有 {{count}} 个工作区",
+        "sourcesCountOne": "1 个来源"
+      },
+      "proposalLabel": "建议沉淀的原则",
+      "proposalNote": "批准后在相似情境中提醒；你随时可以暂停或撤回。",
+      "remainingAfter": "之后还有 {{count}} 条",
+      "remainingLast": "今天最后一条",
+      "leftoverBehind": "更早 {{count}} 条在后",
+      "verifyOriginal": "核对原文",
+      "readThis": "读完这一条",
+      "bylineOwner": "你在 {{host}} 说过的话",
+      "bylineRecord": "{{host}} 记下的话",
+      "workbenchOnlyTitle": "还有事项需要在完整工作台核对。",
+      "workbenchOnlyBody": "这些事项需要在完整工作台按类型查看处理，这里没有可直接快速确认的内容。",
+      "workbenchOnlyAction": "打开完整工作台",
+      "thoughtHide": "收起"
     },
     "review": {
       "loading": "正在读这条原则…",
@@ -494,6 +513,14 @@
       "viewActivationAction": "查看生效情况与回滚入口 →"
     },
     "ingestionStatus": {
+      "idleAudit": {
+        "title": "空闲复盘 · 近 7 天",
+        "judgments": "有证据的有效判卷 {{effective}} · 记录结果 {{recorded}}（含失败）",
+        "calls": "日额度占用 {{budget}} · 已观察启动 {{starts}} · 已观察传输请求 {{wire}} · 请求次数不明 {{unknown}}",
+        "unconfirmed": "结束状态未确认 {{count}}，不会自动重发同一观察",
+        "last": "最近一次有效判卷",
+        "unavailable": "暂无可确认的空闲复盘数据，请刷新或查看 pd health。"
+      },
       "datasetTitle": "PD Lab · 本工作区的前向观察",
       "datasetPause": "暂停新增观察",
       "datasetResume": "恢复新增观察",
@@ -1028,8 +1055,8 @@
       "dailyThought": {
         "eyebrow": "在判断之前",
         "ariaLabel": "今日思考",
-        "next": "换一句",
-        "nextAriaLabel": "换一句",
+        "next": "换一幅",
+        "nextAriaLabel": "换一幅",
         "authorPrefix": "——"
       },
       "reviewAction": "审查并决定",

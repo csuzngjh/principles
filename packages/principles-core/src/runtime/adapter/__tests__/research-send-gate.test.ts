@@ -28,7 +28,10 @@ function binding(overrides: Partial<ResearchSendBinding> = {}): ResearchSendBind
     purpose: 'judge-calibration-r1',
     model: JUDGE_MODEL,
     endpoint: ENDPOINT,
-    window: { effectiveAt: '2026-01-01T00:00:00Z', expiresAt: '2027-01-01T00:00:00Z' },
+    window: {
+      effectiveAt: new Date(Date.now() - 86_400_000).toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    },
     decisionRefs: ['D2-test-1'],
     costMicrosMax: 100,
     ...overrides,

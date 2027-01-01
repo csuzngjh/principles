@@ -1,8 +1,9 @@
+import { ApprovalStorageUnavailable } from '../models/approval-storage-unavailable.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ApprovalStatus, InternalizationChannel } from '@principles/core/runtime';
 import { isApprovalReviewGuard, MVP_CHANNELS } from '@principles/core/runtime';
 import type { DispatchInput } from '@principles/core/runtime';
-import { ApprovalDetailStorageUnavailable, ApprovalsConsoleModel, type ApproveWithActivationResult, type ReopenApprovalResult } from '../models/ApprovalsConsoleModel.js';
+import { ApprovalsConsoleModel, type ApproveWithActivationResult, type ReopenApprovalResult } from '../models/ApprovalsConsoleModel.js';
 import { approvalBrief, recordBrief } from '../models/approval-brief.js';
 import { sendSuccess, sendError, sendNotFound, sendBadRequest, errorMessage } from '../utils/response.js';
 import { parseQuery, readBody } from '../utils/request.js';
@@ -90,7 +91,8 @@ export async function handleApprovalsRoute(
       });
       sendSuccess(res, result);
     } catch (err: unknown) {
-      sendError(res, 500, 'approvals_error', errorMessage(err));
+      if (err instanceof ApprovalStorageUnavailable) sendError(res, 503, 'approval_list_unavailable', err.message);
+      else sendError(res, 500, 'approvals_error', errorMessage(err));
     }
     return;
   }
@@ -129,7 +131,7 @@ export async function handleApprovalsRoute(
       }
       sendSuccess(res, detail);
     } catch (err: unknown) {
-      if (err instanceof ApprovalDetailStorageUnavailable) {
+      if (err instanceof ApprovalStorageUnavailable) {
         sendError(res, 503, 'approval_detail_unavailable', err.message);
       } else {
         sendError(res, 500, 'approval_detail_error', 'Could not read the approval. Please try again.');

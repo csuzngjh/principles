@@ -469,6 +469,14 @@ export class IntentPageModel {
         ? buildIntentFrictionBlock({ rawIntentMd: raw, lang })
         : '';
 
+      let rulehostEscalationCandidates: RulehostEscalationCandidate[] = [];
+      try { rulehostEscalationCandidates = this.listRulehostEscalationCandidates(lang, contentHash, sections); }
+      catch (error) {
+        // Preserve a trustworthy manual intent source even when its audit/task
+        // evidence cannot be read. The write path independently rechecks state.
+        telemetry.auditStatus = 'degraded';
+        console.error('[IntentPageModel] intent escalation evidence unavailable:', String(error).slice(0,200));
+      }
       return {
         ok: true,
         found: true,
@@ -493,7 +501,7 @@ export class IntentPageModel {
           observedHosts,
         },
         slowLayerCooldown: await this.computeSlowLayerCooldown(lang, contentHash),
-        rulehostEscalationCandidates: this.listRulehostEscalationCandidates(lang, contentHash, sections),
+        rulehostEscalationCandidates,
       };
     } catch (err) {
       console.error(`[IntentPageModel] failed to read ${getIntentFilename(lang)}:`, err);
@@ -835,12 +843,13 @@ export class IntentPageModel {
 
   /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — per-sectionKey 7-day drifted count >= 2. */
   listRulehostEscalationCandidates(
-    _lang: IntentLang,
+    lang: IntentLang,
     currentContentHash: string,
     sections: IntentDocSections,
   ): RulehostEscalationCandidate[] {
     return listRulehostEscalationCandidatesForWorkspace({
       workspaceDir: this.workspaceDir,
+      lang,
       currentContentHash,
       sections,
     });
@@ -1085,24 +1094,14 @@ export class IntentPageModel {
 
   /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2 — seed governed RuleHost escalation task. */
   async escalateToRulehost(args: {
-    sectionKey: 'nonNegotiables' | 'stopEscalation';
-    lang: IntentLang;
-    excerpt: string;
+    sectionKey: 'nonNegotiables' | 'stopEscalation'; lang: IntentLang; excerpt: string;
+    mode: 'manual' | 'audit'; expectedContentHash: string; ownerStatement?: string;
     driftedVerdictIds?: readonly string[];
   }): Promise<IntentEscalateRulehostResult> {
-    const filePath = path.join(this.workspaceDir, INTENT_DIR, getIntentFilename(args.lang));
-    let intentDocHash = 'unknown';
-    try {
-      const read = readIntentFileBounded(filePath, INTENT_MAX_BYTES);
-      if ('raw' in read) intentDocHash = computeIntentContentHash(read.raw);
-    } catch (err) {
-      console.warn(`[IntentPageModel] failed to hash intent doc for escalation: ${String(err).slice(0, 200)}`);
-    }
     return escalateIntentToRulehostForWorkspace({
-      workspaceDir: this.workspaceDir,
-      sectionKey: args.sectionKey,
-      intentDocHash,
-      excerpt: args.excerpt,
+      workspaceDir: this.workspaceDir, sectionKey: args.sectionKey, lang: args.lang, mode: args.mode,
+      intentDocHash: args.expectedContentHash, excerpt: args.excerpt,
+      ...(args.ownerStatement !== undefined ? { ownerStatement: args.ownerStatement } : {}),
       ...(args.driftedVerdictIds !== undefined ? { driftedVerdictIds: args.driftedVerdictIds } : {}),
     });
   }

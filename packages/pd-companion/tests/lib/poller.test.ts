@@ -10,7 +10,7 @@ describe('parseApprovalsResponse (rc-1: validate /api response)', () => {
   const validBody = {
     success: true,
     data: {
-      items: [{ approvalId: 'ap-1' }, { approvalId: 'ap-2' }, { noId: true }, 'garbage'],
+      total: 2, items: [{ approvalId: 'ap-1', status: 'pending' }, { approvalId: 'ap-2', status: 'pending' }],
       stats: { pending: 2, approved: 5 },
     },
   };
@@ -22,9 +22,21 @@ describe('parseApprovalsResponse (rc-1: validate /api response)', () => {
     expect(snapshot?.pendingCount).toBe(2);
   });
 
-  it('falls back to items length when stats is missing', () => {
-    const snapshot = parseApprovalsResponse({ success: true, data: { items: [{ approvalId: 'x' }] } });
-    expect(snapshot?.pendingCount).toBe(1);
+  it('accepts an explicitly complete empty snapshot', () => {
+    expect(parseApprovalsResponse({ success: true, data: { items: [], total: 0, stats: { pending: 0 } } }))
+      .toEqual({ approvalIds: [], pendingCount: 0 });
+  });
+
+  it.each([
+    { ...validBody.data, items: [validBody.data.items[0], null] },
+    { ...validBody.data, items: [validBody.data.items[0], validBody.data.items[0]] },
+    { ...validBody.data, total: 3 },
+    { ...validBody.data, stats: { pending: 1 } },
+    { ...validBody.data, items: [{ approvalId: 'ap-1', status: 'approved' }, validBody.data.items[1]] },
+    { ...validBody.data, stats: undefined },
+    { groups: [], stats: { pending: 0 } },
+  ])('rejects an incomplete, ambiguous or wrong-scope projection: %j', (data) => {
+    expect(parseApprovalsResponse({ success: true, data })).toBeUndefined();
   });
 
   it('returns undefined for malformed bodies (no silent "no approvals")', () => {

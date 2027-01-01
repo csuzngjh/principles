@@ -7,6 +7,8 @@
  * invalid object throws so the supervisor can fail loud.
  */
 
+import { WORKSPACE_REF_PATTERN, BINDING_REVISION_PATTERN } from '@principles/install-layout';
+
 export type ConsoleOpenStatus = 'started' | 'reused' | 'failed' | 'refused';
 
 export interface ConsoleOpenResult {
@@ -19,6 +21,11 @@ export interface ConsoleOpenResult {
    * target addressed. Absent from launchers that predate the aggregate entry.
    */
   pageUrl?: string;
+  scopeMode?: 'single' | 'aggregate';
+  installationId?: string;
+  instanceId?: string;
+  workspaceRef?: string;
+  bindingRevision?: string;
   port: number;
   host: string;
   workspaceDir: string;
@@ -80,6 +87,22 @@ function validateConsoleOpenResult(record: Record<string, unknown>): ConsoleOpen
   if (nextAction !== undefined) result.nextAction = nextAction;
   const pageUrl = readString(record, 'pageUrl');
   if (pageUrl !== undefined) result.pageUrl = pageUrl;
+  if (record.scopeMode === 'single' || record.scopeMode === 'aggregate') result.scopeMode = record.scopeMode;
+  const installation = readString(record, 'installationId');
+  const instance = readString(record, 'instanceId');
+  if (installation && /^inst_[0-9a-f]{24}$/.test(installation) && instance && instance.length <= 160) {
+    result.installationId = installation;
+    result.instanceId = instance;
+  }
+  const ref = readString(record, 'workspaceRef');
+  const revision = readString(record, 'bindingRevision');
+  if (ref && WORKSPACE_REF_PATTERN.test(ref) && revision && BINDING_REVISION_PATTERN.test(revision)) {
+    result.workspaceRef = ref;
+    result.bindingRevision = revision;
+  } else if (record.workspaceRef !== undefined || record.bindingRevision !== undefined) {
+    // A damaged explicit target must never turn into an all-workspaces subscription.
+    delete result.scopeMode;
+  }
   return result;
 }
 
