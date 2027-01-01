@@ -149,10 +149,12 @@ describe('readHostTargetTurnEvidence', () => {
       db.close();
     }
 
-    const longText = 'A'.repeat(2500);
+    // Ordinary prose survives redaction; keep the stored text longer than the receipt excerpt.
+    const longText = 'Please verify the receipt against this user turn. '.repeat(60);
     const logicalKey = 'codex|sess_1|turn_1|user_turn';
     const seeded = ingestGovernanceObservations({
       workspaceDir,
+      maxVisibleTextChars: 20000,
       observations: [{
         hostKind: 'codex',
         rolloutIdentity: 'sess_1',
@@ -178,7 +180,7 @@ describe('readHostTargetTurnEvidence', () => {
       status: 'available',
       entries: [{
         sourceRef: `governance_observation:${logicalKey}`,
-        note: 'A'.repeat(2000),
+        note: longText.slice(0, 2000),
       }],
     });
 
