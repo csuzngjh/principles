@@ -202,14 +202,6 @@ function workerCycleNextAction(error: unknown, fallback: string): string {
  * waiting task cannot starve a younger eligible one (review P1).
  */
 
-/**
- * Run ONE bounded worker cycle for a canonical workspace. Never throws:
- * every failure becomes a structured degraded result with a nextAction.
- */
-export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOptions): Promise<CodexWorkerCycleResult> {
-  return withWorkerCycleLiveness(path.resolve(options.workspaceDir), LIVENESS_FILE, new Date(), (liveness) => runCycle(options, liveness));
-}
-
 async function runCycle(options: CodexWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<CodexWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
@@ -628,3 +620,11 @@ export interface CodexWorkerStatusEvaluation {
 // Console §15 health surfaces share ONE semantics with the worker. Re-exported
 // here for compatibility with every existing importer.
 export { computeCodexWorkerStatusMode } from '@principles/host-runtime';
+
+/**
+ * Run ONE bounded worker cycle for a canonical workspace. Never throws:
+ * every failure becomes a structured degraded result with a nextAction.
+ */
+export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOptions): Promise<CodexWorkerCycleResult> {
+  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: LIVENESS_FILE }, new Date(), (liveness) => runCycle(options, liveness));
+}

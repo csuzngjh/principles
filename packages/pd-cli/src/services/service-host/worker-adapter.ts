@@ -482,7 +482,7 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
       let livenessSettlementPending = false;
       if (proc.terminationConfirmed === true && (proc.timedOut || proc.cancelled || proc.termSignal != null || proc.exitCode !== 0)) {
         const reason = proc.timedOut ? 'worker_timeout' : proc.cancelled ? 'worker_cancelled' : 'worker_abnormal_exit';
-        livenessSettlementPending = await settleTerminatedWorkerInvocation(workspaceDir, config.livenessFileName, input.invocationId, reason, proc.exitedPid) === 'unavailable';
+        livenessSettlementPending = await settleTerminatedWorkerInvocation({ workspaceDir, fileName: config.livenessFileName }, input.invocationId, { reason, exitedPid: proc.exitedPid }) === 'unavailable';
       }
 
       const worker: AdapterCycleResult['worker'] = {

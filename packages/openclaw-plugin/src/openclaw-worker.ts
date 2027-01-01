@@ -443,7 +443,7 @@ const WORKER_OWNER = 'service-host-worker';
 export async function runOpenClawWorkspaceWorkerCycle(
   options: OpenClawWorkerCycleOptions,
 ): Promise<OpenClawWorkerCycleResult> {
-  return withWorkerCycleLiveness(path.resolve(options.workspaceDir), OPENCLAW_WORKER_LIVENESS_FILE, options.now ?? new Date(), (liveness) => runCycle(options, liveness));
+  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: OPENCLAW_WORKER_LIVENESS_FILE }, options.now ?? new Date(), (liveness) => runCycle(options, liveness));
 }
 
 async function runCycle(options: OpenClawWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<OpenClawWorkerCycleResult> {

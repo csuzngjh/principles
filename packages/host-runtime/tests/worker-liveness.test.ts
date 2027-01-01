@@ -228,13 +228,13 @@ describe('S4-C: invocation ownership', () => {
     const oldGate = new Promise<void>((resolve) => { resume = resolve; });
     let finishNew!: () => void;
     const newGate = new Promise<void>((resolve) => { finishNew = resolve; });
-    const old = withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (cycle) => {
+    const old = withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (cycle) => {
       cycle.stage('catch_up');
       await oldGate;
       cycle.stage('post_processing');
       return { mode: 'ready' };
     });
-    const newer = withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (cycle) => {
+    const newer = withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (cycle) => {
       cycle.stage('reconcile');
       await newGate;
       return { mode: 'ready' };
@@ -254,7 +254,7 @@ describe('S4-C: invocation ownership', () => {
     const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
     fs.mkdirSync(path.dirname(lock), { recursive: true });
     fs.writeFileSync(lock, 'temporarily occupied');
-    await withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (cycle) => {
+    await withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (cycle) => {
       cycle.stage('catch_up');
       expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
       fs.unlinkSync(lock);
@@ -285,10 +285,10 @@ describe('S4-C: invocation ownership', () => {
     const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
     fs.mkdirSync(path.dirname(lock), { recursive: true });
     fs.writeFileSync(lock, 'temporarily occupied');
-    await withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (old) => {
+    await withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (old) => {
       old.stage('reconcile');
       fs.unlinkSync(lock);
-      await withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, at, async (current) => {
+      await withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (current) => {
         current.stage('catch_up');
         return { mode: 'ready' };
       });
@@ -305,14 +305,14 @@ describe('S4-C: invocation ownership', () => {
     const child = spawnSync(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1], process.pid+' 0123456789abcdef '+new Date().toISOString()+'\\n')", lock]);
     expect(child.status).toBe(0);
     // A different PID is not authority to take this fresh lock.
-    expect(await settleTerminatedWorkerInvocation(workspaceDir, LIVENESS_FILE, 'owner', 'worker_cancelled', process.pid)).toBe('unavailable');
+    expect(await settleTerminatedWorkerInvocation({ workspaceDir, fileName: LIVENESS_FILE }, 'owner', { reason: 'worker_cancelled', exitedPid: process.pid })).toBe('unavailable');
     expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('reconcile');
-    expect(await settleTerminatedWorkerInvocation(workspaceDir, LIVENESS_FILE, 'owner', 'worker_cancelled', child.pid)).toBe('written');
+    expect(await settleTerminatedWorkerInvocation({ workspaceDir, fileName: LIVENESS_FILE }, 'owner', { reason: 'worker_cancelled', exitedPid: child.pid })).toBe('written');
     expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'degraded', runningStage: null, lastDegradedReason: 'worker_cancelled' });
   });
 
   it('settles exceptions without claiming success or recording exception text', async () => {
-    await expect(withWorkerCycleLiveness(workspaceDir, LIVENESS_FILE, new Date(), async (cycle) => {
+    await expect(withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, new Date(), async (cycle) => {
       cycle.stage('diagnosis_execution');
       throw new Error('sensitive upstream details');
     })).rejects.toThrow('sensitive upstream details');

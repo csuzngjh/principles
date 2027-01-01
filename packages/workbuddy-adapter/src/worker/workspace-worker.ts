@@ -190,15 +190,6 @@ async function pickNextDiagnosticianCandidate(
   return pickDiagnosticianCandidate(stateManager, limit, new Date().toISOString(), 'workbuddy');
 }
 
-/**
- * Run ONE bounded worker cycle for a canonical governance workspace. Never
- * throws: every failure becomes a structured degraded result with a
- * nextAction.
- */
-export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerCycleOptions): Promise<WorkbuddyWorkerCycleResult> {
-  return withWorkerCycleLiveness(path.resolve(options.workspaceDir), LIVENESS_FILE, new Date(), (liveness) => runCycle(options, liveness));
-}
-
 async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<WorkbuddyWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
@@ -529,4 +520,13 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
       : 'Inspect the governance workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.' } : {}),
     report: { catchUp, reconcile, diagnostician, postProcessing, ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }), downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2, idleAudit },
   };
+}
+
+/**
+ * Run ONE bounded worker cycle for a canonical governance workspace. Never
+ * throws: every failure becomes a structured degraded result with a
+ * nextAction.
+ */
+export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerCycleOptions): Promise<WorkbuddyWorkerCycleResult> {
+  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: LIVENESS_FILE }, new Date(), (liveness) => runCycle(options, liveness));
 }

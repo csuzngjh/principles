@@ -249,12 +249,12 @@ export function releaseExitedProcessLock(stateFilePath: string, exitedPid: numbe
   const lockPath = controlStateLockPath(stateFilePath);
   const body = readLockBody(lockPath);
   const fields = body?.trim().split(' ');
-  if (!body || fields?.length !== 3 || fields[0] !== String(exitedPid) || !/^[a-f0-9]{16}$/.test(fields[1]!)) return;
+  if (!body || fields?.length !== 3 || fields[0] !== String(exitedPid) || !/^[a-f0-9]{16}$/.test(fields[1] ?? '')) return;
   try {
     process.kill(exitedPid, 0);
     return; // PID reused, or the caller did not actually reap this owner.
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+    if ((error as { code?: string }).code !== 'ESRCH') return;
   }
   releaseExclusiveLock({ lockPath, token: newToken(), body });
 }
