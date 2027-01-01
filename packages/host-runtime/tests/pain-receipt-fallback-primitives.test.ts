@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
+import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
 import {
   normalizeHostEventId,
   normalizeReceiptWorkspaceDir,
@@ -67,11 +69,13 @@ describe('normalizeReceiptWorkspaceDir', () => {
     expect(result.receipt).toBe(original);
   });
 
-  it('returns non-object and array receipts untouched', () => {
+  it('returns non-object, array, and workspaceDir-less receipts untouched', () => {
     const base = path.resolve('/tmp/pd-example-ws');
     expect(normalizeReceiptWorkspaceDir({ workspaceDir: base, parsedReceipt: null }).receipt).toBeNull();
     const arr = ['not-an-object'];
     expect(normalizeReceiptWorkspaceDir({ workspaceDir: base, parsedReceipt: arr }).receipt).toBe(arr);
+    const noDir = { taskId: 'task_1' };
+    expect(normalizeReceiptWorkspaceDir({ workspaceDir: base, parsedReceipt: noDir }).receipt).toBe(noDir);
   });
 });
 
@@ -85,5 +89,88 @@ describe('readHostTargetTurnEvidence', () => {
       turnId: 'turn_1',
     });
     expect(read).toEqual({ status: 'blocked_by_consent', reason: 'consent_missing' });
+  });
+
+  it('returns blocked_by_consent when consent is revoked and isolates consent across hosts', () => {
+    const workspaceDir = createTempWorkspace();
+    expect(recordConversationIngestionConsent(workspaceDir, 'workbuddy', {
+      decision: 'granted',
+      decidedVia: 'pd_workbuddy_setup',
+    }).ok).toBe(true);
+    expect(recordConversationIngestionConsent(workspaceDir, 'codex', {
+      decision: 'revoked',
+      decidedVia: 'pd_codex_setup',
+    }).ok).toBe(true);
+
+    expect(readHostTargetTurnEvidence({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 'sess_1',
+      turnId: 'turn_1',
+    })).toEqual({ status: 'blocked_by_consent', reason: 'consent_revoked' });
+  });
+
+  it('degrades to read_failed without throwing when consent is granted but the governance database is absent', () => {
+    const workspaceDir = createTempWorkspace();
+    expect(recordConversationIngestionConsent(workspaceDir, 'codex', {
+      decision: 'granted',
+      decidedVia: 'pd_codex_setup',
+    }).ok).toBe(true);
+
+    const read = readHostTargetTurnEvidence({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 'sess_1',
+      turnId: 'turn_1',
+    });
+    expect(read.status).toBe('read_failed');
+  });
+
+  it('returns exact-turn available entries with 2000-char cap and not_found for non-matching turns', () => {
+    const workspaceDir = createTempWorkspace();
+    expect(recordConversationIngestionConsent(workspaceDir, 'codex', {
+      decision: 'granted',
+      decidedVia: 'pd_codex_setup',
+    }).ok).toBe(true);
+
+    const longText = 'A'.repeat(2500);
+    const logicalKey = 'codex|sess_1|turn_1|user_turn';
+    const seeded = ingestGovernanceObservations({
+      workspaceDir,
+      observations: [{
+        hostKind: 'codex',
+        rolloutIdentity: 'sess_1',
+        rootSessionId: 'sess_1',
+        hostTurnId: 'turn_1',
+        kind: 'user_turn',
+        logicalObservationKey: logicalKey,
+        visibleText: longText,
+        source: 'transcript',
+        completeness: 'complete',
+        observedAt: new Date().toISOString(),
+      }],
+    });
+    expect(seeded.ok).toBe(true);
+
+    const found = readHostTargetTurnEvidence({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 'sess_1',
+      turnId: 'turn_1',
+    });
+    expect(found).toEqual({
+      status: 'available',
+      entries: [{
+        sourceRef: `governance_observation:${logicalKey}`,
+        note: 'A'.repeat(2000),
+      }],
+    });
+
+    expect(readHostTargetTurnEvidence({
+      workspaceDir,
+      hostKind: 'codex',
+      sessionId: 'sess_1',
+      turnId: 'turn_other',
+    })).toEqual({ status: 'not_found' });
   });
 });

@@ -59,7 +59,12 @@ export function normalizeReceiptWorkspaceDir(
 ): NormalizedReceiptWorkspace {
   const workspaceDir = path.resolve(input.workspaceDir);
   const { parsedReceipt } = input;
-  if (typeof parsedReceipt !== 'object' || parsedReceipt === null || Array.isArray(parsedReceipt)) {
+  if (
+    typeof parsedReceipt !== 'object'
+    || parsedReceipt === null
+    || Array.isArray(parsedReceipt)
+    || !Object.hasOwn(parsedReceipt, 'workspaceDir')
+  ) {
     return { workspaceDir, receipt: parsedReceipt };
   }
   for (const [key, value] of Object.entries(parsedReceipt)) {
