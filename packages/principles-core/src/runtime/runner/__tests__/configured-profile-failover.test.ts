@@ -89,6 +89,30 @@ describe('configured runtime failover uses one runner lease and one durable outp
     expect(events.map(e => [e.profileId, e.status])).toEqual([['local','unavailable'],['backup','selected'],['local','selected']]);
     expect(registration.state.callCount).toBe(3);
   });
+  it('returns the structured network availability reason when both authorized signal-classifier profiles fail before output', async () => {
+    // The actual Pi adapter, JSON-mode structured ladder and profile failover
+    // execute with deterministic error AssistantMessages, rather than depending
+    // on which SDK exception shape a destroyed TCP socket happens to produce.
+    registration.setResponses([unavailable(), unavailable()]);
+    const runtimeAdapter = new PiAiRuntimeAdapter({
+      ...primary, fallbackProfiles: [backup], maxRetries: 0,
+      outputPathStrategy: 'json_mode_first', maxRepairAttempts: 1,
+      onProfileFailover: event => events.push(event),
+    });
+    await expect(runtimeAdapter.startRun({
+      ...input,
+      agentSpec: { agentId: 'signal-collector', schemaVersion: 'v1' },
+      outputSchemaRef: 'signal-classification-output',
+    })).rejects.toMatchObject({
+      category: 'execution_failed',
+      details: { profileAvailabilityFailure: 'network_unavailable' },
+    });
+    expect(registration.state.callCount).toBe(2);
+    expect(events.map(event => [event.profileId, event.status, event.reason])).toEqual([
+      ['local', 'unavailable', 'network_unavailable'],
+      ['backup', 'unavailable', 'network_unavailable'],
+    ]);
+  });
   it('does not switch models for a semantic/schema output failure', async () => {
     registration.setResponses([fauxAssistantMessage('not JSON'), fauxAssistantMessage('{"data":"ok"}')]);
     await expect(adapter().startRun(input)).rejects.toMatchObject({ category: 'output_invalid' });
