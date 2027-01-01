@@ -705,7 +705,7 @@ export function markTurnCloseObserved(db: Database, input: {
   const rows = db.prepare(`SELECT opportunity_id, close_state, native_tool_call_id FROM observation_opportunities
     WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND identity_status = 'complete'`).all(input.hostKind, input.sessionId, input.turnId) as { opportunity_id: string; close_state: string; native_tool_call_id: string | null }[];
   const at = input.observedAt ?? new Date().toISOString();
-  const settlement = input.settlement;
+  const { settlement } = input;
   const closeRule = settlement && input.hostKind === 'workbuddy' && input.closeEvidenceKind === 'workbuddy_stop_exact'
     ? resolveApprovedForwardObservationCloseRule({
       workspaceDir: settlement.workspaceDir, hostKind: input.hostKind, closeEvidenceKind: input.closeEvidenceKind,

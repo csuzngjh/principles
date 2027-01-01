@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -23,6 +23,7 @@ import { recordCodexPromptDeliveryEvidence, recordCodexDenyEvidence } from './co
 import {
   ADAPTIVE_APPEND_SCHEMA_VERSION,
   appendAdaptiveAppendFact,
+  adaptiveTurnEnded,
   appendToolObservation,
   claimAdaptiveAppendResult,
   claimAdaptiveReportMarker,
@@ -549,6 +550,8 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
   // provider, so this turn cannot be scored twice.
   const adaptiveTiming = config.effective.config.adaptiveActivation?.timing === 'background' ? 'background' as const : 'sync' as const;
   const backgroundSelectionEnabled = flags['host.codex.adaptive_activation']?.enabled === true && config.effective.config.adaptiveActivation !== undefined && adaptiveTiming === 'background';
+  const backgroundSelectionReady = backgroundSelectionEnabled && event.kind === 'before_prompt_build'
+    && resolveAdaptiveSelectionModel(config.effective.config, _env).ok;
 
   if (event.kind === 'turn_complete') {
     const closeWarnings = observeForwardTurnClose({
@@ -818,6 +821,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         capacitySource: 'operator_declared' | 'host_effective_window' | 'pi_catalog_exact' | 'pi_catalog_model_id' | 'legacy_fallback' | undefined;
         capacityStatus: 'confirmed' | 'unknown' | undefined;
         contextWindowTokens: number | undefined;
+        scorerBackend: Parameters<HostEventEmitter['recordRuntimeActivationsInjected']>[0]['scorerBackend'];
       } | null;
     } = {value: null};
     const baseEmitter = codexEventEmitter(
@@ -836,6 +840,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
           capacitySource: data.budgetCapacitySource,
           capacityStatus: data.budgetCapacityStatus,
           contextWindowTokens: data.budgetContextWindowTokens,
+          scorerBackend: data.scorerBackend,
         };
         pendingIntentEvent = data;
       },
@@ -853,6 +858,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         featureFlagsDigest: environmentFactDigestOrNull(flags),
       }),
       ...(adaptivePriorityProvider ? {adaptiveGapProvider: adaptivePriorityProvider} : {}),
+      ...(backgroundSelectionReady ? {deferredAdaptiveGap: true as const} : {}),
       ruleContextProvider: createCodexRuleContextProvider({
         workspaceDir: resolution.workspaceDir,
         projectDir: requestedCwd,
@@ -941,12 +947,19 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       if (injection === null) {
         emitBackgroundFact(backgroundTurnKey, {resultCode: 'background:spawn_failed', scored: false, budget: 0, injectedCharCount: 0});
         backgroundDiagnostics.push(diagnostic('adaptive_background_spawn_failed:native_assembly_missing', 'The Native body was still encoded and sent; the background decision was skipped for this turn.'));
+      } else if (injection.scorerBackend !== undefined) {
+        // The actual shared selection receipt, not another config heuristic,
+        // decides whether this adapter may start its deferred selection.
+        // A replay after a config change must also withdraw any old result.
+        markAdaptiveTurnEnded(backgroundTurnKey);
+        clearAdaptiveAppendTurn(backgroundTurnKey);
+        reportBackgroundDrop(backgroundTurnKey, {reason: 'shared_selector', scored: false, budget: injection.budget});
       } else {
         // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.3: use principle-only char count
         // so prepended INTENT.md / situation guidance never starves Codex Adaptive budget.
         const nativeChars = injection.injectedCharCount;
         try {
-          if (turnStartedNow === 'exists') {
+          if (turnStartedNow === 'exists' || adaptiveTurnEnded(backgroundTurnKey)) {
             // A retried/replayed UserPromptSubmit for the same turn must not
             // start a second scoring request (P2-5). The `started` marker is the
             // gate that survives the selector withdrawing its job.
@@ -990,7 +1003,8 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     }
     // PRI-1196 — consume at a qualified read-only tool boundary of the SAME
     // turn. The claim rename makes replay/concurrency emit at most once.
-    if (backgroundTurnKey && event.kind === 'after_tool_call' && event.context.toolCallId !== undefined) {
+    if (backgroundTurnKey && event.kind === 'after_tool_call' && event.context.toolCallId !== undefined
+      && !adaptiveTurnEnded(backgroundTurnKey)) {
       const appendNowMs = Date.now();
       const appendOccurredAt = new Date(appendNowMs).toISOString();
       const claimed = claimAdaptiveAppendResult({...backgroundTurnKey, now: appendNowMs});
@@ -1021,7 +1035,9 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
             workspaceDir: resolution.workspaceDir,
             result: claimed.result,
           });
-          if (consumed.ok) {
+          if (consumed.ok && adaptiveTurnEnded(backgroundTurnKey)) {
+            reportBackgroundDrop(backgroundTurnKey, {reason: 'turn_ended', scored: true, budget: claimed.result.budgetChars});
+          } else if (consumed.ok) {
             // The appended directive is additional context for the NEXT model
             // request; Native items and their order are untouched.
             //

@@ -576,6 +576,39 @@ describe('ready result claim', () => {
 });
 
 describe('pd-hook background timing (real subprocess)', () => {
+  it('does not queue a separate background gap when the shared symbolic selector already owns the prompt', async () => {
+    const server = await startDecisionServer(0);
+    const root = await fixture({label: 'bg-shared-selector', adaptive: true, timing: 'background', endpoint: server.endpoint});
+    const configPath = path.join(root, '.pd', 'config.yaml');
+    const config = yaml.load(fs.readFileSync(configPath, 'utf8')) as ReturnType<typeof getDefaultPdConfig>;
+    config.sessionSelection = {enabled: true, backend: 'local_symbolic', alwaysOnPrincipleIds: ['SCOPE'], relevanceThreshold: 1, maxDynamicItems: 1};
+    fs.writeFileSync(configPath, yaml.dump(config), 'utf8');
+    const result = await runHookExecutable(path.join(root, 'codex-home'), userPrompt(root), {timeoutMs: 15_000, childPrelude: TLS_PRELUDE});
+    expect(result.status).toBe(0);
+    expect(appendedText(result.stdout), result.stderr).toContain(TEXT.SCOPE);
+    expect(readEvents(root)).toContain('"scorerBackend":"local_symbolic"');
+    expect(readEvents(root)).not.toContain('background:spawned');
+    expect(stateFiles(root, 'job_')).toHaveLength(0);
+    expect(server.requests()).toBe(0);
+    expect(readEvents(root)).toContain('skipped:background_shared_selector');
+    const sameConfigReplay = await runHookExecutable(path.join(root, 'codex-home'), userPrompt(root), {timeoutMs: 15_000, childPrelude: TLS_PRELUDE});
+    expect(sameConfigReplay.status).toBe(0);
+    expect(readEvents(root).match(/skipped:background_shared_selector/g)).toHaveLength(1);
+    expect(readEvents(root)).not.toContain('background:spawned');
+    expect(stateFiles(root, 'job_')).toHaveLength(0);
+    expect(server.requests()).toBe(0);
+    // A replay after configuration changes cannot reopen a turn that already
+    // selected a different mechanism, even after the job state was cleared.
+    delete config.sessionSelection;
+    fs.writeFileSync(configPath, yaml.dump(config), 'utf8');
+    const replay = await runHookExecutable(path.join(root, 'codex-home'), userPrompt(root), {timeoutMs: 15_000, childPrelude: TLS_PRELUDE});
+    expect(replay.status).toBe(0);
+    expect(readEvents(root)).toContain('background:already_started');
+    expect(readEvents(root)).not.toContain('background:spawned');
+    expect(stateFiles(root, 'job_')).toHaveLength(0);
+    expect(server.requests()).toBe(0);
+  }, 20_000);
+
   it('sends Native before the decision finishes, then appends exactly once after a read-only tool', async () => {
     const server = await startGatedDecisionServer();
     const root = await fixture({label: 'bg-chain', adaptive: true, timing: 'background', endpoint: server.endpoint});
