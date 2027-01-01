@@ -598,6 +598,15 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
       } finally { safeCloseCoreSqliteDatabase(traj3); }
       const factDup = seedCase('dup', [ocRef, 'tool_call:777']);
       expect(ev.assessDraftQuality(factDup)).toMatchObject({ ok: false, reason: 'native_identity_ambiguous' });
+
+      // (g) Pure prose/conversation refs (no governance host ref, no tool_call ref) -> native_scope_missing (prose-only), NOT native_host_ambiguous!
+      const factProseOnly = seedCase('prose', ['owner_correction', 'agent_turn:2026-12-20T15:57:25.136Z']);
+      expect(ev.assessDraftQuality(factProseOnly)).toMatchObject({ ok: false, reason: 'native_scope_missing' });
+
+      // (h) Unmigrated readonly state.db lacking optional owner_reviewed_rule_boundaries table -> must NOT falsely report schema_table_missing!
+      db.exec('DROP TABLE IF EXISTS owner_reviewed_rule_boundaries');
+      expect(ev.assessDraftQuality(factProseOnly)).toMatchObject({ ok: false, reason: 'native_scope_missing' });
+      expect(ev.assessDraftQuality(factRowMissing)).toMatchObject({ ok: false, reason: 'native_row_missing' });
     } finally {
       await handle.close();
     }

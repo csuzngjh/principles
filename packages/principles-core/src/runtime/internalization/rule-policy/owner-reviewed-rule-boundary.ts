@@ -101,6 +101,10 @@ type BoundaryScope=Pick<SourceRuleAssociationFact,'principleId'|'principleVersio
 /** Reads the old approved snapshot, never a generated draft's proposed obligation. */
 export function readOwnerReviewedRuleBoundary(connection:SqliteConnection,scope:BoundaryScope):RulePolicyV2|null {
   const db=connection.getDb();
+  const hasTable = db.prepare(
+    `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'owner_reviewed_rule_boundaries'`,
+  ).get() !== undefined;
+  if (!hasTable) return null;
   const row:unknown=db.prepare(`
     SELECT p.*, b.behavior_contract_json, b.artifact_digest AS observed_digest
     FROM owner_reviewed_rule_boundaries b JOIN approvals a ON a.approval_id=b.approval_id

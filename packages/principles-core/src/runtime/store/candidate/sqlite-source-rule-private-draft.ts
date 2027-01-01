@@ -250,7 +250,8 @@ export function inspectSourceRuleNativeToolScope(
   const refs = verifiedEvidenceRefs(connection, fact);
   if (!refs || refs.length === 0) return { ok: false, reason: 'native_scope_missing' };
   const hosts = hostsForRefs(refs);
-  if (hosts === null || hosts.length !== 1) return { ok: false, reason: 'native_host_ambiguous' };
+  if (hosts === null || hosts.length > 1) return { ok: false, reason: 'native_host_ambiguous' };
+  if (hosts.length === 0) return { ok: false, reason: 'native_scope_missing' };
   const [host] = hosts;
   const matches = refs.filter(ref => /^tool_call:[1-9]\d*$/.test(ref));
   if (!host || matches.length !== 1) return { ok: false, reason: 'native_tool_call_not_unique' };
