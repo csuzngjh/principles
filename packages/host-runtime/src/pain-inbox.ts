@@ -407,6 +407,7 @@ function uniqueStallHostSourceRef(input: {
   const rows: unknown[] = db.prepare(`
     SELECT logical_key FROM governance_observations
     WHERE host_kind = ? AND root_session_id = ? AND tool_use_id = ? AND kind = 'tool_call'
+      AND retention_class IN ('operational', 'promoted')
   `).all(hostKind, rootSessionId, call.tool_use_id);
   if (rows.length !== 1) return null;
   const logicalKey = isRecord(rows[0]) && typeof rows[0].logical_key === 'string' ? rows[0].logical_key : '';

@@ -93,16 +93,17 @@ vi.mock('../../src/commands/codex-plugin-content-hash.js', () => ({
   readInstalledCodexPluginContentHash: () => ({ ok: true, hash: `sha256:${'b'.repeat(64)}` }),
 }));
 
-const cli = vi.hoisted(() => ({ version: '0.164.0' }));
+const cli = vi.hoisted(() => ({ version: '0.164.0', probe: false, exec: vi.fn() }));
+vi.mock('node:child_process', () => ({ execFileSync: cli.exec }));
 vi.mock('../../src/commands/health-codex-install.js', () => ({
-  assessCodexInstall: vi.fn(() => ({
+  assessCodexInstall: vi.fn((_env: unknown, _home: unknown, deps: { probeCli?: () => string | null }) => ({
     ok: true,
     installMode: 'INSTALLED_AND_MATCHED',
     pluginDataAdapterVersion: '0.5.3',
     marketplacePinAdapterVersion: '0.5.3',
     staleInstall: false,
     canonicalAdapterVersion: '0.5.3',
-    currentCliVersion: cli.version,
+    currentCliVersion: cli.probe ? deps.probeCli?.() : cli.version,
     currentCliVersionSource: 'codex_version_probe',
     lastRolloutCliVersion: '0.150.1',
     cliStatus: 'supported',
@@ -218,6 +219,17 @@ afterEach(() => {
 });
 
 describe('pd health --host codex — §15 ready semantics', () => {
+  it('runs the installed Codex version probe without opening a Windows console', async () => {
+    cli.probe = true;
+    cli.exec.mockReturnValue('codex-cli 0.164.0\n');
+    try {
+      await runJson();
+      expect(cli.exec).toHaveBeenCalledWith('codex', ['--version'], expect.objectContaining({
+        windowsHide: true, timeout: 2000, encoding: 'utf8',
+      }));
+    } finally { cli.probe = false; }
+  });
+
   it('cli-1 + full green ⇒ ready true, exit 0, one JSON object with §15 fields', async () => {
     const report = await runJson();
     expect(report.ready, JSON.stringify(report.readyBlockers)).toBe(true);

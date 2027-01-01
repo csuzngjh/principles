@@ -68,6 +68,18 @@ describe('real plugin setup registers the workspace for Service-Host-managed pro
     expect(fs.existsSync(custom)).toBe(false);
   });
 
+  it('rejects an undiscoverable PLUGIN_DATA env directory before installing the runtime', () => {
+    const { home, pluginRoot, workspace } = fixture();
+    const custom = path.join(home, 'custom-env');
+    const result = spawnSync(process.execPath, [path.join(repo, 'plugins', 'principles-disciple', 'scripts', 'pd-setup.cjs'), '--plugin-root', pluginRoot, '--workspace', workspace, '--skip-init', '--ingest', 'skip', '--json'], {
+      encoding: 'utf8', timeout: 30_000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), PLUGIN_DATA: custom },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('plugin_data_not_discoverable');
+    expect(fs.existsSync(custom)).toBe(false);
+  });
+
   it('finds the installer-owned CLI without relying on npm global shims', () => {
     const { workspace } = fixture();
     const home = path.resolve(workspace, '..', '..');

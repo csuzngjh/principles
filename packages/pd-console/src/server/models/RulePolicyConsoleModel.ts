@@ -1429,20 +1429,18 @@ export class RulePolicyConsoleModel {
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'intervention_evidence_records'",
       ).get();
       if (present === undefined) return { ok: true, evidenceId: null };
-      const rows: unknown[] = connection.getDb().prepare(`
-        SELECT evidence_id, payload_json FROM intervention_evidence_records
-        WHERE activation_id = ? AND record_kind = 'application'
+      const row: unknown = connection.getDb().prepare(`
+        SELECT evidence_id FROM intervention_evidence_records
+        WHERE activation_id = ?
+          AND record_kind = 'application'
+          AND CASE WHEN json_valid(payload_json) AND json_type(payload_json) = 'object'
+            THEN json_extract(payload_json, '$.proofMethod') = 'runtime_verified'
+              AND json_extract(payload_json, '$.action') = 'tool_blocked'
+            ELSE 0 END
         ORDER BY recorded_at ASC, evidence_id ASC
-      `).all(activationId);
-      for (const row of rows) {
-        if (!isRecord(row) || typeof row.evidence_id !== 'string' || typeof row.payload_json !== 'string') continue;
-        let payload: unknown;
-        try { payload = JSON.parse(row.payload_json); } catch { continue; }
-        if (isRecord(payload) && payload.proofMethod === 'runtime_verified' && payload.action === 'tool_blocked') {
-          return { ok: true, evidenceId: row.evidence_id };
-        }
-      }
-      return { ok: true, evidenceId: null };
+        LIMIT 1
+      `).get(activationId);
+      return { ok: true, evidenceId: isRecord(row) && typeof row.evidence_id === 'string' ? row.evidence_id : null };
     } catch {
       return { ok: false };
     }
