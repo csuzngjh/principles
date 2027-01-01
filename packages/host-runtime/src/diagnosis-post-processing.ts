@@ -105,12 +105,15 @@ export function reconcileWaitingForEvidenceCandidates(
   const ledgerAvailable = ledger.isAvailable();
   let reopened = 0;
 
+  const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+
   for (const row of rows) {
     let doc: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(row.admission_json);
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      doc = parsed as Record<string, unknown>;
+      if (!isPlainRecord(parsed)) continue;
+      doc = parsed;
     } catch {
       continue;
     }
@@ -121,9 +124,8 @@ export function reconcileWaitingForEvidenceCandidates(
       continue;
     }
 
-    const processingRaw = doc.processing;
-    if (processingRaw === null || typeof processingRaw !== 'object' || Array.isArray(processingRaw)) continue;
-    const processing = processingRaw as Record<string, unknown>;
+    const { processing } = doc;
+    if (!isPlainRecord(processing)) continue;
     const blockedReason = typeof processing.blockedReason === 'string' ? processing.blockedReason : '';
 
     let resolvedPrincipleId: string | null = null;

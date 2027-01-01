@@ -188,11 +188,64 @@ export interface CandidateReuseQueueResponseData {
   readonly items: readonly CandidateReuseQueueItemData[];
 }
 
+function parseCandidateReuseMatch(raw: unknown): CandidateReuseMatchData {
+  if (
+    !isPlainRecord(raw)
+    || typeof raw.principleId !== 'string'
+    || typeof raw.text !== 'string'
+    || typeof raw.status !== 'string'
+    || typeof raw.score !== 'number'
+    || !Array.isArray(raw.reasons)
+  ) {
+    throw new Error('Invalid candidate reuse match');
+  }
+  const reasons = raw.reasons.filter((entry): entry is string => typeof entry === 'string');
+  return { principleId: raw.principleId, text: raw.text, status: raw.status, score: raw.score, reasons };
+}
+
+function parseCandidateReuseQueueItem(raw: unknown): CandidateReuseQueueItemData {
+  if (
+    !isPlainRecord(raw)
+    || typeof raw.candidateId !== 'string'
+    || typeof raw.title !== 'string'
+    || typeof raw.description !== 'string'
+    || typeof raw.createdAt !== 'string'
+    || (raw.deferredAt !== null && typeof raw.deferredAt !== 'string')
+    || (raw.recommendedAction !== 'reuse' && raw.recommendedAction !== 'create')
+    || typeof raw.recommendationRationale !== 'string'
+    || !Array.isArray(raw.matches)
+    || !isPlainRecord(raw.impacts)
+    || typeof raw.impacts.reuse !== 'string'
+    || typeof raw.impacts.create !== 'string'
+    || typeof raw.impacts.defer !== 'string'
+  ) {
+    throw new Error('Invalid candidate reuse queue item');
+  }
+  return {
+    candidateId: raw.candidateId,
+    title: raw.title,
+    description: raw.description,
+    createdAt: raw.createdAt,
+    deferredAt: raw.deferredAt,
+    recommendedAction: raw.recommendedAction,
+    recommendationRationale: raw.recommendationRationale,
+    matches: raw.matches.map(parseCandidateReuseMatch),
+    impacts: {
+      reuse: raw.impacts.reuse,
+      create: raw.impacts.create,
+      defer: raw.impacts.defer,
+    },
+  };
+}
+
 function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseData {
   if (!isPlainRecord(raw) || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.items)) {
     throw new Error('Invalid candidate reuse queue response');
   }
-  return raw as unknown as CandidateReuseQueueResponseData;
+  return {
+    checkedAt: raw.checkedAt,
+    items: raw.items.map(parseCandidateReuseQueueItem),
+  };
 }
 
 export function fetchCandidateReuseQueue(): Promise<ApiResponse<CandidateReuseQueueResponseData>> {
