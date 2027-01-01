@@ -563,9 +563,10 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
       now: NOW,
     });
     expect(report.durationMs).toBeLessThanOrEqual(3_000);
-    expect(report.stillPending).toBe(1);
-    expect(report.admitted).toBe(0);
+    expect(report).toMatchObject({ ok: false, skipped: 1, stillPending: 0, admitted: 0 });
+    expect(report.degradations).toContain('codex|rollout-s2|turn-1|user:classifier_unavailable:timeout');
     expect(decisionOf(1)).toBe('pending_llm_review');
+    expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 0 });
   });
 
   // PRI-1147 real-LLM BDD (ERR-PRI-1147-D1): the budget remainder is a
