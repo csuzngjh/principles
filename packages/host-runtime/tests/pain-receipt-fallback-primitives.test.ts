@@ -96,10 +96,12 @@ describe('readHostTargetTurnEvidence', () => {
     expect(recordConversationIngestionConsent(workspaceDir, 'workbuddy', {
       decision: 'granted',
       decidedVia: 'pd_workbuddy_setup',
+      disclosureVersion: 'test-v1',
     }).ok).toBe(true);
     expect(recordConversationIngestionConsent(workspaceDir, 'codex', {
       decision: 'revoked',
       decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'test-v1',
     }).ok).toBe(true);
 
     expect(readHostTargetTurnEvidence({
@@ -115,6 +117,7 @@ describe('readHostTargetTurnEvidence', () => {
     expect(recordConversationIngestionConsent(workspaceDir, 'codex', {
       decision: 'granted',
       decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'test-v1',
     }).ok).toBe(true);
 
     const read = readHostTargetTurnEvidence({
@@ -131,6 +134,7 @@ describe('readHostTargetTurnEvidence', () => {
     expect(recordConversationIngestionConsent(workspaceDir, 'codex', {
       decision: 'granted',
       decidedVia: 'pd_codex_setup',
+      disclosureVersion: 'test-v1',
     }).ok).toBe(true);
 
     const longText = 'A'.repeat(2500);

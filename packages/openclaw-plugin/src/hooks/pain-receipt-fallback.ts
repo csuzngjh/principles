@@ -51,6 +51,7 @@ import {
   createConsentLedgerSourceMaterialAuthorization,
   listPluginTurnTexts,
   loadPdConfigForPlugin,
+  listGovernanceConversationTextsForHostTurn,
   normalizeHostEventId,
   normalizeReceiptWorkspaceDir,
   readHostTargetTurnEvidence,
@@ -187,7 +188,7 @@ function readSingleTextBlock(content: unknown): { ok: true; text: string } | { o
  * submission turn, never a recent-turn fallback.
  */
 export function readOpenclawTargetTurnEvidence(workspaceDir: string, sessionId: string, turnId: string): TargetTurnEvidenceRead {
-  const primary = readHostTargetTurnEvidence({ workspaceDir, hostKind: 'openclaw', sessionId, turnId });
+  const primary = readHostTargetTurnEvidence({ workspaceDir, hostKind: 'openclaw', sessionId, turnId, listGovernanceTexts: listGovernanceConversationTextsForHostTurn });
   if (primary.status !== 'not_found' || !turnId.startsWith('user-turn-row:')) {
     return primary;
   }
