@@ -706,6 +706,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(log.recordRuntimeActivationsInjected).toHaveBeenCalledWith(expect.objectContaining({
         runId: 'right', principleIds: expect.arrayContaining(['GAP1-SCOPE', chosenId]),
         intentInjected: true, intentDocHash: computeIntentContentHash(authoredIntent),
+        intentDelivery: { lang:'en', final:true, completeSections:['why'], blockDigest:expect.any(String) },
       }));
       const receipt = sqliteConn.getDb().prepare(
         'SELECT payload_json FROM intervention_evidence_records WHERE observation_key = ?',

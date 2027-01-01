@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -823,6 +823,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       evidenceContext,
       () => adaptiveTurnFact,
     );
+    let pendingIntentEvent: Parameters<HostEventEmitter['recordRuntimeActivationsInjected']>[0] | undefined;
     const events: HostEventEmitter = {
       ...baseEmitter,
       recordRuntimeActivationsInjected(data) {
@@ -834,7 +835,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
           capacityStatus: data.budgetCapacityStatus,
           contextWindowTokens: data.budgetContextWindowTokens,
         };
-        baseEmitter.recordRuntimeActivationsInjected(data);
+        pendingIntentEvent = data;
       },
     };
     const result = await createProductionHostRuntime({
@@ -1231,6 +1232,11 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         // the promise is removed rather than kept false.
         receiptDiagnostics.push(diagnostic(`pain_receipt_fallback_failed:${errorMessage(error)}`, 'The hook decision is unaffected; identity recovery for this call did not complete and is not retried automatically — the submission stays legally unbound.'));
       }
+    }
+    if (pendingIntentEvent) {
+      const output = encoded as { hookSpecificOutput?: { additionalContext?: string } };
+      try { baseEmitter.recordRuntimeActivationsInjected(finalizeIntentDeliveryEvent(pendingIntentEvent, output?.hookSpecificOutput?.additionalContext)); }
+      catch (error) { evidenceDiagnostics.push(diagnostic('intent_delivery_record_failed', errorMessage(error))); }
     }
     const stderr = [...(result.warnings ?? []).slice(0, 16).map((warning) => diagnostic(warning, 'Inspect PD Workspace state and retry; the hook failed open.')), ...evaluationDiagnostics, ...evidenceDiagnostics, ...ingestionDiagnostics, ...explicitDiagnostics, ...adaptiveDiagnostics, ...toolSemanticsDiagnostics, ...backgroundDiagnostics, ...receiptDiagnostics];
     return {

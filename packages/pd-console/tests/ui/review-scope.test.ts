@@ -57,7 +57,7 @@ const BETA = target(REF_B, 'beta', ['openclaw', 'workbuddy']);
 function catalogOf(targets: ConsoleTarget[]): ConsoleCatalog {
   const parsed = parseConsoleCatalog({
     aggregationProtocolVersion: 1, status: 'ready', sampledAt: NOW, bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
-    dispatchablePrefixes: ['/api/governance', '/api/approvals', '/api/evidence-chain', '/api/config', '/api/principles'],
+    dispatchablePrefixes: ['/api/governance', '/api/approvals', '/api/evidence-chain', '/api/config', '/api/principles', '/api/intent'],
     allScopeReads: ['/api/governance/owner-decisions', '/api/approvals/grouped'],
     targets,
   });
@@ -118,6 +118,8 @@ function script(workspaces: ({ of: ConsoleTarget } & WorkspaceAnswers)[]): (call
     (route === 'decisions' ? answers.decisions ?? decisions([]) : answers.approvals ?? approvals([]));
   return (call) => {
     if (call.method !== 'GET') return undefined;
+    if (call.url.startsWith('/api/intent?')) return {success:true,data:{ok:true,found:true,flagEnabled:true,
+      contentReadiness:'configured',usableSectionCount:5,totalSectionCount:5,warnings:[],rulehostEscalationCandidates:[]}};
     const route = call.url.startsWith('/api/governance/owner-decisions') ? 'decisions' : call.url.startsWith('/api/approvals/grouped') ? 'approvals' : null;
     if (route === null) return undefined;
     if (call.headers['x-pd-scope'] !== 'all') {
@@ -297,13 +299,36 @@ describe('Today and the card in the all-hosts scope', () => {
     expect(screen.getByTestId('today-source-gap').querySelector('[data-testid="source-chip"]')?.textContent).toContain('components.consoleTarget.hosts.codex');
     const reading = calls.filter((call) => call.headers[WORKSPACE_REF_HEADER] === REF_A);
     expect(reading.map((call) => call.url).sort()).toEqual([
-      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity',
+      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/intent?lang=en', '/api/intent?lang=zh-CN', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity',
     ]);
     expect(reading.every((call) => revisionOf(call) === 'bind_aa-v1')).toBe(true);
     expect(reading.every((call) => call.headers['x-pd-scope'] === undefined)).toBe(true);
     // The queue reads are scope reads: no workspace named. (This fixture's catalog registers no evidence read across, so the rail's own chain read is refused unsent — its lines say so.)
     expect(calls.filter((call) => call.headers['x-pd-scope'] === 'all').map((call) => call.url.split('?')[0]).sort())
       .toEqual(['/api/approvals/grouped', '/api/governance/owner-decisions']);
+  });
+
+  it('keeps same-content Intent candidates separate by workspace/language and exposes a lost source', async () => {
+    const calls=installFetch(call=>{
+      if(call.url.startsWith('/api/intent?')){
+        const lang=new URLSearchParams(call.url.split('?')[1]).get('lang');
+        if(addressedTo(call)===REF_B && lang==='en') return {status:503,error:'source_timeout'};
+        return {success:true,data:{ok:true,found:true,flagEnabled:true,
+          contentReadiness:'configured',usableSectionCount:5,totalSectionCount:5,warnings:[],
+          rulehostEscalationCandidates:[{sectionKey:'nonNegotiables',intentDocHash:'same_hash',excerpt:'same section',
+            driftedCount:2,driftedVerdictIds:['v1','v2']}]}};
+      }
+      return script([{of:ALPHA,approvals:approvals([])},{of:BETA,approvals:approvals([])}])(call);
+    });
+    const result=await loadReviewData({t:translate});
+    expect(result.rulehostEscalationCandidates?.map(c=>[c.source?.workspaceRef,c.lang])).toEqual([[REF_A,'zh-CN'],[REF_B,'zh-CN'],[REF_A,'en']]);
+    expect(result.unavailable.some(reason=>reason.includes('beta / Intent (en)'))).toBe(true);
+    await act(async()=>{mountToday()});
+    const box=await screen.findByTestId('today-intent-escalation-candidates');
+    const hrefs=Array.from(box.querySelectorAll('a')).map(a=>a.getAttribute('href'));
+    expect(hrefs).toContain('/?workspaceRef='+REF_A+'#/intent?lang=en');
+    expect(hrefs).toContain('/?workspaceRef='+REF_B+'#/intent?lang=zh-CN');
+    expect(calls.filter(c=>c.url.startsWith('/api/intent?')).every(c=>[REF_A,REF_B].includes(addressedTo(c)) && c.method==='GET')).toBe(true);
   });
 
   it('the day\'s session keys name the workspace, so a record decided in one is not "handled" in the other', async () => {

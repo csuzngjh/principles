@@ -14,6 +14,7 @@ const { api, tStub, i18nStub } = vi.hoisted(() => ({
     fetchIntentVersions: vi.fn(),
     fetchIntentProposals: vi.fn(),
     escalateIntentToRulehost: vi.fn(),
+    applyIntentProposal:vi.fn(),
   },
   tStub: (key: string) => key,
   i18nStub: { language: 'zh-CN' },
@@ -94,9 +95,32 @@ describe('IntentPage hard-rule assessment entry', () => {
     expect(screen.getByTestId('intent-escalate-stopEscalation')).toHaveProperty('disabled', true);
     await act(async () => { fireEvent.click(button); });
     expect(api.escalateIntentToRulehost).toHaveBeenCalledWith({
-      sectionKey: 'nonNegotiables', lang: 'zh-CN', excerpt: 'Always verify a test before pushing',
+      sectionKey: 'nonNegotiables', lang: 'zh-CN', excerpt: 'Always verify a test before pushing', mode:'manual', expectedContentHash:'hash-x',
     });
     const link = await screen.findByTestId('intent-evaluation-result-nonNegotiables');
     expect(link.getAttribute('href')).toBe('/pain?taskId=intent_rh_test');
   });
+});
+
+
+it('a delayed proposal response from the old language never reloads or corrupts the newly loaded page', async () => {
+  api.fetchIntentSummary.mockImplementation(async(lang:string)=>({success:true,data:{
+    ok:true,found:true,flagEnabled:true,contentReadiness:'incomplete',usableSectionCount:1,totalSectionCount:5,warnings:[],
+    contentHash:lang,sections:{nonNegotiables:lang==='en'?'English visible':'Chinese visible'},sectionStates:{nonNegotiables:'authored'}}}));
+  api.fetchIntentProposals.mockImplementation(async(lang:string)=>({success:true,data:{proposals:lang==='zh-CN'?[{
+    proposalId:'old-proposal',layer:'fast_tactical',sectionKey:'currentStrategicFocus',triggerKind:'explicit_command',fingerprint:'fixture',
+    proposedText:'old proposal',distinctSessionCount:1,conflictsWithExisting:false,existingExcerpt:null,status:'pending',
+    createdAt:new Date().toISOString(),resolvedAt:null,appliedVersionId:null}]:[]}}));
+  let finish!: (r:{success:boolean,data:{ok:boolean,proposalId:string}})=>void;
+  api.applyIntentProposal.mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+  render(createElement(MemoryRouter,null,createElement(IntentPage)));
+  const apply=await screen.findByRole('button',{name:'pages.intent.proposals.applyUpdate'});
+  await act(async()=>{fireEvent.click(apply);});
+  const select=screen.getByTestId('intent-lang-select');
+  await act(async()=>{fireEvent.change(select,{target:{value:'en'}});});
+  expect(await screen.findByText('English visible')).toBeTruthy();
+  const count=api.fetchIntentSummary.mock.calls.length;
+  await act(async()=>{finish({success:true,data:{ok:true,proposalId:'old-proposal'}});});
+  expect(screen.getByText('English visible')).toBeTruthy();
+  expect(api.fetchIntentSummary.mock.calls.length).toBe(count);
 });
