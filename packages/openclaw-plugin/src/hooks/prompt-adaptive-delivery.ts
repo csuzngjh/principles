@@ -376,7 +376,7 @@ export async function finalizeAdaptiveDelivery(input: FinalizeAdaptiveDeliveryIn
         revalidateAdaptivePrinciple(input.workspaceDir, adaptiveExpectedTarget, signal),
         input.adaptiveDisplaced ? revalidateAdaptivePrinciple(input.workspaceDir, {
           ...input.adaptiveDisplaced,
-          requireLowRisk: sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission === 'openclaw_rotation',
+          requireLowRisk: sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission === 'fair_rotation',
         }, signal) : Promise.resolve('valid' as const),
       ]);
       const replacementConfig = input.adaptiveDisplaced ? loadPdConfigForPlugin(input.workspaceDir) : undefined;
@@ -390,7 +390,7 @@ export async function finalizeAdaptiveDelivery(input: FinalizeAdaptiveDeliveryIn
         restore(adaptiveSafeFallback, 'replacement_changed');
       } else if (input.adaptiveDisplaced && (!replacementConfig || !sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission
         || adaptiveReplacementPermission(replacementConfig, sharedActivePrinciplePrompt.selectionPolicy,
-          input.adaptiveDisplaced.activationId) !== sharedActivePrinciplePrompt.adaptivePacking.replacementPermission)) {
+          input.adaptiveDisplaced.activationId, 'openclaw') !== sharedActivePrinciplePrompt.adaptivePacking.replacementPermission)) {
         restore(adaptiveSafeFallback, 'replacement_permission_changed');
       } else if (adaptiveOutcome?.addedTarget && input.adaptiveBaseline
         && prependSystemContext.length + prependContext.length + appendSystemContext.length
@@ -420,7 +420,7 @@ export interface CloseAdaptiveDeliveryJournalInput {
   /**
    * F1 remediation (PR #3242 review): the authority under which an outgoing
    * directive was displaced (`listed` = explicit Owner list,
-   * `openclaw_rotation` = the guarded automatic rotation grant). Written on the
+   * `fair_rotation` = the guarded automatic rotation grant). Written on the
    * terminal receipt so an applied swap is Owner-visible governance evidence,
    * not an in-memory-only fact.
    */

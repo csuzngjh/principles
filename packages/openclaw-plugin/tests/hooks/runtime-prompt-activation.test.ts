@@ -897,10 +897,10 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       expect(admitted?.prependSystemContext).not.toContain('OC_DRAFT_ONLY');
       if (plan !== 'append') {
         // F1 remediation: the outcome line names the displacement authority —
-        // 'openclaw_rotation' for the guarded automatic grant, 'listed' for an
+        // 'fair_rotation' for the guarded automatic grant, 'listed' for an
         // explicit Owner list — so an applied swap is Owner-visible evidence.
         expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining(
-          `"replacementPermission":"${plan === 'replace' ? 'listed' : 'openclaw_rotation'}"`,
+          `"replacementPermission":"${plan === 'replace' ? 'listed' : 'fair_rotation'}"`,
         ));
       }
       if (plan === 'rotation') {
@@ -1014,7 +1014,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
 
   it('restores an automatic rotation swap whose outgoing directive lost its low-risk approval, under its own reason', async () => {
     // F3 remediation red→green on the real dispatch chain: the hook-final
-    // recheck of an 'openclaw_rotation' swap must distinguish a risk upgrade
+    // recheck of an 'fair_rotation' swap must distinguish a risk upgrade
     // (replacement_low_risk_changed) from content drift (replacement_changed).
     // The pre-fix path reported 'replacement_changed' for both.
     for (const [id, text] of [
@@ -1087,7 +1087,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       // The restore carries the DISTINCT risk-upgrade reason, next to the
       // displacement authority (F1) on the same outcome line.
       expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"reason":"replacement_low_risk_changed"'));
-      expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"replacementPermission":"openclaw_rotation"'));
+      expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"replacementPermission":"fair_rotation"'));
       expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"addedTarget":false'));
     } finally {
       vi.unstubAllGlobals();
