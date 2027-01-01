@@ -95,7 +95,7 @@ afterEach(() => {
 });
 
 describe('OpenClawHostRuntime — an unbound session never keys the session selection cache', () => {
-  it('reads recent tools only for the effective lexical backend via read-only zero-wait SQLite', async () => {
+  it('reads recent tools only for an active local scorer via read-only zero-wait SQLite', async () => {
     const workspaceDir = makeTempWorkspace();
     await seedEightActivations(workspaceDir);
     const target = '22222222-2222-4222-8222-000000000008';
@@ -131,7 +131,15 @@ describe('OpenClawHostRuntime — an unbound session never keys the session sele
       const native = { prompt: '执行检查', currentUserMessage: '执行检查', currentUserMessageId: 'm1', messages: [] };
       const ctx = { workspaceDir, sessionId: 'same-session', runId: 'r1', contextTokenBudget: 200_000, contextWindowSource: 'model' as const };
       await host.dispatchBeforePromptBuild(native, ctx);
-      expect(spy).not.toHaveBeenCalled();
+      // The default symbolic selector uses the same lexical/tool relevance
+      // admission even for a small corpus. Verify both actual evidence scope
+      // and the one bounded read, not simply that the adapter made a call.
+      expect(spy).toHaveBeenCalledExactlyOnceWith(workspaceDir, { readonly: true, fileMustExist: true, busyTimeoutMs: 0 });
+      expect(observed.at(-1)?.principleIds).toHaveLength(2);
+      expect(observed.at(-1)?.principleIds).toEqual(expect.arrayContaining([target, legacyTarget]));
+      expect(observed.at(-1)?.principleIds).not.toContain(otherHostTarget);
+      expect(observed.at(-1)?.tieredSelection?.scorerBackend).toBe('local_symbolic');
+      spy.mockClear();
       fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump({
         ...getDefaultPdConfig(), sessionSelection: { enabled: false, backend: 'local_lexical' },
       }));
