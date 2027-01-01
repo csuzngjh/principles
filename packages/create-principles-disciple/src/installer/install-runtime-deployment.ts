@@ -186,8 +186,8 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   if (backupDir !== null && deploysOpenClawPayload()) {
     const previousBinding = path.join(backupDir, 'mcp-binding.json');
     const nextBinding = path.join(getPluginExtDir(), 'mcp-binding.json');
-    if (fs.existsSync(previousBinding) && !fs.existsSync(nextBinding)) {
-      fs.copyFileSync(previousBinding, nextBinding);
+    if (existsSync(previousBinding) && !existsSync(nextBinding)) {
+      copyFileSync(previousBinding, nextBinding);
     }
   }
   stepIndex++;
