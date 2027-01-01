@@ -331,8 +331,8 @@ export function createHostIntentDocReader(options: HostIntentDocReaderOptions): 
 
 // ── Shared active intent prompt assembly (SPEC-PD-INTENT-ACTIVATION-V2-001) ──
 
-/** Per-turn budget cap for hosts without a cross-turn system-prefix slot (Codex/WorkBuddy UserPromptSubmit). */
-export const INTENT_INJECT_MAX_CHARS_PER_TURN = 1500;
+/** Public per-turn bound; all native slots use the same core-owned maximum. */
+export { INTENT_INJECT_MAX_CHARS as INTENT_INJECT_MAX_CHARS_PER_TURN } from '@principles/core/runtime';
 const STOP_ESCALATION_EXCERPT_MAX_CHARS = 240;
 
 export interface ActiveIntentPromptOptions {

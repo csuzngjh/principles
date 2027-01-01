@@ -1,3 +1,4 @@
+import { intentParityCases } from '../../../tests/helpers/intent-parity-fixture.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -294,7 +295,7 @@ describe('pd-hook executable shared MVP paths', () => {
     expect(result.stderr).toContain('writePayloadFormat is treated as unset');
   });
 
-  it('T7 (PRI-904 Phase-1): Codex prompt injection still works and never claims an unearned fair rotation', async () => {
+  it.each(intentParityCases)('T7 (PRI-904 Phase-1): Codex prompt injection still works and never claims an unearned fair rotation ($label)', async ({ parityBlock, parityDigest, parityIntent, paritySections }) => {
     // Codex never writes trajectory.db::user_turns (its ingestion writes
     // governance_* rows), so the shared production route holds NO advancing
     // round authority. This runs the REAL built executable and pins that
@@ -302,7 +303,7 @@ describe('pd-hook executable shared MVP paths', () => {
     // policy with NO rotation provenance. It does NOT claim Codex fairness.
     const root = workspace();
     fs.mkdirSync(path.join(root,'.principles'),{recursive:true});
-    fs.writeFileSync(path.join(root,'.principles','INTENT.en.md'),'# INTENT.md\n\n## 3. Non-negotiables\n\nVerify each actual result before claiming success.\n');
+    fs.writeFileSync(path.join(root,'.principles','INTENT.en.md'),parityIntent);
     await artifact(root, { id: 'art-prompt-904', kind: 'principle', principleId: 'P_CODEX_FAIRNESS_904', content: { principleId: 'P_CODEX_FAIRNESS_904', text: 'UNIQUE_CODEX_FAIRNESS_TEXT_904' }, channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_CODEX_FAIRNESS_904' });
 
     const result = invoke({ ...base(root), hook_event_name: 'UserPromptSubmit', prompt: 'help' });
@@ -315,7 +316,7 @@ describe('pd-hook executable shared MVP paths', () => {
       },
     });
 
-    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain('Verify each actual result before claiming success.');
+    expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
     // (b) the emitted injection event must not claim fair rotation
     const logsDir = path.join(root, '.state', 'logs');
     const events = fs.readdirSync(logsDir)
@@ -325,7 +326,7 @@ describe('pd-hook executable shared MVP paths', () => {
     expect(events.length).toBeGreaterThanOrEqual(1);
     for (const e of events) {
       expect(e.data).toMatchObject({hostKind:'codex',sessionId:'codex-session-523',runId:'codex-turn-523',
-        intentDelivery:{lang:'en',final:true,completeSections:['nonNegotiables']}});
+        intentDelivery:{lang:'en',final:true,blockDigest:parityDigest,completeSections:paritySections}});
       expect(e.data['selectionPolicy']).toBe('legacy_fifo_prefix_v1');
       expect(e.data['rotationStartIndex']).toBeUndefined();
       expect(e.data['selectionRoundOrdinal']).toBeUndefined();

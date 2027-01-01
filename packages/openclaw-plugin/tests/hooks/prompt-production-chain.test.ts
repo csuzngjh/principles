@@ -1,3 +1,4 @@
+import { intentParityCases } from '../../../../tests/helpers/intent-parity-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -602,7 +603,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
     } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
   });
 
-  it('only transmits the matched current native instruction and never mixed history or late/duplicate receipts', async () => {
+  it.each(intentParityCases)('only transmits the matched current native instruction and never mixed history or late/duplicate receipts ($label)', async ({ parityBlock, parityDigest, parityIntent, paritySections }) => {
     const { getDefaultPdConfig, renderPrinciplesToDirectives, computeIntentContentHash } = await import('@principles/core/runtime');
     const { escapeXml } = await import('@principles/core/prompt-builder');
     const { readPromptActivationCandidates } = await import('@principles/host-runtime');
@@ -633,7 +634,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
     cfg.adaptiveActivation = { endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST',
       replaceableActivationIds: ['act-gap2-big', 'act-gap3-target'],
     };
-    const authoredIntent = '# INTENT.md\n\n## 1. Why\n\nINTENT_FIXTURE_OWNER_GOAL\n';
+    const authoredIntent = parityIntent;
     fs.writeFileSync(path.join(tempWorkspaceDir, '.principles', 'INTENT.en.md'), authoredIntent);
     // The retired false flag must not disable authored local intent.
     const legacyConfig = { ...cfg, features: { ...cfg.features, intent_engineering: { category: 'quiet', enabled: false } } };
@@ -698,7 +699,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(JSON.stringify(result)).toContain('OC_NATIVE_SCOPE');
       expect(JSON.stringify(result)).toContain(chosenText);
       expect(JSON.stringify(result)).not.toContain(removedText);
-      expect(result).toMatchObject({ appendSystemContext: expect.stringContaining('<intent_anchor>') });
+      expect(result).toMatchObject({ appendSystemContext: expect.stringContaining(parityBlock) });
       expect(JSON.stringify(result)).toContain('INTENT_FIXTURE_OWNER_GOAL');
       expect(fakeLogger.info).toHaveBeenCalledWith(expect.stringContaining('input=webchat_current_instruction'));
       const chosenId = chosenText.startsWith('OC_GAP_DELIVERY') ? 'GAP3-TARGET' : 'GAP2-BIG';
@@ -706,7 +707,7 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(log.recordRuntimeActivationsInjected).toHaveBeenCalledWith(expect.objectContaining({
         runId: 'right', principleIds: expect.arrayContaining(['GAP1-SCOPE', chosenId]),
         intentInjected: true, intentDocHash: computeIntentContentHash(authoredIntent),
-        intentDelivery: { lang:'en', final:true, completeSections:['why'], blockDigest:expect.any(String) },
+        intentDelivery: { lang:'en', final:true, completeSections:paritySections, blockDigest:parityDigest },
       }));
       const receipt = sqliteConn.getDb().prepare(
         'SELECT payload_json FROM intervention_evidence_records WHERE observation_key = ?',

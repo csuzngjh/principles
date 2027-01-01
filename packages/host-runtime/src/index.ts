@@ -46,9 +46,9 @@ import {
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
-import { buildActiveIntentPrompt, INTENT_INJECT_MAX_CHARS_PER_TURN, type ActiveIntentPromptResult } from './intent-doc-reader.js';
+import { buildActiveIntentPrompt, type ActiveIntentPromptResult } from './intent-doc-reader.js';
 import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
-import { INTENT_INJECT_MAX_CHARS, getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
+import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
@@ -764,12 +764,10 @@ export function createProductionHostRuntime(
           emissionWarnings.push(`intent_proposal_capture_failed:${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}`);
         }
       }
-      const intentMaxChars = options.hostKind === 'openclaw'
-        ? INTENT_INJECT_MAX_CHARS
-        : INTENT_INJECT_MAX_CHARS_PER_TURN;
+      // Host slots differ; the Owner-authored document and its render budget do not.
       let intent: ActiveIntentPromptResult | undefined;
       try {
-        intent = buildActiveIntentPrompt(event.context.workspaceDir, { maxChars: intentMaxChars });
+        intent = buildActiveIntentPrompt(event.context.workspaceDir);
       } catch (err) {
         emissionWarnings.push(`intent_assembly_failed:${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}`);
       }
