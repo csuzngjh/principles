@@ -20,7 +20,6 @@ import {
   type PdGateAction,
 } from '@principles/core/runtime/forward-evidence';
 import {
-  forwardObservationCloseRuleApproved,
   forwardObservationScopeAuthorized as coreForwardObservationScopeAuthorized,
   inspectForwardObservationAuthorization,
 } from '@principles/core/runtime/forward-observation-scope';
@@ -416,17 +415,38 @@ export function tryCloseObservationOpportunityWhenAuthorized(args: {
           ? 'openclaw_stop_candidate'
           : 'workbuddy_stop_exact';
 
-      if (
-        args.hostKind === 'workbuddy'
-        && typeof args.closeRuleId === 'string'
-        && args.closeRuleId.trim().length > 0
-        && forwardObservationCloseRuleApproved({
-          workspaceDir: args.workspaceDir,
-          ruleId: args.closeRuleId,
-          closeEvidenceKind,
-          hostKind: 'workbuddy',
-        })
-      ) {
+      const isApprovedWorkbuddyCloseRule = (): boolean => {
+        if (
+          args.hostKind !== 'workbuddy'
+          || typeof args.closeRuleId !== 'string'
+          || args.closeRuleId.trim().length === 0
+          || (writeGrant.mode !== 'real_pilot' && writeGrant.mode !== 'synthetic_fixture')
+        ) {
+          return false;
+        }
+        try {
+          const authPath = join(args.workspaceDir, '.state', 'forward-observation-authorization.json');
+          if (!fs.existsSync(authPath)) return false;
+          const parsed: unknown = JSON.parse(fs.readFileSync(authPath, 'utf8'));
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+          const closeRules = Reflect.get(parsed, 'closeRules');
+          if (!Array.isArray(closeRules)) return false;
+          return closeRules.some((rule: unknown) => {
+            if (rule === null || typeof rule !== 'object' || Array.isArray(rule)) return false;
+            const ruleId = Reflect.get(rule, 'ruleId');
+            const kinds = Reflect.get(rule, 'closeEvidenceKinds');
+            const settlement = Reflect.get(rule, 'painSettlement');
+            return ruleId === args.closeRuleId
+              && Array.isArray(kinds)
+              && kinds.includes(closeEvidenceKind)
+              && settlement === 'close_boundary';
+          });
+        } catch {
+          return false;
+        }
+      };
+
+      if (isApprovedWorkbuddyCloseRule()) {
         const at = new Date().toISOString();
         const sameSessionPainExists = database
           .prepare('SELECT 1 AS ok FROM pain_events WHERE host_kind = ? AND session_id = ? LIMIT 1')
