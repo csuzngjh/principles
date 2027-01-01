@@ -51,7 +51,7 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
     else setLoading(true);
     try {
       const res = await fetchCandidateReuseQueue({ offset });
-      if (res.success && res.data) {
+      if (res.success) {
         const page = res.data;
         setLoadError(null);
         setUnavailable(page.unavailable);
@@ -68,7 +68,7 @@ export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedRea
           return next;
         });
       } else {
-        setLoadError(res.error ?? '复用待办队列读取失败，请重试。');
+        setLoadError(res.error || '复用待办队列读取失败，请重试。');
       }
     } catch (err: unknown) {
       setLoadError(err instanceof Error ? err.message : '复用待办队列读取失败，请重试。');

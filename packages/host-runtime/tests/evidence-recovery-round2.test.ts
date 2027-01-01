@@ -325,7 +325,7 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
     const resAnchored = await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: 'oc:conf-anchored' });
     expect(resAnchored.ok).toBe(true);
     if (!resAnchored.ok) throw new Error('expected resAnchored.ok');
-    expect(resAnchored.disposition).toBe('admitted');
+    expect(resAnchored.disposition).toBe('inbox_approved');
     expect(resAnchored.diagnosticianTaskId).toBeTruthy();
     if (!resAnchored.diagnosticianTaskId) throw new Error('expected diagnosticianTaskId');
 
@@ -358,7 +358,7 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
     const resUnanchored = await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: 'oc:conf-unanchored' });
     expect(resUnanchored.ok).toBe(true);
     if (!resUnanchored.ok) throw new Error('expected resUnanchored.ok');
-    expect(resUnanchored.disposition).toBe('admitted');
+    expect(resUnanchored.disposition).toBe('inbox_approved');
     expect(resUnanchored.diagnosticianTaskId).toBeTruthy();
     if (!resUnanchored.diagnosticianTaskId) throw new Error('expected diagnosticianTaskId');
     const stateHandle2 = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });

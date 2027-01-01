@@ -99,6 +99,7 @@ describe('Companion disposition notice dedup & click routing (R2-8)', () => {
     expect(openedUrl).toBeDefined();
     const parsedUrl = new URL(openedUrl!);
     expect(parsedUrl.searchParams.get('workspaceRef')).toBe(ref(1));
-    expect(parsedUrl.hash).toContain('#/focus');
+    expect(parsedUrl.hash).toContain('#/workbench');
+    expect(parsedUrl.hash).toContain('disposition=');
   });
 });
