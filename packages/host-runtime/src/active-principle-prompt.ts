@@ -991,7 +991,11 @@ export async function buildActivePrinciplePromptContext(input: {
       let refreshScheduled = false;
       let refreshReason = 'under_budget_passthrough';
       if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
-        if (ss.transientInput === true) {
+        if (input.adaptivePriority !== undefined) {
+          // A separately admitted operator mapping already owns this round.
+          // Keep the existing pin/cache baseline, but never start another scorer.
+          refreshReason = 'adaptive_priority_claimed';
+        } else if (ss.transientInput === true) {
           refreshReason = 'transient_input';
         } else if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
           // Only what a score can change leaves the machine. An Always-On principle is packed by
@@ -1068,9 +1072,12 @@ export async function buildActivePrinciplePromptContext(input: {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
-  // This active local scorer owns relevance admission. Do not reintroduce withheld
-  // items or displace protected ones via an independent gap/priority repack.
-  if (!deferImplicitDefaultToNative && (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic')) {
+  // An active whole-prompt scorer owns relevance admission, including cold
+  // start, abstention and failed requests. Never schedule a second independent
+  // gap scorer or reintroduce its withheld items. A pre-admitted operator
+  // mapping still uses its existing controlled delivery path (no refresh above).
+  if ((!deferImplicitDefaultToNative && isLocalBackend)
+    || (ss?.coordinator !== undefined && ss.model !== undefined && input.adaptivePriority === undefined)) {
     return nativeResult;
   }
   // Keep only pins that actually fit in the ordinary baseline. A pin that

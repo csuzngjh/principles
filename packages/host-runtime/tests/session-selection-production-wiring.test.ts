@@ -19,6 +19,7 @@ import {
   SessionPrincipleSelectionCoordinator,
   buildActivePrinciplePromptContext,
   createProductionHostRuntime,
+  createAdaptivePriorityProvider,
   packSharedDirectives,
   readPromptActivationCandidates,
   resetLexicalContinuationTracker,
@@ -133,6 +134,44 @@ afterEach(() => {
 });
 
 describe('createProductionHostRuntime session-level async Decisions wiring (Phase 3)', () => {
+  it.each(['openclaw', 'codex', 'workbuddy'] as const)('does not run a second gap selector when %s uses an explicit session scorer', async (hostKind) => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, Array.from({length: 8}, (_, i) => ({statement: defaultStatement(i), approved: true})));
+    const config = getDefaultPdConfig();
+    const flag = `host.${hostKind}.adaptive_activation` as const;
+    config.features[flag] = { enabled: true, category: 'quiet', source: 'owner' };
+    config.adaptiveActivation = { ...TEST_MODEL, replaceableActivationIds: ['act-2', 'act-3', 'act-4', 'act-5', 'act-6'] };
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { questions: Record<string, unknown> };
+      return Response.json({ model: TEST_MODEL.model, provider: TEST_MODEL.provider,
+        answers: Object.fromEntries(Object.keys(body.questions).map(key => [key,
+          { type: 'noul', noul: key === ADAPTIVE_DECISION_INSUFFICIENT_QUESTION ? 0.05 : 0.95 }])) });
+    });
+    const gapFetch = vi.fn<typeof fetch>(async () => new Response('', {status: 503}));
+    const gap = vi.fn(createAdaptivePriorityProvider({ workspaceDir, model: TEST_MODEL, fetchImpl: gapFetch }));
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind, adaptiveGapProvider: gap,
+      sessionSelection: { coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set([pids[0]!]), fetchImpl },
+      beforePromptBuild(event, prompt) {
+        observed.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await runtime.dispatch({ kind: 'before_prompt_build', source: `${hostKind}:test`, rawPayload: {},
+      context: { workspaceDir, sessionId: 'sess-exclusive', turnId: 'turn-1', promptContent: 'verify the release invariants',
+        modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' } },
+    });
+    await coordinator.flush(workspaceDir, 'sess-exclusive');
+    expect(observed[0]?.tieredSelection?.refreshScheduled).toBe(true);
+    expect(observed[0]?.principleIds).toContain(pids[0]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(gapFetch).not.toHaveBeenCalled();
+    expect(gap).not.toHaveBeenCalled();
+  });
+
   it('keeps Always-On tiers but neither consults nor updates the session scorer on unbound OpenClaw input', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivations(workspaceDir, 8);
