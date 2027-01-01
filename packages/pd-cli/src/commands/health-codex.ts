@@ -199,7 +199,7 @@ function detectCodexConfigDir(codexHome: string): string | undefined {
 function probeCodexVersion(): string | null {
   try {
     const output = execFileSync('codex', ['--version'], {
-      encoding: 'utf8', timeout: 2000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8', timeout: 2000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
     return /^codex-cli (\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(output.trim())?.[1] ?? null;
   } catch {
