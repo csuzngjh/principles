@@ -1392,7 +1392,7 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
     });
   });
 
-  it('REC-01: failed parent → family reset (parent + 3 stages, force) BEFORE the runner executes', async () => {
+  it('REC-01: failed parent → family reset (parent + 3 stages, no implicit force) BEFORE the runner executes', async () => {
     mockGetTask.mockResolvedValue(FAILED_TASK);
     mockRecoverFailedTask.mockImplementation(async (_sm: unknown, taskId: string) => ({
       taskId, previousStatus: 'failed', newStatus: 'pending',
@@ -1416,10 +1416,9 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
       'diag_distiller-diagnosis_test-pain-failed',
       'diag_router-diagnosis_test-pain-failed',
     ]);
-    // force=true: an explicit pain retry IS the operator recovery decision
-    // (stage tasks are typically budget-exhausted).
+    // Retrying a failed task does not grant permission to extend budgets.
     for (const call of mockRecoverFailedTask.mock.calls) {
-      expect(call[2]).toBe(true);
+      expect(call[2]).toBe(false);
     }
     // Recovery precedes execution — otherwise the parent lease acquisition
     // fails on the still-failed status (the original dead end).

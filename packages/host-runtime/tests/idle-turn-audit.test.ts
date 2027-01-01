@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyTrajectorySchemaBase, getDefaultPdConfig } from '@principles/core/runtime';
+import { SqliteConnection, applyTrajectorySchemaBase, getDefaultPdConfig } from '@principles/core/runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
@@ -130,6 +130,14 @@ afterEach(() => {
 });
 
 describe('reserveIdleAuditDailyBudget (W6 atomic BEGIN IMMEDIATE)', () => {
+  it('claims the observation in the same transaction as its budget', () => {
+    const {workspaceDir} = createWorkspace();
+    const input = {workspaceDir, dailyLimit:2, observationKey:'idle_audit:codex:s:o'};
+    expect(reserveIdleAuditDailyBudget(input)).toMatchObject({reserved:true,usedCount:1});
+    expect(reserveIdleAuditDailyBudget(input)).toMatchObject({reserved:false,usedCount:1,reason:'already_audited'});
+    expect(reserveIdleAuditDailyBudget({...input,observationKey:'idle_audit:codex:s:next'})).toMatchObject({reserved:true,usedCount:2});
+  });
+
   it('enforces daily limit per (workspace, utc_day) and resets on next UTC day', () => {
     const { workspaceDir } = createWorkspace();
     const day1 = new Date('2026-12-03T10:00:00.000Z');
@@ -899,6 +907,26 @@ describe('R5 idle audit evidence reuse (no duplicate trajectory.db read)', () =>
     expect(captured?.preloadedVerificationFacts).toBeDefined();
   });
 
+  it('resumes after 200 tied ineligible rows across cycles even with new activity', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace(true);
+    const state = new SqliteConnection({workspaceDir, bootstrapIfMissing:true});
+    state.getDb();
+    state.close();
+    grantOpenClawConsent(workspaceDir);
+    const at = '2026-12-03T10:10:00.000Z';
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'z-old', '2026-12-03T10:09:00.000Z');
+    const db = new Database(trajectoryDbPath);
+    try {
+      const insert = db.prepare("INSERT INTO idle_audit_session_activity SELECT host_kind, ?, ?, turn_end_source, 0, updated_at FROM idle_audit_session_activity WHERE root_session_id='z-old'");
+      db.transaction(() => { for (let n=0;n<200;n++) insert.run('a'+n,at); })();
+      const cycle = () => runIdleTurnAuditCycle({workspaceDir,stateDir,now:new Date('2026-12-03T11:00:00Z'),
+        maxSessionsPerCycle:1, auditor:async () => ({judgments:[]})});
+      expect(await cycle()).toMatchObject({ok:true,auditedSessions:0,skippedReason:'no_eligible_idle_session'});
+      insert.run('new','2026-12-03T10:11:00.000Z');
+      expect(await cycle()).toMatchObject({auditedSessions:1});
+    } finally { db.close(); }
+  });
+
   it('lets the production auditor use preloaded evidence without opening trajectory.db', async () => {
     const { workspaceDir, trajectoryDbPath } = createWorkspace(true);
     addPrincipleToLedger(path.join(workspaceDir, '.state'), {
@@ -1504,7 +1532,7 @@ describe('SPEC-PD-IDLE-AUDIT-THREE-STATE-001 verdict persistence, gating, and de
     }
   });
 
-  it('skips verdict and Pain Inbox writes when a concurrent writer already inserted the same idempotency_key into idle_audit_outcomes', async () => {
+  it('rejects a late verdict when another writer settled the reserved observation', async () => {
     const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
     grantOpenClawConsent(workspaceDir);
     seedOpenClawSession(workspaceDir, trajectoryDbPath, 'race-s', '2026-12-03T10:10:00.000Z');
@@ -1525,15 +1553,15 @@ describe('SPEC-PD-IDLE-AUDIT-THREE-STATE-001 verdict persistence, gating, and de
       stateDir,
       now: new Date('2026-12-03T11:00:00.000Z'),
       auditor: async () => {
-        // Simulate a concurrent winner inserting the idempotency_key before our write transaction.
+        // The claim exists before the auditor starts. Only a terminal update can win.
         const raceDb = new Database(trajectoryDbPath);
         try {
           raceDb.exec(
             'CREATE TABLE IF NOT EXISTS idle_audit_outcomes (idempotency_key TEXT PRIMARY KEY, outcome TEXT NOT NULL, audited_at TEXT NOT NULL)',
           );
           raceDb
-            .prepare('INSERT INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)')
-            .run('idle_audit:openclaw:race-s:ut:5', 'no_finding', '2026-12-03T10:59:59.000Z');
+            .prepare("UPDATE idle_audit_outcomes SET outcome='no_finding' WHERE idempotency_key=? AND outcome='in_progress'")
+            .run('idle_audit:openclaw:race-s:ut:5');
         } finally {
           raceDb.close();
         }
@@ -1701,7 +1729,7 @@ describe('SPEC-PD-IDLE-AUDIT-THREE-STATE-001 verdict persistence, gating, and de
     });
   });
 
-  it('aborts atomically with 0 outcome and 0 verdict rows when a PROVEN violation hits gsa_table_absent', async () => {
+  it('retains the execution failure with 0 verdict rows when a PROVEN violation hits gsa_table_absent', async () => {
     const { workspaceDir, stateDir, trajectoryDbPath, stateDbPath } = createWorkspace();
     grantOpenClawConsent(workspaceDir);
     seedOpenClawSession(workspaceDir, trajectoryDbPath, 'oc-gsa-absent', '2026-12-03T10:10:00.000Z');
@@ -1763,7 +1791,7 @@ describe('SPEC-PD-IDLE-AUDIT-THREE-STATE-001 verdict persistence, gating, and de
     });
     const verifyDb = new Database(trajectoryDbPath, { readonly: true });
     try {
-      expect(verifyDb.prepare('SELECT COUNT(*) AS n FROM idle_audit_outcomes').get()).toEqual({ n: 0 });
+      expect(verifyDb.prepare('SELECT outcome FROM idle_audit_outcomes').all()).toEqual([{outcome:'gsa_table_absent'}]);
       expect(verifyDb.prepare('SELECT COUNT(*) AS n FROM idle_audit_principle_verdicts').get()).toEqual({ n: 0 });
     } finally {
       verifyDb.close();

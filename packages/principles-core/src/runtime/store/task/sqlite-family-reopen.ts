@@ -13,6 +13,7 @@ import { Value } from '@sinclair/typebox/value';
 import { TaskRecordSchema, type PDTaskStatus, type TaskRecord } from '../../task-status.js';
 import type { TaskStoreUpdatePatch } from './task-store.js';
 import type { FailedTaskRecoveryResult } from '../../recovery-sweep-service.js';
+import { assessRecoveryMetadataGuard } from '../../internalization/pitask-metadata.js';
 import { PDRuntimeError } from '../../error-categories.js';
 
 interface FamilyReopenInput {
@@ -115,8 +116,27 @@ export function buildFailedRecoveryPatch(
  * The parent becomes eligible for leasing only after all failed children have
  * been reset in the same immediate transaction.
  */
+export function diagnosisRecoveryPreview(connection: SqliteConnection, parentId: string) {
+  const ids = [parentId, ...['diag_rootcause','diag_distiller','diag_router'].map(kind => kind + '-' + parentId)];
+  const rows = connection.getDb().prepare(
+    'SELECT task_id,task_kind,input_ref,status,attempt_count,max_attempts,lease_generation,updated_at FROM tasks WHERE task_id IN (?,?,?,?) ORDER BY task_id',
+  ).all(...ids);
+  const schema = Type.Object({
+    task_id:Type.String(),task_kind:Type.String(),input_ref:Type.Union([Type.String(),Type.Null()]),
+    status:TaskRecordSchema.properties.status,attempt_count:TaskRecordSchema.properties.attemptCount,
+    max_attempts:TaskRecordSchema.properties.maxAttempts,lease_generation:Type.Integer(),updated_at:Type.String(),
+  });
+  return rows.map(row => {
+    if (!Value.Check(schema,row)) throw new PDRuntimeError('storage_unavailable','Invalid diagnosis recovery row');
+    const budget = buildFailedRecoveryPatch({attemptCount:row.attempt_count,maxAttempts:row.max_attempts},true);
+    return {taskId:row.task_id,status:row.status,attemptCount:row.attempt_count,maxAttempts:row.max_attempts,
+      nextMaxAttempts:row.status === 'failed' ? budget.newMaxAttempts : row.max_attempts,
+      generation:row.lease_generation,updatedAt:row.updated_at};
+  });
+}
+
 export function recoverFailedDiagnosticianFamilyInConnection(
-  connection: SqliteConnection, input: { parentTaskId: string; force: boolean; allowRetryWait?: boolean },
+  connection: SqliteConnection, input: { parentTaskId: string; force: boolean; allowRetryWait?: boolean; expectedFamily?: string | null | readonly string[] },
 ): FailedTaskRecoveryResult[] {
   const { parentTaskId, force, allowRetryWait = false } = input;
   const db = connection.getDb();
@@ -127,20 +147,39 @@ export function recoverFailedDiagnosticianFamilyInConnection(
     status: TaskRecordSchema.properties.status,
     attempt_count: TaskRecordSchema.properties.attemptCount,
     max_attempts: TaskRecordSchema.properties.maxAttempts,
+    lease_generation: Type.Integer({minimum:0}), created_at:Type.String(), updated_at:Type.String(),
+    diagnostic_json:Type.Union([Type.String(),Type.Null()]), lease_owner:Type.Null(), lease_expires_at:Type.Null(),
   });
-  const read = db.prepare('SELECT task_id, task_kind, input_ref, status, attempt_count, max_attempts FROM tasks WHERE task_id = ?');
+  const read = db.prepare('SELECT task_id, task_kind, input_ref, status, attempt_count, max_attempts,lease_generation,created_at,updated_at,diagnostic_json,lease_owner,lease_expires_at FROM tasks WHERE task_id = ?');
   const readRow = (taskId: string) => {
     const row = read.get(taskId);
     if (row === undefined) return undefined;
+    if (Value.Check(Type.Object({lease_owner:Type.Null(),lease_expires_at:Type.Null()}), row) === false) {
+      throw new PDRuntimeError('lease_conflict', 'Diagnosis member still carries a lease. Wait for the recovery sweep.');
+    }
     if (!Value.Check(rowSchema, row)) {
       throw new PDRuntimeError('storage_unavailable', `Diagnosis family task ${taskId} has invalid stored fields`);
+    }
+    const metadata = assessRecoveryMetadataGuard({
+      taskId:row.task_id, taskKind:row.task_kind, status:row.status, createdAt:row.created_at, updatedAt:row.updated_at,
+      attemptCount:row.attempt_count, maxAttempts:row.max_attempts, diagnosticJson:row.diagnostic_json ?? undefined,
+    });
+    if (metadata.state === 'invalid' || (metadata.state === 'valid' && metadata.piTask.completionIntent?.status === 'pending')) {
+      throw new PDRuntimeError('lease_conflict','Invalid diagnosis metadata or pending completion. Inspect before retrying.');
     }
     return row;
   };
   return db.transaction(() => {
+    if ((input.expectedFamily === null || typeof input.expectedFamily === 'string') && input.expectedFamily !== JSON.stringify(diagnosisRecoveryPreview(connection,parentTaskId))) {
+      throw new PDRuntimeError('lease_conflict','Diagnosis preview missing or changed. Refresh Failed Tasks before confirming.');
+    }
     const parent = readRow(parentTaskId);
     if (!parent || parent.task_kind !== 'diagnostician' ||
         (parent.status !== 'failed' && !(allowRetryWait && parent.status === 'retry_wait'))) return [];
+    if (db.prepare(`SELECT 1 FROM tasks WHERE input_ref = ? AND task_kind IN ('diag_rootcause','diag_distiller','diag_router')
+        AND task_id <> task_kind || '-' || ? LIMIT 1`).get(parentTaskId,parentTaskId)) {
+      throw new PDRuntimeError('lease_conflict','Unexpected diagnosis member identity. Inspect before retrying.');
+    }
     const family = [parent];
     for (const kind of ['diag_rootcause', 'diag_distiller', 'diag_router']) {
       const child = readRow(`${kind}-${parentTaskId}`);
@@ -155,6 +194,14 @@ export function recoverFailedDiagnosticianFamilyInConnection(
       family.push(child);
     }
     const failed = family.filter(row => row.status === 'failed');
+    // Batch consent covers the failed members enumerated by this invocation.
+    // Console consent above pins the complete preview including unchanged stages.
+    if (Array.isArray(input.expectedFamily)) {
+      const expected = new Set(input.expectedFamily);
+      if (failed.length !== expected.size || failed.some(row => !expected.has(row.task_id))) {
+        throw new PDRuntimeError('lease_conflict','Failed diagnosis membership changed. Refresh the batch preview.');
+      }
+    }
     const nowIso = new Date().toISOString();
     const recovered: FailedTaskRecoveryResult[] = [];
     for (const row of failed) {

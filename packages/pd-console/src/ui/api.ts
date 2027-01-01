@@ -715,11 +715,12 @@ async function fetchGovernanceExperience(): Promise<ApiResponse<GovernanceExperi
 // needs_human_review internalization task (failed→pending | needs_human_review→pending).
 // force=true recovers a task whose attempt budget is exhausted (core raises
 // its maxAttempts); it only affects the failed path.
-async function recoverFailedTask(taskId: string, reason?: string, options?: { force?: boolean; target?: TargetAddress | null }): Promise<ApiResponse<RecoveryResultData>> {
+async function recoverFailedTask(taskId: string, reason?: string, options?: { force?: boolean; expectedFamily?: string; target?: TargetAddress | null }): Promise<ApiResponse<RecoveryResultData>> {
   const body: Record<string, string | boolean> = {};
   if (reason !== undefined && reason.length > 0) {
     body.reason = reason;
   }
+  if (options?.expectedFamily) body.expectedFamily = options.expectedFamily;
   if (options?.force === true) {
     body.force = true;
   }

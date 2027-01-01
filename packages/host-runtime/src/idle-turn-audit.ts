@@ -35,6 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from './workspace-database.js';
+import { SqliteConnection, SqliteReconciliationCursorStore } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
@@ -152,6 +153,7 @@ export interface RecordTurnCompletedInput {
 }
 
 export interface ReserveDailyBudgetInput {
+  readonly observationKey?: string;
   readonly workspaceDir: string;
   readonly dailyLimit?: number;
   readonly now?: Date;
@@ -164,7 +166,7 @@ export interface ReserveDailyBudgetResult {
   readonly utcDay: string;
   readonly usedCount: number;
   readonly dailyLimit: number;
-  readonly reason?: 'daily_budget_exhausted' | 'db_error';
+  readonly reason?: 'daily_budget_exhausted' | 'db_error' | 'already_audited';
 }
 
 export interface VerifiedDeviationAnchor {
@@ -294,7 +296,12 @@ export interface IdleAuditLlmFinding {
   readonly intentPreferenceCandidate?: IdleAuditIntentPreferenceCandidate;
   readonly failure?:
     | 'invalid_output'
+    | 'context_read_failed'
     | 'llm_failed'
+    | 'model_not_found'
+    | 'provider_unavailable'
+    | 'provider_cancelled'
+    | 'provider_retries_exhausted'
     | 'timeout'
     | 'no_evidence'
     | 'no_active_principles'
@@ -433,7 +440,9 @@ export function ensureIdleAuditSchema(db: Database.Database): void {
 
 function recordIdleAuditOutcome(args: { db: Database.Database; key: string; outcome: string; now: Date }): void {
   ensureIdleAuditSchema(args.db);
-  args.db.prepare('INSERT OR IGNORE INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)').run(args.key, args.outcome, args.now.toISOString());
+  const result = args.db.prepare("UPDATE idle_audit_outcomes SET outcome = ? WHERE idempotency_key = ? AND outcome = 'in_progress' AND audited_at = ?")
+    .run(args.outcome, args.key, args.now.toISOString());
+  if (!result.changes) throw new Error('Audit reservation no longer current');
 }
 
 /**
@@ -524,6 +533,12 @@ export function reserveIdleAuditDailyBudget(input: ReserveDailyBudgetInput): Res
           dailyLimit,
           reason: 'daily_budget_exhausted',
         };
+      }
+      if (input.observationKey !== undefined) {
+        const claim = conn.prepare(
+          "INSERT INTO idle_audit_outcomes (idempotency_key,outcome,audited_at) VALUES (?, 'in_progress', ?) ON CONFLICT(idempotency_key) DO NOTHING",
+        ).run(input.observationKey, updatedAt);
+        if (!claim.changes) return { reserved:false, workspaceKey, utcDay, usedCount:current, dailyLimit, reason:'already_audited' };
       }
       const nextCount = current + 1;
       conn
@@ -1011,42 +1026,10 @@ function withPreloadedEvidence(
   };
 }
 
-function findNextEligibleIdleSession(params: {
-  readonly db: Database.Database;
-  readonly workspaceDir: string;
-  readonly minTurns: number;
-  readonly idleCutoffIso: string;
-  readonly excludeIdempotencyKeys?: ReadonlySet<string>;
-}): IdleAuditSessionCandidate | null {
-  if (!tableExists(params.db, 'idle_audit_session_activity')) return null;
-
-  const eligibleRows: {
-    host_kind: string;
-    root_session_id: string;
-    last_turn_completed_at: string;
-    turn_end_source: string;
-    has_active_run: number;
-  }[] = [];
-  const batchSize = 20;
-  const maxScannedRows = 200;
-  let offset = 0;
-  while (offset < maxScannedRows) {
-    const rawRows: unknown = params.db
-      .prepare(
-        `SELECT host_kind, root_session_id, last_turn_completed_at, turn_end_source, has_active_run
-         FROM idle_audit_session_activity
-         WHERE has_active_run = 0
-           AND last_turn_completed_at <= ?
-         ORDER BY last_turn_completed_at DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(params.idleCutoffIso, batchSize, offset);
-    const batch = Array.isArray(rawRows) ? rawRows.filter(isActivityRow) : [];
-    eligibleRows.push(...batch);
-    if (batch.length < batchSize) break;
-    offset += batchSize;
-  }
-
+function selectIdleSession(
+  params: Parameters<typeof findNextEligibleIdleSession>[0],
+  eligibleRows: readonly ActivityRow[],
+): IdleAuditSessionCandidate | null {
   const eligible: IdleAuditSessionCandidate[] = [];
   for (const row of eligibleRows) {
     if (!isIdleHostKind(row.host_kind)) continue;
@@ -1142,6 +1125,49 @@ function findNextEligibleIdleSession(params: {
   return withPreloadedEvidence(best, bestScore);
 }
 
+function findNextEligibleIdleSession(params: {
+  readonly db: Database.Database;
+  readonly workspaceDir: string;
+  readonly minTurns: number;
+  readonly idleCutoffIso: string;
+  readonly excludeIdempotencyKeys?: ReadonlySet<string>;
+}): IdleAuditSessionCandidate | null {
+  if (!tableExists(params.db, 'idle_audit_session_activity')) return null;
+
+  // This is scan progress only. Admission and budget remain keyed by observation.
+  const scope = 'idle-audit-session-scan';
+  const query = params.db.prepare(`
+    SELECT host_kind, root_session_id, last_turn_completed_at, turn_end_source, has_active_run
+    FROM idle_audit_session_activity
+    WHERE has_active_run = 0 AND last_turn_completed_at <= ?
+      AND (last_turn_completed_at < ? OR
+           (last_turn_completed_at = ? AND host_kind || ':' || root_session_id > ?))
+    ORDER BY last_turn_completed_at DESC, host_kind || ':' || root_session_id
+    LIMIT 201`);
+  const page = (at = params.idleCutoffIso, key = '') => query.all(params.idleCutoffIso, at, at, key).filter(isActivityRow);
+  let rows = page();
+  if (rows.length <= 200) return selectIdleSession(params, rows);
+  const state = new SqliteConnection({workspaceDir:params.workspaceDir, bootstrapIfMissing:false});
+  try {
+    const store = new SqliteReconciliationCursorStore(state);
+    const cursor = store.get(scope);
+    if (cursor) {
+      const next = page(cursor.lastUpdatedAt, cursor.lastTaskId);
+      if (next.length) rows = next;
+    }
+    const window = rows.slice(0, 200);
+    const winner = selectIdleSession(params, window);
+    const last = window.at(-1);
+    if (last) store.set(scope, {
+      lastUpdatedAt: winner?.lastTurnCompletedAt ?? last.last_turn_completed_at,
+      lastTaskId: winner ? winner.hostKind + ':' + winner.sessionId : last.host_kind + ':' + last.root_session_id,
+    });
+    return winner;
+  } finally { state.close(); }
+}
+
+
+
 interface EffectiveIdleAuditLimits {
   readonly dailyLimit: number;
   readonly minTurns: number;
@@ -1227,8 +1253,21 @@ async function runSingleIdleTurnAuditStep(
     };
   }
 
+  const eventLogStateDir = input.eventLogStateDir ?? path.join(path.resolve(input.workspaceDir), '.state');
+  let injectionContext: SessionInjectionContext;
+  try {
+    injectionContext = readSessionInjectionEvents({
+      stateDir:eventLogStateDir, workspaceDir:input.workspaceDir, hostKind:candidate.hostKind, sessionId:candidate.sessionId,
+    });
+  } catch {
+    return { ok:false, auditedSessions:0, admittedInboxCandidates:0, inconclusiveCount:0,
+      timedOutCount:0, budgetReserved:false, skippedReason:'injection_log_read_error' };
+  }
+
   // Reserve 1 atomic daily budget slot BEFORE calling the LLM (W6: timeouts still bill 1 unit)
+  const observationKey = `idle_audit:${candidate.hostKind}:${candidate.sessionId}:${candidate.lastObservationId}`;
   const reservation = reserveIdleAuditDailyBudget({
+    observationKey,
     workspaceDir: input.workspaceDir,
     dailyLimit: limits.dailyLimit,
     now,
@@ -1246,7 +1285,7 @@ async function runSingleIdleTurnAuditStep(
     };
   }
 
-  const idempotencyKey = `idle_audit:${candidate.hostKind}:${candidate.sessionId}:${candidate.lastObservationId}`;
+  const idempotencyKey = observationKey;
   const finish = (outcome: string, ok = true): RunIdleTurnAuditCycleReport => {
     let outcomeDb: Database.Database | null = null;
     try {
@@ -1269,22 +1308,6 @@ async function runSingleIdleTurnAuditStep(
     };
   };
 
-  const eventLogStateDir = input.eventLogStateDir ?? path.join(path.resolve(input.workspaceDir), '.state');
-  let injectionContext: SessionInjectionContext;
-  try {
-    injectionContext = readSessionInjectionEvents({
-      stateDir: eventLogStateDir,
-      workspaceDir: input.workspaceDir,
-      hostKind: candidate.hostKind,
-      sessionId: candidate.sessionId,
-    });
-  } catch (err) {
-    const code =
-      isRecord(err) && typeof err.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(err.code)
-        ? `:${err.code}`
-        : '';
-    return finish(`injection_log_read_error${code}`, false);
-  }
   const candidateWithContext: IdleAuditSessionCandidate = {
     ...candidate,
     preloadedInjectionContext: injectionContext,
@@ -1491,9 +1514,9 @@ async function runSingleIdleTurnAuditStep(
 
       const outcomeRes = conn
         .prepare(
-          'INSERT OR IGNORE INTO idle_audit_outcomes (idempotency_key, outcome, audited_at) VALUES (?, ?, ?)',
+          "UPDATE idle_audit_outcomes SET outcome = ? WHERE idempotency_key = ? AND outcome = 'in_progress' AND audited_at = ?",
         )
-        .run(idempotencyKey, outcome, nowIso);
+        .run(outcome, idempotencyKey, nowIso);
       if (outcomeRes.changes === 0) {
         return { gsaAbsent: false, alreadyPersisted: true, admitted: 0 };
       }
@@ -1634,6 +1657,7 @@ async function runSingleIdleTurnAuditStep(
 
     const txResult = tx.immediate();
     if (txResult.gsaAbsent) {
+      recordIdleAuditOutcome({db:conn,key:idempotencyKey,outcome:'gsa_table_absent',now});
       return {
         ok: false,
         auditedSessions: 1,
@@ -1847,6 +1871,8 @@ export interface IdleTurnAuditEffectivenessReport {
     readonly noDeviation: number;
     readonly inconclusive: number;
     readonly timedOut: number;
+    readonly unconfirmed: number;
+    readonly executionFailed: number;
     readonly other: number;
   };
   readonly budgetUsedInWindow: number;
@@ -1913,6 +1939,8 @@ export function summarizeIdleTurnAuditEffectiveness(
     noDeviation: 0,
     inconclusive: 0,
     timedOut: 0,
+    unconfirmed: 0,
+    executionFailed: 0,
     other: 0,
   };
   const inbox = {
@@ -1990,11 +2018,14 @@ export function summarizeIdleTurnAuditEffectiveness(
       if (Array.isArray(rows)) {
         for (const r of rows) {
           if (!isRecord(r) || typeof r.outcome !== 'string' || typeof r.n !== 'number') continue;
-          auditedSessionsTotal += r.n;
+          if (r.outcome !== 'in_progress') auditedSessionsTotal += r.n;
           if (r.outcome === 'inbox_candidate') outcomes.inboxCandidate += r.n;
           else if (r.outcome === 'no_deviation' || r.outcome === 'no_finding') outcomes.noDeviation += r.n;
           else if (r.outcome === 'inconclusive' || r.outcome.startsWith('inconclusive:')) outcomes.inconclusive += r.n;
           else if (r.outcome === 'timed_out' || r.outcome === 'timeout') outcomes.timedOut += r.n;
+          else if (r.outcome === 'in_progress') outcomes.unconfirmed += r.n;
+          else if (['gsa_table_absent','ledger_unavailable','model_not_found','provider_unavailable','provider_cancelled','provider_retries_exhausted','llm_failed','invalid_output','auditor_error','context_read_failed','outcome_write_error'].includes(r.outcome)
+            || r.outcome.startsWith('injection_log_read_error')) outcomes.executionFailed += r.n;
           else outcomes.other += r.n;
         }
       }

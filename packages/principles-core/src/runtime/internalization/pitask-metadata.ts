@@ -1578,3 +1578,43 @@ export function hydratePITaskRecord(task: TaskRecord): PITaskRecord | null {
     intentSnapshot: meta.intentSnapshot,
   } as unknown as PITaskRecord;
 }
+
+/**
+ * PRI-991 (P1-02): recovery metadata guard — the recovery qualification
+ * contract over the task's diagnostic payload. This is a STRUCTURAL check
+ * only; the governance judgment itself stays with the ONE hydration
+ * authority (hydratePITaskRecord) — no second parser, no second truth.
+ *
+ *   'absent'  — no payload or valid JSON without the `pi_metadata` key:
+ *               legal legacy shape (production: failed diagnostician tasks).
+ *               A completion intent cannot exist where there is no PI
+ *               metadata, so recovery may proceed (batch parity, T02-F).
+ *   'valid'   — `pi_metadata` present and hydrates through the single
+ *               authority; the completionIntent guard is meaningful.
+ *   'invalid' — unparseable JSON, or `pi_metadata` present but failing
+ *               hydration: a corrupted governance record must fail CLOSED
+ *               (`invalid_task_metadata`), never read as "no intent" (T02-A/B/C).
+ */
+type RecoveryMetadataGuard =
+  | { state: 'absent' }
+  | { state: 'valid'; piTask: NonNullable<ReturnType<typeof hydratePITaskRecord>> }
+  | { state: 'invalid' };
+
+export function assessRecoveryMetadataGuard(task: TaskRecord): RecoveryMetadataGuard {
+  const raw = task.diagnosticJson ?? null;
+  if (raw === null || raw.trim() === '') return { state: 'absent' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { state: 'invalid' };
+  }
+  const hasPiMetadata = typeof parsed === 'object'
+    && parsed !== null
+    && !Array.isArray(parsed)
+    && Object.hasOwn(parsed, 'pi_metadata');
+  if (!hasPiMetadata) return { state: 'absent' };
+  const piTask = hydratePITaskRecord(task);
+  if (piTask === null) return { state: 'invalid' };
+  return { state: 'valid', piTask };
+}

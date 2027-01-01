@@ -124,7 +124,7 @@ export async function handleRuntimeRecoveryFailedTasks(opts: RecoveryFailedTasks
 
   try {
     const workspaceDir = opts.workspace ? path.resolve(opts.workspace) : resolveWorkspaceDir();
-    const handle = await createRecoverySweepService({ workspaceDir });
+    const handle = await createRecoverySweepService({ workspaceDir, readonly: isDryRun });
     serviceHandle = handle;
 
     const failedTasks = await handle.service.detectFailedTasks();
@@ -157,53 +157,56 @@ export async function handleRuntimeRecoveryFailedTasks(opts: RecoveryFailedTasks
       });
     };
 
-    for (const t of failedTasks) {
-      if (t.isExhausted && !opts.force) {
-        pushDetail(t, {
-          action: 'skipped',
-          reason: `Task has exhausted max attempts (${t.attemptCount}/${t.maxAttempts})`,
-          nextAction: 'Run with --force to recover this task',
-        });
-        skippedCount++;
-        continue;
-      }
-      if (!isConfirm) {
-        recoveredCount++;
-        pushDetail(t, {
-          action: 'would_recover',
-          reason: describeBudgetReason(t),
-          nextAction: 'Run with --confirm to recover this task',
-        });
-        continue;
-      }
-      // cli-5: one task's failure must not erase the tasks already reset in
-      // this sweep — the successful resets stay in `recoveredTaskIds` and in
-      // `tasks`, the run reports ok:false and a non-zero exit code.
-      try {
-        const result = await handle.service.recoverFailedTask(t.taskId, opts.force);
-        if (result) {
-          recoveredCount++;
-          recoveredTaskIds.push(t.taskId);
-          pushDetail(t, {
-            action: 'recovered',
-            reason: describeBudgetReason(t),
-            nextAction: `Task recovered to pending. ${buildExecutionNextAction({ taskId: t.taskId, taskKind: t.taskKind, inputRef: t.inputRef })}`,
-          });
-        } else {
+    const groups = new Map<string, FailedTaskRecoveryInfo[]>();
+    for (const row of failedTasks) {
+      const key = isDiagnosticianStageKind(row.taskKind) ? row.inputRef ?? row.taskId : row.taskId;
+      const group = groups.get(key) ?? [];
+      group.push(row);
+      groups.set(key,group);
+    }
+    for (const [id, members] of groups) {
+      const parent = members.find(row => row.taskId === id && !isDiagnosticianStageKind(row.taskKind));
+      const blocked = members.find(row => row.isExhausted && !opts.force);
+      const malformed = !parent || members.some(row => row !== parent &&
+        (parent.taskKind !== 'diagnostician' || row.taskId !== row.taskKind + '-' + id));
+      if (malformed || !parent || blocked) {
+        for (const row of members) {
           skippedCount++;
-          pushDetail(t, {
-            action: 'skipped',
-            reason: 'Task recovery skipped (task no longer failed or concurrently modified)',
-            nextAction: 'Verify task status using task list',
+          pushDetail(row, {
+            action:'skipped',
+            reason:malformed ? 'Diagnosis parent could not be resolved' :
+              `Task ${blocked?.taskId} has exhausted max attempts (${blocked?.attemptCount}/${blocked?.maxAttempts})`,
+            nextAction:malformed ? `Inspect the diagnosis family: pd diagnose status --task-id ${id}` :
+              'Review the full group before running with --force',
+          });
+        }
+        continue;
+      }
+      try {
+        const result = !isConfirm ? null : parent.taskKind === 'diagnostician'
+          ? await handle.service.recoverFailedTask(id,opts.force,members.map(row => row.taskId))
+          : await handle.service.recoverFailedTask(id,opts.force);
+        const changed = new Set(isConfirm ? (result?.recoveredTaskIds ?? (result ? [id] : [])) : members.map(row => row.taskId));
+        if (isConfirm) recoveredTaskIds.push(...changed);
+        recoveredCount += changed.size;
+        for (const row of members) {
+          if (!changed.has(row.taskId)) {
+            skippedCount++;
+            pushDetail(row,{action:'skipped', reason:'Task recovery skipped (task no longer failed or concurrently modified)',nextAction:'Verify task status using task list'});
+            continue;
+          }
+          pushDetail(row, {
+            action:isConfirm ? 'recovered' : 'would_recover',
+            reason:describeBudgetReason(row),
+            nextAction:isConfirm ? 'Task recovered to pending. ' + buildExecutionNextAction(row) : 'Run with --confirm to recover this task',
           });
         }
       } catch (err: unknown) {
-        failedCount++;
-        pushDetail(t, {
-          action: 'failed',
-          reason: `Recovery failed: ${err instanceof Error ? err.message : String(err)}`,
-          nextAction: `Inspect the task, then retry it alone: pd runtime recovery failed-task --task-id ${t.taskId} --confirm`,
-        });
+        for (const row of members) {
+          failedCount++;
+          pushDetail(row, {action:'failed',reason:`Recovery failed: ${err instanceof Error ? err.message : String(err)}`,
+            nextAction:'Inspect the failed group in Console Failed Tasks before retrying'});
+        }
       }
     }
 

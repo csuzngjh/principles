@@ -1,3 +1,4 @@
+import { diagnosisRecoveryPreview } from './sqlite-family-reopen.js';
 import { assertVerdictAuthority, type VerdictAuthority } from '../lifecycle/verdict-authority.js';
 /**
  * SQLite implementation of TaskStore.
@@ -424,6 +425,12 @@ export class SqliteTaskStore implements TaskStore {
       return db
       .prepare(`UPDATE tasks SET ${sets.join(', ')}
         WHERE task_id = ? AND diagnostic_json IS ? ${statusCondition}
+        ${input.transitionAuthority === 'failed_task_recovery' ? `AND (task_kind <> 'diagnostician' OR NOT EXISTS (
+          SELECT 1 FROM tasks child
+          WHERE child.task_id IN ('diag_rootcause-' || tasks.task_id, 'diag_distiller-' || tasks.task_id, 'diag_router-' || tasks.task_id)
+          AND (child.input_ref IS NOT tasks.task_id OR child.task_kind || '-' || tasks.task_id <> child.task_id
+            OR child.status NOT IN ('succeeded', 'pending', 'retry_wait'))
+        ))` : ''}
         ${attemptCondition}
         ${maxAttemptsCondition}
         ${leaseOwnerCondition}
@@ -620,7 +627,11 @@ export class SqliteTaskStore implements TaskStore {
 
     // runtime-contract-exempt: ERR-001 better-sqlite3 .all() returns unknown[]; narrowing to Record<string, unknown>[] is type-only (row fields are validated downstream in rowToFailedTaskSummary via typeof / Object.hasOwn)
     const rows = db.prepare(sql).all(...values) as Record<string, unknown>[];
-    return rows.map((row) => SqliteTaskStore.rowToFailedTaskSummary(row));
+    return rows.map(row => {
+      const task = SqliteTaskStore.rowToFailedTaskSummary(row);
+      return task.taskKind === 'diagnostician' && task.status === 'failed'
+        ? {...task, family:diagnosisRecoveryPreview(this.connection,task.taskId)} : task;
+    });
   }
 
   /**

@@ -77,7 +77,17 @@ function formatDateTime(iso: string): string {
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+interface RecoveryMember {
+  taskId:string; status:string; attemptCount:number; maxAttempts:number;
+  nextMaxAttempts:number; generation:number; updatedAt:string;
+}
+function isRecoveryMember(row: unknown): row is RecoveryMember {
+  return isObject(row) && typeof row.taskId === 'string' && typeof row.status === 'string'
+    && typeof row.updatedAt === 'string' && [row.attemptCount,row.maxAttempts,row.nextMaxAttempts,row.generation]
+      .every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0);
+}
 interface FailedTask {
+  family?: RecoveryMember[];
   taskId: string;
   taskKind: string;
   painId: string | null;
@@ -234,6 +244,12 @@ function validateTask(v: unknown): FailedTask | null {
   ) {
     return null;
   }
+  const family: unknown = v.family;
+  if (taskKind === 'diagnostician' && status === 'failed' && family === undefined) return null;
+  if (family !== undefined && (!Array.isArray(family) || !family.every(isRecoveryMember)
+    || family.length > 4 || new Set(family.map(row => row.taskId)).size !== family.length
+    || !family.some(row => row.taskId === taskId && row.status === status
+      && row.attemptCount === attemptCount && row.maxAttempts === maxAttempts))) return null;
   const painId = readNullableString(v, "painId");
   const lastError = readNullableString(v, "lastError");
   const lastAttemptAt = readNullableString(v, "lastAttemptAt");
@@ -243,6 +259,7 @@ function validateTask(v: unknown): FailedTask | null {
   return {
     taskId,
     taskKind,
+    ...(family ? {family} : {}),
     painId,
     status,
     lastError,
@@ -580,7 +597,8 @@ function FailedTasksPageContent() {
   const recoverInFlight = useRef(false);
   // Exhausted targets recover with force: the dialog warns first and the
   // action button becomes 强制恢复 (server refuses force=false for these).
-  const recoverExhausted = recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
+  const exhaustedMember = recoverTarget?.family?.find(member => member.nextMaxAttempts > member.maxAttempts);
+  const recoverExhausted = Boolean(exhaustedMember) || (recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget));
   const recoverDiagnosisFamily = recoverTarget?.taskKind === 'diagnostician' && recoverTarget.status === 'failed';
   let recoverConfirmLabel = t("pages.failedTasks.recoverConfirmButton");
   if (recoverLoading) {
@@ -675,7 +693,7 @@ function FailedTasksPageContent() {
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
       const target = recoverTarget;
-      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted || recoverDiagnosisFamily, target: target.source });
+      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, expectedFamily:target.family ? JSON.stringify(target.family) : undefined, target: target.source });
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
         setRecoverTarget(null);
@@ -828,18 +846,24 @@ function FailedTasksPageContent() {
                   <span className="font-medium">{t("pages.failedTasks.recoverConfirmStatus")}:</span>{" "}
                   <span className="font-mono">{recoverTarget?.status ?? "—"}</span>
                 </div>
+                {recoverTarget?.family?.map(member => (
+                  <div key={member.taskId} className="font-mono break-all">
+                    {member.taskId} · {member.status} · {member.attemptCount}/{member.maxAttempts}
+                    {member.status === 'failed' && <> → 0/{member.nextMaxAttempts}</>}
+                  </div>
+                ))}
                 {recoverExhausted && (
                   <>
                     <div>
                       <span className="font-medium">{t("pages.failedTasks.recoverConfirmAttempts")}:</span>{" "}
                       <span className="font-mono">
-                        {recoverTarget?.attemptCount} / {recoverTarget?.maxAttempts}
+                        {(exhaustedMember ?? recoverTarget)?.attemptCount} / {(exhaustedMember ?? recoverTarget)?.maxAttempts}
                       </span>
                     </div>
                     <div className="text-danger">
                       {t("pages.failedTasks.recoverExhaustedWarning", {
-                        attempt: recoverTarget?.attemptCount ?? 0,
-                        max: recoverTarget?.maxAttempts ?? 0,
+                        attempt: (exhaustedMember ?? recoverTarget)?.attemptCount ?? 0,
+                        max: (exhaustedMember ?? recoverTarget)?.maxAttempts ?? 0,
                       })}
                     </div>
                   </>
@@ -1375,6 +1399,9 @@ interface TaskDetailPanelProps {
  */
 function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key: string) => string }) {
   const summary = deriveFailureSummary(data);
+  const waitingReason = summary.problemClass !== 'rule_review_not_ready' ? null
+    : summary.reasonCode === 'awaiting_owner_binding' ? t('pages.failedTasks.waitingForBinding')
+    : summary.reasonCode === 'source_rule_waiting_for_evidence' ? t('pages.failedTasks.waitingForSource') : null;
   const nextAction = t(`pages.failedTasks.failureNextAction.${summary.nextActionCode}`);
   return (
     <div
@@ -1400,7 +1427,8 @@ function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key:
 
         <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureConcreteReason")}</span>
         <span className={summary.concreteReason ? "text-danger break-words" : "text-ink-3"} data-testid="failure-concrete-reason">
-          {summary.concreteReason ?? "—"}
+          {waitingReason && data.diagnostics?.identityPreflight?.generated === false && t('pages.failedTasks.beforeGeneration')}
+          {waitingReason ?? summary.concreteReason ?? "—"}
         </span>
 
         {summary.capacity && (

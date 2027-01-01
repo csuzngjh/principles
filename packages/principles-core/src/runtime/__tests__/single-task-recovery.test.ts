@@ -441,6 +441,19 @@ describe('P1-02 — corrupted metadata fails closed (invalid_task_metadata)', ()
     }
   });
 
+  it('refuses a one-row reset when the failed diagnosis needs two rows', async () => {
+    const handle = await createRuntimeStateHandle({workspaceDir: makeWorkspace(), readonly:false});
+    try {
+      await seed(handle, failedArtificer({taskId:'parent',taskKind:'diagnostician',attemptCount:1,diagnosticJson:'{}'}));
+      await seed(handle, failedArtificer({taskId:'diag_rootcause-parent',taskKind:'diag_rootcause',inputRef:'parent',attemptCount:3,diagnosticJson:'{}'}));
+      for (const id of ['parent','diag_rootcause-parent']) {
+        expect(await inspectFailedTaskRecovery(handle.stateManager,id)).toMatchObject({eligible:false,reasonCode:'family_required'});
+        expect(await recoverSingleFailedTask(handle.stateManager,id,{resetBudget:true})).toMatchObject({status:'family_required'});
+        expect((await handle.stateManager.getTask(id))?.status).toBe('failed');
+      }
+    } finally { await handle.close(); }
+  });
+
   it('allows legacy tasks WITHOUT pi_metadata (valid JSON or NULL payload) — diagnostician contract preserved (T02-F)', async () => {
     const ws = makeWorkspace();
     const handle = await createRuntimeStateHandle({ workspaceDir: ws, readonly: false });
@@ -501,8 +514,7 @@ describe('P1-04 — CAS covers every field the recovery decision depends on', ()
         await mutate(mgr);
         return task;
       },
-      updateTaskIfDiagnosticJsonUnchanged: (taskId, expectedDiagnosticJson, patch, options) =>
-        mgr.updateTaskIfDiagnosticJsonUnchanged(taskId, expectedDiagnosticJson, patch as never, options),
+      updateTaskIfDiagnosticJsonUnchanged: mgr.updateTaskIfDiagnosticJsonUnchanged.bind(mgr),
     };
   }
 

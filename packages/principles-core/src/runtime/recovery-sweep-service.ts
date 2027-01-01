@@ -4,8 +4,8 @@ import type { RecoveryResult } from './store/lifecycle/recovery-sweep.js';
 import type { TaskRecord } from './task-status.js';
 import { buildFailedRecoveryPatch } from './store/task/sqlite-family-reopen.js';
 import { PDRuntimeError } from './error-categories.js';
-import { isRunnerKind } from './internalization/peer-runner-contracts.js';
-import { hydratePITaskRecord, mergePITaskMetadata, createPITaskDiagnosticJson, FAILED_TASK_RECOVERY_RETENTION } from './internalization/pitask-metadata.js';
+import { isRunnerKind, isDiagnosticianStageKind } from './internalization/peer-runner-contracts.js';
+import { assessRecoveryMetadataGuard, mergePITaskMetadata, createPITaskDiagnosticJson, FAILED_TASK_RECOVERY_RETENTION } from './internalization/pitask-metadata.js';
 import { ownerRetryNeedsHumanReviewTask } from './internalization/owner-retry.js';
 import type { OwnerRetryOutcome } from './internalization/owner-retry.js';
 import * as crypto from 'crypto';
@@ -36,6 +36,7 @@ export interface FailedTaskRecoveryInfo {
 }
 
 export interface FailedTaskRecoveryResult {
+  recoveredTaskIds?: string[];
   taskId: string;
   previousStatus: string;
   newStatus: string;
@@ -60,6 +61,7 @@ export interface FailedTaskRecoveryInspection {
   attemptCount?: number;
   maxAttempts?: number;
   isExhausted?: boolean;
+  nextMaxAttempts?: number;
   /** `isExhausted` — recovering requires the explicit `resetBudget` opt-in. */
   budgetResetRequired?: boolean;
   /** Active (unexpired) lease on the task row. */
@@ -83,6 +85,7 @@ export interface FailedTaskRecoveryInspection {
  */
 export type SingleTaskRecoveryOutcome =
   | { status: 'not_found' }
+  | { status: 'family_required'; taskKind: string }
   | { status: 'kind_not_recoverable'; taskKind: string }
   | { status: 'not_failed'; taskKind: string; previousStatus: string }
   | { status: 'invalid_task_metadata'; taskKind: string }
@@ -111,7 +114,7 @@ export interface RecoverySweepService {
   detectExpiredLeases(): Promise<string[]>;
   recoverTask(taskId: string): Promise<RecoveryResult | null>;
   detectFailedTasks(): Promise<FailedTaskRecoveryInfo[]>;
-  recoverFailedTask(taskId: string, force?: boolean): Promise<FailedTaskRecoveryResult | null>;
+  recoverFailedTask(taskId: string, force?: boolean, expectedFamily?: string | null | readonly string[]): Promise<FailedTaskRecoveryResult | null>;
   /** PRI-991: read-only single-task recovery precheck. */
   inspectFailedTaskRecovery(taskId: string): Promise<FailedTaskRecoveryInspection>;
   /** PRI-991: strict single-task recovery (guards + CAS + opt-in budget reset). */
@@ -136,51 +139,23 @@ function readRawDiagnosticJson(task: TaskRecord): string | null {
   return typeof task.diagnosticJson === 'string' ? task.diagnosticJson : null;
 }
 
-/**
- * PRI-991 (P1-02): recovery metadata guard — the recovery qualification
- * contract over the task's diagnostic payload. This is a STRUCTURAL check
- * only; the governance judgment itself stays with the ONE hydration
- * authority (hydratePITaskRecord) — no second parser, no second truth.
- *
- *   'absent'  — no payload or valid JSON without the `pi_metadata` key:
- *               legal legacy shape (production: failed diagnostician tasks).
- *               A completion intent cannot exist where there is no PI
- *               metadata, so recovery may proceed (batch parity, T02-F).
- *   'valid'   — `pi_metadata` present and hydrates through the single
- *               authority; the completionIntent guard is meaningful.
- *   'invalid' — unparseable JSON, or `pi_metadata` present but failing
- *               hydration: a corrupted governance record must fail CLOSED
- *               (`invalid_task_metadata`), never read as "no intent" (T02-A/B/C).
- */
-type RecoveryMetadataGuard =
-  | { state: 'absent' }
-  | { state: 'valid'; piTask: NonNullable<ReturnType<typeof hydratePITaskRecord>> }
-  | { state: 'invalid' };
-
-function assessRecoveryMetadataGuard(task: TaskRecord): RecoveryMetadataGuard {
-  const raw = readRawDiagnosticJson(task);
-  if (raw === null || raw.trim() === '') return { state: 'absent' };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { state: 'invalid' };
+/** PRI-991 (P1-04): the FULL decision snapshot joins the conditional UPDATE. */
+async function requiresFamilyRecovery(manager: Pick<RuntimeStateHandle['stateManager'], 'getTask'>, task: TaskRecord) {
+  if (isDiagnosticianStageKind(task.taskKind)) return true;
+  if (task.taskKind !== 'diagnostician') return false;
+  for (const kind of ['diag_rootcause', 'diag_distiller', 'diag_router']) {
+    const stage = await manager.getTask(kind + '-' + task.taskId);
+    if (stage && (stage.taskKind !== kind || stage.inputRef !== task.taskId ||
+      !['succeeded','pending','retry_wait'].includes(stage.status))) return true;
   }
-  const hasPiMetadata = typeof parsed === 'object'
-    && parsed !== null
-    && !Array.isArray(parsed)
-    && Object.hasOwn(parsed, 'pi_metadata');
-  if (!hasPiMetadata) return { state: 'absent' };
-  const piTask = hydratePITaskRecord(task);
-  if (piTask === null) return { state: 'invalid' };
-  return { state: 'valid', piTask };
+  return false;
 }
 
-/** PRI-991 (P1-04): the FULL decision snapshot joins the conditional UPDATE. */
 function failedRecoveryPreconditions(task: TaskRecord, expectedStatus: string): {
   expectedStatus: string;
   expectedAttemptCount: number;
   expectedMaxAttempts: number;
+  expectedLeaseGeneration?: number;
   expectedLeaseOwner: string | null;
   expectedLeaseExpiresAt: string | null;
   transitionAuthority: 'failed_task_recovery';
@@ -189,6 +164,7 @@ function failedRecoveryPreconditions(task: TaskRecord, expectedStatus: string): 
     expectedStatus,
     expectedAttemptCount: task.attemptCount,
     expectedMaxAttempts: task.maxAttempts,
+    expectedLeaseGeneration: task.leaseGeneration,
     expectedLeaseOwner: task.leaseOwner ?? null,
     expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
     transitionAuthority: 'failed_task_recovery',
@@ -232,6 +208,11 @@ export async function recoverFailedTask(
   if (!task) return null;
   if (task.status !== 'failed') return null;
 
+  const metadata = assessRecoveryMetadataGuard(task);
+  if (metadata.state === 'invalid' || (metadata.state === 'valid' && metadata.piTask.completionIntent?.status === 'pending')
+      || hasActiveLease(task).active || await requiresFamilyRecovery(stateManager,task)) {
+    throw new PDRuntimeError('lease_conflict', 'Task recovery blocked by metadata, pending completion, lease or diagnosis family.');
+  }
   const { isExhausted, patch } = buildFailedRecoveryPatch(task, force);
   if (isExhausted && !force) {
     throw new PDRuntimeError(
@@ -270,6 +251,8 @@ export async function recoverFailedTask(
  * Malformed metadata never blocks the inspection (it only makes the intent
  * guard unprovable — the CAS still protects the mutation).
  */
+
+
 export async function inspectFailedTaskRecovery(
   stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged'>,
   taskId: string,
@@ -287,7 +270,7 @@ export async function inspectFailedTaskRecovery(
   const kindRecoverable = isRunnerKind(task.taskKind) || task.taskKind === 'diagnostician';
   const leaseCheck = hasActiveLease(task);
   const leaseConflict = leaseCheck.active;
-  const isExhausted = task.attemptCount >= task.maxAttempts;
+  const {isExhausted, newMaxAttempts} = buildFailedRecoveryPatch(task,true);
   const isFailed = task.status === 'failed';
   const metadataGuard = assessRecoveryMetadataGuard(task);
   const completionIntentPending = metadataGuard.state === 'valid' && metadataGuard.piTask.completionIntent?.status === 'pending';
@@ -301,6 +284,7 @@ export async function inspectFailedTaskRecovery(
     maxAttempts: task.maxAttempts,
     isExhausted,
     budgetResetRequired: isExhausted,
+    nextMaxAttempts: newMaxAttempts,
     leaseConflict,
     leaseOwner: task.leaseOwner ?? null,
     leaseExpiresAt: task.leaseExpiresAt ?? null,
@@ -308,6 +292,10 @@ export async function inspectFailedTaskRecovery(
     kindRecoverable,
   };
 
+  if (isFailed && await requiresFamilyRecovery(stateManager, task)) {
+    return { ...base, eligible: false, reasonCode: 'family_required',
+      nextAction: 'Inspect the diagnosis parent and all stages in Console Failed Tasks before authorizing recovery.' };
+  }
   if (!kindRecoverable) {
     return { ...base, eligible: false, reasonCode: 'kind_not_recoverable', nextAction: `Task kind '${task.taskKind}' has no failed-task recovery entry` };
   }
@@ -353,6 +341,9 @@ export async function recoverSingleFailedTask(
   }
   if (task.status !== 'failed') {
     return { status: 'not_failed', taskKind: task.taskKind, previousStatus: task.status };
+  }
+  if (await requiresFamilyRecovery(stateManager, task)) {
+    return { status: 'family_required', taskKind: task.taskKind };
   }
   // PRI-991 (P1-02): corrupted governance payload fails closed — identical
   // judgment to inspectFailedTaskRecovery (T02-G), evaluated at mutation time.
@@ -464,16 +455,19 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
       }));
   }
 
-  async recoverFailedTask(taskId: string, force = false): Promise<FailedTaskRecoveryResult | null> {
+  async recoverFailedTask(taskId: string, force = false, expectedFamily?: string | null | readonly string[]): Promise<FailedTaskRecoveryResult | null> {
     const task = await this.stateManager.getTask(taskId);
     if (!task) return null;
     if (task.taskKind === 'diagnostician') {
       // Route by immutable task kind, not a status that may change on the next read.
       // The family operation rechecks failed status under its write lock.
       if (task.status !== 'failed') return null;
-      const family = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force);
+      const family = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force, {expectedFamily});
       const parent = family.find(member => member.taskId === taskId);
-      return parent ? { ...parent, forceApplied: family.some(member => member.forceApplied) } : null;
+      return parent ? { ...parent, recoveredTaskIds: family.map(member => member.taskId), forceApplied: family.some(member => member.forceApplied) } : null;
+    }
+    if (isDiagnosticianStageKind(task.taskKind)) {
+      throw new PDRuntimeError('lease_conflict', 'A diagnosis stage cannot be recovered independently. Inspect its parent in Failed Tasks.');
     }
     return recoverFailedTask(this.stateManager, taskId, force);
   }
@@ -497,9 +491,9 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
 }
 
 export async function createRecoverySweepService(
-  opts: { workspaceDir: string },
+  opts: { workspaceDir: string; readonly?: boolean },
 ): Promise<RecoverySweepServiceHandle> {
-  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, bootstrapIfMissing: false });
+  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, bootstrapIfMissing: false, readonly: opts.readonly ?? false });
   const service = new RecoverySweepServiceImpl(handle.stateManager);
   return {
     service,

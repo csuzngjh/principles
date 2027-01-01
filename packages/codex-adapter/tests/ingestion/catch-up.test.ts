@@ -198,6 +198,32 @@ describe('catchUpCodexIngestion', () => {
     return secondUuid;
   }
 
+  it('rotates 201 live roots and an existing checkpoint at a fixed two-minute cadence', async () => {
+    const env = {CODEX_HOME:codexHome};
+    expect(ingestCodexConversation(stopPayload(),'turn_complete',{workspaceDir,env}).status).toBe('ok');
+    const pending = new Set<string>();
+    for (let n=0; n<201; n++) {
+      const id = 'bbbbbbbb-aaaa-cccc-dddd-' + String(n).padStart(12,'0');
+      const livePath = transcriptPath.replace(ROOT_SESSION,id);
+      fs.copyFileSync(transcriptPath, livePath);
+      const raw = stopPayload({session_id:id,turn_id:id,transcript_path:livePath,
+        hook_event_name:'UserPromptSubmit',prompt:'unfinished '+n});
+      expect(ingestCodexConversation(raw,'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+      fs.renameSync(livePath,livePath+'.away');
+      pending.add(id);
+    }
+    const start = Date.now();
+    for (let n=0; n<402; n++) {
+      const result = await catchUpCodexIngestion({workspaceDir,env,maxRollouts:1,now:new Date(start+n*120000)});
+      if (result.status === 'skipped') throw new Error(result.reason);
+      expect(result.rollouts).toHaveLength(1);
+      const id = result.rollouts[0]!.rolloutIdentity;
+      if (n%2) expect(id).toBe(ROOT_SESSION);
+      else expect(pending.delete(id), JSON.stringify({n,id,size:pending.size,unexamined:result.unexaminedRollouts.length,issue:result.status})).toBe(true);
+    }
+    expect(pending.size).toBe(0);
+  },120000);
+
   it.each(['missing', 'truncated'])('rotates a %s transcript without advancing its cursor', async failure => {
     const secondUuid = seedPair();
     const checkpoint = () => readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID });

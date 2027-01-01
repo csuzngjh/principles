@@ -317,7 +317,7 @@ export async function handleRuntimeRecoveryFailedTask(opts: RecoveryFailedTaskOp
       const plannedChange = inspection.eligible && inspection.isExhausted === true
         ? {
             status: 'failed → pending',
-            attemptBudget: `${inspection.attemptCount}/${inspection.maxAttempts} → 0/${(inspection.maxAttempts ?? 0) + 3} (with --reset-budget)`,
+            attemptBudget: `${inspection.attemptCount}/${inspection.maxAttempts} → 0/${inspection.nextMaxAttempts} (with --reset-budget)`,
             audit: 'a durable recovery fact is written into the task metadata in the same transaction, then projected to .state/recovery_actions.jsonl',
           }
         : inspection.eligible

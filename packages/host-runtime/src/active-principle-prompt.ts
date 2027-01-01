@@ -813,7 +813,9 @@ export async function buildActivePrinciplePromptContext(input: {
   const implicitDefaultThreshold = ss?.passthroughMaxItems ?? 15;
   const deferImplicitDefaultToNative =
     ss?.isImplicitDefault === true && principles.length <= implicitDefaultThreshold;
-  if (ss && !deferImplicitDefaultToNative && principles.length > 0 && (isLocalBackend || ss.coordinator !== undefined || hasAlwaysOnPins)) {
+  const deferLocal = isLocalBackend && ss?.isImplicitDefault && !deferImplicitDefaultToNative
+    && input.selectNativeGap !== undefined && input.adaptivePriority === undefined;
+  function tieredPacking(selection: SessionSelectionOptions) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
     const blockCharsByActivationId = new Map(
@@ -826,14 +828,14 @@ export async function buildActivePrinciplePromptContext(input: {
     let tieredPlan: ReturnType<typeof selectPromptDirectivesByTier>;
     let receipt: TieredSelectionReceipt;
 
-    if (isLocalBackend) {
-      const localBackend = ss.backend;
-      const protectedIds = new Set([...(ss.alwaysOnPrincipleIds ?? []), ...(input.mandatoryPrincipleIds ?? [])]);
-      const relevanceThreshold = ss.relevanceThreshold ?? DEFAULT_LEXICAL_SCORING_CONFIG.relevanceThreshold;
-      const passthroughMaxItems = ss.passthroughMaxItems ?? 0;
-      const maxDynamicItems = ss.maxDynamicItems ?? DEFAULT_LEXICAL_SCORING_CONFIG.maxDynamicItems;
-      const skipLocalScorer = typeof ss.currentInstruction !== 'string'
-        || ss.currentInstruction.trim().length === 0;
+    if (selection.backend === 'local_lexical' || selection.backend === 'local_symbolic') {
+      const localBackend = selection.backend;
+      const protectedIds = new Set([...(selection.alwaysOnPrincipleIds ?? []), ...(input.mandatoryPrincipleIds ?? [])]);
+      const relevanceThreshold = selection.relevanceThreshold ?? DEFAULT_LEXICAL_SCORING_CONFIG.relevanceThreshold;
+      const passthroughMaxItems = selection.passthroughMaxItems ?? 0;
+      const maxDynamicItems = selection.maxDynamicItems ?? DEFAULT_LEXICAL_SCORING_CONFIG.maxDynamicItems;
+      const skipLocalScorer = typeof selection.currentInstruction !== 'string'
+        || selection.currentInstruction.trim().length === 0;
 
       if (skipLocalScorer) {
         tieredPlan = selectPromptDirectivesByTier({
@@ -857,16 +859,16 @@ export async function buildActivePrinciplePromptContext(input: {
         };
       } else {
         const tracker = getDefaultLexicalContinuationTracker();
-        const previous = ss.transientInput ? undefined : tracker.get({
-          workspaceDir: input.workspaceDir, sessionId: ss.sessionId, runId: ss.turnId, hostKind: ss.hostKind,
+        const previous = selection.transientInput ? undefined : tracker.get({
+          workspaceDir: input.workspaceDir, sessionId: selection.sessionId, runId: selection.turnId, hostKind: selection.hostKind,
         });
-        let resolvedRecentToolNames = ss.recentToolNames;
-        if (resolvedRecentToolNames === undefined && ss.recentToolNamesProvider !== undefined) {
-          try { resolvedRecentToolNames = ss.recentToolNamesProvider(); }
+        let resolvedRecentToolNames = selection.recentToolNames;
+        if (resolvedRecentToolNames === undefined && selection.recentToolNamesProvider !== undefined) {
+          try { resolvedRecentToolNames = selection.recentToolNamesProvider(); }
           catch { /* Optional host facts never block prompt assembly. */ }
         }
         const scorerInput = {
-          currentInstruction: ss.currentInstruction ?? '',
+          currentInstruction: selection.currentInstruction ?? '',
           candidates: nativeScanOrder,
           ...(resolvedRecentToolNames !== undefined ? { recentToolNames: resolvedRecentToolNames } : {}),
           ...(previous !== undefined ? {
@@ -893,7 +895,7 @@ export async function buildActivePrinciplePromptContext(input: {
                   return chars !== undefined && baseChars + chars <= budgetChars;
                 }),
                 auditStatsByPrincipleId: readPrincipleAuditStatsFromTrajectory(input.workspaceDir),
-                sessionSpiralRisk: readSessionSpiralRiskFromTrajectory(input.workspaceDir, ss.sessionId),
+                sessionSpiralRisk: readSessionSpiralRiskFromTrajectory(input.workspaceDir, selection.sessionId),
                 ...(intentFocusText !== undefined ? { intentFocusText } : {}),
               },
               {
@@ -919,17 +921,17 @@ export async function buildActivePrinciplePromptContext(input: {
           .filter((p) => !alwaysOnIds.has(p.principleId))
           .sort((a, b) => (scored.scores.get(b.activationId) ?? 0) - (scored.scores.get(a.activationId) ?? 0))
           .map((p) => p.activationId);
-        if (!ss.transientInput) tracker.record({
-          ...(ss.hostKind ? { hostKind: ss.hostKind } : {}),
+        if (!selection.transientInput) tracker.record({
+          ...(selection.hostKind ? { hostKind: selection.hostKind } : {}),
           workspaceDir: input.workspaceDir,
-          sessionId: ss.sessionId,
-          ...(ss.turnId !== undefined ? { runId: ss.turnId } : {}),
+          sessionId: selection.sessionId,
+          ...(selection.turnId !== undefined ? { runId: selection.turnId } : {}),
           dynamicActivationIds,
           nextContinuationDepth: scored.nextContinuationDepth,
         });
         receipt = {
           mode: tieredPlan.mode,
-          cacheLookup: ss.transientInput ? 'transient_input' : 'hit_ok',
+          cacheLookup: selection.transientInput ? 'transient_input' : 'hit_ok',
           refreshScheduled: false,
           refreshReason: localBackend,
           scorerBackend: localBackend,
@@ -939,7 +941,7 @@ export async function buildActivePrinciplePromptContext(input: {
           withheld: tieredPlan.withheld,
         };
       }
-    } else if (ss.coordinator === undefined) {
+    } else if (selection.coordinator === undefined) {
       // Always-on pins without a configured scorer backend: pack pinned principles
       // first via selectPromptDirectivesByTier, then fill remaining budget in native scan order.
       tieredPlan = selectPromptDirectivesByTier({
@@ -947,7 +949,7 @@ export async function buildActivePrinciplePromptContext(input: {
         budgetChars,
         baseChars,
         blockCharsByActivationId,
-        ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+        ...(selection.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: selection.alwaysOnPrincipleIds } : {}),
       });
       receipt = {
         mode: tieredPlan.mode,
@@ -959,11 +961,11 @@ export async function buildActivePrinciplePromptContext(input: {
         withheld: tieredPlan.withheld,
       };
     } else {
-      const { coordinator } = ss;
+      const { coordinator } = selection;
       const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
-      const lookup = ss.transientInput === true ? { hit: false as const, reason: 'transient_input' as const } : coordinator.getCachedScoresForTurn({
+      const lookup = selection.transientInput === true ? { hit: false as const, reason: 'transient_input' as const } : coordinator.getCachedScoresForTurn({
         workspaceDir: input.workspaceDir,
-        sessionId: ss.sessionId,
+        sessionId: selection.sessionId,
         corpusFingerprint,
       });
       tieredPlan = selectPromptDirectivesByTier({
@@ -971,17 +973,17 @@ export async function buildActivePrinciplePromptContext(input: {
         budgetChars,
         baseChars,
         blockCharsByActivationId,
-        ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+        ...(selection.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: selection.alwaysOnPrincipleIds } : {}),
         ...(lookup.hit ? { relevanceScores: lookup.scores } : {}),
-        ...(ss.relevanceThreshold !== undefined ? { relevanceThreshold: ss.relevanceThreshold } : {}),
-        ...(ss.passthroughMaxItems !== undefined ? { passthroughMaxItems: ss.passthroughMaxItems } : {}),
+        ...(selection.relevanceThreshold !== undefined ? { relevanceThreshold: selection.relevanceThreshold } : {}),
+        ...(selection.passthroughMaxItems !== undefined ? { passthroughMaxItems: selection.passthroughMaxItems } : {}),
       });
 
       const passthroughMaxItems =
-        typeof ss.passthroughMaxItems === 'number'
-        && Number.isInteger(ss.passthroughMaxItems)
-        && ss.passthroughMaxItems >= 0
-          ? ss.passthroughMaxItems
+        typeof selection.passthroughMaxItems === 'number'
+        && Number.isInteger(selection.passthroughMaxItems)
+        && selection.passthroughMaxItems >= 0
+          ? selection.passthroughMaxItems
           : 15;
       const neverScoredCount = tieredPlan.withheld.filter(
         (entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable',
@@ -991,16 +993,16 @@ export async function buildActivePrinciplePromptContext(input: {
       let refreshScheduled = false;
       let refreshReason = 'under_budget_passthrough';
       if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
-        if (ss.transientInput === true) {
+        if (selection.transientInput === true) {
           refreshReason = 'transient_input';
-        } else if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
+        } else if (selection.model && typeof selection.currentInstruction === 'string' && selection.currentInstruction.trim().length > 0) {
           // Only what a score can change leaves the machine. An Always-On principle is packed by
           // tier and never reads a score; an oversized / unmeasured directive can never be
           // included. Every other directive of a non-passthrough plan IS score-dependent — it is
           // ranked against the budget, held to the relevance threshold, and withheld as
           // `unscored_while_scored_active` while any sibling has a score — so the set cannot be
           // narrowed further. `candidates` stays the whole corpus: it is the cache identity.
-          const alwaysOnIds = ss.alwaysOnPrincipleIds;
+          const alwaysOnIds = selection.alwaysOnPrincipleIds;
           const neverScored = new Set(
             tieredPlan.withheld
               .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
@@ -1011,20 +1013,20 @@ export async function buildActivePrinciplePromptContext(input: {
             && !neverScored.has(principle.activationId));
           const scheduled = coordinator.scheduleBackgroundRefresh({
             workspaceDir: input.workspaceDir,
-            sessionId: ss.sessionId,
-            turnId: ss.turnId ?? 'turn-unknown',
-            currentInstruction: ss.currentInstruction,
+            sessionId: selection.sessionId,
+            turnId: selection.turnId ?? 'turn-unknown',
+            currentInstruction: selection.currentInstruction,
             candidates: principles,
             scoringCandidates,
-            model: ss.model,
-            ...(ss.requestTimeoutMs !== undefined ? { requestTimeoutMs: ss.requestTimeoutMs } : {}),
-            ...(ss.outerDeadlineAt !== undefined ? { outerDeadlineAt: ss.outerDeadlineAt } : {}),
-            ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
+            model: selection.model,
+            ...(selection.requestTimeoutMs !== undefined ? { requestTimeoutMs: selection.requestTimeoutMs } : {}),
+            ...(selection.outerDeadlineAt !== undefined ? { outerDeadlineAt: selection.outerDeadlineAt } : {}),
+            ...(selection.fetchImpl !== undefined ? { fetchImpl: selection.fetchImpl } : {}),
           });
           refreshScheduled = scheduled.scheduled;
           refreshReason = scheduled.reason;
         } else {
-          refreshReason = !ss.model ? 'model_unconfigured' : 'instruction_absent';
+          refreshReason = !selection.model ? 'model_unconfigured' : 'instruction_absent';
         }
       }
 
@@ -1033,7 +1035,7 @@ export async function buildActivePrinciplePromptContext(input: {
         cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
         refreshScheduled,
         refreshReason,
-        ...(ss.backend !== undefined ? { scorerBackend: ss.backend } : {}),
+        ...(selection.backend !== undefined ? { scorerBackend: selection.backend } : {}),
         alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
         alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
         withheld: tieredPlan.withheld,
@@ -1054,7 +1056,7 @@ export async function buildActivePrinciplePromptContext(input: {
       .map((entry) => entry.activationId)
       .slice(0, MAX_SHARED_DIAGNOSTIC_IDS);
 
-    nativePacking = {
+    const packing = {
       included: tieredPlan.included,
       additionalContext,
       truncated: tieredPlan.truncated,
@@ -1063,14 +1065,19 @@ export async function buildActivePrinciplePromptContext(input: {
     };
     // `selectionPolicy` keeps naming the scan order the tiers walked (rotation / FIFO). A
     // dedicated `session_tiered_v1` policy value is a downstream-wide change of its own.
-    nativeResult = makeResult(nativePacking, principles, { receipt });
+    return { packing, result:makeResult(packing, principles, { receipt }) };
+  }
+  if (!deferLocal && ss && !deferImplicitDefaultToNative && principles.length > 0 && (isLocalBackend || ss.coordinator !== undefined || hasAlwaysOnPins)) {
+    const tiered = tieredPacking(ss);
+    nativePacking = tiered.packing;
+    nativeResult = tiered.result;
   } else {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
   // This active local scorer owns relevance admission. Do not reintroduce withheld
   // items or displace protected ones via an independent gap/priority repack.
-  if (!deferImplicitDefaultToNative && (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic')) {
+  if (!deferLocal && !deferImplicitDefaultToNative && (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic')) {
     return nativeResult;
   }
   // Keep only pins that actually fit in the ordinary baseline. A pin that
@@ -1122,6 +1129,10 @@ export async function buildActivePrinciplePromptContext(input: {
     if (displaced) replacementPermission = permissionFor(displaced);
   }
   const priority = input.adaptivePriority ?? gapPriority;
+  // A configured provider can decline the gap. Reuse the same loaded candidates
+  // and perform only the implicit local selection, never a second model call.
+  if (!priority && deferLocal && !nativeResult.additionalContext && ss && !input.signal?.aborted
+    && (ss.outerDeadlineAt === undefined || Date.now() < ss.outerDeadlineAt)) return tieredPacking(ss).result;
   if (priority === undefined) return nativeResult;
   const signal = gapPriority?.signal ?? input.signal ?? new AbortController().signal;
   const deadlineAt = gapPriority?.deadlineAt ?? input.deadlineAt;

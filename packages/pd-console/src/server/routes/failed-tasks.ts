@@ -161,7 +161,7 @@ function tryParseJson(body: string): unknown {
  */
 function parseRecoverBody(
   body: string,
-): { ok: true; reason?: string; force: boolean } | { ok: false; error: string } {
+): { ok: true; reason?: string; force: boolean; expectedFamily?: string } | { ok: false; error: string } {
   if (body.trim().length === 0) return { ok: true, force: false };
   const raw: unknown = tryParseJson(body);
   if (raw === undefined) return { ok: false, error: 'Request body must be valid JSON' };
@@ -181,7 +181,10 @@ function parseRecoverBody(
   }
   const reason = typeof raw.reason === 'string' && raw.reason.length > 0 ? raw.reason : undefined;
   const force = raw.force === true;
-  return { ok: true, reason, force };
+  if (Object.hasOwn(raw,'expectedFamily') && (typeof raw.expectedFamily !== 'string' || raw.expectedFamily.length > 16384)) {
+    return {ok:false,error:'Invalid diagnosis preview'};
+  }
+  return { ok: true, reason, force, expectedFamily:typeof raw.expectedFamily === 'string' ? raw.expectedFamily : undefined };
 }
 
 interface RecoverDispatchOutcome {
@@ -319,7 +322,7 @@ function getOwnerDecisionModel(workspaceDir: string): OwnerDecisionConsoleModel 
 async function dispatchRecovery(
   workspaceDir: string,
   taskId: string,
-  force: boolean,
+  {force,expectedFamily}: {force:boolean;expectedFamily?:string},
 ): Promise<
   | { ok: true; result: 'recovered' | 'requeued'; previousStatus: string; newStatus: string; forceApplied: boolean }
   | { ok: false; failure: RecoverDispatchOutcome }
@@ -328,7 +331,7 @@ async function dispatchRecovery(
   try {
     // failed → pending (crash-retry semantics: completionIntent preserved)
     try {
-      const failedResult = await service.recoverFailedTask(taskId, force);
+      const failedResult = await service.recoverFailedTask(taskId, force, expectedFamily ?? null);
       if (failedResult) {
         return {
           ok: true,
@@ -839,7 +842,7 @@ export async function handleFailedTasksRoute(
         return;
       }
 
-      let bodyResult: { ok: true; reason?: string; force: boolean } | { ok: false; error: string };
+      let bodyResult: { ok: true; reason?: string; force: boolean; expectedFamily?: string } | { ok: false; error: string };
       try {
         const body = await readBody(req);
         bodyResult = parseRecoverBody(body);
@@ -852,7 +855,7 @@ export async function handleFailedTasksRoute(
         return;
       }
 
-      const dispatch = await dispatchRecovery(workspaceDir, taskId, bodyResult.force);
+      const dispatch = await dispatchRecovery(workspaceDir, taskId, bodyResult);
       if (!dispatch.ok) {
         sendError(
           res,

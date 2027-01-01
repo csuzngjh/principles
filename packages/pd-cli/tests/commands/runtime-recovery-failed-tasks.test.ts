@@ -229,7 +229,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
       expect(output.nextAction).not.toContain('run-once to execute recovered tasks');
     });
 
-    it('diag_* stage task resolves parent from inputRef linkage', async () => {
+    it('requires a failed parent in the same batch even when inputRef names it', async () => {
       mockDetectFailedTasks.mockResolvedValue([
         { taskId: 'diag_rootcause-diagnosis_pain-001', taskKind: 'diag_rootcause', attemptCount: 1, maxAttempts: 3, isExhausted: false, status: 'failed', inputRef: 'diagnosis_pain-001' },
       ]);
@@ -238,12 +238,12 @@ describe('pd runtime recovery failed-tasks command contract', () => {
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
       const nextAction: string = output.tasks[0].nextAction;
-      expect(nextAction).toContain('diagnosis_pain-001');
-      expect(nextAction).toContain('pd diagnose run --task-id diagnosis_pain-001');
+      expect(nextAction).toContain('pd diagnose status');
+      expect(mockRecoverFailedTask).not.toHaveBeenCalled();
       expect(nextAction).not.toContain('run-once');
     });
 
-    it('diag_* stage task falls back to diag_<stage>-<parent> ID convention when inputRef is null', async () => {
+    it('refuses to infer recovery authority from a stage ID', async () => {
       mockDetectFailedTasks.mockResolvedValue([
         { taskId: 'diag_router-diagnosis_pain-007', taskKind: 'diag_router', attemptCount: 1, maxAttempts: 3, isExhausted: false, status: 'failed', inputRef: null },
       ]);
@@ -252,8 +252,8 @@ describe('pd runtime recovery failed-tasks command contract', () => {
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
       const nextAction: string = output.tasks[0].nextAction;
-      expect(nextAction).toContain('diagnosis_pain-007');
-      expect(nextAction).toContain('pd diagnose run --task-id diagnosis_pain-007');
+      expect(nextAction).toContain('pd diagnose status');
+      expect(mockRecoverFailedTask).not.toHaveBeenCalled();
     });
 
     it('diag_* stage task with no inputRef and non-conventional ID reports unresolved parent instead of a guessed command', async () => {
@@ -265,7 +265,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string);
       const nextAction: string = output.tasks[0].nextAction;
-      expect(nextAction).toContain('could not be resolved');
+      expect(output.tasks[0].reason).toContain('could not be resolved');
       expect(nextAction).toContain('pd diagnose status --task-id weird-stage-id');
       expect(nextAction).not.toContain('pd diagnose run --task-id');
       expect(nextAction).not.toContain('run-once');
@@ -285,6 +285,7 @@ describe('pd runtime recovery failed-tasks command contract', () => {
     });
 
     it('mixed recovery summary splits guidance per executor instead of one command for all', async () => {
+      mockRecoverFailedTask.mockResolvedValueOnce({recoveredTaskIds:['diagnosis_pain-001','diag_rootcause-diagnosis_pain-001']});
       mockDetectFailedTasks.mockResolvedValue([
         { taskId: 'diagnosis_pain-001', taskKind: 'diagnostician', attemptCount: 1, maxAttempts: 3, isExhausted: false, status: 'failed', inputRef: 'pain-001' },
         { taskId: 'diag_rootcause-diagnosis_pain-001', taskKind: 'diag_rootcause', attemptCount: 1, maxAttempts: 3, isExhausted: false, status: 'failed', inputRef: 'diagnosis_pain-001' },

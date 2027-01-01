@@ -170,11 +170,11 @@ describe('the queue is paired workspace by workspace, and a route key names the 
     expect(result.unavailable).toEqual([]);
   });
 
-  it('a decision is covered by an approval only inside the workspace that holds both', () => {
+  it('an independent decision stays visible beside an approval for the same principle', () => {
     const shared = 'shared-principle';
     const alphaItems = buildReviewItems([decision('d-alpha', shared)], approvals([approvalGroup(shared, SAME_ID, 'alpha')]), stampOf(ALPHA));
     const betaItems = buildReviewItems([decision('d-beta', shared)], approvals([]), stampOf(BETA));
-    expect(alphaItems.map((item) => item.kind)).toEqual(['approval']);
+    expect(alphaItems.map((item) => item.kind)).toEqual(['decision','approval']);
     // The same principle id exists in beta too, but beta has no pending approval for it: its decision stays.
     expect(betaItems.map((item) => [item.kind, item.id])).toEqual([['decision', `${REF_B}.d:d-beta`]]);
   });

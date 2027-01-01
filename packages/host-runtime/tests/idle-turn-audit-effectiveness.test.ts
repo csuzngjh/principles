@@ -50,6 +50,22 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
     });
   });
 
+  it('separates 32 historical outcomes from actual judgments and an unfinished reservation', () => {
+    const workspaceDir = createTempWorkspace();
+    const file = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    const db = new Database(file);
+    try {
+      ensureIdleAuditSchema(db);
+      const add = db.prepare('INSERT INTO idle_audit_outcomes (idempotency_key,outcome,audited_at) VALUES (?,?,?)');
+      for (let i=0;i<33;i++) add.run('event-'+i, i<15?'llm_failed':i<21?'timeout':i<32?'no_finding':'in_progress','2026-12-17T10:00:00.000Z');
+    } finally { db.close(); }
+    const report = summarizeIdleTurnAuditEffectiveness({workspaceDir,windowDays:7,now:new Date('2026-12-18T12:00:00Z')});
+    expect(report.auditedSessionsTotal).toBe(32);
+    expect(report.outcomes).toMatchObject({executionFailed:15,timedOut:6,noDeviation:11,unconfirmed:1});
+    expect(report.budgetUsedInWindow).toBe(0);
+  });
+
   it('aggregates outcomes, budget usage, multi-host Pain Inbox dispositions, and acceptance rate within the window', () => {
     const workspaceDir = createTempWorkspace();
     const dbPath = resolveTrajectoryDbPath(workspaceDir);
@@ -85,6 +101,7 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
       insertOutcome.run('k3', 'no_deviation', '2026-12-16T09:00:00.000Z');
       insertOutcome.run('k4', 'inconclusive', '2026-12-15T09:00:00.000Z');
       insertOutcome.run('k5', 'timed_out', '2026-12-14T09:00:00.000Z');
+      insertOutcome.run('k6', 'llm_failed', '2026-12-14T09:00:00.000Z');
       insertOutcome.run('k_old', 'inbox_candidate', '2026-11-01T09:00:00.000Z');
 
       // Daily budgets inside window + 1 outside
@@ -124,12 +141,14 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
       now: new Date('2026-12-18T12:00:00.000Z'),
     });
 
-    expect(report.auditedSessionsTotal).toBe(5);
+    expect(report.auditedSessionsTotal).toBe(6);
     expect(report.outcomes).toEqual({
       inboxCandidate: 2,
       noDeviation: 1,
       inconclusive: 1,
       timedOut: 1,
+      unconfirmed: 0,
+      executionFailed: 1,
       other: 0,
     });
     expect(report.budgetUsedInWindow).toBe(6);

@@ -17,7 +17,7 @@
  * (SPEC §10 hard privacy invariant; the port spy test covers the lookup path
  * too).
  */
-import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
+import { SqliteConnection, SqliteReconciliationCursorStore, computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import * as hostRuntime from '@principles/host-runtime';
 import {
   deferGovernanceCheckpoint,
@@ -53,6 +53,8 @@ export type CodexCatchUpResult =
     status: 'ok' | 'degraded';
     /** Rollouts processed this invocation (bounded). */
     readonly rollouts: readonly CodexCatchUpRolloutResult[];
+    readonly scanIssue?: {reason:string; nextAction:string};
+    readonly livePageTruncated?: boolean;
     /** Processed rollouts that still carry lag (degraded or lagBytes > 0). */
     readonly remainingLagRollouts: readonly string[];
     /** Checkpoints not examined this invocation because of the bound (rotation converges them over repeated passes). */
@@ -121,18 +123,34 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   if (!listed.ok) return { status: 'skipped', reason: listed.reason, nextAction: listed.nextAction };
 
   const maxRollouts = Math.max(1, Math.min(options.maxRollouts ?? DEFAULT_MAX_ROLLOUTS, 32));
+  const scope = 'codex-live-root-scan';
+  const fairness = 'codex-catch-up-next';
+  function withCursors<T>(operation: (store: SqliteReconciliationCursorStore) => T): T {
+    const state = new SqliteConnection({workspaceDir,bootstrapIfMissing:false});
+    try { return operation(new SqliteReconciliationCursorStore(state)); }
+    finally { state.close(); }
+  }
+  let rotateAfter = '';
+  let checkpointNext = false;
+  const unavailable = {
+    status:'skipped' as const, reason:'catch_up_cursor_unavailable',
+    nextAction:'Check state.db reconciliation cursor storage. Existing transcript checkpoints are preserved.',
+  };
+  try {
+    withCursors(store => {
+      rotateAfter = store.get(scope)?.lastTaskId ?? '';
+      checkpointNext = store.get(fairness)?.lastTaskId === 'checkpoint';
+    });
+  } catch { return unavailable; }
   const live = listGovernanceUncheckpointedSessions({
+    rotateAfter,
     workspaceDir, hostKind:'codex', codexLiveRootsOnly:true, limit:200,
   });
   if (!live.ok) return {status:'skipped',reason:live.reason,nextAction:live.nextAction};
   const pending = live.sessions.map(({rolloutIdentity}) => ({rolloutIdentity,rootSessionId:rolloutIdentity,initial:true}));
-  // Rotate live roots so one deleted transcript cannot monopolize recovery.
-  const minute = Math.floor((options.now?.getTime() ?? Date.now()) / 60000);
-  const pivot = Math.floor(minute / (maxRollouts === 1 && listed.checkpoints.length ? 2 : 1)) % Math.max(1,pending.length);
-  const rotated = [...pending.slice(pivot),...pending.slice(0,pivot)];
   const existing = listed.checkpoints.map(c=>({...c,initial:false}));
-  const reserved = maxRollouts === 1 ? minute % 2 : Math.floor(maxRollouts/2);
-  const queue = [...existing.slice(0,reserved),...rotated,...existing.slice(reserved)];
+  const reserved = maxRollouts === 1 ? Number(checkpointNext) : Math.floor(maxRollouts/2);
+  const queue = [...existing.slice(0,reserved),...pending,...existing.slice(reserved)];
   const checkpoints = queue.slice(0,maxRollouts);
   const unprocessed = queue.slice(maxRollouts);
 
@@ -183,11 +201,28 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
       admissionDegradations: admissionDegradationsFromWarnings(outcome.warnings),
     });
   }
+  const lastLive = checkpoints.filter(row => row.initial).at(-1);
+  const shared = maxRollouts === 1 && pending.length > 0 && existing.length > 0;
+  const lastUpdatedAt = (options.now ?? new Date()).toISOString();
+  if (lastLive || shared) {
+    try {
+      withCursors(store => {
+        if (lastLive) store.set(scope,{lastUpdatedAt,lastTaskId:lastLive.rolloutIdentity});
+        if (shared) store.set(fairness,{lastUpdatedAt,lastTaskId:lastLive ? 'checkpoint' : 'live'});
+      });
+    } catch {
+      // The scan cursor is not a transcript checkpoint. Already committed
+      // evidence remains valid even if the next scan repeats this page.
+      return {status:'degraded',rollouts,remainingLagRollouts,unexaminedRollouts:unprocessed.map(row => row.rolloutIdentity),
+        scanIssue:unavailable};
+    }
+  }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);
 
   const anyDegraded = rollouts.some((entry) => entry.outcome.status === 'degraded' || entry.admissionDegradations.length > 0);
   return {
     status: anyDegraded ? 'degraded' : 'ok',
+    ...(live.truncated ? {livePageTruncated:true} : {}),
     rollouts,
     remainingLagRollouts,
     unexaminedRollouts,

@@ -205,7 +205,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
   });
 
   it('single-row primitive resets a failed task with lease/attempts/result cleared (CAS-guarded, PRI-990)', async () => {
-    mockGetTask.mockResolvedValue(makeTask({
+    mockGetTask.mockResolvedValue(null).mockResolvedValueOnce(makeTask({
       taskId: 'diag-parent',
       taskKind: 'diagnostician',
       attemptCount: 1,
@@ -214,7 +214,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
       leaseOwner: 'runner-1',
       leaseExpiresAt: '2026-09-08T01:00:00.000Z',
       resultRef: 'artifact://partial',
-      diagnosticJson: '{"pi_metadata":{}}',
+      diagnosticJson: '{"reason":"failed"}',
     }));
     mockUpdateTaskIfDiagnosticJsonUnchanged.mockImplementation(async (
       taskId: string,
@@ -226,7 +226,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
 
     expect(mockUpdateTaskIfDiagnosticJsonUnchanged).toHaveBeenCalledWith(
       'diag-parent',
-      '{"pi_metadata":{}}',
+      '{"reason":"failed"}',
       {
         status: 'pending',
         attemptCount: 0,
@@ -258,7 +258,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
   });
 
   it('refuses an exhausted task without force (retry guard unchanged)', async () => {
-    mockGetTask.mockResolvedValue(makeTask({
+    mockGetTask.mockResolvedValue(null).mockResolvedValueOnce(makeTask({
       taskId: 'diag-exhausted',
       taskKind: 'diagnostician',
       attemptCount: 3,
@@ -278,7 +278,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
     ]);
     const handle = await createRecoverySweepService({ workspaceDir: '/tmp/test-ws' });
     expect(await handle.service.recoverFailedTask('diag-parent', true)).toMatchObject({ taskId: 'diag-parent', newStatus: 'pending', forceApplied: true });
-    expect(mockRecoverFailedDiagnosticianFamilyAtomic).toHaveBeenCalledExactlyOnceWith('diag-parent', true);
+    expect(mockRecoverFailedDiagnosticianFamilyAtomic).toHaveBeenCalledExactlyOnceWith('diag-parent', true, {expectedFamily:undefined});
     expect(mockUpdateTaskIfDiagnosticJsonUnchanged).not.toHaveBeenCalled();
   });
 
