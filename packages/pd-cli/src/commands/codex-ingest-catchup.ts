@@ -20,7 +20,7 @@
  *   mutated on failure (the ingestion seam is transactional per rollout).
  */
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
-import { catchUpCodexIngestion, type CodexCatchUpResult } from '@principles/codex-adapter';
+import { catchUpCodexIngestion, summarizeCodexCatchUpFailures, type CodexCatchUpResult } from '@principles/codex-adapter';
 
 interface CodexIngestCatchUpOptions {
   workspace?: string;
@@ -38,6 +38,7 @@ export interface CodexIngestCatchUpReport {
   rolloutsProcessed: number;
   remainingLagRollouts: string[];
   unexaminedRollouts: string[];
+  moreLiveRoots?: true;
   degradations: string[];
 }
 
@@ -56,15 +57,8 @@ function buildReport(generatedAt: string, workspace: string, result: CodexCatchU
       degradations: [],
     };
   }
-  const degradations: string[] = [];
-  for (const rollout of result.rollouts) {
-    for (const degradation of rollout.admissionDegradations) {
-      degradations.push(`${rollout.rolloutIdentity}: ${degradation.reason}`);
-    }
-    if (rollout.outcome.status === 'degraded') {
-      degradations.push(`${rollout.rolloutIdentity}: ${rollout.outcome.reason}`);
-    }
-  }
+  const failures = summarizeCodexCatchUpFailures(result);
+  const [first] = failures;
   return {
     generatedAt,
     host: 'codex',
@@ -73,10 +67,9 @@ function buildReport(generatedAt: string, workspace: string, result: CodexCatchU
     rolloutsProcessed: result.rollouts.length,
     remainingLagRollouts: [...result.remainingLagRollouts],
     unexaminedRollouts: [...result.unexaminedRollouts],
-    degradations: degradations.slice(0, 10),
-    ...(degradations.length > 0 && result.status === 'degraded'
-      ? { reason: 'one or more rollouts degraded; committed observations remain durable', nextAction: 'Inspect the per-rollout degradations; re-run catch-up after fixing the underlying condition (Slice D adds the audited quarantine command).' }
-      : {}),
+    ...(result.moreLiveRoots ? {moreLiveRoots:true} : {}),
+    degradations: failures.map(failure => failure.reason),
+    ...(first ? {reason: `catch_up:${first.reason}`,nextAction:first.nextAction} : {}),
   };
 }
 
@@ -102,7 +95,7 @@ export async function handleCodexIngestCatchUp(options: CodexIngestCatchUpOption
     `  status:             ${report.status}`,
     `  rollouts processed: ${report.rolloutsProcessed}`,
     `  remaining lag:      ${report.remainingLagRollouts.length}`,
-    `  unexamined (bound): ${report.unexaminedRollouts.length}`,
+    `  unexamined (bound): ${report.unexaminedRollouts.length}${report.moreLiveRoots ? ' + additional roots beyond page' : ''}`,
   ];
   for (const degradation of report.degradations) {
     lines.push(`  degradation: ${degradation}`);

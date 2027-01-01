@@ -73,7 +73,7 @@ import {
   type IdleTurnAuditor,
   type DiagnosisPostProcessingReport,
 } from '@principles/host-runtime';
-import { catchUpCodexIngestion, type CodexCatchUpResult } from '../ingestion/catch-up.js';
+import { catchUpCodexIngestion, summarizeCodexCatchUpFailures, type CodexCatchUpResult } from '../ingestion/catch-up.js';
 import type { TranscriptPort } from '../ingestion/transcript-decoder.js';
 import { readCodexTargetTurnEvidence } from '../ingestion/pain-receipt-fallback.js';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from '../tool-semantics.js';
@@ -601,8 +601,9 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // surfaces the workspace as degraded, with the highest-priority reason.
   // A lease_conflict diagnostician failure is contention, not degradation:
   // another consumer owns the task, which is normal operation.
+  const [catchUpFailure] = summarizeCodexCatchUpFailures(catchUp);
   const degradedReason: string | undefined
-    = catchUp.status === 'degraded' ? `catch_up:${catchUp.remainingLagRollouts[0] ?? 'unknown'}`
+    = catchUp.status === 'degraded' ? `catch_up:${catchUpFailure?.reason ?? 'unclassified_degradation'}`
     : !reconcile.ok ? `reconcile:${reconcile.reason ?? 'failed'}`
     : diagnostician?.status === 'failed' && diagnostician.errorCategory !== 'lease_conflict' ? `diagnostician_failed:${diagnostician.message ?? 'max_attempts_exceeded'}`
     : diagnostician?.status === 'degraded' ? `diagnostician_degraded:${diagnostician.message ?? 'unknown'}`
@@ -644,9 +645,9 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
     ...(degradedReason !== undefined ? {
       reason: degradedReason,
-      nextAction: degradedReason === postProcessingError
+      nextAction: catchUpFailure?.nextAction ?? (degradedReason === postProcessingError
         ? 'Update PD Host Runtime and its host adapters together, then let the worker retry post-processing.'
-        : 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.',
+        : 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.'),
     } : {}),
     report: {
       catchUp, reconcile, postProcessing, diagnostician, downstream, stage2, idleAudit,

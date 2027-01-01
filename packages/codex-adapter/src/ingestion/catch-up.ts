@@ -17,7 +17,7 @@
  * (SPEC §10 hard privacy invariant; the port spy test covers the lookup path
  * too).
  */
-import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
+import { computeFeatureFlagsFromConfig, SqliteConnection, SqliteReconciliationCursorStore } from '@principles/core/runtime';
 import * as hostRuntime from '@principles/host-runtime';
 import {
   deferGovernanceCheckpoint,
@@ -57,7 +57,43 @@ export type CodexCatchUpResult =
     readonly remainingLagRollouts: readonly string[];
     /** Checkpoints not examined this invocation because of the bound (rotation converges them over repeated passes). */
     readonly unexaminedRollouts: readonly string[];
+    /** Additional live roots beyond this bounded page; their identities were not read. */
+    readonly moreLiveRoots?: true;
+    /** Scan hints are not the trajectory checkpoint. Failure may repeat work, never imply progress. */
+    readonly scanDegradation?: { reason: string; nextAction: string };
   };
+
+/** A normal lagging or merely unexamined rollout is never evidence of a failure. */
+export function summarizeCodexCatchUpFailures(result: CodexCatchUpResult): { reason: string; nextAction: string }[] {
+  if (result.status !== 'degraded') return [];
+  const failures: { reason: string; nextAction: string }[] = [];
+  if (result.scanDegradation) failures.push(result.scanDegradation);
+  for (const row of result.rollouts) {
+    const id = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(row.rolloutIdentity) ? row.rolloutIdentity : 'unverified_rollout';
+    const causes = row.outcome.status === 'degraded' ? [row.outcome, ...row.admissionDegradations] : row.admissionDegradations;
+    for (const cause of causes) {
+      // Only stable reason codes, never interpolated exceptions, transcript text or commands.
+      const code = /^([a-z][a-z0-9_]{0,79})(?:[: ]|$)/i.exec(cause.reason)?.[1] ?? 'unclassified_degradation';
+      const nextAction = code.includes('conflict')
+        ? 'Compare the exact source, checkpoint and record identity. Use a read-only quarantine preview only after verifying the record ID.'
+        : code.includes('missing') ? 'Check the authorized transcript source and retention; resume only from its verified checkpoint.'
+        : code.includes('version') ? 'Verify that the installed Codex version is supported before retrying.'
+        : code.includes('consent') ? 'Review the workspace conversation-ingestion consent before resuming.'
+        : 'Inspect the workspace checkpoint or admission state for this cause; do not reset offsets or change model settings.';
+      failures.push({reason: `${id}:${code}`, nextAction});
+      if (failures.length >= 10) return failures;
+    }
+  }
+  return failures;
+}
+
+function unavailableScan(reason: string, nextAction: string): CodexCatchUpResult {
+  // This workspace authorized a read but no page could be verified. Do not
+  // conflate it with an intentionally disabled or declined operation.
+  const code = /^([a-z][a-z0-9_]{0,79})(?:[: ]|$)/i.exec(reason)?.[1] ?? 'catch_up_scan_failed';
+  return { status:'degraded',rollouts:[],remainingLagRollouts:[],unexaminedRollouts:[],
+    scanDegradation:{reason:code,nextAction} };
+}
 
 const DEFAULT_MAX_ROLLOUTS = 8;
 
@@ -103,7 +139,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   }
   const consent = readConversationIngestionConsent(workspaceDir, 'codex');
   if (!consent.ok) {
-    return { status: 'skipped', reason: `consent_unreadable:${consent.reason}`, nextAction: consent.nextAction };
+    return unavailableScan('consent_unreadable', 'Inspect the workspace consent record before resuming. No transcripts were read.');
   }
   const consentDecision = consent.record?.decision ?? 'not_present';
   if (consentDecision !== 'granted') {
@@ -115,26 +151,47 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   }
 
   const home = resolveCodexHome(options.env);
-  if (!home.ok) return { status: 'skipped', reason: home.reason, nextAction: home.nextAction };
+  if (!home.ok) return unavailableScan(home.reason, 'Check the authorized Codex home location and its availability. No transcript was read.');
 
   const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex' });
-  if (!listed.ok) return { status: 'skipped', reason: listed.reason, nextAction: listed.nextAction };
+  if (!listed.ok) return unavailableScan(listed.reason, 'Inspect the workspace trajectory.db before retrying the checkpoint scan.');
 
   const maxRollouts = Math.max(1, Math.min(options.maxRollouts ?? DEFAULT_MAX_ROLLOUTS, 32));
-  const live = listGovernanceUncheckpointedSessions({
-    workspaceDir, hostKind:'codex', codexLiveRootsOnly:true, limit:200,
+  // Reopen the existing state.db each cycle: --once is a fresh worker process.
+  // Independently recoverable scan hints, never a second transcript checkpoint.
+  const liveScope = 'codex-catch-up-live-root-position';
+  const queueScope = 'codex-catch-up-last-queue';
+  const withCursors = <T>(action: (cursors: SqliteReconciliationCursorStore) => T): T => {
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
+    try { return action(new SqliteReconciliationCursorStore(conn)); }
+    finally { conn.close(); }
+  };
+  const readPage = (afterRolloutIdentity: string) => listGovernanceUncheckpointedSessions({
+    workspaceDir, hostKind: 'codex', codexLiveRootsOnly: true, afterRolloutIdentity, limit: maxRollouts,
   });
-  if (!live.ok) return {status:'skipped',reason:live.reason,nextAction:live.nextAction};
+  let lastPosition = '';
+  let lastQueue: string | null = null;
+  let scanDegradation: { reason: string; nextAction: string } | undefined;
+  const cursorFailure = (operation: 'read' | 'write') => ({
+    reason: `catch_up_scan_cursor_${operation}_failed`,
+    nextAction: 'Inspect workspace state.db. The next cycle may repeat a scan; trajectory checkpoints remain authoritative.',
+  });
+  try {
+    [lastPosition, lastQueue] = withCursors(store => [
+      store.get(liveScope)?.lastTaskId ?? '', store.get(queueScope)?.lastTaskId ?? null,
+    ] as const);
+  } catch { scanDegradation = cursorFailure('read'); }
+  let live = readPage(lastPosition);
+  if (live.ok && live.sessions.length === 0 && lastPosition) live = readPage('');
+  if (!live.ok) return unavailableScan(live.reason, 'Inspect the workspace trajectory.db before retrying the live-root scan.');
   const pending = live.sessions.map(({rolloutIdentity}) => ({rolloutIdentity,rootSessionId:rolloutIdentity,initial:true}));
-  // Rotate live roots so one deleted transcript cannot monopolize recovery.
-  const minute = Math.floor((options.now?.getTime() ?? Date.now()) / 60000);
-  const pivot = Math.floor(minute / (maxRollouts === 1 && listed.checkpoints.length ? 2 : 1)) % Math.max(1,pending.length);
-  const rotated = [...pending.slice(pivot),...pending.slice(0,pivot)];
   const existing = listed.checkpoints.map(c=>({...c,initial:false}));
-  const reserved = maxRollouts === 1 ? minute % 2 : Math.floor(maxRollouts/2);
-  const queue = [...existing.slice(0,reserved),...rotated,...existing.slice(reserved)];
+  const shared = maxRollouts === 1 && pending.length > 0 && existing.length > 0;
+  const reserved = shared ? Number(lastQueue === 'live') : Math.floor(maxRollouts / 2);
+  const queue = [...existing.slice(0,reserved), ...pending, ...existing.slice(reserved)];
   const checkpoints = queue.slice(0,maxRollouts);
   const unprocessed = queue.slice(maxRollouts);
+  let completed = 0;
 
   const rollouts: CodexCatchUpRolloutResult[] = [];
   const remainingLagRollouts: string[] = [];
@@ -154,6 +211,14 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     };
   };
   for (const checkpoint of checkpoints) {
+    const currentConsent = readConversationIngestionConsent(workspaceDir, 'codex');
+    if (!currentConsent.ok || currentConsent.record?.decision !== 'granted') {
+      scanDegradation = { reason: currentConsent.ok ? 'consent_not_granted:revoked' : currentConsent.reason,
+        nextAction: 'Review conversation-ingestion consent before resuming. No further transcripts were opened.' };
+      unprocessed.unshift(...checkpoints.slice(completed));
+      break;
+    }
+    completed++;
     const located = locateCodexTranscriptByRolloutIdentity(home.home, checkpoint.rolloutIdentity);
     if (!located.ok) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
@@ -183,11 +248,23 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
       admissionDegradations: admissionDegradationsFromWarnings(outcome.warnings),
     });
   }
+  const lastLive = checkpoints.filter(row => row.initial).at(-1);
+  if (!scanDegradation && (lastLive || shared)) {
+    const lastUpdatedAt = (options.now ?? new Date()).toISOString();
+    try {
+      withCursors(store => {
+        if (lastLive) store.set(liveScope, { lastTaskId: lastLive.rolloutIdentity, lastUpdatedAt });
+        if (shared) store.set(queueScope, { lastTaskId: lastLive ? 'live' : 'checkpoint', lastUpdatedAt });
+      });
+    } catch { scanDegradation = cursorFailure('write'); }
+  }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);
 
   const anyDegraded = rollouts.some((entry) => entry.outcome.status === 'degraded' || entry.admissionDegradations.length > 0);
   return {
-    status: anyDegraded ? 'degraded' : 'ok',
+    status: anyDegraded || scanDegradation ? 'degraded' : 'ok',
+    ...(live.truncated ? { moreLiveRoots: true as const } : {}),
+    ...(scanDegradation ? { scanDegradation } : {}),
     rollouts,
     remainingLagRollouts,
     unexaminedRollouts,
