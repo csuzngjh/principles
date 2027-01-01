@@ -448,6 +448,12 @@ function FullWorkbench() {
   // D1: the page reads once per visit and states when; it never polls.
   const [loadedAt, setLoadedAt] = useState<Date | null>(null);
   const [painNotice, setPainNotice] = useState<{ kind: 'inbox' | 'paused' | 'workbuddy_consent'; count?: number } | null>(null);
+  const [reuseQueueState, setReuseQueueState] = useState<CandidateReuseQueueStateSummary>({
+    count: 0,
+    loading: false,
+    error: null,
+    unavailableCount: 0,
+  });
 
   useEffect(() => {
     let active = true;
@@ -641,12 +647,6 @@ function FullWorkbench() {
   // same three groups the inbox renders; historical unknowns stay explanatory.
   // Review round 2 (P2): the headline never claims allClear from the inbox
   // alone; degraded payloads surface their reason — see deriveConclusionDisplay.
-  const [reuseQueueState, setReuseQueueState] = useState<CandidateReuseQueueStateSummary>({
-    count: 0,
-    loading: false,
-    error: null,
-    unavailableCount: 0,
-  });
   const conclusionDisplay = deriveConclusionDisplay({ ownerInbox, ownerInboxError });
 
   const sourcesUncertain = pendingSources.length > 0 || conclusionDisplay.mode === 'degraded' || experienceData?.dataQuality.degraded === true

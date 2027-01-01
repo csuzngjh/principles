@@ -378,9 +378,24 @@ async function handleReuseQueueDecide(
         return;
       }
 
+      // Caller already holds ledgerAdapter.withCandidateCoordination(candidateId, ...);
+      // pass a re-entrant view for this candidateId so service.intake() does not
+      // deadlock attempting to re-acquire the same non-reentrant file lock.
+      const reentrantLedgerAdapter: PrincipleTreeLedgerAdapter = new Proxy(ledgerAdapter, {
+        get(adapterTarget, prop) {
+          if (prop === 'withCandidateCoordination') {
+            return async <T>(id: string, fn: () => Promise<T>): Promise<T> => {
+              if (id === candidateId) return fn();
+              return adapterTarget.withCandidateCoordination(id, fn);
+            };
+          }
+          const value: unknown = Reflect.get(adapterTarget, prop, adapterTarget);
+          return typeof value === 'function' ? Function.prototype.bind.call(value, adapterTarget) : value;
+        },
+      });
       const service = new CandidateIntakeService({
         stateManager: handle.stateManager,
-        ledgerAdapter,
+        ledgerAdapter: reentrantLedgerAdapter,
         reuseStateDir: stateDir,
       });
       // #17: Resolve verified Pain ID along the parent diagnosis chain; never
