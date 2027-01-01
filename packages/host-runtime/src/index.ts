@@ -446,6 +446,8 @@ export function createProductionHostRuntime(
      */
     roundKeyProvider?: (event: HostEvent) => number | undefined | Promise<number | undefined>;
     adaptiveGapProvider?: AdaptivePriorityProvider;
+    /** The adapter has an authorized, ready deferred Native-gap delivery path. */
+    deferredAdaptiveGap?: true;
     /** Optional, already-scoped single prompt target from the host adapter. Errors fail closed to Native. */
     adaptivePriorityProvider?: (event: HostEvent) => {
       artifactId: string;
@@ -595,11 +597,11 @@ export function createProductionHostRuntime(
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
       // OpenClaw always wires a gap callback, even when no service is ready. Use
       // the factory's own resolution (including the single free catalog default).
-      const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined
+      const hasActiveAdaptiveGap = options.deferredAdaptiveGap === true || (options.adaptiveGapProvider !== undefined
         && (options.hostKind !== 'openclaw' || (loadedPromptConfig.ok
           && loadedPromptConfig.effective.config.features['host.openclaw.adaptive_activation']?.enabled === true
           && (event.context.preparedContextLocalGap === true
-            || resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok)));
+            || resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok))));
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,
