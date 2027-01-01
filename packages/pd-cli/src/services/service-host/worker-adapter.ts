@@ -479,6 +479,12 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
       });
 
+      // Preserve the existing workspace deadline decision for the post-cycle
+      // snapshot. The liveness-only cleanup below may wait on a short lock
+      // after confirmed process termination; it cannot change that outcome.
+      const after = remainingBudgetMs() <= 0 ? undefined : readSnapshot(workspaceDir, { busyTimeoutMs: remainingBudgetMs() });
+      const postSnapshotBudgetExhausted = remainingBudgetMs() <= 0;
+
       let livenessSettlementPending = false;
       if (proc.terminationConfirmed === true && (proc.timedOut || proc.cancelled || proc.termSignal != null || proc.exitCode !== 0)) {
         const reason = proc.timedOut ? 'worker_timeout' : proc.cancelled ? 'worker_cancelled' : 'worker_abnormal_exit';
@@ -507,11 +513,10 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
       // bounds lock contention; an uninterruptible OS-level I/O stall can
       // still overrun, so the post-read deadline check is the second line
       // of defence. ──
-      if (remainingBudgetMs() <= 0) {
+      if (after === undefined) {
         return finish('timeout', { reason: 'workspace_timeout_budget_exhausted', nextAction: budgetExhaustedNextAction, worker });
       }
-      const after = readSnapshot(workspaceDir, { busyTimeoutMs: remainingBudgetMs() });
-      if (remainingBudgetMs() <= 0) {
+      if (postSnapshotBudgetExhausted) {
         // Still a timeout — but when the read DID succeed and shows a
         // persisted task-state change, that measured evidence rides the
         // record. Dropping it loses the change forever: the next run's

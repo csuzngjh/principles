@@ -249,6 +249,54 @@ describe('S4-C: invocation ownership', () => {
     expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ cycleId: active, runningStage: null, lastCycleMode: 'ready' });
   });
 
+  it('admits a new cycle after the wall clock moved backwards', async () => {
+    const previous = new Date();
+    const target = { workspaceDir, fileName: LIVENESS_FILE };
+    await withWorkerCycleLiveness(target, previous, async (cycle) => {
+      cycle.stage('reconcile');
+      return { mode: 'degraded', reason: 'old_error' };
+    });
+    const previousId = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId;
+    const rolledBack = new Date(previous.getTime() - 60_000);
+    await withWorkerCycleLiveness(target, rolledBack, async (cycle) => {
+      cycle.stage('paused');
+      expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId).not.toBe(previousId);
+      return { mode: 'paused' };
+    });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({
+      lastCycleStartedAt: rolledBack.toISOString(), lastCycleMode: 'paused', runningStage: 'paused',
+    });
+  });
+
+  it('an older callback delayed before its first stage cannot claim an equal-time newer cycle', async () => {
+    const target = { workspaceDir, fileName: LIVENESS_FILE };
+    const at = new Date();
+    let resumeOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => { resumeOld = resolve; });
+    let resumeCurrent!: () => void;
+    const currentGate = new Promise<void>((resolve) => { resumeCurrent = resolve; });
+    const old = withWorkerCycleLiveness(target, at, async (cycle) => {
+      await oldGate;
+      cycle.stage('catch_up');
+      return { mode: 'degraded', reason: 'old_error' };
+    });
+    const current = withWorkerCycleLiveness(target, at, async (cycle) => {
+      cycle.stage('reconcile');
+      await currentGate;
+      return { mode: 'ready' };
+    });
+    const currentId = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId;
+    resumeOld();
+    await old;
+    const duringCurrent = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    resumeCurrent();
+    await current;
+    expect(duringCurrent).toMatchObject({ cycleId: currentId, runningStage: 'reconcile' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({
+      cycleId: currentId, runningStage: null, lastCycleMode: 'ready',
+    });
+  });
+
   it('recovers a real first-stage lock miss and leaves a completed same-ms owner alone', async () => {
     const at = new Date();
     const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');

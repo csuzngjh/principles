@@ -211,16 +211,17 @@ export async function withWorkerCycleLiveness<T extends { mode: WorkerLivenessMo
   const driver = resolveWorkerCycleDriver();
   const invocation = invocationIdLivenessPatch();
   const id = typeof invocation.lastInvocationId === 'string' ? invocation.lastInvocationId : randomUUID();
-  // Keep the occurrence identity in the same record after settlement. Timestamp
-  // equality alone cannot distinguish two manual cycles starting in the same ms.
-  let previousId: unknown;
+  // Bind to the predecessor before running any callback. A delayed first
+  // stage cannot adopt a newer cycle, and wall-clock rollback cannot veto a
+  // new occurrence. Stage writes still wait for the caller's eligibility gate.
+  const previousId = readWorkerLiveness(workspaceDir, fileName)?.cycleId;
   let attempted = false;
   let claimed = false;
   let paused = false;
   let settled = false;
   const accepts = (current: Record<string, unknown>): boolean => claimed
     ? current.cycleId === id && current.lastCycleStartedAt === started && current.runningStage != null
-    : current.cycleId === previousId && (typeof current.lastCycleStartedAt !== 'string' || current.lastCycleStartedAt <= started);
+    : current.cycleId === previousId;
   const close = (mode: WorkerLivenessMode, reason?: string, held?: ExclusiveLockHandle): WriteResult => {
     if (!attempted || settled) return 'superseded';
     const result = writeCycleSettlement({ workspaceDir, fileName },
@@ -241,7 +242,6 @@ export async function withWorkerCycleLiveness<T extends { mode: WorkerLivenessMo
   const cycle: WorkerCycleLiveness = {
     stage(stage) {
       if (settled) return;
-      if (!attempted) previousId = readWorkerLiveness(workspaceDir, fileName)?.cycleId;
       attempted = true;
       paused = stage === 'paused';
       const result = updateWorkerLiveness({ workspaceDir, fileName }, {

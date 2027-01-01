@@ -1304,3 +1304,40 @@ it.each([
   expect(result.health.runningStage).toBe(expectedStage);
   if (expectedStage === null) expect(result.health.lastCycleMode).toBe('degraded');
 });
+
+
+it.each([true, false])('S4-C: settlement lock wait cannot turn an in-budget cancelled child into timeout (lock released: %s)', async (releaseLock) => {
+  const workspace = await workspaceWithStore();
+  const file = path.join(workspace, '.state', 'codex-worker-liveness.json');
+  const lock = file + '.state-lock';
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ cycleId: 'inv-cancel', lastCycleStartedAt: new Date().toISOString(), lastCycleDriver: 'service_host', runningStage: 'reconcile' }));
+  writeFileSync(lock, 'another live owner');
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await createCodexWorkerAdapter().executeOnce({
+      workspaceDir: workspace, activeRelease: { present: true, readable: true, valid: true, verdict: 'ok' },
+      invocationId: 'inv-cancel', timeoutMs: 100, deadlineAtMs: 100, identity: sandboxIdentity(),
+      probes: {
+        ...FIXTURE_ENTRY_PROBE,
+        spawnWorkerProcess: async () => {
+          clock.mockReturnValue(90);
+          timer = setTimeout(() => {
+            clock.mockReturnValue(110);
+            if (releaseLock) rmSync(lock, { force: true });
+          }, 20);
+          return procResult({ cancelled: true, exitCode: null, stdout: '', terminationConfirmed: true });
+        },
+      },
+    });
+    expect(result.cycleOutcome).toBe('cancelled');
+    expect(result.reason).toBe('worker_cancelled');
+    expect(result.worker.cancelled).toBe(true);
+    expect(result.health.runningStage).toBe(releaseLock ? null : 'reconcile');
+    expect(result.worker.livenessSettlementPending).toBe(releaseLock ? undefined : true);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    clock.mockRestore();
+  }
+});
