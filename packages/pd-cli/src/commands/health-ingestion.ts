@@ -407,10 +407,18 @@ function assessCodex(workspaceDir: string, locator: CodexLocator | null, codexHo
   const codexHome = codexHomeOverride ?? process.env.CODEX_HOME ?? path.join(os.homedir(), '.codex');  // Lag = transcript size − committed byte offset; sizeBytes rides on the
   // lookup (stat only, never content). A null locator = adapter package
   // unresolvable (PRI-1061): flags/consent stay live, lag degrades explicitly.
+  const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex', readonly: true });
   const computeSize = (identity: string): number | null => {
     if (!consentAllowsLookup || locator === null) return null;
     try {
       const lookup = locator(codexHome, identity);
+      if (!lookup.ok && lookup.reason === 'catch_up_transcript_archived') {
+        // PRI-1377: Codex closed this rollout (zstd archive). Nothing can
+        // follow its checkpoint, so its lag is exactly zero — reported as a
+        // size equal to the committed offset for the single lag resolver.
+        if (!listed.ok) return null;
+        return listed.checkpoints.find((checkpoint) => checkpoint.rolloutIdentity === identity)?.byteOffset ?? null;
+      }
       return lookup.ok && typeof lookup.sizeBytes === 'number' ? lookup.sizeBytes : null;
     } catch {
       // An unreadable/unexpected sessions tree is an UNDETECTABLE lag, never
@@ -420,7 +428,6 @@ function assessCodex(workspaceDir: string, locator: CodexLocator | null, codexHo
   };
   let checkpoints: HostIngestionHealth['checkpoints'];
   let liveOnly: HostIngestionHealth['liveOnly'];
-  const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex', readonly: true });
   if (listed.ok) {
     let baseReason: string | null = null;
     if (locator === null) baseReason = 'host_adapter_unavailable:@principles/codex-adapter';

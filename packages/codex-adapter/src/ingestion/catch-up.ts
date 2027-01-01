@@ -28,6 +28,7 @@ import {
   recordCodexCatchUpWarning,
   listGovernanceUncheckpointedSessions,
 } from '@principles/host-runtime';
+import type { GovernanceIngestConflict } from '@principles/host-runtime';
 import { resolveCodexHome } from './codex-home.js';
 import { locateCodexTranscriptByRolloutIdentity } from './transcript-locate.js';
 import { ingestCodexTranscriptFromPath, type CodexIngestionOutcome } from './ingestion.js';
@@ -61,6 +62,12 @@ export type CodexCatchUpResult =
     readonly unexaminedRollouts: readonly string[];
     /** Additional live roots beyond this bounded page; their identities were not read. */
     readonly moreLiveRoots?: true;
+    /**
+     * PRI-1377: rollouts Codex archived (`.jsonl.zst`) this pass. The host
+     * closed them; nothing more can or will be read. Reported on the success
+     * path so an archive that overtook an unfinished tail stays visible.
+     */
+    readonly archivedRollouts?: readonly string[];
     /** Scan hints are not the trajectory checkpoint. Failure may repeat work, never imply progress. */
     readonly scanDegradation?: { reason: string; nextAction: string };
   };
@@ -72,16 +79,21 @@ export function summarizeCodexCatchUpFailures(result: CodexCatchUpResult): { rea
   if (result.scanDegradation) failures.push(result.scanDegradation);
   for (const row of result.rollouts) {
     const id = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(row.rolloutIdentity) ? row.rolloutIdentity : 'unverified_rollout';
-    const causes = row.outcome.status === 'degraded' ? [row.outcome, ...row.admissionDegradations] : row.admissionDegradations;
+    const causes: readonly { reason: string; nextAction?: string; conflict?: GovernanceIngestConflict }[] = row.outcome.status === 'degraded' ? [row.outcome, ...row.admissionDegradations] : row.admissionDegradations;
     for (const cause of causes) {
       // Only stable reason codes, never interpolated exceptions, transcript text or commands.
       const code = /^([a-z][a-z0-9_]{0,79})(?:[: ]|$)/i.exec(cause.reason)?.[1] ?? 'unclassified_degradation';
-      const nextAction = code.includes('conflict')
-        ? 'Compare the exact source, checkpoint and record identity. Use a read-only quarantine preview only after verifying the record ID.'
+      const { conflict } = cause;
+      const { existingRecordId: recordId } = conflict ?? {};
+      const nextAction = !code.includes('conflict') ? 'Inspect the workspace checkpoint or admission state for this cause; do not reset offsets or change model settings.'
         : code.includes('missing') ? 'Check the authorized transcript source and retention; resume only from its verified checkpoint.'
         : code.includes('version') ? 'Verify that the installed Codex version is supported before retrying.'
         : code.includes('consent') ? 'Review the workspace conversation-ingestion consent before resuming.'
-        : 'Inspect the workspace checkpoint or admission state for this cause; do not reset offsets or change model settings.';
+        // PRI-1377: name the exact kept row, so the Operator does not have to
+        // diff the database to learn what to quarantine. Ids only, never text.
+        : typeof recordId === 'number'
+          ? `Verify record ${recordId} of rollout ${id} (transcript record ${conflict?.ordinal ?? '?'}), then preview \`pd codex ingest quarantine --workspace <path> --rollout ${id} --record ${recordId}\` (dry-run by default).`
+          : 'Compare the exact source, checkpoint and record identity. Use a read-only quarantine preview only after verifying the record ID.';
       failures.push({reason: `${id}:${code}`, nextAction});
       if (failures.length >= 10) return failures;
     }
@@ -197,6 +209,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
 
   const rollouts: CodexCatchUpRolloutResult[] = [];
   const remainingLagRollouts: string[] = [];
+  const archived: string[] = [];
   // The store lists oldest first. A failed rollout must yield its slot
   // without moving the committed byte offset or consuming later records.
   const deferFailure = (rolloutIdentity: string, failure: Extract<CodexIngestionOutcome, { status: 'degraded' }>) => {
@@ -222,6 +235,23 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     }
     completed++;
     const located = locateCodexTranscriptByRolloutIdentity(home.home, checkpoint.rolloutIdentity);
+    if (!located.ok && located.reason === 'catch_up_transcript_archived') {
+      // PRI-1377: the host closed this transcript (zstd archive). That is its
+      // normal end of life, not a failure: the rollout leaves the lag set and
+      // the worker is no longer degraded by it. Reported on the result so an
+      // archive that overtook an unfinished last record stays visible.
+      archived.push(checkpoint.rolloutIdentity);
+      rollouts.push({
+        rolloutIdentity: checkpoint.rolloutIdentity,
+        outcome: {
+          status: 'ok', inserted: 0, enriched: 0, duplicates: 0,
+          warnings: ['incompleteTail' in checkpoint && checkpoint.incompleteTail ? 'transcript_archived_incomplete_tail' : 'transcript_archived'],
+          lagBytes: 0, admissionCandidates: [], rolloutIdentity: checkpoint.rolloutIdentity,
+        },
+        admissionDegradations: [],
+      });
+      continue;
+    }
     if (!located.ok) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
       rollouts.push({
@@ -284,6 +314,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   return {
     status: anyDegraded || scanDegradation ? 'degraded' : 'ok',
     ...(live.truncated ? { moreLiveRoots: true as const } : {}),
+    ...(archived.length > 0 ? { archivedRollouts: archived } : {}),
     ...(scanDegradation ? { scanDegradation } : {}),
     rollouts,
     remainingLagRollouts,
