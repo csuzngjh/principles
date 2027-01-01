@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
+  ensureGovernanceSchema,
   readSignalHealth,
   runWorkerCorrectionObserverTail,
   runWorkerIdleTurnAuditStep,
@@ -15,6 +19,18 @@ function makeTempWorkspace(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-worker-steps-'));
   tempDirs.push(dir);
   fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  const dbPath = resolveTrajectoryDbPath(dir);
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  try {
+    applyTrajectorySchemaBase(db);
+    ensureGovernanceSchema(db);
+  } finally {
+    db.close();
+  }
+  const state = new SqliteConnection(dir);
+  state.getDb();
+  state.close();
   return dir;
 }
 
