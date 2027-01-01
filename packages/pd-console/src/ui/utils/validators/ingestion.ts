@@ -40,7 +40,12 @@ export interface IngestionCheckpointSessionData {
   updatedAt: string;
 }
 
+interface WarningWindow {
+  groups: {session:string;checkpoint:number|null;reason:string;count:number;firstAt:string;lastAt:string}[];
+  partial:boolean;advancedGroups:number;
+}
 export interface IngestionCheckpointSummaryData {
+  warningWindow?: WarningWindow;
   total: number;
   lastSuccessAt: string | null;
   checkpointOffset: number | null;
@@ -158,7 +163,22 @@ function checkpointSummaryData(v: unknown): IngestionCheckpointSummaryData | { r
   // it must be a string or null — never an arbitrary object reaching the page.
   const lagReason = Object.hasOwn(v, 'lagUndetectableReason') ? v.lagUndetectableReason : null;
   if (lagReason !== null && !isString(lagReason)) return null;
+  let warningWindow: WarningWindow | undefined;
+  if (Object.hasOwn(v, 'warningWindow')) {
+    const w = v.warningWindow;
+    if (!isObject(w) || !isBoolean(w.partial) || !isFiniteNumber(w.advancedGroups) || !Number.isSafeInteger(w.advancedGroups) || w.advancedGroups < 0 || !Array.isArray(w.groups) || w.groups.length > 8) return null;
+    const groups: WarningWindow['groups'] = [];
+    for (const g of w.groups) {
+      if (!isObject(g) || !isString(g.session) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(g.session) ||
+          !isString(g.reason) || !/^[a-z_]{1,80}$/.test(g.reason) || !isFiniteNumber(g.count) || !Number.isSafeInteger(g.count) || g.count < 1 ||
+          !(g.checkpoint === null || (isFiniteNumber(g.checkpoint) && Number.isSafeInteger(g.checkpoint) && g.checkpoint >= 0)) ||
+          !isString(g.firstAt) || !isString(g.lastAt) || !Number.isFinite(Date.parse(g.firstAt)) || !Number.isFinite(Date.parse(g.lastAt))) return null;
+      groups.push({session:g.session,reason:g.reason,checkpoint:g.checkpoint,count:g.count,firstAt:g.firstAt,lastAt:g.lastAt});
+    }
+    warningWindow = {groups, partial:w.partial, advancedGroups:w.advancedGroups};
+  }
   return {
+    ...(warningWindow ? {warningWindow} : {}),
     total: v.total,
     lastSuccessAt: v.lastSuccessAt,
     checkpointOffset: v.checkpointOffset,
