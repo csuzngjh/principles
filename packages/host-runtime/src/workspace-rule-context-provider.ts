@@ -164,14 +164,11 @@ export function createWorkspaceRuleContextProvider(config: WorkspaceRuleContextP
       if (config.requireHostAttribution && (historyRows.otherHostRows ?? 0) > 0) {
         return unavailable(`${config.hostKind}_history_attribution_conflict`, designGate, sessionWriteTargets);
       }
-      if (historyRows.rows.length === 0) {
-        if (config.requireHostAttribution && (historyRows.unattributedRows ?? 0) > 0) {
-          return unavailable(`${config.hostKind}_history_attribution_unprovable`, designGate, sessionWriteTargets);
-        }
-        return unavailable('no_prior_session_history', designGate, sessionWriteTargets);
-      }
       if (config.requireHostAttribution && (historyRows.unattributedRows ?? 0) > 0) {
         return unavailable(`${config.hostKind}_history_attribution_unprovable`, designGate, sessionWriteTargets);
+      }
+      if (historyRows.rows.length === 0) {
+        return unavailable('no_prior_session_history', designGate, sessionWriteTargets);
       }
 
       const history = assembleBehaviorHistory(historyRows.rows, historyRows.truncated, {

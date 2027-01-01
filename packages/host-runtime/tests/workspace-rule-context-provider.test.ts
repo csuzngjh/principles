@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { RuleContextV2, ToolSemanticRegistry } from '@principles/core/runtime';
+import type { DesignGateFact, RuleContextV2, ToolSemanticRegistry } from '@principles/core/runtime';
 import { createWorkspaceRuleContextProvider } from '../src/workspace-rule-context-provider.js';
 
 const MOCK_SEMANTICS: ToolSemanticRegistry = {
@@ -11,6 +11,22 @@ const MOCK_SEMANTICS: ToolSemanticRegistry = {
   isWriteTool: () => true,
   isReadTool: () => false,
 } as unknown as ToolSemanticRegistry;
+
+const MOCK_DESIGN_GATE: DesignGateFact = {
+  version: 1,
+  sourceRef: null,
+  revision: null,
+  requiresApproval: true,
+  taskRef: null,
+  specDigest: null,
+  scopeRef: null,
+  decisionTaskRef: null,
+  decisionSpecDigest: null,
+  decisionScopeRef: null,
+  resolution: 'unknown',
+  revoked: false,
+  invalidationReason: 'declaration_unavailable',
+};
 
 function makeRequest(overrides: Partial<Parameters<ReturnType<typeof createWorkspaceRuleContextProvider>>[0]> = {}) {
   return {
@@ -48,10 +64,6 @@ describe('workspace-rule-context-provider', () => {
   });
 
   it('preserves designGate fact when disabled (degraded path)', () => {
-    const mockGate: RuleContextV2['facts']['designGate'] = {
-      status: 'unknown',
-      reason: 'test_gate',
-    } as RuleContextV2['facts']['designGate'];
     const provider = createWorkspaceRuleContextProvider({
       hostKind: 'codex',
       workspaceDir: path.resolve('/tmp/ws'),
@@ -62,11 +74,45 @@ describe('workspace-rule-context-provider', () => {
       currentCallId: 'call-1',
       toolSemantics: MOCK_SEMANTICS,
       requireHostAttribution: false,
-      resolveDesignGate: () => mockGate,
+      resolveDesignGate: () => MOCK_DESIGN_GATE,
     });
     const ctx = provider(makeRequest()) as RuleContextV2;
     expect(ctx.history.unavailableReason).toBe('codex_rule_context_disabled');
-    expect(ctx.facts.designGate).toEqual(mockGate);
+    expect(ctx.facts.designGate).toEqual(MOCK_DESIGN_GATE);
+  });
+
+  it('preserves designGate fact on workspace_scope_mismatch', () => {
+    const provider = createWorkspaceRuleContextProvider({
+      hostKind: 'codex',
+      workspaceDir: path.resolve('/tmp/ws'),
+      projectDir: path.resolve('/tmp/proj'),
+      requireProjectDirBeforePreToolCheck: false,
+      enabled: true,
+      cutoffAt: new Date('2027-01-01T00:00:00.000Z'),
+      currentCallId: 'call-1',
+      toolSemantics: MOCK_SEMANTICS,
+      requireHostAttribution: false,
+      resolveDesignGate: () => MOCK_DESIGN_GATE,
+    });
+    const ctx = provider(makeRequest({ workspaceDir: path.resolve('/tmp/other-ws') })) as RuleContextV2;
+    expect(ctx.history.unavailableReason).toBe('workspace_scope_mismatch');
+    expect(ctx.facts.designGate).toEqual(MOCK_DESIGN_GATE);
+  });
+
+  it('returns codex_pre_tool_scope_mismatch when projectDir is missing on Codex', () => {
+    const provider = createWorkspaceRuleContextProvider({
+      hostKind: 'codex',
+      workspaceDir: path.resolve('/tmp/ws'),
+      projectDir: undefined,
+      requireProjectDirBeforePreToolCheck: false,
+      enabled: true,
+      cutoffAt: new Date('2027-01-01T00:00:00.000Z'),
+      currentCallId: 'call-1',
+      toolSemantics: MOCK_SEMANTICS,
+      requireHostAttribution: false,
+    });
+    const ctx = provider(makeRequest()) as RuleContextV2;
+    expect(ctx.history.unavailableReason).toBe('codex_pre_tool_scope_mismatch');
   });
 
   it('returns workbuddy_project_scope_unavailable when projectDir is absent and required before pre-tool check', () => {
