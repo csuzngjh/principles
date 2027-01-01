@@ -71,7 +71,7 @@ export async function runWorkerIdleTurnAuditStep(
 ): Promise<RunIdleTurnAuditCycleReport> {
   const idleResolution = input.idleTurnAuditor === undefined
     ? createIdleTurnAuditorForWorkspace(input.workspaceDir, {
-        log: (event, detail) => input.emitEvent(event, detail),
+        log: input.emitEvent,
       })
     : null;
   const idleAuditor = input.idleTurnAuditor !== undefined
@@ -101,6 +101,7 @@ export async function runWorkerCorrectionObserverTail(
   input: RunWorkerCorrectionObserverTailInput,
 ): Promise<void> {
   const stateDir = path.join(input.workspaceDir, '.state');
+  const fixedNow = input.now;
   try {
     await runCorrectionObserverOptimizationCycle({
       workspaceDir: input.workspaceDir,
@@ -114,7 +115,7 @@ export async function runWorkerCorrectionObserverTail(
       }),
       minIntervalMs: input.minIntervalMs ?? DEFAULT_CORRECTION_OBSERVER_MIN_INTERVAL_MS,
       timeoutMs: input.timeoutMs ?? DEFAULT_CORRECTION_OBSERVER_TIMEOUT_MS,
-      ...(input.now === undefined ? {} : { now: () => input.now ?? new Date() }),
+      ...(fixedNow === undefined ? {} : { now: () => fixedNow }),
     });
   } catch {
     // Shared cycle owns ordinary failures; also isolate an unexpected
