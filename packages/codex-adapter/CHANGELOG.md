@@ -1,5 +1,21 @@
 # @principles/codex-adapter
 
+## 0.20.2
+
+### Patch Changes
+
+- 2839525: Route Codex deferred adaptive selection through the same shared scorer arbitration. An already-selected whole-prompt scorer prevents a separate background gap job for that turn, including replays.
+- 93a83c6: Keep Codex transcript ingestion moving when a turn holds several user messages or Codex archived an old rollout. A follow-up the user sends while a turn is still running is stored as an additional message of the turn instead of holding the checkpoint forever; a lineage conflict now names the exact record to quarantine; a rollout Codex compressed to `.jsonl.zst` is a closed transcript, no longer a permanent worker degradation.
+- b2843d1: Complete SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 remediation: Rollout Reviewer recovery, `waiting_for_evidence` re-evaluation, OpenClaw Pain Inbox native turn/tool recovery, WorkBuddy behaviorEvidence wiring, `source_rule` diagnostic precision, truncation uniqueness guard, observation close verification, and unified Console/Companion/CLI disposition reporting.
+- Updated dependencies [2839525]
+- Updated dependencies [93a83c6]
+- Updated dependencies [b2843d1]
+- Updated dependencies [2b5e5a9]
+- Updated dependencies [a164bdb]
+- Updated dependencies [33b45ac]
+  - @principles/host-runtime@6.10.2
+  - @principles/core@14.9.2
+
 ## 0.20.1
 
 ### Patch Changes

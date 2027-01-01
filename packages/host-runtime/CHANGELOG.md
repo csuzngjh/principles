@@ -1,5 +1,18 @@
 # @principles/host-runtime
 
+## 6.10.2
+
+### Patch Changes
+
+- 2839525: Route Codex deferred adaptive selection through the same shared scorer arbitration. An already-selected whole-prompt scorer prevents a separate background gap job for that turn, including replays.
+- 93a83c6: Keep Codex transcript ingestion moving when a turn holds several user messages or Codex archived an old rollout. A follow-up the user sends while a turn is still running is stored as an additional message of the turn instead of holding the checkpoint forever; a lineage conflict now names the exact record to quarantine; a rollout Codex compressed to `.jsonl.zst` is a closed transcript, no longer a permanent worker degradation.
+- b2843d1: Complete SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 remediation: Rollout Reviewer recovery, `waiting_for_evidence` re-evaluation, OpenClaw Pain Inbox native turn/tool recovery, WorkBuddy behaviorEvidence wiring, `source_rule` diagnostic precision, truncation uniqueness guard, observation close verification, and unified Console/Companion/CLI disposition reporting.
+- 2b5e5a9: Deliver the same bounded Owner-authored INTENT on OpenClaw, Codex and WorkBuddy instead of shortening it on two hosts.
+- a164bdb: Choose a single principle selection strategy for each prompt build, avoid running native-gap scoring alongside a configured session scorer, and use the shared implicit symbolic default for WorkBuddy. Reuse shared symbolic relevance admission for actionable small-corpus turns rather than injecting unrelated directives solely because they fit. Preserve Native fallback when the host lacks a trustworthy instruction or an unbound short input cannot establish relevance.
+- 33b45ac: Apply the same authorized ordinary low-risk directive replacement policy to all host adapters when they supply a trusted rotation round. Never inherit another host’s feature grant, and retain exact final revalidation.
+- Updated dependencies [b2843d1]
+  - @principles/core@14.9.2
+
 ## 6.10.1
 
 ### Patch Changes

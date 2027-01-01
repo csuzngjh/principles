@@ -1,5 +1,19 @@
 # @principles/workbuddy-adapter
 
+## 0.13.5
+
+### Patch Changes
+
+- b2843d1: Complete SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 remediation: Rollout Reviewer recovery, `waiting_for_evidence` re-evaluation, OpenClaw Pain Inbox native turn/tool recovery, WorkBuddy behaviorEvidence wiring, `source_rule` diagnostic precision, truncation uniqueness guard, observation close verification, and unified Console/Companion/CLI disposition reporting.
+- Updated dependencies [2839525]
+- Updated dependencies [93a83c6]
+- Updated dependencies [b2843d1]
+- Updated dependencies [2b5e5a9]
+- Updated dependencies [a164bdb]
+- Updated dependencies [33b45ac]
+  - @principles/host-runtime@6.10.2
+  - @principles/core@14.9.2
+
 ## 0.13.4
 
 ### Patch Changes
