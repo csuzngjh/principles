@@ -32,6 +32,10 @@
       "types": "./dist/runtime/index.d.ts",
       "default": "./dist/runtime/index.js"
     },
+    "./runtime/lab": {
+      "types": "./dist/runtime/lab.d.ts",
+      "default": "./dist/runtime/lab.js"
+    },
     "./runtime/adaptive-delivery-record": {
       "types": "./dist/runtime/activation/adaptive-delivery-record.d.ts",
       "default": "./dist/runtime/activation/adaptive-delivery-record.js"

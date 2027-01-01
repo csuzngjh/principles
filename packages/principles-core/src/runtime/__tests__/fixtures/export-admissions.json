@@ -106,7 +106,9 @@
       "kind": "value",
       "addedIn": "SPEC-PD-INTENT-ACTIVATION-V2-001",
       "expiresAt": "2027-12-31",
-      "consumers": ["packages/pd-console/src/server/models/intent-escalation-service.ts"],
+      "consumers": [
+        "packages/pd-console/src/server/models/intent-escalation-service.ts"
+      ],
       "whyNotInternal": "Intent escalation must write the identical pending pain task as the async service, inside its existing idempotency transaction and without constructing a second runtime.",
       "alternativeConsidered": "PainToPrincipleService opens its own writer connection; using it inside the caller transaction could deadlock. A new bridge constructor duplicates assembly and violates the pipeline spine."
     },
@@ -141,7 +143,9 @@
       "kind": "value",
       "addedIn": "SPEC-PD-LAB-CONTINUOUS-DATASET",
       "expiresAt": "2027-12-11",
-      "consumers": ["packages/pd-console/src/server/routes/dataset-health.ts"],
+      "consumers": [
+        "packages/pd-console/src/server/routes/dataset-health.ts"
+      ],
       "whyNotInternal": "The console needs the exact same workspace marker, environment override and path safety checks as the core host writers when pausing and resuming observation.",
       "alternativeConsidered": "A separate console configuration switch would let the console show paused while native host writers continue recording observations."
     },
@@ -2867,6 +2871,399 @@
       ],
       "whyNotInternal": "External CLI and host telemetry must share the same canonical SQLite availability read, replacing the retired JSON file state API.",
       "alternativeConsidered": "Retaining a named JSON file compatibility wrapper would misrepresent the authority and preserve an obsolete API."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "./runtime/lab",
+      "kind": "subpath",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts",
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts",
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts",
+        "packages/pd-cli/src/commands/runtime-synthetic-baseline.ts",
+        "packages/pd-cli/src/commands/runtime-pain-flood-simulation.ts",
+        "packages/pd-cli/src/commands/proven-channel-baseline.ts"
+      ],
+      "whyNotInternal": "The three lab baselines (synthetic, pain-flood, proven-channel) are consumed only by pd-cli lab runners and commands; a narrow ./runtime/lab entry keeps them out of the product ./runtime barrel while giving those consumers one stable contract — the same pattern as ./runtime/sqlite-open and ./runtime/request-budget.",
+      "alternativeConsidered": "Widening the product ./runtime barrel was rejected because it overstates lab assets as product API (docs/architecture/PD-complexity-reduction-audit.md T5); duplicating the contracts inside pd-cli was rejected as drift-prone second sources."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "computeOverallStatus",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "boundedEvidence",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "truncateReason",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts",
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "makeDeterministicDiagnosticianOutput",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts",
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "recommendNextIssue",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "SyntheticBaselineSummary",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-synthetic-baseline.ts",
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "SyntheticBaselineStage",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "SyntheticBaselineStageName",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "SyntheticBaselineFailStage",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/synthetic-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's synthetic-baseline runner and CLI command live outside principles-core and must call these deterministic baseline contracts to assemble, judge and report the run; keeping them core-internal would force pd-cli to duplicate lab logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "runPromptFixture",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "runRuleHostFixture",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "runDeferArchiveFixture",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "computeProvenChannelStatus",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "generateContinuityMatrix",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "recommendProvenChannelNextIssue",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "isMvpChannel",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "parseChannels",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/commands/proven-channel-baseline.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "MvpChannel",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "ChannelFixtureResult",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "ProvenChannelBaselineSummary",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/proven-channel-baseline-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's proven-channel baseline runner and CLI command live outside principles-core and must call these continuity-fixture contracts to run, judge and report the proven-channel baseline; keeping them core-internal would force pd-cli to duplicate fixture logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "computeFloodStatus",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "computeFloodTotals",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "formatContextBudgetSummary",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "recommendFloodNextIssue",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "boundedFloodEvidence",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "maxEvidencePreviewLength",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "FLOOD_SCENARIO_EXPECTATIONS",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "computeMaxAllowedTasks",
+      "kind": "value",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "PainFloodSimulationSummary",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-pain-flood-simulation.ts",
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "PainFloodStage",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
+    },
+    {
+      "entry": "./runtime/lab",
+      "symbol": "PainFloodScenarioName",
+      "kind": "type",
+      "addedIn": "PRI-1379",
+      "expiresAt": "2028-01-01",
+      "consumers": [
+        "packages/pd-cli/src/services/pain-flood-simulation-runner.ts"
+      ],
+      "whyNotInternal": "pd-cli's pain-flood simulation runner and CLI command live outside principles-core and must call these simulation contracts to assemble, judge and report the flood run; keeping them core-internal would force pd-cli to duplicate simulation logic that must not drift from core.",
+      "alternativeConsidered": "Duplicating the contracts inside pd-cli was rejected as a second source of truth; keeping them on the wide ./runtime barrel is exactly what PRI-1379 retires (docs/architecture/PD-complexity-reduction-audit.md T5)."
     }
   ],
   "removals": [
@@ -4291,6 +4688,246 @@
       "symbol": "validateModeDeclarationV1",
       "removedIn": "PRI-1375",
       "changeset": ".changeset/decision-chain-mode-declaration-v2.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "computeOverallStatus",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "boundedEvidence",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "truncateReason",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makeDeterministicDiagnosticianOutput",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "recommendNextIssue",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "SyntheticBaselineSummary",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "SyntheticBaselineStage",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "SyntheticBaselineStageName",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "SyntheticBaselineFailStage",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "runPromptFixture",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "runRuleHostFixture",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "runDeferArchiveFixture",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "computeProvenChannelStatus",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "generateContinuityMatrix",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "recommendProvenChannelNextIssue",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isMvpChannel",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "parseChannels",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "MvpChannel",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ChannelFixtureResult",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ProvenChannelBaselineSummary",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "computeFloodStatus",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "computeFloodTotals",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "formatContextBudgetSummary",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "recommendFloodNextIssue",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "boundedFloodEvidence",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "maxEvidencePreviewLength",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "FLOOD_SCENARIO_EXPECTATIONS",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "computeMaxAllowedTasks",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PainFloodSimulationSummary",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PainFloodStage",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PainFloodScenarioName",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "safeStringify",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "SyntheticBaselineOptions",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makePrincipleArtifact",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makeRuleArtifact",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "classifyLegacyDependency",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ContinuityMatrixEntry",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "InputValidationFailure",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PainFloodSimulationOptions",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PainFloodScenarioExpectation",
+      "removedIn": "PRI-1379",
+      "changeset": ".changeset/pri1379-lab-asset-isolation.md"
     }
   ]
 }

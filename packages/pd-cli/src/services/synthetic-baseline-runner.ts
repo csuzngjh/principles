@@ -28,13 +28,13 @@ import {
   truncateReason,
   recommendNextIssue,
   makeDeterministicDiagnosticianOutput,
-} from '@principles/core/runtime';
+} from '@principles/core/runtime/lab';
 import type {
   SyntheticBaselineSummary,
   SyntheticBaselineStage,
   SyntheticBaselineStageName,
   SyntheticBaselineFailStage,
-} from '@principles/core/runtime';
+} from '@principles/core/runtime/lab';
 
 export interface SyntheticBaselineRunnerOptions {
   workspaceDir: string;

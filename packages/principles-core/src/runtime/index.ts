@@ -643,9 +643,8 @@ export type {
   DiagnosticianBacklogSnapshot,
 } from './stalled-diagnostician-task-read-model.js';
 
-// Synthetic baseline (PRI-206) — pure contract/helpers only; I/O runner lives in pd-cli
-export { computeOverallStatus, boundedEvidence, safeStringify, truncateReason, makeDeterministicDiagnosticianOutput, recommendNextIssue } from './synthetic-baseline.js';
-export type { SyntheticBaselineSummary, SyntheticBaselineStage, SyntheticBaselineStageName, SyntheticBaselineFailStage, SyntheticBaselineOptions } from './synthetic-baseline.js';
+// Lab-only baseline contracts (synthetic / proven-channel / pain-flood) moved to
+// the ./runtime/lab subpath in PRI-1379; pd-cli lab commands are the consumers.
 
 // Feature Flag Registry (PRI-239) — MVP-Quiet loadable feature flags
 
@@ -725,36 +724,16 @@ export type {
   HookHandler,
 } from './feature-flags/index.js';
 
-// Proven channel baseline (PRI-240) — MVP activation continuity fixtures
-export {
-  runPromptFixture,
-  runRuleHostFixture,
-  runDeferArchiveFixture,
-  computeProvenChannelStatus,
-  generateContinuityMatrix,
-  recommendProvenChannelNextIssue,
-  isMvpChannel,
-  parseChannels,
-  makePrincipleArtifact,
-  makeRuleArtifact,
-  classifyLegacyDependency,
-  MVP_CHANNELS,
-} from './proven-channel-baseline.js';
-export type { MvpChannel, ChannelFixtureResult, ProvenChannelBaselineSummary, ContinuityMatrixEntry, InputValidationFailure } from './proven-channel-baseline.js';
+// Proven channel baseline (PRI-240) — MVP activation continuity fixtures.
+// MVP_CHANNELS stays product surface: pd-console ApprovalsConsoleModel and the
+// approvals routes consume it. The rest moved to ./runtime/lab in PRI-1379.
+export { MVP_CHANNELS } from './proven-channel-baseline.js';
 
 // RuleHost MVP Activation — multi-round adversarial loop (PRI-428)
 export { runAdversarialLoop, DEFAULT_MAX_ROUNDS } from './adversarial-loop.js';
 export type { AdversarialLoopInput, AdversarialLoopResult } from './adversarial-loop.js';
 
 // RuleHost MVP Activation — Artificer L2 Adapter (PRI-424 / PRI-439 Phase 4)
-
-// Pain flood simulation (PRI-208) — pure contract/helpers only; I/O runner lives in pd-cli
-export {
-  computeFloodStatus, computeFloodTotals, formatContextBudgetSummary, recommendFloodNextIssue,
-  boundedFloodEvidence, maxEvidencePreviewLength, FLOOD_SCENARIO_EXPECTATIONS,
-  computeMaxAllowedTasks,
-} from './pain-flood-simulation.js';
-export type { PainFloodSimulationSummary, PainFloodStage, PainFloodScenarioName, PainFloodSimulationOptions, PainFloodScenarioExpectation } from './pain-flood-simulation.js';
 
 // Internalization contracts (PRI-42)
 export type {
