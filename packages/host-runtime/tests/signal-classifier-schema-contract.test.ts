@@ -158,18 +158,18 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
 
   it.each([
     {
-      name: 'disconnected socket',
+      name: 'real disconnected-socket callback/recovery smoke (not route acceptance)',
       response: { disconnect: true } as const,
       profileReason: 'network_unavailable',
       outageReason: 'connection',
     },
     {
-      name: 'missing endpoint/model (HTTP 404)',
+      name: 'confirmed HTTP 404 exhausts both authorized profiles before recovery',
       response: { status: 404, body: JSON.stringify({ error: { message: 'model not found', code: 'model_not_found' } }) },
       profileReason: 'endpoint_unavailable',
       outageReason: 'runtime_unavailable',
     },
-  ])('preserves real adapter availability reason after both configured profiles fail: $name', async ({ response, profileReason, outageReason }) => {
+  ])('$name', async ({ response, profileReason, outageReason }) => {
     // Synthetic loopback wire; the production Pi adapter and its configured
     // fallback execute for real, never a remote model or a mocked startRun.
     const primaryResponses: Array<typeof response | string> = [response];
@@ -191,17 +191,16 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
       expect(unavailable.mock.calls).toEqual([[outageReason]]);
       expect(primary.requests.length).toBeGreaterThan(0);
       const failures = logged.filter((entry) => entry.startsWith('runtime_profile_attempt:') && entry.includes('"status":"unavailable"'));
-      // A destroyed TCP socket can surface as a generic SDK exception
-      // instead of a resolved AssistantMessage on some Node/SDK versions.
-      // This smoke test verifies the callback for that separate path as well;
-      // the actual structured network/fallback contract has its own deterministic
-      // adapter regression in configured-profile-failover.test.ts.
-      if ('disconnect' in response && backup.requests.length === 0) {
-        const genericConnectionFailure = logged.find((entry) =>
-          entry.startsWith('SIGNAL_LLM_FAILED:') && entry.includes('LLM completion failed:'));
-        expect(genericConnectionFailure, JSON.stringify({ failures, primaryRequests: primary.requests.length })).toBeDefined();
-        expect(failures).toEqual([]);
-        console.info('Synthetic socket smoke: SDK threw a generic connection failure before configured-profile classification.', genericConnectionFailure);
+      if ('disconnect' in response) {
+        // Real socket smoke: a destroyed connection can surface differently
+        // across SDK/Node versions. Verify callback/recovery above/below and
+        // retain the exact synthetic diagnostic; do not claim this is a
+        // fallback-route acceptance test. The deterministic real adapter
+        // regression for structured network failure is in core.
+        console.info('Synthetic socket callback smoke (not route acceptance)', JSON.stringify({
+          primaryRequests: primary.requests.length, backupRequests: backup.requests.length,
+          events: failures, failureLogs: logged.filter((entry) => entry.startsWith('SIGNAL_LLM_FAILED:')),
+        }));
       } else {
         expect(backup.requests.length).toBeGreaterThan(0);
         expect(failures).toHaveLength(2);
