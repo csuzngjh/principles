@@ -1,5 +1,47 @@
 # @principles/pd-cli
 
+## 5.4.2
+
+### Patch Changes
+
+- ebec7a1: Settle worker liveness for its own invocation, even when a cycle throws or the supervisor confirms termination. Do not clear a later cycle.
+- b84e238: Give bounded Codex catch-up both checkpoint and live-root opportunities across worker restarts; report verified ingestion failures separately from ordinary lag.
+- 01145e4: Group repeated Codex catch-up warnings from bounded workspace logs and retire alerts only after verified checkpoint advancement.
+- c18f7ec: Bind Companion approval and rule notifications to the workspace and verified Console instance that actually produced them. Keep release monitoring independent of approval reads.
+- fa698d0: Keep idle audit preparation, unique observation reservation, daily budget, transport attempts, verified results, and completion uncertainty distinct. All three hosts use the same bounded selection, dispatch deadline and authoritative read report. No new audit retry loop, model substitution, or permission layer.
+- 95556da: Use the existing profile availability contract for explicit pre-response SDK transport exceptions in the Pi adapter, rather than repeatedly trying output formats on a known unavailable route. Preserve the authorized profile order and existing response, deadline, single-request, and nonavailability guards.
+- d0615be: Restrict stall host-source citations to active (`operational`/`promoted`) observations, enable Windows `codex.cmd` version probing with `windowsHide`, filter first live-block evidence in SQLite without loading full history, and validate custom `PLUGIN_DATA` directories in Codex setup before runtime installation.
+- 496a60e: <!-- coderabbit-ai-generated:v1 -->
+  
+  <!-- coderabbit-ai-generated-section:v1:fbace3bceae75c173af7d386ee04b49f6b6b7f37f1242828de8f3a20558085f2 -->
+  
+  Show Companion notices by default. First live blocks and host restrictions include the rule name and approval time. Workspace evaluation failures show a failure title without an approval time and open the enforcement status panel. Cite a unique native `tool_call:<id>` in diagnosis prompts, keep the host source on stall inbox admissions, keep Codex plugin bindings out of the trusted bundle, and refresh an existing OpenClaw plugin when the workspace schema upgrades.
+  
+  <!-- /coderabbit-ai-generated:v1 -->
+- 5c0e654: Allow all three hosts to prepare source-linked rule review drafts through the ordinary authorized native replay path, without a pilot-only permit or fixed reviewed phrase. Preserve independently verified pilot reviews, exact source and approval checks, and shadow-before-enforcement.
+- f1bcde7: Keep failed diagnosis recovery atomic and explicitly scoped. Preview the full current family, preserve completed stages, reject stale confirmations and unapproved attempt-budget extensions, and report the actual recovered members.
+- Updated dependencies [ebec7a1]
+- Updated dependencies [b84e238]
+- Updated dependencies [828fa0b]
+- Updated dependencies [01145e4]
+- Updated dependencies [5d1218b]
+- Updated dependencies [250b3eb]
+- Updated dependencies [fa698d0]
+- Updated dependencies [95556da]
+- Updated dependencies [d0615be]
+- Updated dependencies [496a60e]
+- Updated dependencies [5c0e654]
+- Updated dependencies [f1bcde7]
+- Updated dependencies [71650ef]
+- Updated dependencies [56d9e0d]
+- Updated dependencies [d74aed9]
+- Updated dependencies [cbbe6d7]
+  - @principles/codex-adapter@0.20.1
+  - @principles/workbuddy-adapter@0.13.4
+  - principles-disciple@8.5.1
+  - @principles/host-runtime@6.10.1
+  - @principles/core@14.9.1
+
 ## 5.4.1
 
 ### Patch Changes

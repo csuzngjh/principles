@@ -1,5 +1,25 @@
 # Changelog
 
+## 14.9.1
+
+### Patch Changes
+
+- 828fa0b: Do not offer recovery for an obsolete owner briefing whose exact approval has already been decided. Recheck that approval in the existing recovery transaction, preserving the original run and leaving still-pending briefings and other failed tasks recoverable.
+- 5d1218b: Consolidate equivalent principle scoring batch accounting, remove unused duplicate intervention schema definitions, and keep independent Owner decisions visible beside pending approvals. Preserve the authoritative recovery, evidence and audit implementations in main.
+- 250b3eb: Bind intent drift assessments to complete delivered sections and current workspace/language/version, and preserve exact rule-assessment task lineage and explicit manual submission.
+- fa698d0: Keep idle audit preparation, unique observation reservation, daily budget, transport attempts, verified results, and completion uncertainty distinct. All three hosts use the same bounded selection, dispatch deadline and authoritative read report. No new audit retry loop, model substitution, or permission layer.
+- 95556da: Use the existing profile availability contract for explicit pre-response SDK transport exceptions in the Pi adapter, rather than repeatedly trying output formats on a known unavailable route. Preserve the authorized profile order and existing response, deadline, single-request, and nonavailability guards.
+- 496a60e: <!-- coderabbit-ai-generated:v1 -->
+  
+  <!-- coderabbit-ai-generated-section:v1:fbace3bceae75c173af7d386ee04b49f6b6b7f37f1242828de8f3a20558085f2 -->
+  
+  Show Companion notices by default. First live blocks and host restrictions include the rule name and approval time. Workspace evaluation failures show a failure title without an approval time and open the enforcement status panel. Cite a unique native `tool_call:<id>` in diagnosis prompts, keep the host source on stall inbox admissions, keep Codex plugin bindings out of the trusted bundle, and refresh an existing OpenClaw plugin when the workspace schema upgrades.
+  
+  <!-- /coderabbit-ai-generated:v1 -->
+- 5c0e654: Allow all three hosts to prepare source-linked rule review drafts through the ordinary authorized native replay path, without a pilot-only permit or fixed reviewed phrase. Preserve independently verified pilot reviews, exact source and approval checks, and shadow-before-enforcement.
+- f1bcde7: Keep failed diagnosis recovery atomic and explicitly scoped. Preview the full current family, preserve completed stages, reject stale confirmations and unapproved attempt-budget extensions, and report the actual recovered members.
+- 71650ef: Keep expired-lease repair and late execution writes tied to the exact run acquisition. Report historical running rows without a verified binding rather than guessing their outcome or relabeling them while a newer run is live.
+
 ## 14.9.0
 
 ### Minor Changes
