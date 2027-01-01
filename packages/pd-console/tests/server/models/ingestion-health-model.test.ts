@@ -58,6 +58,19 @@ function writeFixtureCli(scriptBody: string): string {
 }
 
 describe('IngestionHealthModel (CLI authority passthrough)', () => {
+  it('passes observed audit execution metadata to the real client validator, never the legacy outcome count as effective judgments',async()=>{
+    const idleAudit={readStatus:'ok',recordedOutcomes:32,effectiveJudgmentSessions:0,lastEffectiveJudgmentAt:null,budgetReservations:21,
+      observedAdapterStarts:0,observedTransportAttempts:0,unknownAdapterSessions:32,unknownTransportSessions:32,completionUnconfirmed:0,legacyUnclassified:32,
+      reasons:{llm_failed:15,timeout:6,no_finding:11}};
+    const report=validReport({idleAudit});
+    const result=await new IngestionHealthModel('/synthetic/workspace',writeFixtureCli(`process.stdout.write(JSON.stringify(${JSON.stringify(report)}));`)).collect();
+    expect(result).toMatchObject({status:'ok',snapshot:{idleAudit}});
+    expect(validateIngestionHealth(result)?.idleAudit).toEqual(idleAudit);
+    const bad=validReport({idleAudit:{...idleAudit,observedTransportAttempts:-1}});
+    const degraded=await new IngestionHealthModel('/synthetic/workspace',writeFixtureCli(`process.stdout.write(JSON.stringify(${JSON.stringify(bad)}));`)).collect();
+    expect(validateIngestionHealth(degraded)?.idleAudit).toBeUndefined();
+  });
+
   it('returns the section verbatim on exit 0', async () => {
     const report = validReport();
     const entry = writeFixtureCli(`process.stdout.write(JSON.stringify(${JSON.stringify(report)})); process.exit(0);`);

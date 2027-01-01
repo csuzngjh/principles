@@ -384,7 +384,7 @@ async function exercise(hostKind:Host, mode:'positive'|'revoked'|'forged'|'inval
     }
     const outcome=world.withTrajectory(db=>db.prepare('SELECT outcome FROM idle_audit_outcomes').get());
     const expected={positive:'inbox_candidate',revoked:expect.stringMatching(/^authorization_blocked:/),
-      invalid:'invalid_output',failed:'llm_failed',forged:'inconclusive:uncertain_judgments',ambiguous:'inconclusive:missing_injection_event'};
+      invalid:'invalid_output',failed:'adapter_failed',forged:'inconclusive:uncertain_judgments',ambiguous:'inconclusive:missing_injection_event'};
     expect(outcome,JSON.stringify(report)).toMatchObject({outcome:expected[mode]});
     if (mode==='forged') {
       expect(world.withTrajectory(db=>db.prepare('SELECT principle_id, verdict, reason_code FROM idle_audit_principle_verdicts').all()))

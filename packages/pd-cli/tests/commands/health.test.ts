@@ -80,6 +80,9 @@ vi.mock('@principles/host-runtime', () => ({
   resolveWorkspaceHostToolSemantics: mockResolveWorkspaceHostToolSemantics,
   createEvaluatorRuntimeContext: mockCreateEvaluatorRuntimeContext,
   readDegradedEnforcement: mockReadDegradedEnforcement,
+  summarizeIdleTurnAuditEffectiveness:()=>({execution:{readStatus:'ok',recordedOutcomes:32,effectiveJudgmentSessions:0,lastEffectiveJudgmentAt:null,budgetReservations:21,
+    observedAdapterStarts:0,observedTransportAttempts:0,unknownAdapterSessions:32,unknownTransportSessions:32,completionUnconfirmed:0,legacyUnclassified:32,
+    reasons:{llm_failed:15,timeout:6,no_finding:11}}}),
 }));
 
 vi.mock('fs', () => ({
@@ -227,6 +230,7 @@ describe('handleHealth', () => {
 
       expect(consoleLogSpy).toHaveBeenCalled();
       const jsonOutput = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+      expect(jsonOutput.idleAudit).toMatchObject({recordedOutcomes:32,effectiveJudgmentSessions:0,unknownTransportSessions:32,lastEffectiveJudgmentAt:null});
       expect(jsonOutput.generatedAt).toBeDefined();
       expect(jsonOutput.workspace).toBe(path.resolve(WS));
       expect(jsonOutput.ledger.totalPrinciples).toBe(5);

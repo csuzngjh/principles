@@ -29,6 +29,7 @@
  * binding revision it was prepared against (`X-PD-Binding-Revision`);
  * a target that moved since is refused before any mutation.
  */
+import { ruleAttentionWorkspaceKey } from './models/rule-attention-workspace-key.js';
 import path from 'node:path';
 import type { IncomingMessage } from 'http';
 import {
@@ -45,6 +46,7 @@ export type ConsoleTargetCatalogStatus = 'pending' | 'ready' | 'stale' | 'unavai
 
 export interface ConsoleTarget {
   readonly workspaceRef: string;
+  readonly ruleWorkspaceKey?: string;
   readonly bindingRevision: string;
   readonly hostKinds: readonly string[];
   /** Directory name for display; the full path is never part of the public shape. */
@@ -229,6 +231,7 @@ export function isTargetDispatchable(routePath: string): boolean {
 export function toPublicTarget(target: ServedTarget): ConsoleTarget {
   return {
     workspaceRef: target.workspaceRef,
+    ...(target.readable && !target.conflict ? { ruleWorkspaceKey: ruleAttentionWorkspaceKey(target.canonicalDir) } : {}),
     bindingRevision: target.bindingRevision,
     hostKinds: target.hostKinds,
     name: target.name,

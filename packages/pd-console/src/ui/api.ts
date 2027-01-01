@@ -1047,6 +1047,8 @@ async function rollbackIntentVersion(
 }
 
 async function escalateIntentToRulehost(payload: {
+  mode: 'manual' | 'audit';
+  expectedContentHash: string;
   sectionKey: 'nonNegotiables' | 'stopEscalation';
   lang: 'zh-CN' | 'en';
   excerpt: string;

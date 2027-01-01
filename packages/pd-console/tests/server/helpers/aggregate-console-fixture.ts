@@ -120,9 +120,9 @@ export interface AggregateConsoleFixture {
  * `withLedgers` gives each bound workspace a real initialized state.db; without it a workspace has no
  * ledger (bound, never initialized), which is itself a state under test.
  */
-export async function createAggregateFixture(options: { scopeMode?: 'single' | 'aggregate'; withCatalog?: boolean; withLedgers?: boolean; withThird?: boolean } = { scopeMode: 'aggregate' }): Promise<AggregateConsoleFixture> {
+export async function createAggregateFixture(options: { scopeMode?: 'single' | 'aggregate'; withCatalog?: boolean; withLedgers?: boolean; withThird?: boolean; alpha?: string } = { scopeMode: 'aggregate' }): Promise<AggregateConsoleFixture> {
   const primary = makeConsoleWorkspace('primary');
-  const alpha = makeConsoleWorkspace('alpha');
+  const alpha = options.alpha ?? makeConsoleWorkspace('alpha');
   const beta = makeConsoleWorkspace('beta');
   const gamma = options.withThird === true ? makeConsoleWorkspace('gamma') : null;
   const ledgerDirs = [alpha, beta, ...(gamma !== null ? [gamma] : [])];

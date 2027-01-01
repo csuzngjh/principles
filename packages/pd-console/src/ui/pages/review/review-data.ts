@@ -23,12 +23,13 @@ import type { ItemSource, MergedSource } from '../../utils/console-target.js';
 import { readScopeOf, getConsoleTargetState } from '../../utils/console-target-store.js';
 import {
   validateApprovalsGrouped,
+  validateIntentSummary,
   validateGovernanceExperienceSnapshot,
   validateOwnerDecisionsData,
 } from '../../utils/validators.js';
 import type { ApprovalsGroupedData, OwnerDecisionsData } from '../../utils/validators.js';
 import { request } from '../../api-client.js';
-import { readScoped, type WorkspaceAnswer } from '../../utils/scope-read.js';
+import { readScoped, readTargets, type WorkspaceAnswer } from '../../utils/scope-read.js';
 import { sourceFailureText } from '../../components/scope/read-scope-notice.js';
 import { describeApiError } from '../../utils/technical-detail.js';
 import { buildReviewItems, type ReviewItem } from './review-items.js';
@@ -53,7 +54,7 @@ export interface ReviewLoadResult {
   /** Non-null when decisions must stay disabled, with the reason to show. In the all-hosts scope the lock is one workspace's own: `readReviewLock`. */
   lockedReason: string | null;
   /** SPEC-PD-INTENT-ACTIVATION-V2-001 §5.3.2: fail-open drift-to-RuleHost candidates. */
-  rulehostEscalationCandidates?: RulehostEscalationCandidateData[];
+  rulehostEscalationCandidates?: (RulehostEscalationCandidateData & { source: ItemSource | null; lang: 'zh-CN' | 'en' })[];
   generatedAt: Date;
 }
 
@@ -85,7 +86,9 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
   const [decisionsRead, approvalsRead, intentSummaryRead] = await Promise.all([
     readScoped<OwnerDecisionsData>('/api/governance/owner-decisions', validateOwnerDecisionsData, { one: fetchOwnerDecisions }),
     readScoped<ApprovalsGroupedData>('/api/approvals/grouped', validateApprovalsGrouped, { one: fetchApprovalsGrouped }),
-    fetchIntentSummary().catch(() => null),
+    Promise.all((['zh-CN','en'] as const).map(async lang => ({lang, reads: await readTargets(
+      '/api/intent?lang='+lang, validateIntentSummary, {one:()=>fetchIntentSummary(lang),across:true},
+    )}))),
   ]);
 
   const unavailable: string[] = [];
@@ -99,6 +102,11 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
   for (const failed of decisionsRead.failed) note('decisions', sourceFailureText(failed, t));
   for (const failed of approvalsRead.failed) note('approvals', sourceFailureText(failed, t));
 
+  for (const group of intentSummaryRead) for (const read of group.reads) {
+    if (read.status !== 'ok' || (read.data?.ok === false && read.data.reason !== 'not_found') || read.data?.telemetry?.auditStatus === 'degraded') {
+      unavailable.push((read.target?.name ?? '') + ' / Intent ('+group.lang+'): '+(read.error ?? read.data?.reason ?? (read.data?.telemetry?.auditStatus === 'degraded' ? 'audit evidence unavailable' : read.status)));
+    }
+  }
   const decisionsFailedWhole = decisionsRead.failure !== null;
   const approvalsFailedWhole = approvalsRead.failure !== null;
 
@@ -161,9 +169,14 @@ export async function loadReviewData(options: { t: Translate }): Promise<ReviewL
     statusNotices,
     fatal: bothFailed ? ownerMessage(decisionsRead.failure?.message ?? '') : null,
     lockedReason,
-    rulehostEscalationCandidates: intentSummaryRead?.success
-      ? (intentSummaryRead.data.rulehostEscalationCandidates ?? [])
-      : [],
+    rulehostEscalationCandidates: intentSummaryRead.flatMap(group => group.reads.flatMap(read =>
+      read.status === 'ok' && read.data?.ok
+        ? (read.data.rulehostEscalationCandidates ?? []).map(candidate=>({
+          ...candidate,lang:group.lang, source: read.target === null ? null : {
+            workspaceRef:read.target.workspaceRef,bindingRevision:read.target.bindingRevision,
+            workspaceName:read.target.name,workspaceHostKinds:read.target.hostKinds,
+          },
+        })) : [])) ,
     generatedAt: new Date(),
   };
 }
