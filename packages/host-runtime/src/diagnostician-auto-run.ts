@@ -58,6 +58,7 @@ export interface RunPendingDiagnosticianOptions {
   readonly workspaceDir: string;
   readonly owner?: string;
   readonly limit?: number;
+  readonly hostKind?: 'openclaw' | 'codex' | 'workbuddy';
   readonly now?: string;
   /**
    * Precondition 1. Defaults to `true`: the only production caller IS the
@@ -130,6 +131,7 @@ export async function runPendingDiagnosticianOnce(
       handle.stateManager,
       options.limit ?? DEFAULT_CANDIDATE_LIMIT,
       now,
+      options.hostKind,
     );
     if (candidate === null) {
       return { served: false, reason: 'no_candidate' };

@@ -58,12 +58,16 @@ export function computeTrustedPrincipleDigest(entry: {
   status: string;
   version: number;
   text: string;
+  triggerPattern?: string;
+  action?: string;
 }): string {
   const canonical = JSON.stringify({
     id: entry.principleId,
     version: entry.version,
     status: entry.status,
     text: entry.text,
+    ...(entry.triggerPattern !== undefined ? { triggerPattern: entry.triggerPattern } : {}),
+    ...(entry.action !== undefined ? { action: entry.action } : {}),
   });
   return createHash('sha256').update(canonical).digest('hex');
 }

@@ -549,6 +549,7 @@ export type PromoteAdmittedEvidenceResult =
  */
 export function promoteAdmittedGovernanceEvidence(input: {
   workspaceDir: string;
+  hostKind?: 'codex' | 'workbuddy';
   rolloutIdentity: string;
   triggerLogicalKey: string;
   canonicalPainId: string;
@@ -556,7 +557,7 @@ export function promoteAdmittedGovernanceEvidence(input: {
 }): PromoteAdmittedEvidenceResult {
   const result = promoteGovernanceEvidence({
     workspaceDir: input.workspaceDir,
-    hostKind: 'codex',
+    hostKind: input.hostKind ?? 'codex',
     rolloutIdentity: input.rolloutIdentity,
     triggerLogicalKey: input.triggerLogicalKey,
     painRef: input.canonicalPainId,
@@ -659,6 +660,8 @@ export interface ReconcileGovernanceContinuationInput {
    * overridden by a stale `true`.
    */
   readonly conversationIngestionEnabled?: boolean;
+  /** Independent WorkBuddy conversation-ingestion consent flag (never borrows Codex consent). */
+  readonly workbuddyConversationIngestionEnabled?: boolean;
   /** Bounded work per pass (default 50 admitted pains). */
   readonly limit?: number;
   readonly databaseFactory?: ObservationDatabaseFactory;
@@ -703,6 +706,9 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
     : input.conversationIngestionEnabled === true;
   const codexLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'codex' });
   const codexConsent = codexFlagConsent && codexLedgerConsent.status === 'authorized';
+  const workbuddyFlagConsent = input.workbuddyConversationIngestionEnabled === true;
+  const workbuddyLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'workbuddy' });
+  const workbuddyConsent = workbuddyFlagConsent && workbuddyLedgerConsent.status === 'authorized';
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
   if (!('db' in opened)) {
     return { ok: false, reason: opened.reason, nextAction: opened.nextAction, tasksEnsured: 0, linksRepaired: 0, pendingTails: 0, completedTails: 0, staleTails: 0, degradations: [opened.reason] };
@@ -742,8 +748,11 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
     // not retry pending tails, so pending-tail markers do not block later
     // markers. Stale tails are NOT auto-recoverable (substrate refuses to
     // re-arm them): they are counted separately below and reported.
-    const promotionRecoveryClause = codexConsent
-      ? `OR (a.host_kind = 'codex'
+    const promotionHosts: string[] = [];
+    if (codexConsent) promotionHosts.push("'codex'");
+    if (workbuddyConsent) promotionHosts.push("'workbuddy'");
+    const promotionRecoveryClause = promotionHosts.length > 0
+      ? `OR (a.host_kind IN (${promotionHosts.join(', ')})
               AND NOT EXISTS (SELECT 1 FROM governance_observations o
                   WHERE o.promotion_ref = a.canonical_pain_id))`
       : '';
@@ -763,7 +772,9 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
       // the task-ensure seam ONLY: there is no promotion substrate to recover,
       // and routing them through ensureGovernanceContinuation would report a
       // permanent rollout_not_found degradation despite a healthy task link.
-      if (rowField(row, 'host_kind') !== 'codex') {
+      const markerHost = rowField(row, 'host_kind');
+      const canPromoteHost = markerHost === 'codex' || (markerHost === 'workbuddy' && workbuddyConsent);
+      if (!canPromoteHost) {
         const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId });
         if (ensured.ok) {
           if (ensured.created) tasksEnsured += 1;

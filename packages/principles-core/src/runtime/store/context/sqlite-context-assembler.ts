@@ -9,6 +9,7 @@
  * Validates output with TypeBox Value.Check() before returning.
  */
 import { resolvePersistedBehaviorTarget } from '../../behavior-target-provenance.js';
+import { isGovernanceSourceRef } from '../../source-material-authorization.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { Value } from '@sinclair/typebox/value';
 import type { TaskStore } from '../task/task-store.js';
@@ -438,6 +439,15 @@ export class SqliteContextAssembler implements ContextAssembler {
         conversationEntries = trajectoryResult.entries;
         conversationUserTurnIndices = trajectoryResult.userTurnIndices;
         usedTrajectoryFallback = true;
+        if (trajectoryResult.governedHostSourceRef !== undefined) {
+          const existingEvidence = Array.isArray(diagnosisTarget.evidence) ? diagnosisTarget.evidence : [];
+          if (!existingEvidence.some((e) => e.sourceRef === trajectoryResult.governedHostSourceRef)) {
+            diagnosisTarget.evidence = [
+              ...existingEvidence,
+              { sourceRef: trajectoryResult.governedHostSourceRef, note: 'verified_openclaw_correction_anchor' },
+            ];
+          }
+        }
         // Remove the "No conversation history" note since we now have entries
         const noHistIdx = ambiguityNotes.findIndex((n) => n.includes('No conversation history'));
         if (noHistIdx !== -1) {
@@ -1008,7 +1018,12 @@ export class SqliteContextAssembler implements ContextAssembler {
         readonly maxTurnIndex?: number;
       };
     },
-  ): { entries: HistoryQueryEntry[]; userTurnIndices: (number | undefined)[]; appliedTriggerBoundaryAnchor?: DiagnosticianContextPayload['triggerBoundaryAnchor'] } {
+  ): {
+    entries: HistoryQueryEntry[];
+    userTurnIndices: (number | undefined)[];
+    appliedTriggerBoundaryAnchor?: DiagnosticianContextPayload['triggerBoundaryAnchor'];
+    governedHostSourceRef?: string;
+  } {
     const { targetTurnId } = target ?? {};
     const reader = this.trajectoryTurnReader;
     // Caller guarantees reader is defined; guard for type safety
@@ -1086,10 +1101,57 @@ export class SqliteContextAssembler implements ContextAssembler {
           earlier.push({ role: 'assistant', ts: row.createdAt, text: sanitizeString(row.sanitizedText) });
       }
       earlier.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
+      // SPEC-PD-EVIDENCE-RECOVERY-001 FR-01.2 / FR-01.4 / FR-01.5:
+      // Insert verified native tool calls belonging strictly to the cited
+      // assistant turn immediately BEFORE the final assistant reply so
+      // DiagRootCauseRunner's `conversationWindow.at(-1)` invariant stays intact.
+      const toolEntries: HistoryQueryEntry[] = [];
+      if (rows?.turnToolCalls && rows.turnToolCalls.length > 0) {
+        for (const call of rows.turnToolCalls) {
+          if (!call.uniqueIdentity) {
+            ambiguityNotes.push(`turn_tool_call_excluded:${call.id}:${call.excludedReason ?? 'not_unique'}`);
+            continue;
+          }
+          const summaryParts = [call.toolName];
+          if (call.outcome) summaryParts.push(`outcome=${call.outcome}`);
+          if (call.errorMessage) summaryParts.push(`error=${sanitizeString(call.errorMessage)}`);
+          if (call.paramsSummary) summaryParts.push(`params=${sanitizeString(call.paramsSummary)}`);
+          toolEntries.push({
+            role: 'tool',
+            ts: call.createdAt,
+            text: summaryParts.join(' '),
+            toolCallRowId: call.id,
+          });
+        }
+      }
+      if (rows?.toolCallsTruncated) {
+        ambiguityNotes.push(`turn_tool_calls_truncated:showing=${rows.totalTurnToolCalls ?? toolEntries.length}`);
+      }
+      if (rows?.sourceProvenanceReason === 'source_provenance_unavailable') {
+        ambiguityNotes.push('source_provenance_unavailable:openclaw_source_consent_not_authorized');
+      }
       const maxEntries = DEFAULT_PROMPT_BUILDER_LIMITS.maxConversationEntries;
-      const entries = maxEntries > 1 ? earlier.slice(1 - maxEntries) : [];
+      const budgetForEarlier = Math.max(0, maxEntries - 1 - toolEntries.length);
+      const entries = budgetForEarlier > 0 ? earlier.slice(-budgetForEarlier) : [];
+      // If tool calls alone exceed the remaining window, keep tail and warn so
+      // downstream never infers uniqueness from a truncated subset.
+      const toolBudget = Math.max(0, maxEntries - 1);
+      if (toolEntries.length > toolBudget) {
+        ambiguityNotes.push(`turn_tool_calls_truncated_for_budget:kept=${toolBudget};total=${toolEntries.length}`);
+        entries.push(...toolEntries.slice(-toolBudget));
+      } else {
+        entries.push(...toolEntries);
+      }
       entries.push({ role: 'assistant', ts: reply.createdAt, text: sanitizeString(reply.sanitizedText) });
-      return { entries, userTurnIndices: [] };
+      const governedHostSourceRef = rows?.governedHostSourceRef !== undefined
+        && isGovernanceSourceRef(rows.governedHostSourceRef)
+        ? rows.governedHostSourceRef
+        : undefined;
+      return {
+        entries,
+        userTurnIndices: [],
+        ...(governedHostSourceRef !== undefined ? { governedHostSourceRef } : {}),
+      };
     }
     const anchor = target?.triggerBoundaryAnchor;
     const anchorMatchesSession = anchor !== undefined

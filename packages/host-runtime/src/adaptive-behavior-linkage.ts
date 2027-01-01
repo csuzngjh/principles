@@ -1065,7 +1065,7 @@ function buildInvocation(input: {
   if (sessionRows?.correctionsTruncated) addUnknown('corrections', 'session_rows_truncated');
   if (sessionRows?.outcomesTruncated) addUnknown('outcomes', 'session_rows_truncated');
   if (sessionRows?.weakTruncated) addUnknown('weak_candidates', 'session_rows_truncated');
-  if (sessionRows?.queryFailed) addUnknown('trajectory', 'trajectory_row_limit_reached');
+  if (sessionRows?.queryFailed) addUnknown('trajectory', 'trajectory_query_failed');
   if (trajectory.status === 'unavailable') {
     addUnknown('trajectory', trajectory.reasons.includes('trajectory_schema_incomplete')
       ? 'trajectory_schema_incomplete'

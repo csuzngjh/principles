@@ -1410,7 +1410,22 @@ export class PainSignalBridge {
               }
               const identityOptional = identity.status !== 'resolved'
                 && identity.reason === 'missing'
-                && rawKind !== 'principle';
+                && rawKind === 'rule';
+              // SPEC-PD-EVIDENCE-RECOVERY-001 FR-03: prompt candidates without a
+              // formal Ledger principle identity must NOT be silently marked
+              // consumed/complete and seeded into a doomed rollout refusal.
+              if (identity.status !== 'resolved' && identity.reason === 'missing' && rawKind === 'prompt') {
+                await this.stateManager.updateAdmissionProcessing(candidate.candidateId, {
+                  state: 'waiting_for_evidence',
+                  attempts: processing?.attempts ?? 0,
+                  blockedReason: 'prompt_target_principle_missing',
+                });
+                seedRefusedByCandidate.set(candidate.candidateId, {
+                  reason: 'candidate_seed_authority_unavailable',
+                  nextAction: 'Retained as waiting text advice (prompt_target_principle_missing) until a formal target principle is recorded in the Ledger; no Dreamer/Scribe/Rollout task was seeded.',
+                });
+                return;
+              }
               if (identity.status !== 'resolved' && !identityOptional) {
                 const nextAction = `Ledger identity is ${identity.reason}; inspect and repair the Principle Ledger or candidate binding before seeding. No Dreamer task was created.`;
                 seedRefusedByCandidate.set(candidate.candidateId, {

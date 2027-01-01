@@ -101,7 +101,14 @@ export function recognizeCodeModeWriteCalls(code: unknown): Recognition {
       allowReturnOutsideFunction: true,
     });
   } catch {
-    return { status: 'incomplete', writes: [], reason: 'parse_failed' };
+    try {
+      program = parse(code, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+      });
+    } catch {
+      return { status: 'incomplete', writes: [], reason: 'parse_failed' };
+    }
   }
   const writes: RecognizedWrite[] = [];
   visit(program, writes);

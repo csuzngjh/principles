@@ -315,16 +315,7 @@ export function projectWorkspaceEvidenceDisposition(
         ...(input.maxItems !== undefined ? { maxItems: input.maxItems } : {}),
         ...(input.includeRecoveryPreview !== undefined ? { includeRecoveryPreview: input.includeRecoveryPreview } : {}),
         sourceMaterialAuthorization,
-        assessSourceRuleFact: (fact) => {
-          const quality = sourceRuleEvidence.draftQuality(fact);
-          if (quality !== null) return { ok: true, quality };
-          const scope = sourceRuleEvidence.readCurrentForwardScopeGeneration?.('openclaw') ?? null;
-          const grant = inspectForwardObservationAuthorization(input.workspaceDir, 'openclaw');
-          if (grant.ok && grant.mode === 'real_pilot' && grant.purpose !== FORWARD_QUALITY_PURPOSE && scope === null) {
-            return { ok: false, reason: 'scope_conflict' };
-          }
-          return { ok: false, reason: 'native_scope_missing' };
-        },
+        assessSourceRuleFact: (fact) => sourceRuleEvidence.assessDraftQuality(fact),
       });
     } finally {
       connection.close();

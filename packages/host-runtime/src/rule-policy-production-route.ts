@@ -143,6 +143,17 @@ export function assessRulePolicyProductionRoute(input: {
         );
         if (candidateAction.recoveryControl === 'mode_declare' || candidateAction.recoveryControl === 'mode_waive') {
           routedAction = candidateAction;
+        } else if (routedAction.commandClasses === undefined && candidateAction.commandClasses !== undefined) {
+          // SPEC-PD-EVIDENCE-RECOVERY-001 FR-05: propagate parsed command facts
+          // for single literal Code Mode exec({ command }) without granting
+          // recoveryControl outside trustedPdBinaries.
+          routedAction = {
+            ...routedAction,
+            commandClasses: candidateAction.commandClasses,
+            ...(routedAction.normalizedPath === null && candidateAction.normalizedPath !== null
+              ? { normalizedPath: candidateAction.normalizedPath }
+              : {}),
+          };
         }
       }
     }

@@ -375,6 +375,10 @@ export function assembleFacts(q: FactQuery): AssembledFacts {
       out['action.commandClasses'] = unknownFact('command_redacted_or_truncated');
     } else if (current.commandClasses !== undefined) {
       out['action.commandClasses'] = current.commandClasses;
+    } else if (current.kind !== 'execute') {
+      // Multi-kind rules referencing action.commandClasses on write/agent calls
+      // are not applicable to that action kind — distinct from host omission.
+      out['action.commandClasses'] = unknownFact('not_applicable_action_kind');
     } else if (!command) {
       out['action.commandClasses'] = unknownFact('host_did_not_provide');
     } else {

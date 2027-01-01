@@ -14,6 +14,8 @@ import {replayNativeDecisionPointFromRows,readPolicyReplayTrajectoryRows,type Po
 import {loadModeStateFact} from './mode-state-facts.js';
 import {currentSourceRuleForwardScope,SOURCE_RULE_QUALITY_POST_CAPTURE_KIND} from './workspace-source-rule-forward-scope.js';
 
+const FORWARD_QUALITY_PURPOSE = 'pd_source_rule_independent_quality';
+
 /** Existing native trajectory reference, not a nearest timestamp guess. */
 export function sourceToolCallForPrivatePolicy(refs:readonly string[]):number|null {
   const match=refs.filter(ref=>/^tool_call:[1-9]\d*$/.test(ref));
@@ -224,21 +226,62 @@ function caseRowId(ref:string):number|null{
   return Number.isSafeInteger(rowId)?rowId:null;
 }
 
+export type SourceRuleQualityBlockReason =
+  | 'native_scope_missing'
+  | 'source_material_unauthorized'
+  | 'scope_conflict'
+  | 'forward_authorization_unavailable'
+  | 'independent_boundary_missing'
+  | 'native_row_missing'
+  | 'storage_busy_or_unreadable';
+
+export type SourceRuleDraftQualityAssessment =
+  | { readonly ok: true; readonly quality: NonNullable<ReturnType<Advance['qualify']>> }
+  | { readonly ok: false; readonly reason: SourceRuleQualityBlockReason; readonly detail?: string };
+
 export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection:SqliteConnection):
-  IndependentNativeRuleEvidenceReader & {draftQuality:(fact:SourceRuleAssociationFact)=>ReturnType<Advance['qualify']>} {
+  IndependentNativeRuleEvidenceReader & {
+    draftQuality:(fact:SourceRuleAssociationFact)=>ReturnType<Advance['qualify']>;
+    assessDraftQuality:(fact:SourceRuleAssociationFact)=>SourceRuleDraftQualityAssessment;
+  } {
   const authorization=createConsentLedgerSourceMaterialAuthorization(workspaceDir);
+  const assessDraftQuality=(fact:SourceRuleAssociationFact):SourceRuleDraftQualityAssessment=>{
+    try{
+      const {nativeSource,reference}=sourceRuleWorkerRuntime.readObservationBoundary(connection,fact,fact);
+      if(!nativeSource)return{ok:false,reason:'native_scope_missing'};
+      if(!authorization.isHostSourceMaterialAuthorized(nativeSource.host).authorized){
+        return{ok:false,reason:'source_material_unauthorized',detail:nativeSource.host};
+      }
+      const {host,toolCallId}=nativeSource;
+      if(currentSourceRuleForwardScope(workspaceDir,host)!==null){
+        return reference===null
+          ?{ok:false,reason:'independent_boundary_missing',detail:host}
+          :{ok:true,quality:'independent'};
+      }
+      const ordinary=inspectForwardObservationAuthorization(workspaceDir,host);
+      if(!ordinary.ok){
+        return{ok:false,reason:'forward_authorization_unavailable',detail:ordinary.reason};
+      }
+      if(ordinary.mode==='real_pilot'&&ordinary.purpose!==FORWARD_QUALITY_PURPOSE){
+        return{ok:false,reason:'scope_conflict',detail:String(ordinary.purpose??'other_real_pilot')};
+      }
+      if(ordinary.mode!=='local_owner_default'){
+        return{ok:false,reason:'forward_authorization_unavailable',detail:ordinary.mode};
+      }
+      if(readUniqueNativeSource(workspaceDir,host,toolCallId)===null){
+        return{ok:false,reason:'native_row_missing',detail:`${host}:${toolCallId}`};
+      }
+      return{ok:true,quality:'standard_replay'};
+    }catch(err){
+      return{ok:false,reason:'storage_busy_or_unreadable',detail:err instanceof Error?err.message:String(err)};
+    }
+  };
   return {
     readCurrentForwardScopeGeneration:host=>currentSourceRuleForwardScope(workspaceDir,host)?.generationDigest??null,
+    assessDraftQuality,
     draftQuality(fact){
-      try{
-        const {nativeSource,reference}=sourceRuleWorkerRuntime.readObservationBoundary(connection,fact,fact);
-        if(!nativeSource||!authorization.isHostSourceMaterialAuthorized(nativeSource.host).authorized)return null;
-        const {host,toolCallId}=nativeSource;
-        if(currentSourceRuleForwardScope(workspaceDir,host)!==null)return reference===null?null:'independent';
-        const ordinary=inspectForwardObservationAuthorization(workspaceDir,host);
-        return ordinary.ok&&ordinary.mode==='local_owner_default'&&readUniqueNativeSource(workspaceDir,host,toolCallId)!==null
-          ?'standard_replay':null;
-      }catch{return null;}
+      const result=assessDraftQuality(fact);
+      return result.ok?result.quality:null;
     },
     readStandardSourceEvidence(input){
       try{

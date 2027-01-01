@@ -856,7 +856,9 @@ async function runCycle(options: OpenClawWorkerCycleOptions, liveness: WorkerCyc
   let diagnostician: PendingDiagnosticianRunResult | undefined;
   let diagnosticianFailed = false;
   try {
-    diagnostician = await runPendingDiagnosticianOnce({ workspaceDir });
+    // Scope OpenClaw worker diagnosis claiming to OpenClaw tasks so it cannot
+    // steal Codex/WorkBuddy diagnostician tasks in a shared workspace (FR-06).
+    diagnostician = await runPendingDiagnosticianOnce({ workspaceDir, hostKind: 'openclaw' });
   } catch (error) {
     diagnosticianFailed = true;
     const message = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);

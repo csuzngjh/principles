@@ -158,6 +158,9 @@ export class EventLog {
 
   recordRuntimeActivationsInjected(data: RuntimePromptActivationsInjectedEventData): void {
     this.record('runtime_v2_prompt_activations_injected', 'injected', data.sessionId, data);
+    // Flush immediately so fast exits/restarts do not drop injection provenance
+    // required by idle-turn audits (SPEC-PD-EVIDENCE-RECOVERY-001 FR-05).
+    this.flushEvents();
   }
 
   /**

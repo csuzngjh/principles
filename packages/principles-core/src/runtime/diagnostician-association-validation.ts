@@ -35,17 +35,23 @@ export function validateDiagnosticianAssociations(output: unknown, context: unkn
   const violated = new Set(output.violatedPrinciples.map((item) => item.principleId));
   const checks: AssociationCheck[] = [];
   for (const item of output.recommendations) {
-    if (item.kind !== 'rule') continue;
+    if (item.kind !== 'rule' && !(item.kind === 'prompt' && item.principleAssociation !== undefined)) continue;
     const { principleAssociation: association } = item;
+    if (!association) continue;
     let reason: string;
     if (association.status === 'unresolved') ({ reason } = association);
     else if (association.evidenceRefs.some((ref) => !evidence.has(ref))) reason = 'evidence_not_in_context';
     else if (association.target.type === 'recommendation_ref') {
       const target = refs.get(association.target.recommendationRef);
       reason = target?.kind === 'principle' ? 'references_valid' : 'recommendation_target_invalid';
+    } else if (!isCanonicalBindingPrincipleId(association.target.principleId)) {
+      reason = 'principle_id_invalid';
+    } else if (!principles.has(association.target.principleId)) {
+      reason = 'principle_not_in_context';
+    } else if (!violated.has(association.target.principleId)) {
+      reason = 'principle_not_in_violated_principles';
     } else {
-      reason = isCanonicalBindingPrincipleId(association.target.principleId) && principles.has(association.target.principleId) && violated.has(association.target.principleId)
-        ? 'references_valid' : 'principle_not_in_context';
+      reason = 'references_valid';
     }
     checks.push({ recommendationRef: item.recommendationRef, status: reason === 'references_valid' ? 'linked' : 'unresolved', reason });
   }
