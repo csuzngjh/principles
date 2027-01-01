@@ -47,7 +47,7 @@ type AdvanceWorkerScope = WorkerScope & {
   readonly now: string;
   readonly ordinaryReady: boolean;
   readonly isCapabilityEnabled: () => boolean;
-  readonly qualify: (fact: SourceRuleAssociationFact) => boolean;
+  readonly qualify: (fact: SourceRuleAssociationFact) => NonNullable<ReturnType<typeof readVerifiedSourcePrivateScribeDesign>>['qualityKind'] | null;
   readonly evidence: IndependentNativeRuleEvidenceReader;
   readonly generate: (work: WorkerScope & {
     readonly scribeTaskId: string; readonly candidateId: string;
@@ -63,6 +63,7 @@ async function advanceWorkerScope(input: AdvanceWorkerScope): Promise<{ readonly
   const positions = sourceRuleWorkerWindow(connection, input.now, {
     codex: input.evidence.readCurrentForwardScopeGeneration?.('codex') ?? null,
     workbuddy: input.evidence.readCurrentForwardScopeGeneration?.('workbuddy') ?? null,
+    openclaw: input.evidence.readCurrentForwardScopeGeneration?.('openclaw') ?? null,
   });
   if (!positions.length || !takeSourceRuleWorkerSlot(connection, input.ordinaryReady)) return null;
   for (const position of positions) {
@@ -77,11 +78,11 @@ async function advanceWorkerScope(input: AdvanceWorkerScope): Promise<{ readonly
       continue; // Unknown/completed historical requests are never resent.
     }
     const draft = readVerifiedSourcePrivateScribeDesign(scope);
-    if (!draft || !input.qualify(draft.fact)) continue;
+    if (!draft || input.qualify(draft.fact) !== draft.qualityKind) continue;
     const existing = readPrivateSourcePolicyDraft(scope);
     if (!existing) {
       const accepted = await input.generate({ ...scope, consentHosts: draft.consentHosts, evidenceRefs: draft.evidenceRefs,
-        isCapabilityEnabled: () => input.isCapabilityEnabled() && input.qualify(draft.fact) });
+        isCapabilityEnabled: () => input.isCapabilityEnabled() && input.qualify(draft.fact) === draft.qualityKind });
       if (!accepted) continue;
     }
     if (input.isCapabilityEnabled()) {

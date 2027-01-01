@@ -3,6 +3,7 @@
  *
  */
 import { useCallback, useEffect, useState } from 'react';
+import { targetAddress } from '../../utils/console-target.js';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
@@ -201,16 +202,16 @@ function TodaySpread({ result, retry, retrying }: {
   }, [calmReceiptVisible]);
   const statusTestId = result.fatal !== null ? 'today-error-state' : 'today-partial';
   const readStatus = partial && (
-    <section data-testid={statusTestId} aria-busy={retrying || undefined}>
+    <section className="today-status-note" data-testid={statusTestId} aria-busy={retrying || undefined}>
       <div role="status">
         {readFailed && (
-          <p className="today-headline">
+          <p className="today-status-line">
             {t(result.fatal !== null ? 'pages.today.error' : 'pages.today.requestFailed')}
           </p>
         )}
-        {result.statusNotices.map(notice => <p className="today-headline" key={notice}>{notice}</p>)}
+        {result.statusNotices.map(notice => <p className="today-status-line" key={notice}>{notice}</p>)}
       </div>
-      {readFailed && <Button type="button" className="mt-4 min-h-11" disabled={retrying} onClick={() => { void retry(); }}>
+      {readFailed && <Button type="button" className="today-retry mt-4 min-h-11" disabled={retrying} onClick={() => { void retry(); }}>
         {t('common.retry')}
       </Button>}
     </section>
@@ -253,188 +254,230 @@ function TodaySpread({ result, retry, retrying }: {
     openItem(first);
   }
 
+  const progressLine = counts && !finishedToday && handledCount > 0 ? (
+    <p className="today-progress" data-testid="today-progress">
+      {[
+        counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
+        counts.rejected > 0 && t('pages.today.finished.rejected', { count: counts.rejected }),
+        counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
+      ].filter(Boolean).join(t('pages.today.finished.separator'))}
+    </p>
+  ) : null;
+
+  // State A's primary action strictly reuses the original branch behaviour:
+  // a fresh day starts the session (writeAndGo) and an existing same-day
+  // session resumes it. The data-testids stay what tests and Owners know.
+  const resumeAction = (
+    <div className="today-actions today-reading-actions" data-testid="today-resume">
+      <Button
+        type="button"
+        size="lg"
+        data-testid="today-continue"
+        disabled={source === undefined}
+        onClick={resume}
+        className="today-begin min-h-11"
+      >
+        {t('pages.judgment.continue')}
+      </Button>
+      <Link to="/activation" className="today-text-link">
+        {t('pages.today.activePrinciples')}
+      </Link>
+      <span className="today-count">{t('pages.today.remaining', { count: resumableIdList.length })}</span>
+    </div>
+  );
+
+  const entryAction = (
+    <div className="today-actions today-reading-actions" data-testid="today-entry">
+      <Button
+        type="button"
+        size="lg"
+        data-testid="today-start"
+        disabled={source === undefined}
+        onClick={() => writeAndGo(orderedRemaining)}
+        className="today-begin min-h-11"
+      >
+        {t('pages.today.readThis')}
+      </Button>
+      <Link to="/activation" className="today-text-link">
+        {t('pages.today.activePrinciples')}
+      </Link>
+      <span className="today-entry-counts">
+        <span className="today-count">
+          {todayRemaining.length > 0
+            ? t('pages.today.count', { count: todayRemaining.length })
+            : t('pages.today.leftoverOnly', { count: leftoverRemaining.length })}
+        </span>
+        {todayRemaining.length > 0 && leftoverRemaining.length > 0 && (
+          <span className="today-leftover">{t('pages.today.earlier', { count: leftoverRemaining.length })}</span>
+        )}
+      </span>
+    </div>
+  );
+
+  const workbenchOnlyBlock = !first && elsewhere && !partial ? (
+    <section data-testid="today-workbench-only" className="today-workbench-only">
+      <h2 className="today-lead-headline">{t('pages.today.workbenchOnlyTitle')}</h2>
+      <p className="today-prose">{t('pages.today.workbenchOnlyBody')}</p>
+      <div className="today-actions">
+        <Link to={fullMaterialsPath()} className="today-primary-link">
+          {t('pages.today.workbenchOnlyAction')}
+        </Link>
+      </div>
+    </section>
+  ) : null;
+
+  const finishedBlock = finishedToday && counts !== null ? (
+    <div className={partial || elsewhere ? 'today-recap' : 'today-recap today-calm'} data-testid={partial || elsewhere ? 'today-session-recap' : 'today-finished'}>
+      {!partial && !elsewhere && <h2 className="today-lead-headline">
+        {t('pages.today.finished.title', { count: counts.approved + counts.rejected + counts.deferred })}
+      </h2>}
+      <p className="today-prose">
+        {[
+          counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
+          counts.rejected > 0 && t('pages.today.finished.rejected', { count: counts.rejected }),
+          counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
+        ].filter(Boolean).join(t('pages.today.finished.separator'))}
+      </p>
+      {!partial && !elsewhere && counts.approved > 0 && (
+        <p className="today-prose today-receipt" data-testid="today-finished-approved-receipt">
+          {t('pages.today.finished.approvedReceipt')}
+        </p>
+      )}
+      <div className="today-actions">
+        {deferredItems.length > 0 && (
+          <Button
+            type="button"
+            onClick={() => setRequested(deferredItems[0])}
+            disabled={!!reopening}
+            aria-busy={!!reopening}
+            className="today-begin min-h-11"
+          >
+            {reopening ? t('pages.today.reading') : t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
+          </Button>
+        )}
+        <Link to="/activation" className="today-text-link">
+          {t('pages.today.activePrinciples')}
+        </Link>
+      </div>
+    </div>
+  ) : null;
+
+  const emptyBlock = queue.ordered.length === 0 && !partial && !elsewhere ? (
+    <div data-testid="today-empty" className="today-calm">
+      <h2 className="today-lead-headline">{t('pages.today.empty')}</h2>
+      <div className="today-actions">
+        <Link to="/activation" className="today-text-link">
+          {t('pages.today.activePrinciples')}
+        </Link>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <PageShell width="wide" className="today-spread">
-      <div className="today-page">
-        <header className="today-masthead">
-          <h1>{t('pages.today.heading')}</h1>
-          <time dateTime={localDateKey(result.generatedAt)}>{result.generatedAt.toLocaleDateString(i18n.language, {
-            month: 'long', day: 'numeric', weekday: 'long',
-          })}</time>
-        </header>
+    <PageShell width="wide" className="today-spread today-folio">
+      <header className="today-masthead">
+        <h1>{t('pages.today.heading')}</h1>
+        <time dateTime={localDateKey(result.generatedAt)}>{result.generatedAt.toLocaleDateString(i18n.language, {
+          month: 'long', day: 'numeric', weekday: 'long',
+        })}</time>
+      </header>
 
-        {/* What could not be read across the scope, before anything counted over it. */}
-        {result.unread !== null && (
-          <div className="mb-4">
-            <ReadScopeNotice
-              failed={result.unread.failed}
-              read={{ ok: result.unread.ok, total: result.unread.total }}
-              onRetry={() => { void retry(); }}
-              catalog={catalog}
-            />
-          </div>
-        )}
+      {/* What could not be read across the scope, before anything counted over it. */}
+      {result.unread !== null && (
+        <div className="today-unread mb-4">
+          <ReadScopeNotice
+            failed={result.unread.failed}
+            read={{ ok: result.unread.ok, total: result.unread.total }}
+            onRetry={() => { void retry(); }}
+            catalog={catalog}
+          />
+        </div>
+      )}
 
-        {first && <TodayReading item={first} source={source} />}
-        {!first && readStatus}
-        {!first && elsewhere && !partial && (
-          <section data-testid="today-workbench-only">
-            <p className="today-headline">{t('pages.today.elsewhere')}</p>
-          </section>
-        )}
+      {readStatus}
 
-        {counts && !finishedToday && handledCount > 0 && (
-          <p className="mt-4 text-caption text-ink-3" data-testid="today-progress">
-            {[
-              counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
-              counts.rejected > 0 && t('pages.today.finished.rejected', { count: counts.rejected }),
-              counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
-            ].filter(Boolean).join(t('pages.today.finished.separator'))}
+      <div className="today-editorial-spread">
+        <div className="today-manuscript">
+          {first ? (
+            <>
+              <TodayReading
+                item={first}
+                source={source}
+                onOpenOriginal={() => openItem(first)}
+                remainingAfter={Math.max(0, orderedRemaining.length - 1)}
+                leftoverBehind={leftoverRemaining.filter(item => item.id !== first.id).length}
+              />
+              {progressLine}
+              {session !== null && resumableIdList.length > 0 ? resumeAction : entryAction}
+            </>
+          ) : (
+            <>
+              {workbenchOnlyBlock}
+              {progressLine}
+              {finishedToday && counts !== null ? finishedBlock
+                : session !== null && resumableIdList.length > 0 ? resumeAction
+                  : queue.ordered.length === 0 ? emptyBlock
+                    : entryAction}
+            </>
+          )}
+        </div>
+        <div className="today-plate-column">
+          {/* Always present, in every scope: the plate and its thought are the day's centre. */}
+          <DailyThoughtCard />
+        </div>
+      </div>
+
+      {/* Correspondence strip: the component itself returns null on a single-workspace scope. */}
+      <HostActivityRail />
+
+      <footer className="today-colophon">
+        {activeGuardCount !== null && activeGuardCount > 0 && calmReceiptVisible && (
+          <p data-testid="today-active-guard-summary">
+            {activeGuardCount === 1
+              ? t('pages.today.activeGuardSummaryOne')
+              : t('pages.today.activeGuardSummary', { count: activeGuardCount })}
           </p>
         )}
-        {finishedToday && counts !== null ? (
-          <div data-testid={partial || elsewhere ? 'today-session-recap' : 'today-finished'}>
-            {!partial && !elsewhere && <p className="today-headline">
-              {t('pages.today.finished.title', { count: counts.approved + counts.rejected + counts.deferred })}
-            </p>}
-            <p className="mt-2 text-body leading-relaxed text-ink-2">
-              {[
-                counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
-                counts.rejected > 0 && t('pages.today.finished.rejected', { count: counts.rejected }),
-                counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
-              ].filter(Boolean).join(t('pages.today.finished.separator'))}
-            </p>
-            {!partial && !elsewhere && counts.approved > 0 && (
-              <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-finished-approved-receipt">
-                {t('pages.today.finished.approvedReceipt')}
-              </p>
-            )}
-            {calmReceiptVisible && activeGuardCount !== null && activeGuardCount > 0 && (
-              <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-active-guard-summary">
-                {activeGuardCount === 1
-                  ? t('pages.today.activeGuardSummaryOne')
-                  : t('pages.today.activeGuardSummary', { count: activeGuardCount })}
-              </p>
-            )}
-            <div className="mt-6 flex flex-wrap items-center gap-5">
-              {deferredItems.length > 0 && (
-                <Button
-                  type="button"
-                  onClick={() => setRequested(deferredItems[0])}
-                  disabled={!!reopening}
-                  aria-busy={!!reopening}
-                  className="min-h-11"
-                >
-                  {reopening ? t('pages.today.reading') : t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
-                </Button>
-              )}
-              <Link to="/activation" className="text-body text-gov underline underline-offset-4">
-                {t('pages.today.activePrinciples')}
-              </Link>
-            </div>
-          </div>
-        ) : session !== null && resumableIdList.length > 0 ? (
-          // Resume requires an actual session created earlier today. With no
-          // stored session the unhandled set is the whole queue, so keying this
-          // branch on the count alone rendered "继续判断" for a first visit while
-          // `resume()` returned early on `session === null` — a button that could
-          // be clicked and did nothing. A fresh day falls through to the start
-          // entry below, which writes the session before navigating.
-          <div className="today-actions" data-testid="today-resume">
-            <p className="today-count">{t('pages.today.remaining', { count: resumableIdList.length })}</p>
-            <Button
-              type="button"
-              size="lg"
-              data-testid="today-continue"
-              disabled={source === undefined}
-              onClick={resume}
-              className="today-begin min-h-11"
-            >
-              {t('pages.judgment.continue')}
-            </Button>
-          </div>
-        ) : queue.ordered.length === 0 ? (partial || elsewhere ? null : (
-          <div data-testid="today-empty">
-            <p className="today-headline">{t('pages.today.empty')}</p>
-            {activeGuardCount !== null && activeGuardCount > 0 && (
-              <p className="mt-3 text-body leading-relaxed text-ink-3" data-testid="today-active-guard-summary">
-                {activeGuardCount === 1
-                  ? t('pages.today.activeGuardSummaryOne')
-                  : t('pages.today.activeGuardSummary', { count: activeGuardCount })}
-              </p>
-            )}
-            <Link to="/activation" className="mt-6 inline-block text-body text-gov underline underline-offset-4">
-              {t('pages.today.activePrinciples')}
-            </Link>
-          </div>
-        )) : (
-          <div className="today-actions" data-testid="today-entry">
-            <p className="today-count">
-              {todayRemaining.length > 0
-                ? t('pages.today.count', { count: todayRemaining.length })
-                : t('pages.today.leftoverOnly', { count: leftoverRemaining.length })}
-            </p>
-            {todayRemaining.length > 0 && leftoverRemaining.length > 0 && (
-              <span className="today-leftover">{t('pages.today.earlier', { count: leftoverRemaining.length })}</span>
-            )}
-            <Button
-              type="button"
-              size="lg"
-              data-testid="today-start"
-              disabled={source === undefined}
-              onClick={() => writeAndGo(orderedRemaining)}
-              className="today-begin min-h-11"
-            >
-              {t('pages.judgment.open')}
-            </Button>
-          </div>
-        )}
-
-        {first && readStatus}
-        <RuleGlance />
+        <div className="today-colophon-rule-glance">
+          <RuleGlance />
+        </div>
         {readFailed && (
-          <details className="mt-6 text-caption text-ink-3" data-testid="today-unavailable-sources">
-            <summary className="cursor-pointer">{t('pages.today.sources.missing')}</summary>
-            <ul className="mt-2 space-y-1">
+          <details className="today-unavailable-sources" data-testid="today-unavailable-sources">
+            <summary>{t('pages.today.sources.missing')}</summary>
+            <ul>
               {result.unavailable.map((reason) => <li key={reason}>{reason}</li>)}
             </ul>
           </details>
         )}
-
         {(result.rulehostEscalationCandidates?.length ?? 0) > 0 && (
-          <section
-            className="mt-6 rounded-[6px] border border-amber/40 bg-amber/5 p-4 space-y-2"
-            data-testid="today-intent-escalation-candidates"
-          >
-            <h2 className="text-body font-semibold text-ink">
-              {t('pages.today.intentEscalation.title')}
-            </h2>
-            <ul className="space-y-2">
+          <section className="today-colophon-intent" data-testid="today-intent-escalation-candidates">
+            <ul className="today-intent-list">
               {result.rulehostEscalationCandidates?.map((candidate) => (
-                <li key={candidate.sectionKey} className="flex flex-wrap items-center justify-between gap-2 text-body text-ink-2">
+                <li key={(candidate.source?.workspaceRef ?? '') + candidate.lang + candidate.sectionKey} className="today-intent-item">
+                  <span className="today-intent-dot" aria-hidden="true" />
                   <span>
                     {t('pages.today.intentEscalation.item', {
                       section: t(`pages.intent.sections.${candidate.sectionKey}`),
                       count: candidate.driftedCount,
                     })}
                   </span>
-                  <Link to="/intent" className="text-caption text-gov underline underline-offset-4">
-                    {t('pages.today.intentEscalation.action')}
-                  </Link>
+                  <a
+                    href={candidate.source ? targetAddress(window.location.pathname, `#/intent?lang=${candidate.lang}`, candidate.source.workspaceRef) : `#/intent?lang=${candidate.lang}`}
+                    className="today-text-link"
+                  >
+                    {candidate.source?.workspaceName ?? ''} {candidate.lang} {t('pages.today.intentEscalation.action')}
+                  </a>
                 </li>
               ))}
             </ul>
           </section>
         )}
-
-        <footer className="today-links">
+        <nav className="today-footer-links">
           <Link to={fullMaterialsPath()}>
             {t('pages.today.workbench')}
           </Link>
-        </footer>
-      </div>
-      {/* On an aggregate instance the right side is each host's latest activity (§3.1.2); a single-workspace instance keeps the daily thought. */}
-      {targetState.scopeMode === 'aggregate' ? <HostActivityRail /> : <DailyThoughtCard />}
+        </nav>
+      </footer>
     </PageShell>
   );
 }

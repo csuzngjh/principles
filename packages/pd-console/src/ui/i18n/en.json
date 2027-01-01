@@ -315,7 +315,8 @@
         "restrictedOthers": "{{count}} more rule(s) cannot act the way you approved.",
         "reviewEnforcement": "Review the enforcement level",
         "viewVerdicts": "See these {{count}} verdict(s)",
-        "unreadableItems": "Some rule activity could not be read and is not counted above."
+        "unreadableItems": "Some rule activity could not be read and is not counted above.",
+        "workspaceUnavailable": "This workspace’s rule status can’t be read right now: {{reason}}"
       },
       "finished": {
         "title": "You reviewed all {{count}} items today.",
@@ -358,10 +359,28 @@
         "effectNone": "no rule activity in the last 7 days",
         "effectPartiallyUnread": "(records of {{count}} other rules are not readable right now)",
         "checking": "Reading…",
+        "attentionStatus": "Needs attention",
         "unavailable": "not readable right now",
         "unavailableReason": "not readable right now: {{reason}}",
-        "notRead": "not read ({{reason}})"
-      }
+        "notRead": "not read ({{reason}})",
+        "sourcesCount": "{{count}} sources",
+        "otherWorkspacesOne": "1 more workspace",
+        "otherWorkspaces": "{{count}} more workspaces",
+        "sourcesCountOne": "1 source"
+      },
+      "proposalLabel": "Suggested principle",
+      "proposalNote": "Once approved, it reminds the agent in similar situations; you can pause or withdraw it anytime.",
+      "remainingAfter": "{{count}} more after this",
+      "remainingLast": "Last one for today",
+      "leftoverBehind": "{{count}} earlier waiting behind",
+      "verifyOriginal": "Check the original",
+      "readThis": "Read this one",
+      "bylineOwner": "Your words in {{host}}",
+      "bylineRecord": "Recorded in {{host}}",
+      "workbenchOnlyTitle": "Some items need checking in the full workbench.",
+      "workbenchOnlyBody": "These items are handled by type in the full workbench; there is nothing to confirm quickly here.",
+      "workbenchOnlyAction": "Open the full workbench",
+      "thoughtHide": "Hide"
     },
     "review": {
       "loading": "Reading this principle…",
@@ -494,6 +513,14 @@
       "viewActivationAction": "View activation status & rollback controls →"
     },
     "ingestionStatus": {
+      "idleAudit": {
+        "title": "Idle review · last 7 days",
+        "judgments": "Evidence-backed judgments {{effective}} · recorded outcomes {{recorded}} (includes failures)",
+        "calls": "Budget reservations {{budget}} · observed adapter starts {{starts}} · observed transport attempts {{wire}} · requests unknown for {{unknown}}",
+        "unconfirmed": "Completion unconfirmed: {{count}}; the same observation will not be automatically resent",
+        "last": "Last effective judgment",
+        "unavailable": "Idle review data is not available. Refresh or check pd health."
+      },
       "datasetTitle": "PD Lab · Forward observations in this workspace",
       "datasetPause": "Pause observations",
       "datasetResume": "Resume observations",

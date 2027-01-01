@@ -21,6 +21,8 @@ import {
   loadHostToolDeclarations,
   resolveWorkspaceHostToolSemantics,
   readDegradedEnforcement,
+  summarizeIdleTurnAuditEffectiveness,
+  type IdleAuditExecutionSummary,
 } from '@principles/host-runtime';
 import type { DegradedEnforcementReading } from '@principles/host-runtime';
 import { handleHealthCodex } from './health-codex.js';
@@ -318,6 +320,7 @@ interface WorkspaceHealth {
    * explicit `not_wired` row until P3 ticket ⑨ wires its live bypass.
    */
   ingestion: IngestionHealthSection;
+  idleAudit: IdleAuditExecutionSummary;
   /**
    * Console install/liveness facts for the resolved PD home. Read-only (health
    * never starts the console); `installed_not_running` is the normal on-demand
@@ -452,6 +455,7 @@ export async function handleHealth(opts: HealthOptions = {}): Promise<void> {
   // Awaited: host adapters lazy-load inside (PRI-1061 host-agnostic startup).
   // The already-resolved PD Home rides along so the ingestion section derives
   // its transcript roots from the SAME single parse — never os.homedir() again.
+  const idleAudit=summarizeIdleTurnAuditEffectiveness({workspaceDir}).execution;
   const ingestion = await assessIngestionHealth({ workspaceDir, homePaths: healthHome.homePaths ?? undefined });
   // Console install/liveness — read-only, home-scoped (not workspace-scoped).
   const consoleSection = await assessConsole(healthHome.homeDir, healthHome.homePaths ?? undefined);
@@ -489,6 +493,7 @@ export async function handleHealth(opts: HealthOptions = {}): Promise<void> {
       lastSuccessfulChain,
       ...(workbuddyHostFacts !== undefined ? { workbuddyHostFacts } : {}),
       ingestion,
+      idleAudit,
       console: consoleSection,
       // Derived last, from the finished report (never a second truth).
       summary: buildHealthSummary({
@@ -564,6 +569,13 @@ export async function handleHealth(opts: HealthOptions = {}): Promise<void> {
     // PRI-1171 ticket ⑦: three-host ingestion health — degraded fields carry
     // their nextAction inline (rc-9), openclaw prints its explicit not_wired row.
     for (const line of formatIngestionHealthLines(health.ingestion)) console.log(line);
+    const audit=health.idleAudit;
+    console.log(`idleAudit.readStatus: ${audit.readStatus}`);
+    if(audit.readStatus==='ok'){
+      console.log(`idleAudit.effectiveJudgmentSessions (7d): ${audit.effectiveJudgmentSessions} / recorded outcomes: ${audit.recordedOutcomes}`);
+      console.log(`idleAudit.budgetReservations: ${audit.budgetReservations}; observed adapter starts: ${audit.observedAdapterStarts} (unknown: ${audit.unknownAdapterSessions}); observed transport attempts: ${audit.observedTransportAttempts} (unknown: ${audit.unknownTransportSessions})`);
+      console.log(`idleAudit.completionUnconfirmed: ${audit.completionUnconfirmed}; lastEffectiveJudgmentAt: ${audit.lastEffectiveJudgmentAt??'unknown'}; reasons: ${JSON.stringify(audit.reasons)}`);
+    }
     console.log(`console.status: ${health.console.status}${health.console.running.url ? ` (${health.console.running.url})` : ''}`);
     if (health.console.reason !== undefined) console.log(`console.reason: ${health.console.reason}`);
     // Derived agent acceptance view — one line per component + overall.

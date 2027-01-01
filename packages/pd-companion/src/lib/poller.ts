@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isDigest, NOTIFIED_IDS_CAP, type RuleAttentionMark } from './state-store.js';
+import { isDigest, NOTIFIED_IDS_CAP } from './state-store.js';
 
 export interface ApprovalsSnapshot {
   pendingCount: number;
@@ -31,22 +31,15 @@ export function parseApprovalsResponse(body: unknown): ApprovalsSnapshot | undef
   if (!isRecord(body) || body.success !== true) return undefined;
   const {data} = body;
   if (!isRecord(data)) return undefined;
-  const {items} = data;
-  if (!Array.isArray(items)) return undefined;
-  const approvalIds: string[] = [];
+  const { items, total, stats } = data;
+  if (!Array.isArray(items) || !isRecord(stats) || total !== items.length || stats.pending !== total) return undefined;
+  const ids = new Set<string>();
   for (const item of items) {
-    if (!isRecord(item)) continue;
-    const {approvalId} = item;
-    if (typeof approvalId === 'string' && approvalId.length > 0) {
-      approvalIds.push(approvalId);
-    }
+    if (!isRecord(item) || item.status !== 'pending' || typeof item.approvalId !== 'string'
+      || !item.approvalId.trim() || ids.has(item.approvalId)) return undefined;
+    ids.add(item.approvalId);
   }
-  const {stats} = data;
-  let pendingCount = approvalIds.length;
-  if (isRecord(stats) && typeof stats.pending === 'number' && Number.isInteger(stats.pending) && stats.pending >= 0) {
-    pendingCount = stats.pending;
-  }
-  return { pendingCount, approvalIds };
+  return { pendingCount: items.length, approvalIds: [...ids] };
 }
 
 export interface PendingDiffInput {
@@ -128,20 +121,4 @@ export function parseRuleAttention(body: unknown, workspaceKey: string) {
   }
   if (attentionKey(JSON.stringify(items)) !== cursor) return undefined;
   return { cursor, current: [...byEvent.values()] };
-}
-
-export function diffRuleAttention(body: unknown, workspaceKey: string, marks: RuleAttentionMark[]) {
-  const snapshot = parseRuleAttention(body, workspaceKey);
-  if (!snapshot) return undefined;
-  const { cursor, current } = snapshot;
-  const previous = marks.find(mark => mark.workspaceKey === workspaceKey);
-  const known = new Set(previous?.eventKeys);
-  const fresh = previous ? current.filter(item => !known.has(item.eventKey)) : [];
-  const next = marks.filter(mark => mark.workspaceKey !== workspaceKey);
-  next.push({ workspaceKey, cursor, eventKeys: current.map(item => item.eventKey) });
-  return {
-    current, fresh,
-    changed: previous?.cursor !== cursor,
-    marks: next.slice(-NOTIFIED_IDS_CAP),
-  };
 }
