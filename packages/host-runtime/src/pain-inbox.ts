@@ -44,7 +44,6 @@ import {
   parsePainIngressV1Payload,
   type RuntimeStateManager,
   type TaskRecord,
-  type IngressEvidenceEntry,
   type PainIngressDecision,
   type PainIngressReport,
   type PainSignalBridgeResult,
@@ -375,10 +374,6 @@ function parseJsonSafe(raw: string | null): Record<string, unknown> | null {
   }
 }
 
-function firstEvidenceEntry(sourceRef: string, note: string): PainIngressReport['evidence'] {
-  return evidenceEntries([sourceRef], note);
-}
-
 function evidenceEntries(sourceRefs: readonly string[], note: string): PainIngressReport['evidence'] {
   const bounded = Array.from(note).slice(0, 500).join('');
   const entries = sourceRefs.map((sourceRef) => ({ kind: 'behavior_trace' as const, sourceRef, note: bounded }));
@@ -387,17 +382,22 @@ function evidenceEntries(sourceRefs: readonly string[], note: string): PainIngre
   return { status: 'available', entries: [first, ...rest] };
 }
 
+function firstEvidenceEntry(sourceRef: string, note: string): PainIngressReport['evidence'] {
+  return evidenceEntries([sourceRef], note);
+}
+
 /**
  * The one host observation a stalled tool call may cite beside `tool_call:<id>`.
  * The stall admission key is not a host source. Zero or several matching
  * observations leave the host source uncited.
  */
-function uniqueStallHostSourceRef(
-  db: Database.Database,
-  hostKind: PainInboxHostKind,
-  rootSessionId: string,
-  toolCallId: number,
-): string | null {
+function uniqueStallHostSourceRef(input: {
+  db: Database.Database;
+  hostKind: PainInboxHostKind;
+  rootSessionId: string;
+  toolCallId: number;
+}): string | null {
+  const { db, hostKind, rootSessionId, toolCallId } = input;
   if (!tableExists(db, 'tool_calls') || !tableExists(db, 'governance_observations')) return null;
   const call: unknown = db.prepare(
     'SELECT tool_use_id, session_id, host_kind FROM tool_calls WHERE id = ? LIMIT 1',
@@ -501,7 +501,9 @@ function evaluateInboxCanonicalAdmission(args: {
         hostTurnId = isRecord(row) && typeof row.turn_id === 'string' ? row.turn_id : null;
         if (hostTurnId !== null) lineageKey = syntheticObservationKey({ hostKind: args.hostKind, rolloutIdentity: args.rolloutIdentity, hostTurnId, suffix: `stall:${latestToolCallId}` });
         evidenceRef = `tool_call:${latestToolCallId}`;
-        stallHostSourceRef = uniqueStallHostSourceRef(args.db, args.hostKind, args.rootSessionId, latestToolCallId);
+        stallHostSourceRef = uniqueStallHostSourceRef({
+          db: args.db, hostKind: args.hostKind, rootSessionId: args.rootSessionId, toolCallId: latestToolCallId,
+        });
       }
     } else if (signalKind === 'idle_audit_deviation') {
       const match = /go:(\d+)$/.exec(args.logicalObservationKey);
