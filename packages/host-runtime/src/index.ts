@@ -655,6 +655,7 @@ export function createProductionHostRuntime(
       }
       const prompt = await buildActivePrinciplePromptContext({
         workspaceDir: event.context.workspaceDir,
+        ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
         ...(roundKey !== undefined ? { roundKey } : {}),
         ...(options.adaptiveGapProvider ? {
           async selectNativeGap(candidates, gapOptions) {

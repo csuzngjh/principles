@@ -13,6 +13,7 @@ import {
   resolvePromptBudget,
   selectPromptDirectivesByTier,
   type ActivatedPrinciple,
+  type GovernanceHostKind,
   type PromptBudgetResolution,
   type PromptSelectionPolicy,
   type TieredSelectionMode,
@@ -183,7 +184,7 @@ export interface AdaptivePackingReport {
   /** Internal return-boundary checks; these snapshots are not delivery evidence. */
   targetSnapshot?: ActivatedPrinciple;
   displacedSnapshot?: ActivatedPrinciple;
-  replacementPermission?: 'listed' | 'openclaw_rotation';
+  replacementPermission?: 'listed' | 'fair_rotation';
   targetBody?: string;
   nativeBaseline?: ActivePrinciplePromptResult;
   deadlineAt?: number;
@@ -570,15 +571,17 @@ export function packSharedDirectives(input: {
 export function adaptiveReplacementPermission(
   config: ReturnType<typeof loadPdConfigForPlugin>,
   selectionPolicy: PromptSelectionPolicy | undefined,
-  activationId: string,
+  target: { activationId: string; hostKind: GovernanceHostKind | undefined },
 ): AdaptivePackingReport['replacementPermission'] {
   if (!config.ok) return undefined;
   const {features, adaptiveActivation} = config.effective.config;
+  const {activationId, hostKind} = target;
   if (!adaptiveActivation) return undefined;
   const list = adaptiveActivation.replaceableActivationIds;
   if (list !== undefined) return list.includes(activationId) ? 'listed' : undefined;
-  return selectionPolicy === 'fair_rotation_v1' && features['host.openclaw.adaptive_activation']?.enabled === true
-    ? 'openclaw_rotation' : undefined;
+  return selectionPolicy === 'fair_rotation_v1' && hostKind !== undefined
+    && features[`host.${hostKind}.adaptive_activation`]?.enabled === true
+    ? 'fair_rotation' : undefined;
 }
 
 export interface AdaptiveGapOptions {
@@ -588,6 +591,8 @@ export interface AdaptiveGapOptions {
 
 export async function buildActivePrinciplePromptContext(input: {
   workspaceDir: string;
+  /** Adapter-supplied host authority, never inferred from a model or transcript. */
+  hostKind?: GovernanceHostKind;
   /**
    * PRI-904 fair-rotation round key (derive via roundKeyFromRunIdentity from
    * the host run/turn id). Absent → legacy FIFO prefix policy (rollback /
@@ -1106,14 +1111,14 @@ export async function buildActivePrinciplePromptContext(input: {
     const nativeChars = nativePacking.additionalContext.length || sharedDirectiveBaseChars(renderOptions);
     const remaining = budgetChars - nativeChars;
     const config = loadPdConfigForPlugin(input.workspaceDir);
-    const permissionFor = (p: ActivatedPrinciple) => adaptiveReplacementPermission(config, selectionPolicy, p.activationId);
+    const permissionFor = (p: ActivatedPrinciple) => adaptiveReplacementPermission(config, selectionPolicy, {activationId: p.activationId, hostKind: input.hostKind});
     // Prefer the last authorized ordinary Native directive that can cover
     // the shortfall. Each question scores one concrete plan, never a free-form removal.
     const replaceable = nativePacking.included.slice().reverse()
       .filter((p) => {
         const permission = permissionFor(p);
         return !input.additiveOnly && p.authority === 'owner'
-          && (permission === 'listed' || (permission === 'openclaw_rotation' && lowRiskArtifactIds?.has(p.artifactId)))
+          && (permission === 'listed' || (permission === 'fair_rotation' && lowRiskArtifactIds?.has(p.artifactId)))
           && !ss?.alwaysOnPrincipleIds?.has(p.principleId)
           && p.artifactContentSha256 && Array.isArray(mandatoryIds) && !mandatoryIds.includes(p.principleId)
           && principles.filter((candidate) => candidate.principleId === p.principleId).length === 1;
@@ -1281,7 +1286,7 @@ export async function buildActivePrinciplePromptContext(input: {
   const [stillValid, outgoingOutcome] = await Promise.all([
     revalidateAdaptivePrinciple(input.workspaceDir, authorizedTarget, signal),
     outgoing ? revalidateAdaptivePrinciple(input.workspaceDir, {
-      ...outgoing, requireLowRisk: replacementPermission === 'openclaw_rotation',
+      ...outgoing, requireLowRisk: replacementPermission === 'fair_rotation',
     }, signal) : Promise.resolve('valid' as const),
   ]);
   if (gapPriority && (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt))) {
@@ -1294,7 +1299,7 @@ export async function buildActivePrinciplePromptContext(input: {
   if (outgoingOutcome !== 'valid') return withoutTarget('replacement_changed');
   if (outgoing) {
     const config = loadPdConfigForPlugin(input.workspaceDir);
-    if (!replacementPermission || adaptiveReplacementPermission(config, selectionPolicy, outgoing.activationId) !== replacementPermission) {
+    if (!replacementPermission || adaptiveReplacementPermission(config, selectionPolicy, {activationId: outgoing.activationId, hostKind: input.hostKind}) !== replacementPermission) {
       return withoutTarget('replacement_permission_changed');
     }
     if (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) return withoutTarget('deadline');
