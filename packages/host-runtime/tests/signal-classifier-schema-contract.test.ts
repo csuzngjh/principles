@@ -172,34 +172,43 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
   ])('preserves real adapter availability reason after both configured profiles fail: $name', async ({ response, profileReason, outageReason }) => {
     // Synthetic loopback wire; the production Pi adapter and its configured
     // fallback execute for real, never a remote model or a mocked startRun.
-    const fake = await startFakeOpenAi([response, response, CORRECTION_PAYLOAD]);
+    const primaryResponses: Array<typeof response | string> = [response];
+    const primary = await startFakeOpenAi(primaryResponses);
+    const backup = await startFakeOpenAi([response]);
     const logged: string[] = [];
     const unavailable = vi.fn();
     try {
       const classifier = createSignalLlmClassifier({
         runtimeProfileId: 'primary',
         provider: 'pd-test-provider', model: MODEL, apiKeyEnv: API_KEY_ENV,
-        timeoutMs: 5_000, baseUrl: fake.baseUrl,
+        timeoutMs: 5_000, baseUrl: primary.baseUrl,
         fallbackProfiles: [{
           runtimeProfileId: 'backup', provider: 'pd-test-provider', model: MODEL,
-          apiKeyEnv: API_KEY_ENV, baseUrl: fake.baseUrl,
+          apiKeyEnv: API_KEY_ENV, baseUrl: backup.baseUrl,
         }],
       }, workspaceDir, { log: (event, detail) => logged.push(`${event}:${detail}`) });
       expect(await classifier('这是错的，不要自作主张', { onUnavailable: unavailable })).toBeNull();
       expect(unavailable.mock.calls).toEqual([[outageReason]]);
-      expect(fake.requests).toHaveLength(2);
+      expect(primary.requests.length).toBeGreaterThan(0);
+      expect(backup.requests.length).toBeGreaterThan(0);
       const failures = logged.filter((entry) => entry.startsWith('runtime_profile_attempt:') && entry.includes('"status":"unavailable"'));
       expect(failures).toHaveLength(2);
       expect(failures.every((entry) => entry.includes(`"reason":"${profileReason}"`))).toBe(true);
       expect(failures[0]).toContain('"profileId":"primary"');
       expect(failures[1]).toContain('"profileId":"backup"');
 
+      // Keep the outage persistent for the whole first invocation, regardless
+      // of lower-level SDK connection retries. Recover only after it settled.
+      const primaryBefore = primary.requests.length;
+      const backupBefore = backup.requests.length;
+      primaryResponses.push(CORRECTION_PAYLOAD);
       const recovered = await classifier('这是错的，不要自作主张', { onUnavailable: unavailable });
       expect(recovered).toEqual(JSON.parse(CORRECTION_PAYLOAD));
       expect(unavailable.mock.calls).toEqual([[outageReason]]);
-      expect(fake.requests).toHaveLength(3);
+      expect(primary.requests.length).toBe(primaryBefore + 1);
+      expect(backup.requests.length).toBe(backupBefore);
     } finally {
-      await fake.close();
+      await Promise.all([primary.close(), backup.close()]);
     }
   });
 
