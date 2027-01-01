@@ -49,14 +49,10 @@ import {
   reconcileGovernanceContinuation,
   executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
-  runStage2CorrectionCycle,
   resumeAwaitingEvidenceAdmissions,
-  runCorrectionObserverOptimizationCycle,
-  openGovernanceCorrectionTrajectory,
-  updateSignalHealth,
-  runIdleTurnAuditCycle,
-  createIdleTurnAuditorForWorkspace,
-  createSignalClassifierForWorkspace,
+  runWorkerStage2CorrectionStep,
+  runWorkerIdleTurnAuditStep,
+  runWorkerCorrectionObserverTail,
   createConsentLedgerSourceMaterialAuthorization,
   resolveWorkspacePipelineHostDeps,
   createWorkspaceBehaviorEvidencePort,
@@ -403,24 +399,12 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
   // store and the source consent, so a failed declaration write, a downstream
   // model fault or an empty task queue can never starve it. Stages that DO
   // depend on the declaration stay blocked below until it recovers.
-  const stage2Resolution = options.stage2Classifier === undefined
-    ? createSignalClassifierForWorkspace(workspaceDir)
-    : null;
-  const stage2Classifier = options.stage2Classifier !== undefined
-    ? options.stage2Classifier
-    : (stage2Resolution?.ok === true ? stage2Resolution.classifier : null);
-  const stage2ClassifierState = options.stage2Classifier === null
-    ? 'disabled'
-    : stage2Classifier === null
-      ? (stage2Resolution !== null && !stage2Resolution.ok && stage2Resolution.readiness === 'disabled' ? 'disabled' : 'unavailable')
-      : 'used';
-  const stage2 = await runStage2CorrectionCycle({
+  // Wait for transient context ordering only when transcript catch-up can
+  // actually hydrate it; with ingestion off, source_order never arrives.
+  const stage2 = await runWorkerStage2CorrectionStep({
     workspaceDir,
-    classifier: stage2Classifier,
-    classifierState: stage2ClassifierState,
-    // Wait for transient context ordering only when transcript catch-up can
-    // actually hydrate it; with ingestion off, source_order never arrives.
-    ...(ingestionEnabled ? { contextDeferral: {} } : {}),
+    stage2Classifier: options.stage2Classifier,
+    enableContextDeferral: ingestionEnabled,
     ...(options.stage2AggregateBudgetMs !== undefined ? { aggregateBudgetMs: options.stage2AggregateBudgetMs } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     onEvent: emitEvent,
@@ -463,21 +447,10 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
   // R5: one bounded idle-turn audit per worker cycle, after every
   // higher-priority diagnosis/internalization step. Auditor unavailability is
   // observable but does not degrade the whole worker cycle.
-  const idleResolution = options.idleTurnAuditor === undefined
-    ? createIdleTurnAuditorForWorkspace(workspaceDir, {
-        log: (event, detail) => emitEvent(event, detail),
-      })
-    : null;
-  const idleAuditor = options.idleTurnAuditor !== undefined
-    ? options.idleTurnAuditor
-    : (idleResolution?.ok === true ? idleResolution.auditor : null);
-  if (idleResolution !== null && !idleResolution.ok) {
-    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ readiness: idleResolution.readiness }));
-  }
-  const idleAudit = await runIdleTurnAuditCycle({
+  const idleAudit = await runWorkerIdleTurnAuditStep({
     workspaceDir,
-    auditor: idleAuditor,
-    ...(idleResolution?.ok === false ? { auditorReadiness: idleResolution.readiness } : {}),
+    idleTurnAuditor: options.idleTurnAuditor,
+    emitEvent,
   });
 
   const degradedReason: string | undefined
@@ -494,27 +467,15 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
   // Optional optimization is outside the outcome/heartbeat calculation.
   // An eligible one-shot worker awaits only its bounded tail, so a late model
   // response cannot strand the main cycle or degrade liveness.
-  {
-    const stateDir = path.join(workspaceDir, '.state');
-    try {
-      await runCorrectionObserverOptimizationCycle({
-        workspaceDir,
-        stateDir,
-        hostKind: 'workbuddy',
-        logger,
-        openTrajectory: () => openGovernanceCorrectionTrajectory({
-          workspaceDir, hostKind: 'workbuddy', sourceMaterialAuthorization,
-        }),
-        minIntervalMs: options.correctionObserverMinIntervalMs ?? 15 * 60_000,
-        timeoutMs: options.correctionObserverTimeoutMs ?? 10_000,
-        ...(options.now === undefined ? {} : { now: () => options.now ?? new Date() }),
-      });
-    } catch {
-      // Shared cycle owns ordinary failures; also isolate an unexpected
-      // exception (including a failed optional diagnostic logger).
-      updateSignalHealth(stateDir, (health) => { health.observerConsecutiveFailures += 1; });
-    }
-  }
+  await runWorkerCorrectionObserverTail({
+    workspaceDir,
+    hostKind: 'workbuddy',
+    logger,
+    sourceMaterialAuthorization,
+    ...(options.correctionObserverMinIntervalMs !== undefined ? { minIntervalMs: options.correctionObserverMinIntervalMs } : {}),
+    ...(options.correctionObserverTimeoutMs !== undefined ? { timeoutMs: options.correctionObserverTimeoutMs } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
   return {
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',

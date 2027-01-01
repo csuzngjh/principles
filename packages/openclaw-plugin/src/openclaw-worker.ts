@@ -36,8 +36,7 @@ import {
   runPendingDiagnosticianOnce,
   DIAGNOSTICIAN_AUTO_RUN_OWNER,
   type DiagnosisPostProcessingReport,
-  runIdleTurnAuditCycle,
-  createIdleTurnAuditorForWorkspace,
+  runWorkerIdleTurnAuditStep,
   saveHostToolDeclaration,
   createConsentLedgerSourceMaterialAuthorization,
   type ConsumerCycleLogger,
@@ -892,21 +891,10 @@ async function runCycle(options: OpenClawWorkerCycleOptions, liveness: WorkerCyc
 
   // R5: one bounded idle-turn audit after diagnosis/internalization work.
   // Auditor unavailability is observable but non-fatal to the worker cycle.
-  const idleResolution = options.idleTurnAuditor === undefined
-    ? createIdleTurnAuditorForWorkspace(workspaceDir, {
-        log: (event, detail) => emitEvent(event, detail),
-      })
-    : null;
-  const idleAuditor = options.idleTurnAuditor !== undefined
-    ? options.idleTurnAuditor
-    : (idleResolution?.ok === true ? idleResolution.auditor : null);
-  if (idleResolution !== null && !idleResolution.ok) {
-    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ readiness: idleResolution.readiness }));
-  }
-  const idleAudit = await runIdleTurnAuditCycle({
+  const idleAudit = await runWorkerIdleTurnAuditStep({
     workspaceDir,
-    auditor: idleAuditor,
-    ...(idleResolution?.ok === false ? { auditorReadiness: idleResolution.readiness } : {}),
+    idleTurnAuditor: options.idleTurnAuditor,
+    emitEvent,
   });
 
   const downstream = outcome !== undefined
