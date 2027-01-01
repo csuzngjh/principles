@@ -744,7 +744,9 @@
         "checkpoint_not_wired": "该宿主的检查点尚未接入",
         "confirmation_failures": "有确认放弃记录",
         "observation_identity_unproven": "观察机会的身份尚未证实",
-        "internal_delivery_evidence_gap": "内部会话有注入记录但无交付证据"
+        "internal_delivery_evidence_gap": "内部会话有注入记录但无交付证据",
+        "hooks_not_trusted": "Codex 钩子未受信任：打开 Codex Desktop → Settings → Hooks → Principles Disciple，把 5 个开关全部打开（信任）",
+        "hooks_not_arriving": "Codex 钩子已受信任，但过去 7 天没有任何 Codex 观测数据：请用 Codex 开一次会话；若已开过会话仍无数据，请重新检查 /hooks 信任状态"
       },
       "reason": "原因代码",
       "nextAction": "下一步",
@@ -3077,6 +3079,14 @@
       "retry": "重试",
       "applyFullUpdate": "全量更新",
       "fullUpdateSuccess": "全量更新完成。",
+      "postInstall": {
+        "title": "接下来你要做什么",
+        "host": {
+          "codex": "Codex：打开 Codex Desktop → Settings → Hooks → Principles Disciple，把 5 个开关全部打开（信任），数据采集才会继续生效。",
+          "workbuddy": "WorkBuddy：新开一个会话，或输入 /reload-plugins，插件即恢复工作。",
+          "openclaw": "OpenClaw：无需操作，安装器已自动重启 OpenClaw 网关。"
+        }
+      },
       "confirmFullUpdateTitle": "确认更新",
       "confirmFullUpdateDesc": "将下载并更新全部 PD 代码包（插件、控制台、核心、CLI），通常需要几分钟，耗时主要取决于网络。更新在后台进行，期间可以照常使用控制台，也可以离开本页；您自定义的文件（AGENTS.md 等）不受影响。完成后控制台会自动切换到新版本。",
       "fullUpdateRestartPrompt": "更新已完成，但控制台仍在运行旧版本。请重启控制台以加载新版本：使用 PD Companion 时，在托盘菜单选择「重启控制台服务」；在终端中运行则按 Ctrl+C 停止，然后重新运行 pd console open。",

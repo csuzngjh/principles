@@ -31,6 +31,7 @@ import {
   validateUpdateRecovery,
   validateUpdateTransaction,
   type UpdateHandoverOwner,
+  type UpdatePostInstallGuidanceData,
   type UpdateTransactionData,
   type UpdateTransactionProgress,
 } from "../utils/validators.js";
@@ -96,6 +97,13 @@ export interface UpdateResultState {
   reason?: string;
   nextAction?: string;
   gatewayNotice?: string;
+  /**
+   * PRI-1376: the per-host post-update manual steps the installer journaled on
+   * the confirmed transaction. Present ONLY when the journal carried them —
+   * the page then renders the "接下来你要做什么" panel, an older journal
+   * simply leaves the panel out.
+   */
+  postInstall?: UpdatePostInstallGuidanceData;
 }
 
 interface StoredActiveUpdate {
@@ -216,11 +224,12 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
     }
   }, [t]);
 
-  const showRestartRequired = useCallback(async (version: string): Promise<void> => {
+  const showRestartRequired = useCallback(async (version: string, postInstall?: UpdatePostInstallGuidanceData): Promise<void> => {
     setUpdateResult({
       success: true,
       message: t("pages.update.inProgressConfirmed", { version }),
       requiresRestart: true,
+      ...(postInstall !== undefined ? { postInstall } : {}),
     });
     await triggerReloadAfterUpdate();
   }, [t, triggerReloadAfterUpdate]);
@@ -419,7 +428,7 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
                 pollMs: HANDOVER_POLL_INTERVAL_MS,
                 limit: owner === "companion" ? COMPANION_HANDOVER_POLL_LIMIT : HANDOVER_POLL_LIMIT,
               });
-          if (owner === "manual") await showRestartRequired(version);
+          if (owner === "manual") await showRestartRequired(version, tx.postInstall);
           return;
         }
         if (enableGlobalDiscovery) clearStoredActiveUpdate();
@@ -446,6 +455,9 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
     let cancelled = false;
     let inFlight = false;
     let polls = 0;
+    // PRI-1376: the latest guidance the transaction reported, so the
+    // give-up path can still tell the Owner what to do next.
+    let lastPostInstall: UpdatePostInstallGuidanceData | undefined;
 
     const tick = async () => {
       if (cancelled || inFlight) return;
@@ -457,12 +469,13 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
           clearInterval(timer);
           setHandoverWait(null);
           if (enableGlobalDiscovery) clearStoredActiveUpdate();
-          if (owner !== "manual") await showRestartRequired(version);
+          if (owner !== "manual") await showRestartRequired(version, lastPostInstall);
           return;
         }
         const result = await fetchUpdateTransaction(transactionId, HANDOVER_POLL_TIMEOUT_MS);
         if (cancelled) return;
         const tx = result.success ? validateUpdateTransaction(result.data) : null;
+        if (tx !== null && tx.postInstall !== undefined) lastPostInstall = tx.postInstall;
         if (tx !== null && tx.exists && tx.serverPid !== undefined && tx.serverPid !== predecessorPid) {
           cancelled = true;
           if (enableGlobalDiscovery) {

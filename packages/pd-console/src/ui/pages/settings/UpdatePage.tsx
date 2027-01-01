@@ -765,6 +765,26 @@ export function UpdatePage() {
                       {updateResult.gatewayNotice}
                     </p>
                   )}
+                  {/* PRI-1376: per-host post-update manual steps, journaled by the
+                      installer on the confirmed transaction. A novice user is told,
+                      per host, exactly which manual step keeps data collection
+                      working; an older journal carries no guidance and the panel
+                      is simply absent. */}
+                  {updateResult.success && updateResult.postInstall !== undefined && updateResult.postInstall.hosts.length > 0 && (
+                    <div className="mt-3 p-3 rounded-[3px] bg-surface border border-line-2" data-testid="update-post-install-guidance">
+                      <p className="text-[12px] font-medium text-ink-2">{t("pages.update.postInstall.title")}</p>
+                      <ul className="mt-1.5 space-y-1">
+                        {updateResult.postInstall.hosts.map((host) => (
+                          <li key={host.hostId} className="text-[12px] text-ink-2 leading-relaxed">
+                            {t(`pages.update.postInstall.host.${host.hostId}`, { defaultValue: host.restartHint ?? host.hostId })}
+                            {host.state !== "installed" && host.nextAction !== undefined && (
+                              <span className="block mt-0.5 text-ink-4 font-mono text-[11px]">{host.nextAction}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {/* Structured next action for lock errors */}
                   {!updateResult.success && updateResult.nextAction && (
                     <p className="mt-1 text-[12px] text-ink-4 font-mono leading-relaxed">

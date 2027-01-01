@@ -40,13 +40,14 @@ function transactionsDir(): string {
   return path.join(mocks.fakeHome, '.pd', 'transactions');
 }
 
-function writeJournal(state: 'planned' | 'downloaded' | 'confirmed', options: { broken?: boolean } = {}): void {
+function writeJournal(state: 'planned' | 'downloaded' | 'confirmed', options: { broken?: boolean; postInstall?: Record<string, unknown>; postInstallOn?: 'confirmed' | 'planned' } = {}): void {
   fs.mkdirSync(transactionsDir(), { recursive: true });
   const transitions = state === 'planned'
     ? [{ from: null, to: 'planned' }]
     : state === 'downloaded'
       ? [{ from: null, to: 'planned' }, { from: 'planned', to: 'downloaded' }]
       : [{ from: null, to: 'planned' }, { from: 'planned', to: 'confirmed' }];
+  const attachTo = options.postInstallOn ?? 'confirmed';
   const body = options.broken === true
     ? '{ this is not json\n'
     : transitions.map((transition) => `${JSON.stringify({
@@ -57,6 +58,9 @@ function writeJournal(state: 'planned' | 'downloaded' | 'confirmed', options: { 
       releaseMetadataDigest: DIGEST,
       generation: 106,
       ...transition,
+      // PRI-1376: the installer journals the per-host post-update guidance on
+      // the confirmed transition; other transitions never carry it.
+      ...(options.postInstall !== undefined && transition.to === attachTo ? { postInstall: options.postInstall } : {}),
     })}\n`).join('');
   fs.writeFileSync(path.join(transactionsDir(), `${TRANSACTION_ID}.jsonl`), body, 'utf8');
 }
@@ -179,6 +183,60 @@ describe('transaction status says who switches the console to the new release', 
       watch.stop();
     }
     expect(await readTransaction()).toMatchObject({ handover: 'manual' });
+  });
+});
+
+describe('transaction status carries the post-update host guidance (PRI-1376)', () => {
+  const GUIDANCE = {
+    hosts: [
+      { hostId: 'codex', state: 'installed', restartRequired: true, restartHint: 'trust the PD hooks', verifyCommand: 'pd health --host codex --json' },
+      { hostId: 'openclaw', state: 'installed', restartRequired: false, restartHint: 'nothing to do', verifyCommand: 'pd health --host openclaw --json' },
+    ],
+    mcpProbeCommand: 'pd mcp probe --json',
+    cliCommand: 'pd',
+  };
+
+  it('a confirmed journal with postInstall surfaces the per-host guidance', async () => {
+    writeJournal('confirmed', { postInstall: GUIDANCE });
+
+    const data = await readTransaction();
+
+    expect(data.lastState).toBe('confirmed');
+    expect(data.postInstall).toEqual({
+      hosts: [
+        { hostId: 'codex', state: 'installed', restartRequired: true, restartHint: 'trust the PD hooks' },
+        { hostId: 'openclaw', state: 'installed', restartRequired: false, restartHint: 'nothing to do' },
+      ],
+    });
+  });
+
+  it('an older journal (no postInstall) simply leaves the field out', async () => {
+    writeJournal('confirmed');
+
+    const data = await readTransaction();
+
+    expect(data.lastState).toBe('confirmed');
+    expect(Object.hasOwn(data, 'postInstall')).toBe(false);
+  });
+
+  it('guidance is read from the CONFIRMED transition only', async () => {
+    // A journal shape the real writer never produces (the writer only attaches
+    // the guidance to confirmed); the reader must not surface it from anywhere
+    // else even so.
+    writeJournal('confirmed', { postInstall: GUIDANCE, postInstallOn: 'planned' });
+
+    const data = await readTransaction();
+
+    expect(data.lastState).toBe('confirmed');
+    expect(Object.hasOwn(data, 'postInstall')).toBe(false);
+  });
+
+  it('a malformed guidance payload is "not said", never half-rendered (rc-2/rc-4)', async () => {
+    writeJournal('confirmed', { postInstall: { hosts: [{ hostId: 'codex' }] } });
+
+    const data = await readTransaction();
+
+    expect(Object.hasOwn(data, 'postInstall')).toBe(false);
   });
 });
 

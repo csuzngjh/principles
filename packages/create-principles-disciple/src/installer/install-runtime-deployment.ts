@@ -34,6 +34,7 @@ import { collectHostWarnings, partitionHostInstallResults, summarizeTouchedHosts
 import type { InstallResult, ServiceHostInstallOutcome, LegacyBackupMigrationFailure, InstallRunMode } from './host-orchestration.js';
 import { journalInstallerTransitionDegrading, installerJournalRecord } from './journal.js';
 import type { InstallerJournal } from './journal.js';
+import { buildPostInstallGuidance } from '../install-summary.js';
 import { readCanonicalRuntimeCohort, readPinnedRuntimeCohort, readInstalledRuntimeCohort, cohortsEqual, resolvePluginDataRoot } from '../installers/codex-host-installer.js';
 
 function runtimeInitFailure(error: unknown): string {
@@ -693,7 +694,25 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
   }
   // ADR-0024 D-2: retention/pruning of OLDER sets is the commit point of the
   // transaction.
-  journalInstallerTransitionDegrading(journal, journal.lastState, 'confirmed', 'previous release retained; older sets pruned; install complete');
+  // PRI-1376: the per-host post-update guidance is derived from the SAME host
+  // facts this run produced (hostResults / manualActions / components) and
+  // journaled ON the confirmed transition — the Console's transaction reader
+  // surfaces it so a novice user is told, per host, exactly which manual step
+  // keeps data collection working after the update. Absent (not empty) when
+  // the run touched no host with guidance (e.g. host=none).
+  const postInstallGuidance = buildPostInstallGuidance({
+    hostResults,
+    ...(hostManualActions.length > 0 ? { manualActions: hostManualActions } : {}),
+    components,
+    operatorWorkspaceDir: options.workspaceDir,
+  });
+  journalInstallerTransitionDegrading(
+    journal,
+    journal.lastState,
+    'confirmed',
+    'previous release retained; older sets pruned; install complete',
+    postInstallGuidance.hosts.length > 0 ? postInstallGuidance : undefined,
+  );
   // PRI-709 P0-2: active.json is the deployment identity source, written
   // journal-first — after `confirmed`, never before it.
   if (context.ledgerMaintenance && (journal.degraded || journal.lastState !== 'confirmed')) throw new Error('Runtime commit was not recorded durably; source preserved.');
