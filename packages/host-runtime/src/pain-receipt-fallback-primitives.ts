@@ -83,6 +83,11 @@ export interface ReadHostTargetTurnEvidenceInput {
   readonly hostKind: SourceMaterialHostKind;
   readonly sessionId: string;
   readonly turnId: string;
+  /**
+   * Optional override for the governance store reader (preserves caller-side
+   * module mocks in adapter tests while defaulting to the direct store reader).
+   */
+  readonly listGovernanceTexts?: typeof listGovernanceConversationTextsForHostTurn;
 }
 
 /**
@@ -106,7 +111,8 @@ export function readHostTargetTurnEvidence(
     return { status: 'blocked_by_consent', reason: authorization.reason };
   }
   try {
-    const result = listGovernanceConversationTextsForHostTurn({
+    const listTexts = input.listGovernanceTexts ?? listGovernanceConversationTextsForHostTurn;
+    const result = listTexts({
       workspaceDir: input.workspaceDir,
       hostKind: input.hostKind,
       rolloutIdentity: input.sessionId,
