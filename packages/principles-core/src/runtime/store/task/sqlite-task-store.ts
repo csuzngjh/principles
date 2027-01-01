@@ -710,25 +710,26 @@ export class SqliteTaskStore implements TaskStore {
     // SPEC-PD-EVIDENCE-RECOVERY-001 FR-06 §5 (V10): separate runnable pending
     // tasks from those blocked by a failed/NHR upstream dependency; count,
     // oldestPendingCreatedAt, and oldestPendingTaskKind MUST share the same runnable filter.
-    const depBlockedPredicate =
-      `json_valid(t.diagnostic_json) AND EXISTS (` +
-      `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
-      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
-      `)`;
-    const depBlockedPredicateT2 =
-      `json_valid(t2.diagnostic_json) AND EXISTS (` +
-      `  SELECT 1 FROM json_each(t2.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
-      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
-      `)`;
     const pendingRow = db.prepare(
       `SELECT COUNT(*) as cnt, MIN(t.created_at) as oldest, ` +
       `(SELECT t2.task_kind FROM tasks t2 WHERE t2.status = 'pending' AND t2.task_kind IN (${placeholders}) ` +
-      ` AND NOT (${depBlockedPredicateT2}) ORDER BY t2.created_at ASC LIMIT 1) as oldest_kind ` +
-      `FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) AND NOT (${depBlockedPredicate})`
+      ` AND NOT (json_valid(t2.diagnostic_json) AND EXISTS (` +
+      `   SELECT 1 FROM json_each(t2.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `   JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      ` )) ORDER BY t2.created_at ASC LIMIT 1) as oldest_kind ` +
+      `FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
+      `AND NOT (json_valid(t.diagnostic_json) AND EXISTS (` +
+      `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      `))`,
       // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown; narrowing to Record<string, unknown> | undefined is type-only (cnt/oldest/oldest_kind are validated below via typeof checks)
     ).get(...kinds, ...kinds) as Record<string, unknown> | undefined;
     const depBlockedRow = db.prepare(
-      `SELECT COUNT(*) as cnt FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) AND ${depBlockedPredicate}`,
+      `SELECT COUNT(*) as cnt FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
+      `AND json_valid(t.diagnostic_json) AND EXISTS (` +
+      `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      `)`,
       // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown
     ).get(...kinds) as Record<string, unknown> | undefined;
     const dependencyBlockedCount = typeof depBlockedRow?.cnt === 'number' && Number.isInteger(depBlockedRow.cnt)
