@@ -100,10 +100,21 @@ function appendBatch(
   }
 }
 
+function resolveOccurredAt(raw: string | undefined, recordedAtIso: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const recordedMs = Date.parse(recordedAtIso);
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs)) return undefined;
+  if (Number.isFinite(recordedMs) && parsedMs > recordedMs) return recordedAtIso;
+  return new Date(parsedMs).toISOString();
+}
+
 export interface PromptInjectionEvidenceInput {
   workspaceDir: string;
   sessionId?: string;
   runId?: string;
+  /** Optional UTC hook-entry timestamp; clamped so occurredAt <= recordedAt. */
+  occurredAt?: string;
   /** Index-aligned per-principle injection facts (principle/activation/artifact). */
   injected: ReadonlyArray<{ principleId: string; activationId: string; artifactId?: string }>;
   logger?: RecorderLogger;
@@ -136,6 +147,7 @@ export function recordPromptDeliveryEvidence(input: PromptInjectionEvidenceInput
       continue;
     }
     const contentRef = existing?.contentRef ?? ingress.resolveInterventionContentRef(input.workspaceDir, activationRef, entry.principleId);
+    const occurredAt = resolveOccurredAt(input.occurredAt, new Date().toISOString());
     observations.push({
       observationKey,
       sourceLocator,
@@ -157,6 +169,7 @@ export function recordPromptDeliveryEvidence(input: PromptInjectionEvidenceInput
         resolution: contentRef?.payloadDigest !== undefined ? 'resolved' : 'revision_reference_unresolved',
       },
       activationRef,
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
       payload: { targetKind: 'agent_context', confirmation: 'submitted', outcome: 'attempted' },
     });
   }

@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { BINDING_REVISION_PATTERN, CONSOLE_AGGREGATION_PROTOCOL_VERSION, WORKSPACE_REF_PATTERN } from '@principles/install-layout';
 import { pageToOpen, type ConsoleOpenResult } from '../lib/launch-result.js';
-import { attentionKey, parseApprovalsResponse, parseRuleAttention, type RuleNotice, diffPendingApprovals } from '../lib/poller.js';
+import { attentionKey, parseApprovalsResponse, parseRuleAttention, parseDispositionAttention, type RuleNotice, diffPendingApprovals } from '../lib/poller.js';
 import { isDigest, NOTIFIED_IDS_CAP, type NoticeBaseline, type CompanionState } from '../lib/state-store.js';
 
 export interface NoticeTarget { key: string; workspaceKey: string; unreadable?: boolean; ref?: string; revision?: string }
@@ -47,14 +47,23 @@ export function noticeTargets(launch: ConsoleOpenResult, health: unknown, catalo
   return targets;
 }
 export async function readNoticeTarget(launch: ConsoleOpenResult, read: NoticeRead, target: NoticeTarget) {
-  if (target.unreadable) return { target, approvals: undefined, rules: undefined };
+  if (target.unreadable) return { target, approvals: undefined, rules: undefined, disposition: undefined };
   const headers = target.ref && target.revision ? { 'x-pd-workspace-ref': target.ref, 'x-pd-binding-revision': target.revision } : undefined;
   const get = async (route: string) => {
     const reply = await read(launch.url + route, headers);
     return !target.ref || (reply.ref === target.ref && reply.revision === target.revision) ? reply.body : undefined;
   };
-  const [approvals, rules] = await Promise.all([get('/api/approvals?status=pending&pageSize=0'), get('/api/rule-policy/attention')]);
-  return { target, approvals: parseApprovalsResponse(approvals), rules: parseRuleAttention(rules, target.workspaceKey) };
+  const [approvals, rules, dispositionBody] = await Promise.all([
+    get('/api/approvals?status=pending&pageSize=0'),
+    get('/api/rule-policy/attention'),
+    get('/api/governance/evidence-disposition?surface=companion').catch(() => undefined),
+  ]);
+  return {
+    target,
+    approvals: parseApprovalsResponse(approvals),
+    rules: parseRuleAttention(rules, target.workspaceKey),
+    disposition: parseDispositionAttention(dispositionBody),
+  };
 }
 export function noticeAddress(launch: ConsoleOpenResult, target: NoticeTarget, route: string): string {
   const url = new URL(pageToOpen(launch));
@@ -150,7 +159,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
         if (!active()) return;
         if (!last) { unavailable(); return; }
         const seen = new Map(results.map(result => [result.target.key, result]));
-        onResult(last.map(target => (!target.unreadable ? seen.get(target.key) : undefined) ?? { target, approvals: undefined, rules: undefined }), launch);
+        onResult(last.map(target => (!target.unreadable ? seen.get(target.key) : undefined) ?? { target, approvals: undefined, rules: undefined, disposition: undefined }), launch);
       } finally { busy = false; }
     },
     async open(notice: ScopedNotice) {

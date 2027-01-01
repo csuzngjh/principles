@@ -46,6 +46,7 @@ export interface OpenClawCorrectionReadResult {
   readonly assistantTurns: TrajectoryAssistantTurn[];
   readonly turnToolCalls?: readonly OpenClawTurnToolCall[];
   readonly toolCallsTruncated?: boolean;
+  readonly toolCallsReadError?: string;
   readonly totalTurnToolCalls?: number;
   readonly governedHostSourceRef?: string;
   readonly sourceProvenanceReason?: string;

@@ -323,3 +323,25 @@ export function observeForwardTurnClose(args: {
     try { db?.close(); } catch { /* best-effort */ }
   }
 }
+
+/**
+ * SPEC-PD-EVIDENCE-RECOVERY-001 FR-05 (V12): explicit authorization-gated
+ * close helper that delegates to `observeForwardTurnClose`. Returns structured
+ * status without writing any row when consent is absent or revoked.
+ */
+export function tryCloseObservationOpportunityWhenAuthorized(args: {
+  workspaceDir: string;
+  hostKind: 'codex' | 'workbuddy' | 'openclaw';
+  sessionId: string;
+  turnId?: string;
+}): { readonly closed: boolean; readonly reason?: string; readonly warnings: readonly string[] } {
+  const grant = inspectForwardObservationAuthorization(args.workspaceDir, args.hostKind);
+  if (!grant.ok) {
+    return { closed: false, reason: 'forward_observation_unauthorized', warnings: [] };
+  }
+  const warnings = observeForwardTurnClose(args);
+  if (warnings.length > 0) {
+    return { closed: false, reason: warnings[0], warnings };
+  }
+  return { closed: true, warnings: [] };
+}

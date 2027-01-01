@@ -52,6 +52,8 @@ import type { PITaskRecord } from './peer-runner-contracts.js';
 import type { HumanReviewContext } from './pitask-metadata.js';
 import { parseSeedSourcePainId } from './pitask-metadata.js';
 import { DESIGN_GATE_FACT_SCHEMA_VERSION } from './design-gate-facts.js';
+import { SqliteFactRequestStore } from '../store/rule-policy/sqlite-fact-request-store.js';
+import type { SqliteConnection } from '../store/sqlite-connection.js';
 import {
   resolveFormationContext,
   type FormationArtifactReader,
@@ -261,7 +263,11 @@ async function patchTaskMetadata(
       taskId,
       readDiagnosticJson(piTask),
       { diagnosticJson: createPITaskDiagnosticJson(merged) },
-      { expectedStatus },
+      {
+        expectedStatus,
+        expectedLeaseOwner: null,
+        expectedAttemptCount: piTask.attemptCount,
+      },
     );
     if (updated !== null) return true;
   }
@@ -779,6 +785,25 @@ export async function preflightArtificerIntentBasis(
   };
   const reviewPersisted = await transitionToNeedsHumanReview(params, reviewContext, clearBackoff);
 
+  // SPEC-PD-EVIDENCE-RECOVERY-001 FR-04 / FR-06 (V09): when a required trusted
+  // fact provider is absent, record an idempotent open fact_request so the gap
+  // is tracked as a machine/engineering need instead of silently stalling.
+  if (assessment.reasonCode === 'trusted_fact_provider_absent') {
+    const conn = (params.stateManager as { connection?: SqliteConnection }).connection;
+    if (conn !== undefined) {
+      try {
+        new SqliteFactRequestStore(conn).recordFactRequest({
+          observe: `trusted_fact_provider_absent:${taskId}`,
+          why: boundedDetail(assessment.detail, 240),
+          possibleSource: 'host_trusted_facts_port',
+          principleId: piTask.correlationId ?? taskId,
+        });
+      } catch {
+        // Non-fatal: the NHR transition already persisted; telemetry below records the gap.
+      }
+    }
+  }
+
   eventEmitter.emitTelemetry({
     eventType: 'artificer_blocked_on_intent_basis',
     traceId: taskId,
@@ -960,7 +985,11 @@ export async function consumeSourceFaultBackoffSkip(
       taskId,
       readDiagnosticJson(piTask),
       { diagnosticJson: createPITaskDiagnosticJson(merged) },
-      { expectedStatus },
+      {
+        expectedStatus,
+        expectedLeaseOwner: null,
+        expectedAttemptCount: piTask.attemptCount,
+      },
     );
     if (updated !== null) return true;
   }

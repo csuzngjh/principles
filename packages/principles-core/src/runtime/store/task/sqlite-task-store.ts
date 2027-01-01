@@ -695,6 +695,7 @@ export class SqliteTaskStore implements TaskStore {
    */
   async aggregatePipelineHealth(): Promise<{
     pendingCount: number;
+    dependencyBlockedCount: number;
     oldestPendingCreatedAt: string | null;
     oldestPendingTaskKind: string | null;
     lastSucceededAt: string | null;
@@ -710,6 +711,18 @@ export class SqliteTaskStore implements TaskStore {
       `SELECT COUNT(*) as cnt, MIN(created_at) as oldest, (SELECT task_kind FROM tasks WHERE status = 'pending' AND task_kind IN (${placeholders}) ORDER BY created_at ASC LIMIT 1) as oldest_kind FROM tasks WHERE status = 'pending' AND task_kind IN (${placeholders})`
       // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown; narrowing to Record<string, unknown> | undefined is type-only (cnt/oldest/oldest_kind are validated below via typeof checks)
     ).get(...kinds, ...kinds) as Record<string, unknown> | undefined;
+    // SPEC-PD-EVIDENCE-RECOVERY-001 FR-06 §5 (V10): separate runnable pending
+    // tasks from those permanently blocked by a failed/NHR upstream dependency.
+    const depBlockedRow = db.prepare(
+      `SELECT COUNT(*) as cnt FROM tasks t WHERE t.status = 'pending' AND t.task_kind IN (${placeholders}) ` +
+      `AND json_valid(t.diagnostic_json) AND EXISTS (` +
+      `  SELECT 1 FROM json_each(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') dep ` +
+      `  JOIN tasks up ON up.task_id = dep.value WHERE up.status IN ('failed', 'needs_human_review')` +
+      `)`,
+      // runtime-contract-exempt: ERR-001 better-sqlite3 .get() returns unknown
+    ).get(...kinds) as Record<string, unknown> | undefined;
+    const dependencyBlockedCount = typeof depBlockedRow?.cnt === 'number' && Number.isInteger(depBlockedRow.cnt)
+      ? depBlockedRow.cnt : 0;
     if (!pendingRow || typeof pendingRow.cnt !== 'number' || !Number.isInteger(pendingRow.cnt)) {
       throw new PDRuntimeError(
         'storage_unavailable',
@@ -736,7 +749,8 @@ export class SqliteTaskStore implements TaskStore {
     const nhrRaw = unresolvedRow?.nhr_cnt;
     const retryRaw = unresolvedRow?.retry_cnt;
     return {
-      pendingCount: pendingRow.cnt,
+      pendingCount: Math.max(0, pendingRow.cnt - dependencyBlockedCount),
+      dependencyBlockedCount,
       oldestPendingCreatedAt: typeof oldestRaw === 'string' && oldestRaw.length > 0 ? oldestRaw : null,
       oldestPendingTaskKind: typeof pendingRow.oldest_kind === 'string' && pendingRow.oldest_kind.length > 0 ? pendingRow.oldest_kind : null,
       lastSucceededAt,

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { resolvePdPath } from '../storage-paths.js';
 import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
 import { readLedgerState } from '../../../principle-tree-ledger.js';
+import { assertStatusTransitionLegal } from '../task/task-status-transitions.js';
 import { computeTrustedPrincipleDigest, readRouterContextReceipt } from '../../internalization/router-context-evidence.js';
 import { denyAllSourceMaterialAuthorization, findUnauthorizedSourceRef, type SourceMaterialAuthorizationPort } from '../../source-material-authorization.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
@@ -350,11 +351,17 @@ export function recoverParkedSourceRuleAssociationFacts(input: {
         // No ordinary eligible task can overtake an in-flight or completed claim.
         const privateTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_rule_private_drafts'").get();
         const dispatched = privateTable && db.prepare('SELECT 1 FROM source_rule_private_drafts WHERE task_id = ?').get(task.task_id);
-        if (!dispatched) db.prepare(`
-          UPDATE tasks SET status = 'pending', updated_at = ? WHERE task_id = ?
-          AND task_kind = 'scribe' AND status = 'needs_human_review'
-          AND lease_owner IS NULL AND lease_expires_at IS NULL AND diagnostic_json = ?
-        `).run(new Date().toISOString(), task.task_id, task.diagnostic_json);
+        if (!dispatched) {
+          assertStatusTransitionLegal('needs_human_review', 'pending', {
+            authority: 'machine_evidence_reopen',
+            context: `recoverParkedSourceRuleAssociationFacts(${task.task_id})`,
+          });
+          db.prepare(`
+            UPDATE tasks SET status = 'pending', updated_at = ? WHERE task_id = ?
+            AND task_kind = 'scribe' AND status = 'needs_human_review'
+            AND lease_owner IS NULL AND lease_expires_at IS NULL AND diagnostic_json = ?
+          `).run(new Date().toISOString(), task.task_id, task.diagnostic_json);
+        }
       }
     }
     const last = rows.at(-1);

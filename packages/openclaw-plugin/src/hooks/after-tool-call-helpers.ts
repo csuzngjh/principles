@@ -261,6 +261,9 @@ export function recordToolCallFailure(
     // PD Phase 1.5: exact Turn→ToolCall association (same value as
     // assistant_turns.run_id); absent → NULL, never synthesized.
     turnId: hostIdString(event.runId),
+    toolUseId: hostToolIdString(event),
+    hostKind: 'openclaw',
+    projectDir: workspaceDir,
   });
 
   return updatedState;
@@ -291,6 +294,9 @@ export function recordToolCallSuccess(
     // PD Phase 1.5: exact Turn→ToolCall association (same value as
     // assistant_turns.run_id); absent → NULL, never synthesized.
     turnId: hostIdString(event.runId),
+    toolUseId: hostToolIdString(event),
+    hostKind: 'openclaw',
+    projectDir: workspaceDir,
   });
 
   wctx.eventLog.recordToolCall(sessionId, {

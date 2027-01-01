@@ -85,11 +85,22 @@ function appendCodexBatch(
   }
 }
 
+function resolveOccurredAt(raw: string | undefined, recordedAtIso: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const recordedMs = Date.parse(recordedAtIso);
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs)) return undefined;
+  if (Number.isFinite(recordedMs) && parsedMs > recordedMs) return recordedAtIso;
+  return new Date(parsedMs).toISOString();
+}
+
 export interface CodexPromptDeliveryEvidenceInput {
   workspaceDir: string;
   sessionId: string;
   /** Codex turn_id as carried by the injected-event runId (optional). */
   turnId?: string;
+  /** Optional UTC hook-entry timestamp; clamped so occurredAt <= recordedAt. */
+  occurredAt?: string;
   /** Index-aligned per-principle injection facts from the injected event. */
   injected: readonly { principleId: string; activationId: string; artifactId?: string }[];
   evidenceEnabled: boolean;
@@ -122,6 +133,7 @@ export function recordCodexPromptDeliveryEvidence(input: CodexPromptDeliveryEvid
       continue;
     }
     const contentRef = existing?.contentRef ?? ingress.resolveInterventionContentRef(input.workspaceDir, activationRef, entry.principleId);
+    const occurredAt = resolveOccurredAt(input.occurredAt, new Date().toISOString());
     observations.push({
       observationKey,
       sourceLocator,
@@ -143,6 +155,7 @@ export function recordCodexPromptDeliveryEvidence(input: CodexPromptDeliveryEvid
         resolution: contentRef?.payloadDigest !== undefined ? 'resolved' : 'revision_reference_unresolved',
       },
       activationRef,
+      ...(occurredAt !== undefined ? { occurredAt } : {}),
       payload: { targetKind: 'agent_context', confirmation: 'submitted', outcome: 'attempted' },
     });
   }

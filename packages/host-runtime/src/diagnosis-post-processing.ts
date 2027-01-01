@@ -3,6 +3,7 @@ import {
   createPainSignalBridge,
   createRuntimeStateHandle,
   PrincipleTreeLedgerAdapter,
+  SqliteReconciliationCursorStore,
   type EffectivePdConfig,
   type SourceMaterialAuthorizationPort,
 } from '@principles/core/runtime';
@@ -11,6 +12,112 @@ import { resolveWorkspacePipelineHostDeps } from './workspace-pipeline-host-deps
 
 const DEFAULT_POST_PROCESSING_LIMIT = 2;
 const BACKLOG_REPORT_LIMIT = 200;
+const WAITING_FOR_EVIDENCE_CURSOR_SCOPE = 'waiting-for-evidence-candidates';
+const WAITING_FOR_EVIDENCE_BATCH = 8;
+const WAITING_FOR_EVIDENCE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+export interface WaitingForEvidenceReconcileResult {
+  readonly checked: number;
+  readonly reopened: number;
+  readonly expired: number;
+}
+
+/**
+ * SPEC-PD-EVIDENCE-RECOVERY-001 FR-02 / FR-06 (V05): bounded, zero-LLM
+ * wakeup and natural-window expiry for `waiting_for_evidence` candidates.
+ * Uses CAS on `admission_json` so concurrent writers never clobber state.
+ */
+export function reconcileWaitingForEvidenceCandidates(
+  workspaceDir: string,
+  handle: Awaited<ReturnType<typeof createRuntimeStateHandle>>,
+  nowMs: number = Date.now(),
+): WaitingForEvidenceReconcileResult {
+  const conn = handle.stateManager.connection;
+  const db = conn.getDb();
+  const cursors = new SqliteReconciliationCursorStore(conn);
+  const cursor = cursors.get(WAITING_FOR_EVIDENCE_CURSOR_SCOPE);
+  const rows = db.prepare(`
+    SELECT candidate_id, recommendation_kind, admission_json, created_at
+    FROM principle_candidates
+    WHERE status = 'pending'
+      AND candidate_id > ?
+      AND admission_json IS NOT NULL
+      AND json_valid(admission_json)
+      AND json_extract(admission_json, '$.processing.state') = 'waiting_for_evidence'
+    ORDER BY candidate_id ASC
+    LIMIT ?
+  `).all(cursor?.lastTaskId ?? '', WAITING_FOR_EVIDENCE_BATCH) as {
+    candidate_id: string;
+    recommendation_kind: string;
+    admission_json: string;
+    created_at: string;
+  }[];
+
+  if (rows.length === 0) {
+    if (cursor !== null) cursors.clear(WAITING_FOR_EVIDENCE_CURSOR_SCOPE);
+    return { checked: 0, reopened: 0, expired: 0 };
+  }
+
+  const ledger = new PrincipleTreeLedgerAdapter({ stateDir: path.join(workspaceDir, '.state') });
+  const ledgerAvailable = ledger.isAvailable();
+  let reopened = 0;
+  let expired = 0;
+
+  for (const row of rows) {
+    let doc: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(row.admission_json);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      doc = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const processingRaw = doc.processing;
+    if (processingRaw === null || typeof processingRaw !== 'object' || Array.isArray(processingRaw)) continue;
+    const processing = processingRaw as Record<string, unknown>;
+    const blockedReason = typeof processing.blockedReason === 'string' ? processing.blockedReason : '';
+    const createdMs = Date.parse(row.created_at);
+
+    // Wakeup when canonical principle identity is now resolved.
+    if (blockedReason === 'prompt_target_principle_missing' && ledgerAvailable) {
+      const resolved = ledger.resolveCandidatePrincipleIdentity(row.candidate_id, row.recommendation_kind);
+      if (resolved.status === 'resolved') {
+        const nextProcessing: Record<string, unknown> = { ...processing, state: 'not_started' };
+        delete nextProcessing.blockedReason;
+        const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
+        const info = db.prepare(`
+          UPDATE principle_candidates
+          SET admission_json = ?
+          WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
+        `).run(nextJson, row.candidate_id, row.admission_json);
+        if (info.changes === 1) reopened += 1;
+        continue;
+      }
+    }
+
+    // Natural-window stopWhen expiry (14 days with no new evidence).
+    if (Number.isFinite(createdMs) && nowMs - createdMs > WAITING_FOR_EVIDENCE_MAX_AGE_MS) {
+      const nextProcessing = {
+        ...processing,
+        state: 'exhausted',
+        blockedReason: 'expired_no_evidence',
+      };
+      const nextJson = JSON.stringify({ ...doc, processing: nextProcessing });
+      const info = db.prepare(`
+        UPDATE principle_candidates
+        SET admission_json = ?
+        WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?
+      `).run(nextJson, row.candidate_id, row.admission_json);
+      if (info.changes === 1) expired += 1;
+    }
+  }
+
+  const last = rows.at(-1);
+  if (last !== undefined) {
+    cursors.set(WAITING_FOR_EVIDENCE_CURSOR_SCOPE, { lastUpdatedAt: '', lastTaskId: last.candidate_id });
+  }
+  return { checked: rows.length, reopened, expired };
+}
 
 export interface DiagnosisPostProcessingReport {
   readonly resumedTaskIds: readonly string[];
@@ -48,6 +155,11 @@ export async function runSucceededDiagnosisPostProcessing(
   const { workspaceDir, owner, effectiveConfig, sourceMaterialAuthorization, emitEvent } = options;
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
   try {
+    try {
+      reconcileWaitingForEvidenceCandidates(workspaceDir, handle);
+    } catch {
+      // Non-fatal: waiting_for_evidence reconcile retries next cycle.
+    }
     const { eligible, corrupt, pausedAutomatic = [] } = await handle.stateManager.listDiagnosisPostProcessingBacklog({
       limit: BACKLOG_REPORT_LIMIT,
       ...(!isAutomaticPainSubmissionAuthorized(workspaceDir)

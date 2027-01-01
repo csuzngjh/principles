@@ -1127,6 +1127,9 @@ export class SqliteContextAssembler implements ContextAssembler {
       if (rows?.toolCallsTruncated) {
         ambiguityNotes.push(`turn_tool_calls_truncated:showing=${rows.totalTurnToolCalls ?? toolEntries.length}`);
       }
+      if (rows?.toolCallsReadError) {
+        ambiguityNotes.push(`openclaw_turn_tool_calls_read_failed:${sanitizeString(rows.toolCallsReadError)}`);
+      }
       if (rows?.sourceProvenanceReason === 'source_provenance_unavailable') {
         ambiguityNotes.push('source_provenance_unavailable:openclaw_source_consent_not_authorized');
       }

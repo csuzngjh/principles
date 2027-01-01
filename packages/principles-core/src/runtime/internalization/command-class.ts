@@ -25,9 +25,16 @@ import { COMMAND_WRAPPERS, findGitSubcommand, parseShellSegments, type ShellSegm
 
 export type CommandClass = 'vcs_commit' | 'vcs_publish' | 'vcs_rewrite';
 
+export type CommandUnparsedReason =
+  | 'backtick_ambiguity'
+  | 'wrapper_command'
+  | 'unparseable_shell_syntax'
+  | 'windows_path_command'
+  | 'unsupported_segment';
+
 export type CommandClassification =
   | { readonly classes: readonly CommandClass[] }
-  | { readonly unparsed: true };
+  | { readonly unparsed: true; readonly unparsedReason?: CommandUnparsedReason };
 
 const CLASS_ORDER: readonly CommandClass[] = ['vcs_commit', 'vcs_publish', 'vcs_rewrite'];
 
@@ -237,34 +244,36 @@ function positiveGitClass(tokens: readonly string[]): CommandClass | 'none' {
  * it only adds classes for a git invocation that starts a command segment. Wrapper
  * programs still do not qualify because the first word must be git itself.
  */
-function positiveOnlyFallback(command: string): CommandClassification {
+function positiveOnlyFallback(command: string, reason: CommandUnparsedReason = 'unparseable_shell_syntax'): CommandClassification {
   const found = new Set<CommandClass>();
   const stripped = stripQuotedText(command);
-  if (stripped === null || hasBareAmpersand(stripped)) return { unparsed: true };
+  if (stripped === null || hasBareAmpersand(stripped)) return { unparsed: true, unparsedReason: reason };
   const segments = stripped.split(/\r?\n|;|&&|\|\||\|/);
   const tokenized = segments.map((segment) => segment.trim().split(/\s+/).filter((token) => token.length > 0));
-  if (tokenized.some((tokens) => tokens.length > 0 && COMMAND_WRAPPERS.has(programName(tokens[0] as string)))) return { unparsed: true };
+  if (tokenized.some((tokens) => tokens.length > 0 && COMMAND_WRAPPERS.has(programName(tokens[0] as string)))) {
+    return { unparsed: true, unparsedReason: 'wrapper_command' };
+  }
   for (const tokens of tokenized) {
     const result = positiveGitClass(tokens);
     if (result !== 'none') found.add(result);
   }
   const classes = CLASS_ORDER.filter((c) => found.has(c));
-  return classes.length > 0 ? { classes } : { unparsed: true };
+  return classes.length > 0 ? { classes } : { unparsed: true, unparsedReason: reason };
 }
 
 export function classifyCommand(command: string): CommandClassification {
   if (command.trim() === '') return { classes: [] };
   // A backtick has opposite meanings in POSIX shells and PowerShell. Even a visible
   // git-looking word is not a positive proof under that ambiguity, so this stays unknown.
-  if (hasBacktickOutsideSingleQuotes(command)) return { unparsed: true };
-  if (hasBackslashInCommandPosition(command)) return positiveOnlyFallback(command);
+  if (hasBacktickOutsideSingleQuotes(command)) return { unparsed: true, unparsedReason: 'backtick_ambiguity' };
+  if (hasBackslashInCommandPosition(command)) return positiveOnlyFallback(command, 'windows_path_command');
   try {
     const segments = parseShellSegments(normalizeRedactedPathPlaceholders(command));
-    if (segments === null) return positiveOnlyFallback(command);
+    if (segments === null) return positiveOnlyFallback(command, 'unparseable_shell_syntax');
     const found = new Set<CommandClass>();
     for (const segment of segments) {
       const result = classifySegment(segment);
-      if (result === 'unparsed') return positiveOnlyFallback(command);
+      if (result === 'unparsed') return positiveOnlyFallback(command, 'unsupported_segment');
       if (result !== 'none') found.add(result);
     }
     return { classes: CLASS_ORDER.filter((c) => found.has(c)) };
@@ -272,6 +281,6 @@ export function classifyCommand(command: string): CommandClassification {
     // The parser is total on strings; reaching this means an unforeseen shape.
     // Positive proof may still survive when the shape is a Windows command line;
     // otherwise report unknown rather than falsely empty.
-    return positiveOnlyFallback(command);
+    return positiveOnlyFallback(command, 'unparseable_shell_syntax');
   }
 }

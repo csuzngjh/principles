@@ -64,6 +64,7 @@ import {
   type ArtificerTrustedFactsPort,
 } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
+import { PrincipleTreeLedgerAdapter } from '@principles/core/runtime';
 import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from './pd-config.js';
 import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGovernanceLogger } from './internalization-consumer-governance.js';
 // PRI-1301: 单步 Runner 执行器唯一权威实现 (PRI-1293 Phase 2B 收编本体)
@@ -298,6 +299,86 @@ export function oldestReadyAgeMs(
   return Math.max(0, nowMs - oldestMs);
 }
 
+const PENDING_IDENTITY_ROLLOUT_SCOPE = 'pending-identity-prompt-reconcile';
+const PENDING_IDENTITY_ROLLOUT_BATCH = 8;
+
+/**
+ * SPEC-PD-EVIDENCE-RECOVERY-001 FR-03 / FR-06 (V06): bounded, zero-LLM
+ * reopen for rollout_reviewer tasks parked strictly on missing principle
+ * identity (`rollout_dispatch_refused` / `missing` or `prompt_target_principle_missing`).
+ * Preserves `completionIntent` so the runner dispatches without replaying LLM calls.
+ */
+async function reconcilePendingIdentityRollouts(
+  workspaceDir: string,
+  stateManager: RuntimeStateManager,
+  ports: InternalizationConsumerCyclePorts,
+): Promise<number> {
+  const { logger, emitEvent, logLabel } = ports;
+  let reopened = 0;
+  try {
+    const candidates = await stateManager.listTasks({
+      status: 'needs_human_review',
+      taskKind: 'rollout_reviewer',
+      limit: PENDING_IDENTITY_ROLLOUT_BATCH,
+    });
+    if (candidates.length === 0) return 0;
+    const ledger = new PrincipleTreeLedgerAdapter({ stateDir: `${workspaceDir}/.state` });
+    if (!ledger.isAvailable()) return 0;
+    for (const task of candidates) {
+      if (task.leaseOwner || task.leaseExpiresAt || !task.diagnosticJson) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(task.diagnosticJson);
+      } catch {
+        continue;
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const reason = Reflect.get(parsed, 'failureReason');
+      const humanCtx = Reflect.get(parsed, 'humanReviewContext');
+      const ctxReason = humanCtx !== null && typeof humanCtx === 'object' && !Array.isArray(humanCtx)
+        ? Reflect.get(humanCtx, 'reasonCode')
+        : undefined;
+      const isIdentityWait =
+        (typeof reason === 'string' && (reason.includes('rollout_dispatch_refused') || reason.includes('prompt_target_principle_missing'))) ||
+        ctxReason === 'prompt_target_principle_missing' ||
+        ctxReason === 'rollout_dispatch_refused';
+      if (!isIdentityWait) continue;
+      const meta = Reflect.get(parsed, 'pi_metadata');
+      const candidateId = meta !== null && typeof meta === 'object' && !Array.isArray(meta)
+        ? Reflect.get(meta, 'correlationId')
+        : undefined;
+      if (typeof candidateId !== 'string' || candidateId.trim().length === 0) continue;
+      const candidate = await stateManager.getCandidate(candidateId);
+      const resolution = ledger.resolveCandidatePrincipleIdentity(candidateId, candidate?.rawRecommendationKind);
+      if (resolution.status !== 'resolved') continue;
+      const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
+        task.taskId,
+        task.diagnosticJson,
+        { status: 'pending' },
+        {
+          expectedStatus: 'needs_human_review',
+          expectedLeaseOwner: null,
+          expectedLeaseExpiresAt: null,
+          transitionAuthority: 'machine_evidence_reopen',
+        },
+      );
+      if (updated !== null) {
+        reopened += 1;
+        emitEvent('INTERNALIZATION_CONSUMER_IDENTITY_REOPENED', JSON.stringify({
+          scope: PENDING_IDENTITY_ROLLOUT_SCOPE,
+          taskId: task.taskId,
+          candidateId,
+          principleId: resolution.principleId,
+        }));
+        logger.info(`[PD:${logLabel}] Reopened rollout task ${task.taskId} via machine_evidence_reopen (principle ${resolution.principleId}).`);
+      }
+    }
+  } catch (err) {
+    logger.warn(`[PD:${logLabel}] Pending-identity rollout reconcile failed: ${String(err)}`);
+  }
+  return reopened;
+}
+
 async function runReconciliationBudget(
   workspaceDir: string,
   orchestrator: InternalizationOrchestrator,
@@ -456,6 +537,27 @@ async function executeConsumerCycle(
     // intentional governance pause, not a broken runtime — report it
     // distinctly so consumers (Codex worker) never treat it as degradation.
     if (runtimeConfigResult.reason === 'disabled') {
+      // SPEC-PD-EVIDENCE-RECOVERY-001 FR-06: disabling the Diagnostician LLM
+      // must NOT stall zero-LLM maintenance (expired lease sweep, source-rule
+      // recovery, pending-identity rollout reopen).
+      try {
+        const maintHandle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+        try {
+          signals.recovered = await safeRunRecoverySweep(maintHandle.stateManager, ports);
+          const maintSourceRule = ports.sourceRuleEvidence ?? createWorkspaceSourceRuleEvidence(workspaceDir, maintHandle.stateManager.connection);
+          sourceRuleWorkerRuntime.maintain({
+            connection: maintHandle.stateManager.connection,
+            sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+            requeueVerifiedScribes: loadFeatureFlagFromConfig(workspaceDir, 'code_rule_capability').enabled,
+            qualifySourceRule: (fact) => maintSourceRule.draftQuality(fact) !== null,
+          });
+          await reconcilePendingIdentityRollouts(workspaceDir, maintHandle.stateManager, ports);
+        } finally {
+          await maintHandle.close().catch(() => undefined);
+        }
+      } catch (maintErr) {
+        logger.warn(`[PD:${logLabel}] Zero-LLM maintenance during capability_disabled skipped: ${String(maintErr)}`);
+      }
       const disabledInfo = JSON.stringify({
         reason: 'capability_disabled',
         message: runtimeConfigResult.message,
@@ -507,6 +609,7 @@ async function executeConsumerCycle(
       });
       if(maintenance.cleanupFailed)logger.warn(`[PD:${logLabel}] Could not retire private rule draft bodies this cycle.`);
       if(maintenance.recoveryFailed)logger.warn(`[PD:${logLabel}] Could not recover historical rule source facts; existing decisions are untouched.`);
+      await reconcilePendingIdentityRollouts(workspaceDir, stateManager, ports);
       try {
         const challengerSync = await syncPolicyChallengerCandidates(workspaceDir);
         if (challengerSync.started.length > 0) {
@@ -592,6 +695,8 @@ async function executeConsumerCycle(
               // The private source lane never projects a different host's tool inventory.
               ...(artificerHostSemanticContext !== undefined && ports.hostKinds?.length === 1 && ports.hostKinds[0] === scope.consentHosts[0]
                 ? { hostSemanticContext: artificerHostSemanticContext } : {}),
+              ...(ports.trustedFacts !== undefined && ports.hostKinds?.length === 1 && ports.hostKinds[0] === scope.consentHosts[0]
+                ? { trustedFacts: ports.trustedFacts } : {}),
               work: scope,
             });
             return true;

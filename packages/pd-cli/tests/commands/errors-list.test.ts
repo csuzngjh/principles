@@ -281,7 +281,7 @@ describe('handleErrorsList — handler behavior', () => {
     expect(parsed.tasks).toEqual([]);
     expect(parsed.workerErrors).toEqual([]);
     expect(parsed.total).toBe(0);
-    expect(parsed.nextAction).toBe('No errors found. PD pipeline is healthy.');
+    expect(parsed.nextAction).toBe('No failed or needs_human_review tasks found. Run `pd runtime disposition --recovery-preview` to verify dependency-blocked tasks and waiting candidates.');
     // worker-status.json missing → expected steady state since PRI-737
     // (the writer retired); no workerStatusMissing flag is emitted.
     expect(parsed.workerStatusMissing).toBeUndefined();

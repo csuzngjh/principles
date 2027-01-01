@@ -70,6 +70,12 @@ export interface TrajectoryToolCallInput {
    * historical rows are never backfilled by time-proximity guessing.
    */
   turnId?: string | null;
+  /** Host-native tool call identifier for exact Pre/Post/correction correlation. */
+  toolUseId?: string | null;
+  /** Host kind attribution for multi-host trajectory isolation. */
+  hostKind?: 'openclaw' | 'codex' | 'workbuddy' | null;
+  /** Project directory root captured at tool call time. */
+  projectDir?: string | null;
 }
 
 export interface TrajectoryPainEventInput {

@@ -168,6 +168,7 @@ export function readPluginCorrection(
       }[] = [];
       let toolCallsTruncated = false;
       let totalTurnToolCalls = 0;
+      let toolCallsReadError: string | undefined;
 
       if (targetReply && targetReply.runId.length > 0 && targetUser) {
         const correctedAtMs = Date.parse(targetUser.createdAt);
@@ -188,7 +189,7 @@ export function readPluginCorrection(
             WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
             ORDER BY tc.created_at ASC, tc.id ASC
             LIMIT ?
-          `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1) as unknown[];
+          `).all(sessionId, targetReply.runId, MAX_TURN_TOOL_CANDIDATES + 1);
 
           toolCallsTruncated = toolRows.length > MAX_TURN_TOOL_CANDIDATES;
           const boundedRows = toolCallsTruncated ? toolRows.slice(0, MAX_TURN_TOOL_CANDIDATES) : toolRows;
@@ -226,9 +227,11 @@ export function readPluginCorrection(
               ...(!uniqueIdentity ? { excludedReason: toolUseId === null ? 'tool_use_id_missing' : 'ambiguous_duplicate_tool_use_id' } : {}),
             });
           }
-        } catch {
-          // Missing observation_opportunities column/table or read error: stay explicit
-          // rather than crashing the entire text correction read.
+        } catch (error) {
+          // Missing observation_opportunities column/table or read error: surface
+          // explicitly via toolCallsReadError (EP-03 / rc-9) rather than
+          // crashing the entire text correction read or failing silently.
+          toolCallsReadError = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 200);
         }
       }
 
@@ -244,6 +247,7 @@ export function readPluginCorrection(
         assistantTurns,
         ...(turnToolCalls.length > 0 ? { turnToolCalls } : {}),
         ...(toolCallsTruncated ? { toolCallsTruncated } : {}),
+        ...(toolCallsReadError !== undefined ? { toolCallsReadError } : {}),
         totalTurnToolCalls,
         ...(governedHostSourceRef ? { governedHostSourceRef } : {}),
         ...(sourceProvenanceReason ? { sourceProvenanceReason } : {}),

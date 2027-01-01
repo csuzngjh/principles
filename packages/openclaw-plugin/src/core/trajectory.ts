@@ -535,8 +535,8 @@ export class TrajectoryDatabase {
         const result = this.db.prepare(`
           INSERT INTO tool_calls (
             session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
-            params_json, result_preview, created_at, turn_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            params_json, result_preview, created_at, turn_id, tool_use_id, host_kind, project_dir
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           input.sessionId,
           input.toolName,
@@ -549,6 +549,9 @@ export class TrajectoryDatabase {
           input.resultPreview ?? null,
           createdAt,
           input.turnId ?? null,
+          input.toolUseId ?? null,
+          input.hostKind ?? 'openclaw',
+          input.projectDir ?? null,
         );
         const insertedRowId = Number(result.lastInsertRowid);
         if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {

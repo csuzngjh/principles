@@ -261,6 +261,7 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
   const reconcile = await reconcileGovernanceContinuation({
     workspaceDir,
     codexConversationIngestionEnabled: false,
+    workbuddyConversationIngestionEnabled: ingestionEnabled,
     // Legacy alias: both names must stay false for an older host-runtime.
     conversationIngestionEnabled: false,
   });

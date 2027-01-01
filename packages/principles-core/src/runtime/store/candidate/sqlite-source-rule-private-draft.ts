@@ -238,20 +238,35 @@ function verifiedEvidenceRefs(connection:SqliteConnection,fact:SourceRuleAssocia
   }catch{return null;}
 }
 
+export type SourceRuleNativeToolScopeInspection =
+  | { readonly ok: true; readonly host: SourceMaterialHostKind; readonly toolCallId: number }
+  | { readonly ok: false; readonly reason: 'native_scope_missing' | 'native_host_ambiguous' | 'native_tool_call_not_unique' };
+
+/** Structured inspection splitting missing evidence, host ambiguity, and non-unique tool call refs. */
+export function inspectSourceRuleNativeToolScope(
+  connection: SqliteConnection,
+  fact: SourceRuleAssociationFact,
+): SourceRuleNativeToolScopeInspection {
+  const refs = verifiedEvidenceRefs(connection, fact);
+  if (!refs || refs.length === 0) return { ok: false, reason: 'native_scope_missing' };
+  const hosts = hostsForRefs(refs);
+  if (hosts === null || hosts.length !== 1) return { ok: false, reason: 'native_host_ambiguous' };
+  const [host] = hosts;
+  const matches = refs.filter(ref => /^tool_call:[1-9]\d*$/.test(ref));
+  if (!host || matches.length !== 1) return { ok: false, reason: 'native_tool_call_not_unique' };
+  const [tool] = matches;
+  if (!tool) return { ok: false, reason: 'native_tool_call_not_unique' };
+  const toolCallId = Number(tool.slice('tool_call:'.length));
+  return Number.isSafeInteger(toolCallId)
+    ? { ok: true, host, toolCallId }
+    : { ok: false, reason: 'native_tool_call_not_unique' };
+}
+
 /** Metadata only: the native scope of the already verified source declaration. */
 export function readSourceRuleNativeToolScope(connection:SqliteConnection,fact:SourceRuleAssociationFact):
   {host:SourceMaterialHostKind;toolCallId:number}|null{
-  const refs=verifiedEvidenceRefs(connection,fact);
-  if(!refs)return null;
-  const hosts=hostsForRefs(refs);
-  if(hosts?.length!==1)return null;
-  const [host]=hosts;
-  const matches=refs.filter(ref=>/^tool_call:[1-9]\d*$/.test(ref));
-  if(!host||matches.length!==1)return null;
-  const [tool]=matches;
-  if(!tool)return null;
-  const toolCallId=Number(tool.slice('tool_call:'.length));
-  return Number.isSafeInteger(toolCallId)?{host,toolCallId}:null;
+  const result = inspectSourceRuleNativeToolScope(connection, fact);
+  return result.ok ? { host: result.host, toolCallId: result.toolCallId } : null;
 }
 
 function usingPrivateScribeDesign<T>(input: PrivateScribeScope, use: (design: SourcePrivateScribeDesign) => T): T | null {

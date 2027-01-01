@@ -11,6 +11,10 @@ import { openCoreSqliteDatabase, safeCloseCoreSqliteDatabase } from '@principles
 import { assembleFacts } from '../src/fact-assembler.js';
 import { recognizeCodeModeWriteCalls } from '../src/turn-end-code-mode-write-recognizer.js';
 import { readPluginCorrection } from '../src/plugin-trajectory-turn-store.js';
+import { tryCloseObservationOpportunityWhenAuthorized } from '../src/forward-observation.js';
+import { reconcileWaitingForEvidenceCandidates } from '../src/diagnosis-post-processing.js';
+import { createRuntimeStateHandle } from '@principles/core/runtime';
+import { classifyCommand } from '../../principles-core/src/runtime/internalization/command-class.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
 const dirs: string[] = [];
@@ -199,6 +203,91 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Batches B/C/D regressions', () => {
       expect(deliveries[0]?.nativeRefs.hostKind).toBe('workbuddy');
     } finally {
       conn.close();
+    }
+  });
+
+  it('B.1 (V01): readPluginCorrection surfaces toolCallsReadError instead of empty catch when schema drifts', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ev-err-'));
+    dirs.push(workspaceDir);
+    const trajPath = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(trajPath), { recursive: true });
+    const db = openCoreSqliteDatabase(trajPath, { readonly: false, fileMustExist: false });
+    try {
+      db.exec(`
+        CREATE TABLE user_turns (id INTEGER PRIMARY KEY, session_id TEXT, turn_index INTEGER, references_assistant_turn_id INTEGER, created_at TEXT, raw_text TEXT, raw_excerpt TEXT, correction_detected INTEGER);
+        CREATE TABLE assistant_turns (id INTEGER PRIMARY KEY, session_id TEXT, run_id TEXT, created_at TEXT, sanitized_text TEXT);
+      `);
+      db.prepare(`INSERT INTO assistant_turns VALUES (10, 's1', 'run-1', '2027-01-01T00:01:00.000Z', 'reply text')`).run();
+      db.prepare(`INSERT INTO user_turns VALUES (20, 's1', 2, 10, '2027-01-01T00:02:00.000Z', 'wrong', 'wrong', 1)`).run();
+    } finally {
+      safeCloseCoreSqliteDatabase(db);
+    }
+    const res = readPluginCorrection(workspaceDir, {
+      sessionId: 's1',
+      turnIndex: 2,
+      replyId: 10,
+      openclawSourceAuthorized: true,
+    });
+    expect(res.toolCallsReadError).toBeTruthy();
+    expect(res.toolCallsReadError).toContain('tool_calls');
+  });
+
+  it('D.1 (V11): classifyCommand reports structured unparsedReason for wrapper/backtick/windows paths', () => {
+    expect(classifyCommand('bash -c "git push"')).toMatchObject({ unparsed: true, unparsedReason: 'wrapper_command' });
+    expect(classifyCommand('git commit -m `date`')).toMatchObject({ unparsed: true, unparsedReason: 'backtick_ambiguity' });
+  });
+
+  it('D.2 (V12): tryCloseObservationOpportunityWhenAuthorized creates no trajectory.db when store is absent', () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ev-fwd-'));
+    dirs.push(workspaceDir);
+    const out = tryCloseObservationOpportunityWhenAuthorized({
+      workspaceDir,
+      hostKind: 'openclaw',
+      sessionId: 's1',
+      turnId: 't1',
+    });
+    expect(out.warnings).toEqual([]);
+    expect(fs.existsSync(resolveTrajectoryDbPath(workspaceDir))).toBe(false);
+  });
+
+  it('C.1 (V05): reconcileWaitingForEvidenceCandidates leaves fresh waits untouched and expires past-window waits', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ev-wfe-'));
+    dirs.push(workspaceDir);
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
+    try {
+      const db = handle.stateManager.connection.getDb();
+      const nowIso = '2027-01-01T00:00:00.000Z';
+      const oldIso = '2026-12-01T00:00:00.000Z';
+      db.prepare(`INSERT INTO tasks (task_id, task_kind, status, input_ref, attempt_count, max_attempts, created_at, updated_at)
+        VALUES ('t-wfe', 'diagnostician', 'succeeded', 'p-wfe', 0, 3, ?, ?)`).run(nowIso, nowIso);
+      db.prepare(`INSERT INTO runs (run_id, task_id, runtime_kind, attempt_number, started_at, ended_at, execution_status, created_at, updated_at)
+        VALUES ('r-wfe', 't-wfe', 'pi-ai', 1, ?, ?, 'succeeded', ?, ?)`).run(nowIso, nowIso, nowIso, nowIso);
+      db.prepare(`INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at)
+        VALUES ('a-wfe', 'r-wfe', 't-wfe', 'diagnosis', '{}', ?)`).run(nowIso);
+      db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, source_recommendation_json, idempotency_key, recommendation_kind, status, admission_json, created_at)
+        VALUES ('c-fresh', 'a-wfe', 't-wfe', 'r-wfe', 'fresh', 'd', '{}', 'idem-fresh', 'rule', 'pending', ?, ?)`).run(
+        JSON.stringify({ schemaVersion: 1, evaluations: [], processing: { state: 'waiting_for_evidence', attempts: 0, blockedReason: 'needs_evidence:confidence_below_threshold' } }),
+        nowIso,
+      );
+      db.prepare(`INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, source_recommendation_json, idempotency_key, recommendation_kind, status, admission_json, created_at)
+        VALUES ('c-old', 'a-wfe', 't-wfe', 'r-wfe', 'old', 'd', '{}', 'idem-old', 'rule', 'pending', ?, ?)`).run(
+        JSON.stringify({ schemaVersion: 1, evaluations: [], processing: { state: 'waiting_for_evidence', attempts: 0, blockedReason: 'needs_evidence:confidence_below_threshold' } }),
+        oldIso,
+      );
+
+      const res = reconcileWaitingForEvidenceCandidates(workspaceDir, handle, Date.parse('2027-01-01T12:00:00.000Z'));
+      expect(res).toEqual({ checked: 2, reopened: 0, expired: 1 });
+
+      const freshRow = db.prepare(`SELECT admission_json FROM principle_candidates WHERE candidate_id = 'c-fresh'`).get() as { admission_json: string };
+      expect(JSON.parse(freshRow.admission_json).processing.state).toBe('waiting_for_evidence');
+
+      const oldRow = db.prepare(`SELECT admission_json FROM principle_candidates WHERE candidate_id = 'c-old'`).get() as { admission_json: string };
+      expect(JSON.parse(oldRow.admission_json).processing).toMatchObject({
+        state: 'exhausted',
+        blockedReason: 'expired_no_evidence',
+      });
+    } finally {
+      await handle.close();
     }
   });
 });
