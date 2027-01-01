@@ -67,11 +67,8 @@ function byCreatedAt(a: ReviewItem, b: ReviewItem): number {
 }
 
 /**
- * Build the queue of ONE workspace. Approvals whose principle is already
- * represented by a decision card are skipped: the same fact must not be judged
- * twice in one session (SPEC-PD-UIUX-001 R2). The pairing is per workspace
- * on purpose: a decision and an approval are the same fact only inside the
- * workspace that holds both.
+ * Only the activation projection belongs to the approval workbench.
+ * Other decisions on the same principle retain their own review key.
  */
 export function buildReviewItems(
   decisions: readonly OwnerDecisionItemData[],
@@ -80,7 +77,6 @@ export function buildReviewItems(
 ): ReviewItem[] {
   const items: ReviewItem[] = [];
   const groups = (approvals?.groups ?? []).filter((group) => group.status === 'pending');
-  const approvalPrinciples = new Set(groups.map((group) => group.principleId));
 
   for (const decision of decisions) {
     // Deployment approvals are judged through the approval group, which carries
@@ -90,7 +86,6 @@ export function buildReviewItems(
     // RuleCode shadow promotion has its own promote/reject-after-shadow
     // contract on the workbench; it is not a two-button daily decision.
     if (decision.kind === 'rulecode_decision') continue;
-    if (decision.principleId !== undefined && approvalPrinciples.has(decision.principleId)) continue;
     items.push({
       id: decisionRouteId(decision.reviewKey, source),
       kind: 'decision',

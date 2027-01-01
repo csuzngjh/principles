@@ -60,6 +60,7 @@
  * `principleContext`. Nothing is sent at all unless a caller opts in through
  * `sessionSelection` — no host adapter enables it.
  */
+import { prepareScoringInstruction, scoreBatches } from './principle-scoring-batches.js';
 import type { ActivatedPrinciple } from '@principles/core/runtime';
 import {
   ADAPTIVE_DECISION_CRITERIA,
@@ -400,47 +401,8 @@ export async function scoreCandidatesInBatches(
   input: ScoreCandidatesInBatchesInput,
 ): Promise<BatchScoringOutcome> {
   const now = input.now ?? Date.now;
-  const trimmedInstruction = input.currentInstruction.trim();
-  if (!trimmedInstruction) {
-    return {
-      status: 'degraded',
-      reason: 'empty_instruction',
-      scores: new Map(),
-      batchesTotal: 0,
-      batchesSucceeded: 0,
-      batchesFailed: 0,
-      insufficientContextBatches: 0,
-      failureCodes: [],
-    };
-  }
-  if (input.signal?.aborted === true) {
-    return {
-      status: 'degraded',
-      reason: 'aborted',
-      scores: new Map(),
-      batchesTotal: 0,
-      batchesSucceeded: 0,
-      batchesFailed: 0,
-      insufficientContextBatches: 0,
-      failureCodes: [],
-    };
-  }
-  if (input.candidates.length === 0) {
-    return {
-      status: 'ok',
-      reason: 'no_candidates',
-      scores: new Map(),
-      batchesTotal: 0,
-      batchesSucceeded: 0,
-      batchesFailed: 0,
-      insufficientContextBatches: 0,
-      failureCodes: [],
-    };
-  }
-
-  // Same single source as the coordinator's remembered anchor: whitespace-normalized, cut at
-  // maxInputChars — the documented shape of `state.currentInstruction`.
-  const boundedInstruction = boundText(trimmedInstruction, ADAPTIVE_SELECTION_LIMITS.maxInputChars);
+  const boundedInstruction = prepareScoringInstruction(input);
+  if (typeof boundedInstruction !== 'string') return boundedInstruction;
   // Bound EACH prior message like the adaptive-selection production path does: four
   // 6,000-char messages would otherwise refuse every batch on payload size alone.
   const priorMessages = (input.priorMessages ?? [])
@@ -458,167 +420,53 @@ export async function scoreCandidatesInBatches(
     model: input.model,
   });
 
-  if (batches.length === 0) {
-    return {
-      status: 'degraded',
-      reason: 'payload_refused_all_batches',
-      scores: new Map(),
-      // Same accounting rule as the normal path: refused batches ARE batches.
-      batchesTotal: batches.length + skippedCount,
-      batchesSucceeded: 0,
-      batchesFailed: skippedCount,
-      insufficientContextBatches: 0,
-      failureCodes: ['INPUT_REFUSED'],
-    };
-  }
-
   const concurrency = Math.max(1, Math.min(input.maxConcurrency ?? SESSION_SELECTION_DEFAULTS.maxConcurrency, batches.length));
-  const scores = new Map<string, number>();
-  const failureCodes: AdaptiveFailureCode[] = [];
-  let batchesSucceeded = 0;
-  let batchesFailed = skippedCount;
-  let insufficientContextBatches = 0;
-  let nextIndex = 0;
-  let cancelled = false;
-  // The selector only reads a caller signal through its deadline check, which needs
-  // `outerDeadlineAt`; a plain signal must stop the wave here instead.
-  const aborted = (): boolean => input.signal?.aborted === true;
-
-  const runWorker = async (): Promise<void> => {
-    while (nextIndex < batches.length) {
-      if (aborted()) {
-        cancelled = true;
-        break;
-      }
-      const idx = nextIndex;
-      nextIndex += 1;
-      const batch = batches[idx];
-      if (!batch) continue;
-      const selector = createDecisionSelector({
-        model: input.model,
-        ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
-        now,
-        ...(input.requestTimeoutMs !== undefined ? { requestTimeoutMs: input.requestTimeoutMs } : {}),
-        ...(input.signal !== undefined ? { signal: input.signal } : {}),
-        ...(input.outerDeadlineAt !== undefined ? { outerDeadlineAt: input.outerDeadlineAt } : {}),
+  const aborted = () => input.signal?.aborted === true;
+  return scoreBatches(input, {batches, skippedCount, concurrency, successReason:'scored'}, async (batch, scores) => {
+    const selector = createDecisionSelector({
+      model: input.model,
+      ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+      now,
+      ...(input.requestTimeoutMs !== undefined ? { requestTimeoutMs: input.requestTimeoutMs } : {}),
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+      ...(input.outerDeadlineAt !== undefined ? { outerDeadlineAt: input.outerDeadlineAt } : {}),
+    });
+    try {
+      await selector.select({
+        body: batch.body.body,
+        questionIds: batch.body.questionIds,
+        candidates: batch.entries,
       });
-      try {
-        await selector.select({
-          body: batch.body.body,
-          questionIds: batch.body.questionIds,
-          candidates: batch.entries,
-        });
-      } catch {
-        const rep = selector.report();
-        batchesFailed += 1;
-        if (rep.failure) failureCodes.push(rep.failure);
-        continue;
-      }
-
-      // A valid response that raced the abort is not a result of this wave any more.
-      if (aborted()) {
-        cancelled = true;
-        batchesFailed += 1;
-        break;
-      }
-
+    } catch {
       const rep = selector.report();
-      const rawScores = rep.diagnostics.decision?.scores;
-      if (!rawScores) {
-        batchesFailed += 1;
-        failureCodes.push('SELECTION_OUTPUT_INVALID');
-        continue;
-      }
-      const insufficientScore = rawScores[ADAPTIVE_DECISION_INSUFFICIENT_QUESTION];
-      if (
-        typeof insufficientScore === 'number'
-        && insufficientScore >= ADAPTIVE_DECISION_CRITERIA.insufficientThreshold
-      ) {
-        insufficientContextBatches += 1;
-        continue;
-      }
-      batchesSucceeded += 1;
-      for (const entry of batch.entries) {
-        const score = rawScores[candidateQuestionId(entry.ref)];
-        if (typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1) {
-          scores.set(entry.principle.activationId, score);
-        }
+      return rep.failure ?? undefined;
+    }
+
+    // A valid response that raced the abort is not a result of this wave any more.
+    if (aborted()) {
+      return undefined;
+    }
+
+    const rep = selector.report();
+    const rawScores = rep.diagnostics.decision?.scores;
+    if (!rawScores) {
+      return 'SELECTION_OUTPUT_INVALID';
+    }
+    const insufficientScore = rawScores[ADAPTIVE_DECISION_INSUFFICIENT_QUESTION];
+    if (
+      typeof insufficientScore === 'number'
+      && insufficientScore >= ADAPTIVE_DECISION_CRITERIA.insufficientThreshold
+    ) {
+      return 'insufficient';
+    }
+    for (const entry of batch.entries) {
+      const score = rawScores[candidateQuestionId(entry.ref)];
+      if (typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1) {
+        scores.set(entry.principle.activationId, score);
       }
     }
-  };
-
-  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
-
-  // The signal can abort after the LAST batch: the per-iteration checks would not run again,
-  // and the caller would get a transport code where the API promises `degraded` / `aborted`.
-  if (aborted()) cancelled = true;
-
-  // Skipped (payload-refused) candidates are failures too: record the code so a
-  // partial result can distinguish them from transport/HTTP failures downstream.
-  if (skippedCount > 0) failureCodes.push('INPUT_REFUSED');
-
-  const batchesTotal = batches.length + skippedCount;
-  if (cancelled) {
-    // Nothing is committed for a cancelled wave; the batches it never got to are "not run",
-    // reported as failed so the totals still add up — without double-counting the batches
-    // already counted as `insufficientContextBatches`.
-    return {
-      status: 'degraded',
-      reason: 'aborted',
-      scores: new Map(),
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed: batchesTotal - batchesSucceeded - insufficientContextBatches,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  if (insufficientContextBatches > 0 && batchesSucceeded === 0) {
-    return {
-      status: 'insufficient_context',
-      reason: 'insufficient_context',
-      scores: new Map(),
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  if (batchesSucceeded === 0) {
-    return {
-      status: 'degraded',
-      reason: failureCodes[0] ?? 'all_batches_failed',
-      scores: new Map(),
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  if (batchesFailed > 0 || insufficientContextBatches > 0) {
-    return {
-      status: 'partial',
-      reason: batchesFailed > 0 ? 'partial_batch_failures' : 'partial_insufficient_context',
-      scores,
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  return {
-    status: 'ok',
-    reason: 'scored',
-    scores,
-    batchesTotal,
-    batchesSucceeded,
-    batchesFailed,
-    insufficientContextBatches,
-    failureCodes,
-  };
+    return 'ok';
+  });
 }
 
 export interface SessionSelectionDiagnostic {

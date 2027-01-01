@@ -16,10 +16,10 @@
  *   - Surfaces transport failure codes (`ECONNREFUSED` / `ETIMEDOUT` / `ENOTFOUND`)
  *     and partial/degraded batch outcomes honestly (rc-9 / EP-03).
  */
+import { prepareScoringInstruction, scoreBatches } from './principle-scoring-batches.js';
 import type { ActivatedPrinciple } from '@principles/core/runtime';
 import {
   ADAPTIVE_SELECTION_LIMITS,
-  boundText,
   type AdaptiveFailureCode,
 } from './adaptive-selection.js';
 import type {
@@ -234,63 +234,13 @@ export async function scoreCandidatesWithLocalLlm(
 ): Promise<BatchScoringOutcome> {
   const now = input.now ?? Date.now;
   const fetchImpl = input.fetchImpl ?? globalThis.fetch;
-  const trimmedInstruction = input.currentInstruction.trim();
-  if (!trimmedInstruction) {
-    return {
-      status: 'degraded',
-      reason: 'empty_instruction',
-      scores: new Map(),
-      batchesTotal: 0,
-      batchesSucceeded: 0,
-      batchesFailed: 0,
-      insufficientContextBatches: 0,
-      failureCodes: [],
-    };
-  }
-  if (input.signal?.aborted === true) {
-    return {
-      status: 'degraded',
-      reason: 'aborted',
-      scores: new Map(),
-      batchesTotal: 0,
-      batchesSucceeded: 0,
-      batchesFailed: 0,
-      insufficientContextBatches: 0,
-      failureCodes: [],
-    };
-  }
-  if (input.candidates.length === 0) {
-    return {
-      status: 'ok',
-      reason: 'no_candidates',
-      scores: new Map(),
-      batchesTotal: 0,
-      batchesSucceeded: 0,
-      batchesFailed: 0,
-      insufficientContextBatches: 0,
-      failureCodes: [],
-    };
-  }
-
-  const boundedInstruction = boundText(trimmedInstruction, ADAPTIVE_SELECTION_LIMITS.maxInputChars);
+  const boundedInstruction = prepareScoringInstruction(input);
+  if (typeof boundedInstruction !== 'string') return boundedInstruction;
   const { batches, skippedCount } = buildLocalLlmBatches({
     candidates: input.candidates,
     currentInstruction: boundedInstruction,
     model: input.model.model,
   });
-
-  if (batches.length === 0) {
-    return {
-      status: 'degraded',
-      reason: 'payload_refused_all_batches',
-      scores: new Map(),
-      batchesTotal: skippedCount,
-      batchesSucceeded: 0,
-      batchesFailed: skippedCount,
-      insufficientContextBatches: 0,
-      failureCodes: ['INPUT_REFUSED'],
-    };
-  }
 
   const rawTimeout = typeof input.requestTimeoutMs === 'number' && Number.isFinite(input.requestTimeoutMs)
     ? input.requestTimeoutMs
@@ -300,180 +250,77 @@ export async function scoreCandidatesWithLocalLlm(
     ? input.maxConcurrency
     : 4;
   const concurrency = Math.max(1, Math.min(Math.trunc(rawConcurrency), batches.length));
-  const scores = new Map<string, number>();
-  const failureCodes: AdaptiveFailureCode[] = [];
-  let batchesSucceeded = 0;
-  let batchesFailed = skippedCount;
-  let insufficientContextBatches = 0;
-  let nextIndex = 0;
-  let cancelled = false;
-  const aborted = (): boolean => input.signal?.aborted === true;
+  const aborted = () => input.signal?.aborted === true;
+  return scoreBatches(input, {batches, skippedCount, concurrency, successReason:'scored_local_llm'}, async (batch, scores) => {
+    const remainingOuterMs = input.outerDeadlineAt !== undefined
+      ? Math.trunc(input.outerDeadlineAt - now())
+      : perRequestTimeoutMs;
+    if (remainingOuterMs <= 0) {
+      return 'TURN_DEADLINE_EXCEEDED';
+    }
+    const effectiveTimeoutMs = Math.max(1, Math.min(perRequestTimeoutMs, remainingOuterMs));
+    const controller = new AbortController();
+    const onOuterAbort = () => controller.abort();
+    input.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
-  const runWorker = async (): Promise<void> => {
-    while (nextIndex < batches.length) {
+    let bodyText: string;
+    try {
+      const response = await fetchImpl(input.model.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...resolveBearerHeader(input.model.apiKeyEnv),
+        },
+        body: batch.bodyJson,
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel?.().catch(() => undefined);
+        return 'TRANSPORT_HTTP_ERROR';
+      }
+      const boundedBody = await readBoundedResponseText(response, ADAPTIVE_SELECTION_LIMITS.maxResponseBytes);
+      if (!boundedBody.ok) {
+        return 'SELECTION_OUTPUT_INVALID';
+      }
+      bodyText = boundedBody.text;
+    } catch {
       if (aborted()) {
-        cancelled = true;
-        break;
+        return undefined;
       }
-      const idx = nextIndex;
-      nextIndex += 1;
-      const batch = batches[idx];
-      if (!batch) continue;
+      return input.outerDeadlineAt !== undefined && now() >= input.outerDeadlineAt
+          ? 'TURN_DEADLINE_EXCEEDED'
+          : controller.signal.aborted
+            ? 'SELECTION_EXPIRED'
+            : 'TRANSPORT_FAILED';
+    } finally {
+      clearTimeout(timer);
+      input.signal?.removeEventListener('abort', onOuterAbort);
+    }
 
-      const remainingOuterMs = input.outerDeadlineAt !== undefined
-        ? Math.trunc(input.outerDeadlineAt - now())
-        : perRequestTimeoutMs;
-      if (remainingOuterMs <= 0) {
-        batchesFailed += 1;
-        failureCodes.push('TURN_DEADLINE_EXCEEDED');
-        continue;
-      }
-      const effectiveTimeoutMs = Math.max(1, Math.min(perRequestTimeoutMs, remainingOuterMs));
-      const controller = new AbortController();
-      const onOuterAbort = () => controller.abort();
-      input.signal?.addEventListener('abort', onOuterAbort, { once: true });
-      const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
+    if (aborted()) {
+      return undefined;
+    }
+    if (Buffer.byteLength(bodyText, 'utf8') > ADAPTIVE_SELECTION_LIMITS.maxResponseBytes) {
+      return 'SELECTION_OUTPUT_INVALID';
+    }
 
-      let bodyText: string;
-      try {
-        const response = await fetchImpl(input.model.endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...resolveBearerHeader(input.model.apiKeyEnv),
-          },
-          body: batch.bodyJson,
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          await response.body?.cancel?.().catch(() => undefined);
-          batchesFailed += 1;
-          failureCodes.push('TRANSPORT_HTTP_ERROR');
-          continue;
-        }
-        const boundedBody = await readBoundedResponseText(response, ADAPTIVE_SELECTION_LIMITS.maxResponseBytes);
-        if (!boundedBody.ok) {
-          batchesFailed += 1;
-          failureCodes.push('SELECTION_OUTPUT_INVALID');
-          continue;
-        }
-        bodyText = boundedBody.text;
-      } catch {
-        if (aborted()) {
-          cancelled = true;
-          batchesFailed += 1;
-          break;
-        }
-        batchesFailed += 1;
-        failureCodes.push(
-          input.outerDeadlineAt !== undefined && now() >= input.outerDeadlineAt
-            ? 'TURN_DEADLINE_EXCEEDED'
-            : controller.signal.aborted
-              ? 'SELECTION_EXPIRED'
-              : 'TRANSPORT_FAILED',
-        );
-        continue;
-      } finally {
-        clearTimeout(timer);
-        input.signal?.removeEventListener('abort', onOuterAbort);
-      }
-
-      if (aborted()) {
-        cancelled = true;
-        batchesFailed += 1;
-        break;
-      }
-      if (Buffer.byteLength(bodyText, 'utf8') > ADAPTIVE_SELECTION_LIMITS.maxResponseBytes) {
-        batchesFailed += 1;
-        failureCodes.push('SELECTION_OUTPUT_INVALID');
-        continue;
-      }
-
-      const parsed = parseLocalLlmResponse(
-        bodyText,
-        batch.entries.map((entry) => entry.ref),
-      );
-      if (!parsed.ok) {
-        batchesFailed += 1;
-        failureCodes.push(parsed.code);
-        continue;
-      }
-      if (parsed.parsed.insufficientContext) {
-        insufficientContextBatches += 1;
-        continue;
-      }
-      batchesSucceeded += 1;
-      for (const entry of batch.entries) {
-        const score = parsed.parsed.scoresByRef.get(entry.ref);
-        if (score !== undefined) {
-          scores.set(entry.principle.activationId, score);
-        }
+    const parsed = parseLocalLlmResponse(
+      bodyText,
+      batch.entries.map((entry) => entry.ref),
+    );
+    if (!parsed.ok) {
+      return parsed.code;
+    }
+    if (parsed.parsed.insufficientContext) {
+      return 'insufficient';
+    }
+    for (const entry of batch.entries) {
+      const score = parsed.parsed.scoresByRef.get(entry.ref);
+      if (score !== undefined) {
+        scores.set(entry.principle.activationId, score);
       }
     }
-  };
-
-  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
-
-  if (aborted()) cancelled = true;
-  if (skippedCount > 0) failureCodes.push('INPUT_REFUSED');
-
-  const batchesTotal = batches.length + skippedCount;
-  if (cancelled) {
-    return {
-      status: 'degraded',
-      reason: 'aborted',
-      scores: new Map(),
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed: batchesTotal - batchesSucceeded - insufficientContextBatches,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  if (insufficientContextBatches > 0 && batchesSucceeded === 0) {
-    return {
-      status: 'insufficient_context',
-      reason: 'insufficient_context',
-      scores: new Map(),
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  if (batchesSucceeded === 0) {
-    return {
-      status: 'degraded',
-      reason: failureCodes[0] ?? 'all_batches_failed',
-      scores: new Map(),
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  if (batchesFailed > 0 || insufficientContextBatches > 0) {
-    return {
-      status: 'partial',
-      reason: batchesFailed > 0 ? 'partial_batch_failures' : 'partial_insufficient_context',
-      scores,
-      batchesTotal,
-      batchesSucceeded,
-      batchesFailed,
-      insufficientContextBatches,
-      failureCodes,
-    };
-  }
-  return {
-    status: 'ok',
-    reason: 'scored_local_llm',
-    scores,
-    batchesTotal,
-    batchesSucceeded,
-    batchesFailed,
-    insufficientContextBatches,
-    failureCodes,
-  };
+    return 'ok';
+  });
 }

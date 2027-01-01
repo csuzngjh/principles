@@ -287,6 +287,13 @@ describe('review queue order (B2-01)', () => {
     expect(queue.ordered.map((item) => item.title)).toEqual(['今天早', '今天晚', '昨天']);
   });
 
+  it('keeps independent decisions for a principle with a pending approval', () => {
+    const decisions = ['one','two'].map(reviewKey => decision({reviewKey, kind:'evaluator_review', principleId:'p-002'}));
+    const items = buildReviewItems(decisions, {groups:[approvalGroup()],generatedAt:todayMorning},null);
+    expect(items.filter(item => item.kind === 'decision').map(item => item.decision?.reviewKey)).toEqual(['one','two']);
+    expect(items.filter(item => item.kind === 'approval')).toHaveLength(1);
+  });
+
   it('shows one card for a deployment approval instead of duplicating the decision projection', () => {
     const items = buildReviewItems([
       decision({
