@@ -134,7 +134,7 @@ function factFromTransitions(
   // one at a time), so the value is read structurally: an older seam yields
   // undefined, which is the honest "no guidance recorded" reading.
   const postInstall = last !== undefined && last.to === 'confirmed'
-    ? parseJournalPostInstall((last as unknown as Record<string, unknown>).postInstall)
+    ? parseJournalPostInstall(last.postInstall)
     : undefined;
   return {
     transactionId,

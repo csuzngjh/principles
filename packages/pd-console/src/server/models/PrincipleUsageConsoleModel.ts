@@ -799,6 +799,7 @@ export function computePrincipleUsage(
       });
     }
     if (host === 'codex' && codexHooksTrust?.trusted === true
+      && !events.stats.truncated
       && checkpoints.state === 'not_found' && injections.state === 'not_found') {
       breakpoints.push({
         id: 'codex:hooks_not_arriving',
