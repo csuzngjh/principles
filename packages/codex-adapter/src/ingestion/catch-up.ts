@@ -85,15 +85,16 @@ export function summarizeCodexCatchUpFailures(result: CodexCatchUpResult): { rea
       const code = /^([a-z][a-z0-9_]{0,79})(?:[: ]|$)/i.exec(cause.reason)?.[1] ?? 'unclassified_degradation';
       const { conflict } = cause;
       const { existingRecordId: recordId } = conflict ?? {};
-      const nextAction = !code.includes('conflict') ? 'Inspect the workspace checkpoint or admission state for this cause; do not reset offsets or change model settings.'
+      const nextAction = code.includes('conflict')
+        // PRI-1377: name the exact kept row, so the Operator does not have to
+        // diff the database to learn what to quarantine. Ids only, never text.
+        ? (typeof recordId === 'number'
+          ? `Verify record ${recordId} of rollout ${id} (transcript record ${conflict?.ordinal ?? '?'}), then preview \`pd codex ingest quarantine --workspace <path> --rollout ${id} --record ${recordId} --reason "<verified reason>"\` (dry-run by default).`
+          : 'Compare the exact source, checkpoint and record identity. Use a read-only quarantine preview only after verifying the record ID.')
         : code.includes('missing') ? 'Check the authorized transcript source and retention; resume only from its verified checkpoint.'
         : code.includes('version') ? 'Verify that the installed Codex version is supported before retrying.'
         : code.includes('consent') ? 'Review the workspace conversation-ingestion consent before resuming.'
-        // PRI-1377: name the exact kept row, so the Operator does not have to
-        // diff the database to learn what to quarantine. Ids only, never text.
-        : typeof recordId === 'number'
-          ? `Verify record ${recordId} of rollout ${id} (transcript record ${conflict?.ordinal ?? '?'}), then preview \`pd codex ingest quarantine --workspace <path> --rollout ${id} --record ${recordId}\` (dry-run by default).`
-          : 'Compare the exact source, checkpoint and record identity. Use a read-only quarantine preview only after verifying the record ID.';
+        : 'Inspect the workspace checkpoint or admission state for this cause; do not reset offsets or change model settings.';
       failures.push({reason: `${id}:${code}`, nextAction});
       if (failures.length >= 10) return failures;
     }
@@ -238,14 +239,23 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     if (!located.ok && located.reason === 'catch_up_transcript_archived') {
       // PRI-1377: the host closed this transcript (zstd archive). That is its
       // normal end of life, not a failure: the rollout leaves the lag set and
-      // the worker is no longer degraded by it. Reported on the result so an
-      // archive that overtook an unfinished last record stays visible.
+      // the worker is no longer degraded by it. Rotate its checkpoint updated_at
+      // (without changing byteOffset/lastOrdinal or setting a degradation reason)
+      // so archived rollouts yield bounded scan slots to live rollouts behind them.
+      const archiveWarnings = ['incompleteTail' in checkpoint && checkpoint.incompleteTail ? 'transcript_archived_incomplete_tail' : 'transcript_archived'];
+      if (!checkpoint.initial) {
+        const rotated = deferGovernanceCheckpoint({
+          workspaceDir, hostKind: 'codex', rolloutIdentity: checkpoint.rolloutIdentity,
+          reason: null, now: (options.now ?? new Date()).toISOString(),
+        });
+        if (!rotated.ok) archiveWarnings.push(`checkpoint_defer_failed:${rotated.reason}`);
+      }
       archived.push(checkpoint.rolloutIdentity);
       rollouts.push({
         rolloutIdentity: checkpoint.rolloutIdentity,
         outcome: {
           status: 'ok', inserted: 0, enriched: 0, duplicates: 0,
-          warnings: ['incompleteTail' in checkpoint && checkpoint.incompleteTail ? 'transcript_archived_incomplete_tail' : 'transcript_archived'],
+          warnings: archiveWarnings,
           lagBytes: 0, admissionCandidates: [], rolloutIdentity: checkpoint.rolloutIdentity,
         },
         admissionDegradations: [],

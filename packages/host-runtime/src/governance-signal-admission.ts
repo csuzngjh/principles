@@ -1447,17 +1447,24 @@ export function prepareCodexTranscriptCorrectionAssessment(input: {
     if (!db.inTransaction) throw new Error('codex_correction_assessment_requires_open_transaction');
     if (!hasProductionPainSchema(db)) throw new Error('trajectory_schema_invalid_for_correction_assessment');
     ensureGovernanceAdmissionSchema(db);
-    const retained = db.prepare(`SELECT 1 FROM governance_observations
-      WHERE logical_key = ? AND host_kind = 'codex' AND rollout_identity = ? AND root_session_id = ? AND host_turn_id = ?
+    const retained = db.prepare(`SELECT logical_key FROM governance_observations
+      WHERE host_kind = 'codex' AND rollout_identity = ? AND root_session_id = ? AND host_turn_id = ?
         AND transcript_record_key = ? AND kind = 'user_turn' AND completeness = 'complete'
-        AND retention_class IN ('operational', 'promoted') AND visible_text IS NOT NULL`);
+        AND retention_class IN ('operational', 'promoted') AND visible_text IS NOT NULL
+        AND (logical_key = ? OR logical_key LIKE ? || '|%')
+      ORDER BY CASE WHEN logical_key = ? THEN 0 ELSE 1 END, id ASC
+      LIMIT 1`);
     for (const item of candidates) {
-      if (item.visibleText === undefined || item.transcriptRecordKey === undefined
-        || !retained.get(item.logicalObservationKey, item.rolloutIdentity, item.rootSessionId, item.hostTurnId, item.transcriptRecordKey)) continue;
+      if (item.visibleText === undefined || item.transcriptRecordKey === undefined) continue;
+      const row = retained.get(
+        item.rolloutIdentity, item.rootSessionId, item.hostTurnId, item.transcriptRecordKey,
+        item.logicalObservationKey, item.logicalObservationKey, item.logicalObservationKey,
+      ) as { logical_key?: unknown } | undefined;
+      if (!row || typeof row.logical_key !== 'string') continue;
       const outcome = admitOne({
         db, workspaceDir, now, nowIso, keywordStore, afterCommit, onDegradation,
         candidate: {
-          hostKind: 'codex', kind: 'user_correction', logicalObservationKey: item.logicalObservationKey,
+          hostKind: 'codex', kind: 'user_correction', logicalObservationKey: row.logical_key,
           rolloutIdentity: item.rolloutIdentity, rootSessionId: item.rootSessionId, hostTurnId: item.hostTurnId,
           text: item.visibleText, observedAt: item.observedAt,
         },

@@ -525,7 +525,7 @@ it('S4-E: a different statement for the same known live key is not an authorized
   // Operator to diff the database.
   if (result.status==='skipped') throw Error(result.reason);
   const [failure] = summarizeCodexCatchUpFailures(result);
-  expect(failure?.nextAction).toContain(`--rollout ${ROLLOUT_UUID} --record 1`);
+  expect(failure?.nextAction).toContain(`--rollout ${ROLLOUT_UUID} --record 1 --reason`);
 });
 
 /** A second user message the host records under the SAME turn id (Codex Desktop follow-up while the turn runs). */
@@ -583,6 +583,9 @@ it('PRI-1377: a rollout Codex archived is a closed transcript, not a permanent d
   expect(result,JSON.stringify(result)).toMatchObject({status:'ok',remainingLagRollouts:[],archivedRollouts:[ROLLOUT_UUID],
     rollouts:[{rolloutIdentity:ROLLOUT_UUID,outcome:{status:'ok',warnings:['transcript_archived'],lagBytes:0}}]});
   expect(summarizeCodexCatchUpFailures(result)).toEqual([]);
+  // Archived checkpoint rotates updated_at without setting a degradation reason.
+  const archivedCp = readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID});
+  expect(archivedCp && 'lastDegradationReason' in archivedCp ? archivedCp.lastDegradationReason : 'missing').toBeNull();
 });
 
 it('S4-A: unreadable authorized input cannot report a clean empty workspace', async () => {

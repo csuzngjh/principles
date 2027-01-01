@@ -686,6 +686,10 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   const boundVisibleText = (value: string): string => sanitizeString(value, workspaceDir, maxVisibleTextChars);
   const byKey = db.prepare('SELECT * FROM governance_observations WHERE logical_key = ?').get(input.logicalObservationKey);
   let existing: unknown = byKey;
+  if (input.hostKind === 'codex' && input.kind === 'user_turn' && input.source === 'transcript' && input.transcriptRecordKey !== undefined) {
+    const physical = db.prepare('SELECT * FROM governance_observations WHERE transcript_record_key = ?').get(input.transcriptRecordKey);
+    if (isRecord(physical)) existing = physical;
+  }
   // Cross-window tool completion by STABLE identity (P2 review): the call row
   // is keyed by its transcript record, so a later window's result cannot derive
   // the same logical key. Reconnect it to the single still-partial call row
@@ -720,10 +724,11 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   );
   let matchesUserText = userTextMatches(existing, rowField(existing, 'visible_text'));
   // PRI-1377: a Codex transcript message with other words is an additional
-  // message of the same turn. It keeps its own key (the transcript ordinal of
-  // its first record, so both transcript channels of the message converge on
-  // one row) and its transcript position; the turn's first message and its
-  // live row are left exactly as committed.
+  // message of the same turn only when it is outside the 30s same-message
+  // window of EVERY existing user_turn row in this turn. Within 30s of any
+  // row: matching text converges as its dual-channel twin; differing text is a
+  // lineage conflict on that row. Outside 30s of all rows: insert under its
+  // own ordinal key even if the text repeats an earlier message.
   if (!matchesUserText
     && input.hostKind === 'codex'
     && input.kind === 'user_turn'
@@ -731,13 +736,15 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     && input.visibleText !== undefined
     && typeof rowField(existing, 'visible_text') === 'string'
     && isAdditionalUserMessage(existing, input)) {
-    const twin = db.prepare(`SELECT * FROM governance_observations
-      WHERE rollout_row_id = ? AND kind = 'user_turn' AND host_turn_id = ? AND logical_key <> ? AND visible_text = ?
-      ORDER BY id LIMIT 1`)
-      .get(rolloutRowId, input.hostTurnId, input.logicalObservationKey, boundVisibleText(input.visibleText));
-    if (isRecord(twin)) {
-      existing = twin;
-      matchesUserText = userTextMatches(twin, rowField(twin, 'visible_text'));
+    const turnRows = db.prepare(`SELECT * FROM governance_observations
+      WHERE rollout_row_id = ? AND kind = 'user_turn' AND host_turn_id = ? AND id <> ?
+      ORDER BY id ASC`)
+      .all(rolloutRowId, input.hostTurnId, rowField(existing, 'id'));
+    const sameWindow = turnRows.find((candidate): candidate is Record<string, unknown> =>
+      isRecord(candidate) && !isAdditionalUserMessage(candidate, input));
+    if (sameWindow !== undefined) {
+      existing = sameWindow;
+      matchesUserText = userTextMatches(sameWindow, rowField(sameWindow, 'visible_text'));
     } else {
       const suffix = input.recordOrdinal ?? createHash('sha256').update(boundVisibleText(input.visibleText)).digest('hex').slice(0, 16);
       const inserted = insertObservation({ db, rolloutRowId, input, logicalKey: `${input.logicalObservationKey}|${suffix}`, workspaceDir, maxVisibleTextChars });
@@ -1059,9 +1066,9 @@ function conflictNextAction(rolloutIdentity: string | undefined, conflict: Gover
   const kept = 'the first committed content was preserved and the observation is marked partial';
   const recordId = conflict?.existingRecordId;
   if (rolloutIdentity === undefined || recordId === undefined || recordId === null) {
-    return `${kept}; run \`pd codex ingest quarantine --workspace <path> --rollout <id> --record <id>\` (audited, dry-run default) or re-ingest from a fresh rollout`;
+    return `${kept}; run \`pd codex ingest quarantine --workspace <path> --rollout <id> --record <id> --reason "<why>"\` (audited, dry-run default) or re-ingest from a fresh rollout`;
   }
-  return `${kept}; the checkpoint is held at transcript record ${conflict?.ordinal ?? '?'} of rollout ${rolloutIdentity}. Verify record ${recordId}, then run \`pd codex ingest quarantine --workspace <path> --rollout ${rolloutIdentity} --record ${recordId}\` (audited, dry-run default) or re-ingest from a fresh rollout`;
+  return `${kept}; the checkpoint is held at transcript record ${conflict?.ordinal ?? '?'} of rollout ${rolloutIdentity}. Verify record ${recordId}, then run \`pd codex ingest quarantine --workspace <path> --rollout ${rolloutIdentity} --record ${recordId} --reason "<why>"\` (audited, dry-run default) or re-ingest from a fresh rollout`;
 }
 
 export function ingestGovernanceObservations(
@@ -1276,7 +1283,7 @@ export interface DeferGovernanceCheckpointArgs {
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   readonly rolloutIdentity: string;
-  readonly reason: string;
+  readonly reason: string | null;
   readonly now: string;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }
@@ -1302,7 +1309,7 @@ export function deferGovernanceCheckpoint(args: DeferGovernanceCheckpointArgs): 
     db.prepare(`UPDATE governance_transcript_checkpoints
         SET updated_at = ?, last_degradation_reason = ?
         WHERE host_kind = ? AND rollout_identity = ?`)
-      .run(now, reason.slice(0, 200), hostKind, rolloutIdentity);
+      .run(now, reason === null ? null : reason.slice(0, 200), hostKind, rolloutIdentity);
     return { ok: true };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
