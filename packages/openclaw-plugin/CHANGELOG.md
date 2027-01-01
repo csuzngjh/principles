@@ -1,5 +1,12 @@
 # principles-disciple
 
+## 8.5.2
+
+### Patch Changes
+
+- b2843d1: Complete SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 remediation: Rollout Reviewer recovery, `waiting_for_evidence` re-evaluation, OpenClaw Pain Inbox native turn/tool recovery, WorkBuddy behaviorEvidence wiring, `source_rule` diagnostic precision, truncation uniqueness guard, observation close verification, and unified Console/Companion/CLI disposition reporting.
+- 33b45ac: Apply the same authorized ordinary low-risk directive replacement policy to all host adapters when they supply a trusted rotation round. Never inherit another host’s feature grant, and retain exact final revalidation.
+
 ## 8.5.1
 
 ### Patch Changes
