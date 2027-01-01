@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "version": 68,
-  "expiresAt": "2027-03-31T13:11:23Z",
-  "releaseMetadataDigest": "77ce8e40f31d9c445bf77510943c5a674f0decde042fb366649614ee69057e61",
-  "releaseId": "16deb3b99515fe281d28d80e18dd899ed28fd5162cb757cf5643ab2205b80fe0",
-  "productVersion": "2.14.10",
-  "publicationSequence": 68
+  "version": 69,
+  "expiresAt": "2027-04-01T06:22:44Z",
+  "releaseMetadataDigest": "18de32d3be4fcff35c92a4ec794ab18bc373ec27894a5e07c9d055e8952ddb20",
+  "releaseId": "005335dabd6e20b98761e227859783e43b4ed6dbc8a8b95cc64e6b9a2d17d9e4",
+  "productVersion": "2.14.11",
+  "publicationSequence": 69
 }
