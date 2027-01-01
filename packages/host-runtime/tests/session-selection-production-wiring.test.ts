@@ -215,6 +215,26 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
     expect(new Set(observed.map(prompt => prompt.additionalContext)).size).toBe(1);
   });
 
+  it('uses the same implicit-default arbitration for a ready deferred gap as for a synchronous gap', async () => {
+    const workspaceDir = makeTempWorkspace();
+    await seedActivations(workspaceDir, 18);
+    const observed: ActivePrinciplePromptResult[] = [];
+    const event: HostEvent = { kind: 'before_prompt_build', source: 'codex:test', rawPayload: {},
+      context: {workspaceDir, sessionId: 'sess-deferred', turnId: 'turn-1', promptContent: 'verify release invariants',
+        modelContext: {contextTokenBudget: 200_000, contextWindowSource: 'model'}},
+    };
+    for (const deferredAdaptiveGap of [undefined, true] as const) {
+      await createProductionHostRuntime({hostKind: 'codex', ...(deferredAdaptiveGap ? {deferredAdaptiveGap} : {}),
+        beforePromptBuild(ev, prompt) {observed.push(prompt); return prompt.additionalContext
+          ? {decision: 'modify', source: ev.source, additionalContext: prompt.additionalContext}
+          : {decision: 'allow', source: ev.source};},
+      }).dispatch(event);
+    }
+    expect(observed[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
+    expect(observed[1]?.tieredSelection).toBeUndefined();
+    expect(observed[1]?.principleIds).toHaveLength(18);
+  });
+
   it('keeps Always-On tiers but neither consults nor updates the session scorer on unbound OpenClaw input', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivations(workspaceDir, 8);
