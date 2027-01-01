@@ -246,6 +246,7 @@ export * from './codex-catch-up-warning-window.js';
 // entry point every host source (OpenClaw hooks, Codex pd-hook) uses to
 // append normalized evidence. Never throws; never delays a hook.
 export * from './intervention-evidence-ingress.js';
+export * from './host-evidence-recorder.js';
 // PRI-1210: the durable degraded-enforcement marker was write-only. The reader
 // is exported so `pd health`, `pd health --host codex` and the Console report
 // the SAME three-state fact (healthy / degraded / unknown) instead of each
