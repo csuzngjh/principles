@@ -33,6 +33,7 @@ import {
   recordVerifiedToolOutcomes,
   resolveTextPolicy,
   type ConversationIngestionOutcome,
+  type GovernanceIngestConflict,
   type GovernanceObservationInput,
   type GovernanceSignalCandidate,
   type TextPolicy,
@@ -61,7 +62,7 @@ export type CodexIngestionOutcome =
     readonly admissionCandidates: readonly GovernanceSignalCandidate[];
     readonly rolloutIdentity: string;
   }
-  | { status: 'degraded'; reason: string; nextAction: string; warnings: readonly string[] };
+  | { status: 'degraded'; reason: string; nextAction: string; warnings: readonly string[]; readonly conflict?: GovernanceIngestConflict };
 
 let activePort: TranscriptPort | null = null;
 

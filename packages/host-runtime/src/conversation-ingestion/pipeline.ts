@@ -32,6 +32,7 @@ import { appendEventLogLine } from '@principles/core/runtime';
 import {
   ingestGovernanceObservations,
   readGovernanceCheckpoint,
+  type GovernanceIngestConflict,
   type GovernanceIngestDegradation,
   type GovernanceObservationInput,
 } from '../governance-observation-store.js';
@@ -108,7 +109,7 @@ export type ConversationIngestionOutcome =
     sessionIdentity: string;
     checkpointByteOffset: number;
   }
-  | { status: 'degraded'; reason: string; nextAction: string; warnings: readonly string[] };
+  | { status: 'degraded'; reason: string; nextAction: string; warnings: readonly string[]; conflict?: GovernanceIngestConflict };
 
 /**
  * PRI-1261: how far the oversized-record scan-ahead may read past the bounded
@@ -245,7 +246,8 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
    * after the fact. Best-effort: a failed write must not break the hook, but
    * it must stay observable on the returned warnings.
    */
-  const degraded = (reason: string, nextAction: string, warnings: readonly string[]): ConversationIngestionOutcome => {
+  const emitDegraded = (event: { reason: string; nextAction: string; warnings: readonly string[]; conflict?: GovernanceIngestConflict }): ConversationIngestionOutcome => {
+    const { reason, nextAction, warnings, conflict } = event;
     const observableWarnings = [...warnings];
     try {
       appendEventLogLine(eventLogStateDir, {
@@ -258,14 +260,19 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
           reason: boundedText(reason),
           nextAction: boundedText(nextAction),
           warningCount: warnings.length,
+          // PRI-1377: a lineage conflict names the exact kept row in the log too,
+          // so the Operator does not have to diff the database to act on it.
+          ...(conflict !== undefined ? { conflict } : {}),
         },
       });
     } catch (error) {
       const detail = boundedText(error instanceof Error ? error.message : String(error));
       observableWarnings.push(`degradation_event_log_failed:${detail}`);
     }
-    return { status: 'degraded', reason, nextAction, warnings: observableWarnings };
+    return { status: 'degraded', reason, nextAction, warnings: observableWarnings, ...(conflict !== undefined ? { conflict } : {}) };
   };
+  const degraded = (reason: string, nextAction: string, warnings: readonly string[]): ConversationIngestionOutcome =>
+    emitDegraded({ reason, nextAction, warnings });
 
   // 1. Flag short-circuit — before locate, before ANY port call (SPEC §10).
   if (!args.flags.ingestionEnabled) {
@@ -458,7 +465,12 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
   }
   const warnings = [...delta.warnings, ...result.warnings];
   if (!result.ok) {
-    return degraded(result.reason ?? 'governance_write_failed', result.nextAction ?? 'inspect the workspace trajectory database.', warnings);
+    return emitDegraded({
+      reason: result.reason ?? 'governance_write_failed',
+      nextAction: result.nextAction ?? 'inspect the workspace trajectory database.',
+      warnings,
+      ...('conflict' in result && result.conflict !== undefined ? { conflict: result.conflict } : {}),
+    });
   }
   if (delta.stop.kind === 'incomplete_tail') {
     warnings.push('transcript_incomplete_tail');

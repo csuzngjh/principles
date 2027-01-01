@@ -17,6 +17,12 @@ import path from 'node:path';
 
 export type CodexTranscriptLookup =
   | { ok: true; transcriptPath: string; /** file size in bytes at lookup time (null when stat fails); lets health compute lag without its own stat call */ sizeBytes: number | null }
+  /**
+   * PRI-1377: Codex compresses finished rollouts to `<file>.jsonl.zst`. That is
+   * the host's normal end of life for a transcript, not a lost file: nothing
+   * more can be read from it, and nothing more will be appended to it.
+   */
+  | { ok: false; reason: 'catch_up_transcript_archived'; archivedPath: string; nextAction: string }
   | { ok: false; reason: 'catch_up_rollout_identity_invalid' | 'catch_up_sessions_root_missing' | 'catch_up_transcript_missing' | 'catch_up_transcript_ambiguous' | 'catch_up_lookup_exhausted'; nextAction: string };
 
 /** Bounded walk: hard cap on visited directory entries so a pathological sessions tree cannot stall the worker. */
@@ -63,6 +69,7 @@ export function locateCodexTranscriptByRolloutIdentity(codexHome: string, rollou
   }
 
   const matches: string[] = [];
+  let archivedPath: string | undefined;
   let visited = 0;
   const stack: string[] = [sessionsRoot];
   while (stack.length > 0 && matches.length < 2) {
@@ -81,16 +88,26 @@ export function locateCodexTranscriptByRolloutIdentity(codexHome: string, rollou
       }
       if (entry.isDirectory()) {
         stack.push(path.join(dir, entry.name));
-      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        if (parseRolloutFileName(entry.name) === rolloutIdentity) {
-          matches.push(path.join(dir, entry.name));
-          if (matches.length >= 2) break;
-        }
+      } else if (entry.isFile() && (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zst'))) {
+        const isArchive = entry.name.endsWith('.jsonl.zst');
+        const identity = parseRolloutFileName(isArchive ? entry.name.slice(0, -'.zst'.length) : entry.name);
+        if (identity !== rolloutIdentity) continue;
+        // The live transcript always wins: a resumed thread writes `.jsonl`
+        // again and catch-up simply continues from its checkpoint.
+        if (isArchive) archivedPath = path.join(dir, entry.name);
+        else matches.push(path.join(dir, entry.name));
+        if (matches.length >= 2) break;
       }
     }
   }
 
   if (matches.length === 0) {
+    if (archivedPath !== undefined) {
+      return {
+        ok: false, reason: 'catch_up_transcript_archived', archivedPath,
+        nextAction: 'Codex archived this rollout (zstd) and will append nothing more to it; PD stops reading it here and its committed observations remain. If the thread is resumed, Codex writes the transcript again and catch-up continues from the checkpoint.',
+      };
+    }
     return { ok: false, reason: 'catch_up_transcript_missing', nextAction: 'the checkpointed rollout has no transcript under the Codex sessions root (rotated or cleaned by Codex); its committed observations remain, the pending lag cannot be recovered.' };
   }
   if (matches.length > 1) {

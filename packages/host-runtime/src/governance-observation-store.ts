@@ -130,6 +130,22 @@ export interface GovernanceIngestDegradation {
   readonly nextAction?: string;
 }
 
+/**
+ * PRI-1377: an unresolved lineage conflict. The checkpoint does not advance
+ * past the offending record, so the same conflict is reported on every replay
+ * until an Operator decides. These fields name the exact row that
+ * `pd codex ingest quarantine --record` expects and where decoding resumes.
+ */
+export interface GovernanceIngestConflict {
+  readonly logicalKey: string;
+  /** The kept row (first committed content), now marked partial. */
+  readonly existingRecordId: number | null;
+  /** Transcript ordinal of the offending incoming record. */
+  readonly ordinal: number | null;
+  /** Byte offset of the offending record — where the checkpoint is held. */
+  readonly recordByteStart: number | null;
+}
+
 export interface IngestGovernanceObservationsResult {
   readonly ok: boolean;
   readonly reason?: string;
@@ -139,6 +155,8 @@ export interface IngestGovernanceObservationsResult {
   readonly duplicates: number;
   readonly checkpointCommitted: boolean;
   readonly warnings: readonly string[];
+  /** Present only for `logical_key_content_conflict`. */
+  readonly conflict?: GovernanceIngestConflict;
 }
 
 export interface GovernanceCheckpointRecord {
@@ -564,7 +582,79 @@ function upsertRollout(db: Database.Database, input: GovernanceRolloutDescriptor
   return Number(result.lastInsertRowid);
 }
 
-interface ObservationOutcome { disposition: 'inserted' | 'enriched' | 'duplicate' | 'conflict'; stopByteStart?: number }
+interface ObservationOutcome {
+  disposition: 'inserted' | 'enriched' | 'duplicate' | 'conflict';
+  stopByteStart?: number;
+  /** Conflict only: the kept row an Operator may quarantine. */
+  existingRecordId?: number;
+  /** Inserted only: the row is an additional user message of a Codex turn (PRI-1377). */
+  additionalUserMessage?: true;
+}
+
+/**
+ * PRI-1377: how long after the live hook saw a Codex prompt its own transcript
+ * record may be written. The hook runs before the turn starts; the rollout
+ * writes the message when the turn begins. A follow-up the user types later
+ * lands minutes away, on the other side of this window.
+ */
+const CODEX_LIVE_TRANSCRIPT_SAME_MESSAGE_WINDOW_MS = 30_000;
+
+/**
+ * PRI-1377: does this transcript user message differ from the stored row
+ * because it is ANOTHER message of the same turn? Codex Desktop keeps one turn
+ * id for every message the user sends while the turn is still running, so
+ * `…|<turn>|user` names the turn's first message, not its only one.
+ *
+ * It is another message only when the record is not the row's own record
+ * replayed with changed words, and it was written at a clearly different time
+ * than the row's message. The rollout carries one message on two channels
+ * within milliseconds, and the live hook sees a prompt within moments of its
+ * record: records that close together with different words are two sources
+ * disagreeing about ONE message — a lineage conflict, never a second message.
+ * A record without a trustworthy time cannot be told apart and stays a conflict.
+ */
+function isAdditionalUserMessage(existing: Record<string, unknown>, input: GovernanceObservationInput): boolean {
+  const baseRecordKey = rowField(existing, 'transcript_record_key');
+  const baseOrdinal = rowField(existing, 'source_ordinal');
+  if ((typeof baseRecordKey === 'string' && baseRecordKey === input.transcriptRecordKey)
+    || (typeof baseOrdinal === 'number' && baseOrdinal === input.recordOrdinal)) return false;
+  if (input.nativeUserMessageTime === undefined) return false;
+  const seenAt = Date.parse(String(rowField(existing, 'observed_at')));
+  const nativeAt = Date.parse(input.nativeUserMessageTime);
+  if (!Number.isFinite(seenAt) || !Number.isFinite(nativeAt)) return false;
+  return Math.abs(nativeAt - seenAt) > CODEX_LIVE_TRANSCRIPT_SAME_MESSAGE_WINDOW_MS;
+}
+
+function insertObservation(args: {
+  db: Database.Database;
+  rolloutRowId: number;
+  input: GovernanceObservationInput;
+  /** Differs from the input's key only for an additional user message of a Codex turn. */
+  logicalKey: string;
+  workspaceDir: string;
+  maxVisibleTextChars: number | undefined;
+}): ObservationOutcome {
+  const { db, rolloutRowId, input, logicalKey, workspaceDir, maxVisibleTextChars } = args;
+  // Physical replay guard: the same transcript record decoded twice (crash
+  // before checkpoint, or a re-invoked hook) must not contribute twice.
+  if (input.transcriptRecordKey !== undefined) {
+    const physical = db.prepare('SELECT id FROM governance_observations WHERE transcript_record_key = ?').get(input.transcriptRecordKey);
+    if (isRecord(physical)) return { disposition: 'duplicate' };
+  }
+  const boundVisibleText = (value: string): string => sanitizeString(value, workspaceDir, maxVisibleTextChars);
+  const sanitizedText = input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null;
+  const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
+  db.prepare(`INSERT INTO governance_observations
+    (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, transcript_record_key, source_order, source_ordinal, assistant_item_id, phase, tool_use_id, transcript_tool_call_id, native_trigger_key, visible_text, sanitized_tool_facts_json, source, completeness, retention_class, observed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'operational', ?)`)
+    .run(rolloutRowId, input.hostKind, input.rolloutIdentity, input.rootSessionId, input.hostTurnId, input.kind, logicalKey,
+      input.transcriptRecordKey ?? null, input.recordByteStart ?? null, input.recordOrdinal ?? null,
+      boundedString(input.assistantItemId, MAX_TEXT_BOUND), boundedString(input.phase, MAX_TEXT_BOUND) ?? null,
+      boundedString(input.toolUseId, MAX_TEXT_BOUND), boundedString(input.transcriptToolCallId, MAX_TEXT_BOUND),
+      boundedString(input.nativeTriggerKey, MAX_TEXT_BOUND),
+      sanitizedText, facts, input.source, input.completeness, input.observedAt);
+  return { disposition: 'inserted' };
+}
 
 interface ApplyObservationArgs {
   db: Database.Database;
@@ -596,6 +686,10 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   const boundVisibleText = (value: string): string => sanitizeString(value, workspaceDir, maxVisibleTextChars);
   const byKey = db.prepare('SELECT * FROM governance_observations WHERE logical_key = ?').get(input.logicalObservationKey);
   let existing: unknown = byKey;
+  if (input.hostKind === 'codex' && input.kind === 'user_turn' && input.source === 'transcript' && input.transcriptRecordKey !== undefined) {
+    const physical = db.prepare('SELECT * FROM governance_observations WHERE transcript_record_key = ?').get(input.transcriptRecordKey);
+    if (isRecord(physical)) existing = physical;
+  }
   // Cross-window tool completion by STABLE identity (P2 review): the call row
   // is keyed by its transcript record, so a later window's result cannot derive
   // the same logical key. Reconnect it to the single still-partial call row
@@ -614,53 +708,67 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     if (partials.length === 1) [existing] = partials;
   }
   if (!isRecord(existing)) {
-    // Physical replay guard: the same transcript record decoded twice (crash
-    // before checkpoint, or a re-invoked hook) must not contribute twice.
-    if (input.transcriptRecordKey !== undefined) {
-      const physical = db.prepare('SELECT id FROM governance_observations WHERE transcript_record_key = ?').get(input.transcriptRecordKey);
-      if (isRecord(physical)) return { disposition: 'duplicate' };
+    return insertObservation({ db, rolloutRowId, input, logicalKey: input.logicalObservationKey, workspaceDir, maxVisibleTextChars });
+  }
+  // Desktop UserMessage wraps the live prompt with a terminal newline and,
+  // for attachments, an initial newline. Compare only within the same
+  // authenticated turn. Preserve the original text and all inner whitespace.
+  const userTextMatches = (row: Record<string, unknown>, rowText: unknown): boolean => typeof rowText === 'string' && typeof input.visibleText === 'string' && (
+    boundVisibleText(input.visibleText) === rowText ||
+    (input.hostKind === 'codex' && input.kind === 'user_turn' && input.source === 'transcript'
+      && row.host_kind === input.hostKind && row.kind === input.kind
+      && row.rollout_row_id === rolloutRowId && row.root_session_id === input.rootSessionId
+      && row.host_turn_id === input.hostTurnId && rowText.length > 0
+      && input.visibleText.endsWith('\n')
+      && boundVisibleText(input.visibleText.replace(/^\r?\n|\r?\n$/g, '')) === rowText)
+  );
+  let matchesUserText = userTextMatches(existing, rowField(existing, 'visible_text'));
+  // PRI-1377: a Codex transcript message with other words is an additional
+  // message of the same turn only when it is outside the 30s same-message
+  // window of EVERY existing user_turn row in this turn. Within 30s of any
+  // row: matching text converges as its dual-channel twin; differing text is a
+  // lineage conflict on that row. Outside 30s of all rows: insert under its
+  // own ordinal key even if the text repeats an earlier message.
+  if (!matchesUserText
+    && input.hostKind === 'codex'
+    && input.kind === 'user_turn'
+    && input.source === 'transcript'
+    && input.visibleText !== undefined
+    && typeof rowField(existing, 'visible_text') === 'string'
+    && isAdditionalUserMessage(existing, input)) {
+    const turnRows = db.prepare(`SELECT * FROM governance_observations
+      WHERE rollout_row_id = ? AND kind = 'user_turn' AND host_turn_id = ? AND id <> ?
+      ORDER BY id ASC`)
+      .all(rolloutRowId, input.hostTurnId, rowField(existing, 'id'));
+    const sameWindow = turnRows.find((candidate): candidate is Record<string, unknown> =>
+      isRecord(candidate) && !isAdditionalUserMessage(candidate, input));
+    if (sameWindow !== undefined) {
+      existing = sameWindow;
+      matchesUserText = userTextMatches(sameWindow, rowField(sameWindow, 'visible_text'));
+    } else {
+      const suffix = input.recordOrdinal ?? createHash('sha256').update(boundVisibleText(input.visibleText)).digest('hex').slice(0, 16);
+      const inserted = insertObservation({ db, rolloutRowId, input, logicalKey: `${input.logicalObservationKey}|${suffix}`, workspaceDir, maxVisibleTextChars });
+      return inserted.disposition === 'inserted' ? { ...inserted, additionalUserMessage: true } : inserted;
     }
-    const sanitizedText = input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null;
-    const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
-    db.prepare(`INSERT INTO governance_observations
-      (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, transcript_record_key, source_order, source_ordinal, assistant_item_id, phase, tool_use_id, transcript_tool_call_id, native_trigger_key, visible_text, sanitized_tool_facts_json, source, completeness, retention_class, observed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'operational', ?)`)
-      .run(rolloutRowId, input.hostKind, input.rolloutIdentity, input.rootSessionId, input.hostTurnId, input.kind, input.logicalObservationKey,
-        input.transcriptRecordKey ?? null, input.recordByteStart ?? null, input.recordOrdinal ?? null,
-        boundedString(input.assistantItemId, MAX_TEXT_BOUND), boundedString(input.phase, MAX_TEXT_BOUND) ?? null,
-        boundedString(input.toolUseId, MAX_TEXT_BOUND), boundedString(input.transcriptToolCallId, MAX_TEXT_BOUND),
-        boundedString(input.nativeTriggerKey, MAX_TEXT_BOUND),
-        sanitizedText, facts, input.source, input.completeness, input.observedAt);
-    return { disposition: 'inserted' };
   }
 
   const existingId = rowField(existing, 'id');
   const existingText = rowField(existing, 'visible_text');
-  // Desktop UserMessage wraps the live prompt with a terminal newline and,
-  // for attachments, an initial newline. Compare only within the same
-  // authenticated turn. Preserve the original text and all inner whitespace.
-  const matchesUserText = typeof existingText === 'string' && typeof input.visibleText === 'string' && (
-    boundVisibleText(input.visibleText) === existingText ||
-    (input.hostKind === 'codex' && input.kind === 'user_turn' && input.source === 'transcript'
-      && existing.host_kind === input.hostKind && existing.kind === input.kind
-      && existing.rollout_row_id === rolloutRowId && existing.root_session_id === input.rootSessionId
-      && existing.host_turn_id === input.hostTurnId && existingText.length > 0
-      && input.visibleText.endsWith('\n')
-      && boundVisibleText(input.visibleText.replace(/^\r?\n|\r?\n$/g, '')) === existingText)
-  );
   // Source precedence (SPEC §10): user rows created live are enriched by the
   // transcript with identity/ordering; tool rows created live are enriched or
   // no-op'd by tool_use_id; assistant content comes only from the transcript.
   // A user content mismatch for one logical key is a lineage conflict: keep
   // the first committed content, mark partial, and stop checkpoint advance at
-  // the conflicting record — never overwrite silently.
+  // the conflicting record — never overwrite silently. (Codex reached this
+  // point only for two sources disagreeing about ONE message; an additional
+  // message of the turn was stored above.)
   if (input.kind === 'user_turn'
     && input.source === 'transcript'
     && input.visibleText !== undefined
     && typeof existingText === 'string'
     && !matchesUserText) {
     db.prepare("UPDATE governance_observations SET completeness = 'partial' WHERE id = ?").run(existingId);
-    return { disposition: 'conflict', stopByteStart: input.recordByteStart };
+    return { disposition: 'conflict', stopByteStart: input.recordByteStart, existingRecordId: typeof existingId === 'number' ? existingId : undefined };
   }
 
   // Two DISTINCT executions reusing one callId in DIFFERENT decode windows
@@ -677,7 +785,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     && input.transcriptRecordKey !== undefined
     && existingRecordKey !== input.transcriptRecordKey) {
     db.prepare("UPDATE governance_observations SET completeness = 'partial' WHERE id = ?").run(existingId);
-    return { disposition: 'conflict', stopByteStart: input.recordByteStart };
+    return { disposition: 'conflict', stopByteStart: input.recordByteStart, existingRecordId: typeof existingId === 'number' ? existingId : undefined };
   }
 
   const updates: string[] = [];
@@ -775,13 +883,18 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
     fill('sanitized_tool_facts_json', incomingFacts);
   }
   const existingCompleteness = rowField(existing, 'completeness');
-  if (existingCompleteness === 'partial' && input.completeness === 'complete') {
+  // A terminal row (expired / quarantined / rolled back) stays exactly as its
+  // retention decision left it: a replay must not make it look complete again
+  // nor re-stamp its source (PRI-1377).
+  if (replayRowActive && existingCompleteness === 'partial' && input.completeness === 'complete') {
     updates.push('completeness = ?');
     values.push('complete');
   }
   if (updates.length === 0) return { disposition: 'duplicate' };
-  updates.push('source = ?');
-  values.push(input.source);
+  if (replayRowActive) {
+    updates.push('source = ?');
+    values.push(input.source);
+  }
   values.push(existingId);
   db.prepare(`UPDATE governance_observations SET ${updates.join(', ')} WHERE id = ?`).run(...values);
   return { disposition: 'enriched' };
@@ -943,6 +1056,21 @@ export interface IngestGovernanceObservationsInput {
 /** Warning prefix for governance-admission degradations that ride the ingestion result. */
 export const GOVERNANCE_ADMISSION_DEGRADATION_WARNING = 'admission_degradation:';
 
+/**
+ * Operator pointer for a lineage conflict: the exact kept row and the ready-to-run
+ * audited command. Only the rollout uuid and numeric ids are interpolated —
+ * never transcript text (PRI-1377: the Operator had to diff the database by
+ * hand to learn which record to quarantine).
+ */
+function conflictNextAction(rolloutIdentity: string | undefined, conflict: GovernanceIngestConflict | undefined): string {
+  const kept = 'the first committed content was preserved and the observation is marked partial';
+  const recordId = conflict?.existingRecordId;
+  if (rolloutIdentity === undefined || recordId === undefined || recordId === null) {
+    return `${kept}; run \`pd codex ingest quarantine --workspace <path> --rollout <id> --record <id> --reason "<why>"\` (audited, dry-run default) or re-ingest from a fresh rollout`;
+  }
+  return `${kept}; the checkpoint is held at transcript record ${conflict?.ordinal ?? '?'} of rollout ${rolloutIdentity}. Verify record ${recordId}, then run \`pd codex ingest quarantine --workspace <path> --rollout ${rolloutIdentity} --record ${recordId} --reason "<why>"\` (audited, dry-run default) or re-ingest from a fresh rollout`;
+}
+
 export function ingestGovernanceObservations(
   input: IngestGovernanceObservationsInput,
   assessWithinTransaction?: (args: {
@@ -963,6 +1091,9 @@ export function ingestGovernanceObservations(
     let duplicates = 0;
     let conflictStop: number | undefined;
     let conflictKey = '';
+    let conflict: GovernanceIngestConflict | undefined;
+    let conflictRolloutIdentity: string | undefined;
+    const additionalUserMessageOrdinals: string[] = [];
     const afterCommit: (() => void)[] = [];
 
     // `.immediate()` takes the write lock up front. With the default deferred
@@ -984,15 +1115,28 @@ export function ingestGovernanceObservations(
           workspaceDir: input.workspaceDir,
           ...(input.maxVisibleTextChars !== undefined ? { maxVisibleTextChars: input.maxVisibleTextChars } : {}),
         });
-        if (outcome.disposition === 'inserted') inserted += 1;
+        if (outcome.disposition === 'inserted') {
+          inserted += 1;
+          if (outcome.additionalUserMessage === true) additionalUserMessageOrdinals.push(String(observation.recordOrdinal ?? 'unknown'));
+        }
         else if (outcome.disposition === 'enriched') enriched += 1;
         else if (outcome.disposition === 'duplicate') duplicates += 1;
         else if (outcome.disposition === 'conflict') {
           conflictStop = outcome.stopByteStart;
           conflictKey = observation.logicalObservationKey;
+          conflict = {
+            logicalKey: conflictKey,
+            existingRecordId: outcome.existingRecordId ?? null,
+            ordinal: observation.recordOrdinal ?? null,
+            recordByteStart: outcome.stopByteStart ?? null,
+          };
+          conflictRolloutIdentity = observation.rolloutIdentity;
           return 'conflict';
         }
       }
+      // Normal, expected shape of a Codex Desktop turn: the user sent more
+      // than one message while it ran. Reported once, when the row is created.
+      for (const ordinal of additionalUserMessageOrdinals) warnings.push(`user_turn_additional_message:${ordinal}`);
 
       // Read under the same IMMEDIATE lock and before the watermark advances.
       // A stale catch-up can overlap a newer commit without replaying its markers.
@@ -1084,8 +1228,9 @@ export function ingestGovernanceObservations(
 
     if (result === 'conflict') {
       return {
-        ok: false, reason: 'logical_key_content_conflict', nextAction: 'the first committed content was preserved and the observation is marked partial; run `pd codex ingest quarantine --workspace <path> --rollout <id> --record <id>` (audited, dry-run default) or re-ingest from a fresh rollout',
+        ok: false, reason: 'logical_key_content_conflict', nextAction: conflictNextAction(conflictRolloutIdentity, conflict),
         inserted, enriched, duplicates, checkpointCommitted: false, warnings: [`conflict:${conflictKey}`],
+        ...(conflict !== undefined ? { conflict } : {}),
       };
     }
     for (const work of afterCommit) {
@@ -1138,7 +1283,7 @@ export interface DeferGovernanceCheckpointArgs {
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   readonly rolloutIdentity: string;
-  readonly reason: string;
+  readonly reason: string | null;
   readonly now: string;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }
@@ -1164,7 +1309,7 @@ export function deferGovernanceCheckpoint(args: DeferGovernanceCheckpointArgs): 
     db.prepare(`UPDATE governance_transcript_checkpoints
         SET updated_at = ?, last_degradation_reason = ?
         WHERE host_kind = ? AND rollout_identity = ?`)
-      .run(now, reason.slice(0, 200), hostKind, rolloutIdentity);
+      .run(now, reason === null ? null : reason.slice(0, 200), hostKind, rolloutIdentity);
     return { ok: true };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);

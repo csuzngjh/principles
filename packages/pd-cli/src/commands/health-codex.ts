@@ -514,6 +514,9 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
           } catch {
             lagUndetectable = true;
           }
+        } else if (lookup.reason === 'catch_up_transcript_archived') {
+          // PRI-1377: Codex closed this rollout; nothing can follow its checkpoint.
+          lagBytes = 0;
         } else {
           lagUndetectable = true;
         }
