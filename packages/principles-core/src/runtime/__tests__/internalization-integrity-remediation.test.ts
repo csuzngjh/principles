@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { InternalizationIntegrityRemediation } from '../internalization-integrity-remediation.js';
 import { SqliteConnection } from '../store/sqlite-connection.js';
+import { bindAcquiredLeaseRun } from '../store/lifecycle/lease-run-binding.js';
 import type { RemediationAction } from '../remediation-contract.js';
 
 describe('InternalizationIntegrityRemediation', () => {
@@ -83,6 +84,13 @@ describe('InternalizationIntegrityRemediation', () => {
       `INSERT OR REPLACE INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, attempt_number, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(opts.runId, opts.taskId, opts.runtimeKind ?? 'openclaw', opts.executionStatus, now, opts.attemptNumber ?? 1, now, now);
+    d.close();
+  }
+
+  function bindHistoricalRun(taskId: string, runId: string): void {
+    const d = new Database(dbPath);
+    d.prepare('UPDATE tasks SET lease_generation = 1 WHERE task_id = ?').run(taskId);
+    bindAcquiredLeaseRun(d, { taskId, runId, leaseGeneration: 1, owner: 'auto-consumer' });
     d.close();
   }
 
@@ -305,6 +313,7 @@ describe('InternalizationIntegrityRemediation', () => {
         "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-task2', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-stuck2', taskId: 'stuck-task2', executionStatus: 'running' });
+      bindHistoricalRun('stuck-task2', 'run-stuck2');
       d.close();
 
       const remediation = new InternalizationIntegrityRemediation({ workspaceDir: tmpDir });
@@ -350,6 +359,7 @@ describe('InternalizationIntegrityRemediation', () => {
         "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, created_at, updated_at) VALUES (?, ?, 'succeeded', 1, 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('orphan-task', 'dreamer');
       insertRun({ runId: 'run-orphan', taskId: 'orphan-task', executionStatus: 'running' });
+      bindHistoricalRun('orphan-task', 'run-orphan');
       d.close();
 
       const remediation = new InternalizationIntegrityRemediation({ workspaceDir: tmpDir });
@@ -371,6 +381,7 @@ describe('InternalizationIntegrityRemediation', () => {
         "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, created_at, updated_at) VALUES (?, ?, 'failed', 1, 3, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('orphan-task2', 'dreamer');
       insertRun({ runId: 'run-orphan2', taskId: 'orphan-task2', executionStatus: 'running' });
+      bindHistoricalRun('orphan-task2', 'run-orphan2');
       d.close();
 
       const remediation = new InternalizationIntegrityRemediation({ workspaceDir: tmpDir });
@@ -408,6 +419,7 @@ describe('InternalizationIntegrityRemediation', () => {
         "INSERT INTO tasks (task_id, task_kind, status, attempt_count, max_attempts, lease_owner, lease_expires_at, created_at, updated_at) VALUES (?, ?, 'leased', 1, 3, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
       ).run('stuck-combo', 'dreamer', 'auto-consumer', pastDate);
       insertRun({ runId: 'run-combo', taskId: 'stuck-combo', executionStatus: 'running' });
+      bindHistoricalRun('stuck-combo', 'run-combo');
       insertTask({ taskId: 'dreamer-combo', taskKind: 'dreamer', status: 'succeeded' });
       d.close();
 

@@ -95,6 +95,7 @@ describe('InternalizationChainIntegrityReadModel', () => {
         ]), get: vi.fn(() => undefined) };
       }
       if (sql.includes('FROM runs')) {
+        if (sql.includes("r.execution_status = 'running'")) return { all: vi.fn(() => []), get: vi.fn(() => undefined) };
         return { all: vi.fn(() => [{ run_id: 'run1', task_id: 't1', execution_status: 'succeeded' }]), get: vi.fn(() => undefined) };
       }
       if (sql.includes('FROM pi_artifacts') && !sql.includes('WHERE')) {
@@ -323,7 +324,7 @@ describe('InternalizationChainIntegrityReadModel', () => {
     expect(new Date(result.generatedAt).getTime()).not.toBeNaN();
   });
 
-  it('reports running_run_stuck for orphaned running run when task is not leased', () => {
+  it('reports running_run_unverified when an unbound running row has a nonleased task', () => {
     mockDb.prepare.mockImplementation((sql: string) => {
       if (sql.includes('principle_candidates')) {
         return { all: vi.fn(() => []), get: vi.fn(() => undefined) };
@@ -342,10 +343,10 @@ describe('InternalizationChainIntegrityReadModel', () => {
     const model = new InternalizationChainIntegrityReadModel({ workspaceDir: WS });
     const result = model.check();
 
-    expect(result.brokenLinks.some(l => l.type === 'running_run_stuck')).toBe(true);
+    expect(result.brokenLinks.some(l => l.type === 'running_run_unverified')).toBe(true);
   });
 
-  it('sets runId on running_run_stuck broken link', () => {
+  it('sets runId on unverified running row broken link', () => {
     mockDb.prepare.mockImplementation((sql: string) => {
       if (sql.includes('principle_candidates')) {
         return { all: vi.fn(() => []), get: vi.fn(() => undefined) };
@@ -364,11 +365,11 @@ describe('InternalizationChainIntegrityReadModel', () => {
     const model = new InternalizationChainIntegrityReadModel({ workspaceDir: WS });
     const result = model.check();
 
-    const link = result.brokenLinks.find(l => l.type === 'running_run_stuck');
+    const link = result.brokenLinks.find(l => l.type === 'running_run_unverified');
     expect(link?.runId).toBe('run-orphan');
   });
 
-  it('does NOT report running_run_stuck when task is still leased with active lease', () => {
+  it('reports unverified rather than stuck when the live task has no exact binding', () => {
     const futureDate = new Date(Date.now() + 60000).toISOString();
     mockDb.prepare.mockImplementation((sql: string) => {
       if (sql.includes('principle_candidates')) {
@@ -388,10 +389,11 @@ describe('InternalizationChainIntegrityReadModel', () => {
     const model = new InternalizationChainIntegrityReadModel({ workspaceDir: WS });
     const result = model.check();
 
+    expect(result.brokenLinks.some(l => l.type === 'running_run_unverified')).toBe(true);
     expect(result.brokenLinks.some(l => l.type === 'running_run_stuck')).toBe(false);
   });
 
-  it('reports running_run_stuck for running run when task no longer exists', () => {
+  it('reports unverified execution outcome when task no longer exists', () => {
     mockDb.prepare.mockImplementation((sql: string) => {
       if (sql.includes('principle_candidates')) {
         return { all: vi.fn(() => []), get: vi.fn(() => undefined) };
@@ -408,7 +410,7 @@ describe('InternalizationChainIntegrityReadModel', () => {
     const model = new InternalizationChainIntegrityReadModel({ workspaceDir: WS });
     const result = model.check();
 
-    const link = result.brokenLinks.find(l => l.type === 'running_run_stuck');
+    const link = result.brokenLinks.find(l => l.type === 'running_run_unverified');
     expect(link).toBeDefined();
     expect(link?.reason).toContain('task no longer exists');
   });

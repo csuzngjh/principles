@@ -408,6 +408,11 @@ describe('BasePeerRunner lease heartbeat', () => {
 
 class RealSqliteRunner extends BasePeerRunner<TestContext, TestOutput> {
   public succeedCount = 0;
+  public invocationInputPayload?: string;
+
+  protected override getInvocationInputPayload(): string | undefined {
+    return this.invocationInputPayload;
+  }
   private validation: PeerRunnerValidationResult = { valid: true, errors: [] };
 
   constructor(deps: PeerRunnerDeps, options: PeerRunnerOptions) {
@@ -550,6 +555,43 @@ describe('BasePeerRunner dual-worker ownership against real SQLite', () => {
     expect(task?.resultRef ?? null).toBeNull();
     expect(task?.diagnosticJson ?? null).toBeNull();
   }
+
+  it('the current acquisition still persists its invocation input and succeeds normally', async () => {
+    await seedTask();
+    const { runner } = buildRunner();
+    runner.invocationInputPayload = 'current input';
+    const result = await runner.run(TASK_ID);
+    expect(result.status).toBe('succeeded');
+    const [run] = await workerB.getRunsByTask(TASK_ID);
+    expect(run).toMatchObject({ executionStatus: 'succeeded', inputPayload: 'current input' });
+  });
+
+  it('late invocation receipt cannot write even its old run after the recovery sweep', async () => {
+    await seedTask();
+    const { runner, adapter } = buildRunner();
+    runner.invocationInputPayload = 'late input from A';
+    let acquiredByB: TaskRecord | null = null;
+    vi.spyOn(runner, 'invokeRuntime').mockImplementation(async () => {
+      workerB.connection.getDb().prepare('UPDATE tasks SET lease_expires_at = ? WHERE task_id = ?')
+        .run(new Date(Date.now() - 60_000).toISOString(), TASK_ID);
+      expect((await workerB.recoverTask(TASK_ID))?.newStatus).toBe('retry_wait');
+      workerB.connection.getDb().prepare('UPDATE tasks SET lease_expires_at = ? WHERE task_id = ?')
+        .run(new Date(Date.now() - 1000).toISOString(), TASK_ID);
+      acquiredByB = (await workerB.acquireLeaseDetailed({ taskId: TASK_ID, owner: 'worker-b', runtimeKind: 'test-double' })).task;
+      return { runId: 'adapter-run', runtimeKind: 'test-double', startedAt: new Date().toISOString() };
+    });
+
+    const result = await runner.run(TASK_ID);
+    expect(result.errorCategory).toBe('lease_conflict');
+    expect(acquiredByB).not.toBeNull();
+    expect(await workerB.getTask(TASK_ID)).toEqual(acquiredByB);
+    const [oldRun, currentRun] = await workerB.getRunsByTask(TASK_ID);
+    expect(oldRun?.executionStatus).toBe('failed');
+    expect(oldRun?.inputPayload).toBeUndefined();
+    expect(currentRun?.executionStatus).toBe('running');
+    expect(currentRun?.inputPayload).toBeUndefined();
+    expect(adapter.pollRun).not.toHaveBeenCalled();
+  });
 
   it('A runtime error after B took over cannot fail B task', async () => {
     await seedTask();
