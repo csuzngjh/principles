@@ -12,7 +12,9 @@ interface FakeOpenAi {
   close(): Promise<void>;
 }
 
-export function startFakeOpenAi(responsePayloads: string[]): Promise<FakeOpenAi> {
+type FakeOpenAiResponse = string | { status: number; body: string } | { disconnect: true };
+
+export function startFakeOpenAi(responsePayloads: FakeOpenAiResponse[]): Promise<FakeOpenAi> {
   return new Promise((resolve, reject) => {
     const requests: Array<Record<string, unknown>> = [];
     let index = 0;
@@ -29,6 +31,15 @@ export function startFakeOpenAi(responsePayloads: string[]): Promise<FakeOpenAi>
         }
         const content = responsePayloads[Math.min(index, responsePayloads.length - 1)] ?? '{}';
         index += 1;
+        if (typeof content !== 'string') {
+          if ('disconnect' in content) {
+            req.socket.destroy();
+          } else {
+            res.writeHead(content.status, { 'content-type': 'application/json' });
+            res.end(content.body);
+          }
+          return;
+        }
         // pi-ai's completeSimple consumes the provider's SSE stream, so the
         // fake endpoint answers with the canonical chat.completion.chunk frames
         // (content delta, then a finish_reason=stop frame, then [DONE]).
