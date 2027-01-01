@@ -1,3 +1,4 @@
+import { validateRecoveryPlan, type RecoveryPlanData } from './utils/validators/governance-queue.js';
 import type { TargetAddress } from "./utils/console-target.js";
 import { validateApprovalReview, type ApprovalReviewGuard, type ApprovalReviewData } from './utils/approval-review.js';
 import type { ApiResponse } from "../types.js";
@@ -715,15 +716,21 @@ async function fetchGovernanceExperience(): Promise<ApiResponse<GovernanceExperi
 // needs_human_review internalization task (failed→pending | needs_human_review→pending).
 // force=true recovers a task whose attempt budget is exhausted (core raises
 // its maxAttempts); it only affects the failed path.
-async function recoverFailedTask(taskId: string, reason?: string, options?: { force?: boolean; expectedFamily?: string; target?: TargetAddress | null }): Promise<ApiResponse<RecoveryResultData>> {
+async function fetchRecoveryPlan(taskId: string, target?: TargetAddress | null): Promise<ApiResponse<RecoveryPlanData>> {
+  return request<RecoveryPlanData>('/api/failed-tasks/' + encodeURIComponent(taskId) + '/recover', {
+    target: target ?? undefined,
+  }, validateRecoveryPlan);
+}
+
+async function recoverFailedTask(taskId: string, reason?: string, options?: { force?: boolean; target?: TargetAddress | null; snapshot?: string }): Promise<ApiResponse<RecoveryResultData>> {
   const body: Record<string, string | boolean> = {};
   if (reason !== undefined && reason.length > 0) {
     body.reason = reason;
   }
-  if (options?.expectedFamily) body.expectedFamily = options.expectedFamily;
   if (options?.force === true) {
     body.force = true;
   }
+  if (options?.snapshot !== undefined) body.snapshot = options.snapshot;
   return request<RecoveryResultData>('/api/failed-tasks/' + encodeURIComponent(taskId) + '/recover', {
     target: options?.target ?? undefined,
     method: 'POST',
@@ -1217,6 +1224,7 @@ export {
   fetchGovernanceQueue,
   fetchGovernanceExperience,
   recoverFailedTask,
+  fetchRecoveryPlan,
   fetchFailedTaskDetail,
   fetchOwnerDecisions,
   resolveOwnerDecision,

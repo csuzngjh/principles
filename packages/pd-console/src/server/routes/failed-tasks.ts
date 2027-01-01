@@ -21,12 +21,16 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import {
   SqliteConnection,
   SqliteTaskStore,
   PDRuntimeError,
   createRecoverySweepService,
   appendRecoveryAction,
+  projectRecoveryRecordsOnce,
+  hydratePITaskRecord,
+  type FailedTaskRecoveryResult,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import {
@@ -161,7 +165,7 @@ function tryParseJson(body: string): unknown {
  */
 function parseRecoverBody(
   body: string,
-): { ok: true; reason?: string; force: boolean; expectedFamily?: string } | { ok: false; error: string } {
+): { ok: true; reason?: string; force: boolean; snapshot?: string } | { ok: false; error: string } {
   if (body.trim().length === 0) return { ok: true, force: false };
   const raw: unknown = tryParseJson(body);
   if (raw === undefined) return { ok: false, error: 'Request body must be valid JSON' };
@@ -181,10 +185,11 @@ function parseRecoverBody(
   }
   const reason = typeof raw.reason === 'string' && raw.reason.length > 0 ? raw.reason : undefined;
   const force = raw.force === true;
-  if (Object.hasOwn(raw,'expectedFamily') && (typeof raw.expectedFamily !== 'string' || raw.expectedFamily.length > 16384)) {
-    return {ok:false,error:'Invalid diagnosis preview'};
+  if (Object.hasOwn(raw, 'snapshot') && (typeof raw.snapshot !== 'string' || !/^[a-f0-9]{64}$/.test(raw.snapshot))) {
+    return { ok: false, error: 'snapshot must be a valid recovery preview token' };
   }
-  return { ok: true, reason, force, expectedFamily:typeof raw.expectedFamily === 'string' ? raw.expectedFamily : undefined };
+  const snapshot = typeof raw.snapshot === 'string' ? raw.snapshot : undefined;
+  return { ok: true, reason, force, snapshot };
 }
 
 interface RecoverDispatchOutcome {
@@ -319,19 +324,39 @@ function getOwnerDecisionModel(workspaceDir: string): OwnerDecisionConsoleModel 
   return model;
 }
 
+function recoveryPreviewToken(workspaceDir: string, taskId: string, snapshot: string): string {
+  return createHash('sha256').update(JSON.stringify([workspaceDir, taskId, snapshot])).digest('hex');
+}
+
 async function dispatchRecovery(
   workspaceDir: string,
   taskId: string,
-  {force,expectedFamily}: {force:boolean;expectedFamily?:string},
+  options: { force: boolean; snapshot?: string },
 ): Promise<
-  | { ok: true; result: 'recovered' | 'requeued'; previousStatus: string; newStatus: string; forceApplied: boolean }
+  | { ok: true; result: 'recovered' | 'requeued'; previousStatus: string; newStatus: string; forceApplied: boolean; recoveredMembers?: FailedTaskRecoveryResult[] }
   | { ok: false; failure: RecoverDispatchOutcome }
 > {
-  const { service, close } = await createRecoverySweepService({ workspaceDir });
+  const { force, snapshot } = options;
+  const { service, close } = await createRecoverySweepService({ workspaceDir, operator: 'console' });
   try {
     // failed → pending (crash-retry semantics: completionIntent preserved)
     try {
-      const failedResult = await service.recoverFailedTask(taskId, force, expectedFamily ?? null);
+      const inspection = await service.inspectFailedTaskRecovery(taskId);
+      let failedResult: FailedTaskRecoveryResult | null;
+      let recoveredMembers: FailedTaskRecoveryResult[] | undefined;
+      if (inspection.status === 'failed') {
+        const plan = await service.inspectFailedRecoveryPlan(taskId);
+        if (!plan || snapshot !== recoveryPreviewToken(workspaceDir, taskId, plan.snapshot)) {
+          throw new PDRuntimeError('lease_conflict', 'Recovery preview is missing or stale. Inspect the current recovery target first.');
+        }
+        const failedIds = plan.members.filter(member => member.status === 'failed').map(member => member.taskId);
+        recoveredMembers = await service.recoverFailedTaskGroup(taskId, { force, authorizedFailedTaskIds: failedIds, expectedSnapshot: plan.snapshot });
+        const parent = recoveredMembers.find(member => member.taskId === taskId);
+        failedResult = parent ? { ...parent, forceApplied: recoveredMembers.some(member => member.forceApplied) } : null;
+      } else {
+        if (snapshot !== undefined) throw new PDRuntimeError('lease_conflict', 'Recovery preview is stale');
+        failedResult = null; // never enter failed recovery without a current preview
+      }
       if (failedResult) {
         return {
           ok: true,
@@ -339,6 +364,7 @@ async function dispatchRecovery(
           previousStatus: failedResult.previousStatus,
           newStatus: failedResult.newStatus,
           forceApplied: failedResult.forceApplied,
+          recoveredMembers: recoveredMembers ?? [failedResult],
         };
       }
     } catch (err) {
@@ -358,7 +384,7 @@ async function dispatchRecovery(
             httpStatus: 409,
             errorCode: 'task_attempts_exhausted',
             message: err.message,
-            nextAction: 'This task exhausted its attempt budget. Retry with force (force: true), or via CLI: pd runtime recovery failed-tasks --confirm --force',
+            nextAction: 'Inspect the same recovery target again and explicitly authorize the required attempt-budget extension.',
           },
         };
       }
@@ -831,6 +857,22 @@ export async function handleFailedTasksRoute(
     }
     const taskId = decodedTaskId.value;
 
+    if (method === 'GET') {
+      if (taskId.length === 0 || !stateDbExists(workspaceDir)) return sendNotFound(res);
+      try {
+        const { service, close } = await createRecoverySweepService({ workspaceDir, readonly: true });
+        try {
+          const plan = await service.inspectFailedRecoveryPlan(taskId);
+          if (!plan) return sendNotFound(res, 'No failed recovery target found');
+          sendSuccess(res, { ...plan, snapshot: recoveryPreviewToken(workspaceDir, taskId, plan.snapshot) });
+        } finally {
+          await close();
+        }
+      } catch (err) {
+        sendError(res, 409, 'task_not_recoverable', errorMessage(err));
+      }
+      return;
+    }
     if (method !== 'POST') {
       sendMethodNotAllowed(res);
       return;
@@ -842,7 +884,7 @@ export async function handleFailedTasksRoute(
         return;
       }
 
-      let bodyResult: { ok: true; reason?: string; force: boolean; expectedFamily?: string } | { ok: false; error: string };
+      let bodyResult: { ok: true; reason?: string; force: boolean; snapshot?: string } | { ok: false; error: string };
       try {
         const body = await readBody(req);
         bodyResult = parseRecoverBody(body);
@@ -855,7 +897,7 @@ export async function handleFailedTasksRoute(
         return;
       }
 
-      const dispatch = await dispatchRecovery(workspaceDir, taskId, bodyResult);
+      const dispatch = await dispatchRecovery(workspaceDir, taskId, { force: bodyResult.force, snapshot: bodyResult.snapshot });
       if (!dispatch.ok) {
         sendError(
           res,
@@ -870,17 +912,33 @@ export async function handleFailedTasksRoute(
       // Audit the owner action (SPEC §10). Best-effort: the recovery is
       // already committed; an audit-write failure must not report the whole
       // action as failed, and it is never silent (rc-9).
-      try {
-        appendRecoveryAction(workspaceDir, {
-          taskId,
-          previousStatus: dispatch.previousStatus,
-          result: dispatch.result,
-          operator: 'console',
-          reason: bodyResult.reason ?? null,
-          forceApplied: dispatch.forceApplied,
-        });
-      } catch (auditErr) {
-        console.warn('[failed-tasks] recovery audit append failed:', errorMessage(auditErr));
+      const auditRows = dispatch.recoveredMembers?.map(member => ({
+        taskId: member.taskId, previousStatus: member.previousStatus, forceApplied: member.forceApplied,
+        actionId: member.actionId, previousAttemptCount: member.previousAttemptCount,
+      })) ?? [{ taskId, previousStatus: dispatch.previousStatus, forceApplied: dispatch.forceApplied, actionId: undefined, previousAttemptCount: undefined }];
+      const auditProjectionFailedTaskIds: string[] = [];
+      for (const row of auditRows) {
+        try {
+          const persisted = await getStore(workspaceDir).getTask(row.taskId);
+          const records = persisted ? hydratePITaskRecord(persisted)?.failedTaskRecoveries ?? [] : [];
+          const record = records.find(fact => row.actionId !== undefined && fact.actionId === row.actionId);
+          if (record) {
+            const projection = projectRecoveryRecordsOnce(workspaceDir, row.taskId, { records: [record], reason: bodyResult.reason });
+            if (!projection.ok) throw new Error(projection.reason ?? 'Recovery audit projection failed');
+          } else {
+            // Legacy tasks without hydratable PI metadata retain the existing
+            // append-only audit boundary; no second ledger is introduced.
+            appendRecoveryAction(workspaceDir, {
+              ...row,
+              result: dispatch.result,
+              operator: 'console',
+              reason: bodyResult.reason ?? null,
+            });
+          }
+        } catch (auditErr) {
+          auditProjectionFailedTaskIds.push(row.taskId);
+          console.warn('[failed-tasks] recovery audit append failed:', errorMessage(auditErr));
+        }
       }
 
       // SPEC §6.4: "Recovery Accepted", not "Task Completed" — execution is
@@ -892,7 +950,12 @@ export async function handleFailedTasksRoute(
         newStatus: dispatch.newStatus,
         result: dispatch.result,
         forceApplied: dispatch.forceApplied,
-        nextAction: 'Recovery accepted. The task is pending again and will be picked up by the internalization consumer (or advance it manually: pd runtime internalization run-once).',
+        recoveredTaskIds: auditRows.map(row => row.taskId),
+        recoveredMembers: dispatch.recoveredMembers,
+        auditProjectionFailedTaskIds,
+        nextAction: auditProjectionFailedTaskIds.length
+          ? 'Recovery committed, but audit projection is incomplete. Inspect the audit; do not repeat recovery.'
+          : 'Recovery accepted. The task is pending again and will be picked up by the internalization consumer (or advance it manually: pd runtime internalization run-once).',
       });
     } catch (err) {
       sendError(res, 500, 'failed_task_recovery_error', errorMessage(err));

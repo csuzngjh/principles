@@ -82,7 +82,10 @@ describe('Today reads one moment without taking over the queue', () => {
   it('starts on the oldest current card, not the latest reflection, with no session or assistant read', async () => {
     await renderToday();
     await screen.findByText('Original words first');
-    expect(screen.queryByText('Proposal first')).toBeNull();
+    // The verified proposal is part of Today's reading surface (editorial
+    // fusion): the oldest card's real material is shown, never the newer one.
+    expect(await screen.findByText('Proposal first')).toBeTruthy();
+    expect(screen.queryByText('Proposal last')).toBeNull();
     expect(screen.queryByTestId('today-reflection')).toBeNull();
     expect(screen.queryByText('Original words last')).toBeNull();
     expect(api.fetchApprovalReview.mock.calls).toEqual([['first', null]]);
@@ -98,6 +101,18 @@ describe('Today reads one moment without taking over the queue', () => {
         source: JSON.stringify(['principle-first', 'codex', 'first', 'pain-first', 'task-first']) },
     });
     expect(JSON.parse(localStorage.getItem('pd.review.session')!)).toMatchObject({ queueIds: ['a:first', 'a:last'] });
+  });
+  it('opens the exact verified version from 核对原文 without starting a session', async () => {
+    await renderToday();
+    await screen.findByText('Original words first');
+    fireEvent.click(screen.getByText('pages.today.verifyOriginal'));
+    await screen.findByText('review');
+    expect(selection()).toEqual({
+      pathname: '/workbench', search: '?review=approval%3Afirst&from=reflection',
+      state: { reflectionReview: { approvalId: 'first', artifactId: 'artifact-first', artifactDigest: 'digest-first' },
+        source: JSON.stringify(['principle-first', 'codex', 'first', 'pain-first', 'task-first']) },
+    });
+    expect(localStorage.getItem('pd.review.session')).toBeNull();
   });
   it('reflects the stored resume order, not server arrival order', async () => {
     const now = new Date();
@@ -320,7 +335,11 @@ describe('No false empty state', () => {
     sentence.correctionEvidence.text = 'Do not edit /packages/pd-console/src/ui/App.tsx directly';
     api.fetchEvidenceChain.mockResolvedValue(ok({ records: [sentence] }));
     await renderToday();
-    await screen.findByText('Do not edit /packages/pd-console/src/ui/App.tsx directly');
+    // The quote renders as punctuation-delimited phrase spans, so compare the
+    // heading's full text rather than one text node.
+    const incident = await screen.findByTestId('today-incident');
+    expect(incident.querySelector('.today-reading-quote')?.textContent)
+      .toBe('Do not edit /packages/pd-console/src/ui/App.tsx directly');
     expect(screen.queryByText('pages.today.technicalSource')).toBeNull();
     expect(screen.queryByText('pages.today.noSource')).toBeNull();
     cleanup();

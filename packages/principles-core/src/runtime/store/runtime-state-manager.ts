@@ -47,7 +47,7 @@ import { DefaultRecoverySweep } from './lifecycle/recovery-sweep.js';
 import { SqliteCommitStore } from './commit/sqlite-commit-store.js';
 import { SqliteCandidateStore } from './candidate/sqlite-candidate-store.js';
 import { SqliteReconciliationCursorStore } from './reconciliation-cursor-store.js';
-import { reopenDiagnosticianFamilyInConnection, recoverFailedDiagnosticianFamilyInConnection } from './task/sqlite-family-reopen.js';
+import { reopenDiagnosticianFamilyInConnection, recoverFailedDiagnosticianFamilyInConnection, inspectFailedDiagnosisRecoveryPlanInConnection, type FailedDiagnosisRecoveryPlan } from './task/sqlite-family-reopen.js';
 import type { FailedTaskRecoveryResult } from '../recovery-sweep-service.js';
 import { SqliteArtifactStore } from './artifact/sqlite-artifact-store.js';
 import { SqlitePIArtifactStore } from './artifact/sqlite-pi-artifact-store.js';
@@ -965,9 +965,14 @@ export class RuntimeStateManager {
     return reopenDiagnosticianFamilyInConnection(this._connection, input);
   }
 
-  async recoverFailedDiagnosticianFamilyAtomic(parentTaskId: string, force: boolean, {allowRetryWait = false, expectedFamily}: {allowRetryWait?:boolean; expectedFamily?:string | null | readonly string[]} = {}): Promise<FailedTaskRecoveryResult[]> {
+  async recoverFailedDiagnosticianFamilyAtomic(parentTaskId: string, force: boolean, options?: { allowRetryWait?: boolean; authorizedFailedTaskIds?: readonly string[]; expectedSnapshot?: string; operator?: string }): Promise<FailedTaskRecoveryResult[]> {
     this.assertInitialized();
-    return recoverFailedDiagnosticianFamilyInConnection(this._connection, { parentTaskId, force, allowRetryWait, expectedFamily });
+    return recoverFailedDiagnosticianFamilyInConnection(this._connection, { parentTaskId, force, ...options });
+  }
+
+  async inspectFailedDiagnosisRecoveryPlan(parentTaskId: string): Promise<FailedDiagnosisRecoveryPlan | null> {
+    this.assertInitialized();
+    return inspectFailedDiagnosisRecoveryPlanInConnection(this._connection, parentTaskId);
   }
 
   /** SPEC §9.1 fair-share service cursor (same reconciliation_cursor authority, scoped). */

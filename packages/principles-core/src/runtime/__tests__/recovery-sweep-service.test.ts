@@ -205,7 +205,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
   });
 
   it('single-row primitive resets a failed task with lease/attempts/result cleared (CAS-guarded, PRI-990)', async () => {
-    mockGetTask.mockResolvedValue(null).mockResolvedValueOnce(makeTask({
+    mockGetTask.mockResolvedValue(makeTask({
       taskId: 'diag-parent',
       taskKind: 'diagnostician',
       attemptCount: 1,
@@ -214,7 +214,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
       leaseOwner: 'runner-1',
       leaseExpiresAt: '2026-09-08T01:00:00.000Z',
       resultRef: 'artifact://partial',
-      diagnosticJson: '{"reason":"failed"}',
+      diagnosticJson: '{"sourcePainId":"pain_x"}',
     }));
     mockUpdateTaskIfDiagnosticJsonUnchanged.mockImplementation(async (
       taskId: string,
@@ -226,7 +226,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
 
     expect(mockUpdateTaskIfDiagnosticJsonUnchanged).toHaveBeenCalledWith(
       'diag-parent',
-      '{"reason":"failed"}',
+      '{"sourcePainId":"pain_x"}',
       {
         status: 'pending',
         attemptCount: 0,
@@ -242,6 +242,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
         expectedMaxAttempts: 3,
         expectedLeaseOwner: 'runner-1',
         expectedLeaseExpiresAt: '2026-09-08T01:00:00.000Z',
+        expectedLeaseGeneration: 0,
         // SPEC-002 §4.3: the recovery authority must be declared at the store —
         // this assertion pins the routing.
         transitionAuthority: 'failed_task_recovery',
@@ -258,7 +259,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
   });
 
   it('refuses an exhausted task without force (retry guard unchanged)', async () => {
-    mockGetTask.mockResolvedValue(null).mockResolvedValueOnce(makeTask({
+    mockGetTask.mockResolvedValue(makeTask({
       taskId: 'diag-exhausted',
       taskKind: 'diagnostician',
       attemptCount: 3,
@@ -278,7 +279,7 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
     ]);
     const handle = await createRecoverySweepService({ workspaceDir: '/tmp/test-ws' });
     expect(await handle.service.recoverFailedTask('diag-parent', true)).toMatchObject({ taskId: 'diag-parent', newStatus: 'pending', forceApplied: true });
-    expect(mockRecoverFailedDiagnosticianFamilyAtomic).toHaveBeenCalledExactlyOnceWith('diag-parent', true, {expectedFamily:undefined});
+    expect(mockRecoverFailedDiagnosticianFamilyAtomic).toHaveBeenCalledExactlyOnceWith('diag-parent', true);
     expect(mockUpdateTaskIfDiagnosticJsonUnchanged).not.toHaveBeenCalled();
   });
 

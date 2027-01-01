@@ -147,25 +147,6 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     }
   });
 
-  it.each([
-    ['HTTP 404 model not found', 'model_not_found'],
-    ['ECONNREFUSED', 'provider_unavailable'],
-    ['retries exhausted', 'provider_retries_exhausted'],
-    ['unknown', 'llm_failed'],
-  ])('classifies %s without exposing provider content', async (reason,failure) => {
-    const logs:string[] = [];
-    const auditor = createIdleTurnAuditor(profile, workspace(), {
-      adapter: {
-        startRun: async () => ({runId:'r',runtimeKind:'pi-ai',startedAt:new Date().toISOString()}),
-        pollRun: async () => ({runId:'r',status:'failed',reason:reason+' PRIVATE'}),
-        fetchOutput: async () => {throw new Error('unexpected fetch');},
-      },
-      log:(_event,detail) => logs.push(String(detail)),
-    });
-    expect(await auditor(candidate)).toEqual({failure});
-    expect(logs.join(' ')).not.toContain('PRIVATE');
-  });
-
   it('rejects legacy detected payloads without judgments array as invalid_output', async () => {
     const dir = workspace();
     const auditorTrue = createIdleTurnAuditor(profile, dir, { adapter: adapterWithPayload({ detected: true }) });

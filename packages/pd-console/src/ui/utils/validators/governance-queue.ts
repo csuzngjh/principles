@@ -418,6 +418,25 @@ export function validateFailedTaskDetail(v: unknown): FailedTaskDetailData | nul
 
 // ── Recovery result (Governance Recovery Actions v1) ─────────────────────────
 
+export interface RecoveryPlanData {
+  snapshot: string;
+  members: { taskId: string; status: string; attemptCount: number; maxAttempts: number }[];
+}
+
+export function validateRecoveryPlan(v: unknown): RecoveryPlanData | null {
+  if (!isObject(v) || !isString(v.snapshot) || !/^[a-f0-9]{64}$/.test(v.snapshot) || !Array.isArray(v.members)) return null;
+  const members: RecoveryPlanData['members'] = [];
+  for (const member of v.members) {
+    if (!isObject(member) || !isString(member.taskId) || !isString(member.status) ||
+        !isNumber(member.attemptCount) || !Number.isSafeInteger(member.attemptCount) || member.attemptCount < 0 ||
+        !isNumber(member.maxAttempts) || !Number.isSafeInteger(member.maxAttempts) || member.maxAttempts < 1) return null;
+    if (members.some(previous => previous.taskId === member.taskId)) return null;
+    members.push({ taskId: member.taskId, status: member.status, attemptCount: member.attemptCount, maxAttempts: member.maxAttempts });
+  }
+  if (members.length === 0 || !members.some(member => member.status === 'failed')) return null;
+  return { snapshot: v.snapshot, members };
+}
+
 export interface RecoveryResultData {
   taskId: string;
   previousStatus: string;
@@ -426,6 +445,8 @@ export interface RecoveryResultData {
   result: string;
   /** True when the recovery force-reset an exhausted attempt budget */
   forceApplied?: boolean;
+  recoveredTaskIds?: string[];
+  auditProjectionFailedTaskIds?: string[];
   nextAction?: string;
 }
 
@@ -444,6 +465,12 @@ export function validateRecoveryResult(v: unknown): RecoveryResultData | null {
   if (Object.hasOwn(v, 'forceApplied')) {
     if (!isBoolean(v.forceApplied)) return null;
     result.forceApplied = v.forceApplied;
+  }
+  for (const key of ['recoveredTaskIds', 'auditProjectionFailedTaskIds'] as const) {
+    if (Object.hasOwn(v, key)) {
+      if (!Array.isArray(v[key]) || !v[key].every(isString)) return null;
+      result[key] = v[key];
+    }
   }
   if (Object.hasOwn(v, 'nextAction')) {
     if (!isString(v.nextAction)) return null;

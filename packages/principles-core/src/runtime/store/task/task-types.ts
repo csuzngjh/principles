@@ -1,4 +1,3 @@
-import type { diagnosisRecoveryPreview } from './sqlite-family-reopen.js';
 /**
  * Task-related types for failed-task observability (Task 8).
  *
@@ -23,7 +22,6 @@ import type { RunRecord } from '../run/run-store.js';
  *   'runtime_unavailable'), NOT a free-text error message.
  */
 export interface FailedTaskSummary {
-  family?: ReturnType<typeof diagnosisRecoveryPreview>;
   taskId: string;
   taskKind: string;
   painId: string | null;

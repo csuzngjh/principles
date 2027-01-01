@@ -1,4 +1,3 @@
-import { diagnosisRecoveryPreview } from './sqlite-family-reopen.js';
 import { assertVerdictAuthority, type VerdictAuthority } from '../lifecycle/verdict-authority.js';
 /**
  * SQLite implementation of TaskStore.
@@ -10,6 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Value } from '@sinclair/typebox/value';
 import { TaskRecordSchema, type TaskRecord, type PDTaskStatus } from '../../task-status.js';
 import { PDRuntimeError } from '../../error-categories.js';
+import { isSingleRecoveryScopeInConnection } from './sqlite-family-reopen.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task-store.js';
 import { assertStatusTransitionLegal, isStatusTransitionLegal, legalTransitionSql, type TaskTransitionAuthority, type TransitionWriteOptions } from './task-status-transitions.js';
@@ -418,19 +418,16 @@ export class SqliteTaskStore implements TaskStore {
       values.push(...legality.params);
     }
 
+    const isSingleRecovery = input.transitionAuthority === 'failed_task_recovery';
+
     // Single conditional mutation: `IS` gives NULL-safe equality, so the
     // precondition covers both a NULL column and a byte-equal JSON string.
     const write = () => {
+      if (isSingleRecovery && !isSingleRecoveryScopeInConnection(this.connection, taskId)) return null;
       if (input.verdictAuthority) assertVerdictAuthority(db, input.verdictAuthority, 'revision');
       return db
       .prepare(`UPDATE tasks SET ${sets.join(', ')}
         WHERE task_id = ? AND diagnostic_json IS ? ${statusCondition}
-        ${input.transitionAuthority === 'failed_task_recovery' ? `AND (task_kind <> 'diagnostician' OR NOT EXISTS (
-          SELECT 1 FROM tasks child
-          WHERE child.task_id IN ('diag_rootcause-' || tasks.task_id, 'diag_distiller-' || tasks.task_id, 'diag_router-' || tasks.task_id)
-          AND (child.input_ref IS NOT tasks.task_id OR child.task_kind || '-' || tasks.task_id <> child.task_id
-            OR child.status NOT IN ('succeeded', 'pending', 'retry_wait'))
-        ))` : ''}
         ${attemptCondition}
         ${maxAttemptsCondition}
         ${leaseOwnerCondition}
@@ -439,9 +436,9 @@ export class SqliteTaskStore implements TaskStore {
         ${artifactConditions.map((condition) => `AND ${condition}`).join('\n')}${transitionSql}`)
       .run(...values);
     };
-    const result = input.verdictAuthority ? db.transaction(write).immediate() : write();
+    const result = input.verdictAuthority || isSingleRecovery ? db.transaction(write).immediate() : write();
 
-      if (result.changes === 0) {
+      if (result === null || result.changes === 0) {
         if (patch.status !== undefined) {
           // A null return conflates a genuine CAS miss with an illegal-edge
           // refusal. Disambiguate for diagnostics: if the row exists and the
@@ -627,11 +624,7 @@ export class SqliteTaskStore implements TaskStore {
 
     // runtime-contract-exempt: ERR-001 better-sqlite3 .all() returns unknown[]; narrowing to Record<string, unknown>[] is type-only (row fields are validated downstream in rowToFailedTaskSummary via typeof / Object.hasOwn)
     const rows = db.prepare(sql).all(...values) as Record<string, unknown>[];
-    return rows.map(row => {
-      const task = SqliteTaskStore.rowToFailedTaskSummary(row);
-      return task.taskKind === 'diagnostician' && task.status === 'failed'
-        ? {...task, family:diagnosisRecoveryPreview(this.connection,task.taskId)} : task;
-    });
+    return rows.map((row) => SqliteTaskStore.rowToFailedTaskSummary(row));
   }
 
   /**

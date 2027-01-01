@@ -2,13 +2,13 @@ import { createRuntimeStateHandle } from './runtime-state-handle.js';
 import type { RuntimeStateHandle } from './runtime-state-handle.js';
 import type { RecoveryResult } from './store/lifecycle/recovery-sweep.js';
 import type { TaskRecord } from './task-status.js';
-import { buildFailedRecoveryPatch } from './store/task/sqlite-family-reopen.js';
+import { buildFailedRecoveryPatch, readRawDiagnosticJson, assessRecoveryMetadataGuard, addFailedRecoveryAuditFact, isSingleDiagnosisRecoveryPlan, type FailedDiagnosisRecoveryPlan } from './store/task/sqlite-family-reopen.js';
 import { PDRuntimeError } from './error-categories.js';
-import { isRunnerKind, isDiagnosticianStageKind } from './internalization/peer-runner-contracts.js';
-import { assessRecoveryMetadataGuard, mergePITaskMetadata, createPITaskDiagnosticJson, FAILED_TASK_RECOVERY_RETENTION } from './internalization/pitask-metadata.js';
+import { isRunnerKind } from './internalization/peer-runner-contracts.js';
 import { ownerRetryNeedsHumanReviewTask } from './internalization/owner-retry.js';
 import type { OwnerRetryOutcome } from './internalization/owner-retry.js';
 import * as crypto from 'crypto';
+import { projectRecoveryRecordsOnce } from './recovery-actions-log.js';
 
 export interface FailedTaskRecoveryInfo {
   taskId: string;
@@ -36,7 +36,6 @@ export interface FailedTaskRecoveryInfo {
 }
 
 export interface FailedTaskRecoveryResult {
-  recoveredTaskIds?: string[];
   taskId: string;
   previousStatus: string;
   newStatus: string;
@@ -46,6 +45,8 @@ export interface FailedTaskRecoveryResult {
   /** Attempt budget before the recovery reset (PRI-991; additive, optional). */
   previousAttemptCount?: number;
   previousMaxAttempts?: number;
+  actionId?: string;
+  auditProjectionFailed?: boolean;
 }
 
 /**
@@ -61,7 +62,6 @@ export interface FailedTaskRecoveryInspection {
   attemptCount?: number;
   maxAttempts?: number;
   isExhausted?: boolean;
-  nextMaxAttempts?: number;
   /** `isExhausted` — recovering requires the explicit `resetBudget` opt-in. */
   budgetResetRequired?: boolean;
   /** Active (unexpired) lease on the task row. */
@@ -85,7 +85,6 @@ export interface FailedTaskRecoveryInspection {
  */
 export type SingleTaskRecoveryOutcome =
   | { status: 'not_found' }
-  | { status: 'family_required'; taskKind: string }
   | { status: 'kind_not_recoverable'; taskKind: string }
   | { status: 'not_failed'; taskKind: string; previousStatus: string }
   | { status: 'invalid_task_metadata'; taskKind: string }
@@ -114,7 +113,10 @@ export interface RecoverySweepService {
   detectExpiredLeases(): Promise<string[]>;
   recoverTask(taskId: string): Promise<RecoveryResult | null>;
   detectFailedTasks(): Promise<FailedTaskRecoveryInfo[]>;
-  recoverFailedTask(taskId: string, force?: boolean, expectedFamily?: string | null | readonly string[]): Promise<FailedTaskRecoveryResult | null>;
+  recoverFailedTask(taskId: string, force?: boolean): Promise<FailedTaskRecoveryResult | null>;
+  recoverFailedTaskGroup(taskId: string, opts: { force: boolean; authorizedFailedTaskIds: readonly string[]; expectedSnapshot?: string }): Promise<FailedTaskRecoveryResult[]>;
+  inspectFailedDiagnosisRecoveryPlan(taskId: string): Promise<FailedDiagnosisRecoveryPlan | null>;
+  inspectFailedRecoveryPlan(taskId: string): Promise<FailedDiagnosisRecoveryPlan | null>;
   /** PRI-991: read-only single-task recovery precheck. */
   inspectFailedTaskRecovery(taskId: string): Promise<FailedTaskRecoveryInspection>;
   /** PRI-991: strict single-task recovery (guards + CAS + opt-in budget reset). */
@@ -134,39 +136,23 @@ export interface RecoverySweepServiceHandle {
   close: () => Promise<void>;
 }
 
-/** TaskRecord.diagnosticJson is optional — normalize to the store's null contract. */
-function readRawDiagnosticJson(task: TaskRecord): string | null {
-  return typeof task.diagnosticJson === 'string' ? task.diagnosticJson : null;
-}
-
 /** PRI-991 (P1-04): the FULL decision snapshot joins the conditional UPDATE. */
-async function requiresFamilyRecovery(manager: Pick<RuntimeStateHandle['stateManager'], 'getTask'>, task: TaskRecord) {
-  if (isDiagnosticianStageKind(task.taskKind)) return true;
-  if (task.taskKind !== 'diagnostician') return false;
-  for (const kind of ['diag_rootcause', 'diag_distiller', 'diag_router']) {
-    const stage = await manager.getTask(kind + '-' + task.taskId);
-    if (stage && (stage.taskKind !== kind || stage.inputRef !== task.taskId ||
-      !['succeeded','pending','retry_wait'].includes(stage.status))) return true;
-  }
-  return false;
-}
-
 function failedRecoveryPreconditions(task: TaskRecord, expectedStatus: string): {
   expectedStatus: string;
   expectedAttemptCount: number;
   expectedMaxAttempts: number;
-  expectedLeaseGeneration?: number;
   expectedLeaseOwner: string | null;
   expectedLeaseExpiresAt: string | null;
+  expectedLeaseGeneration: number;
   transitionAuthority: 'failed_task_recovery';
 } {
   return {
     expectedStatus,
     expectedAttemptCount: task.attemptCount,
     expectedMaxAttempts: task.maxAttempts,
-    expectedLeaseGeneration: task.leaseGeneration,
     expectedLeaseOwner: task.leaseOwner ?? null,
     expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+    expectedLeaseGeneration: task.leaseGeneration ?? 0,
     transitionAuthority: 'failed_task_recovery',
   };
 }
@@ -199,21 +185,35 @@ function hasActiveLease(task: TaskRecord): { active: true; owner: string; expire
  * loses the race and yields null instead of a double recovery. Observable
  * batch behavior is unchanged (null already meant "skipped").
  */
+function singleRecoverySnapshot(task: TaskRecord): string {
+  return crypto.createHash('sha256').update(JSON.stringify([
+    task.taskId, task.taskKind, task.status, task.attemptCount, task.maxAttempts,
+    task.leaseGeneration ?? 0, task.leaseOwner ?? null, task.leaseExpiresAt ?? null,
+    readRawDiagnosticJson(task), task.inputRef ?? null, task.resultRef ?? null,
+  ])).digest('hex');
+}
+
 export async function recoverFailedTask(
   stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged'>,
   taskId: string,
-  force = false,
+  options: boolean | { force: boolean; expectedSnapshot?: string; operator?: string } = false,
 ): Promise<FailedTaskRecoveryResult | null> {
+  const opts: { force: boolean; expectedSnapshot?: string; operator?: string } = typeof options === 'boolean' ? { force: options } : options;
+  const { force } = opts;
   const task = await stateManager.getTask(taskId);
   if (!task) return null;
   if (task.status !== 'failed') return null;
-
-  const metadata = assessRecoveryMetadataGuard(task);
-  if (metadata.state === 'invalid' || (metadata.state === 'valid' && metadata.piTask.completionIntent?.status === 'pending')
-      || hasActiveLease(task).active || await requiresFamilyRecovery(stateManager,task)) {
-    throw new PDRuntimeError('lease_conflict', 'Task recovery blocked by metadata, pending completion, lease or diagnosis family.');
+  if (opts.expectedSnapshot !== undefined && opts.expectedSnapshot !== singleRecoverySnapshot(task)) {
+    throw new PDRuntimeError('lease_conflict', 'Recovery preview is stale; inspect the current task before confirming');
   }
-  const { isExhausted, patch } = buildFailedRecoveryPatch(task, force);
+
+  if (!isRunnerKind(task.taskKind) && task.taskKind !== 'diagnostician') return null;
+  const metadata = assessRecoveryMetadataGuard(task);
+  if (metadata.state === 'invalid' || hasActiveLease(task).active ||
+      (metadata.state === 'valid' && metadata.piTask.completionIntent?.status === 'pending')) {
+    throw new PDRuntimeError('lease_conflict', 'Task metadata or lease prevents recovery');
+  }
+  const { isExhausted, newMaxAttempts, patch } = buildFailedRecoveryPatch(task, force);
   if (isExhausted && !force) {
     throw new PDRuntimeError(
       'input_invalid',
@@ -221,6 +221,10 @@ export async function recoverFailedTask(
     );
   }
 
+  const actionId = addFailedRecoveryAuditFact(metadata, patch, {
+    attemptCount: task.attemptCount, maxAttempts: task.maxAttempts, newMaxAttempts,
+    budgetResetApplied: isExhausted && force, operator: opts.operator,
+  });
   // PRI-991 (P1-04): the batch path joins the same full decision snapshot —
   // a concurrent budget/lease writer defeats the recovery instead of being
   // silently overwritten. Observable behavior unchanged (null → "skipped").
@@ -241,7 +245,23 @@ export async function recoverFailedTask(
     forceApplied: isExhausted && force,
     previousAttemptCount: task.attemptCount,
     previousMaxAttempts: task.maxAttempts,
+    actionId,
   };
+}
+
+/** Determine whether a single-row recovery would split a diagnosis family. */
+async function singleRecoveryFamilyConflict(
+  stateManager: Pick<RuntimeStateHandle['stateManager'], 'inspectFailedDiagnosisRecoveryPlan'>,
+  task: TaskRecord,
+): Promise<boolean> {
+  if (['diag_rootcause', 'diag_distiller', 'diag_router'].includes(task.taskKind)) return true;
+  if (task.taskKind !== 'diagnostician') return false;
+  try {
+    const plan = await stateManager.inspectFailedDiagnosisRecoveryPlan(task.taskId);
+    return !isSingleDiagnosisRecoveryPlan(plan, task.taskId);
+  } catch {
+    return true; // failed family inspection is never permission to mutate one row
+  }
 }
 
 /**
@@ -251,10 +271,8 @@ export async function recoverFailedTask(
  * Malformed metadata never blocks the inspection (it only makes the intent
  * guard unprovable — the CAS still protects the mutation).
  */
-
-
 export async function inspectFailedTaskRecovery(
-  stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged'>,
+  stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged' | 'inspectFailedDiagnosisRecoveryPlan'>,
   taskId: string,
 ): Promise<FailedTaskRecoveryInspection> {
   const task = await stateManager.getTask(taskId);
@@ -270,7 +288,7 @@ export async function inspectFailedTaskRecovery(
   const kindRecoverable = isRunnerKind(task.taskKind) || task.taskKind === 'diagnostician';
   const leaseCheck = hasActiveLease(task);
   const leaseConflict = leaseCheck.active;
-  const {isExhausted, newMaxAttempts} = buildFailedRecoveryPatch(task,true);
+  const isExhausted = task.attemptCount >= task.maxAttempts;
   const isFailed = task.status === 'failed';
   const metadataGuard = assessRecoveryMetadataGuard(task);
   const completionIntentPending = metadataGuard.state === 'valid' && metadataGuard.piTask.completionIntent?.status === 'pending';
@@ -284,7 +302,6 @@ export async function inspectFailedTaskRecovery(
     maxAttempts: task.maxAttempts,
     isExhausted,
     budgetResetRequired: isExhausted,
-    nextMaxAttempts: newMaxAttempts,
     leaseConflict,
     leaseOwner: task.leaseOwner ?? null,
     leaseExpiresAt: task.leaseExpiresAt ?? null,
@@ -292,10 +309,6 @@ export async function inspectFailedTaskRecovery(
     kindRecoverable,
   };
 
-  if (isFailed && await requiresFamilyRecovery(stateManager, task)) {
-    return { ...base, eligible: false, reasonCode: 'family_required',
-      nextAction: 'Inspect the diagnosis parent and all stages in Console Failed Tasks before authorizing recovery.' };
-  }
   if (!kindRecoverable) {
     return { ...base, eligible: false, reasonCode: 'kind_not_recoverable', nextAction: `Task kind '${task.taskKind}' has no failed-task recovery entry` };
   }
@@ -316,6 +329,10 @@ export async function inspectFailedTaskRecovery(
   if (metadataGuard.state === 'valid' && metadataGuard.piTask.completionIntent?.status === 'pending') {
     return { ...base, eligible: false, reasonCode: 'completion_intent_pending', nextAction: 'A runner verdict completion intent is still pending — let the runner resume it, or resolve it via the governance focus before recovering' };
   }
+  if (await singleRecoveryFamilyConflict(stateManager, task)) {
+    return { ...base, eligible: false, reasonCode: 'diagnosis_family_required',
+      nextAction: 'Use explicit diagnosis parent recovery in Console to authorize the affected group.' };
+  }
   if (isExhausted) {
     return { ...base, eligible: true, reasonCode: 'eligible_budget_reset_required', nextAction: 'Recoverable with an explicit budget reset: rerun with --confirm --reset-budget' };
   }
@@ -330,7 +347,7 @@ export async function inspectFailedTaskRecovery(
  * an explicit `resetBudget` opt-in (structured refusal instead of a throw).
  */
 export async function recoverSingleFailedTask(
-  stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged'>,
+  stateManager: Pick<RuntimeStateHandle['stateManager'], 'getTask' | 'updateTaskIfDiagnosticJsonUnchanged' | 'inspectFailedDiagnosisRecoveryPlan'>,
   taskId: string,
   opts: { resetBudget?: boolean; operator?: string } = {},
 ): Promise<SingleTaskRecoveryOutcome> {
@@ -341,9 +358,6 @@ export async function recoverSingleFailedTask(
   }
   if (task.status !== 'failed') {
     return { status: 'not_failed', taskKind: task.taskKind, previousStatus: task.status };
-  }
-  if (await requiresFamilyRecovery(stateManager, task)) {
-    return { status: 'family_required', taskKind: task.taskKind };
   }
   // PRI-991 (P1-02): corrupted governance payload fails closed — identical
   // judgment to inspectFailedTaskRecovery (T02-G), evaluated at mutation time.
@@ -359,6 +373,9 @@ export async function recoverSingleFailedTask(
     return { status: 'completion_intent_pending', taskKind: task.taskKind };
   }
 
+  if (await singleRecoveryFamilyConflict(stateManager, task)) {
+    return { status: 'conflict', taskKind: task.taskKind, previousStatus: task.status };
+  }
   const { isExhausted, newMaxAttempts, patch } = buildFailedRecoveryPatch(task, opts.resetBudget === true);
   if (isExhausted && opts.resetBudget !== true) {
     return {
@@ -380,26 +397,10 @@ export async function recoverSingleFailedTask(
   // it remains a label, never an authenticated identity.
   // r2 P1-02: the fact is APPENDED to the per-task array (bounded retention)
   // — a second recovery must never destroy an unprojected prior fact.
-  const actionId = crypto.randomUUID();
-  if (metadataGuard.state === 'valid') {
-    const priorRecords = metadataGuard.piTask.failedTaskRecoveries ?? [];
-    const merged = mergePITaskMetadata(metadataGuard.piTask, {
-      failedTaskRecoveries: [
-        ...priorRecords,
-        {
-          actionId,
-          recoveredAt: new Date().toISOString(),
-          operator: opts.operator?.trim() ? opts.operator.trim() : null,
-          previousStatus: 'failed',
-          previousAttemptCount: task.attemptCount,
-          previousMaxAttempts: task.maxAttempts,
-          newMaxAttempts,
-          budgetResetApplied: isExhausted && opts.resetBudget === true,
-        },
-      ].slice(-FAILED_TASK_RECOVERY_RETENTION),
-    });
-    patch.diagnosticJson = createPITaskDiagnosticJson(merged);
-  }
+  const actionId = addFailedRecoveryAuditFact(metadataGuard, patch, {
+    attemptCount: task.attemptCount, maxAttempts: task.maxAttempts, newMaxAttempts,
+    budgetResetApplied: isExhausted && opts.resetBudget === true, operator: opts.operator,
+  });
 
   // PRI-991 (P1-04): every field the decision depended on joins the WHERE
   // clause — a concurrent budget/lease/metadata writer defeats the recovery.
@@ -425,7 +426,7 @@ export async function recoverSingleFailedTask(
 }
 
 class RecoverySweepServiceImpl implements RecoverySweepService {
-  constructor(private readonly stateManager: RuntimeStateHandle['stateManager']) {}
+  constructor(private readonly stateManager: RuntimeStateHandle['stateManager'], private readonly workspaceDir: string, private readonly operator?: string) {}
 
   async detectExpiredLeases(): Promise<string[]> {
     return this.stateManager.detectExpiredLeases();
@@ -455,21 +456,76 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
       }));
   }
 
-  async recoverFailedTask(taskId: string, force = false, expectedFamily?: string | null | readonly string[]): Promise<FailedTaskRecoveryResult | null> {
+  async recoverFailedTask(taskId: string, force = false): Promise<FailedTaskRecoveryResult | null> {
     const task = await this.stateManager.getTask(taskId);
     if (!task) return null;
     if (task.taskKind === 'diagnostician') {
       // Route by immutable task kind, not a status that may change on the next read.
       // The family operation rechecks failed status under its write lock.
       if (task.status !== 'failed') return null;
-      const family = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force, {expectedFamily});
+      const family = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force);
       const parent = family.find(member => member.taskId === taskId);
-      return parent ? { ...parent, recoveredTaskIds: family.map(member => member.taskId), forceApplied: family.some(member => member.forceApplied) } : null;
+      return parent ? { ...parent, forceApplied: family.some(member => member.forceApplied) } : null;
     }
-    if (isDiagnosticianStageKind(task.taskKind)) {
-      throw new PDRuntimeError('lease_conflict', 'A diagnosis stage cannot be recovered independently. Inspect its parent in Failed Tasks.');
+    return recoverFailedTask(this.stateManager, taskId, { force, operator: this.operator });
+  }
+
+  async recoverFailedTaskGroup(taskId: string, opts: { force: boolean; authorizedFailedTaskIds: readonly string[]; expectedSnapshot?: string }): Promise<FailedTaskRecoveryResult[]> {
+    const { force, authorizedFailedTaskIds, expectedSnapshot } = opts;
+    const task = await this.stateManager.getTask(taskId);
+    if (!task || task.status !== 'failed') return [];
+    // Repair any earlier durable audit facts before authorizing another
+    // recovery; do not consume a new attempt when the projection sink is broken.
+    for (const memberId of authorizedFailedTaskIds) {
+      const member = await this.stateManager.getTask(memberId);
+      if (!member) continue;
+      const metadata = assessRecoveryMetadataGuard(member);
+      const records = metadata.state === 'valid' ? metadata.piTask.failedTaskRecoveries ?? [] : [];
+      if (records.length) {
+        const outcome = projectRecoveryRecordsOnce(this.workspaceDir, memberId, { records });
+        if (!outcome.ok) throw new PDRuntimeError('lease_conflict', outcome.reason ?? 'Recovery audit preprojection failed');
+      }
     }
-    return recoverFailedTask(this.stateManager, taskId, force);
+    let results: FailedTaskRecoveryResult[];
+    if (task.taskKind === 'diagnostician') {
+      results = await this.stateManager.recoverFailedDiagnosticianFamilyAtomic(taskId, force, { authorizedFailedTaskIds, expectedSnapshot, operator: this.operator });
+    } else {
+      if (authorizedFailedTaskIds.length !== 1 || authorizedFailedTaskIds[0] !== taskId) {
+        throw new PDRuntimeError('lease_conflict', 'Recovery target is outside the authorized group');
+      }
+      const result = await recoverFailedTask(this.stateManager, taskId, { force, expectedSnapshot, operator: this.operator });
+      results = result ? [result] : [];
+    }
+    // Console projects with its explicit Owner explanation at the route
+    // boundary; CLI uses the same locked projection immediately after commit.
+    if (this.operator === 'cli') {
+      for (const result of results) {
+        try {
+          const member = await this.stateManager.getTask(result.taskId);
+          const metadata = member && assessRecoveryMetadataGuard(member);
+          const fact = metadata?.state === 'valid' ? metadata.piTask.failedTaskRecoveries?.find(record => record.actionId === result.actionId) : undefined;
+          if (fact && !projectRecoveryRecordsOnce(this.workspaceDir, result.taskId, { records: [fact] }).ok) result.auditProjectionFailed = true;
+        } catch {
+          result.auditProjectionFailed = true;
+        }
+      }
+    }
+    return results;
+  }
+
+  async inspectFailedRecoveryPlan(taskId: string): Promise<FailedDiagnosisRecoveryPlan | null> {
+    const task = await this.stateManager.getTask(taskId);
+    if (!task || task.status !== 'failed') return null;
+    if (task.taskKind === 'diagnostician') return this.inspectFailedDiagnosisRecoveryPlan(taskId);
+    const inspection = await this.inspectFailedTaskRecovery(taskId);
+    if (!inspection.eligible) throw new PDRuntimeError('lease_conflict', inspection.nextAction ?? inspection.reasonCode);
+    return { snapshot: singleRecoverySnapshot(task), members: [{
+      taskId, status: task.status, attemptCount: task.attemptCount, maxAttempts: task.maxAttempts,
+    }] };
+  }
+
+  async inspectFailedDiagnosisRecoveryPlan(taskId: string): Promise<FailedDiagnosisRecoveryPlan | null> {
+    return this.stateManager.inspectFailedDiagnosisRecoveryPlan(taskId);
   }
 
   async inspectFailedTaskRecovery(taskId: string): Promise<FailedTaskRecoveryInspection> {
@@ -491,10 +547,10 @@ class RecoverySweepServiceImpl implements RecoverySweepService {
 }
 
 export async function createRecoverySweepService(
-  opts: { workspaceDir: string; readonly?: boolean },
+  opts: { workspaceDir: string; readonly?: boolean; operator?: string },
 ): Promise<RecoverySweepServiceHandle> {
-  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, bootstrapIfMissing: false, readonly: opts.readonly ?? false });
-  const service = new RecoverySweepServiceImpl(handle.stateManager);
+  const handle = await createRuntimeStateHandle({ workspaceDir: opts.workspaceDir, bootstrapIfMissing: false, readonly: opts.readonly });
+  const service = new RecoverySweepServiceImpl(handle.stateManager, opts.workspaceDir, opts.operator);
   return {
     service,
     close: handle.close,

@@ -1,14 +1,11 @@
-import * as path from 'path';
 import * as fs from 'fs';
 import type { Command } from 'commander';
 import {
   createRuntimeStateHandle,
-  appendRecoveryAction,
   inspectFailedTaskRecovery,
   recoverSingleFailedTask,
-  listRecoveryActions,
+  projectRecoveryRecordsOnce,
   hydratePITaskRecord,
-  type FailedTaskRecoveryAuditRecord,
 } from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { buildExecutionNextAction } from './runtime-recovery-failed-tasks.js';
@@ -94,89 +91,6 @@ function buildRecoveryNextAction(task: { taskId: string; taskKind: string; input
   return buildExecutionNextAction(task);
 }
 
-/**
- * PRI-991 (r2 P2): the JSONL projection is a read-check-append sequence —
- * concurrent confirm/repair processes can each observe an actionId missing
- * and append it twice. This lock (O_EXCL create, git-12 precedent: an
- * existing lock is never overwritten or auto-deleted) serializes ALL
- * projections for one workspace so the check+append pair is atomic. A stale
- * lock from a crashed holder blocks projections until a human removes it —
- * the durable row facts are unaffected.
- */
-function projectionLockPath(workspaceDir: string): string {
-  return path.join(workspaceDir, '.state', 'recovery_actions.jsonl.lock');
-}
-
-interface ProjectionOutcome {
-  ok: boolean;
-  projected: number;
-  skipped: number;
-  reasonCode?: string;
-  reason?: string;
-  nextAction?: string;
-}
-
-/**
- * Project the durable recovery facts that are missing from the JSONL,
- * serialized by the projection lock. Sync I/O inside the lock keeps the
- * check+append pair atomic within the process and the lock file arbitrates
- * across processes. Returns which records were projected / already present,
- * or a structured refusal (lock held / sink failure) with ZERO appends.
- */
-function projectRecoveryRecordsOnce(workspaceDir: string, taskId: string, records: readonly FailedTaskRecoveryAuditRecord[]): ProjectionOutcome {
-  fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
-  const lockPath = projectionLockPath(workspaceDir);
-  let lockFd: number;
-  try {
-    lockFd = fs.openSync(lockPath, 'wx');
-  } catch {
-    return {
-      ok: false,
-      projected: 0,
-      skipped: 0,
-      reasonCode: 'audit_projection_locked',
-      reason: `Another projection holds ${lockPath}`,
-      nextAction: 'Wait for the concurrent projection to finish, or (if its holder process is gone) remove the stale lock file manually, then re-run',
-    };
-  }
-  try {
-    // Write holder info THROUGH the already-held wx descriptor — reopening
-    // the path by name would be a file-system race (CodeQL js/file-system-
-    // race): the fd pins the inode this process created.
-    try {
-      fs.writeFileSync(lockFd, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
-    } catch {
-      // Holder info is best-effort debugging aid — never blocks projection.
-    }
-    const projectedIds = new Set(listRecoveryActions(workspaceDir, { taskId }).map((a) => a.actionId));
-    const missing = records.filter((r) => !projectedIds.has(r.actionId));
-    for (const record of missing) {
-      appendRecoveryAction(workspaceDir, {
-        actionId: record.actionId,
-        taskId,
-        previousStatus: record.previousStatus,
-        result: 'recovered',
-        operator: record.operator ?? undefined,
-        forceApplied: record.budgetResetApplied,
-        previousAttemptCount: record.previousAttemptCount,
-      });
-    }
-    return { ok: true, projected: missing.length, skipped: records.length - missing.length };
-  } catch (err: unknown) {
-    return {
-      ok: false,
-      projected: 0,
-      skipped: 0,
-      reasonCode: 'audit_projection_failed',
-      reason: err instanceof Error ? err.message : String(err),
-      nextAction: 'Fix the audit sink (workspace/.state/recovery_actions.jsonl); the durable row facts are untouched — re-run --repair-audit afterwards',
-    };
-  } finally {
-    fs.closeSync(lockFd);
-    fs.rmSync(lockPath, { force: true });
-  }
-}
-
 async function repairAuditProjection(opts: RecoveryFailedTaskOptions, workspaceDir: string): Promise<void> {  // Read-only DB handle (no bootstrap, no writes); the ONLY write this mode
   // performs is the idempotent JSONL projection append, serialized by the
   // projection lock (r2 P2: check-then-append alone is not concurrency-safe).
@@ -199,7 +113,7 @@ async function repairAuditProjection(opts: RecoveryFailedTaskOptions, workspaceD
       }, opts.json);
       return;
     }
-    const outcome = projectRecoveryRecordsOnce(workspaceDir, String(opts.taskId), records);
+    const outcome = projectRecoveryRecordsOnce(workspaceDir, String(opts.taskId), { records });
     if (!outcome.ok) {
       refusal({
         reason: outcome.reason,
@@ -317,7 +231,7 @@ export async function handleRuntimeRecoveryFailedTask(opts: RecoveryFailedTaskOp
       const plannedChange = inspection.eligible && inspection.isExhausted === true
         ? {
             status: 'failed → pending',
-            attemptBudget: `${inspection.attemptCount}/${inspection.maxAttempts} → 0/${inspection.nextMaxAttempts} (with --reset-budget)`,
+            attemptBudget: `${inspection.attemptCount}/${inspection.maxAttempts} → 0/${(inspection.maxAttempts ?? 0) + 3} (with --reset-budget)`,
             audit: 'a durable recovery fact is written into the task metadata in the same transaction, then projected to .state/recovery_actions.jsonl',
           }
         : inspection.eligible
@@ -376,7 +290,7 @@ export async function handleRuntimeRecoveryFailedTask(opts: RecoveryFailedTaskOp
     const prePi = preTask ? hydratePITaskRecord(preTask) : null;
     const preRecords = prePi?.failedTaskRecoveries ?? [];
     if (preRecords.length > 0) {
-      const pre = projectRecoveryRecordsOnce(workspaceDir, taskId, preRecords);
+      const pre = projectRecoveryRecordsOnce(workspaceDir, taskId, { records: preRecords });
       if (!pre.ok) {
         refusal({
           reason: pre.reason ?? 'Audit projection failed before recovery',
@@ -414,7 +328,7 @@ export async function handleRuntimeRecoveryFailedTask(opts: RecoveryFailedTaskOp
     // failure must never misreport the recovery as failed — and never asks
     // the Owner to re-confirm.
     const current = await stateManager.getTask(taskId);
-    const projected = projectRecoveryRecordsOnce(workspaceDir, taskId, [
+    const projected = projectRecoveryRecordsOnce(workspaceDir, taskId, { records: [
       {
         actionId: outcome.actionId,
         recoveredAt: new Date().toISOString(),
@@ -425,7 +339,7 @@ export async function handleRuntimeRecoveryFailedTask(opts: RecoveryFailedTaskOp
         newMaxAttempts: outcome.newMaxAttempts,
         budgetResetApplied: outcome.budgetResetApplied,
       },
-    ]);
+    ] });
     const auditStatus: 'projected' | 'recovered_but_audit_failed' = projected.ok ? 'projected' : 'recovered_but_audit_failed';
     const auditFailureReason = projected.ok ? undefined : projected.reason;
 

@@ -1,3 +1,4 @@
+import type { RecoveryPlanData } from '../../utils/validators/governance-queue.js';
 /**
  * FailedTasksPage — Pipeline observability page showing failed or
  * needs_human_review tasks, grouped by taskKind.
@@ -51,7 +52,7 @@ import { StatePanel } from "../../components/ui/state-panel.js";
 import { describeApiError, humanizeRuntimeText } from "../../utils/technical-detail.js";
 import { formatDate } from "../../utils/format-date.js";
 import i18n from "../../i18n/index.js";
-import { recoverFailedTask, fetchFailedTaskDetail } from "../../api.js";
+import { recoverFailedTask, fetchFailedTaskDetail, fetchRecoveryPlan } from "../../api.js";
 import type { FailedTaskDetailData } from "../../utils/validators.js";
 import { deriveFailureSummary } from "./failure-summary.js";
 import { readItemSource, type ItemSource, type MergedSource } from "../../utils/console-target.js";
@@ -77,17 +78,7 @@ function formatDateTime(iso: string): string {
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-interface RecoveryMember {
-  taskId:string; status:string; attemptCount:number; maxAttempts:number;
-  nextMaxAttempts:number; generation:number; updatedAt:string;
-}
-function isRecoveryMember(row: unknown): row is RecoveryMember {
-  return isObject(row) && typeof row.taskId === 'string' && typeof row.status === 'string'
-    && typeof row.updatedAt === 'string' && [row.attemptCount,row.maxAttempts,row.nextMaxAttempts,row.generation]
-      .every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0);
-}
 interface FailedTask {
-  family?: RecoveryMember[];
   taskId: string;
   taskKind: string;
   painId: string | null;
@@ -244,12 +235,6 @@ function validateTask(v: unknown): FailedTask | null {
   ) {
     return null;
   }
-  const family: unknown = v.family;
-  if (taskKind === 'diagnostician' && status === 'failed' && family === undefined) return null;
-  if (family !== undefined && (!Array.isArray(family) || !family.every(isRecoveryMember)
-    || family.length > 4 || new Set(family.map(row => row.taskId)).size !== family.length
-    || !family.some(row => row.taskId === taskId && row.status === status
-      && row.attemptCount === attemptCount && row.maxAttempts === maxAttempts))) return null;
   const painId = readNullableString(v, "painId");
   const lastError = readNullableString(v, "lastError");
   const lastAttemptAt = readNullableString(v, "lastAttemptAt");
@@ -259,7 +244,6 @@ function validateTask(v: unknown): FailedTask | null {
   return {
     taskId,
     taskKind,
-    ...(family ? {family} : {}),
     painId,
     status,
     lastError,
@@ -597,9 +581,26 @@ function FailedTasksPageContent() {
   const recoverInFlight = useRef(false);
   // Exhausted targets recover with force: the dialog warns first and the
   // action button becomes 强制恢复 (server refuses force=false for these).
-  const exhaustedMember = recoverTarget?.family?.find(member => member.nextMaxAttempts > member.maxAttempts);
-  const recoverExhausted = Boolean(exhaustedMember) || (recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget));
-  const recoverDiagnosisFamily = recoverTarget?.taskKind === 'diagnostician' && recoverTarget.status === 'failed';
+  const recoverRequiresPreview = recoverTarget?.status === 'failed';
+  const recoverDiagnosisFamily = recoverTarget?.taskKind === 'diagnostician' && recoverRequiresPreview;
+  const [recoveryPlanState, setRecoveryPlanState] = useState<{ target: FailedTask; plan: RecoveryPlanData | null; error?: string } | null>(null);
+  const recoveryPlan = recoveryPlanState?.target === recoverTarget ? recoveryPlanState.plan : null;
+  const recoverExhausted = recoverRequiresPreview
+    ? recoveryPlan?.members.some(member => member.status === 'failed' && member.attemptCount >= member.maxAttempts) === true
+    : recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
+  useEffect(() => {
+    if (!recoverRequiresPreview || !recoverTarget) return;
+    let active = true;
+    const target = recoverTarget;
+    void fetchRecoveryPlan(target.taskId, target.source).then(result => {
+      if (!active) return;
+      if (result.success) setRecoveryPlanState({ target, plan: result.data });
+      else setRecoveryPlanState({ target, plan: null, error: result.error });
+    }).catch((error: unknown) => {
+      if (active) setRecoveryPlanState({ target, plan: null, error: error instanceof Error ? error.message : String(error) });
+    });
+    return () => { active = false; };
+  }, [recoverTarget, recoverRequiresPreview]);
   let recoverConfirmLabel = t("pages.failedTasks.recoverConfirmButton");
   if (recoverLoading) {
     recoverConfirmLabel = t("common.loading");
@@ -684,7 +685,7 @@ function FailedTasksPageContent() {
   // Owner-confirmed recovery (SPEC §6.3: explicit confirmation only — this
   // handler runs exclusively from the dialog's action button, never on load).
   const handleRecoverConfirmed = async () => {
-    if (!recoverTarget) return;
+    if (!recoverTarget || (recoverRequiresPreview && !recoveryPlan)) return;
     // Two clicks of one instant are one command (§9.1 重复点击): the state
     // guard only holds after a re-render, which a double click outruns.
     if (recoverInFlight.current) return;
@@ -693,9 +694,12 @@ function FailedTasksPageContent() {
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
       const target = recoverTarget;
-      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, expectedFamily:target.family ? JSON.stringify(target.family) : undefined, target: target.source });
+      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source, snapshot: recoveryPlan?.snapshot });
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
+        if (result.data.auditProjectionFailedTaskIds?.length) {
+          toast.warning(result.data.nextAction ?? t("pages.failedTasks.recoverFailed"));
+        }
         setRecoverTarget(null);
         await loadData();
       } else {
@@ -704,6 +708,7 @@ function FailedTasksPageContent() {
           ? `${result.error} — ${result.nextAction}`
           : result.error;
         toast.error(`${t("pages.failedTasks.recoverFailed")}: ${detail}`);
+        if (recoverRequiresPreview) setRecoverTarget(null);
       }
     } catch (err) {
       toast.error(`${t("pages.failedTasks.recoverFailed")}: ${err instanceof Error ? err.message : "Network error"}`);
@@ -846,24 +851,30 @@ function FailedTasksPageContent() {
                   <span className="font-medium">{t("pages.failedTasks.recoverConfirmStatus")}:</span>{" "}
                   <span className="font-mono">{recoverTarget?.status ?? "—"}</span>
                 </div>
-                {recoverTarget?.family?.map(member => (
-                  <div key={member.taskId} className="font-mono break-all">
-                    {member.taskId} · {member.status} · {member.attemptCount}/{member.maxAttempts}
-                    {member.status === 'failed' && <> → 0/{member.nextMaxAttempts}</>}
-                  </div>
-                ))}
-                {recoverExhausted && (
+                {recoverRequiresPreview && (
+                  recoveryPlan ? <ul className="space-y-1">
+                    {recoveryPlan.members.map(member => (
+                      <li key={member.taskId} className="break-all">
+                        {member.taskId}: {member.status} ({member.attemptCount}/{member.maxAttempts})
+                        {member.status === 'failed' && member.attemptCount >= member.maxAttempts
+                          ? ` → ${Math.max(member.maxAttempts, member.attemptCount) + 3}` : ''}
+                      </li>
+                    ))}
+                  </ul> : <p>{recoveryPlanState?.target === recoverTarget && recoveryPlanState.error
+                    ? recoveryPlanState.error : t("common.loading")}</p>
+                )}
+                {recoverExhausted && !recoverRequiresPreview && (
                   <>
                     <div>
                       <span className="font-medium">{t("pages.failedTasks.recoverConfirmAttempts")}:</span>{" "}
                       <span className="font-mono">
-                        {(exhaustedMember ?? recoverTarget)?.attemptCount} / {(exhaustedMember ?? recoverTarget)?.maxAttempts}
+                        {recoverTarget?.attemptCount} / {recoverTarget?.maxAttempts}
                       </span>
                     </div>
                     <div className="text-danger">
                       {t("pages.failedTasks.recoverExhaustedWarning", {
-                        attempt: (exhaustedMember ?? recoverTarget)?.attemptCount ?? 0,
-                        max: (exhaustedMember ?? recoverTarget)?.maxAttempts ?? 0,
+                        attempt: recoverTarget?.attemptCount ?? 0,
+                        max: recoverTarget?.maxAttempts ?? 0,
                       })}
                     </div>
                   </>
@@ -888,7 +899,7 @@ function FailedTasksPageContent() {
               {t("common.cancel")}
             </AlertDialogCancel>
             <AlertDialogAction
-              disabled={recoverLoading}
+              disabled={recoverLoading || (recoverRequiresPreview && !recoveryPlan)}
               onClick={(event) => {
                 // Prevent Radix from auto-closing before the async POST
                 // resolves; handleRecoverConfirmed closes on success.
@@ -1399,9 +1410,6 @@ interface TaskDetailPanelProps {
  */
 function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key: string) => string }) {
   const summary = deriveFailureSummary(data);
-  const waitingReason = summary.problemClass !== 'rule_review_not_ready' ? null
-    : summary.reasonCode === 'awaiting_owner_binding' ? t('pages.failedTasks.waitingForBinding')
-    : summary.reasonCode === 'source_rule_waiting_for_evidence' ? t('pages.failedTasks.waitingForSource') : null;
   const nextAction = t(`pages.failedTasks.failureNextAction.${summary.nextActionCode}`);
   return (
     <div
@@ -1427,8 +1435,7 @@ function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key:
 
         <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureConcreteReason")}</span>
         <span className={summary.concreteReason ? "text-danger break-words" : "text-ink-3"} data-testid="failure-concrete-reason">
-          {waitingReason && data.diagnostics?.identityPreflight?.generated === false && t('pages.failedTasks.beforeGeneration')}
-          {waitingReason ?? summary.concreteReason ?? "—"}
+          {summary.concreteReason ?? "—"}
         </span>
 
         {summary.capacity && (

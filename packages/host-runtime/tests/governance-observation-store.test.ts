@@ -882,12 +882,6 @@ describe('listGovernanceUncheckpointedSessions (PRI-1171 ticket ⑦ live_only da
     if (!result.ok) throw new Error(`seed failed: ${result.reason}`);
   }
 
-  it('seeks beyond the 200 row live page and wraps under identical timestamps', () => {
-    for (let i = 0; i <= 200; i++) seedSession('codex',String(i).padStart(3,'0'),'2026-11-11T20:00:00.000Z',false);
-    const next = listGovernanceUncheckpointedSessions({workspaceDir,hostKind:'codex',rotateAfter:'199',limit:2});
-    expect(next).toMatchObject({ok:true,truncated:true,sessions:[{rolloutIdentity:'200'},{rolloutIdentity:'000'}]});
-  },30000);
-
   it('lists sessions with observations but no checkpoint, newest-first, with counts', () => {
     seedSession('codex', 'live-1', '2026-11-11T20:00:00.000Z', false);
     seedSession('codex', 'live-2', '2026-11-11T22:00:00.000Z', false);

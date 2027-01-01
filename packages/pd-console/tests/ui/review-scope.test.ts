@@ -174,7 +174,7 @@ describe('the queue is paired workspace by workspace, and a route key names the 
     const shared = 'shared-principle';
     const alphaItems = buildReviewItems([decision('d-alpha', shared)], approvals([approvalGroup(shared, SAME_ID, 'alpha')]), stampOf(ALPHA));
     const betaItems = buildReviewItems([decision('d-beta', shared)], approvals([]), stampOf(BETA));
-    expect(alphaItems.map((item) => item.kind)).toEqual(['decision','approval']);
+    expect(alphaItems.map((item) => item.kind)).toEqual(['decision', 'approval']);
     // The same principle id exists in beta too, but beta has no pending approval for it: its decision stays.
     expect(betaItems.map((item) => [item.kind, item.id])).toEqual([['decision', `${REF_B}.d:d-beta`]]);
   });
@@ -298,8 +298,10 @@ describe('Today and the card in the all-hosts scope', () => {
     expect(await screen.findByTestId('today-source-gap')).toBeTruthy();
     expect(screen.getByTestId('today-source-gap').querySelector('[data-testid="source-chip"]')?.textContent).toContain('components.consoleTarget.hosts.codex');
     const reading = calls.filter((call) => call.headers[WORKSPACE_REF_HEADER] === REF_A);
+    // /api/rule-policy/activity is read once by the host rail and once by
+    // Rule_Glance (both read per workspace, never as an all-hosts merge).
     expect(reading.map((call) => call.url).sort()).toEqual([
-      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/intent?lang=en', '/api/intent?lang=zh-CN', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity',
+      '/api/approvals/apr-same', '/api/evidence-chain', '/api/ingestion/flow-status', '/api/intent?lang=en', '/api/intent?lang=zh-CN', '/api/principles/pa', '/api/principles/pa/owner-decision-view', '/api/rule-policy/activity', '/api/rule-policy/activity',
     ]);
     expect(reading.every((call) => revisionOf(call) === 'bind_aa-v1')).toBe(true);
     expect(reading.every((call) => call.headers['x-pd-scope'] === undefined)).toBe(true);

@@ -132,7 +132,7 @@ test('Daily thoughts live on Today, outside the decision workspace', async ({ pa
   await expect(thought).toBeVisible();
   const quote = thought.locator('blockquote').first();
   const originalQuote = await quote.innerText();
-  await thought.getByRole('button', { name: '换一句', exact: true }).click();
+  await thought.getByRole('button', { name: '换一幅', exact: true }).click();
   await expect(quote).not.toHaveText(originalQuote);
 });
 

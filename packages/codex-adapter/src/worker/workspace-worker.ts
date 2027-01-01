@@ -588,11 +588,12 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     ? options.idleTurnAuditor
     : (idleResolution?.ok === true ? idleResolution.auditor : null);
   if (idleResolution !== null && !idleResolution.ok) {
-    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ reason: idleResolution.reason, readiness: idleResolution.readiness }));
+    emitEvent('IDLE_AUDIT_AUDITOR_UNAVAILABLE', JSON.stringify({ readiness: idleResolution.readiness }));
   }
   const idleAudit = await runIdleTurnAuditCycle({
     workspaceDir,
     auditor: idleAuditor,
+    ...(idleResolution?.ok === false ? { auditorReadiness: idleResolution.readiness } : {}),
   });
 
   // Aggregated mode: degraded overrides all (review P1).  Any component
@@ -600,12 +601,8 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // surfaces the workspace as degraded, with the highest-priority reason.
   // A lease_conflict diagnostician failure is contention, not degradation:
   // another consumer owns the task, which is normal operation.
-  const catchUpIssues = catchUp.status === 'degraded'
-    ? [...(catchUp.scanIssue ? [catchUp.scanIssue] : []), ...catchUp.rollouts.flatMap(({outcome, admissionDegradations}) =>
-      outcome.status === 'degraded' ? [outcome, ...admissionDegradations] : [...admissionDegradations])]
-    : catchUp.status === 'skipped' && catchUp.reason === 'catch_up_cursor_unavailable' ? [catchUp] : [];
   const degradedReason: string | undefined
-    = catchUp.status === 'degraded' || catchUpIssues.length > 0 ? `catch_up:${[...new Set(catchUpIssues.map(issue => issue.reason))].sort().join(',') || 'unknown'}`
+    = catchUp.status === 'degraded' ? `catch_up:${catchUp.remainingLagRollouts[0] ?? 'unknown'}`
     : !reconcile.ok ? `reconcile:${reconcile.reason ?? 'failed'}`
     : diagnostician?.status === 'failed' && diagnostician.errorCategory !== 'lease_conflict' ? `diagnostician_failed:${diagnostician.message ?? 'max_attempts_exceeded'}`
     : diagnostician?.status === 'degraded' ? `diagnostician_degraded:${diagnostician.message ?? 'unknown'}`
@@ -647,9 +644,9 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
     ...(degradedReason !== undefined ? {
       reason: degradedReason,
-      nextAction: catchUpIssues[0]?.nextAction ?? (degradedReason === postProcessingError
+      nextAction: degradedReason === postProcessingError
         ? 'Update PD Host Runtime and its host adapters together, then let the worker retry post-processing.'
-        : 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.'),
+        : 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.',
     } : {}),
     report: {
       catchUp, reconcile, postProcessing, diagnostician, downstream, stage2, idleAudit,

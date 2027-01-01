@@ -983,40 +983,54 @@ describe('handleFailedTasksRoute', () => {
     async function seedFailedFamily(parentId: string, childStatus: 'failed' | 'leased' | 'needs_human_review' = 'failed') {
       await seedTask({ taskId: parentId, taskKind: 'diagnostician', status: 'failed', diagnosticJson: '{}' });
       for (const kind of ['diag_rootcause', 'diag_distiller']) {
-        await seedTask({ taskId: `${kind}-${parentId}`, taskKind: kind, inputRef: parentId, status: 'succeeded' });
+        await seedTask({ taskId: `${kind}-${parentId}`, taskKind: kind, inputRef: parentId, status: 'succeeded', diagnosticJson: '{}' });
       }
       await seedTask({ taskId: `diag_router-${parentId}`, taskKind: 'diag_router', inputRef: parentId,
-        status: childStatus, attemptCount: 3, maxAttempts: 3 });
+        status: childStatus, attemptCount: 3, maxAttempts: 3, diagnosticJson: '{}' });
     }
 
-    async function recoverFamilyViaRoute(parentId: string, force: boolean, beforeConfirm?: () => Promise<unknown>) {
-      const list = createMockResponse();
-      await handleFailedTasksRoute(createMockRequest('GET','/api/failed-tasks'),list,
-        {workspaceDir,subPath:'/',featureFlags:RECOVERY_FLAGS});
-      const row = okEnvelope<{tasks:{taskId:string;family?:unknown[]}[]}>(list).tasks.find(t=>t.taskId===parentId);
-      const expectedFamily = JSON.stringify(row?.family);
-      await beforeConfirm?.();
-      const req = createMockPostRequest(`/api/failed-tasks/${parentId}/recover`, JSON.stringify({ force,expectedFamily }));
+    async function previewFamilyViaRoute(parentId: string) {
+      const req = createMockRequest('GET', `/api/failed-tasks/${parentId}/recover`);
       const res = createMockResponse();
       await handleFailedTasksRoute(req, res, { workspaceDir, subPath: `/${parentId}/recover`, featureFlags: RECOVERY_FLAGS });
       return res;
     }
 
-    it('rejects stale force consent after a child budget change and refuses malformed metadata', async () => {
+    async function previewedRecoveryRequest(url: string, body: string) {
+      const taskPath = url.split('/').at(-2);
+      if (!taskPath) return createMockPostRequest(url, body);
+      const preview = await previewFamilyViaRoute(taskPath);
+      if (preview.statusCode !== 200) return createMockPostRequest(url, body);
+      const payload = JSON.parse(body || '{}') as Record<string, unknown>;
+      const snapshot = (okEnvelope(preview) as { snapshot: string }).snapshot;
+      return createMockPostRequest(url, JSON.stringify({ ...payload, snapshot }));
+    }
+
+    async function recoverFamilyViaRoute(parentId: string, force: boolean, snapshot?: string) {
+      if (snapshot === undefined) {
+        const preview = await previewFamilyViaRoute(parentId);
+        if (preview.statusCode === 200) snapshot = (okEnvelope(preview) as { snapshot: string }).snapshot;
+      }
+      const req = createMockPostRequest(`/api/failed-tasks/${parentId}/recover`, JSON.stringify({ force, snapshot }));
+      const res = createMockResponse();
+      await handleFailedTasksRoute(req, res, { workspaceDir, subPath: `/${parentId}/recover`, featureFlags: RECOVERY_FLAGS });
+      return res;
+    }
+
+    it('rejects a stale preview after a child budget changes without mutating either task', async () => {
       const id = 'stale_family';
       await seedFailedFamily(id);
-      const router = 'diag_router-' + id;
-      const parent = await stateManager.getTask(id);
-      await expect(stateManager.recoverFailedDiagnosticianFamilyAtomic(id,true,{expectedFamily:[id]}))
-        .rejects.toThrow(/membership changed/);
-      expect(await stateManager.getTask(id)).toEqual(parent);
-      const result = await recoverFamilyViaRoute(id,true,() => stateManager.updateTask(router,{maxAttempts:4}));
-      expect(result.statusCode).toBe(409);
-      expect(await stateManager.getTask(id)).toEqual(parent);
-      expect(await stateManager.getTask(router)).toMatchObject({maxAttempts:4,status:'failed'});
-      await stateManager.updateTask(router,{diagnosticJson:'{"pi_metadata":false}'});
-      expect((await recoverFamilyViaRoute(id,true)).statusCode).toBe(409);
-      expect(await stateManager.getTask(id)).toEqual(parent);
+      const routerId = `diag_router-${id}`;
+      const preview = await previewFamilyViaRoute(id);
+      expect(preview.statusCode).toBe(200);
+      const plan = okEnvelope(preview) as { snapshot: string };
+      await stateManager.updateTask(routerId, { maxAttempts: 4 });
+      const before = await stateManager.getTask(id);
+      const childBefore = await stateManager.getTask(routerId);
+      const refused = await recoverFamilyViaRoute(id, true, plan.snapshot);
+      expect(refused.statusCode).toBe(409);
+      expect(await stateManager.getTask(id)).toEqual(before);
+      expect(await stateManager.getTask(routerId)).toEqual(childBefore);
     });
 
     it('diagnosis recovery preserves succeeded stages and atomically reopens an exhausted router', async () => {
@@ -1069,7 +1083,7 @@ describe('handleFailedTasksRoute', () => {
 
     it('does not reopen a coincidentally named unrelated task', async () => {
       const id = 'diagnosis_mismatch';
-      await seedTask({ taskId: id, taskKind: 'diagnostician', status: 'failed', diagnosticJson: '{}' });
+      await seedTask({ taskId: id, taskKind: 'diagnostician', status: 'failed' });
       const otherId = `diag_router-${id}`;
       await seedTask({ taskId: otherId, taskKind: 'diag_router', inputRef: 'different-parent', status: 'failed', attemptCount: 3 });
       const before = await stateManager.getTask(otherId);
@@ -1095,7 +1109,7 @@ describe('handleFailedTasksRoute', () => {
     it('decodes percent-encoded task ids before recovery dispatch (same decode as the detail branch)', async () => {
       await seedTask({ taskId: 'task/with space', status: 'failed', attemptCount: 1, maxAttempts: 3 });
 
-      const req = createMockPostRequest('/api/failed-tasks/task%2Fwith%20space/recover', '{}');
+      const req = await previewedRecoveryRequest('/api/failed-tasks/task%2Fwith%20space/recover', '{}');
       const res = createMockResponse();
       await handleFailedTasksRoute(req, res, {
         workspaceDir,
@@ -1143,10 +1157,19 @@ describe('handleFailedTasksRoute', () => {
       expect(row?.status).toBe('leased');
     });
 
+    it('rejects a failed task confirmation without an explicit preview', async () => {
+      await seedTask({ taskId: 'missing-preview', status: 'failed' });
+      const req = createMockPostRequest('/api/failed-tasks/missing-preview/recover', '{}');
+      const res = createMockResponse();
+      await handleFailedTasksRoute(req, res, { workspaceDir, subPath: '/missing-preview/recover', featureFlags: RECOVERY_FLAGS });
+      expect(res.statusCode).toBe(409);
+      expect((await stateManager.getTask('missing-preview'))?.status).toBe('failed');
+    });
+
     it('recovers failed → pending and appends a RecoveryAction audit record', async () => {
       await seedTask({ taskId: 'failed-task-1', status: 'failed', attemptCount: 1, maxAttempts: 3 });
 
-      const req = createMockPostRequest(
+      const req = await previewedRecoveryRequest(
         '/api/failed-tasks/failed-task-1/recover',
         JSON.stringify({ reason: 'Owner approved retry after reviewing failure' }),
       );
@@ -1181,7 +1204,7 @@ describe('handleFailedTasksRoute', () => {
     it('409 task_attempts_exhausted without force leaves the row untouched', async () => {
       await seedTask({ taskId: 'exhausted-task', status: 'failed', attemptCount: 3, maxAttempts: 3 });
 
-      const req = createMockPostRequest('/api/failed-tasks/exhausted-task/recover', '{}');
+      const req = await previewedRecoveryRequest('/api/failed-tasks/exhausted-task/recover', '{}');
       const res = createMockResponse();
       await handleFailedTasksRoute(req, res, {
         workspaceDir,
@@ -1192,7 +1215,7 @@ describe('handleFailedTasksRoute', () => {
       expect(res.statusCode).toBe(409);
       const body = errorEnvelope(res) as { success: false; error: string; message: string; nextAction?: string };
       expect(body.error).toBe('task_attempts_exhausted');
-      expect(body.nextAction).toContain('--force');
+      expect(body.nextAction).toContain('same recovery target');
       const row = await stateManager.getTask('exhausted-task');
       expect(row?.status).toBe('failed');
       expect(listRecoveryActions(workspaceDir)).toEqual([]);
@@ -1201,7 +1224,7 @@ describe('handleFailedTasksRoute', () => {
     it('force: true recovers an exhausted task, raises maxAttempts, and audits forceApplied', async () => {
       await seedTask({ taskId: 'exhausted-force-task', status: 'failed', attemptCount: 3, maxAttempts: 3 });
 
-      const req = createMockPostRequest(
+      const req = await previewedRecoveryRequest(
         '/api/failed-tasks/exhausted-force-task/recover',
         JSON.stringify({ force: true }),
       );
@@ -1235,7 +1258,7 @@ describe('handleFailedTasksRoute', () => {
     it('explicit force: false is refused like an omitted force (409, row untouched)', async () => {
       await seedTask({ taskId: 'exhausted-noforce-task', status: 'failed', attemptCount: 3, maxAttempts: 3 });
 
-      const req = createMockPostRequest(
+      const req = await previewedRecoveryRequest(
         '/api/failed-tasks/exhausted-noforce-task/recover',
         JSON.stringify({ force: false }),
       );
@@ -1483,10 +1506,10 @@ describe('handleFailedTasksRoute', () => {
       expect(res.statusCode).toBe(400);
     });
 
-    it('accepts an empty body (reason is optional)', async () => {
+    it('accepts a previewed request without an optional reason', async () => {
       await seedTask({ taskId: 'failed-empty-body', status: 'failed' });
 
-      const req = createMockPostRequest('/api/failed-tasks/failed-empty-body/recover', '');
+      const req = await previewedRecoveryRequest('/api/failed-tasks/failed-empty-body/recover', '');
       const res = createMockResponse();
       await handleFailedTasksRoute(req, res, {
         workspaceDir,
@@ -1500,7 +1523,7 @@ describe('handleFailedTasksRoute', () => {
       expect(audit[0]?.reason).toBeNull();
     });
 
-    it('405 for GET on the recover subpath', async () => {
+    it('404 for GET on a missing recover subpath', async () => {
       const req = createMockRequest('GET', '/api/failed-tasks/some-task/recover');
       const res = createMockResponse();
       await handleFailedTasksRoute(req, res, {
@@ -1509,7 +1532,7 @@ describe('handleFailedTasksRoute', () => {
         featureFlags: RECOVERY_FLAGS,
       });
 
-      expect(res.statusCode).toBe(405);
+      expect(res.statusCode).toBe(404);
     });
 
     it('400 bad_request when reason exceeds 2000 characters', async () => {
@@ -1597,7 +1620,7 @@ describe('handleFailedTasksRoute', () => {
 
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const req = createMockPostRequest('/api/failed-tasks/failed-audit-err/recover', '{}');
+        const req = await previewedRecoveryRequest('/api/failed-tasks/failed-audit-err/recover', '{}');
         const res = createMockResponse();
         await handleFailedTasksRoute(req, res, {
           workspaceDir,

@@ -1392,11 +1392,11 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
     });
   });
 
-  it('REC-01: failed parent → family reset (parent + 3 stages, no implicit force) BEFORE the runner executes', async () => {
+  it('REC-01: failed parent → family reset (parent + 3 stages, no implicit budget extension) BEFORE the runner executes', async () => {
     mockGetTask.mockResolvedValue(FAILED_TASK);
     mockRecoverFailedTask.mockImplementation(async (_sm: unknown, taskId: string) => ({
       taskId, previousStatus: 'failed', newStatus: 'pending',
-      attemptCount: 0, maxAttempts: 6, forceApplied: true,
+      attemptCount: 0, maxAttempts: 3, forceApplied: false,
     }));
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -1416,7 +1416,7 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
       'diag_distiller-diagnosis_test-pain-failed',
       'diag_router-diagnosis_test-pain-failed',
     ]);
-    // Retrying a failed task does not grant permission to extend budgets.
+    // Ordinary Pain Retry cannot implicitly authorize extending the family budget.
     for (const call of mockRecoverFailedTask.mock.calls) {
       expect(call[2]).toBe(false);
     }
@@ -1428,10 +1428,10 @@ describe('PRI-934: pd pain retry — failed-task recovery', () => {
     const output = JSON.parse(logSpy.mock.calls[0][0]);
     expect(output.status).toBe('succeeded');
     expect(output.recoveredTasks).toEqual([
-      { taskId: 'diagnosis_test-pain-failed', forceApplied: true },
-      { taskId: 'diag_rootcause-diagnosis_test-pain-failed', forceApplied: true },
-      { taskId: 'diag_distiller-diagnosis_test-pain-failed', forceApplied: true },
-      { taskId: 'diag_router-diagnosis_test-pain-failed', forceApplied: true },
+      { taskId: 'diagnosis_test-pain-failed', forceApplied: false },
+      { taskId: 'diag_rootcause-diagnosis_test-pain-failed', forceApplied: false },
+      { taskId: 'diag_distiller-diagnosis_test-pain-failed', forceApplied: false },
+      { taskId: 'diag_router-diagnosis_test-pain-failed', forceApplied: false },
     ]);
     expect(exitSpy).not.toHaveBeenCalledWith(1);
 

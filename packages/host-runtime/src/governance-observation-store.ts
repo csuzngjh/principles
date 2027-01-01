@@ -1191,8 +1191,6 @@ export interface GovernanceUncheckpointedSession {
 export interface ListGovernanceUncheckpointedSessionsArgs {
   /** Only active root prompts supplied by the Codex live hook can start catch-up. */
   readonly codexLiveRootsOnly?: true;
-  /** Scan from the last serviced identity, wrapping at the end. */
-  readonly rotateAfter?: string;
   readonly workspaceDir: string;
   readonly hostKind: GovernanceObservationHostKind;
   /** Bounded result size (default 50, hard cap 200); `truncated` reports overflow. */
@@ -1279,10 +1277,8 @@ export function listGovernanceUncheckpointedSessions(args: ListGovernanceUncheck
             SELECT c.rollout_identity FROM governance_transcript_checkpoints c WHERE c.host_kind = ?
           )
         GROUP BY o.rollout_identity
-        ORDER BY ${args.rotateAfter !== undefined
-          ? 'CASE WHEN o.rollout_identity > ? THEN 0 ELSE 1 END, o.rollout_identity'
-          : 'last_observed_at DESC, o.rollout_identity'}
-        LIMIT ?`).all(hostKind, hostKind, ...(args.rotateAfter !== undefined ? [args.rotateAfter] : []), limit + 1);
+        ORDER BY last_observed_at DESC
+        LIMIT ?`).all(hostKind, hostKind, limit + 1);
     const sessions: GovernanceUncheckpointedSession[] = [];
     for (const raw of rows.slice(0, limit)) {
       if (!isRecord(raw)) continue;

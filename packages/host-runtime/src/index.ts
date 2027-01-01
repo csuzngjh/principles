@@ -44,7 +44,7 @@ import {
   type HostEventEmitter,
 } from '@principles/core/host';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
+import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildActiveIntentPrompt, INTENT_INJECT_MAX_CHARS_PER_TURN, type ActiveIntentPromptResult } from './intent-doc-reader.js';
 import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
@@ -590,6 +590,13 @@ export function createProductionHostRuntime(
       const declaredWindow = promptBudgetHostKind === undefined
         ? undefined
         : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
+      // OpenClaw always wires a gap callback, even when no service is ready. Use
+      // the factory's own resolution (including the single free catalog default).
+      const hasActiveAdaptiveGap = options.adaptiveGapProvider !== undefined
+        && (options.hostKind !== 'openclaw' || (loadedPromptConfig.ok
+          && loadedPromptConfig.effective.config.features['host.openclaw.adaptive_activation']?.enabled === true
+          && (event.context.preparedContextLocalGap === true
+            || resolveAdaptiveSelectionModel(loadedPromptConfig.effective.config, process.env, 'host.openclaw.adaptive_activation').ok)));
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,
@@ -624,8 +631,7 @@ export function createProductionHostRuntime(
         }
       }
       const adaptiveClaimedTurn =
-        adaptivePriority !== undefined || skippedPriority !== undefined
-        || (options.hostKind !== 'openclaw' && options.adaptiveGapProvider !== undefined);
+        adaptivePriority !== undefined || skippedPriority !== undefined || hasActiveAdaptiveGap;
       const effectiveSessionSelection = options.sessionSelection
         ?? (configSessionSelection?.isImplicitDefault && adaptiveClaimedTurn
           ? undefined
@@ -648,8 +654,7 @@ export function createProductionHostRuntime(
       const prompt = await buildActivePrinciplePromptContext({
         workspaceDir: event.context.workspaceDir,
         ...(roundKey !== undefined ? { roundKey } : {}),
-        ...(options.adaptiveGapProvider && (options.hostKind !== 'openclaw'
-          || (loadedPromptConfig.ok && loadedPromptConfig.effective.config.features['host.openclaw.adaptive_activation']?.enabled === true)) ? {
+        ...(options.adaptiveGapProvider ? {
           async selectNativeGap(candidates, gapOptions) {
             try { return await options.adaptiveGapProvider?.(event, candidates, gapOptions); }
             catch { return undefined; }
