@@ -203,57 +203,6 @@ function parseCandidateReuseMatch(raw: unknown): CandidateReuseMatchData {
     !isPlainRecord(raw)
     || typeof raw.principleId !== 'string'
     || typeof raw.text !== 'string'
-    || typeof raw.score !== 'number'
-    || typeof raw.category !== 'string'
-  ) {
-    throw new Error('Invalid candidate reuse match');
-  }
-  return {
-    principleId: raw.principleId,
-    text: raw.text,
-    score: raw.score,
-    category: raw.category,
-  };
-}
-
-function parseCandidateReuseQueueItem(raw: unknown): CandidateReuseQueueItemData {
-  if (
-    !isPlainRecord(raw)
-    || typeof raw.candidateId !== 'string'
-    || typeof raw.title !== 'string'
-    || typeof raw.description !== 'string'
-    || (raw.deferredAt !== null && typeof raw.deferredAt !== 'string')
-    || (raw.recommendedAction !== 'reuse' && raw.recommendedAction !== 'create')
-    || typeof raw.recommendationRationale !== 'string'
-    || !Array.isArray(raw.matches)
-    || !isPlainRecord(raw.impacts)
-    || typeof raw.impacts.reuse !== 'string'
-    || typeof raw.impacts.create !== 'string'
-    || typeof raw.impacts.defer !== 'string'
-  ) {
-    throw new Error('Invalid candidate reuse queue item');
-  }
-  return {
-    candidateId: raw.candidateId,
-    title: raw.title,
-    description: raw.description,
-    deferredAt: raw.deferredAt,
-    recommendedAction: raw.recommendedAction,
-    recommendationRationale: raw.recommendationRationale,
-    matches: raw.matches.map(parseCandidateReuseMatch),
-    impacts: {
-      reuse: raw.impacts.reuse,
-      create: raw.impacts.create,
-      defer: raw.impacts.defer,
-    },
-  };
-}
-
-function parseCandidateReuseMatch(raw: unknown): CandidateReuseMatchData {
-  if (
-    !isPlainRecord(raw)
-    || typeof raw.principleId !== 'string'
-    || typeof raw.text !== 'string'
     || typeof raw.status !== 'string'
     || typeof raw.score !== 'number'
     || !Array.isArray(raw.reasons)
