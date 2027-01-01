@@ -242,6 +242,12 @@ describe('buildActivePrinciplePromptContext adaptive single-target packing', () 
       expect(candidates).toEqual([]); return undefined;
     }});
     expect(noHost.additionalContext).toBe(native.additionalContext);
+    const noOrdinal = await buildActivePrinciplePromptContext({...input, roundKey: undefined, async selectNativeGap(candidates) {
+      expect(candidates).toEqual([]); return undefined;
+    }});
+    expect(noOrdinal.selectionPolicy).toBe('legacy_fifo_prefix_v1');
+    expect(noOrdinal.additionalContext).toBe(native.additionalContext);
+    expect(noOrdinal.adaptivePacking).toBeUndefined();
     // Production shared dispatch carries the adapter's own host identity. The
     // synthetic provider supplies the SAME known ordinal, not a guessed ID.
     const runtime = createProductionHostRuntime({ hostKind, roundKeyProvider: () => 4,
