@@ -344,6 +344,42 @@ describe('WB M6 TestDouble 全链 — 拒学 (refusal) and 失败恢复 (failure
     expect(finals.filter((row) => row.decision === 'admitted')).toHaveLength(1);
   });
 
+  it('a known provider outage preserves native evidence across five cycles, then admits exactly once', async () => {
+    const world = makeWorld();
+    expect(liveSubmit(world).status).toBe(0);
+    writeTurn(world);
+    expect(stopHook(world).status).toBe(0);
+
+    let calls = 0;
+    const unavailable: SignalLlmClassifier = async (_text, options) => {
+      calls += 1;
+      options?.onUnavailable?.('connection');
+      return null;
+    };
+    const read = () => rows(world.workspace, `SELECT logical_observation_key, decision,
+      json_extract(task_payload_json, '$.review.attempts') AS attempts,
+      json_extract(task_payload_json, '$.review.claimToken') AS claim_token,
+      json_extract(task_payload_json, '$.trigger.hostTurnId') AS source_turn
+      FROM governance_signal_admissions`);
+    const original = read();
+    expect(original).toHaveLength(1);
+    expect(original[0]).toMatchObject({ decision: 'pending_llm_review', attempts: 0, claim_token: null });
+    for (let i = 0; i < 5; i += 1) {
+      const cycle = await runStage2CorrectionCycle({ workspaceDir: world.workspace, classifier: unavailable });
+      expect(cycle).toMatchObject({ ok: false, claimed: 1, skipped: 1, admitted: 0, abandoned: 0 });
+      expect(cycle.degradations.some((message) => message.endsWith(':classifier_unavailable:connection'))).toBe(true);
+      expect(read()).toEqual(original);
+    }
+    expect(calls).toBe(5);
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(0);
+    const recovered = await runStage2CorrectionCycle({ workspaceDir: world.workspace, classifier: correctionVerdict });
+    expect(recovered).toMatchObject({ ok: true, admitted: 1 });
+    const replay = await runStage2CorrectionCycle({ workspaceDir: world.workspace, classifier: correctionVerdict });
+    expect(replay.claimed).toBe(0);
+    expect(rows(world.workspace, 'SELECT * FROM pain_events')).toHaveLength(1);
+    expect(count(world.workspace, "tasks WHERE task_kind='diagnostician'")).toBe(1);
+  });
+
   it('失败恢复: a classifier failure keeps the candidate pending with an attempt; the next cycle admits exactly once', async () => {
     const world = makeWorld();
     expect(liveSubmit(world).status).toBe(0);

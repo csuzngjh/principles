@@ -10,20 +10,21 @@
  * signal-stage2-cycle.test.ts:205-266）：
  *   - createSignalLlmClassifier 返回的函数**从不 throw**：adapter 调用失败、
  *     HTTP 层故障（含 429/500/504）、超时、payload 不可用一律归一为 `null`
- *     （"无可用 verdict"）。因此生产忠实的 HTTP 故障注入形状是「返回 null」；
+ *     （"无可用 verdict"）；已识别服务故障还通过 onUnavailable 报告原因。
+ *     无此回调的 null 仅覆盖未知故障的形状；明确服务故障与外层超时不消耗 attempt；
  *   - 若包装函数以 async 方式 reject，cycle 的 withTimeout 同样归一为 null
- *     （signal-stage2-cycle.ts:57-72 的 rejection 分支）；
- *   - 归一后的 null 会进入 recordPendingCorrectionReview(llmResult=null)
+ *     （signal-stage2-cycle.ts 的 rejection 分支）；
+ *   - 无明确故障原因且并非外层截止的 null 会进入 recordPendingCorrectionReview(llmResult=null)
  *     → P-3 门判 pending_llm_error，**消耗一次 attempt**；settle 视为可重试
  *     verdict：清除 reviewResult、释放 claim，行回到 pending（绝不记成 NONE）；
- *   - 连续 STAGE2_MAX_ATTEMPTS(5) 次错误 → abandoned(llm_error)；
- *   - 真正「不消耗 attempt 的释放」只发生在：classifier 完全不可用（null）、
- *     预算耗尽、record 写入失败、同步 throw 被外层 catch 捕获
- *     （signal-stage2-cycle.ts:149-153/157-163/184-191/218-224）。
+ *   - 连续 STAGE2_MAX_ATTEMPTS(5) 次未知错误 → abandoned(llm_error)；
+ *   - 「不消耗 attempt 的释放」发生在：classifier 完全不可用（null）、
+ *     明确服务故障、外层截止、预算耗尽、record 写入失败、同步 throw 被外层 catch 捕获
+ *     （signal-stage2-cycle.ts）。
  *
  * 场景（全部经真实 hook 链创建 pending，恢复臂使用真实 ZAI classifier）：
  *   F-HTTP-429 / F-HTTP-500 / F-HTTP-504  simulated_http_fault（null 形状）+ async reject 形状
- *   F-TIMEOUT                             挂起超过 classificationTimeoutMs → withTimeout null
+ *   F-TIMEOUT                             挂起超过 classificationTimeoutMs → withTimeout 明确 timeout（零 attempt）
  *   F-INVALID-JSON / F-SCHEMA-INVALID /
  *   F-EMPTY-RESPONSE                      seam 只接收已验证结果或 null（adapter
  *                                         校验+修复后的形状），注入 null
@@ -198,7 +199,7 @@ function buildFaultClassifier(workspaceDir, { faultCalls, faultShape }) {
       if (faultShape === 'null') return null;
       if (faultShape === 'reject') throw new Error('simulated_http_fault: 429 Too Many Requests (injected, not a real provider response)');
       if (faultShape === 'hang') {
-        await new Promise(() => {}); // 永不 resolve；由 cycle 的 withTimeout 归一为 null
+        await new Promise(() => {}); // 永不 resolve；由 cycle 的 withTimeout 标记外层截止
       }
     }
     const result = await real.fn(text, options);
@@ -235,8 +236,10 @@ async function runTwoArmScenario({ id, faultLabel, faultShape, faultCalls = 1, c
     });
     const markerAfterFault = readRawMarker(env.workspaceDir, key);
     const attemptsAfterFault = markerAfterFault?.payload?.review?.attempts ?? null;
+    const outerDeadline = faultShape === 'hang';
     const pendingSurvived = markerAfterFault?.decision === 'pending_llm_review'
-      && attemptsAfterFault === faultCalls
+      && attemptsAfterFault === (outerDeadline ? 0 : faultCalls)
+      && (!outerDeadline || faultedReport.degradations.some((value) => value.endsWith(':classifier_unavailable:timeout')))
       && lib.readPainCount(env.workspaceDir) === 0;
     record(`${id}-fault-arm`, `${faultLabel}: 故障臂 → 行存活为 pending，无 pain`, pendingSurvived, {
       fault_shape: faultShape,
@@ -246,7 +249,9 @@ async function runTwoArmScenario({ id, faultLabel, faultShape, faultCalls = 1, c
       attemptsAfterFault,
       lastReason: markerAfterFault?.payload?.review?.lastReason ?? null,
       painCount: lib.readPainCount(env.workspaceDir),
-      realSemanticsNote: 'null/reject/hang 经 withTimeout 归一为 null → record(null) → pending_llm_error，消耗一次 attempt；settle 视为可重试：清除 verdict、释放 claim',
+      realSemanticsNote: outerDeadline
+        ? '外层截止 → 立即释放本次 claim，零 attempt，保留原候选；不声称远端已停止'
+        : '无明确故障原因的 null/reject → record(null) → pending_llm_error，消耗一次 attempt；settle 视为可重试：清除 verdict、释放 claim',
     });
 
     const recovery = lib.buildMeasuredClassifier(env.workspaceDir);
@@ -277,15 +282,15 @@ const startedAt = new Date().toISOString();
 console.log(`Fault injection experiment — provider=${provider} model=${model} apiKeyEnv=${apiKeyEnv}`);
 console.log('DISCLAIMER: all faults below are simulated_fault (injected at the classifier seam); real provider faults are only recorded when they occur naturally.');
 
-// ═══ F-HTTP-429 / 500 / 504（simulated_http_fault，null 形状 = 生产忠实形状）═══
+// ═══ F-HTTP-429 / 500 / 504（simulated_http_fault，覆盖未知故障的 null/reject 形状）═══
 await runTwoArmScenario({ id: 'F-HTTP-429', faultLabel: 'simulated_http_fault 429（null 形状）', faultShape: 'null' });
 await runTwoArmScenario({ id: 'F-HTTP-429-REJECT', faultLabel: 'simulated_http_fault 429（async reject 形状）', faultShape: 'reject' });
 await runTwoArmScenario({ id: 'F-HTTP-500', faultLabel: 'simulated_http_fault 500（null 形状）', faultShape: 'null' });
 await runTwoArmScenario({ id: 'F-HTTP-504', faultLabel: 'simulated_http_fault 504（null 形状）', faultShape: 'null' });
 
 // ═══ F-TIMEOUT ══════════════════════════════════════════════════════════════
-// 挂起 30s >> classificationTimeoutMs=2000 → cycle 的 withTimeout 在 2s 归一
-// null（不取消底层请求——生产语义，见 signal-stage2-cycle.ts:164-168 注释）。
+// 挂起超过 classificationTimeoutMs=2000 → cycle 的 withTimeout 在 2s 标记外层截止，
+// 零 attempt（不声称底层请求已停止）。
 await runTwoArmScenario({ id: 'F-TIMEOUT', faultLabel: 'simulated_timeout（挂起 30s / 周期超时 2s）', faultShape: 'hang', classificationTimeoutMs: 2_000 });
 
 // ═══ F-INVALID-JSON / F-SCHEMA-INVALID / F-EMPTY-RESPONSE ═══════════════════

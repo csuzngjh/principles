@@ -21,6 +21,7 @@ import { getDefaultPdConfig, invalidatePainSignalBridge } from '@principles/core
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
 import type { LlmClassificationResult } from '@principles/core/runtime';
+import type { SignalClassifierOutage, SignalLlmClassifier } from '../src/signal-classifier.js';
 
 const BASELINE_DDL = [
   'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
@@ -269,6 +270,109 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
     expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
   });
 
+  it.each(['rate_limit', 'connection', 'timeout'] as const)(
+    'known %s outage pauses fresh dispatch without charging either candidate; recovery admits each once',
+    async (outage: SignalClassifierOutage) => {
+      admit(1); admit(2);
+      let calls = 0;
+      const unavailable: SignalLlmClassifier = async (_text, options) => {
+        calls += 1;
+        options?.onUnavailable?.(outage);
+        return null;
+      };
+      for (let i = 0; i < 5; i += 1) {
+        const result = await runStage2CorrectionCycle({ workspaceDir, classifier: unavailable, now: NOW });
+        expect(result).toMatchObject({ ok: false, claimed: 2, skipped: 2, abandoned: 0, resolvedNone: 0 });
+        expect(result.degradations).toContain(`codex|rollout-s2|turn-1|user:classifier_unavailable:${outage}`);
+        expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 0 });
+        expect(pendingPayloadFor(2).review).toMatchObject({ attempts: 0 });
+        expect(pendingPayloadFor(1).review).not.toHaveProperty('claimToken');
+        expect(pendingPayloadFor(2).review).not.toHaveProperty('claimToken');
+      }
+      expect(calls).toBe(5);
+      expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
+      const recovered = await runStage2CorrectionCycle({ workspaceDir, classifier: classifier(classification()), now: NOW });
+      expect(recovered).toMatchObject({ ok: true, claimed: 2, admitted: 2 });
+      expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(2);
+      expect(count("SELECT COUNT(*) AS n FROM governance_signal_admissions WHERE decision = 'admitted' AND diagnostician_task_id IS NOT NULL")).toBe(2);
+      const replay = await runStage2CorrectionCycle({ workspaceDir, classifier: classifier(classification()), now: NOW });
+      expect(replay.claimed).toBe(0);
+      expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(2);
+    },
+  );
+
+  it('the outer deadline preserves candidates even if adapter timeout callbacks arrive after release', async () => {
+    admit(1); admit(2);
+    const lateCallbacks: Array<() => void> = [];
+    const delayed: SignalLlmClassifier = (_text, options) => new Promise((resolve) => {
+      lateCallbacks.push(() => {
+        options?.onUnavailable?.('timeout');
+        resolve(null);
+      });
+    });
+    for (let i = 0; i < 5; i += 1) {
+      const result = await runStage2CorrectionCycle({
+        workspaceDir, classifier: delayed, classificationTimeoutMs: 5, now: NOW,
+      });
+      expect(result).toMatchObject({ ok: false, claimed: 2, skipped: 2, abandoned: 0 });
+      expect(result.degradations).toContain('codex|rollout-s2|turn-1|user:classifier_unavailable:timeout');
+      expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 0 });
+      expect(pendingPayloadFor(2).review).toMatchObject({ attempts: 0 });
+    }
+    expect(lateCallbacks).toHaveLength(5);
+    let recoveredCalls = 0;
+    const recovered = await runStage2CorrectionCycle({
+      workspaceDir, now: NOW, classifier: async () => {
+        recoveredCalls += 1;
+        // Deliver all obsolete adapter callbacks during the next invocation.
+        // They must not pause this invocation or settle its new claim.
+        for (const finish of lateCallbacks.splice(0)) finish();
+        return classification();
+      },
+    });
+    expect(recovered).toMatchObject({ ok: true, claimed: 2, admitted: 2 });
+    expect(recoveredCalls).toBe(2);
+    expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(2);
+    expect((await runStage2CorrectionCycle({ workspaceDir, classifier: classifier(classification()), now: NOW })).claimed).toBe(0);
+  });
+
+  it('an untyped asynchronous classifier rejection still consumes a semantic review attempt', async () => {
+    admit(1);
+    const result = await runStage2CorrectionCycle({
+      workspaceDir, now: NOW, classifier: async () => { throw new Error('untyped failure'); },
+    });
+    expect(result).toMatchObject({ ok: true, stillPending: 1, abandoned: 0, resolvedNone: 0 });
+    expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 1 });
+    expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
+  });
+
+  it('a service outage does not prevent settlement of a later durable verdict', async () => {
+    admit(1); admit(2);
+    const claimed = claimPendingCorrectionCandidates({ workspaceDir, limit: 2, now: NOW });
+    if (!claimed.ok) throw new Error(claimed.reason);
+    const first = claimed.candidates[0];
+    const second = claimed.candidates[1];
+    if (!first?.claimToken || !second?.claimToken) throw new Error('claim tokens missing');
+    releasePendingCorrectionClaim({ workspaceDir, logicalObservationKey: first.logicalObservationKey, claimToken: first.claimToken });
+    recordPendingCorrectionReview({
+      workspaceDir, logicalObservationKey: second.logicalObservationKey,
+      claimToken: second.claimToken, llmResult: classification(), now: NOW,
+    });
+    let calls = 0;
+    const unavailable: SignalLlmClassifier = async (_text, options) => {
+      calls += 1;
+      options?.onUnavailable?.('connection');
+      return null;
+    };
+    const result = await runStage2CorrectionCycle({ workspaceDir, classifier: unavailable, now: NOW });
+    expect(result).toMatchObject({ ok: false, claimed: 2, skipped: 1, admitted: 1, abandoned: 0 });
+    expect(calls).toBe(1);
+    expect(decisionOf(1)).toBe('pending_llm_review');
+    expect(decisionOf(2)).toBe('admitted');
+    expect(pendingPayloadFor(1).review.attempts).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(1);
+  });
+
   it('aggregate budget exhaustion skips remaining candidates (next cycle continues)', async () => {
     admit(1); admit(2);
     const report = await runStage2CorrectionCycle({
@@ -459,9 +563,10 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
       now: NOW,
     });
     expect(report.durationMs).toBeLessThanOrEqual(3_000);
-    expect(report.stillPending).toBe(1);
-    expect(report.admitted).toBe(0);
+    expect(report).toMatchObject({ ok: false, skipped: 1, stillPending: 0, admitted: 0 });
+    expect(report.degradations).toContain('codex|rollout-s2|turn-1|user:classifier_unavailable:timeout');
     expect(decisionOf(1)).toBe('pending_llm_review');
+    expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 0 });
   });
 
   // PRI-1147 real-LLM BDD (ERR-PRI-1147-D1): the budget remainder is a

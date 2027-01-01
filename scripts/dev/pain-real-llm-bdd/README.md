@@ -67,7 +67,7 @@ node scripts/dev/pain-real-llm-bdd/compute-metrics.mjs --run-id $RUN_ID
 - **simulated_fault**：`run-fault-injection.mjs` 的全部故障（429/500/504/超时/无效载荷）都是分类器 seam 上的受控注入，**绝不冒充真实 provider 行为**；真实 provider 故障只在真实调用中自然发生时以 `real_http_fault_observation` 记录。
 - **seam 判据 vs 语义观测**：OpenClaw 子集的样本级 pass 只看 seam 的确定性路由；LLM 判定如实记为 `semantic_observation`，语义不符进入 metrics 汇总而不伪造 pass。
 - **失败即记录**：所有脚本 `{pass:false}` 如实记录；provider 阻塞标 `{pass:false, blocked:true, reason}`；exit code 0 仅当全部通过；summary `ok=false` 时 Node 退出码为 1。
-- **生产语义注记**：cycle 内分类器返回 null/超时/async 拒绝 → `recordPendingCorrectionReview(null)` → `pending_llm_error` 消耗一次 attempt，settle 视为可重试；"不消耗 attempt 的释放"仅发生在 classifier 完全不可用 / 预算耗尽 / record 失败 / 同步 throw；连续 5 次（`STAGE2_MAX_ATTEMPTS`）→ `abandoned(llm_error|low_confidence)`。
+- **生产语义注记**：cycle 内无明确故障原因的 null/async 拒绝 → `recordPendingCorrectionReview(null)` → `pending_llm_error` 消耗一次 attempt，settle 视为可重试；明确服务故障（`onUnavailable`）或外层截止释放本次 claim、保留原候选，不消耗 attempt（不声称远端已停止）；classifier 完全不可用 / 预算耗尽 / record 失败 / 同步 throw 同样不消耗。连续 5 次未知失败或低置信度（`STAGE2_MAX_ATTEMPTS`）→ `abandoned(llm_error|low_confidence)`。
 - **时间控制**：TTL/claim 时钟一律通过生产函数原生 `now` 参数注入（72h / claim TTL 10min），零真实等待。除 F-TIMEOUT 的 2s 分类超时（该测试的目的就是超时形状）外，**所有 cycle 调用使用生产默认预算**（D-DEF1 已修复，见下）。
 
 ## D-DEF1（ERR-191）— 已在生产代码修复
