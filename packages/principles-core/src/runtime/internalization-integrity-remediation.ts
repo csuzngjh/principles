@@ -15,6 +15,7 @@ import type { RunRecord, RunExecutionStatus } from './runtime-protocol.js';
 import type { PDErrorCategory } from './error-categories.js';
 import { resolveStateDbPath, workspaceDirFromStateDbPath } from './store/storage-paths.js';
 import { SqliteConnection } from './store/sqlite-connection.js';
+import { closeExpiredLeaseRun, readRunningRunOwnership } from './store/lifecycle/lease-run-binding.js';
 
 export interface InternalizationIntegrityRemediationOptions {
   workspaceDir: string;
@@ -31,16 +32,12 @@ interface StuckLease {
   taskId: string;
   leaseOwner: string | null;
   leaseExpiresAt: string | null;
+  leaseGeneration: number;
   isSafe: boolean;
   reason?: string;
 }
 
-interface OrphanedRun {
-  runId: string;
-  taskId: string;
-  taskExists: boolean;
-  taskStatus: string | null;
-}
+type RunningRunOwnership = ReturnType<typeof readRunningRunOwnership>[number];
 
 /**
  * A run row that failed TypeBox schema validation against RunRecordSchema.
@@ -252,7 +249,7 @@ export class InternalizationIntegrityRemediation {
           previousStatus: 'leased',
           newStatus: 'pending',
           recommendedAction: 'force_expire_lease',
-          reason: `Task ${sl.taskId} has expired lease (owner: ${sl.leaseOwner ?? 'unknown'}) — would force-expire to pending and mark latest run as failed`,
+          reason: `Task ${sl.taskId} has expired lease (owner: ${sl.leaseOwner ?? 'unknown'}) — would force-expire to pending and close only the exactly bound running run`,
         }));
       } else {
         const currentStatus = this.getTaskStatus(sl.taskId);
@@ -275,7 +272,7 @@ export class InternalizationIntegrityRemediation {
         }
 
         try {
-          this.forceExpireAndMarkRunFailed(sl.taskId);
+          const closed = this.forceExpireAndMarkRunFailed(sl);
           repairedCount++;
 
           actions.push(remediationAction({
@@ -289,7 +286,7 @@ export class InternalizationIntegrityRemediation {
             previousStatus: 'leased',
             newStatus: 'pending',
             recommendedAction: 'force_expire_lease',
-            reason: `Task ${sl.taskId} had expired lease (owner: ${sl.leaseOwner ?? 'unknown'}) — force-expired to pending and latest run marked as failed`,
+            reason: `Task ${sl.taskId} had expired lease (owner: ${sl.leaseOwner ?? 'unknown'}) — force-expired to pending; ${closed ? 'exactly bound run closed' : 'no verified running acquisition to close; historical rows preserved'}`,
           }));
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -304,7 +301,7 @@ export class InternalizationIntegrityRemediation {
             previousStatus: 'leased',
             newStatus: 'leased',
             recommendedAction: 'manual_intervention',
-            reason: `Cannot safely force-expire lease for task ${sl.taskId}: ${msg}. nextAction: Manually update/delete the task/run in state.db`,
+            reason: `Cannot safely force-expire lease for task ${sl.taskId}: ${msg}. nextAction: Re-run integrity inspection against the current acquisition.`,
           }));
           warnings.push(`Cannot safely force-expire lease for task ${sl.taskId}: ${msg}`);
           skippedCount++;
@@ -314,6 +311,23 @@ export class InternalizationIntegrityRemediation {
 
     // ── 3. Fix orphaned running runs ───────────────────────────────────
     for (const or of orphanedRuns) {
+      if (or.ownership === 'unverified') {
+        actions.push(remediationAction({
+          action: 'refuse_repair',
+          targetId: or.runId,
+          taskId: or.taskId,
+          type: 'running_run_unverified',
+          severity: 'warning',
+          previousState: 'running',
+          nextState: 'running',
+          previousStatus: 'running',
+          newStatus: 'running',
+          recommendedAction: 'manual_intervention',
+          reason: `Run ${or.runId} has no verified acquisition binding; preserve the historical row and inspect execution evidence.`,
+        }));
+        skippedCount++;
+        continue;
+      }
       if (params.dryRun) {
         actions.push(remediationAction({
           action: 'mark_run_failed',
@@ -378,7 +392,7 @@ export class InternalizationIntegrityRemediation {
             previousStatus: 'running',
             newStatus: 'running',
             recommendedAction: 'manual_intervention',
-            reason: `Cannot safely mark stuck run as failed: ${msg}. nextAction: Manually update/delete the run row in state.db`,
+            reason: `Cannot safely mark stuck run as failed: ${msg}. nextAction: Inspect current acquisition and preserved run evidence.`,
           }));
           warnings.push(`Cannot safely mark stuck run ${or.runId} as failed: ${msg}`);
           skippedCount++;
@@ -395,6 +409,25 @@ export class InternalizationIntegrityRemediation {
     //   - NEVER mark as succeeded (would forge a successful run)
     //   - idempotent: rows already 'failed' are skipped
     for (const mr of malformedRuns) {
+      if (mr.currentStatus === 'running') {
+        // Running rows are owned by the acquisition lifecycle above, never
+        // by generic schema quarantine. Preserve unverified history and live runs.
+        actions.push(remediationAction({
+          action: 'refuse_repair',
+          targetId: mr.runId,
+          taskId: mr.taskId,
+          type: 'malformed_run_row',
+          severity: 'warning',
+          previousState: 'running',
+          nextState: 'running',
+          previousStatus: 'running',
+          newStatus: 'running',
+          recommendedAction: 'manual_intervention',
+          reason: `Run ${mr.runId} was running at inspection; its ownership must be resolved before schema quarantine.`,
+        }));
+        skippedCount++;
+        continue;
+      }
       if (mr.currentStatus === 'failed') {
         actions.push(remediationAction({
           action: 'already_repaired',
@@ -623,8 +656,8 @@ export class InternalizationIntegrityRemediation {
     const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const leasedTasks = db.prepare(
-        "SELECT task_id, lease_owner, lease_expires_at FROM tasks WHERE status = 'leased'",
-      ).all() as { task_id: string; lease_owner: string | null; lease_expires_at: string | null }[];
+        "SELECT task_id, lease_owner, lease_expires_at, lease_generation FROM tasks WHERE status = 'leased'",
+      ).all() as { task_id: string; lease_owner: string | null; lease_expires_at: string | null; lease_generation: number }[];
 
       const now = Date.now();
       const results: StuckLease[] = [];
@@ -634,6 +667,7 @@ export class InternalizationIntegrityRemediation {
           results.push({
             taskId: t.task_id,
             leaseOwner: t.lease_owner,
+            leaseGeneration: t.lease_generation,
             leaseExpiresAt: null,
             isSafe: false,
             reason: `Task ${t.task_id} is leased but lease_expires_at is missing/null`,
@@ -645,6 +679,7 @@ export class InternalizationIntegrityRemediation {
           results.push({
             taskId: t.task_id,
             leaseOwner: t.lease_owner,
+            leaseGeneration: t.lease_generation,
             leaseExpiresAt: t.lease_expires_at,
             isSafe: false,
             reason: `Task ${t.task_id} is leased but lease_expires_at '${t.lease_expires_at}' is unparseable`,
@@ -655,6 +690,7 @@ export class InternalizationIntegrityRemediation {
           results.push({
             taskId: t.task_id,
             leaseOwner: t.lease_owner,
+            leaseGeneration: t.lease_generation,
             leaseExpiresAt: t.lease_expires_at,
             isSafe: true,
           });
@@ -667,46 +703,11 @@ export class InternalizationIntegrityRemediation {
     }
   }
 
-  /**
-   * Detect runs that are 'running' but their owning task is no longer
-   * in 'leased' state. These are orphan runs from crashed/completed
-   * runners that didn't properly close the run record.
-   */
-  private detectOrphanedRuns(): OrphanedRun[] {
+  /** Report orphaned or unverified running rows without guessing ownership. */
+  private detectOrphanedRuns(): RunningRunOwnership[] {
     const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
-      const runningRuns = db.prepare(
-        "SELECT run_id, task_id FROM runs WHERE execution_status = 'running'",
-      ).all() as { run_id: string; task_id: string }[];
-
-      const results: OrphanedRun[] = [];
-
-      for (const run of runningRuns) {
-        const taskRow = db.prepare(
-          'SELECT status FROM tasks WHERE task_id = ?',
-        ).get(run.task_id) as { status: string } | undefined;
-
-        if (!taskRow) {
-          // Task no longer exists — definitely a stuck run
-          results.push({
-            runId: run.run_id,
-            taskId: run.task_id,
-            taskExists: false,
-            taskStatus: null,
-          });
-        } else if (taskRow.status !== 'leased') {
-          // Task is no longer leased but run is still 'running'
-          results.push({
-            runId: run.run_id,
-            taskId: run.task_id,
-            taskExists: true,
-            taskStatus: taskRow.status,
-          });
-        }
-        // If task is still 'leased', the run might be legitimate — skip
-      }
-
-      return results;
+      return readRunningRunOwnership(db).filter(run => run.ownership === 'orphaned' || run.ownership === 'unverified');
     } finally {
       db.close();
     }
@@ -821,66 +822,59 @@ export class InternalizationIntegrityRemediation {
     }
   }
 
-  /**
-   * Force-expire a stuck lease: set task to 'pending' and mark the latest
-   * running run as 'failed' with a reason.
-   */
-  private forceExpireAndMarkRunFailed(taskId: string): void {
+  /** Reset only the expired acquisition observed by this repair scan, then
+   * use the same exact binding as the normal recovery sweep to close its run. */
+  private forceExpireAndMarkRunFailed(lease: StuckLease): boolean {
     const connection = this.openWriteConnection();
     const db = connection.getDb();
     try {
-      const tx = db.transaction(() => {
-        // Reset task to pending (force-expire lease)
-        // SPEC-002 §4.3 (I1): legitimate only from `leased` — the legality
-        // predicate rides the UPDATE. Detection already filters non-leased
-        // tasks; a violation means the row moved underneath the scan and the
-        // throw degrades to `refuse_repair` (manual_intervention) upstream.
-        const legality = legalTransitionSql('pending');
-        const { changes: taskChanges } = db.prepare(`
+      return db.transaction(() => {
+        const now = new Date().toISOString();
+        const expiresAt = lease.leaseExpiresAt === null ? NaN : Date.parse(lease.leaseExpiresAt);
+        if (!Number.isFinite(expiresAt) || expiresAt >= Date.parse(now)) {
+          throw new PDRuntimeError('lease_conflict', `Lease for task ${lease.taskId} is not expired; rerun integrity inspection`);
+        }
+        const changed = db.prepare(`
           UPDATE tasks
-          SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now')
-          WHERE task_id = ?
-          ${legality.sql}
-        `).run(taskId, ...legality.params);
-        if (taskChanges === 0) {
-          const current = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: PDTaskStatus } | undefined;
-          if (current !== undefined) {
-            assertStatusTransitionLegal(current.status, 'pending', { context: `forceExpireAndMarkRunFailed(${taskId})` });
-          }
-          throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);
+          SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL,
+              lease_generation = lease_generation + 1, updated_at = ?
+          WHERE task_id = ? AND status = 'leased'
+            AND lease_owner IS ? AND lease_expires_at IS ?
+            AND lease_generation = ?
+        `).run(now, lease.taskId, lease.leaseOwner, lease.leaseExpiresAt, lease.leaseGeneration).changes;
+        if (changed !== 1) {
+          throw new PDRuntimeError('lease_conflict', `Lease for task ${lease.taskId} changed or is no longer expired; rerun integrity inspection`);
         }
-
-        // Mark the latest run as failed
-        const latestRun = db.prepare(
-          `SELECT run_id FROM runs WHERE task_id = ? AND execution_status = 'running' ORDER BY started_at DESC LIMIT 1`,
-        ).get(taskId) as { run_id: string } | undefined;
-
-        if (latestRun) {
-          this.safeUpdateRunRow(latestRun.run_id, {
-            executionStatus: 'failed',
-            reason: 'Lease expired — force-expired by integrity-repair',
-            errorCategory: 'lease_expired',
-          }, db);
-        }
-      });
-
-      tx();
+        return closeExpiredLeaseRun(db, {
+          taskId: lease.taskId, leaseGeneration: lease.leaseGeneration,
+          owner: lease.leaseOwner, endedAt: now, errorCategory: 'lease_expired',
+        });
+      }).immediate();
     } finally {
       connection.close();
     }
   }
 
-  /**
-   * Mark an orphaned running run as 'failed'. When the owning task still
-   * exists and is in a terminal/failed/retry_wait state, the run should
-   * reflect the terminal outcome.
-   */
-  private markOrphanedRunFailed(runId: string, _taskId: string): void {
-    this.safeUpdateRunRow(runId, {
-      executionStatus: 'failed',
-      reason: 'Orphaned run — recovered by integrity-repair (task not leased)',
-      errorCategory: 'execution_failed',
-    });
+  /** Recheck the exact historical row in the write transaction; a new lease
+   * or loss of binding after the read scan is not repairable by inference. */
+  private markOrphanedRunFailed(runId: string, taskId: string): void {
+    const connection = this.openWriteConnection();
+    const db = connection.getDb();
+    try {
+      db.transaction(() => {
+        const [current] = readRunningRunOwnership(db, runId);
+        if (current?.taskId !== taskId || current.ownership !== 'orphaned') {
+          throw new PDRuntimeError('lease_conflict', `Run ${runId} is not a verified orphan; rerun integrity inspection`);
+        }
+        this.safeUpdateRunRow(runId, {
+          executionStatus: 'failed',
+          reason: 'Orphaned run — recovered by integrity-repair (task not leased)',
+          errorCategory: 'execution_failed',
+        }, db);
+      }).immediate();
+    } finally {
+      connection.close();
+    }
   }
 
   /**
@@ -892,11 +886,22 @@ export class InternalizationIntegrityRemediation {
    *   - The reason records the validation error so operators can trace root cause
    */
   private quarantineMalformedRun(runId: string, validationError: string): void {
-    this.safeUpdateRunRow(runId, {
-      executionStatus: 'failed',
-      reason: `Malformed run row quarantined by integrity-repair. Validation error: ${validationError}`,
-      errorCategory: 'storage_unavailable',
-    });
+    const connection = this.openWriteConnection();
+    const db = connection.getDb();
+    try {
+      db.transaction(() => {
+        if (readRunningRunOwnership(db, runId).length > 0) {
+          throw new PDRuntimeError('lease_conflict', `Run ${runId} is running; inspect acquisition before schema quarantine`);
+        }
+        this.safeUpdateRunRow(runId, {
+          executionStatus: 'failed',
+          reason: `Malformed run row quarantined by integrity-repair. Validation error: ${validationError}`,
+          errorCategory: 'storage_unavailable',
+        }, db);
+      }).immediate();
+    } finally {
+      connection.close();
+    }
   }
 
   // ── Successor helpers (unchanged) ──────────────────────────────────────

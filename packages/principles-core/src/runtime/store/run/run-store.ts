@@ -9,6 +9,7 @@
  */
 import type { RunHandle, RunExecutionStatus } from '../../runtime-protocol.js';
 import type { PDErrorCategory } from '../../error-categories.js';
+import type { LeaseFence } from '../lifecycle/lease-fence.js';
 
 /**
  * Information about a run row that failed schema validation.
@@ -60,6 +61,7 @@ export interface RunStore {
   updateRun(
     runId: string,
     patch: Partial<Pick<RunRecord, 'endedAt' | 'reason' | 'outputRef' | 'inputPayload' | 'outputPayload' | 'errorCategory' | 'executionStatus'>>,
+    fence?: LeaseFence,
   ): Promise<RunRecord>;
 
   /** List all runs for a task, ordered by startedAt ascending. */

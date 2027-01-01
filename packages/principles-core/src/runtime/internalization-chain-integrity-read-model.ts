@@ -4,6 +4,7 @@ import { DEFAULT_RETRY_WAIT_STALE_TTL_MS } from './internalization/internalizati
 import { assertMainlineContract, type MainlineSnapshot } from './mainline-contract.js';
 import { SqliteConnection } from './store/sqlite-connection.js';
 import { resolveStateDbPath } from './store/storage-paths.js';
+import { readRunningRunOwnership } from './store/lifecycle/lease-run-binding.js';
 
 export interface BrokenLink {
   type: string;
@@ -476,33 +477,25 @@ export class InternalizationChainIntegrityReadModel {
         }
       }
 
-      // Detect stale running runs (orphan runs where task is no longer leased)
-      for (const run of allRuns) {
-        if (run.execution_status !== 'running') continue;
-
-        // If task is still leased with non-expired lease, the run is live — skip
-        const runTask = taskMap.get(run.task_id);
-        if (runTask?.status === 'leased' && runTask.lease_expires_at) {
-          const expiresAt = new Date(runTask.lease_expires_at).getTime();
-          if (!Number.isNaN(expiresAt) && expiresAt >= Date.now()) {
-            continue;
-          }
-        }
-
-        // If task is still leased with expired lease, already reported as lease_stuck — skip
-        if (runTask?.status === 'leased') continue;
-
-        // Orphaned running run: task is NOT leased but run is still running
-        const taskStatusSummary = runTask
-          ? `task status is ${runTask.status}`
+      // Running is a persisted run status, not proof of a live worker. Check
+      // the exact acquisition binding even when another run owns this task.
+      for (const run of readRunningRunOwnership(db)) {
+        if (run.ownership === 'live' || run.ownership === 'expired') continue;
+        const taskStatusSummary = run.taskStatus
+          ? `task status is ${run.taskStatus}`
           : 'task no longer exists';
+        const unverified = run.ownership === 'unverified';
         brokenLinks.push({
-          type: 'running_run_stuck',
-          severity: 'error',
-          taskId: run.task_id,
-          runId: run.run_id,
-          reason: `Run ${run.run_id} for task ${run.task_id} is still 'running' but ${taskStatusSummary}`,
-          recommendedAction: `Mark the run as failed: pd runtime internalization integrity-repair --workspace <workspace> --confirm`,
+          type: unverified ? 'running_run_unverified' : 'running_run_stuck',
+          severity: unverified ? 'warning' : 'error',
+          taskId: run.taskId,
+          runId: run.runId,
+          reason: unverified
+            ? `Run ${run.runId} remains 'running' but its lease binding is unverified (${taskStatusSummary}); execution outcome unknown`
+            : `Run ${run.runId} for task ${run.taskId} is still 'running' but ${taskStatusSummary}`,
+          recommendedAction: unverified
+            ? 'Inspect historical execution evidence; do not infer a result or rewrite an unverified run.'
+            : 'Inspect the bound orphan using pd runtime internalization integrity-repair --dry-run.',
         });
       }
 

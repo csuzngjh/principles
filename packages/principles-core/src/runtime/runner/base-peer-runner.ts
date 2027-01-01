@@ -573,7 +573,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
         : rawInvocationInputPayload;
       if (invocationInputPayload !== undefined) {
         try {
-          await this.stateManager.runStore.updateRun(storeRunId, { inputPayload: invocationInputPayload });
+          await this.stateManager.runStore.updateRun(storeRunId, { inputPayload: invocationInputPayload }, this.requireLeaseFence());
         } catch (persistError) {
           this.emitEvent('input_payload_persist_failed', taskId, {
             errorMessage: persistError instanceof Error ? persistError.message : String(persistError),
