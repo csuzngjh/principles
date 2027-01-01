@@ -70,7 +70,7 @@ All TypeScript interfaces, JSON payloads, and SQLite columns in this specificati
 1. **Single Shared Runtime Path, Decoupled from Principle Budget**: Reading, template filtering, compact rendering, and telemetry metadata for `INTENT.<lang>.md` MUST live in `packages/host-runtime/src/intent-doc-reader.ts` (backed by pure helpers in `@principles/core`). `buildActivePrinciplePromptContext` MUST NOT prepend `INTENT` into principle `additionalContext`; host output layers MUST assemble `intent` independently with its own character budget.
 2. **Honest Host Slot & Prefix Stability**:
    - On **OpenClaw**, `intent.block` MUST be placed in `appendSystemContext` with budget `INTENT_INJECT_MAX_CHARS = 4000` and MUST be injected unconditionally on every turn whenever `authoredSectionCount > 0` (never toggled by turn topic) so system-prefix KV Cache hits are preserved until the file changes.
-   - On **Codex and WorkBuddy**, `before_prompt_build` maps to `UserPromptSubmit` (`additionalContext`, per-turn user-context attachment, not a cross-turn system prefix). Both hosts MUST inject the same deterministic `intent.block` unconditionally whenever `authoredSectionCount > 0`, bounded to `INTENT_INJECT_MAX_CHARS_PER_TURN = 1500` to prevent O(N) conversation-history bloat.
+   - On **Codex and WorkBuddy**, `before_prompt_build` maps to `UserPromptSubmit` (`additionalContext`, per-turn user-context attachment, not a cross-turn system prefix). Both hosts MUST inject the same deterministic `intent.block` unconditionally whenever `authoredSectionCount > 0`, using the same core-owned 4000-character escaped document budget as OpenClaw. Slot lifetime differs, not document coverage.
 3. **Document-driven activation**: No new injection or LLM intent evaluation for missing/template-only documents. Ignore stale retired settings. Historical hash mismatches are handled under §4.5.
 4. **Prompt Injection Hygiene & Fail-Open**: Every surface embedding `INTENT` prose (prompt injection, Spiral Brake reminder, R5 audit prompt) MUST apply XML escaping before budget clamping (never splitting XML entities), MUST wrap prose in explicit quoted-reference framing (never executable instructions), and MUST fail open on I/O, SQLite, or LLM errors.
 5. **Single-Workspace Scope & Honest Read Models**: Telemetry and audit counts MUST reflect only the active `workspaceDir`. Missing logs or missing database tables MUST be reported via explicit status enums (`no_logs`, `no_db`, `degraded`) rather than disguised as zero usage (`NO logs != 0 injections`).
@@ -87,7 +87,7 @@ flowchart LR
   Core["core/intent-friction-block.ts\nbuildIntentFrictionBlock()"] --> Reader
 
   Reader -->|"maxChars=4000\nappendSystemContext"| OC["openclaw-plugin/hooks/prompt.ts\n+ size-guard.ts + prompt-evidence-commit.ts"]
-  Reader -->|"maxChars=1500\nUserPromptSubmit prefix"| HR["host-runtime/index.ts\ncreateProductionHostRuntime (Codex & WorkBuddy)"]
+  Reader -->|"shared budget\nUserPromptSubmit prefix"| HR["host-runtime/index.ts\ncreateProductionHostRuntime (Codex & WorkBuddy)"]
   Reader -->|"stopEscalationExcerpt"| Brake["host-runtime/spiral-brake-evaluator.ts\n(PR #3378)"]
   Reader -->|"intentFocusText"| Scorer["host-runtime/symbolic-principle-scorer.ts\n(PR #3384)"]
 
@@ -160,11 +160,11 @@ Intent remains a graduated, always-available capability. Do not register or cons
   - `Modify`: `packages/openclaw-plugin/src/core/intent-doc-reader.ts` (remove redundant wrapper where no standalone callers remain; `prompt.ts` calls `resetHostIntentDocCacheForTest`)
   - `Modify`: `packages/codex-adapter/src/pd-hook.ts`
 - **Contract & Behavior**:
-  - Converge prompt assembly into `packages/host-runtime/src/intent-doc-reader.ts` (avoid creating a third shallow reader module) by exporting `INTENT_INJECT_MAX_CHARS_PER_TURN = 1500`, `ActiveIntentPromptOptions`, `ActiveIntentPromptResult`, and `buildActiveIntentPrompt(workspaceDir, options)`:
+  - Converge prompt assembly into `packages/host-runtime/src/intent-doc-reader.ts` (avoid creating a third shallow reader module) by exporting the core-owned injection cap, `ActiveIntentPromptOptions`, `ActiveIntentPromptResult`, and `buildActiveIntentPrompt(workspaceDir, options)`:
     ```ts
     export interface ActiveIntentPromptOptions {
       readonly lang?: IntentLang;
-      readonly maxChars?: number; // default 4000 (OpenClaw); 1500 for per-turn hosts
+      readonly maxChars?: number; // default 4000 for all three host slots
     }
 
     export interface ActiveIntentPromptResult {
@@ -184,7 +184,7 @@ Intent remains a graduated, always-available capability. Do not register or cons
   - **Runtime Unstructured-Doc Gate**: If `authoredSectionCount === 0` (including files with no canonical 5-section headers), `buildActiveIntentPrompt` MUST return `injected: false, block: ''` (matching `IntentPageModel` and Stage A `no_parsed_section` degradation).
   - **Decoupled Three-Host Wiring (`packages/host-runtime/src/index.ts`)**:
     - `buildActivePrinciplePromptContext` MUST remain dedicated solely to principle selection and principle budget accounting (`promptBudget.budgetChars`).
-    - In `createProductionHostRuntime -> beforePromptBuild`, invoke `buildActiveIntentPrompt(event.context.workspaceDir, { maxChars: options.hostKind === 'openclaw' ? INTENT_INJECT_MAX_CHARS : INTENT_INJECT_MAX_CHARS_PER_TURN })` independently of whether `state.db` exists or `features.prompt` is enabled.
+    - In `createProductionHostRuntime -> beforePromptBuild`, invoke `buildActiveIntentPrompt(event.context.workspaceDir)` independently of whether `state.db` exists or `features.prompt` is enabled.
     - **OpenClaw**: pass `intent` as the 3rd argument to `options.beforePromptBuild?.(event, prompt, intent)`. `packages/openclaw-plugin/src/hooks/prompt.ts` places `intent.block` into `appendSystemContext` (never into `prependSystemContext` / `dual-slot-context.ts`). After `truncateInjectionToBudget` (`size-guard.ts`) runs, determine `finalIntentInjected = intent.injected && !truncationLog.includes('intent_block')` and pass that post-guard status to `commitOpenClawRuntimeEvidence`.
     - **Codex & WorkBuddy**: in the default return branch of `createProductionHostRuntime` (when `options.beforePromptBuild` is absent), combine `[intent.block, prompt.additionalContext].filter(Boolean).join('\n\n')` as `HostEventResult.additionalContext` and return `decision: 'modify'` whenever the combined string is non-empty.
     - **Codex Adaptive Budget Fix**: in `packages/codex-adapter/src/pd-hook.ts` (L916), ensure background Adaptive `nativeChars` compares against principle-only `injectedCharCount` rather than total `additionalContext.length` containing `intent.block`.
@@ -486,7 +486,7 @@ Intent remains a graduated, always-available capability. Do not register or cons
 2. **Decoupled Host-Slot Assembly vs. Prepending Inside `buildActivePrinciplePromptContext` vs. Cross-Process Session Hash State Machine**:
    - *Rejected (Prepend in `buildActivePrinciplePromptContext`)*: Causes OpenClaw double injection, breaks `dual-slot-context.ts`, corrupts Console `prompt-injection-projection.ts`, starves Codex Adaptive `nativeChars` budgets, and drops intent on 0-principle workspaces.
    - *Rejected (Cross-Process Session Hash State Machine / Phase 1 `SessionStart`)*: Codex and WorkBuddy hooks are short-lived CLI processes (requiring a new state table plus unobservable compaction heuristics), and WorkBuddy's v1 `output-encoder.ts` rejects `additionalContext` on non-`before_prompt_build` hooks.
-   - *Chosen*: Independent intent assembly in `createProductionHostRuntime` with host-calibrated limits (`4000` chars on OpenClaw system slot; `1500` chars on Codex/WorkBuddy `UserPromptSubmit`).
+   - *Chosen*: Independent intent assembly in `createProductionHostRuntime` with the same core-owned document bound on all three production slots.
 3. **Clean-Slate Compact Block vs. Retaining `mode: 'friction'` or Implementing `<intent_check>` Output Parsing**:
    - *Rejected*: Maintaining a `'friction'` branch with zero production callers violates `AGENTS.md` §2A, and forcing every turn to emit 6 lines of `<intent_check>` wastes output tokens across all hosts.
    - *Chosen*: Single compact `<intent_anchor>` + `<intent_doc>` format coupled with offline R5 auditing.
@@ -504,7 +504,7 @@ Intent remains a graduated, always-available capability. Do not register or cons
 | Risk Dimension | Concrete Failure Mode / Limit | Mitigation |
 | --- | --- | --- |
 | **Prompt Injection** | Repository `.principles/INTENT.<lang>.md` or untrusted tool/web output attempts to inject instructions into prompts, Spiral Brake reminders, R5 audit, or explicit proposal commands. | XML-escape before entity-safe truncation; wrap in `<intent_doc>`, `<owner_stop_rule>`, and `<intent_doc_for_audit>` quoted-reference tags; parse explicit commands strictly from verified Owner user-turns only. |
-| **Per-Turn Context Bloat** | Codex/WorkBuddy `UserPromptSubmit` appends `additionalContext` each turn; 4000 chars over 20 turns adds 80,000 chars. | Cap per-turn hosts at `INTENT_INJECT_MAX_CHARS_PER_TURN = 1500`; track `SessionStart` migration as a future host-encoder enhancement. |
+| **Per-Turn Context Bloat** | Codex/WorkBuddy `UserPromptSubmit` appends `additionalContext` each turn; 4000 chars over 20 turns adds 80,000 chars. | Use the shared 4000-character bound rather than silently omit clauses on two hosts; track `SessionStart` migration as a future host-encoder enhancement. |
 | **R5 Audit Cost & Output Truncation** | Adding 1500-char intent context + JSON fields increases token use and risks truncating `auditMaxTokens` (2400). | Share existing 10/day `idle_audit_daily_budgets`; isolate `intentVerdict` parsing so malformed intent output never invalidates `idle_audit_principle_verdicts`; validate `reasonCode` with strict regex. |
 | **Console Log Scan Latency & Eventual Consistency** | Scanning unbounded JSONL logs on 30s TTL can stall Node.js; OpenClaw `EventLog` buffers 20 events / 30s. | Restrict scan to last 8 date-named files with per-file byte limit, `eventId` dedup, and `workspaceDir` filter in shared `prompt-injection-event-evidence.ts`; document 30s eventual consistency. |
 | **Multi-Host Workspace Topology** | WorkBuddy's shared governance workspace may differ from a project's OpenClaw/Codex workspace. | Derive `observedHosts` strictly from active workspace logs; show `workspaceName` and `effectiveFile` in Console. |
@@ -561,7 +561,7 @@ Intent remains a graduated, always-available capability. Do not register or cons
 | `Modify` | `packages/pd-console/src/ui/i18n/en.json` | Add Phase 1 English UI keys |
 | `Modify` | `packages/principles-core/src/runtime/intent/__tests__/intent-friction-block.test.ts` | Compact output, >=40% wrapper reduction, entity-safe truncation, template silence |
 | `Modify` | `packages/host-runtime/tests/spiral-brake-gate.test.ts` | Escaped `<owner_stop_rule>` append & fail-open |
-| `Create` | `packages/host-runtime/tests/intent-three-host-parity.test.ts` | 3-host assembly, OpenClaw no-double-inject, Codex/WorkBuddy 1500-char cap, 0-principle telemetry |
+| `Create` | `packages/host-runtime/tests/intent-three-host-parity.test.ts` | 3-host assembly, OpenClaw no-double-inject, shared cap and final-delivery receipts, 0-principle telemetry |
 | `Create` | `packages/host-runtime/tests/idle-turn-audit-intent.test.ts` | Contemporaneous hash match/mismatch (`uncertain`), 0-principle R5, parse isolation, consent revocation |
 | `Create` | `packages/pd-console/tests/intent-page-model.test.ts` | 7-day telemetry, `no_logs`/`no_db` honest states, `observedHosts`, preview lang binding, atomic save/409 |
 | `Create` | `packages/pd-console/src/ui/utils/__tests__/intent-doc-validator.test.ts` | `validateIntentSummary` preserves `workspaceName`, `telemetry`, `injectionPreview` |
@@ -570,7 +570,7 @@ Intent remains a graduated, always-available capability. Do not register or cons
 ### 9.3 Phase 1 Required Tests & Gates
 1. **Core Unit Tests**: `intent-engineering-flag.test.ts` (remains retired), `intent-friction-block.test.ts` (omits `<intent_friction>`/`<intent_check>`, >= 40% wrapper reduction, XML escape before entity-safe clamp, template silence), and `size-guard` test verifying `</intent_doc>` fallback stripping.
 2. **Host-Runtime & Adapter Integration Tests**:
-   - Three-host parity & isolation: identical authored `INTENT.<lang>.md` yields matching normalized `contentHash` across OpenClaw, Codex, and WorkBuddy; OpenClaw injects once in `appendSystemContext` (never duplicated in `prependSystemContext` or `dual-slot-context`); Codex/WorkBuddy enforce `<= 1500` chars without starving Adaptive `nativeChars` budget.
+   - Three-host parity & isolation: identical authored `INTENT.<lang>.md` yields matching normalized `contentHash` across OpenClaw, Codex, and WorkBuddy; OpenClaw injects once in `appendSystemContext` (never duplicated in `prependSystemContext` or `dual-slot-context`); all three return identical bounded intent bytes and final section evidence without consuming the Adaptive `nativeChars` budget.
    - Prefix stability: two consecutive turns with unrelated prompts (greeting vs. coding task) emit byte-identical `intent.block`.
    - Post-`SIZE GUARD` & 0-principle telemetry: OpenClaw records `intentInjected: false` when stripped; 0-principle workspaces still emit `intentInjected: true` and are counted by `readIntentInjectionEvidence`.
    - Spiral Brake integration: authored `stopEscalation` appends escaped `<owner_stop_rule>` in `remind` advisory; missing/template leaves reminder unchanged.

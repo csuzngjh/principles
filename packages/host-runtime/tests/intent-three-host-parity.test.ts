@@ -181,18 +181,15 @@ describe('INTENT-ACTIVATION-V2 three-host parity & event-level read model', () =
     expect(pending.every(p => p.triggerKind === 'explicit_command' && p.proposedText.startsWith('Verified Owner'))).toBe(true);
   });
 
-  it('caps Codex/WorkBuddy per-turn intent block at INTENT_INJECT_MAX_CHARS_PER_TURN (1500)', () => {
-    writeConfig(tmpDir, true);
-    const longIntent = `# INTENT.md\n\n## 1. Why\n\n${'长意图内容'.repeat(600)}\n`;
-    writeIntent(tmpDir, longIntent);
-
-    const ocResult = buildActiveIntentPrompt(tmpDir);
-    const cxResult = buildActiveIntentPrompt(tmpDir, { maxChars: INTENT_INJECT_MAX_CHARS_PER_TURN });
-    expect(ocResult.injected).toBe(true);
-    expect(cxResult.injected).toBe(true);
-    const cxDoc = /<intent_doc>([\s\S]*?)<\/intent_doc>/.exec(cxResult.block)?.[1]?.trim() ?? '';
-    expect(cxDoc.length).toBeLessThanOrEqual(INTENT_INJECT_MAX_CHARS_PER_TURN);
-    expect(cxDoc).toContain('[truncated: intent doc exceeds injection budget]');
+  it('respects the shared bound and reports only the complete sections of an oversized document', () => {
+    writeIntent(tmpDir, AUTHORED_INTENT_ZH + '超长策略'.repeat(1200));
+    const result = buildActiveIntentPrompt(tmpDir);
+    const body = /<intent_doc>\n([\s\S]*?)\n<\/intent_doc>/.exec(result.block)?.[1];
+    expect(body).toBeDefined();
+    expect(body!.length).toBeLessThanOrEqual(INTENT_INJECT_MAX_CHARS_PER_TURN);
+    expect(body).toContain('[truncated: intent doc exceeds injection budget]');
+    expect(result.authoredSectionCount).toBe(5);
+    expect(result.deliveryBasis?.completeSections).toEqual(['why', 'desiredOutcome', 'nonNegotiables', 'stopEscalation']);
   });
 
   it('skips unstructured text but injects authored intent with stale disabled configuration', async () => {
