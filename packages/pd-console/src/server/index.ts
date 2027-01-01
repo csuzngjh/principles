@@ -32,6 +32,7 @@ import { handleServiceHostRoute, createCliServiceHostStatusRuntime } from './rou
 import { handleConsoleTargetsRoute } from './routes/console-targets.js';
 import { judgeScopeRequest, readAcrossTargets, readPageRequest, SCOPE_HEADER } from './merged-read.js';
 import {
+  BINDING_REVISION_HEADER, WORKSPACE_REF_HEADER,
   chooseAggregateAnchor,
   consoleInstanceId,
   createTargetCatalogManager,
@@ -659,7 +660,12 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         });
         return;
       }
-      const { workspaceDir } = targetResolution;
+      const { workspaceDir, target } = targetResolution;
+      if (target !== null && req.method === 'GET' && (routePath === '/api/approvals' || routePath === '/api/rule-policy/attention')) {
+        // Echo the resolved binding, never the incoming request. A read can race a directory refresh.
+        res.setHeader(WORKSPACE_REF_HEADER, target.workspaceRef);
+        res.setHeader(BINDING_REVISION_HEADER, target.bindingRevision);
+      }
       // The workspace that answers also supplies the config its routes read.
       // In the aggregate scope that is the addressed target's, read here per
       // request — the startup workspace's flags and feedback settings must

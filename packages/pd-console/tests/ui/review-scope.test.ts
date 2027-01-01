@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { bindNoticePolling, noticeTargets, type NoticeRead } from '../../../pd-companion/src/main/notice-targets.js';
+import { tryParseConsoleOpenOutput } from '../../../pd-companion/src/lib/launch-result.js';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
 import { ReviewPage } from '../../src/ui/pages/review/ReviewPage.js';
 import { loadReviewData } from '../../src/ui/pages/review/review-data.js';
@@ -315,6 +317,44 @@ describe('Today and the card in the all-hosts scope', () => {
     expect(JSON.parse(localStorage.getItem('pd.review.session') ?? 'null')).toMatchObject({
       queueIds: [`${REF_A}.a:${SAME_ID}`, `${REF_B}.a:${SAME_ID}`],
     });
+  });
+
+  it('an actual Companion click resolves to the target named before the hash, then mounts that Review card', async () => {
+    const beta = { ...BETA, bindingRevision: 'bind_' + 'b'.repeat(24) };
+    const alpha = { ...ALPHA, bindingRevision: 'bind_' + 'a'.repeat(24) };
+    const catalog = catalogOf([alpha,beta]);
+    const verifiedCatalog = { ...catalog, aggregationProtocolVersion:1, bindingRevision: 'bind_' + 'c'.repeat(24), targets: [alpha,beta].map(t => ({ ...t, ruleWorkspaceKey: 'a'.repeat(64) })) };
+    applyConsoleCatalog(catalog);
+    const base = 'http://127.0.0.1:3100';
+    const identity = { installationId: 'inst_' + 'c'.repeat(24), instanceId: 'test-console', scopeMode: 'aggregate',
+      aggregationProtocolVersion: 1, bindingRevision: verifiedCatalog.bindingRevision };
+    const launch = tryParseConsoleOpenOutput(JSON.stringify({ scopeMode:identity.scopeMode, installationId:identity.installationId, instanceId:identity.instanceId, status: 'reused', port: 3100, url: base, pageUrl: base + '/?lang=en' }))!;
+    const health = { success:true, data:{instance:identity} };
+    const targets = { success:true, data:verifiedCatalog };
+    const get: NoticeRead = async (url, headers) => {
+      if (url.endsWith('/api/health')) return {body:health};
+      if (url.endsWith('/api/console/targets')) return {body:targets};
+      return {ref:headers?.['x-pd-workspace-ref'],revision:headers?.['x-pd-binding-revision'],
+        body:{success:true,data:{total:1,stats:{pending:1},items:[{status:'pending',approvalId:SAME_ID}]}}};
+    };
+    const target = noticeTargets(launch,health,targets)?.find(t => t.ref === REF_B);
+    if (!target) throw new Error('unverified fixture');
+    const opened = await bindNoticePolling(launch,get,()=>true).open({target,kind:'approval',ids:[SAME_ID],count:1,countOnly:false});
+    if (!opened) throw new Error('notice refused');
+    const url = new URL(opened);
+    expect(url.searchParams.get('lang')).toBe('en');
+    const chosen = [alpha,beta].find(t => t.workspaceRef === url.searchParams.get('workspaceRef'));
+    if (!chosen) throw new Error('no target in deep link');
+    selectConsoleTarget(chosen);
+    installFetch(script([
+      {of:alpha,approvals:approvals([approvalGroup('pa',SAME_ID,'alpha wording')])},
+      {of:beta,approvals:approvals([approvalGroup('pb',SAME_ID,'beta wording')])},
+    ]));
+    render(createElement(MemoryRouter,{initialEntries:[url.hash.slice(1)]},createElement(Routes,null,
+      createElement(Route,{path:'/review/:id',element:createElement(ReviewPage,{})}))));
+    const card = await screen.findByTestId('review-card');
+    expect(card.getAttribute('data-review-id')).toBe(approvalRouteId(SAME_ID,stampOf(beta)));
+    expect(screen.getByTestId('review-source').textContent).toContain('beta');
   });
 
   it('approving the card of one workspace posts to that workspace — never to the one holding the same id', async () => {

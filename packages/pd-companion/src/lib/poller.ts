@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { isDigest, NOTIFIED_IDS_CAP, type RuleAttentionMark } from './state-store.js';
+import { isDigest, NOTIFIED_IDS_CAP } from './state-store.js';
 
 export interface ApprovalsSnapshot {
   pendingCount: number;
@@ -121,20 +121,4 @@ export function parseRuleAttention(body: unknown, workspaceKey: string) {
   }
   if (attentionKey(JSON.stringify(items)) !== cursor) return undefined;
   return { cursor, current: [...byEvent.values()] };
-}
-
-export function diffRuleAttention(body: unknown, workspaceKey: string, marks: RuleAttentionMark[]) {
-  const snapshot = parseRuleAttention(body, workspaceKey);
-  if (!snapshot) return undefined;
-  const { cursor, current } = snapshot;
-  const previous = marks.find(mark => mark.workspaceKey === workspaceKey);
-  const known = new Set(previous?.eventKeys);
-  const fresh = previous ? current.filter(item => !known.has(item.eventKey)) : [];
-  const next = marks.filter(mark => mark.workspaceKey !== workspaceKey);
-  next.push({ workspaceKey, cursor, eventKeys: current.map(item => item.eventKey) });
-  return {
-    current, fresh,
-    changed: previous?.cursor !== cursor,
-    marks: next.slice(-NOTIFIED_IDS_CAP),
-  };
 }
