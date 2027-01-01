@@ -27,7 +27,7 @@ vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: translate, i18n: { language: 'zh-CN' } }),
 }));
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn() }) }));
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn(), warning: vi.fn() }) }));
 
 const translate = (key: string, options?: Record<string, unknown>): string => (options === undefined ? key : `${key}|${JSON.stringify(options)}`);
 
@@ -158,6 +158,7 @@ describe('failed tasks across workspaces', () => {
 
   it("recovering a row posts to the workspace whose task it is — never to the one holding the same id", async () => {
     const calls = installFetch((call) => {
+      if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'GET') return { success: true, data: { snapshot: 'b'.repeat(64), members: [{ taskId: SAME_ID, status: 'failed', attemptCount: 1, maxAttempts: 3 }] } };
       if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'POST') return { success: true, data: { taskId: SAME_ID, previousStatus: 'failed', newStatus: 'pending', result: 'requeued' } };
       return call.url === LIST_PATH ? TWO_WORKSPACES() : undefined;
     });
@@ -166,6 +167,7 @@ describe('failed tasks across workspaces', () => {
     const recover = within(toggleOf(REF_B).closest('.grid') as HTMLElement).getByText('pages.failedTasks.recover');
     await act(async () => { fireEvent.click(recover); });
     const confirm = await screen.findByText('pages.failedTasks.recoverConfirmButton');
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
     await act(async () => { fireEvent.click(confirm); });
     await waitFor(() => { expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1); });
     const post = calls.find((call) => call.method === 'POST') as Call;
@@ -176,6 +178,7 @@ describe('failed tasks across workspaces', () => {
 
   it('force recovery of an exhausted beta task retains its own workspace, revision and force flag', async () => {
     const calls = installFetch((call) => {
+      if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'GET') return { success: true, data: { snapshot: 'b'.repeat(64), members: [{ taskId: SAME_ID, status: 'failed', attemptCount: 3, maxAttempts: 3 }] } };
       if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'POST') return { success: true, data: { taskId: SAME_ID, previousStatus: 'failed', newStatus: 'pending', result: 'requeued', forceApplied: true } };
       return call.url === LIST_PATH ? merged([
         { of: ALPHA, data: { tasks: [task(SAME_ID, 'alpha')], total: 1, pipeline: pipeline('healthy') } },
@@ -186,15 +189,22 @@ describe('failed tasks across workspaces', () => {
     await waitFor(() => { expect(toggleOf(REF_B)).toBeTruthy(); });
     await act(async () => { fireEvent.click(within(toggleOf(REF_B).closest('.grid') as HTMLElement).getByText('pages.failedTasks.recover')); });
     const confirm = await screen.findByText('pages.failedTasks.recoverConfirmForceButton');
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
     await act(async () => { fireEvent.click(confirm); });
     await waitFor(() => { expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1); });
     const post = calls.find((call) => call.method === 'POST');
-    expect(post).toMatchObject({ url: `/api/failed-tasks/${SAME_ID}/recover`, body: JSON.stringify({ force: true }) });
+    expect(post).toMatchObject({ url: `/api/failed-tasks/${SAME_ID}/recover`, body: JSON.stringify({ force: true, snapshot: 'b'.repeat(64) }) });
     expect([addressedTo(post), post?.headers[BINDING_REVISION_HEADER], scopeOf(post)]).toEqual([REF_B, 'bind_bb-v1', undefined]);
   });
 
   it('one diagnosis-family confirmation authorizes an exhausted failed child even when the parent still has attempts', async () => {
     const calls = installFetch((call) => {
+      if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'GET') return {
+        success: true, data: { snapshot: 'a'.repeat(64), members: [
+          { taskId: SAME_ID, status: 'failed', attemptCount: 1, maxAttempts: 3 },
+          { taskId: `diag_router-${SAME_ID}`, status: 'failed', attemptCount: 3, maxAttempts: 3 },
+        ] },
+      };
       if (call.url === `/api/failed-tasks/${SAME_ID}/recover` && call.method === 'POST') return { success: true, data: { taskId: SAME_ID, previousStatus: 'failed', newStatus: 'pending', result: 'recovered', forceApplied: true } };
       return call.url === LIST_PATH ? merged([
         { of: ALPHA, data: { tasks: [task(SAME_ID, 'alpha')], total: 1, pipeline: pipeline('healthy') } },
@@ -205,11 +215,12 @@ describe('failed tasks across workspaces', () => {
     await waitFor(() => { expect(toggleOf(REF_B)).toBeTruthy(); });
     await act(async () => { fireEvent.click(within(toggleOf(REF_B).closest('.grid') as HTMLElement).getByText('pages.failedTasks.recover')); });
     expect(await screen.findByText('pages.failedTasks.recoverDiagnosisImpactDesc')).toBeTruthy();
-    const confirm = await screen.findByText('pages.failedTasks.recoverConfirmButton');
+    expect(calls.some(call => call.method === 'GET' && call.url === `/api/failed-tasks/${SAME_ID}/recover` && addressedTo(call) === REF_B)).toBe(true);
+    const confirm = await screen.findByText('pages.failedTasks.recoverConfirmForceButton');
     await act(async () => { fireEvent.click(confirm); });
     await waitFor(() => { expect(calls.filter(call => call.method === 'POST')).toHaveLength(1); });
     expect(calls.find(call => call.method === 'POST')).toMatchObject({
-      url: `/api/failed-tasks/${SAME_ID}/recover`, body: JSON.stringify({ force: true }),
+      url: `/api/failed-tasks/${SAME_ID}/recover`, body: JSON.stringify({ force: true, snapshot: 'a'.repeat(64) }),
       headers: { [WORKSPACE_REF_HEADER]: REF_B, [BINDING_REVISION_HEADER]: 'bind_bb-v1' },
     });
   });

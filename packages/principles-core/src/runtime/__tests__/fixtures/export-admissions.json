@@ -4,6 +4,19 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "projectRecoveryRecordsOnce",
+      "kind": "value",
+      "addedIn": "SPEC-PD-STABILITY-AND-SIMPLIFICATION-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/pd-cli/src/commands/runtime-recovery-failed-task.ts",
+        "packages/pd-console/src/server/routes/failed-tasks.ts"
+      ],
+      "whyNotInternal": "Console and single-task repair CLI must share the existing durable recovery fact projection and one lock; duplicated check-append logic could create duplicate audits or lose recovery repairability.",
+      "alternativeConsidered": "Keep separate Console and CLI projections or add a new package export subpath; the former duplicates the synchronization authority and the latter widens package exports unnecessarily."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "persistPendingPainSignal",
       "kind": "value",
       "addedIn": "SPEC-PD-INTENT-ACTIVATION-V2-001",

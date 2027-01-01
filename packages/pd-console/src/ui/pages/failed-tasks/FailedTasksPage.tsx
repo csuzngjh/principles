@@ -1,3 +1,4 @@
+import type { RecoveryPlanData } from '../../utils/validators/governance-queue.js';
 /**
  * FailedTasksPage — Pipeline observability page showing failed or
  * needs_human_review tasks, grouped by taskKind.
@@ -51,7 +52,7 @@ import { StatePanel } from "../../components/ui/state-panel.js";
 import { describeApiError, humanizeRuntimeText } from "../../utils/technical-detail.js";
 import { formatDate } from "../../utils/format-date.js";
 import i18n from "../../i18n/index.js";
-import { recoverFailedTask, fetchFailedTaskDetail } from "../../api.js";
+import { recoverFailedTask, fetchFailedTaskDetail, fetchRecoveryPlan } from "../../api.js";
 import type { FailedTaskDetailData } from "../../utils/validators.js";
 import { deriveFailureSummary } from "./failure-summary.js";
 import { readItemSource, type ItemSource, type MergedSource } from "../../utils/console-target.js";
@@ -580,8 +581,26 @@ function FailedTasksPageContent() {
   const recoverInFlight = useRef(false);
   // Exhausted targets recover with force: the dialog warns first and the
   // action button becomes 强制恢复 (server refuses force=false for these).
-  const recoverExhausted = recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
-  const recoverDiagnosisFamily = recoverTarget?.taskKind === 'diagnostician' && recoverTarget.status === 'failed';
+  const recoverRequiresPreview = recoverTarget?.status === 'failed';
+  const recoverDiagnosisFamily = recoverTarget?.taskKind === 'diagnostician' && recoverRequiresPreview;
+  const [recoveryPlanState, setRecoveryPlanState] = useState<{ target: FailedTask; plan: RecoveryPlanData | null; error?: string } | null>(null);
+  const recoveryPlan = recoveryPlanState?.target === recoverTarget ? recoveryPlanState.plan : null;
+  const recoverExhausted = recoverRequiresPreview
+    ? recoveryPlan?.members.some(member => member.status === 'failed' && member.attemptCount >= member.maxAttempts) === true
+    : recoverTarget !== null && isAttemptBudgetExhausted(recoverTarget);
+  useEffect(() => {
+    if (!recoverRequiresPreview || !recoverTarget) return;
+    let active = true;
+    const target = recoverTarget;
+    void fetchRecoveryPlan(target.taskId, target.source).then(result => {
+      if (!active) return;
+      if (result.success) setRecoveryPlanState({ target, plan: result.data });
+      else setRecoveryPlanState({ target, plan: null, error: result.error });
+    }).catch((error: unknown) => {
+      if (active) setRecoveryPlanState({ target, plan: null, error: error instanceof Error ? error.message : String(error) });
+    });
+    return () => { active = false; };
+  }, [recoverTarget, recoverRequiresPreview]);
   let recoverConfirmLabel = t("pages.failedTasks.recoverConfirmButton");
   if (recoverLoading) {
     recoverConfirmLabel = t("common.loading");
@@ -666,7 +685,7 @@ function FailedTasksPageContent() {
   // Owner-confirmed recovery (SPEC §6.3: explicit confirmation only — this
   // handler runs exclusively from the dialog's action button, never on load).
   const handleRecoverConfirmed = async () => {
-    if (!recoverTarget) return;
+    if (!recoverTarget || (recoverRequiresPreview && !recoveryPlan)) return;
     // Two clicks of one instant are one command (§9.1 重复点击): the state
     // guard only holds after a re-render, which a double click outruns.
     if (recoverInFlight.current) return;
@@ -675,9 +694,12 @@ function FailedTasksPageContent() {
     try {
       // Recovered in the workspace whose task it is — never in the one holding the same id.
       const target = recoverTarget;
-      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted || recoverDiagnosisFamily, target: target.source });
+      const result = await recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source, snapshot: recoveryPlan?.snapshot });
       if (result.success) {
         toast.success(t("pages.failedTasks.recoverSuccess"));
+        if (result.data.auditProjectionFailedTaskIds?.length) {
+          toast.warning(result.data.nextAction ?? t("pages.failedTasks.recoverFailed"));
+        }
         setRecoverTarget(null);
         await loadData();
       } else {
@@ -686,6 +708,7 @@ function FailedTasksPageContent() {
           ? `${result.error} — ${result.nextAction}`
           : result.error;
         toast.error(`${t("pages.failedTasks.recoverFailed")}: ${detail}`);
+        if (recoverRequiresPreview) setRecoverTarget(null);
       }
     } catch (err) {
       toast.error(`${t("pages.failedTasks.recoverFailed")}: ${err instanceof Error ? err.message : "Network error"}`);
@@ -828,7 +851,19 @@ function FailedTasksPageContent() {
                   <span className="font-medium">{t("pages.failedTasks.recoverConfirmStatus")}:</span>{" "}
                   <span className="font-mono">{recoverTarget?.status ?? "—"}</span>
                 </div>
-                {recoverExhausted && (
+                {recoverRequiresPreview && (
+                  recoveryPlan ? <ul className="space-y-1">
+                    {recoveryPlan.members.map(member => (
+                      <li key={member.taskId} className="break-all">
+                        {member.taskId}: {member.status} ({member.attemptCount}/{member.maxAttempts})
+                        {member.status === 'failed' && member.attemptCount >= member.maxAttempts
+                          ? ` → ${Math.max(member.maxAttempts, member.attemptCount) + 3}` : ''}
+                      </li>
+                    ))}
+                  </ul> : <p>{recoveryPlanState?.target === recoverTarget && recoveryPlanState.error
+                    ? recoveryPlanState.error : t("common.loading")}</p>
+                )}
+                {recoverExhausted && !recoverRequiresPreview && (
                   <>
                     <div>
                       <span className="font-medium">{t("pages.failedTasks.recoverConfirmAttempts")}:</span>{" "}
@@ -864,7 +899,7 @@ function FailedTasksPageContent() {
               {t("common.cancel")}
             </AlertDialogCancel>
             <AlertDialogAction
-              disabled={recoverLoading}
+              disabled={recoverLoading || (recoverRequiresPreview && !recoveryPlan)}
               onClick={(event) => {
                 // Prevent Radix from auto-closing before the async POST
                 // resolves; handleRecoverConfirmed closes on success.

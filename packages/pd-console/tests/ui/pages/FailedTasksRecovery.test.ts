@@ -79,17 +79,19 @@ describe('FailedTasksPage recovery (Governance Recovery Actions v1)', () => {
   });
 
   it('Given FailedTasksPage, When parsed, Then exhausted tasks are recovered with force (force recovery wiring)', () => {
-    // Exhaustion is derived from the row's attempt budget, not guessed
-    expect(pageSource).toContain('isAttemptBudgetExhausted');
-    // The handler forwards the force flag into the API call (for the row's own
-    // task, in the workspace that holds it)
-    expect(pageSource).toContain('recoverFailedTask(target.taskId, undefined, { force: recoverExhausted || recoverDiagnosisFamily, target: target.source })');
+    // Exhaustion now derives from actual failed members in the server's
+    // preview. A diagnosis parent alone is no longer authority to extend
+    // children's budgets; the same target and preview must be confirmed.
+    expect(pageSource).toContain("member.status === 'failed' && member.attemptCount >= member.maxAttempts");
+    expect(pageSource).toContain('recoverFailedTask(target.taskId, undefined, { force: recoverExhausted, target: target.source, snapshot: recoveryPlan?.snapshot })');
+    expect(pageSource).not.toContain('force: recoverExhausted || recoverDiagnosisFamily');
     // The dialog surfaces the exhaustion warning and the force action label
     expect(pageSource).toContain('recoverExhaustedWarning');
     expect(pageSource).toContain('recoverConfirmForceButton');
     expect(pageSource).toContain('recoverConfirmForceImpactDesc');
     // The API wrapper sends force in the POST body only when requested
     expect(apiSource).toContain('body.force = true');
+    expect(apiSource).toContain('body.snapshot = options.snapshot');
     // The response validator accepts forceApplied
     expect(validatorsSource).toContain('forceApplied');
   });
