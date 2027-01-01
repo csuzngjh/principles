@@ -39,6 +39,17 @@ function classifierOutage(error: unknown): SignalClassifierOutage | undefined {
   const { category, details, message } = error;
   if (category === 'rate_limit' || category === 'runtime_unavailable' || category === 'timeout') return category;
   if (category !== 'execution_failed' && category !== 'input_invalid') return undefined;
+  // The configured-profile adapter has already classified pre-response
+  // availability failures. Its wrapper message intentionally omits the
+  // original socket/provider text, so consume the structured verdict rather
+  // than re-inferring availability from text or an untyped HTTP status.
+  if (category === 'execution_failed'
+    && details?.modelResponseObserved !== true
+    && details?.singleRequestBudgetExhausted !== true
+    && details?.providerErrorClass !== 'provider_quota') {
+    if (details?.profileAvailabilityFailure === 'network_unavailable') return 'connection';
+    if (details?.profileAvailabilityFailure === 'endpoint_unavailable') return 'runtime_unavailable';
+  }
   if (details?.providerErrorClass === 'provider_upstream') return 'upstream';
   if (/\bmodel (?:is )?not ready\b/i.test(message)) return 'model_not_ready';
   // Provider SDKs can wrap a network failure as "Connection error." and keep
