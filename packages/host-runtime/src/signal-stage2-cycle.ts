@@ -81,18 +81,18 @@ export interface Stage2CorrectionCycleInput {
   readonly onEvent?: (event: string, payloadJson: string) => void;
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
-  if (timeoutMs <= 0) return Promise.resolve(null);
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ value: T | null; timedOut: boolean }> {
+  if (timeoutMs <= 0) return Promise.resolve({ value: null, timedOut: true });
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), timeoutMs);
+    const timer = setTimeout(() => resolve({ value: null, timedOut: true }), timeoutMs);
     void promise.then(
       (value) => {
         clearTimeout(timer);
-        resolve(value);
+        resolve({ value, timedOut: false });
       },
       () => {
         clearTimeout(timer);
-        resolve(null);
+        resolve({ value: null, timedOut: false });
       },
     );
   });
@@ -149,7 +149,8 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   let classifierPaused = false;
 
   /**
-   * Release our claim when classification has NOT started. The release is
+   * Release our claim when no verdict should be charged (no dispatch or a
+   * known service outage). The release is
    * guarded inside gsa (never clears a durable reviewResult, CAS on the
    * fencing token), so a concurrent worker's state cannot be touched.
    */
@@ -287,21 +288,24 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
         }
         const stage2Context = hydration.context;
         const outage: { reason?: SignalClassifierOutage } = {};
-        const llm = await withTimeout(
+        const { value: llm, timedOut } = await withTimeout(
           input.classifier(candidate.text, {
             timeoutMs, context: stage2Context,
             onUnavailable: (reason) => { outage.reason = reason; },
           }),
           timeoutMs,
         );
-        if (llm === null && outage.reason !== undefined) {
+        // The outer deadline may win just before the adapter reports its
+        // own timeout. Do not mistake that known deadline for an untyped null.
+        const unavailable = outage.reason ?? (timedOut ? 'timeout' : undefined);
+        if (llm === null && unavailable !== undefined) {
           // A known service outage is not a semantic classification attempt.
           // Match OpenClaw batch confirmation (#3222): keep the same candidate,
           // release our claim, and pause new dispatch for this cycle. Existing
           // durable verdicts can still settle below on later candidates.
           classifierPaused = true;
           releaseClaim(candidate);
-          degradations.push(`${candidate.logicalObservationKey}:classifier_unavailable:${outage.reason}`);
+          degradations.push(`${candidate.logicalObservationKey}:classifier_unavailable:${unavailable}`);
           skipped += 1;
           continue;
         }

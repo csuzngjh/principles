@@ -301,6 +301,51 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
     },
   );
 
+  it('the outer deadline preserves candidates even if adapter timeout callbacks arrive after release', async () => {
+    admit(1); admit(2);
+    const lateCallbacks: Array<() => void> = [];
+    const delayed: SignalLlmClassifier = (_text, options) => new Promise((resolve) => {
+      lateCallbacks.push(() => {
+        options?.onUnavailable?.('timeout');
+        resolve(null);
+      });
+    });
+    for (let i = 0; i < 5; i += 1) {
+      const result = await runStage2CorrectionCycle({
+        workspaceDir, classifier: delayed, classificationTimeoutMs: 5, now: NOW,
+      });
+      expect(result).toMatchObject({ ok: false, claimed: 2, skipped: 2, abandoned: 0 });
+      expect(result.degradations).toContain('codex|rollout-s2|turn-1|user:classifier_unavailable:timeout');
+      expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 0 });
+      expect(pendingPayloadFor(2).review).toMatchObject({ attempts: 0 });
+    }
+    expect(lateCallbacks).toHaveLength(5);
+    let recoveredCalls = 0;
+    const recovered = await runStage2CorrectionCycle({
+      workspaceDir, now: NOW, classifier: async () => {
+        recoveredCalls += 1;
+        // Deliver all obsolete adapter callbacks during the next invocation.
+        // They must not pause this invocation or settle its new claim.
+        for (const finish of lateCallbacks.splice(0)) finish();
+        return classification();
+      },
+    });
+    expect(recovered).toMatchObject({ ok: true, claimed: 2, admitted: 2 });
+    expect(recoveredCalls).toBe(2);
+    expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(2);
+    expect((await runStage2CorrectionCycle({ workspaceDir, classifier: classifier(classification()), now: NOW })).claimed).toBe(0);
+  });
+
+  it('an untyped asynchronous classifier rejection still consumes a semantic review attempt', async () => {
+    admit(1);
+    const result = await runStage2CorrectionCycle({
+      workspaceDir, now: NOW, classifier: async () => { throw new Error('untyped failure'); },
+    });
+    expect(result).toMatchObject({ ok: true, stillPending: 1, abandoned: 0, resolvedNone: 0 });
+    expect(pendingPayloadFor(1).review).toMatchObject({ attempts: 1 });
+    expect(count('SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
+  });
+
   it('a service outage does not prevent settlement of a later durable verdict', async () => {
     admit(1); admit(2);
     const claimed = claimPendingCorrectionCandidates({ workspaceDir, limit: 2, now: NOW });
