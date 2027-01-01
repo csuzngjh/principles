@@ -5,7 +5,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, type RuleHostEvaluatedEventData } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
-import { buildActiveIntentPrompt, CODEX_INTENT_SAFE_UTF8_BYTES, decideSessionIntentInjection, recordSessionIntentInjected, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
+import { buildActiveIntentPrompt, decideSessionIntentInjection, recordSessionIntentInjected, matchesIntentOutputDigest, type RecordSessionIntentInjectedInput, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, isDecisionRegistrationEnabledForHost, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveAdaptiveSelectionModel, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
 import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
@@ -46,6 +46,8 @@ import {
 
 type EnvMap = Record<string, string | undefined>;
 export interface PdHookResult {
+  /** Adapter stdout handoff only. A successful pipe write is not model-consumption proof. */
+  intentWrite?: RecordSessionIntentInjectedInput;
   stdout: unknown;
   exitCode: number;
   stderr: string[];
@@ -618,8 +620,9 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       // with a UTF-8 byte ceiling so multibyte docs never trigger output_spill.
       const intentDiagnostics: string[] = [];
       let sessionStartIntentBlock: string | undefined;
+      let intentWrite: RecordSessionIntentInjectedInput | undefined;
       try {
-        const intent = buildActiveIntentPrompt(resolution.workspaceDir, { maxUtf8Bytes: CODEX_INTENT_SAFE_UTF8_BYTES });
+        const intent = buildActiveIntentPrompt(resolution.workspaceDir);
         const decision = decideSessionIntentInjection({
           workspaceDir: resolution.workspaceDir,
           hostKind: 'codex',
@@ -631,13 +634,12 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         });
         if (decision.shouldInject && intent.contentHash) {
           sessionStartIntentBlock = intent.block;
-          recordSessionIntentInjected({
+          intentWrite = {
             workspaceDir: resolution.workspaceDir,
             hostKind: 'codex',
             sessionId: event.context.sessionId,
             contentHash: intent.contentHash,
-            warn: (msg) => intentDiagnostics.push(diagnostic(msg, 'Inspect .state/intent-session-injections.json; SessionStart remains non-blocking.')),
-          });
+          };
         }
       } catch (intentErr) {
         intentDiagnostics.push(diagnostic(`session_start_intent_failed:${errorMessage(intentErr)}`, 'Inspect .principles/INTENT.<lang>.md; SessionStart remains non-blocking.'));
@@ -645,7 +647,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       const sessionStartResult = sessionStartIntentBlock !== undefined
         ? { decision: 'modify' as const, source: event.source, additionalContext: sessionStartIntentBlock }
         : { decision: 'allow' as const, source: event.source };
-      return { stdout: adapter.encodeOutput(sessionStartResult, 'session_start'), exitCode: 0, stderr: [...clearDiagnostics, ...intentDiagnostics] };
+      return { stdout: adapter.encodeOutput(sessionStartResult, 'session_start'), exitCode: 0, stderr: [...clearDiagnostics, ...intentDiagnostics], ...(intentWrite ? { intentWrite } : {}) };
     }
 
     // SPEC-CODEX-PAIN-CLOSURE-001 CR-07: the explicit Owner statement entry
@@ -1286,14 +1288,19 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
         receiptDiagnostics.push(diagnostic(`pain_receipt_fallback_failed:${errorMessage(error)}`, 'The hook decision is unaffected; identity recovery for this call did not complete and is not retried automatically — the submission stays legally unbound.'));
       }
     }
+    let intentWrite: RecordSessionIntentInjectedInput | undefined;
     if (pendingIntentEvent) {
       const output = encoded as { hookSpecificOutput?: { additionalContext?: string } };
+      if (pendingIntentEvent.intentDocHash && matchesIntentOutputDigest(output?.hookSpecificOutput?.additionalContext, pendingIntentEvent.intentDelivery?.blockDigest)) {
+        intentWrite = { workspaceDir: resolution.workspaceDir, hostKind: 'codex', sessionId: event.context.sessionId, contentHash: pendingIntentEvent.intentDocHash };
+      }
       try { baseEmitter.recordRuntimeActivationsInjected(finalizeIntentDeliveryEvent(pendingIntentEvent, output?.hookSpecificOutput?.additionalContext)); }
       catch (error) { evidenceDiagnostics.push(diagnostic('intent_delivery_record_failed', errorMessage(error))); }
     }
     const stderr = [...(result.warnings ?? []).slice(0, 16).map((warning) => diagnostic(warning, 'Inspect PD Workspace state and retry; the hook failed open.')), ...evaluationDiagnostics, ...evidenceDiagnostics, ...ingestionDiagnostics, ...explicitDiagnostics, ...adaptiveDiagnostics, ...toolSemanticsDiagnostics, ...backgroundDiagnostics, ...receiptDiagnostics];
     return {
       stdout: encoded,
+      ...(intentWrite ? { intentWrite } : {}),
       exitCode: 0,
       stderr,
       ...(reminder !== undefined && event.context.toolCallId !== undefined
@@ -1350,9 +1357,15 @@ function reportStreamFailure(error: unknown): void {
   );
 }
 
-function writeStream(stream: 'stdout' | 'stderr', line: string): boolean {
+function writeStream(stream: 'stdout' | 'stderr', line: string, intentWrite?: RecordSessionIntentInjectedInput): boolean {
   try {
-    process[stream].write(`${line}\n`);
+    if (stream === 'stdout' && intentWrite && line !== '{}') {
+      process.stdout.write(`${line}\n`, (error) => {
+        if (!error) recordSessionIntentInjected({ ...intentWrite, warn: (msg) => writeStream('stderr', diagnostic(msg, 'Inspect the session intent dedup cache.')) });
+      });
+    } else {
+      process[stream].write(`${line}\n`);
+    }
     // Tracked here rather than at each call site so no future stdout write can
     // make the entry belt believe nothing was delivered yet.
     if (stream === 'stdout') stdoutJsonDelivered = true;
@@ -1415,7 +1428,7 @@ async function main(): Promise<void> {
   for (const line of result.stderr) {
     if (!writeStream('stderr', line)) break;
   }
-  const stdoutWritten = writeStream('stdout', serializeStdout(result.stdout));
+  const stdoutWritten = writeStream('stdout', serializeStdout(result.stdout), result.intentWrite);
   if (stdoutWritten && result.policyAdvisoryDelivery !== undefined) {
     const delivery = result.policyAdvisoryDelivery;
     const confirmation = confirmPolicyAdvisoryDelivered({

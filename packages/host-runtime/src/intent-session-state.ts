@@ -29,16 +29,6 @@ import * as path from 'node:path';
 import type { GovernanceHostKind } from '@principles/core/runtime';
 import type { ActiveIntentPromptResult } from './intent-doc-reader.js';
 
-/**
- * Codex `output_spill.rs` defaults to `DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT = 2_500`,
- * computed via `approx_token_count` = `ceil(utf8Bytes / 4)` (`truncate.rs:6,94`).
- * 2,500 tokens = 10,000 UTF-8 bytes. Keeping the rendered intent block within
- * 9,000 UTF-8 bytes guarantees Chinese/multibyte intent documents never trigger
- * Codex middle-truncation spill even on older `hooks.json` without an explicit
- * `SessionStart.additionalContextLimit`.
- */
-export const CODEX_INTENT_SAFE_UTF8_BYTES = 9000;
-
 const STATE_FILE_NAME = 'intent-session-injections.json';
 const MAX_TRACKED_SESSIONS = 200;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -154,7 +144,7 @@ export function decideSessionIntentInjection(
   }
 
   const normalizedSessionId = input.sessionId.trim();
-  const state = normalizedSessionId.length > 0 ? readStateMap(input.workspaceDir, input.warn) : {};
+  const state = normalizedSessionId.length > 0 ? pruneStateMap(readStateMap(input.workspaceDir, input.warn), Date.now()) : {};
   const previous = normalizedSessionId.length > 0
     ? state[makeSessionKey(input.hostKind, normalizedSessionId)]?.contentHash
     : undefined;

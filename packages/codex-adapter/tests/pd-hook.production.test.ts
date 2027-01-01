@@ -22,7 +22,7 @@ function workspace(enabled = true): string {
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   return root;
 }
-function invoke(payload: unknown, options: { stripForwardNonce?: boolean } = {}) {
+function invoke(payload: unknown, options: { stripForwardNonce?: boolean; failStdout?: boolean } = {}) {
   // fileURLToPath instead of import.meta.dirname: dirname needs Node >=20.11
   // while ADR-0020 declares Node >=20 for the host runtime.
   const hookEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'pd-hook.js');
@@ -42,7 +42,14 @@ function invoke(payload: unknown, options: { stripForwardNonce?: boolean } = {})
   if (options.stripForwardNonce === true) delete env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE;
   env.HOME = sandboxHome;
   env.USERPROFILE = sandboxHome;
-  return spawnSync(process.execPath, [hookEntry], { input: JSON.stringify(payload), encoding: 'utf8', env });
+  const args = [hookEntry];
+  if (options.failStdout) {
+    // Fail this child's transport only; stderr and subsequent hook processes are untouched.
+    const preload = path.join(sandboxHome, 'broken-output.cjs');
+    fs.writeFileSync(preload, 'process.stdout.write = (_bytes, done) => { const err = new Error("broken hook pipe"); if (typeof done === "function") done(err); process.stdout.emit("error", err); return false; };');
+    args.unshift('--require', preload);
+  }
+  return spawnSync(process.execPath, args, { input: JSON.stringify(payload), encoding: 'utf8', env });
 }
 function realCodexConfigFingerprint(): string | null {
   const file = path.join(os.homedir(), '.codex', 'config.toml');
@@ -343,6 +350,15 @@ describe('pd-hook executable shared MVP paths', () => {
     await artifact(root, { id: 'art-prompt-phase2', kind: 'principle', principleId: 'P_CODEX_PHASE2', content: { principleId: 'P_CODEX_PHASE2', text: 'CODEX_PHASE2_DIRECTIVE' }, channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_CODEX_PHASE2' });
 
     const sessionPayload = { ...base(root), session_id: 'codex-phase2-sess', hook_event_name: 'SessionStart', source: 'startup' };
+    // Failed first handoff must not suppress the ordinary prompt fallback in this session.
+    const brokenId = 'codex-phase2-broken-pipe';
+    const lost = invoke({ ...sessionPayload, session_id: brokenId }, { failStdout: true });
+    expect(lost.status).toBe(0);
+    expect(lost.stdout).toBe('');
+    expect(lost.stderr).toContain('hook_stream_failed');
+    const retry = invoke({ ...base(root), session_id: brokenId, hook_event_name: 'UserPromptSubmit', prompt: 'recover' });
+    expect(JSON.parse(retry.stdout).hookSpecificOutput.additionalContext).toContain('Ship Phase 2 SessionStart intent injection.');
+
     const startRes = invoke(sessionPayload);
     expect(startRes.status).toBe(0);
     const startOut = JSON.parse(startRes.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };

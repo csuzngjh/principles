@@ -335,10 +335,12 @@ export function createHostIntentDocReader(options: HostIntentDocReaderOptions): 
 export { INTENT_INJECT_MAX_CHARS as INTENT_INJECT_MAX_CHARS_PER_TURN } from '@principles/core/runtime';
 const STOP_ESCALATION_EXCERPT_MAX_CHARS = 240;
 
+/** Lowest verified transport budget across the three native hosts. Apply once, before producing the shared digest. */
+export const INTENT_INJECT_MAX_UTF8_BYTES = 9000;
+
 export interface ActiveIntentPromptOptions {
   readonly lang?: IntentLang;
   readonly maxChars?: number;
-  readonly maxUtf8Bytes?: number;
 }
 
 export interface ActiveIntentPromptResult {
@@ -435,7 +437,7 @@ export function buildActiveIntentPrompt(
     rawIntentMd: readResult.doc.raw,
     lang,
     maxChars: options?.maxChars ?? INTENT_INJECT_MAX_CHARS,
-    ...(options?.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: options.maxUtf8Bytes } : {}),
+    maxUtf8Bytes: INTENT_INJECT_MAX_UTF8_BYTES,
   });
   const byteLength = Buffer.byteLength(block, 'utf8');
 

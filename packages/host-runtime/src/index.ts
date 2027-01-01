@@ -47,11 +47,7 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildActiveIntentPrompt, type ActiveIntentPromptResult } from './intent-doc-reader.js';
-import {
-  CODEX_INTENT_SAFE_UTF8_BYTES,
-  decideSessionIntentInjection,
-  recordSessionIntentInjected,
-} from './intent-session-state.js';
+import { decideSessionIntentInjection } from './intent-session-state.js';
 import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
@@ -774,10 +770,7 @@ export function createProductionHostRuntime(
       // so multibyte intent blocks are capped safely before output_spill can truncate them.
       let intent: ActiveIntentPromptResult | undefined;
       try {
-        intent = buildActiveIntentPrompt(
-          event.context.workspaceDir,
-          options.hostKind === 'codex' ? { maxUtf8Bytes: CODEX_INTENT_SAFE_UTF8_BYTES } : undefined,
-        );
+        intent = buildActiveIntentPrompt(event.context.workspaceDir);
       } catch (err) {
         emissionWarnings.push(`intent_assembly_failed:${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}`);
       }
@@ -825,15 +818,6 @@ export function createProductionHostRuntime(
         const custom = await options.beforePromptBuild(event, prompt, intent);
         if (emissionWarnings.length === 0) return custom;
         return { ...custom, warnings: [...(custom.warnings ?? []), ...emissionWarnings] };
-      }
-      if (isPersistentCliHost && shouldEmitIntentOnTurn && intent?.contentHash && options.hostKind !== undefined) {
-        recordSessionIntentInjected({
-          workspaceDir: event.context.workspaceDir,
-          hostKind: options.hostKind,
-          sessionId: event.context.sessionId,
-          contentHash: intent.contentHash,
-          warn: (msg) => emissionWarnings.push(msg),
-        });
       }
       const combinedAdditionalContext = [shouldEmitIntentOnTurn ? (intent?.block ?? '') : '', prompt.additionalContext]
         .filter((part) => part.length > 0)
