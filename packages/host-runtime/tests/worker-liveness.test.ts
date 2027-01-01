@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,8 @@ import {
   readWorkerLiveness,
   resolveWorkerCycleDriver,
   writeWorkerLiveness,
+  withWorkerCycleLiveness,
+  settleTerminatedWorkerInvocation,
 } from '../src/worker-liveness.js';
 
 const LIVENESS_FILE = 'test-worker-liveness.json';
@@ -215,5 +218,154 @@ describe('worker-liveness helpers', () => {
       lastInvocationId: null,
     });
     expect(Object.hasOwn(record ?? {}, 'lastDegradedReason')).toBe(false);
+  });
+});
+
+describe('S4-C: invocation ownership', () => {
+  it('never lets a late stage or completion, including same-ms cycles, erase a later invocation', async () => {
+    const at = new Date();
+    let resume!: () => void;
+    const oldGate = new Promise<void>((resolve) => { resume = resolve; });
+    let finishNew!: () => void;
+    const newGate = new Promise<void>((resolve) => { finishNew = resolve; });
+    const old = withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (cycle) => {
+      cycle.stage('catch_up');
+      await oldGate;
+      cycle.stage('post_processing');
+      return { mode: 'ready' };
+    });
+    const newer = withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (cycle) => {
+      cycle.stage('reconcile');
+      await newGate;
+      return { mode: 'ready' };
+    });
+    const active = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId;
+    resume();
+    await old;
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: at, mode: 'ready' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ cycleId: active, runningStage: 'reconcile' });
+    finishNew();
+    await newer;
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ cycleId: active, runningStage: null, lastCycleMode: 'ready' });
+  });
+
+  it('admits a new cycle after the wall clock moved backwards', async () => {
+    const previous = new Date();
+    const target = { workspaceDir, fileName: LIVENESS_FILE };
+    await withWorkerCycleLiveness(target, previous, async (cycle) => {
+      cycle.stage('reconcile');
+      return { mode: 'degraded', reason: 'old_error' };
+    });
+    const previousId = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId;
+    const rolledBack = new Date(previous.getTime() - 60_000);
+    await withWorkerCycleLiveness(target, rolledBack, async (cycle) => {
+      cycle.stage('paused');
+      expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId).not.toBe(previousId);
+      return { mode: 'paused' };
+    });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({
+      lastCycleStartedAt: rolledBack.toISOString(), lastCycleMode: 'paused', runningStage: 'paused',
+    });
+  });
+
+  it('an older callback delayed before its first stage cannot claim an equal-time newer cycle', async () => {
+    const target = { workspaceDir, fileName: LIVENESS_FILE };
+    const at = new Date();
+    let resumeOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => { resumeOld = resolve; });
+    let resumeCurrent!: () => void;
+    const currentGate = new Promise<void>((resolve) => { resumeCurrent = resolve; });
+    const old = withWorkerCycleLiveness(target, at, async (cycle) => {
+      await oldGate;
+      cycle.stage('catch_up');
+      return { mode: 'degraded', reason: 'old_error' };
+    });
+    const current = withWorkerCycleLiveness(target, at, async (cycle) => {
+      cycle.stage('reconcile');
+      await currentGate;
+      return { mode: 'ready' };
+    });
+    const currentId = readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.cycleId;
+    resumeOld();
+    await old;
+    const duringCurrent = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    resumeCurrent();
+    await current;
+    expect(duringCurrent).toMatchObject({ cycleId: currentId, runningStage: 'reconcile' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({
+      cycleId: currentId, runningStage: null, lastCycleMode: 'ready',
+    });
+  });
+
+  it('recovers a real first-stage lock miss and leaves a completed same-ms owner alone', async () => {
+    const at = new Date();
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, 'temporarily occupied');
+    await withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (cycle) => {
+      cycle.stage('catch_up');
+      expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
+      fs.unlinkSync(lock);
+      cycle.stage('post_processing');
+      expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('post_processing');
+      return { mode: 'ready' };
+    });
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: at, mode: 'degraded' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'ready', runningStage: null });
+  });
+
+  it('will not publish after losing the real filesystem lock before commit', () => {
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'original' });
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
+      get runningStage() {
+        fs.unlinkSync(lock);
+        fs.writeFileSync(lock, 'different owner');
+        return 'overwritten';
+      },
+    });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('original');
+    expect(fs.readFileSync(lock, 'utf8')).toBe('different owner');
+  });
+
+  it('cannot reclaim an equal-time newer completion after a missed first lock', async () => {
+    const at = new Date();
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, 'temporarily occupied');
+    await withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (old) => {
+      old.stage('reconcile');
+      fs.unlinkSync(lock);
+      await withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, at, async (current) => {
+        current.stage('catch_up');
+        return { mode: 'ready' };
+      });
+      old.stage('diagnosis_execution');
+      return { mode: 'degraded', reason: 'old_error' };
+    });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'ready', runningStage: null });
+  });
+
+  it('settles an exited child that left its fresh lock; never displaces a live owner', async () => {
+    const started = new Date().toISOString();
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleId: 'owner', runningStage: 'reconcile', lastCycleStartedAt: started, lastCycleDriver: 'service_host' });
+    const lock = path.join(workspaceDir, '.state', LIVENESS_FILE + '.state-lock');
+    const child = spawnSync(process.execPath, ['-e', "require('node:fs').writeFileSync(process.argv[1], process.pid+' 0123456789abcdef '+new Date().toISOString()+'\\n')", lock]);
+    expect(child.status).toBe(0);
+    // A different PID is not authority to take this fresh lock.
+    expect(await settleTerminatedWorkerInvocation({ workspaceDir, fileName: LIVENESS_FILE }, 'owner', { reason: 'worker_cancelled', exitedPid: process.pid })).toBe('unavailable');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)?.runningStage).toBe('reconcile');
+    expect(await settleTerminatedWorkerInvocation({ workspaceDir, fileName: LIVENESS_FILE }, 'owner', { reason: 'worker_cancelled', exitedPid: child.pid })).toBe('written');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ lastCycleMode: 'degraded', runningStage: null, lastDegradedReason: 'worker_cancelled' });
+  });
+
+  it('settles exceptions without claiming success or recording exception text', async () => {
+    await expect(withWorkerCycleLiveness({ workspaceDir, fileName: LIVENESS_FILE }, new Date(), async (cycle) => {
+      cycle.stage('diagnosis_execution');
+      throw new Error('sensitive upstream details');
+    })).rejects.toThrow('sensitive upstream details');
+    const actual = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    expect(actual).toMatchObject({ runningStage: null, stageDeadline: null, lastCycleMode: 'degraded', lastDegradedReason: 'worker_cycle_exception' });
+    expect(JSON.stringify(actual)).not.toContain('sensitive upstream details');
   });
 });

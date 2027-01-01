@@ -67,6 +67,8 @@ export interface WorkerProcessResult {
   readonly exitObserved?: boolean;
   readonly closeObserved?: boolean;
   readonly terminationConfirmed?: boolean;
+  /** OS PID retained only for owner-checked cleanup after confirmed child close. */
+  readonly exitedPid?: number;
   readonly durationMs: number;
 }
 const DEFAULT_KILL_GRACE_MS = 5_000;
@@ -228,6 +230,7 @@ export function runWorkerProcess(options: WorkerProcessOptions): Promise<WorkerP
         exitObserved: state.sawExit,
         closeObserved: state.sawClose,
         terminationConfirmed: state.sawClose,
+        ...(state.sawExit && state.sawClose && child.pid !== undefined ? { exitedPid: child.pid } : {}),
         durationMs: Date.now() - startedAt,
       });
       // Settled without 'close': release our pipe ends so a leaked

@@ -22,7 +22,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getInstallLayoutPaths, getPdCliEntry } from '@principles/install-layout';
-import { collectWorkspaceCredentialEnvNames, loadPdConfigForPlugin } from '@principles/host-runtime';
+import { collectWorkspaceCredentialEnvNames, loadPdConfigForPlugin, settleTerminatedWorkerInvocation } from '@principles/host-runtime';
 import type { InstallIdentity } from './install-identity.js';
 import type { ActiveReleaseFacts } from './status/service-run-status.js';
 import type { WorkspaceDiscoveryVerdict } from './workspace-discovery.js';
@@ -123,6 +123,7 @@ export interface AdapterCycleResult {
     readonly stderrTail?: string;
     /** Settled before the child's stdio fully drained (leaked descendant pipes). */
     readonly closePending?: boolean;
+    readonly livenessSettlementPending?: true;
     readonly environmentReport: WorkerEnvironmentReport;
   };
   /** Worker mode when the CLI result parsed ('ready' | 'paused' | 'degraded'). */
@@ -478,6 +479,18 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
       });
 
+      // Preserve the existing workspace deadline decision for the post-cycle
+      // snapshot. The liveness-only cleanup below may wait on a short lock
+      // after confirmed process termination; it cannot change that outcome.
+      const after = remainingBudgetMs() <= 0 ? undefined : readSnapshot(workspaceDir, { busyTimeoutMs: remainingBudgetMs() });
+      const postSnapshotBudgetExhausted = remainingBudgetMs() <= 0;
+
+      let livenessSettlementPending = false;
+      if (proc.terminationConfirmed === true && (proc.timedOut || proc.cancelled || proc.termSignal != null || proc.exitCode !== 0)) {
+        const reason = proc.timedOut ? 'worker_timeout' : proc.cancelled ? 'worker_cancelled' : 'worker_abnormal_exit';
+        livenessSettlementPending = await settleTerminatedWorkerInvocation({ workspaceDir, fileName: config.livenessFileName }, input.invocationId, { reason, exitedPid: proc.exitedPid }) === 'unavailable';
+      }
+
       const worker: AdapterCycleResult['worker'] = {
         cliEntry: entry.entry,
         cliEntrySource: entry.source,
@@ -488,6 +501,7 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
         stdoutTruncated: proc.stdoutTruncated,
         ...(proc.stderrTail.length > 0 ? { stderrTail: boundedTail(proc.stderrTail) } : {}),
         ...(proc.closePending === true ? { closePending: true } : {}),
+        ...(livenessSettlementPending ? { livenessSettlementPending: true } : {}),
         environmentReport,
       };
 
@@ -499,11 +513,10 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
       // bounds lock contention; an uninterruptible OS-level I/O stall can
       // still overrun, so the post-read deadline check is the second line
       // of defence. ──
-      if (remainingBudgetMs() <= 0) {
+      if (after === undefined) {
         return finish('timeout', { reason: 'workspace_timeout_budget_exhausted', nextAction: budgetExhaustedNextAction, worker });
       }
-      const after = readSnapshot(workspaceDir, { busyTimeoutMs: remainingBudgetMs() });
-      if (remainingBudgetMs() <= 0) {
+      if (postSnapshotBudgetExhausted) {
         // Still a timeout — but when the read DID succeed and shows a
         // persisted task-state change, that measured evidence rides the
         // record. Dropping it loses the change forever: the next run's
