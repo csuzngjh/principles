@@ -16,6 +16,7 @@
 import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { writeRecordAtomically } from './atomic-file.js';
+import type { PostInstallGuidance } from '../install-summary.js';
 
 export const TRANSACTION_STATES = [
   'planned',
@@ -76,6 +77,16 @@ export interface JournalTransition {
   readonly releaseMetadataDigestSource?: ReleaseMetadataDigestSource;
   readonly generation: number;
   readonly detail?: string;
+  /**
+   * PRI-1376: the per-host post-update manual steps the installer derived at
+   * confirm time, carried VERBATIM so the Console update page can tell a
+   * novice user exactly which host needs which manual step (Codex hook
+   * re-trust, WorkBuddy plugin reload, OpenClaw nothing). Present ONLY on
+   * `confirmed` transitions that produced host guidance and ONLY on journals
+   * written after PRI-1376 — absence is the legacy shape and stays valid
+   * (the Console then renders no post-update panel, never a fabricated one).
+   */
+  readonly postInstall?: PostInstallGuidance;
 }
 
 export interface ActiveRecord {
@@ -106,6 +117,45 @@ const ACTIVATION_OR_LATER = new Set<TransactionState>(['activated', 'host_verifi
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const POST_INSTALL_HOST_STATES = new Set(['installed', 'pending_first_start', 'manual_action_required', 'failed']);
+
+/** Strict structural validation of the optional `postInstall` journal field (rc-2/rc-4). */
+function validateJournalPostInstall(value: unknown, lineNumber: number): void {
+  const fail = (why: string): TransactionJournalError =>
+    new TransactionJournalError('journal_field_invalid', `Journal line ${lineNumber}: postInstall ${why}.`);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw fail('must be an object when present');
+  }
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.hosts)) {
+    throw fail('must carry a hosts array when present');
+  }
+  for (const host of record.hosts) {
+    if (typeof host !== 'object' || host === null || Array.isArray(host)) {
+      throw fail('hosts elements must be objects');
+    }
+    const entry = host as Record<string, unknown>;
+    if (typeof entry.hostId !== 'string' || entry.hostId.length === 0) {
+      throw fail('hosts elements must carry a non-empty hostId');
+    }
+    if (typeof entry.state !== 'string' || !POST_INSTALL_HOST_STATES.has(entry.state)) {
+      throw fail(`hosts elements must carry a known state for "${entry.hostId ?? '?'}"`);
+    }
+    if (typeof entry.restartRequired !== 'boolean') {
+      throw fail(`hosts elements must carry a boolean restartRequired for "${entry.hostId ?? '?'}"`);
+    }
+    if (entry.restartHint !== null && typeof entry.restartHint !== 'string') {
+      throw fail(`hosts elements must carry a string or null restartHint for "${entry.hostId ?? '?'}"`);
+    }
+    if (entry.nextAction !== undefined && typeof entry.nextAction !== 'string') {
+      throw fail(`hosts elements must carry a string nextAction when present for "${entry.hostId ?? '?'}"`);
+    }
+    if (entry.reason !== undefined && typeof entry.reason !== 'string') {
+      throw fail(`hosts elements must carry a string reason when present for "${entry.hostId ?? '?'}"`);
+    }
+  }
 }
 
 function parseTransition(line: string, lineNumber: number): JournalTransition {
@@ -168,6 +218,14 @@ function parseTransition(line: string, lineNumber: number): JournalTransition {
       `Journal line ${lineNumber}: preUpdateProductVersion must be a non-empty string when present.`,
     );
   }
+  // PRI-1376: postInstall guidance rides on the confirmed transition. Strict
+  // when present (rc-2/rc-3/rc-4): every host element is validated, so a
+  // half-written or tampered payload fails loud instead of rendering guidance
+  // the installer never produced.
+  const { postInstall } = parsed;
+  if (postInstall !== undefined) {
+    validateJournalPostInstall(postInstall, lineNumber);
+  }
   return {
     at: parsed.at as string,
     from: fromValue as TransactionState | null,
@@ -181,6 +239,7 @@ function parseTransition(line: string, lineNumber: number): JournalTransition {
     ...(digestSource !== undefined ? { releaseMetadataDigestSource: digestSource as ReleaseMetadataDigestSource } : {}),
     generation: parsed.generation as number,
     detail: typeof parsed.detail === 'string' ? parsed.detail : undefined,
+    ...(postInstall !== undefined ? { postInstall: postInstall as PostInstallGuidance } : {}),
   };
 }
 

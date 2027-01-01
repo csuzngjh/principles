@@ -6,6 +6,7 @@ import { t } from '../i18n.js';
 import { getPdDir } from '../mvp-config.js';
 import { parseEmbeddedProductIdentity, ProductIdentityError } from '../update/product-identity.js';
 import { appendJournalTransition, type ReleaseMetadataDigestSource, type TransactionState } from '../update/transaction-journal.js';
+import type { PostInstallGuidance } from '../install-summary.js';
 
 /** Observability record for one installer transaction (ADR-0024 D-2). */
 export interface InstallJournalRecord {
@@ -202,13 +203,20 @@ export function beginInstallerJournal(pluginDir: string, preResolvedIdentity?: I
  * Append one transition durably (append + fsync) BEFORE the side effect it
  * describes. Throws on failure — the caller decides Tier-1 (refuse before
  * mutation) vs Tier-2 (degrade and continue).
+ *
+ * PRI-1376: the `confirmed` transition may additionally carry the per-host
+ * post-update guidance (`postInstall`) so the Console update page can tell the
+ * Owner which host needs which manual step — the journal is the transport
+ * between the installer process (the only holder of the host results) and the
+ * Console's transaction reader.
  */
-// eslint-disable-next-line @typescript-eslint/max-params -- (from, to, detail) mirrors the JournalTransition shape it appends
+// eslint-disable-next-line @typescript-eslint/max-params -- (from, to, detail, postInstall) mirrors the JournalTransition shape it appends
 export function journalInstallerTransition(
   journal: InstallerJournal,
   from: TransactionState | null,
   to: TransactionState,
   detail: string,
+  postInstall?: PostInstallGuidance,
 ): void {
   appendJournalTransition(journal.journalPath, {
     at: new Date().toISOString(),
@@ -228,21 +236,26 @@ export function journalInstallerTransition(
     // generation chain forward (activeRecord.generation + 1).
     generation: journal.generation,
     detail,
+    // PRI-1376: present ONLY when this install produced host guidance — the
+    // field's absence is the visible "no per-host steps" marker (rc-9), never
+    // an empty placeholder.
+    ...(postInstall !== undefined ? { postInstall } : {}),
   });
   journal.lastState = to;
 }
 
 /** Tier-2 wrapper: on append failure, degrade (mark + warn) instead of throwing. */
-// eslint-disable-next-line @typescript-eslint/max-params -- (from, to, detail) mirrors the JournalTransition shape it appends
+// eslint-disable-next-line @typescript-eslint/max-params -- (from, to, detail, postInstall) mirrors the JournalTransition shape it appends
 export function journalInstallerTransitionDegrading(
   journal: InstallerJournal,
   from: TransactionState | null,
   to: TransactionState,
   detail: string,
+  postInstall?: PostInstallGuidance,
 ): void {
   if (journal.degraded) return;
   try {
-    journalInstallerTransition(journal, from, to, detail);
+    journalInstallerTransition(journal, from, to, detail, postInstall);
   } catch (error) {
     journal.degraded = true;
     logger.error(

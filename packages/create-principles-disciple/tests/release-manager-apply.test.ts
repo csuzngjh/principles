@@ -427,6 +427,68 @@ describe('ReleaseManager.apply — orchestration through installer + journal (PR
     expect(outcome.gatewayNotice).toBeUndefined();
   });
 
+  it('PRI-1376: the applied outcome carries the post-install guidance built from the installer host results', async () => {
+    const payloadRoot = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-payload-')));
+    const artifact = buildReleaseAssetPayload(payloadRoot);
+    const fixture = await createShadowFixture({
+      candidateAsset: { platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
+      artifact: () => artifact,
+    });
+    const manager = new ReleaseManager({ pdHome: fixture.pdHome, metadataBaseUrl: fixture.repository.baseUrl });
+    adoptCallerAsOpenClawWorkspace(fixture);
+
+    // The installer committed and its Codex host installed: the outcome must
+    // tell the next consumer (and the journal reader) that the Codex host now
+    // needs its manual step — restartRequired per the host's restart semantics.
+    installMock.mockImplementation(async (options, _payloadDir, _mode, journal) => {
+      confirmThroughInstaller(journal);
+      return fakeInstallResult(options.workspaceDir, {
+        hostResults: [{
+          success: true,
+          hostId: 'codex',
+          configAction: 'updated',
+          nextAction: 'trust the PD hooks in Codex Desktop settings',
+        }],
+      });
+    });
+
+    const outcome: ApplyOutcome = await manager.apply({ workspaceDir: fixture.pdHome });
+    expect(outcome.kind).toBe('applied');
+    if (outcome.kind !== 'applied') return;
+    expect(outcome.postInstall).toBeDefined();
+    const codex = outcome.postInstall?.hosts.find((host) => host.hostId === 'codex');
+    expect(codex).toBeDefined();
+    expect(codex).toMatchObject({ state: 'installed', restartRequired: true });
+    // The identical guidance is journaled on the confirmed transition — the
+    // transport the Console's transaction reader consumes.
+    const transitions = readTransactionJournal(outcome.journalPath);
+    // The mocked install() did not journal postInstall (only the real
+    // installer does, covered by transaction-journal-post-install.test.ts);
+    // the outcome carries the guidance independently.
+    expect(transitions[transitions.length - 1]!.to).toBe('confirmed');
+  });
+
+  it('PRI-1376: a run without host results keeps postInstall absent on the applied outcome', async () => {
+    const payloadRoot = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-payload-')));
+    const artifact = buildReleaseAssetPayload(payloadRoot);
+    const fixture = await createShadowFixture({
+      candidateAsset: { platform: process.platform, arch: process.arch, nodeAbi: process.versions.modules },
+      artifact: () => artifact,
+    });
+    const manager = new ReleaseManager({ pdHome: fixture.pdHome, metadataBaseUrl: fixture.repository.baseUrl });
+    adoptCallerAsOpenClawWorkspace(fixture);
+
+    installMock.mockImplementation(async (options, _payloadDir, _mode, journal) => {
+      confirmThroughInstaller(journal);
+      return fakeInstallResult(options.workspaceDir);
+    });
+
+    const outcome: ApplyOutcome = await manager.apply({ workspaceDir: fixture.pdHome });
+    expect(outcome.kind).toBe('applied');
+    if (outcome.kind !== 'applied') return;
+    expect(outcome.postInstall).toBeUndefined();
+  });
+
   it('installer failure after restore: journal ends rolled_back (terminal), apply refuses success', async () => {
     const payloadRoot = trackTempDir(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-apply-payload-')));
     const artifact = buildReleaseAssetPayload(payloadRoot);

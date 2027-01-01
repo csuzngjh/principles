@@ -555,9 +555,27 @@ function buildHostAuthorization(workspaceDir: string, hostKind: PrincipleUsageHo
   }
 }
 
+/**
+ * PRI-1376: the Codex hooks-trust verdict as the ONE CLI authority
+ * (`pd health --host codex`, executed by CodexGovernanceHealthModel) reports
+ * it. The read model never re-derives trust from Codex's own config — it only
+ * consumes this verdict. Absent (undefined) = the authority was not collected
+ * (CLI failed / not run): no hooks breakpoint is then fabricated.
+ */
+export interface CodexHooksTrustReading {
+  readonly detectable: boolean;
+  readonly trusted?: boolean;
+}
+
+export interface PrincipleUsageExternalInput {
+  /** The Codex host's hooks-trust verdict; omitted when not collected. */
+  readonly codexHooksTrust?: CodexHooksTrustReading;
+}
+
 export function computePrincipleUsage(
   workspaceDir: string,
   now: Date = new Date(),
+  input: PrincipleUsageExternalInput = {},
 ): PrincipleUsageView {
   const generatedAt = now.toISOString();
   const sinceIso = new Date(now.getTime() - PRINCIPLE_USAGE_WINDOW_DAYS * MS_PER_DAY).toISOString();
@@ -761,6 +779,33 @@ export function computePrincipleUsage(
         state: 'not_collected',
         reasonCode: 'internal_delivery_evidence_gap',
         nextActionCode: 'track_PRI_1371_followup',
+      });
+    }
+
+    // PRI-1376: Codex hook-trust breakpoints, only from the CLI authority's
+    // verdict (never re-derived here). `trusted === false` means the installed
+    // plugin content no longer matches what Codex last trusted (e.g. after an
+    // update) — data collection is broken until the user re-trusts the hooks.
+    // `trusted === true` with BOTH hook-fed observation sources readable and
+    // zero Codex rows means trust is fine but nothing is arriving.
+    const { codexHooksTrust } = input;
+    if (host === 'codex' && codexHooksTrust?.trusted === false) {
+      breakpoints.push({
+        id: 'codex:hooks_not_trusted',
+        hostKind: 'codex',
+        state: 'observed',
+        reasonCode: 'hooks_not_trusted',
+        nextActionCode: 'trust_codex_hooks',
+      });
+    }
+    if (host === 'codex' && codexHooksTrust?.trusted === true
+      && checkpoints.state === 'not_found' && injections.state === 'not_found') {
+      breakpoints.push({
+        id: 'codex:hooks_not_arriving',
+        hostKind: 'codex',
+        state: 'not_found',
+        reasonCode: 'hooks_not_arriving',
+        nextActionCode: 'verify_codex_sessions',
       });
     }
 

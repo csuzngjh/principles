@@ -744,7 +744,9 @@
         "checkpoint_not_wired": "Checkpoint ingestion is not wired for this host",
         "confirmation_failures": "Abandoned confirmations recorded",
         "observation_identity_unproven": "Observation opportunities have unproven identity",
-        "internal_delivery_evidence_gap": "Internal sessions have injection records but no delivery evidence"
+        "internal_delivery_evidence_gap": "Internal sessions have injection records but no delivery evidence",
+        "hooks_not_trusted": "Codex hooks are not trusted: open Codex Desktop → Settings → Hooks → Principles Disciple and turn all 5 switches on (trust)",
+        "hooks_not_arriving": "Codex hooks are trusted but no Codex observations arrived in the last 7 days: start a Codex session; if sessions ran, re-check /hooks trust"
       },
       "reason": "Reason code",
       "nextAction": "Next action",
@@ -3077,6 +3079,14 @@
       "retry": "Retry",
       "applyFullUpdate": "Full Update",
       "fullUpdateSuccess": "Full update completed.",
+      "postInstall": {
+        "title": "What to do next",
+        "host": {
+          "codex": "Codex: open Codex Desktop → Settings → Hooks → Principles Disciple and turn all 5 switches on (trust) so data collection keeps working.",
+          "workbuddy": "WorkBuddy: start a new session, or run /reload-plugins to load the plugin.",
+          "openclaw": "OpenClaw: nothing to do — the installer restarted the OpenClaw gateway automatically."
+        }
+      },
       "confirmFullUpdateTitle": "Confirm Update",
       "confirmFullUpdateDesc": "Downloads and updates all PD packages (plugin, console, core, CLI). It usually takes a few minutes, mostly depending on your network. The update runs in the background, so you can keep using the console or leave this page; your custom files (AGENTS.md etc.) are not affected. The console switches to the new version on its own when the update finishes.",
       "fullUpdateRestartPrompt": "The update finished, but the console is still running the previous version. Restart it to load the new version: choose \"Restart console service\" in the PD Companion tray menu, or press Ctrl+C in the terminal and run pd console open again.",

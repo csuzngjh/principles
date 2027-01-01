@@ -59,6 +59,63 @@ interface JournalFact {
   readonly productVersion: string | null;
   readonly transitions: readonly { at: string; from: string | null; to: string; detail?: string }[];
   readonly reason?: string;
+  /**
+   * PRI-1376: the per-host post-update manual steps the installer journaled on
+   * the `confirmed` transition. Present ONLY when the journal carries it and
+   * only on a confirmed transaction — an older journal simply has no field and
+   * the update page renders no post-update panel.
+   */
+  readonly postInstall?: UpdatePostInstallGuidance;
+}
+
+/**
+ * PRI-1376: the guidance shape the Console update page consumes — the journal
+ * may carry more (verify commands, CLI path); this surface forwards only what
+ * the page renders (§19: does the caller actually need to know this?).
+ */
+interface UpdatePostInstallGuidance {
+  readonly hosts: readonly {
+    readonly hostId: string;
+    readonly state: string;
+    readonly restartRequired: boolean;
+    readonly restartHint: string | null;
+    readonly nextAction?: string;
+  }[];
+}
+
+/**
+ * rc-1/rc-2: the journal (and a newer/older deployed seam) is untrusted input.
+ * Validate structurally before the value reaches the update page; anything
+ * malformed is "not said" — the page then renders no panel, never a wrong one.
+ */
+function parseJournalPostInstall(value: unknown): UpdatePostInstallGuidance | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const hostsValue: unknown = (value as Record<string, unknown>).hosts;
+  if (!Array.isArray(hostsValue)) return undefined;
+  const hosts: {
+    hostId: string;
+    state: string;
+    restartRequired: boolean;
+    restartHint: string | null;
+    nextAction?: string;
+  }[] = [];
+  for (const host of hostsValue) {
+    if (typeof host !== 'object' || host === null || Array.isArray(host)) return undefined;
+    const entry = host as Record<string, unknown>;
+    if (typeof entry.hostId !== 'string' || entry.hostId.length === 0) return undefined;
+    if (typeof entry.state !== 'string' || entry.state.length === 0) return undefined;
+    if (typeof entry.restartRequired !== 'boolean') return undefined;
+    if (entry.restartHint !== null && typeof entry.restartHint !== 'string') return undefined;
+    if (entry.nextAction !== undefined && typeof entry.nextAction !== 'string') return undefined;
+    hosts.push({
+      hostId: entry.hostId,
+      state: entry.state,
+      restartRequired: entry.restartRequired,
+      restartHint: entry.restartHint ?? null,
+      ...(typeof entry.nextAction === 'string' ? { nextAction: entry.nextAction } : {}),
+    });
+  }
+  return hosts.length > 0 ? { hosts } : undefined;
 }
 
 type JournalRead = ReturnType<JournalModule['readTransactionJournalForRecovery']>;
@@ -71,6 +128,14 @@ function factFromTransitions(
   const {transitions} = read;
   const last = transitions[transitions.length - 1];
   const [first] = transitions;
+  // PRI-1376: the guidance rides on the CONFIRMED transition only — the fact
+  // is read from the journal's own last line, never derived elsewhere (P4).
+  // The deployed seam may predate the field (ERR-207: components are replaced
+  // one at a time), so the value is read structurally: an older seam yields
+  // undefined, which is the honest "no guidance recorded" reading.
+  const postInstall = last !== undefined && last.to === 'confirmed'
+    ? parseJournalPostInstall((last as unknown as Record<string, unknown>).postInstall)
+    : undefined;
   return {
     transactionId,
     exists: true,
@@ -86,6 +151,7 @@ function factFromTransitions(
       to: transition.to,
       ...(typeof transition.detail === 'string' ? { detail: transition.detail } : {}),
     })),
+    ...(postInstall !== undefined ? { postInstall } : {}),
   };
 }
 

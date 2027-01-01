@@ -392,4 +392,81 @@ describe('computePrincipleUsage (PRI-1371)', () => {
     });
     expect(view.hosts.codex.sections.selfReports.value).toBeNull();
   });
+
+  // ── PRI-1376: Codex hook-trust breakpoints ────────────────────────────────
+
+  it('PRI-1376: trusted=false adds the hooks_not_trusted breakpoint on the codex card only', () => {
+    const workspaceDir = createWorkspace();
+
+    const view = computePrincipleUsage(workspaceDir, NOW, { codexHooksTrust: { detectable: true, trusted: false } });
+    const codexReasons = view.hosts.codex.breakpoints.map((b) => b.reasonCode);
+    expect(codexReasons).toContain('hooks_not_trusted');
+    expect(view.hosts.codex.breakpoints.find((b) => b.reasonCode === 'hooks_not_trusted')).toMatchObject({
+      hostKind: 'codex',
+      nextActionCode: 'trust_codex_hooks',
+    });
+    // The other hosts never carry a Codex-only breakpoint.
+    expect(view.hosts.openclaw.breakpoints.map((b) => b.reasonCode)).not.toContain('hooks_not_trusted');
+    expect(view.hosts.workbuddy.breakpoints.map((b) => b.reasonCode)).not.toContain('hooks_not_trusted');
+  });
+
+  it('PRI-1376: no hooksTrust input contributes no hooks breakpoint (never fabricated)', () => {
+    const workspaceDir = createWorkspace();
+
+    for (const input of [undefined, {}, { codexHooksTrust: undefined }, { codexHooksTrust: { detectable: false } }]) {
+      const view = computePrincipleUsage(workspaceDir, NOW, input);
+      expect(view.hosts.codex.breakpoints.map((b) => b.reasonCode)).not.toContain('hooks_not_trusted');
+      expect(view.hosts.codex.breakpoints.map((b) => b.reasonCode)).not.toContain('hooks_not_arriving');
+    }
+  });
+
+  it('PRI-1376: trusted=true with both hook-fed sources readable but zero codex rows adds hooks_not_arriving', () => {
+    const workspaceDir = createWorkspace();
+    // Trajectory db readable, checkpoints table present, no codex rows → codex checkpoints not_found.
+    const traj = createTrajectoryDb(workspaceDir);
+    traj.close();
+    // Event log present and readable, no codex injection events → codex injections not_found.
+    const logsDir = path.join(workspaceDir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(path.join(logsDir, 'events_2026-12-22.jsonl'), `${JSON.stringify({ type: 'fixture_padding', data: 'x' })}\n`, 'utf8');
+
+    const view = computePrincipleUsage(workspaceDir, NOW, { codexHooksTrust: { detectable: true, trusted: true } });
+    expect(view.hosts.codex.sections.checkpoints.state).toBe('not_found');
+    expect(view.hosts.codex.sections.injections.state).toBe('not_found');
+    const codexReasons = view.hosts.codex.breakpoints.map((b) => b.reasonCode);
+    expect(codexReasons).toContain('hooks_not_arriving');
+    expect(view.hosts.codex.breakpoints.find((b) => b.reasonCode === 'hooks_not_arriving')).toMatchObject({
+      hostKind: 'codex',
+      nextActionCode: 'verify_codex_sessions',
+    });
+    expect(codexReasons).not.toContain('hooks_not_trusted');
+  });
+
+  it('PRI-1376: trusted=true with observations arriving adds no hooks breakpoint', () => {
+    const workspaceDir = createWorkspace();
+    const traj = createTrajectoryDb(workspaceDir);
+    try {
+      traj.prepare(`INSERT INTO governance_transcript_checkpoints (host_kind, rollout_identity, updated_at) VALUES ('codex', 'rollout-1', ?)`).run(RECENT);
+    } finally {
+      traj.close();
+    }
+
+    const view = computePrincipleUsage(workspaceDir, NOW, { codexHooksTrust: { detectable: true, trusted: true } });
+    expect(view.hosts.codex.sections.checkpoints.state).toBe('observed');
+    const codexReasons = view.hosts.codex.breakpoints.map((b) => b.reasonCode);
+    expect(codexReasons).not.toContain('hooks_not_arriving');
+    expect(codexReasons).not.toContain('hooks_not_trusted');
+  });
+
+  it('PRI-1376: trusted=true but a source unreadable contributes no hooks_not_arriving (unprovable stays unclaimed)', () => {
+    const workspaceDir = createWorkspace();
+    // No trajectory db at all → codex checkpoints 'absent', not not_found.
+    const logsDir = path.join(workspaceDir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(path.join(logsDir, 'events_2026-12-22.jsonl'), `${JSON.stringify({ type: 'fixture_padding', data: 'x' })}\n`, 'utf8');
+
+    const view = computePrincipleUsage(workspaceDir, NOW, { codexHooksTrust: { detectable: true, trusted: true } });
+    expect(view.hosts.codex.sections.checkpoints.state).toBe('absent');
+    expect(view.hosts.codex.breakpoints.map((b) => b.reasonCode)).not.toContain('hooks_not_arriving');
+  });
 });

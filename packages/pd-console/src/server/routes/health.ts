@@ -42,7 +42,7 @@ function getModel(workspaceDir: string): HealthCheckModel {
 const CODEX_WORKSPACE_CACHE_TTL_MS = MODEL_CACHE_TTL_MS;
 const codexModels = new Map<string, { model: CodexGovernanceHealthModel; cachedAt: number }>();
 /** Either the CLI authority's report (ok) or the explicit unknown block (collection failure). */
-type CodexHealthResult = CodexGovernanceHealth | CodexGovernanceHealthResult;const codexCache = new Map<string, { result: CodexHealthResult; cachedAt: number }>();
+export type CodexHealthResult = CodexGovernanceHealth | CodexGovernanceHealthResult;const codexCache = new Map<string, { result: CodexHealthResult; cachedAt: number }>();
 
 function getCodexModel(workspaceDir: string): CodexGovernanceHealthModel {
   const cached = codexModels.get(workspaceDir);
@@ -52,6 +52,36 @@ function getCodexModel(workspaceDir: string): CodexGovernanceHealthModel {
   const model = new CodexGovernanceHealthModel(workspaceDir);
   codexModels.set(workspaceDir, { model, cachedAt: Date.now() });
   return model;
+}
+
+/**
+ * PRI-1376: the cached codexGovernance collection, shared by the health route
+ * and the principle-usage route (P4: ONE authority execution per TTL window —
+ * the second consumer must not spawn a second CLI subprocess for the same
+ * fact). Cache-first; a collection failure is the explicit unknown block
+ * (rc-9), never a fabricated healthy report.
+ */
+export async function collectCodexGovernanceCached(workspaceDir: string): Promise<CodexHealthResult> {
+  const cached = codexCache.get(workspaceDir);
+  if (cached !== undefined && Date.now() - cached.cachedAt < CODEX_WORKSPACE_CACHE_TTL_MS) {
+    return cached.result;
+  }
+  try {
+    const collected = await getCodexModel(workspaceDir).collect();
+    const result: CodexHealthResult = collected.status === 'ok' ? collected.health : collected;
+    codexCache.set(workspaceDir, { result, cachedAt: Date.now() });
+    return result;
+  } catch (error) {
+    const message = errorMessage(error).slice(0, 200);
+    return {
+      status: 'unknown',
+      ready: false,
+      readyBlockers: [`health_collection_failed: ${message}`],
+      reason: 'health_collection_failed',
+      nextAction: 'Run `pd health --host codex --workspace <dir>` manually to see the structured reason.',
+      productClaim: 'degraded',
+    };
+  }
 }
 
 // PRI-1171 ticket ⑦: unified three-host ingestion health — SAME authority
@@ -175,21 +205,7 @@ export async function handleHealthRoute(
     if (cached !== undefined && Date.now() - cached.cachedAt < CODEX_WORKSPACE_CACHE_TTL_MS) {
       codexGovernance = cached.result;
     } else {
-      try {
-        const collected = await getCodexModel(options.workspaceDir).collect();
-        codexGovernance = collected.status === 'ok' ? collected.health : collected;
-        codexCache.set(options.workspaceDir, { result: codexGovernance, cachedAt: Date.now() });
-      } catch (error) {
-        const message = errorMessage(error).slice(0, 200);
-        codexGovernance = {
-          status: 'unknown',
-          ready: false,
-          readyBlockers: [`health_collection_failed: ${message}`],
-          reason: 'health_collection_failed',
-          nextAction: 'Run `pd health --host codex --workspace <dir>` manually to see the structured reason.',
-          productClaim: 'degraded',
-        };
-      }
+      codexGovernance = await collectCodexGovernanceCached(options.workspaceDir);
     }
     sendSuccess(res, {
       ...health,
