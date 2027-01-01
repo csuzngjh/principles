@@ -494,6 +494,14 @@
       "viewActivationAction": "查看生效情况与回滚入口 →"
     },
     "ingestionStatus": {
+      "idleAudit": {
+        "title": "空闲复盘 · 近 7 天",
+        "judgments": "有证据的有效判卷 {{effective}} · 记录结果 {{recorded}}（含失败）",
+        "calls": "日额度占用 {{budget}} · 已观察启动 {{starts}} · 已观察传输请求 {{wire}} · 请求次数不明 {{unknown}}",
+        "unconfirmed": "结束状态未确认 {{count}}，不会自动重发同一观察",
+        "last": "最近一次有效判卷",
+        "unavailable": "暂无可确认的空闲复盘数据，请刷新或查看 pd health。"
+      },
       "datasetTitle": "PD Lab · 本工作区的前向观察",
       "datasetPause": "暂停新增观察",
       "datasetResume": "恢复新增观察",

@@ -73,6 +73,9 @@ const { fixture } = vi.hoisted(() => {
       snapshot: {
         generatedAt: '2026-11-12T00:00:00.000Z',
         workspace: '/synthetic/workspace',
+        idleAudit:{readStatus:'ok',recordedOutcomes:32,effectiveJudgmentSessions:0,lastEffectiveJudgmentAt:null,budgetReservations:21,
+          observedAdapterStarts:0,observedTransportAttempts:0,unknownAdapterSessions:32,unknownTransportSessions:32,completionUnconfirmed:1,legacyUnclassified:32,
+          reasons:{llm_failed:15,timeout:6,no_finding:11}},
         ingestion: {
           codex: monitored,
           workbuddy: monitored,
@@ -118,6 +121,12 @@ import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/Ingesti
 afterEach(cleanup);
 
 describe('IngestionStatusPage — degraded facts reach the rendered card', () => {
+  it('renders actual evidence-backed idle judgments separately from recorded outcomes and shows unknown request counts',async()=>{
+    render(createElement(MemoryRouter,null,createElement(IngestionStatusPage)));
+    expect(await screen.findByText('Evidence-backed judgments 0 · recorded outcomes 32 (includes failures)')).toBeTruthy();
+    expect(screen.getByText(/requests unknown for 32/)).toBeTruthy();
+    expect(screen.getByText(/Completion unconfirmed: 1/)).toBeTruthy();
+  });
   it('renders UNKNOWN flag diagnostics, undetectable lag, the clean-checkpoint watermark and report freshness', async () => {
     const { container } = render(
       createElement(MemoryRouter, null, createElement(IngestionStatusPage)),

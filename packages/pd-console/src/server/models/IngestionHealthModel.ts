@@ -32,6 +32,9 @@ import { errorMessage } from '../utils/response.js';
 const execFileAsync = promisify(execFile);
 
 /** The per-host row shape mirrors health-ingestion.ts structurally (review surface, not a projection). */
+import type {IdleAuditExecutionSummary} from '@principles/host-runtime';
+import {isIdleAuditExecutionSummary} from '../../shared/idle-audit-health-contract.js';
+
 export interface IngestionHostRow {
   status: 'monitored' | 'not_wired';
   [field: string]: unknown;
@@ -42,6 +45,7 @@ export interface IngestionHealthSnapshot {
   status: 'ok';
   generatedAt: string;
   workspace: string;
+  idleAudit?:IdleAuditExecutionSummary;
   ingestion: {
     codex: IngestionHostRow;
     workbuddy: IngestionHostRow;
@@ -195,10 +199,12 @@ function parseIngestionReport(text: string): IngestionHealthSnapshot | undefined
   const openclaw = Reflect.get(section, 'openclaw');
   // isHostRow is a type predicate — the validated values flow through with no cast.
   if (!isHostRow(codex) || !isHostRow(workbuddy) || !isHostRow(openclaw)) return undefined;
+  const audit=Reflect.get(parsed,'idleAudit');
   return {
     status: 'ok',
     generatedAt,
     workspace,
+    ...(isIdleAuditExecutionSummary(audit)?{idleAudit:audit}:{}),
     ingestion: { codex, workbuddy, openclaw },
   };
 }
