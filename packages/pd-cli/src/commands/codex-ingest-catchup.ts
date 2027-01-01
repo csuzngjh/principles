@@ -28,6 +28,15 @@ interface CodexIngestCatchUpOptions {
   maxRollouts?: number;
 }
 
+/** PRI-1377: an unresolved lineage conflict and the exact kept row it holds on. */
+export interface CodexIngestCatchUpConflict {
+  rolloutIdentity: string;
+  recordId: number | null;
+  logicalKey: string;
+  ordinal: number | null;
+  recordByteStart: number | null;
+}
+
 export interface CodexIngestCatchUpReport {
   generatedAt: string;
   host: 'codex';
@@ -40,6 +49,10 @@ export interface CodexIngestCatchUpReport {
   unexaminedRollouts: string[];
   moreLiveRoots?: true;
   degradations: string[];
+  /** Present only when at least one processed rollout holds an unresolved conflict. */
+  conflicts?: CodexIngestCatchUpConflict[];
+  /** Present only when Codex archived at least one rollout this pass; nothing more can or will be read from them. */
+  archivedRollouts?: string[];
 }
 
 function buildReport(generatedAt: string, workspace: string, result: CodexCatchUpResult): CodexIngestCatchUpReport {
@@ -59,6 +72,19 @@ function buildReport(generatedAt: string, workspace: string, result: CodexCatchU
   }
   const failures = summarizeCodexCatchUpFailures(result);
   const [first] = failures;
+  const conflicts: CodexIngestCatchUpConflict[] = [];
+  for (const row of result.rollouts) {
+    const { outcome } = row;
+    if (outcome.status !== 'degraded' || outcome.conflict === undefined) continue;
+    conflicts.push({
+      rolloutIdentity: row.rolloutIdentity,
+      recordId: outcome.conflict.existingRecordId,
+      logicalKey: outcome.conflict.logicalKey,
+      ordinal: outcome.conflict.ordinal,
+      recordByteStart: outcome.conflict.recordByteStart,
+    });
+  }
+  const archived = result.archivedRollouts ?? [];
   return {
     generatedAt,
     host: 'codex',
@@ -69,6 +95,8 @@ function buildReport(generatedAt: string, workspace: string, result: CodexCatchU
     unexaminedRollouts: [...result.unexaminedRollouts],
     ...(result.moreLiveRoots ? {moreLiveRoots:true} : {}),
     degradations: failures.map(failure => failure.reason),
+    ...(conflicts.length > 0 ? { conflicts } : {}),
+    ...(archived.length > 0 ? { archivedRollouts: [...archived] } : {}),
     ...(first ? {reason: `catch_up:${first.reason}`,nextAction:first.nextAction} : {}),
   };
 }
@@ -99,6 +127,12 @@ export async function handleCodexIngestCatchUp(options: CodexIngestCatchUpOption
   ];
   for (const degradation of report.degradations) {
     lines.push(`  degradation: ${degradation}`);
+  }
+  for (const conflict of report.conflicts ?? []) {
+    lines.push(`  conflict: ${conflict.rolloutIdentity} keeps record ${conflict.recordId ?? '?'} (transcript record ${conflict.ordinal ?? '?'} at byte ${conflict.recordByteStart ?? '?'})`);
+  }
+  if (report.archivedRollouts !== undefined) {
+    lines.push(`  archived by Codex: ${report.archivedRollouts.length} (closed by the host; nothing more to read)`);
   }
   if (report.reason !== undefined) lines.push(`  reason: ${report.reason}`);
   if (report.nextAction !== undefined) lines.push(`  next action: ${report.nextAction}`);

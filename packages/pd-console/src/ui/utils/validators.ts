@@ -171,6 +171,8 @@ export type {
   UpdateTransactionProgress,
   UpdateHandoverOwner,
   UpdateTransactionData,
+  UpdatePostInstallGuidanceData,
+  UpdatePostInstallHostGuidanceData,
 } from './validators/update.js';
 
 // approvals.ts — principle approval records, approve blocks, strategic conflicts, approval groups

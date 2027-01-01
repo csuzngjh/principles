@@ -42,7 +42,7 @@ import {
   type TargetCatalogManager,
 } from './console-targets.js';
 import { handleApprovalsRoute, disposeApprovalsModels } from './routes/approvals.js';
-import { handleHealthRoute, handleIngestionHealthRoute, disposeHealthModels } from './routes/health.js';
+import { handleHealthRoute, handleIngestionHealthRoute, disposeHealthModels, collectCodexGovernanceCached } from './routes/health.js';
 import { handlePrinciplesRoute, handleCorePrinciplesRoute, disposePrinciplesModels } from './routes/principles.js';
 import { handleLifecycleRoute, disposeLifecycleModels } from './routes/lifecycle.js';
 import { handleExaminerRoute } from './routes/examiner.js';
@@ -879,11 +879,18 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         return;
       }
 
-      // PRI-1371 (Pain B2): per-host principle usage + collection breakpoints
+      // PRI-1371 (Pain B2): per-host principle usage + collection breakpoints.
+      // PRI-1376: the route also reads the codex hooks-trust verdict through
+      // the SAME cached CLI-authority collector the health route uses, so its
+      // budget must cover the model's 30s subprocess timeout on a cold cache
+      // (same reasoning as /api/health/ingestion below).
       if (routePath === '/api/ingestion/principle-usage') {
         asyncHandler(
-          () => Promise.resolve(handlePrincipleUsageRoute(req, res, { workspaceDir: workspaceDir })),
-          REQUEST_TIMEOUT_MS,
+          () => handlePrincipleUsageRoute(req, res, {
+            workspaceDir: workspaceDir,
+            collectCodexGovernance: collectCodexGovernanceCached,
+          }),
+          45_000,
         )(req, res);
         return;
       }

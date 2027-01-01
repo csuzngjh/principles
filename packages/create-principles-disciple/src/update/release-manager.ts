@@ -42,6 +42,7 @@ import {
 import { downloadReleaseAsset, extractAndVerifyReleaseAsset, ApplyPayloadError } from './apply-payload.js';
 import { createTransactionProgressReporter } from './transaction-progress.js';
 import { compareProductVersions, parseProductVersion, type ReleaseChannelName } from './product-identity.js';
+import { buildPostInstallGuidance, type PostInstallGuidance } from '../install-summary.js';
 import { installManifestHostsForPersist, parseInstallManifest } from '@principles/install-layout';
 import type { InstallerJournal } from '../installer.js';
 import type { Language } from '../i18n.js';
@@ -137,6 +138,16 @@ export type ApplyOutcome =
      * gateway restart failed. Undefined on a healthy restart; the Console
      * is served verbatim on the update response (PRI-726 contract). */
     readonly gatewayNotice?: string;
+    /**
+     * PRI-1376: per-host post-update manual steps derived from the installer's
+     * own host results with the ONE post-install guidance builder, so a novice
+     * user is told, per host, exactly which manual step keeps data collection
+     * working (Codex hook re-trust, WorkBuddy plugin reload, OpenClaw nothing).
+     * Present ONLY when the run produced host guidance; the same guidance is
+     * journaled on the confirmed transition, which is the transport the
+     * Console's transaction reader consumes.
+     */
+    readonly postInstall?: PostInstallGuidance;
   }
   | {
     readonly kind: 'no_update';
@@ -701,6 +712,17 @@ export class ReleaseManager {
       // PRI-924: the transaction is closed as a success — the acquired release
       // asset has been deployed, so staging is garbage, not recovery material.
       recycleStaging(this.paths, transactionId, journal);
+      // PRI-1376: derive the per-host post-update guidance from the installer's
+      // own host facts with the SAME builder the CLI --json contract uses —
+      // no re-derivation of host semantics here. Present ONLY when the run
+      // produced host guidance (e.g. a Service-Host-only update carries none).
+      const postInstall = buildPostInstallGuidance({
+        hostResults: installResult.hostResults,
+        manualActions: installResult.manualActions,
+        gatewayNotice: installResult.gatewayNotice,
+        components: installResult.components,
+        operatorWorkspaceDir: updateWorkspaceDir,
+      });
       return {
         kind: 'applied',
         productVersion: releaseMetadata.productVersion,
@@ -710,6 +732,7 @@ export class ReleaseManager {
         // authority on the gateway restart outcome (rc-9); this layer must
         // not re-derive, parse, or drop it.
         gatewayNotice: installResult.gatewayNotice,
+        ...(postInstall.hosts.length > 0 ? { postInstall } : {}),
       };
     } catch (error) {
       ensureTerminalFailed(

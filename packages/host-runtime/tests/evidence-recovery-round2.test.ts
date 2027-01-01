@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -282,6 +283,40 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
       expect(ownerAfter.processing.state).toBe('waiting_for_evidence');
     } finally {
       await handle.close();
+    }
+  });
+
+  it('does not reopen a missing principle until the ledger resolves it and fingerprints the whole diagnostic parent row', async () => {
+    const workspaceDir = mkTmp('pd-r2-wfe-eligibility-');
+    const h = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
+    try {
+      const db = h.stateManager.connection.getDb();
+      const now = '2027-01-01T00:00:00.000Z';
+      const insertTask = db.prepare(`INSERT INTO tasks (task_id, task_kind, status, input_ref, attempt_count, max_attempts, diagnostic_json, created_at, updated_at) VALUES (?, ?, 'succeeded', ?, 0, 3, ?, ?, ?)`);
+      insertTask.run('parent', 'diagnostician', 'pain', null, now, now);
+      insertTask.run('child', 'diag_router', 'parent', JSON.stringify({ evidence: ['child-only-evidence'] }), now, now);
+      db.prepare(`INSERT INTO runs (run_id, task_id, runtime_kind, attempt_number, started_at, ended_at, execution_status, created_at, updated_at) VALUES ('run', 'child', 'pi-ai', 1, ?, ?, 'succeeded', ?, ?)`).run(now, now, now, now);
+      db.prepare(`INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES ('art','run','child','diagnosis','{}',?)`).run(now);
+      const parentFingerprint = createHash('sha256').update(JSON.stringify({ sourceTaskStatus: 'succeeded', evidencePayload: null, resolvedPrincipleId: null, resolvedPrincipleEligible: false })).digest('hex');
+      const insertCandidate = db.prepare(`INSERT INTO principle_candidates (candidate_id,artifact_id,task_id,source_run_id,title,description,source_recommendation_json,idempotency_key,recommendation_kind,status,admission_json,created_at) VALUES (?, 'art','child','run','pending','d','{}',?,'prompt','pending',?,?)`);
+      for (const [id, blockedReason] of [['needs-evidence', 'needs_evidence:claim_evidence_insufficient'], ['needs-principle', 'prompt_target_principle_missing']]) {
+        insertCandidate.run(id,id,JSON.stringify({ schemaVersion:1,evaluations:[],processing:{state:'waiting_for_evidence',attempts:0,blockedReason,lastObservedEvidenceFingerprint:parentFingerprint} }),now);
+      }
+      const state = (id: string) => JSON.parse((db.prepare('SELECT admission_json FROM principle_candidates WHERE candidate_id = ?').get(id) as {admission_json:string}).admission_json).processing;
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir,h).reopened).toBe(0);
+      db.prepare('UPDATE tasks SET diagnostic_json=? WHERE task_id=?').run(JSON.stringify({ evidence: ['new-parent-evidence'] }), 'parent');
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir,h).reopened).toBe(1);
+      expect(state('needs-evidence').state).toBe('not_started');
+      expect(state('needs-principle').blockedReason).toBe('prompt_target_principle_missing');
+      expect(state('needs-principle').state).toBe('waiting_for_evidence');
+      expect(state('needs-principle').lastObservedEvidenceFingerprint).not.toBe(parentFingerprint);
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir,h).reopened).toBe(0);
+      writeLedgerWithPrinciple(workspaceDir,'33333333-3333-4333-8333-333333333333','needs-principle');
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir,h).reopened).toBe(1);
+      expect(state('needs-principle').state).toBe('not_started');
+      expect(reconcileWaitingForEvidenceCandidates(workspaceDir,h).reopened).toBe(0);
+    } finally {
+      await h.close();
     }
   });
 

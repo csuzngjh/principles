@@ -9,6 +9,7 @@ import {
   listGovernanceConversationTextsForHostTurn,
   listGovernanceObservations,
   promoteGovernanceEvidence,
+  quarantineGovernanceObservation,
   readGovernanceCheckpoint,
   listGovernanceCheckpoints,
   listGovernanceUncheckpointedSessions,
@@ -148,7 +149,14 @@ describe('live + transcript convergence (SPEC §10 source precedence)', () => {
     const replay = observation({...key,visibleText,transcriptRecordKey:'codex|rollout-uuid-1|8'});
     expect(ingest({observations:[replay]})).toMatchObject({ok:true,enriched:1});
     expect(ingest({observations:[replay]})).toMatchObject({ok:true});
-    expect(ingest({observations:[{...replay,visibleText:'fix the  login bug\n'}]})).toMatchObject({ok:false});
+    // Same turn, other words (not framing), written minutes later: an ADDITIONAL
+    // message of the turn is stored beside it; the converged row is left as committed.
+    expect(ingest({observations:[{...replay,visibleText:'fix the  login bug\n',transcriptRecordKey:'codex|rollout-uuid-1|9',recordOrdinal:9,observedAt:'2026-08-29T12:03:00.000Z',nativeUserMessageTime:'2026-08-29T12:03:00.000Z'}]})).toMatchObject({ok:true,inserted:1});
+    const rows=listGovernanceObservations({workspaceDir});
+    expect(rows.ok&&rows.observations.map(row=>[row.logicalKey,row.visibleText])).toEqual([
+      [key.logicalObservationKey,'fix the login bug'],
+      [`${key.logicalObservationKey}|9`,expect.stringContaining('login bug')],
+    ]);
   });
 
   it('a live user observation is enriched, not duplicated, by the transcript replay', () => {
@@ -216,7 +224,7 @@ describe('live + transcript convergence (SPEC §10 source precedence)', () => {
     expect(conflict.ok).toBe(true);
     const conflicted = ingest({
       observations: [
-        observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'DIFFERENT words', transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 120 }),
+        observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'DIFFERENT words', transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 120, recordOrdinal: 8 }),
         observation({ kind: 'user_turn', hostTurnId: 't3', logicalObservationKey: 'codex|rollout-uuid-1|t3|user', visibleText: 'after conflict' }),
       ],
       checkpoint: { hostKind: 'codex', rolloutIdentity: 'rollout-uuid-1', byteOffset: 900, lastOrdinal: 12, cliVersion: '0.150.1', rootSessionId: 'root-session-1', incompleteTail: false },
@@ -224,6 +232,11 @@ describe('live + transcript convergence (SPEC §10 source precedence)', () => {
     expect(conflicted.ok).toBe(false);
     expect(conflicted.reason).toBe('logical_key_content_conflict');
     expect(conflicted.checkpointCommitted).toBe(false);
+    // PRI-1377: the result names the exact row to quarantine and where the
+    // transcript is held — no database diffing by hand.
+    expect(conflicted.conflict).toEqual({ logicalKey: 'codex|rollout-uuid-1|t1|user', existingRecordId: 1, ordinal: 8, recordByteStart: 120 });
+    expect(conflicted.nextAction).toContain('transcript record 8 of rollout rollout-uuid-1');
+    expect(conflicted.nextAction).toContain('--rollout rollout-uuid-1 --record 1');
     const listed = listGovernanceObservations({ workspaceDir });
     if (listed.ok) {
       const conflictedRow = listed.observations.find((row) => row.logicalKey === 'codex|rollout-uuid-1|t1|user');
@@ -233,6 +246,105 @@ describe('live + transcript convergence (SPEC §10 source precedence)', () => {
     }
     const checkpoint = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: 'rollout-uuid-1' });
     expect(checkpoint && 'byteOffset' in checkpoint ? checkpoint.byteOffset : null).toBe(500);
+  });
+
+  // ── PRI-1377: several user messages inside ONE Codex turn ─────────────────
+  // Codex Desktop keeps the turn id for every message the user sends while the
+  // turn is still running, so `…|<turn>|user` cannot be the only user row of a
+  // turn. Treating the second message as a lineage conflict held the checkpoint
+  // forever and replayed the same window every worker cycle.
+  const turnKey = { kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user' } as const;
+  const checkpointAt = (byteOffset: number, lastOrdinal: number) => ({ hostKind: 'codex', rolloutIdentity: 'rollout-uuid-1', byteOffset, lastOrdinal, rootSessionId: 'root-session-1', incompleteTail: false });
+
+  it('Codex: a follow-up sent while the turn is still running becomes an additional message of the turn — never a conflict', () => {
+    const first = { ...turnKey, visibleText: 'start the migration', transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 800, recordOrdinal: 8, observedAt: '2026-08-29T11:00:00.000Z', nativeUserMessageTime: '2026-08-29T11:00:00.000Z' };
+    expect(ingest({ observations: [observation(first)], checkpoint: checkpointAt(900, 8) })).toMatchObject({ ok: true, inserted: 1 });
+
+    // The user sends a second message before the turn ends; the rollout
+    // carries it on both transcript channels.
+    const followUp = { ...turnKey, visibleText: 'and also update the docs', observedAt: '2026-08-29T11:03:00.000Z', nativeUserMessageTime: '2026-08-29T11:03:00.000Z' };
+    const records = [
+      observation({ ...followUp, transcriptRecordKey: 'codex|rollout-uuid-1|21', recordByteStart: 2000, recordOrdinal: 21 }),
+      observation({ ...followUp, transcriptRecordKey: 'codex|rollout-uuid-1|22', recordByteStart: 2100, recordOrdinal: 22 }),
+    ];
+    const grown = ingest({ observations: records, checkpoint: checkpointAt(3000, 30) });
+    expect(grown).toMatchObject({ ok: true, inserted: 1, duplicates: 1, checkpointCommitted: true });
+    expect(grown.warnings).toEqual(['user_turn_additional_message:21']);
+
+    // A replay of the same window (concurrent writer, or a checkpoint not yet
+    // seen) adds nothing and reports nothing new.
+    const replay = ingest({ observations: [observation(first), ...records], checkpoint: checkpointAt(3000, 30) });
+    expect(replay).toMatchObject({ ok: true, inserted: 0, enriched: 0, duplicates: 3 });
+    expect(replay.warnings).toEqual([]);
+
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.logicalKey, row.visibleText, row.completeness])).toEqual([
+      ['codex|rollout-uuid-1|t1|user', 'start the migration', 'complete'],
+      ['codex|rollout-uuid-1|t1|user|21', 'and also update the docs', 'complete'],
+    ]);
+    const evidence = listGovernanceConversationTextsForHostTurn({ workspaceDir, hostKind: 'codex', rolloutIdentity: 'rollout-uuid-1', hostTurnId: 't1' });
+    expect(evidence.ok && evidence.rows.map((row) => row.visibleText)).toEqual(['start the migration', 'and also update the docs']);
+  });
+
+  it("Codex: when only the turn's LATER message reached the live hook, the earlier transcript message is stored separately and the live row still converges", () => {
+    // The hook missed the first message and saw the second one at 11:03.
+    expect(ingest({ observations: [observation({ ...turnKey, visibleText: 'and also update the docs', source: 'live_hook', observedAt: '2026-08-29T11:03:00.400Z' })] })).toMatchObject({ ok: true, inserted: 1 });
+    const earlier = observation({ ...turnKey, visibleText: 'start the migration', transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 800, recordOrdinal: 8, observedAt: '2026-08-29T11:00:00.000Z', nativeUserMessageTime: '2026-08-29T11:00:00.000Z' });
+    expect(ingest({ observations: [earlier] })).toMatchObject({ ok: true, inserted: 1 });
+    // The live row's own record arrives: same words, native framing.
+    const own = observation({ ...turnKey, visibleText: 'and also update the docs\n', transcriptRecordKey: 'codex|rollout-uuid-1|22', recordByteStart: 2100, recordOrdinal: 22, observedAt: '2026-08-29T11:03:00.565Z', nativeUserMessageTime: '2026-08-29T11:03:00.565Z' });
+    expect(ingest({ observations: [own] })).toMatchObject({ ok: true, enriched: 1 });
+
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.logicalKey, row.visibleText, row.sourceOrder, row.completeness])).toEqual([
+      ['codex|rollout-uuid-1|t1|user', 'and also update the docs', 2100, 'complete'],
+      ['codex|rollout-uuid-1|t1|user|8', 'start the migration', 800, 'complete'],
+    ]);
+  });
+
+  it('Codex: a live row seen within moments of a transcript record that says something else is ONE message with two bodies — still a lineage conflict', () => {
+    expect(ingest({ observations: [observation({ ...turnKey, visibleText: 'the words the live hook saw', source: 'live_hook', observedAt: '2026-08-29T11:03:00.400Z' })] })).toMatchObject({ ok: true, inserted: 1 });
+    const conflicted = ingest({ observations: [observation({ ...turnKey, visibleText: 'DIFFERENT words from the transcript', transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 800, recordOrdinal: 8, observedAt: '2026-08-29T11:03:00.565Z', nativeUserMessageTime: '2026-08-29T11:03:00.565Z' })] });
+    expect(conflicted).toMatchObject({ ok: false, reason: 'logical_key_content_conflict' });
+    expect(conflicted.conflict).toMatchObject({ existingRecordId: 1, ordinal: 8, recordByteStart: 800 });
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.logicalKey, row.completeness])).toEqual([['codex|rollout-uuid-1|t1|user', 'partial']]);
+  });
+
+  it('a quarantined row stays quarantined: a replay never completes it again nor re-stamps its source', () => {
+    expect(ingest({ observations: [observation({ ...turnKey, visibleText: 'the words the live hook saw', source: 'live_hook', observedAt: '2026-08-29T11:03:00.400Z' })] })).toMatchObject({ ok: true, inserted: 1 });
+    expect(ingest({ observations: [observation({ ...turnKey, visibleText: 'DIFFERENT words', transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 800, recordOrdinal: 8, observedAt: '2026-08-29T11:03:00.565Z', nativeUserMessageTime: '2026-08-29T11:03:00.565Z' })] })).toMatchObject({ ok: false });
+    expect(quarantineGovernanceObservation({ workspaceDir, hostKind: 'codex', rolloutIdentity: 'rollout-uuid-1', recordId: 1, reason: 'permanently invalid test row', operator: 'test', confirm: true })).toMatchObject({ ok: true, dryRun: false });
+    // The audit decision is terminal: the message's own record arriving later
+    // cannot make the row look complete or turn it into a transcript row.
+    expect(ingest({ observations: [observation({ ...turnKey, visibleText: 'the words the live hook saw', transcriptRecordKey: 'codex|rollout-uuid-1|9', recordByteStart: 900, recordOrdinal: 9 })] })).toMatchObject({ ok: true, inserted: 0 });
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.retentionClass, row.completeness, row.source, row.visibleText])).toEqual([['quarantined', 'partial', 'live_hook', null]]);
+  });
+
+  it('Codex: the SAME transcript record replayed with other words is a changed record — a lineage conflict, not a second message', () => {
+    const record = { ...turnKey, transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 800, recordOrdinal: 8, observedAt: '2026-08-29T11:00:00.000Z', nativeUserMessageTime: '2026-08-29T11:00:00.000Z' };
+    expect(ingest({ observations: [observation({ ...record, visibleText: 'first committed content' })] })).toMatchObject({ ok: true, inserted: 1 });
+    expect(ingest({ observations: [observation({ ...record, visibleText: 'divergent content for the same logical key' })] })).toMatchObject({ ok: false, reason: 'logical_key_content_conflict' });
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.logicalKey, row.completeness])).toEqual([['codex|rollout-uuid-1|t1|user', 'partial']]);
+  });
+
+  it('Codex: two transcript records written within moments of each other but with different words describe ONE message — a lineage conflict', () => {
+    const first = { ...turnKey, transcriptRecordKey: 'codex|rollout-uuid-1|8', recordByteStart: 800, recordOrdinal: 8, observedAt: '2026-08-29T11:00:00.393Z', nativeUserMessageTime: '2026-08-29T11:00:00.393Z' };
+    expect(ingest({ observations: [observation({ ...first, visibleText: 'the message' })] })).toMatchObject({ ok: true, inserted: 1 });
+    const otherChannel = observation({ ...first, visibleText: 'the message, differently', transcriptRecordKey: 'codex|rollout-uuid-1|9', recordByteStart: 900, recordOrdinal: 9, observedAt: '2026-08-29T11:00:00.432Z', nativeUserMessageTime: '2026-08-29T11:00:00.432Z' });
+    expect(ingest({ observations: [otherChannel] })).toMatchObject({ ok: false, reason: 'logical_key_content_conflict' });
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.logicalKey, row.completeness])).toEqual([['codex|rollout-uuid-1|t1|user', 'partial']]);
+  });
+
+  it('other hosts keep the lineage-conflict verdict when two transcript records claim one user-turn key', () => {
+    const key = { kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'wb|session-1|t1|user', hostKind: 'workbuddy' as const };
+    expect(ingest({ observations: [observation({ ...key, visibleText: 'first', transcriptRecordKey: 'wb|session-1|8', recordByteStart: 800, recordOrdinal: 8 })] })).toMatchObject({ ok: true, inserted: 1 });
+    expect(ingest({ observations: [observation({ ...key, visibleText: 'second', transcriptRecordKey: 'wb|session-1|9', recordByteStart: 900, recordOrdinal: 9 })] })).toMatchObject({ ok: false, reason: 'logical_key_content_conflict' });
+    const listed = listGovernanceObservations({ workspaceDir });
+    expect(listed.ok && listed.observations.map((row) => [row.logicalKey, row.completeness])).toEqual([['wb|session-1|t1|user', 'partial']]);
   });
 });
 

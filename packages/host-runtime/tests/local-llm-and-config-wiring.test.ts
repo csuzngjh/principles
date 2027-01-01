@@ -368,7 +368,7 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     });
     await wb.dispatch(makeEvent('wb-1', '给紫色主题起一个新名字'));
     expect(wbObserved[0]?.activationIds).toEqual([]);
-    expect(wbObserved[0]?.tieredSelection?.scorerBackend).toBe('local_lexical');
+    expect(wbObserved[0]?.tieredSelection?.scorerBackend).toBe('local_symbolic');
     await wb.dispatch(makeEvent('wb-2', principles[0]!.text));
     expect(wbObserved[1]?.activationIds).toContain(principles[0]!.activationId);
 

@@ -49,7 +49,6 @@ import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from 
 import { buildActiveIntentPrompt, INTENT_INJECT_MAX_CHARS_PER_TURN, type ActiveIntentPromptResult } from './intent-doc-reader.js';
 import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
 import { INTENT_INJECT_MAX_CHARS, getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
-import { isShortContinuation } from './session-async-principle-selection.js';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
@@ -604,9 +603,6 @@ export function createProductionHostRuntime(
       const configSessionSelection = resolveSessionSelectionFromConfig(
         event.context.workspaceDir,
         loadedPromptConfig.effective.config,
-        options.hostKind === 'workbuddy' && !options.adaptivePriorityProvider && !options.adaptiveGapProvider
-          && typeof event.context.promptContent === 'string'
-          && !isShortContinuation(event.context.promptContent),
       );
       const preliminarySessionSelection = options.sessionSelection ?? configSessionSelection;
       const isExplicitLocalScorerBackend =
@@ -657,6 +653,7 @@ export function createProductionHostRuntime(
       }
       const prompt = await buildActivePrinciplePromptContext({
         workspaceDir: event.context.workspaceDir,
+        ...(options.hostKind !== undefined ? { hostKind: options.hostKind } : {}),
         ...(roundKey !== undefined ? { roundKey } : {}),
         ...(options.adaptiveGapProvider ? {
           async selectNativeGap(candidates, gapOptions) {

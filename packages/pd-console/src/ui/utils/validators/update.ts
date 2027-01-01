@@ -324,6 +324,48 @@ export interface UpdateTransactionProgress {
  */
 export type UpdateHandoverOwner = 'console' | 'companion' | 'manual';
 
+/**
+ * PRI-1376: one host's post-update manual step, as journaled by the installer
+ * on the confirmed transition and surfaced by the transaction endpoint.
+ */
+export interface UpdatePostInstallHostGuidanceData {
+  hostId: string;
+  /** Installer state vocabulary ('installed' | 'pending_first_start' | 'manual_action_required' | 'failed'); echoed verbatim. */
+  state: string;
+  restartRequired: boolean;
+  /** Installer hint (English prose); the page renders its own localized per-host instruction instead. */
+  restartHint: string | null;
+  nextAction?: string;
+}
+
+export interface UpdatePostInstallGuidanceData {
+  hosts: UpdatePostInstallHostGuidanceData[];
+}
+
+/** rc-1/rc-2/rc-4: validate one host entry element-by-element; any malformed
+ * element invalidates the whole guidance — the page then renders no panel
+ * rather than a half-fabricated one. */
+function validatePostInstallGuidance(v: unknown): UpdatePostInstallGuidanceData | null {
+  if (!isObject(v) || !Object.hasOwn(v, 'hosts') || !Array.isArray(v.hosts)) return null;
+  const hosts: UpdatePostInstallHostGuidanceData[] = [];
+  for (const host of v.hosts) {
+    if (!isObject(host)) return null;
+    if (!Object.hasOwn(host, 'hostId') || !isString(host.hostId) || host.hostId.length === 0) return null;
+    if (!Object.hasOwn(host, 'state') || !isString(host.state) || host.state.length === 0) return null;
+    if (!Object.hasOwn(host, 'restartRequired') || typeof host.restartRequired !== 'boolean') return null;
+    if (host.restartHint !== null && !isString(host.restartHint)) return null;
+    if (Object.hasOwn(host, 'nextAction') && !isString(host.nextAction)) return null;
+    hosts.push({
+      hostId: host.hostId,
+      state: host.state,
+      restartRequired: host.restartRequired,
+      restartHint: host.restartHint ?? null,
+      ...(isString(host.nextAction) ? { nextAction: host.nextAction } : {}),
+    });
+  }
+  return hosts.length > 0 ? { hosts } : null;
+}
+
 function isUpdateHandoverOwner(value: unknown): value is UpdateHandoverOwner {
   return value === 'console' || value === 'companion' || value === 'manual';
 }
@@ -348,6 +390,12 @@ export interface UpdateTransactionData {
   handover?: UpdateHandoverOwner;
   /** Null when nothing is known (an older executor, or a finished transaction). */
   progress?: UpdateTransactionProgress | null;
+  /**
+   * PRI-1376: the per-host post-update manual steps, present ONLY on a
+   * confirmed transaction whose journal carried them (older journals and older
+   * servers simply omit the field — the page then renders no panel).
+   */
+  postInstall?: UpdatePostInstallGuidanceData;
 }
 
 function validateUpdateTransactionProgress(v: unknown): UpdateTransactionProgress | null {
@@ -370,6 +418,11 @@ export function validateUpdateTransaction(v: unknown): UpdateTransactionData | n
   if (!isObject(v)) return null;
   if (!Object.hasOwn(v, 'transactionId') || !isString(v.transactionId)) return null;
   if (!Object.hasOwn(v, 'exists') || typeof v.exists !== 'boolean') return null;
+  // PRI-1376: validated separately — a malformed guidance is "not said"
+  // (no panel), never a half-parsed one.
+  const postInstall = Object.hasOwn(v, 'postInstall') && v.postInstall !== undefined && v.postInstall !== null
+    ? validatePostInstallGuidance(v.postInstall)
+    : null;
   const result: UpdateTransactionData = {
     transactionId: v.transactionId,
     exists: v.exists,
@@ -385,6 +438,7 @@ export function validateUpdateTransaction(v: unknown): UpdateTransactionData | n
     handover: isUpdateHandoverOwner(v.handover) ? v.handover : undefined,
     progress: Object.hasOwn(v, 'progress') && v.progress !== null ? validateUpdateTransactionProgress(v.progress) : null,
   };
+  if (postInstall !== null) result.postInstall = postInstall;
   return result;
 }
 

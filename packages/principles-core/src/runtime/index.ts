@@ -580,6 +580,7 @@ export {
   parseAdmissionDocument,
   pendingOwnerDecision,
   appliedOwnerDecision,
+  computeCandidateEvidenceFingerprint,
   fingerprintMaterial as fingerprintAdmissionMaterial,
   fingerprintStatement,
 } from './store/candidate/admission-document.js';

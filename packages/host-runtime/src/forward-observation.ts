@@ -392,10 +392,10 @@ export function tryCloseObservationOpportunityWhenAuthorized(args: {
         };
       }
       const matchedRows = database.prepare(`
-        SELECT opportunity_id, native_tool_call_id
+        SELECT opportunity_id
         FROM observation_opportunities
         WHERE host_kind = ? AND host_session_id = ? AND turn_id = ? AND identity_status = 'complete'
-      `).all(args.hostKind, args.sessionId, turnId) as { opportunity_id: string; native_tool_call_id: string | null }[];
+      `).all(args.hostKind, args.sessionId, turnId) as { opportunity_id: string }[];
 
       if (matchedRows.length === 0) {
         return {
@@ -415,73 +415,15 @@ export function tryCloseObservationOpportunityWhenAuthorized(args: {
           ? 'openclaw_stop_candidate'
           : 'workbuddy_stop_exact';
 
-      const isApprovedWorkbuddyCloseRule = (): boolean => {
-        if (
-          args.hostKind !== 'workbuddy'
-          || typeof args.closeRuleId !== 'string'
-          || args.closeRuleId.trim().length === 0
-          || (writeGrant.mode !== 'real_pilot' && writeGrant.mode !== 'synthetic_fixture')
-        ) {
-          return false;
-        }
-        try {
-          const authPath = join(args.workspaceDir, '.state', 'forward-observation-authorization.json');
-          if (!fs.existsSync(authPath)) return false;
-          const parsed: unknown = JSON.parse(fs.readFileSync(authPath, 'utf8'));
-          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-          const closeRules = Reflect.get(parsed, 'closeRules');
-          if (!Array.isArray(closeRules)) return false;
-          return closeRules.some((rule: unknown) => {
-            if (rule === null || typeof rule !== 'object' || Array.isArray(rule)) return false;
-            const ruleId = Reflect.get(rule, 'ruleId');
-            const kinds = Reflect.get(rule, 'closeEvidenceKinds');
-            const settlement = Reflect.get(rule, 'painSettlement');
-            return ruleId === args.closeRuleId
-              && Array.isArray(kinds)
-              && kinds.includes(closeEvidenceKind)
-              && settlement === 'close_boundary';
-          });
-        } catch {
-          return false;
-        }
-      };
-
-      if (isApprovedWorkbuddyCloseRule()) {
-        const at = new Date().toISOString();
-        const sameSessionPainExists = database
-          .prepare('SELECT 1 AS ok FROM pain_events WHERE host_kind = ? AND session_id = ? LIMIT 1')
-          .get('workbuddy', args.sessionId) !== undefined;
-        database.prepare(`
-          UPDATE observation_opportunities SET
-            close_state = 'CLOSED',
-            close_evidence_kind = ?,
-            close_reason = ?,
-            closed_at = COALESCE(closed_at, ?),
-            behavior_classification = CASE
-              WHEN pain_state = 'none_observed' AND ? = 0 AND behavior_classification IN ('UNEVALUATED', 'NO_PAIN_SIGNAL') THEN 'NO_PAIN_SIGNAL'
-              ELSE behavior_classification END,
-            updated_at = ?
-          WHERE host_kind = 'workbuddy'
-            AND host_session_id = ?
-            AND turn_id = ?
-            AND identity_status = 'complete'
-            AND pain_state != 'ambiguous'
-            AND close_state != 'CLOSED'
-        `).run(
-          closeEvidenceKind,
-          `approved_close_rule:${args.closeRuleId}`,
-          at,
-          sameSessionPainExists ? 1 : 0,
-          at,
-          args.sessionId,
-          turnId,
-        );
-      }
       markTurnCloseObserved(database, {
         hostKind: args.hostKind,
         sessionId: args.sessionId,
         turnId,
         closeEvidenceKind,
+        ...(args.hostKind === 'workbuddy' && writeGrant.generationDigest !== undefined ? {
+          settlement: { workspaceDir: args.workspaceDir, authorizationGeneration: writeGrant.generationDigest,
+            ...(args.closeRuleId === undefined ? {} : { closeRuleId: args.closeRuleId }) },
+        } : {}),
       });
 
       // Read back actual persisted close_state to verify outcome honestly.

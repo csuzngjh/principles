@@ -351,7 +351,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1991,
+      "count": 1992,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1939,6 +1939,7 @@
         "computeBehaviorExamplePackDigest",
         "computeBehaviorFacts",
         "computeBridgeDecision",
+        "computeCandidateEvidenceFingerprint",
         "computeConsumerDecision",
         "computeEffectiveFlags",
         "computeEffectivePdConfig",

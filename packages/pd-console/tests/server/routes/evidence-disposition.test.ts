@@ -220,6 +220,23 @@ describe('Console /api/governance/evidence-disposition & reuse-queue operation l
     expect(createOut.json.data?.status).toBe('created');
     expect(typeof createOut.json.data?.principleId).toBe('string');
 
+    // A stale defer click cannot rewrite an already consumed candidate.
+    const snapshot = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+    const before = snapshot.stateManager.connection.getDb().prepare('SELECT status, admission_json FROM principle_candidates WHERE candidate_id = ?').get('c-reuse-1');
+    await snapshot.close();
+    expect(before).toMatchObject({ status: 'consumed' });
+    const staleDefer = createMockRes();
+    await handleEvidenceDispositionRoute(
+      createMockReq('POST', '/api/governance/evidence-disposition/reuse-queue/c-reuse-1/decide', { action:'defer' }),
+      staleDefer.res,
+      { workspaceDir, subPath: '/reuse-queue/c-reuse-1/decide', ownerIdentity: { ownerId: 'owner-1', credentialId: 'cred-1' } },
+    );
+    expect(staleDefer.read().statusCode).toBe(409);
+    const verify = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+    try {
+      expect(verify.stateManager.connection.getDb().prepare('SELECT status, admission_json FROM principle_candidates WHERE candidate_id = ?').get('c-reuse-1')).toEqual(before);
+    } finally { await verify.close(); }
+
     // 6. Queue is now empty after both items were resolved!
     const afterRes = createMockRes();
     await handleEvidenceDispositionRoute(

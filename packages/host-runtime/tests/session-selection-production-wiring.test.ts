@@ -19,12 +19,15 @@ import {
   SessionPrincipleSelectionCoordinator,
   buildActivePrinciplePromptContext,
   createProductionHostRuntime,
+  createAdaptivePriorityProvider,
   packSharedDirectives,
   readPromptActivationCandidates,
   resetLexicalContinuationTracker,
   type ActivePrinciplePromptResult,
   type AdaptiveSelectionModel,
 } from '../src/index.js';
+
+import { resolveSessionSelectionFromConfig } from '../src/session-selection-config.js';
 
 const TEST_API_KEY_ENV = 'PD_TEST_PHASE3_DECISIONS_KEY';
 const TEST_MODEL: AdaptiveSelectionModel = {
@@ -133,6 +136,143 @@ afterEach(() => {
 });
 
 describe('createProductionHostRuntime session-level async Decisions wiring (Phase 3)', () => {
+  it.each(['openclaw', 'codex', 'workbuddy'] as const)('does not run a second gap selector when %s uses an explicit session scorer', async (hostKind) => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, Array.from({length: 8}, (_, i) => ({statement: defaultStatement(i), approved: true})));
+    const config = getDefaultPdConfig();
+    const flag = `host.${hostKind}.adaptive_activation` as const;
+    config.features[flag] = { enabled: true, category: 'quiet', source: 'owner' };
+    config.adaptiveActivation = { ...TEST_MODEL, replaceableActivationIds: ['act-2', 'act-3', 'act-4', 'act-5', 'act-6'] };
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { questions: Record<string, unknown> };
+      return Response.json({ model: TEST_MODEL.model, provider: TEST_MODEL.provider,
+        answers: Object.fromEntries(Object.keys(body.questions).map(key => [key,
+          { type: 'noul', noul: key === ADAPTIVE_DECISION_INSUFFICIENT_QUESTION ? 0.05 : 0.95 }])) });
+    });
+    const gapFetch = vi.fn<typeof fetch>(async () => new Response('', {status: 503}));
+    const gap = vi.fn(createAdaptivePriorityProvider({ workspaceDir, model: TEST_MODEL, fetchImpl: gapFetch }));
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind, adaptiveGapProvider: gap,
+      sessionSelection: { coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set([pids[0]!]), fetchImpl },
+      beforePromptBuild(event, prompt) {
+        observed.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await runtime.dispatch({ kind: 'before_prompt_build', source: `${hostKind}:test`, rawPayload: {},
+      context: { workspaceDir, sessionId: 'sess-exclusive', turnId: 'turn-1', promptContent: 'verify the release invariants',
+        modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' } },
+    });
+    await coordinator.flush(workspaceDir, 'sess-exclusive');
+    expect(observed[0]?.tieredSelection?.refreshScheduled).toBe(true);
+    expect(observed[0]?.principleIds).toContain(pids[0]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(gapFetch).not.toHaveBeenCalled();
+    expect(gap).not.toHaveBeenCalled();
+  });
+
+  it('does not start a scoring wave when an existing operator priority owns the turn', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, Array.from({length: 8}, (_, i) => ({statement: defaultStatement(i), approved: true})));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', {status: 503}));
+    const gap = vi.fn(async () => undefined);
+    const observed: ActivePrinciplePromptResult[] = [];
+    const priority = { artifactId: 'art-2', activationId: 'act-2' };
+    const runtime = createProductionHostRuntime({ hostKind: 'openclaw', adaptivePriorityProvider: async () => priority, adaptiveGapProvider: gap,
+      sessionSelection: { coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set([pids[0]!]), fetchImpl },
+      beforePromptBuild(event, prompt) { observed.push(prompt); return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }; },
+    });
+    await runtime.dispatch({ kind: 'before_prompt_build', source: 'openclaw:test', rawPayload: {},
+      context: { workspaceDir, sessionId: 'sess-operator-priority', turnId: 'turn-1', promptContent: 'verify the release invariants',
+        modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' } },
+    });
+    await coordinator.flush(workspaceDir, 'sess-operator-priority');
+    expect(observed[0]?.tieredSelection).toMatchObject({refreshScheduled: false, refreshReason: 'adaptive_priority_claimed'});
+    expect(observed[0]?.adaptivePacking?.status).toBe('target_present');
+    expect(observed[0]?.principleIds).toContain(pids[0]);
+    expect(observed[0]?.activationIds).toContain(priority.activationId);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(gap).not.toHaveBeenCalled();
+  });
+
+  it.each([3, 18])('applies shared relevance admission to a corpus of %i directives', async (count) => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, Array.from({length: count}, (_, i) => ({
+      statement: i === 0 ? 'migration database rollback schema 数据库迁移回滚' : 'typography spacing font alignment',
+      approved: true,
+    })));
+    for (const hostKind of ['openclaw', 'codex', 'workbuddy'] as const) {
+      const observed: ActivePrinciplePromptResult[] = [];
+      const runtime = createProductionHostRuntime({ hostKind,
+        beforePromptBuild(event, prompt) { observed.push(prompt); return prompt.additionalContext
+          ? { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext }
+          : { decision: 'allow', source: event.source }; },
+      });
+      const dispatch = (turnId: string, promptContent?: string) => runtime.dispatch({
+        kind: 'before_prompt_build', source: `${hostKind}:test`, rawPayload: {},
+        context: { workspaceDir, sessionId: `sess-${hostKind}`, turnId,
+          ...(promptContent !== undefined ? {promptContent} : {}),
+          modelContext: { contextTokenBudget: 1_000_000, contextWindowSource: 'model' } },
+      });
+      if (count === 3) {
+        await dispatch('turn-0', 'verify');
+        expect(observed.pop()?.principleIds).toEqual(pids);
+      }
+      await dispatch('turn-1', '给紫色主题起一个新名字');
+      expect(observed[0]?.principleIds).toEqual([]);
+      await dispatch('turn-2', '数据库迁移回滚');
+      expect(observed[1]?.principleIds).toEqual([pids[0]]);
+      await dispatch('turn-3', '继续');
+      expect(observed[2]?.principleIds).toEqual([pids[0]]);
+      expect(observed[2]?.tieredSelection?.inheritedContinuation).toBe(true);
+      await dispatch('turn-4');
+      expect(observed[3]?.principleIds).toEqual(pids);
+    }
+  });
+
+  it('retains a protected principle while filtering unrelated dynamic items for every host', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivations(workspaceDir, 3);
+    const config = getDefaultPdConfig();
+    config.sessionSelection = { enabled: true, backend: 'local_symbolic', alwaysOnPrincipleIds: [pids[0]!] };
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+    const observed: ActivePrinciplePromptResult[] = [];
+    for (const hostKind of ['openclaw', 'codex', 'workbuddy'] as const) {
+      await createProductionHostRuntime({hostKind, beforePromptBuild: captureInto(observed)})
+        .dispatch(promptEvent(workspaceDir, `sess-protected-${hostKind}`, '给紫色主题起一个新名字'));
+    }
+    expect(observed.map(prompt => prompt.principleIds)).toEqual([[pids[0]], [pids[0]], [pids[0]]]);
+  });
+
+  it.each(['decisions', 'local_llm'] as const)('reports configured %s in the actual shared selection receipt', async (backend) => {
+    const workspaceDir = makeTempWorkspace();
+    await seedActivations(workspaceDir, 18);
+    const config = getDefaultPdConfig();
+    config.sessionSelection = { enabled: true, backend, model: TEST_MODEL.model,
+      endpoint: backend === 'decisions' ? TEST_MODEL.endpoint : 'http://127.0.0.1:1/v1/chat/completions',
+      apiKeyEnv: TEST_MODEL.apiKeyEnv };
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', {status: 503}));
+    vi.stubGlobal('fetch', fetchImpl);
+    const observed: ActivePrinciplePromptResult[] = [];
+    for (const hostKind of ['openclaw','codex','workbuddy'] as const) {
+      await createProductionHostRuntime({hostKind,
+        beforePromptBuild(event, prompt) { observed.push(prompt); return {decision: 'modify', source: event.source, additionalContext: prompt.additionalContext}; },
+      }).dispatch({kind: 'before_prompt_build', source: `${hostKind}:test`, rawPayload: {},
+        context: {workspaceDir, sessionId: `sess-${hostKind}`, turnId: 'turn-1', promptContent: 'verify migration',
+          modelContext: {contextTokenBudget: 1_000_000, contextWindowSource: 'model'}},
+      });
+      const resolved = resolveSessionSelectionFromConfig(workspaceDir, config);
+      await resolved?.coordinator?.flush(workspaceDir, `sess-${hostKind}`);
+    }
+    expect(observed.map(prompt => prompt.tieredSelection?.scorerBackend)).toEqual([backend, backend, backend]);
+    vi.unstubAllGlobals();
+  });
+
   it('keeps Always-On tiers but neither consults nor updates the session scorer on unbound OpenClaw input', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivations(workspaceDir, 8);
@@ -390,10 +530,13 @@ describe('PR #3108 review fix 4 — a placeholder sessionId never keys the sessi
     const promptContent = '请帮我处理 Trigger scenario 7 相关的变更检查';
 
     const baselinePrompts: ActivePrinciplePromptResult[] = [];
+    const baselineConfig = getDefaultPdConfig();
+    baselineConfig.sessionSelection = {enabled: false};
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(baselineConfig));
     await createProductionHostRuntime({ hostKind: 'codex', beforePromptBuild: captureInto(baselinePrompts) })
       .dispatch(promptEvent(workspaceDir, 'sess-baseline', promptContent));
     const baseline = baselinePrompts[0]!;
-    // Control for the baseline: 8 directives exceed the 2000-char budget and no opt-in is active.
+    // Control for the baseline: 8 directives exceed the 2000-char budget with the selector explicitly disabled.
     expect(baseline.truncated).toBe(true);
     expect(baseline.tieredSelection).toBeUndefined();
 
@@ -1259,7 +1402,7 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
     expect(result.injectedExpectations?.map((e) => e.activationId)).toEqual(['act-2']);
   });
 
-  it('keeps additionalContext byte-identical when sessionSelection.enabled is false vs unconfigured', async () => {
+  it('keeps Native additionalContext byte-identical when disabled vs default lacking trusted input', async () => {
     const wsUnconfigured = makeTempWorkspace();
     const wsDisabled = makeTempWorkspace();
     await seedActivations(wsUnconfigured, 6);
@@ -1281,7 +1424,6 @@ describe('SPEC v0.4 PR 1 — local_lexical production wiring & trigger_pattern r
         workspaceDir,
         sessionId: 'sess-disabled-check',
         turnId: 'turn-1',
-        promptContent: '你好',
         modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' },
       },
     });

@@ -114,6 +114,15 @@ describe('locateCodexTranscriptByRolloutIdentity', () => {
     fs.copyFileSync(transcriptPath, path.join(otherDay, `rollout-2026-08-29T10-00-00-${ROLLOUT_UUID}.jsonl`));
     expect(locateCodexTranscriptByRolloutIdentity(codexHome, ROLLOUT_UUID)).toMatchObject({ ok: false, reason: 'catch_up_transcript_ambiguous' });
   });
+
+  it('PRI-1377: tells a rollout Codex archived (zstd) apart from a missing one — and the live transcript wins over its archive', () => {
+    const archivedPath = `${transcriptPath}.zst`;
+    fs.renameSync(transcriptPath, archivedPath);
+    expect(locateCodexTranscriptByRolloutIdentity(codexHome, ROLLOUT_UUID)).toMatchObject({ ok: false, reason: 'catch_up_transcript_archived', archivedPath });
+    // A resumed thread writes `.jsonl` again: catch-up must continue from the checkpoint.
+    fs.copyFileSync(archivedPath, transcriptPath);
+    expect(locateCodexTranscriptByRolloutIdentity(codexHome, ROLLOUT_UUID)).toMatchObject({ ok: true, transcriptPath });
+  });
 });
 
 describe('catchUpCodexIngestion', () => {
@@ -490,13 +499,93 @@ it('S4-A: lag and unexamined rows never supply a failure reason, in either order
   }
 });
 
+/**
+ * PRI-1377: the store tells "another message of the turn" from "one message,
+ * two bodies" by time — a live hook sees a prompt within moments of the
+ * rollout writing it. The fixture is months old, so shift every record so the
+ * turn's user message was written one second ago, exactly as a live run looks.
+ */
+function withFreshTimestamps(transcript: string): string {
+  const delta = Date.now() - 1_000 - Date.parse('2026-08-28T14:03:35.393Z');
+  return `${transcript.split('\n').filter(Boolean).map((line) => {
+    const record = JSON.parse(line) as { timestamp: string };
+    return JSON.stringify({ ...record, timestamp: new Date(Date.parse(record.timestamp) + delta).toISOString() });
+  }).join('\n')}\n`;
+}
+
 it('S4-E: a different statement for the same known live key is not an authorized repair', async () => {
   const env = {CODEX_HOME:codexHome};
+  fs.writeFileSync(transcriptPath, withFreshTimestamps(fs.readFileSync(transcriptPath,'utf8')));
   expect(ingestCodexConversation({...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'A genuinely different statement'},
     'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
   const result = await catchUpCodexIngestion({workspaceDir,env});
   expect(result,JSON.stringify(result)).toMatchObject({status:'degraded',rollouts:[{outcome:{reason:expect.stringContaining('conflict')}}]});
   expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toBeNull();
+  // PRI-1377: the conflict names the row to quarantine instead of leaving the
+  // Operator to diff the database.
+  if (result.status==='skipped') throw Error(result.reason);
+  const [failure] = summarizeCodexCatchUpFailures(result);
+  expect(failure?.nextAction).toContain(`--rollout ${ROLLOUT_UUID} --record 1 --reason`);
+});
+
+/** A second user message the host records under the SAME turn id (Codex Desktop follow-up while the turn runs). */
+function appendFollowUpUserMessage(turnId: string, ordinal: number, text: string, timestamp: string): void {
+  const records = [
+    { timestamp, ordinal, type: 'response_item', payload: { type: 'message', id: `msg_synthetic_${ordinal}`, role: 'user',
+      content: [{ type: 'input_text', text }], internal_chat_message_metadata_passthrough: { turn_id: turnId, content_item_kinds: ['user.text'] } } },
+    { timestamp, ordinal: ordinal + 1, type: 'event_msg', payload: { type: 'item_completed', thread_id: ROOT_SESSION, turn_id: turnId,
+      item: { type: 'UserMessage', id: `user_synthetic_${ordinal}`, content: [{ type: 'text', text }] } } },
+  ];
+  fs.appendFileSync(transcriptPath, records.map(record => `${JSON.stringify(record)}\n`).join(''));
+}
+
+function countCoverageDiagnostics(): number {
+  const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+  const db = new Database(path.join(workspaceDir,'.state','trajectory.db'),{readonly:true});
+  try { return (db.prepare('SELECT count(*) AS n FROM observation_coverage_diagnostics').get() as { n: number }).n; }
+  finally { db.close(); }
+}
+
+it('PRI-1377: a follow-up the user sends while the turn is still running converges like any other record — no conflict, no replay', async () => {
+  const env = {CODEX_HOME:codexHome};
+  const original='Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE';
+  fs.writeFileSync(transcriptPath, withFreshTimestamps(fs.readFileSync(transcriptPath,'utf8')));
+  // The hook was not executed for the turn's first message and saw only the
+  // follow-up, typed three minutes later while the agent was still working.
+  const followUpAt = Date.now() + 180_000;
+  expect(ingestCodexConversation({...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'also update the docs'},
+    'before_prompt_build',{workspaceDir,env,now:new Date(followUpAt)})).toMatchObject({status:'ok'});
+  appendFollowUpUserMessage(TURN_1,40,'also update the docs',new Date(followUpAt + 500).toISOString());
+
+  const first = await catchUpCodexIngestion({workspaceDir,env,now:new Date(followUpAt + 60_000)});
+  expect(first,JSON.stringify(first)).toMatchObject({status:'ok',remainingLagRollouts:[]});
+  expect(first.archivedRollouts).toBeUndefined();
+  expect(summarizeCodexCatchUpFailures(first)).toEqual([]);
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
+  const texts = listGovernanceTurnTexts({workspaceDir,kind:'user_turn',sessionId:ROLLOUT_UUID,hostKind:'codex'});
+  // Both messages of the turn are there, in capture order (the fixture's later turn is irrelevant here).
+  expect(texts.ok && texts.turns.map(turn=>turn.visibleText).filter(text=>text===original||text==='also update the docs')).toEqual([original,'also update the docs']);
+
+  // The next cycle replays nothing: zero inserts and no new coverage diagnostics.
+  const diagnosticsBefore = countCoverageDiagnostics();
+  const second = await catchUpCodexIngestion({workspaceDir,env,now:new Date(followUpAt + 62_000)});
+  expect(second,JSON.stringify(second)).toMatchObject({status:'ok',rollouts:[{outcome:{status:'ok',inserted:0}}]});
+  expect(countCoverageDiagnostics()).toBe(diagnosticsBefore);
+});
+
+it('PRI-1377: a rollout Codex archived is a closed transcript, not a permanent degradation', async () => {
+  const env = {CODEX_HOME:codexHome};
+  expect(ingestCodexConversation({...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE'},
+    'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  expect((await catchUpCodexIngestion({workspaceDir,env})).status).toBe('ok');
+  fs.renameSync(transcriptPath, `${transcriptPath}.zst`);
+  const result = await catchUpCodexIngestion({workspaceDir,env});
+  expect(result,JSON.stringify(result)).toMatchObject({status:'ok',remainingLagRollouts:[],archivedRollouts:[ROLLOUT_UUID],
+    rollouts:[{rolloutIdentity:ROLLOUT_UUID,outcome:{status:'ok',warnings:['transcript_archived'],lagBytes:0}}]});
+  expect(summarizeCodexCatchUpFailures(result)).toEqual([]);
+  // Archived checkpoint rotates updated_at without setting a degradation reason.
+  const archivedCp = readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID});
+  expect(archivedCp && 'lastDegradationReason' in archivedCp ? archivedCp.lastDegradationReason : 'missing').toBeNull();
 });
 
 it('S4-A: unreadable authorized input cannot report a clean empty workspace', async () => {
@@ -549,7 +638,7 @@ it('S4-B: a capped window discloses limits, isolates workspaces and never echoes
 });
 
 it.each([false,true])('S4-A: actual mixed cycle (reverse=%s) reports only failures and preserves the conflict boundary',async reverse=>{
-  const env={CODEX_HOME:codexHome}, source=fs.readFileSync(transcriptPath,'utf8');
+  const env={CODEX_HOME:codexHome}, source=withFreshTimestamps(fs.readFileSync(transcriptPath,'utf8'));
   const ids=['0001','0002','0003','0004'].map(i=>'bbbb0000-0000-4000-8000-00000000'+i);
   if (reverse) ids.reverse();
   const [lag,missing,conflict,healthy]=ids as [string,string,string,string];

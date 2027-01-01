@@ -265,6 +265,10 @@ async function handleReuseQueueDecide(
     }
 
     if (action === 'defer') {
+      if (candidate.status !== 'pending') {
+        sendError(res, 409, 'candidate_not_pending', 'Only pending candidates can be deferred.');
+        return;
+      }
       const db = handle.stateManager.connection.getDb();
       const row = db
         .prepare('SELECT admission_json FROM principle_candidates WHERE candidate_id = ?')
@@ -292,7 +296,7 @@ async function handleReuseQueueDecide(
         },
       };
       const updated = db
-        .prepare('UPDATE principle_candidates SET admission_json = ? WHERE candidate_id = ? AND admission_json = ?')
+        .prepare("UPDATE principle_candidates SET admission_json = ? WHERE candidate_id = ? AND status = 'pending' AND admission_json = ?")
         .run(JSON.stringify(nextDoc), candidateId, row.admission_json);
       if (updated.changes !== 1) {
         sendError(res, 409, 'concurrent_modification', 'Candidate state changed concurrently; refresh and retry.');

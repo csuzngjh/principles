@@ -45,6 +45,7 @@ import {
   validateEvidenceChain,
   validateOutputLanguage,
   validateApplyUpdateResult,
+  validateUpdateTransaction,
 } from '../../src/ui/utils/validators.js';
 
 // ── validateApplyUpdateResult (PRI-726: gatewayNotice passthrough) ────────────
@@ -77,6 +78,62 @@ describe('validateApplyUpdateResult', () => {
     });
     expect(result).not.toBeNull();
     expect(result!.gatewayNotice).toBeUndefined();
+  });
+});
+
+// ── validateUpdateTransaction (PRI-1376: postInstall guidance passthrough) ────
+
+describe('validateUpdateTransaction', () => {
+  const BASE = {
+    transactionId: 'update-1-abcdef01',
+    exists: true,
+    lastState: 'confirmed',
+    terminal: true,
+  };
+  const GUIDANCE = {
+    hosts: [
+      { hostId: 'codex', state: 'installed', restartRequired: true, restartHint: 'trust the PD hooks' },
+      { hostId: 'openclaw', state: 'installed', restartRequired: false, restartHint: null },
+    ],
+  };
+
+  it('carries postInstall through on a confirmed transaction', () => {
+    const result = validateUpdateTransaction({ ...BASE, postInstall: GUIDANCE });
+    expect(result).not.toBeNull();
+    expect(result!.postInstall).toEqual(GUIDANCE);
+  });
+
+  it('carries a per-host nextAction when present', () => {
+    const result = validateUpdateTransaction({
+      ...BASE,
+      postInstall: { hosts: [{ hostId: 'codex', state: 'manual_action_required', restartRequired: true, restartHint: null, nextAction: 'Install from the Codex Marketplace' }] },
+    });
+    expect(result!.postInstall!.hosts[0]).toMatchObject({ hostId: 'codex', state: 'manual_action_required', nextAction: 'Install from the Codex Marketplace' });
+  });
+
+  it('omits postInstall when the server does not send it (older journal)', () => {
+    const result = validateUpdateTransaction(BASE);
+    expect(result).not.toBeNull();
+    expect(result!.postInstall).toBeUndefined();
+  });
+
+  it('drops a malformed postInstall payload instead of half-rendering it (rc-2/rc-4)', () => {
+    for (const broken of [
+      { hosts: [{ hostId: 'codex' }] },               // missing state / restartRequired
+      { hosts: [{ hostId: '', state: 'installed', restartRequired: true, restartHint: null }] }, // empty hostId
+      { hosts: [{ hostId: 'codex', state: 'installed', restartRequired: 'yes', restartHint: null }] }, // wrong type
+      { hosts: 'not-an-array' },
+      'not-an-object',
+    ]) {
+      const result = validateUpdateTransaction({ ...BASE, postInstall: broken });
+      expect(result).not.toBeNull();
+      expect(result!.postInstall).toBeUndefined();
+    }
+  });
+
+  it('drops an empty hosts array (nothing to tell)', () => {
+    const result = validateUpdateTransaction({ ...BASE, postInstall: { hosts: [] } });
+    expect(result!.postInstall).toBeUndefined();
   });
 });
 

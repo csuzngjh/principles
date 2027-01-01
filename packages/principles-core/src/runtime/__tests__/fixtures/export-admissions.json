@@ -4,6 +4,18 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "computeCandidateEvidenceFingerprint",
+      "kind": "value",
+      "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/host-runtime/src/diagnosis-post-processing.ts"
+      ],
+      "whyNotInternal": "The host-runtime waiting-for-evidence reconciliation must use the identical material fingerprint as the core bridge that registers waiting candidates.",
+      "alternativeConsidered": "A second local hash implementation risks drift and spurious model re-evaluation."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "readStateEvidenceDisposition",
       "kind": "value",
       "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",

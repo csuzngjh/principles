@@ -41,7 +41,7 @@ function underHome(home: string, ...segments: string[]): string {
 }
 
 function record(id: string, type: string, extra: Record<string, unknown> = {}): string {
-  return `${JSON.stringify({ id, timestamp: 1780000000000, type, sessionId: SESSION_ID, cwd: 'd:\\Synth\\wb', ...extra })}\n`;
+  return `${JSON.stringify({ id, timestamp: NOW.getTime(), type, sessionId: SESSION_ID, cwd: 'd:\\Synth\\wb', ...extra })}\n`;
 }
 
 const BODY_HEAD = [

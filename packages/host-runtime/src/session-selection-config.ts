@@ -105,7 +105,6 @@ export function resetConfigSessionSelectionCoordinators(): void {
 export function resolveSessionSelectionFromConfig(
   workspaceDir: string,
   config: PdConfig,
-  filterUnscoredWorkBuddyTurn = false,
 ): ResolvedConfigSessionSelection | undefined {
   const cfg = config.sessionSelection;
   // Default ON: only an explicit `enabled: false` disables session selection.
@@ -128,24 +127,12 @@ export function resolveSessionSelectionFromConfig(
     };
   }
 
-  // Without a selector WorkBuddy would send every fitting directive even
-  // for unrelated requests. Reject zero overlap only. Explicit lexical
-  // configuration keeps its stricter threshold and dynamic item limit.
-  if (!modelId && filterUnscoredWorkBuddyTurn && cfg?.backend === undefined && cfg?.enabled === true) {
-    return {
-      backend: 'local_lexical',
-      relevanceThreshold: cfg.relevanceThreshold ?? Number.EPSILON,
-      passthroughMaxItems: 0,
-      maxDynamicItems: cfg.maxDynamicItems ?? Number.MAX_SAFE_INTEGER,
-      ...pinOnly,
-    };
-  }
-
   // Zero-network default (SPEC-PD-SYMBOLIC-DECISION-LAYER-001 Phase 3):
   // when neither an explicit external backend nor a scoring model is configured
   // (and the user did not configure pin-only alwaysOnPrincipleIds), activate
-  // `local_symbolic` out of the box with scale-aware passthrough (<= 15 items
-  // defer to ordinary Native / rotation packing; > 15 items score & filter).
+  // `local_symbolic` out of the box. When current input is available, even a
+  // small corpus uses the shared relevance gate; missing input or an unbound
+  // short input without a usable match retains Native.
   if (!modelId && cfg?.backend === undefined && !pinOnly) {
     return {
       backend: 'local_symbolic',
@@ -197,6 +184,7 @@ export function resolveSessionSelectionFromConfig(
   return {
     coordinator,
     model,
+    backend,
     ...(cfg?.requestTimeoutMs !== undefined ? { requestTimeoutMs: cfg.requestTimeoutMs } : {}),
     ...pinOnly,
     ...(cfg?.relevanceThreshold !== undefined ? { relevanceThreshold: cfg.relevanceThreshold } : {}),
