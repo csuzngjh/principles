@@ -1088,6 +1088,7 @@ export async function handleBeforePromptBuild(
       sessionId,
       runId,
       logger,
+      occurredAt: new Date(adaptiveStartedAt).toISOString(),
       sharedPrompt: sharedActivePrinciplePrompt,
       runtimePrincipleIds,
       runtimePrinciplesContent,

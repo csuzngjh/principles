@@ -324,7 +324,10 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
 
     const resAnchored = await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: 'oc:conf-anchored' });
     expect(resAnchored.ok).toBe(true);
-    if (!resAnchored.ok || !resAnchored.diagnosticianTaskId) return;
+    if (!resAnchored.ok) throw new Error('expected resAnchored.ok');
+    expect(resAnchored.disposition).toBe('admitted');
+    expect(resAnchored.diagnosticianTaskId).toBeTruthy();
+    if (!resAnchored.diagnosticianTaskId) throw new Error('expected diagnosticianTaskId');
 
     const stateHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
     try {
@@ -354,7 +357,10 @@ describe('SPEC-PD-EVIDENCE-RECOVERY-001 Round 2 production-path regressions', ()
     // Unanchored confirmation still succeeds for prose learning without guessing run-later / tool 502!
     const resUnanchored = await admitOwnerApprovedInboxCandidate({ workspaceDir, itemId: 'oc:conf-unanchored' });
     expect(resUnanchored.ok).toBe(true);
-    if (!resUnanchored.ok || !resUnanchored.diagnosticianTaskId) return;
+    if (!resUnanchored.ok) throw new Error('expected resUnanchored.ok');
+    expect(resUnanchored.disposition).toBe('admitted');
+    expect(resUnanchored.diagnosticianTaskId).toBeTruthy();
+    if (!resUnanchored.diagnosticianTaskId) throw new Error('expected diagnosticianTaskId');
     const stateHandle2 = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
     try {
       const task2 = await stateHandle2.stateManager.getTask(resUnanchored.diagnosticianTaskId);

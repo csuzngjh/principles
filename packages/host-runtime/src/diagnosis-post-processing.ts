@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import {
+  computeCandidateEvidenceFingerprint,
   createPainSignalBridge,
   createRuntimeStateHandle,
   PrincipleTreeLedgerAdapter,
@@ -20,37 +20,6 @@ export interface WaitingForEvidenceReconcileResult {
   readonly checked: number;
   readonly reopened: number;
   readonly expired: number;
-}
-
-function computeCandidateEvidenceFingerprint(input: {
-  readonly sourceTaskDiagnosticJson: string | null;
-  readonly sourceTaskStatus: string | null;
-  readonly resolvedPrincipleId: string | null;
-  readonly resolvedPrincipleEligible: boolean;
-}): string {
-  let evidencePayload: unknown = null;
-  if (typeof input.sourceTaskDiagnosticJson === 'string' && input.sourceTaskDiagnosticJson.length > 0) {
-    try {
-      const parsed: unknown = JSON.parse(input.sourceTaskDiagnosticJson);
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        evidencePayload = {
-          evidence: Reflect.get(parsed, 'evidence') ?? null,
-          correctionEvidence: Reflect.get(parsed, 'correctionEvidence') ?? null,
-          decisionBoundaryAt: Reflect.get(parsed, 'decisionBoundaryAt') ?? null,
-        };
-      }
-    } catch {
-      evidencePayload = 'unreadable';
-    }
-  }
-  return createHash('sha256')
-    .update(JSON.stringify({
-      sourceTaskStatus: input.sourceTaskStatus,
-      evidencePayload,
-      resolvedPrincipleId: input.resolvedPrincipleId,
-      resolvedPrincipleEligible: input.resolvedPrincipleEligible,
-    }))
-    .digest('hex');
 }
 
 /**
@@ -76,9 +45,13 @@ export function reconcileWaitingForEvidenceCandidates(
   const cursor = cursors.get(WAITING_FOR_EVIDENCE_CURSOR_SCOPE);
   const rows = db.prepare(`
     SELECT c.candidate_id, c.task_id, c.recommendation_kind, c.admission_json, c.created_at,
-           t.status AS source_task_status, t.diagnostic_json AS source_task_diagnostic_json
+           COALESCE(parent_t.status, t.status) AS source_task_status,
+           COALESCE(parent_t.diagnostic_json, t.diagnostic_json) AS source_task_diagnostic_json
     FROM principle_candidates c
     LEFT JOIN tasks t ON t.task_id = c.task_id
+    LEFT JOIN tasks parent_t
+      ON t.task_kind IN ('diag_router', 'diag_distiller', 'diag_rootcause')
+      AND parent_t.task_id = t.input_ref
     WHERE c.status = 'pending'
       AND c.candidate_id > ?
       AND c.admission_json IS NOT NULL
@@ -109,6 +82,8 @@ export function reconcileWaitingForEvidenceCandidates(
     value !== null && typeof value === 'object' && !Array.isArray(value);
 
   for (const row of rows) {
+    const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+      v !== null && typeof v === 'object' && !Array.isArray(v);
     let doc: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(row.admission_json);

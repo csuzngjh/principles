@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from './workspace-database.js';
 import {
+  closeObservationOpportunity,
   recordCoverageDiagnostic,
   recordObservationOpportunity,
   recordOpportunityGateDecision,
@@ -412,6 +413,21 @@ export function tryCloseObservationOpportunityWhenAuthorized(args: {
           ? 'openclaw_stop_candidate'
           : 'workbuddy_stop_exact';
 
+      if (args.hostKind === 'workbuddy' && typeof args.closeRuleId === 'string' && args.closeRuleId.trim().length > 0) {
+        for (const row of matchedRows) {
+          if (typeof row.native_tool_call_id === 'string' && row.native_tool_call_id.trim().length > 0) {
+            closeObservationOpportunity(database, {
+              hostKind: 'workbuddy',
+              sessionId: args.sessionId,
+              turnId,
+              nativeToolCallId: row.native_tool_call_id,
+              closeEvidenceKind,
+              workspaceDir: args.workspaceDir,
+              closeRuleId: args.closeRuleId,
+            });
+          }
+        }
+      }
       markTurnCloseObserved(database, {
         hostKind: args.hostKind,
         sessionId: args.sessionId,

@@ -22,6 +22,7 @@ import {
   fingerprintStatement,
   pendingOwnerDecision,
   type AdmissionEvaluationRecord,
+  computeCandidateEvidenceFingerprint,
   isAdmissionProcessingRetryDeferred,
   type AdmissionProcessingRecord,
 } from './store/candidate/admission-document.js';
@@ -1126,17 +1127,56 @@ export class PainSignalBridge {
           // SPEC-PD-EVIDENCE-RECOVERY-001 FR-02: mechanical evidence shortages
           // enter `waiting_for_evidence` (not `awaiting_owner`) so they do not
           // spam Owner review and can be woken cleanly when new evidence arrives.
+          // Low-confidence (`confidence_below_threshold`) cannot be fixed by
+          // mechanical in-place re-evaluation without a controlled new diagnosis
+          // round, so it stays out of mechanical `waiting_for_evidence`.
           const isMechanicalEvidenceWait = admission.admission.decision === 'needs_evidence'
             && (
-              admission.admission.reason.startsWith('confidence_below_threshold')
-              || admission.admission.reason.startsWith('claim_evidence_insufficient')
+              admission.admission.reason.startsWith('claim_evidence_insufficient')
               || admission.admission.reason.startsWith('input_evidence_empty')
               || admission.admission.reason.startsWith('evidence_array_empty')
             );
+          const existingDoc = await this.stateManager.getAdmissionDocument(candidate.candidateId);
+          const prevProcessing = existingDoc.ok ? existingDoc.document?.processing : undefined;
+          let baselineFp = prevProcessing?.lastObservedEvidenceFingerprint;
+          if (isMechanicalEvidenceWait) {
+            let sourceTask = await this.stateManager.getTask(candidate.taskId);
+            if (sourceTask && (sourceTask.taskKind === 'diag_router' || sourceTask.taskKind === 'diag_distiller' || sourceTask.taskKind === 'diag_rootcause') && sourceTask.inputRef) {
+              const parentTask = await this.stateManager.getTask(sourceTask.inputRef);
+              if (parentTask) sourceTask = parentTask;
+            }
+            let resolvedPrincipleId: string | null = null;
+            let resolvedPrincipleEligible = false;
+            const adapterWithCheck: {
+              isAvailable?: () => boolean;
+              resolveCandidatePrincipleIdentity?: (id: string, kind: string) => { status: string; principleId?: string };
+              getCanonicalPrincipleEligibility?: (id: string) => { eligible: boolean };
+            } = this.ledgerAdapter;
+            const available = typeof adapterWithCheck.isAvailable === 'function' ? adapterWithCheck.isAvailable() : true;
+            if (available && typeof adapterWithCheck.resolveCandidatePrincipleIdentity === 'function') {
+              const resolved = adapterWithCheck.resolveCandidatePrincipleIdentity(candidate.candidateId, candidate.recommendationKind);
+              if (resolved.status === 'resolved' && typeof resolved.principleId === 'string') {
+                resolvedPrincipleId = resolved.principleId;
+                resolvedPrincipleEligible = typeof adapterWithCheck.getCanonicalPrincipleEligibility === 'function'
+                  ? adapterWithCheck.getCanonicalPrincipleEligibility(resolved.principleId).eligible
+                  : false;
+              }
+            }
+            baselineFp = computeCandidateEvidenceFingerprint({
+              sourceTaskDiagnosticJson: sourceTask?.diagnosticJson ?? null,
+              sourceTaskStatus: sourceTask?.status ?? null,
+              resolvedPrincipleId,
+              resolvedPrincipleEligible,
+            });
+          }
           await this.safeUpdateAdmissionProcessing(candidate.candidateId, {
             state: isMechanicalEvidenceWait ? 'waiting_for_evidence' : 'awaiting_owner',
             attempts: 0,
             blockedReason: `${admission.admission.decision}:${admission.admission.reason}`,
+            ...(baselineFp !== undefined ? { lastObservedEvidenceFingerprint: baselineFp } : {}),
+            ...(prevProcessing?.reopenedForFingerprint !== undefined
+              ? { reopenedForFingerprint: prevProcessing.reopenedForFingerprint }
+              : {}),
           });
           continue;
         }

@@ -24,7 +24,8 @@ const byRun = 'SELECT task_id FROM runs WHERE run_id = ?';
 const byTask = 'SELECT run_id FROM runs WHERE task_id = ? ORDER BY started_at ASC';
 const byTime = 'SELECT DISTINCT task_id FROM runs WHERE started_at >= ? AND started_at <= ?';
 const bySession = `SELECT DISTINCT task_id FROM tasks
-           WHERE json_extract(diagnostic_json, '$.sessionIdHint') = ?`;
+           WHERE json_extract(diagnostic_json, '$.sessionIdHint') = ?
+             AND task_kind NOT IN ('diagnostician', 'diag_rootcause', 'diag_distiller', 'diag_router')`;
 const byStatus = 'SELECT DISTINCT task_id FROM runs WHERE execution_status = ?';
 const status = { executionStatus: 'done' };
 const range = { ...status, timeRange: Object.freeze({ start: 'a', end: 'z' }) };

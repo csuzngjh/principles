@@ -1084,7 +1084,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       const [user] = matching;
       const [reply] = anchors;
       if (matching.length !== 1 || anchors.length !== 1 || !user || !reply || !reply.sanitizedText.trim()
-        || (user.referencesAssistantTurnId !== undefined && user.referencesAssistantTurnId !== replyId)) return missing();
+        || (user.referencesAssistantTurnId !== undefined && user.referencesAssistantTurnId !== null && user.referencesAssistantTurnId !== replyId)) return missing();
       const boundary = parseIsoTimestampMs(reply.createdAt);
       const correctedAt = parseIsoTimestampMs(user.createdAt);
       if (boundary === null || correctedAt === null || boundary >= correctedAt) return missing();

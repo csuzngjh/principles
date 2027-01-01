@@ -183,9 +183,70 @@ export interface CandidateReuseQueueItemData {
   };
 }
 
+export interface CandidateReuseQueueUnavailableEntry {
+  readonly source: string;
+  readonly reason: string;
+}
+
 export interface CandidateReuseQueueResponseData {
   readonly checkedAt: string;
   readonly items: readonly CandidateReuseQueueItemData[];
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly unavailable: readonly CandidateReuseQueueUnavailableEntry[];
+}
+
+function parseCandidateReuseMatch(raw: unknown): CandidateReuseMatchData {
+  if (
+    !isPlainRecord(raw)
+    || typeof raw.principleId !== 'string'
+    || typeof raw.text !== 'string'
+    || typeof raw.score !== 'number'
+    || typeof raw.category !== 'string'
+  ) {
+    throw new Error('Invalid candidate reuse match');
+  }
+  return {
+    principleId: raw.principleId,
+    text: raw.text,
+    score: raw.score,
+    category: raw.category,
+  };
+}
+
+function parseCandidateReuseQueueItem(raw: unknown): CandidateReuseQueueItemData {
+  if (
+    !isPlainRecord(raw)
+    || typeof raw.candidateId !== 'string'
+    || typeof raw.title !== 'string'
+    || typeof raw.description !== 'string'
+    || (raw.deferredAt !== null && typeof raw.deferredAt !== 'string')
+    || (raw.recommendedAction !== 'reuse' && raw.recommendedAction !== 'create')
+    || typeof raw.recommendationRationale !== 'string'
+    || !Array.isArray(raw.matches)
+    || !isPlainRecord(raw.impacts)
+    || typeof raw.impacts.reuse !== 'string'
+    || typeof raw.impacts.create !== 'string'
+    || typeof raw.impacts.defer !== 'string'
+  ) {
+    throw new Error('Invalid candidate reuse queue item');
+  }
+  return {
+    candidateId: raw.candidateId,
+    title: raw.title,
+    description: raw.description,
+    deferredAt: raw.deferredAt,
+    recommendedAction: raw.recommendedAction,
+    recommendationRationale: raw.recommendationRationale,
+    matches: raw.matches.map(parseCandidateReuseMatch),
+    impacts: {
+      reuse: raw.impacts.reuse,
+      create: raw.impacts.create,
+      defer: raw.impacts.defer,
+    },
+  };
 }
 
 function parseCandidateReuseMatch(raw: unknown): CandidateReuseMatchData {
@@ -242,14 +303,39 @@ function validateCandidateReuseQueue(raw: unknown): CandidateReuseQueueResponseD
   if (!isPlainRecord(raw) || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.items)) {
     throw new Error('Invalid candidate reuse queue response');
   }
+  const items = raw.items.map(parseCandidateReuseQueueItem);
+  const unavailable: CandidateReuseQueueUnavailableEntry[] = [];
+  if (Array.isArray(raw.unavailable)) {
+    for (const entry of raw.unavailable) {
+      if (isPlainRecord(entry) && typeof entry.source === 'string' && typeof entry.reason === 'string') {
+        unavailable.push({ source: entry.source, reason: entry.reason });
+      }
+    }
+  }
   return {
     checkedAt: raw.checkedAt,
-    items: raw.items.map(parseCandidateReuseQueueItem),
+    items,
+    total: typeof raw.total === 'number' ? raw.total : items.length,
+    offset: typeof raw.offset === 'number' ? raw.offset : 0,
+    limit: typeof raw.limit === 'number' ? raw.limit : 50,
+    hasMore: raw.hasMore === true,
+    unavailable,
   };
 }
 
-export function fetchCandidateReuseQueue(): Promise<ApiResponse<CandidateReuseQueueResponseData>> {
-  return request('/api/governance/evidence-disposition/reuse-queue', undefined, validateCandidateReuseQueue);
+export function fetchCandidateReuseQueue(options?: {
+  offset?: number;
+  limit?: number;
+}): Promise<ApiResponse<CandidateReuseQueueResponseData>> {
+  const params = new URLSearchParams();
+  if (options?.offset !== undefined && options.offset > 0) params.set('offset', String(options.offset));
+  if (options?.limit !== undefined && options.limit > 0) params.set('limit', String(options.limit));
+  const qs = params.toString();
+  return request(
+    `/api/governance/evidence-disposition/reuse-queue${qs ? `?${qs}` : ''}`,
+    undefined,
+    validateCandidateReuseQueue,
+  );
 }
 
 export function decideCandidateReuse(
@@ -264,10 +350,15 @@ export function decideCandidateReuse(
       body: JSON.stringify(body),
     },
     (raw) => {
-      if (!isPlainRecord(raw) || typeof raw.status !== 'string') {
+      if (!isPlainRecord(raw) || typeof raw.status !== 'string' || typeof raw.candidateId !== 'string') {
         throw new Error('Invalid candidate reuse decision response');
       }
-      return raw as unknown as { status: string; candidateId: string; principleId?: string; nextAction?: string };
+      return {
+        status: raw.status,
+        candidateId: raw.candidateId,
+        ...(typeof raw.principleId === 'string' ? { principleId: raw.principleId } : {}),
+        ...(typeof raw.nextAction === 'string' ? { nextAction: raw.nextAction } : {}),
+      };
     },
   );
 }

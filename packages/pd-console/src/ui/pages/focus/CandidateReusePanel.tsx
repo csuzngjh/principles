@@ -1,13 +1,23 @@
 import { useEffect, useState, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   fetchCandidateReuseQueue,
   decideCandidateReuse,
   type CandidateReuseQueueItemData,
+  type CandidateReuseQueueUnavailableEntry,
 } from '../../api.js';
+
+export interface CandidateReuseQueueStateSummary {
+  readonly count: number;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly unavailableCount: number;
+}
 
 export interface CandidateReusePanelProps {
   readonly onChanged?: () => void;
+  readonly onStateChange?: (state: CandidateReuseQueueStateSummary) => void;
   readonly actionsLockedReason?: string | null;
 }
 
@@ -19,38 +29,78 @@ export interface CandidateReusePanelProps {
  * internal ID entry), and concrete Reuse / Create / Defer actions with explicit
  * impact descriptions.
  */
-export function CandidateReusePanel({ onChanged, actionsLockedReason }: CandidateReusePanelProps) {
+export function CandidateReusePanel({ onChanged, onStateChange, actionsLockedReason }: CandidateReusePanelProps) {
+  const [searchParams] = useSearchParams();
+  const dispositionParam = searchParams.get('disposition') ?? '';
+  const targetCandidateId = dispositionParam.startsWith('candidate/')
+    ? dispositionParam.slice('candidate/'.length)
+    : dispositionParam;
+
   const [items, setItems] = useState<readonly CandidateReuseQueueItemData[]>([]);
+  const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState<readonly CandidateReuseQueueUnavailableEntry[]>([]);
   const [selectedByCandidate, setSelectedByCandidate] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (offset = 0, append = false) => {
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     try {
-      const res = await fetchCandidateReuseQueue();
+      const res = await fetchCandidateReuseQueue({ offset });
       if (res.success && res.data) {
-        setItems(res.data.items);
+        const page = res.data;
+        setLoadError(null);
+        setUnavailable(page.unavailable);
+        setTotal(page.total);
+        setHasMore(page.hasMore);
+        setItems((prev) => (append ? [...prev, ...page.items] : page.items));
         setSelectedByCandidate((prev) => {
           const next = { ...prev };
-          for (const item of res.data!.items) {
+          for (const item of page.items) {
             if (!next[item.candidateId] && item.matches.length > 0) {
               next[item.candidateId] = item.matches[0]!.principleId;
             }
           }
           return next;
         });
+      } else {
+        setLoadError(res.error ?? '复用待办队列读取失败，请重试。');
       }
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : '复用待办队列读取失败，请重试。');
     } finally {
-      setLoading(false);
+      if (append) setLoadingMore(false);
+      else setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(0, false);
   }, [load]);
 
-  if (loading || items.length === 0) return null;
+  useEffect(() => {
+    onStateChange?.({
+      count: total,
+      loading,
+      error: loadError,
+      unavailableCount: unavailable.length,
+    });
+  }, [total, loading, loadError, unavailable.length, onStateChange]);
+
+  useEffect(() => {
+    if (!targetCandidateId || loading) return;
+    const el = document.querySelector(`[data-testid="candidate-reuse-card-${CSS.escape(targetCandidateId)}"]`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [targetCandidateId, loading, items.length]);
+
+  if (loading) return null;
+  if (items.length === 0 && loadError === null && unavailable.length === 0) return null;
 
   async function submit(item: CandidateReuseQueueItemData, action: 'reuse' | 'create' | 'defer') {
     const selectedPrincipleId = selectedByCandidate[item.candidateId] ?? item.matches[0]?.principleId;
@@ -90,21 +140,56 @@ export function CandidateReusePanel({ onChanged, actionsLockedReason }: Candidat
     >
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="text-reading font-medium text-ink">
-          原则合并与新建决定（{items.length}）
+          原则合并与新建决定（{total > items.length ? `${items.length}/${total}` : items.length}）
         </h2>
         <span className="text-caption text-ink-3">
           仅展示真正需要你判断“复用还是新建”的建议；系统等待中的记录不会打扰你。
         </span>
       </div>
 
+      {loadError !== null && (
+        <div
+          role="alert"
+          data-testid="candidate-reuse-error"
+          className="rounded-[6px] border border-amber bg-panel p-3 text-caption text-amber flex items-center justify-between gap-3"
+        >
+          <span>复用待办读取失败：{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void load(0, false)}
+            className="shrink-0 rounded-[4px] border border-amber px-2.5 py-1 text-caption font-medium text-ink"
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {unavailable.length > 0 && (
+        <div
+          role="status"
+          data-testid="candidate-reuse-unavailable"
+          className="rounded-[6px] border border-amber bg-panel p-3 text-caption text-amber flex items-center justify-between gap-3"
+        >
+          <span>部分数据源暂不可读（{unavailable.map((u) => `${u.source}: ${u.reason}`).join('；')}），当前列表可能不完整。</span>
+          <button
+            type="button"
+            onClick={() => void load(0, false)}
+            className="shrink-0 rounded-[4px] border border-amber px-2.5 py-1 text-caption font-medium text-ink"
+          >
+            重新读取
+          </button>
+        </div>
+      )}
+
       {items.map((item) => {
         const chosenId = selectedByCandidate[item.candidateId] ?? item.matches[0]?.principleId ?? '';
         const locked = Boolean(actionsLockedReason);
+        const isTargeted = targetCandidateId.length > 0 && targetCandidateId === item.candidateId;
         return (
           <article
             key={item.candidateId}
             data-testid={`candidate-reuse-card-${item.candidateId}`}
-            className="rounded-[6px] border border-line bg-panel p-4 space-y-3"
+            className={`rounded-[6px] border bg-panel p-4 space-y-3 ${isTargeted ? 'border-gov ring-1 ring-gov' : 'border-line'}`}
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -192,6 +277,19 @@ export function CandidateReusePanel({ onChanged, actionsLockedReason }: Candidat
           </article>
         );
       })}
+      {hasMore && (
+        <div className="pt-1">
+          <button
+            type="button"
+            data-testid="candidate-reuse-load-more"
+            disabled={loadingMore}
+            onClick={() => void load(items.length, true)}
+            className="rounded-[4px] border border-line bg-surface px-3 py-1.5 text-caption text-ink hover:border-gov disabled:opacity-50"
+          >
+            {loadingMore ? '正在加载更多...' : `加载更多（剩余 ${Math.max(0, total - items.length)} 项）`}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

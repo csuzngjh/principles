@@ -662,7 +662,16 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         return;
       }
       const { workspaceDir, target } = targetResolution;
-      if (target !== null && req.method === 'GET' && (routePath === '/api/approvals' || routePath === '/api/rule-policy/attention')) {
+      if (
+        target !== null
+        && req.method === 'GET'
+        && (
+          routePath === '/api/approvals'
+          || routePath === '/api/rule-policy/attention'
+          || routePath === '/api/governance/evidence-disposition'
+          || routePath.startsWith('/api/governance/evidence-disposition/')
+        )
+      ) {
         // Echo the resolved binding, never the incoming request. A read can race a directory refresh.
         res.setHeader(WORKSPACE_REF_HEADER, target.workspaceRef);
         res.setHeader(BINDING_REVISION_HEADER, target.bindingRevision);

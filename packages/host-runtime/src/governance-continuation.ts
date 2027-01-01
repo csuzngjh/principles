@@ -583,6 +583,8 @@ export interface EnsureGovernanceContinuationInput {
   readonly canonicalPainId: string;
   /** Current Owner consent for Codex conversation evidence. Required to prevent reconciliation from promoting old observations after opt-out. */
   readonly codexConversationIngestionEnabled: boolean;
+  /** Current Owner consent for WorkBuddy conversation evidence. */
+  readonly workbuddyConversationIngestionEnabled?: boolean;
   /**
    * Legacy alias from before the host-scoped rename. It means the SAME thing as
    * the field above — Codex conversation-evidence consent only, never consent
@@ -629,14 +631,19 @@ export async function ensureGovernanceContinuation(input: EnsureGovernanceContin
     // the consent LEDGER is re-read here so a revocation recorded against a
     // still-enabled flag cannot keep promoting old observations (the flag is
     // runtime authority for ingestion; the ledger is the governance record).
-    const codexFlagConsent = typeof input.codexConversationIngestionEnabled === 'boolean'
-      ? input.codexConversationIngestionEnabled
-      : input.conversationIngestionEnabled === true;
-    const codexLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'codex' });
-    const codexConsent = codexFlagConsent && codexLedgerConsent.status === 'authorized';
-    const promoted = codexConsent
+    const markerHostRaw = rowField(marker, 'host_kind');
+    const markerHost: 'codex' | 'workbuddy' = markerHostRaw === 'workbuddy' ? 'workbuddy' : 'codex';
+    const hostFlagConsent = markerHost === 'workbuddy'
+      ? input.workbuddyConversationIngestionEnabled === true
+      : typeof input.codexConversationIngestionEnabled === 'boolean'
+        ? input.codexConversationIngestionEnabled
+        : input.conversationIngestionEnabled === true;
+    const hostLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: markerHost });
+    const hostConsent = hostFlagConsent && hostLedgerConsent.status === 'authorized';
+    const promoted = hostConsent
       ? promoteAdmittedGovernanceEvidence({
         workspaceDir,
+        hostKind: markerHost,
         rolloutIdentity,
         triggerLogicalKey: input.logicalObservationKey,
         canonicalPainId: input.canonicalPainId,
@@ -792,7 +799,7 @@ export async function reconcileGovernanceContinuation(input: ReconcileGovernance
         }
         continue;
       }
-      const cont = await ensureGovernanceContinuation({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId, codexConversationIngestionEnabled: codexConsent });
+      const cont = await ensureGovernanceContinuation({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId, codexConversationIngestionEnabled: codexConsent, workbuddyConversationIngestionEnabled: workbuddyConsent });
       if (cont.ok) {
         // Only count REAL actions: a task actually created, a link actually
         // repaired (task existed but the marker link was missing). Healthy

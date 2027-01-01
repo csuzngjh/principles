@@ -576,6 +576,7 @@ export {
   CANDIDATE_ADMISSION_SCHEMA_VERSION,
   appendAdmissionEvaluation as appendAdmissionEvaluationDocument,
   buildOwnerDecisionIntent,
+  computeCandidateEvidenceFingerprint,
   currentEvaluation as currentAdmissionEvaluation,
   parseAdmissionDocument,
   pendingOwnerDecision,

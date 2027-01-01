@@ -154,11 +154,17 @@ function readTrajectorySummary(
     unavailable.push({ source: 'trajectory_db', reason: 'missing' });
     return { signalAdmissions: null, observationCoverage: null, idleAuditSummary: null };
   }
-  const db = openCoreSqliteDatabase(trajectoryPath, {
-    readonly: true,
-    fileMustExist: true,
-    busyTimeoutMs,
-  });
+  let db: ReturnType<typeof openCoreSqliteDatabase>;
+  try {
+    db = openCoreSqliteDatabase(trajectoryPath, {
+      readonly: true,
+      fileMustExist: true,
+      busyTimeoutMs,
+    });
+  } catch (err) {
+    unavailable.push({ source: 'trajectory_db', reason: err instanceof Error ? err.message : 'open_failed' });
+    return { signalAdmissions: null, observationCoverage: null, idleAuditSummary: null };
+  }
   try {
     db.pragma('query_only = ON');
     let signalAdmissions: SignalAdmissionSummary | null = null;
@@ -317,6 +323,42 @@ export function projectWorkspaceEvidenceDisposition(
         sourceMaterialAuthorization,
         assessSourceRuleFact: (fact) => sourceRuleEvidence.assessDraftQuality(fact),
       });
+    } catch (err) {
+      unavailable.push({ source: 'state_db', reason: err instanceof Error ? err.message : 'read_failed' });
+      stateReport = {
+        checkedAt,
+        readOnly: true,
+        summary: {
+          ownerActionRequired: 0,
+          systemWaiting: 0,
+          engineeringIssues: 0,
+          recoverableBacklog: 0,
+          inconclusiveOrEnded: 0,
+          unreadableOrCorrupt: 0,
+          dependencyBlockedPending: 0,
+          runnablePending: 0,
+        },
+        breakdown: {
+          approvalsPending: 0,
+          evaluatorRolloutOwnerDecisions: 0,
+          artificerOwnerEvidenceWaits: 0,
+          candidateReusePendingOwner: 0,
+          candidateWaitingForEvidence: 0,
+          candidateHistoricalNeedsEvidence: 0,
+          candidateInvalidKind: 0,
+          scribeSourceRuleWaiting: 0,
+          scribeLegacyBindingWaiting: 0,
+          artificerProviderAbsentWaiting: 0,
+          failedTasks: 0,
+          unreadableRecords: 0,
+          diagFamilyBlockedPending: 0,
+        },
+        engineeringGroups: [],
+        items: [],
+        totalItems: 0,
+        truncated: false,
+        unavailable: [],
+      };
     } finally {
       connection.close();
     }

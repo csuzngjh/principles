@@ -369,6 +369,15 @@ function mapScribeAssociationReasonToDisposition(reason: string): {
         nextAction: '轨迹库不可读，需由工程侧排查。',
         bucket: 'engineering_required',
       };
+    case 'ready_for_draft':
+      return {
+        disposition: 'wait_for_change',
+        missingFacts: [],
+        wakeOn: ['scribe_requeue'],
+        stopWhen: 'source_retention_ends',
+        nextAction: '来源事实与质量校验已通过，等待系统恢复起草。',
+        bucket: 'auto_recoverable',
+      };
     default:
       return {
         disposition: 'wait_for_change',
@@ -764,13 +773,19 @@ export function readStateEvidenceDisposition(
 
       if (status === 'pending' || status === 'retry_wait') {
         const deps = extractDependencyIds(diagnosticJson);
-        const failedDeps = deps.filter((depId) => statusById.get(depId) === 'failed');
-        if (failedDeps.length > 0) {
+        const blockingDeps = deps.filter((depId) => statusById.get(depId) !== 'succeeded');
+        if (blockingDeps.length > 0) {
           dependencyFailedPending += 1;
           const isDiagChild = taskKind === 'diag_distiller' || taskKind === 'diag_router';
           if (isDiagChild) diagFamilyBlockedPending += 1;
-          const firstFailedDep = failedDeps[0] ?? 'unknown';
-          const parentErr = lastErrorById.get(firstFailedDep) ?? 'parent_failed';
+          const failedDeps = blockingDeps.filter((depId) => statusById.get(depId) === 'failed');
+          const primaryDep = failedDeps[0] ?? blockingDeps[0] ?? 'unknown';
+          const primaryDepStatus = statusById.get(primaryDep) ?? 'missing';
+          const isFailedDep = primaryDepStatus === 'failed';
+          const parentErr = isFailedDep
+            ? (lastErrorById.get(primaryDep) ?? 'parent_failed')
+            : primaryDepStatus;
+          const reasonCode = isFailedDep ? 'upstream_dependency_failed' : 'upstream_dependency_blocked';
           pushItem({
             subject: `task/${taskId}`,
             subjectKind: 'task',
@@ -778,26 +793,34 @@ export function readStateEvidenceDisposition(
             stage: taskKind,
             capability: isDiagChild ? 'diagnosis' : 'internalization',
             disposition: 'wait_for_change',
-            reasonCode: 'upstream_dependency_failed',
+            reasonCode,
             rawReason: parentErr,
-            missingFacts: failedDeps.map((depId) => `upstream_succeeded:${depId}`),
+            missingFacts: blockingDeps.map((depId) => `upstream_succeeded:${depId}`),
             allowedNext: ['wait_for_upstream_recovery'],
             wakeOn: ['dependency_completed'],
             stopWhen: 'upstream_terminal_unrecoverable',
-            evidenceRevision: `${firstFailedDep}:${parentErr}`,
+            evidenceRevision: `${primaryDep}:${parentErr}`,
             checkedAt,
-            nextAction: `上游任务 ${firstFailedDep} 失败（${parentErr}），本子任务不会进入可运行队列，也不会抢占正常任务。`,
+            nextAction: isFailedDep
+              ? `上游任务 ${primaryDep} 失败（${parentErr}），本子任务不会进入可运行队列，也不会抢占正常任务。`
+              : `上游任务 ${primaryDep} 尚未成功（当前状态：${parentErr}），本子任务等待上游完成后再运行。`,
             ownerAction: null,
             recoveryPreview: {
-              bucket: 'engineering_required',
+              bucket: isFailedDep ? 'engineering_required' : 'system_waiting',
               eligible: false,
-              reason: `blocked_by_failed_parent:${firstFailedDep}`,
-              commandHint: isDiagChild
-                ? 'pd runtime recovery failed-task --task-id <diagnostician-parent>'
-                : `pd runtime recovery failed-task --task-id ${firstFailedDep}`,
+              reason: isFailedDep ? `blocked_by_failed_parent:${primaryDep}` : `blocked_by_upstream:${primaryDep}:${parentErr}`,
+              ...(isFailedDep
+                ? {
+                    commandHint: isDiagChild
+                      ? 'pd runtime recovery failed-task --task-id <diagnostician-parent>'
+                      : `pd runtime recovery failed-task --task-id ${primaryDep}`,
+                  }
+                : {}),
             },
           });
-          recordGroup({ hostKind: hostKind ?? 'workspace', purpose: taskKind, reasonCode: 'upstream_dependency_failed', subject: `task/${taskId}`, nextAction: '先排查并恢复失败的上游父任务。' });
+          if (isFailedDep) {
+            recordGroup({ hostKind: hostKind ?? 'workspace', purpose: taskKind, reasonCode, subject: `task/${taskId}`, nextAction: '先排查并恢复失败的上游父任务。' });
+          }
         } else if (status === 'pending') {
           runnablePending += 1;
         }
@@ -869,8 +892,10 @@ export function readStateEvidenceDisposition(
         else scribeSourceRuleWaiting += 1;
 
         let effectiveReason = preflightReason ?? reviewReason;
+        const isDispatchUnconfirmed = effectiveReason === 'source_rule_dispatch_unconfirmed'
+          || reviewReason === 'source_rule_dispatch_unconfirmed';
         const candidateId = extractCandidateIdFromScribeTaskId(taskId);
-        if (candidateId && options.sourceMaterialAuthorization) {
+        if (candidateId && options.sourceMaterialAuthorization && !isDispatchUnconfirmed) {
           try {
             const assoc = withRecordedSourceRuleAssociation(
               {
@@ -1149,7 +1174,12 @@ export function readStateEvidenceDisposition(
     }
   }
 
-  const boundedItems = items.slice(0, maxItems);
+  // Always preserve requires_owner items so historical failed/diagnostic tasks
+  // can never crowd out Owner-actionable items before consumer filtering.
+  const ownerItems = items.filter((item) => item.disposition === 'requires_owner');
+  const nonOwnerItems = items.filter((item) => item.disposition !== 'requires_owner');
+  const remainingBudget = Math.max(0, maxItems - ownerItems.length);
+  const boundedItems = [...ownerItems, ...nonOwnerItems.slice(0, remainingBudget)];
   return {
     checkedAt,
     readOnly: true,

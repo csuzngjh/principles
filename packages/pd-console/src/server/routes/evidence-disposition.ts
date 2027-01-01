@@ -15,6 +15,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as path from 'node:path';
 import {
+  appliedOwnerDecision,
   buildOwnerDecisionIntent,
   buildReuseProposal,
   buildReuseShortlist,
@@ -22,6 +23,7 @@ import {
   CandidateIntakeService,
   createRuntimeStateHandle,
   extractIntakeRecommendation,
+  pendingOwnerDecision,
   PrincipleTreeLedgerAdapter,
 } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
@@ -88,24 +90,38 @@ function readDeferredAt(admissionJson: string | null): string | null {
 }
 
 async function handleReuseQueueList(
+  req: IncomingMessage,
   res: ServerResponse,
   workspaceDir: string,
 ): Promise<void> {
+  const urlObj = new URL(req.url ?? '/', 'http://localhost');
+  const rawOffset = Number(urlObj.searchParams.get('offset') ?? '0');
+  const rawLimit = Number(urlObj.searchParams.get('limit') ?? String(MAX_REUSE_QUEUE_ITEMS));
+  const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  const limit = Number.isInteger(rawLimit) && rawLimit >= 1 ? Math.min(rawLimit, 100) : MAX_REUSE_QUEUE_ITEMS;
+
   const report = projectWorkspaceEvidenceDisposition({
     workspaceDir,
     includeRecoveryPreview: false,
     busyTimeoutMs: READ_BUSY_TIMEOUT_MS,
   });
-  const reuseSubjects = report.items
+  const allReuseSubjects = report.items
     .filter((item) => item.disposition === 'requires_owner' && item.reasonCode === 'reuse_pending_owner')
     .map((item) => item.subject.startsWith('candidate/') ? item.subject.slice('candidate/'.length) : '')
-    .filter((id) => id.length > 0)
-    .slice(0, MAX_REUSE_QUEUE_ITEMS);
+    .filter((id) => id.length > 0);
+  const total = allReuseSubjects.length;
+  const reuseSubjects = allReuseSubjects.slice(offset, offset + limit);
+  const hasMore = offset + reuseSubjects.length < total;
 
   if (reuseSubjects.length === 0) {
     sendSuccess(res, {
       checkedAt: report.checkedAt,
       items: [],
+      total,
+      offset,
+      limit,
+      hasMore,
+      unavailable: report.unavailable,
       summary: report.summary,
     });
     return;
@@ -185,6 +201,11 @@ async function handleReuseQueueList(
     sendSuccess(res, {
       checkedAt: report.checkedAt,
       items,
+      total,
+      offset,
+      limit,
+      hasMore,
+      unavailable: report.unavailable,
       summary: report.summary,
     });
   } finally {
@@ -286,7 +307,8 @@ async function handleReuseQueueDecide(
       return;
     }
 
-    if (!ctx.ownerIdentity) {
+    const { ownerIdentity } = ctx;
+    if (!ownerIdentity) {
       sendError(res, 409, 'owner_identity_missing', 'Owner identity must be configured before confirming reuse or create decisions.', {
         nextAction: 'Open Console Settings to register your local Owner identity, then retry.',
       });
@@ -295,96 +317,166 @@ async function handleReuseQueueDecide(
 
     const stateDir = path.join(ctx.workspaceDir, '.state');
     const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir });
-    const intent = buildOwnerDecisionIntent({
-      candidateId,
-      decision: action,
-      ...(action === 'reuse' ? { selectedPrincipleId } : {}),
-      ownerId: ctx.ownerIdentity.ownerId,
-      identitySource: 'console_owner_session',
-      reason,
-    });
-    const recorded = await handle.stateManager.recordOwnerDecision(candidateId, intent);
-    if (recorded.status === 'refused') {
-      sendError(res, 409, 'owner_decision_refused', `Owner decision could not be recorded: ${recorded.reason}`);
-      return;
-    }
-
-    const service = new CandidateIntakeService({
-      stateManager: handle.stateManager,
-      ledgerAdapter,
-      reuseStateDir: stateDir,
-    });
-    let painIdHint: string | undefined;
-    const sourceTask = await handle.stateManager.getTask(candidate.taskId);
-    if (sourceTask) {
-      if (typeof sourceTask.diagnosticJson === 'string' && sourceTask.diagnosticJson.trim().length > 0) {
-        try {
-          const diag: unknown = JSON.parse(sourceTask.diagnosticJson);
-          if (isRecord(diag) && typeof diag.sourcePainId === 'string' && diag.sourcePainId.trim().length > 0) {
-            painIdHint = diag.sourcePainId.trim();
-          }
-        } catch {
-          // fall back to inputRef below
-        }
-      }
-      if (!painIdHint && typeof sourceTask.inputRef === 'string' && sourceTask.inputRef.trim().length > 0) {
-        painIdHint = sourceTask.inputRef.trim();
-      }
-    }
-    let intakeResult;
-    try {
-      intakeResult = await service.intake(candidateId, {
-        ownerDecision: { decisionId: recorded.decision.decisionId },
-        ...(painIdHint ? { painIdHint } : {}),
-      });
-    } catch (err: unknown) {
-      if (err instanceof CandidateIntakeError) {
-        sendError(res, 409, 'candidate_intake_refused', err.message);
+    const runDecisionSection = async (): Promise<void> => {
+      const admissionDoc = await handle.stateManager.getAdmissionDocument(candidateId);
+      if (!admissionDoc.ok) {
+        sendError(res, 409, 'admission_corrupt', `Candidate admission document is unreadable: ${admissionDoc.reason}`);
         return;
       }
-      throw err;
-    }
 
-    const resultingPrincipleId =
-      intakeResult.outcome === 'refused' && intakeResult.reason === 'reuse_selected'
-        ? (intakeResult.selectedPrincipleId ?? selectedPrincipleId)
-        : intakeResult.outcome === 'ledger_entry'
-          ? intakeResult.entry.id
-          : undefined;
+      // #32: Idempotent retry for already-applied matching Owner decision
+      // (e.g., lost HTTP response after commit). Conflicting decisions still return 409.
+      const applied = appliedOwnerDecision(admissionDoc.document);
+      if (applied !== null) {
+        const sameAction = applied.decision === action
+          && (action !== 'reuse' || applied.selectedPrincipleId === selectedPrincipleId);
+        if (sameAction) {
+          sendSuccess(res, {
+            status: action === 'reuse' ? 'reused' : 'created',
+            idempotent: true,
+            candidateId,
+            decisionId: applied.decisionId,
+            ...(applied.resultingPrincipleId ? { principleId: applied.resultingPrincipleId } : {}),
+            nextAction: action === 'reuse'
+              ? '已合并到所选原则，后续将持续累积该原则的行为证据。'
+              : '已创建为新原则，系统将继续推进后续审阅与生效流程。',
+          });
+          return;
+        }
+        sendError(res, 409, 'owner_decision_conflict', `A different Owner decision (${applied.decision}) was already applied for this candidate.`);
+        return;
+      }
 
-    if (!resultingPrincipleId) {
-      sendError(res, 409, 'candidate_intake_incomplete', `Candidate intake returned ${intakeResult.outcome}; decision remains pending for retry.`);
-      return;
-    }
+      // #16: Protect an already-executed pending Owner decision before superseding.
+      const pending = pendingOwnerDecision(admissionDoc.document);
+      if (pending !== null && (pending.decision !== action || pending.selectedPrincipleId !== selectedPrincipleId)) {
+        const alreadyExecuted = pending.decision === 'reuse'
+          ? ledgerAdapter.findReuseResolutionForCandidate(candidateId) !== null
+          : ledgerAdapter.existsForCandidate(candidateId) !== null;
+        if (alreadyExecuted) {
+          sendError(
+            res,
+            409,
+            'pending_decision_already_executed',
+            `A pending ${pending.decision} decision (${pending.decisionId}) already wrote to the ledger; retry the same ${pending.decision} action to finalize it.`,
+          );
+          return;
+        }
+      }
 
-    const completed = await handle.stateManager.completeOwnerDecision(
-      candidateId,
-      recorded.decision.decisionId,
-      {
-        resultingPrincipleId,
-        queueCreateTail: action === 'create',
-      },
-    );
-    if (completed.status === 'refused') {
-      sendError(res, 409, 'owner_decision_completion_refused', completed.reason);
-      return;
-    }
-    if (action === 'reuse' || action === 'create') {
-      handle.stateManager.connection
-        .getDb()
-        .prepare("UPDATE principle_candidates SET status = 'consumed', consumed_at = COALESCE(consumed_at, ?) WHERE candidate_id = ? AND status = 'pending'")
-        .run(new Date().toISOString(), candidateId);
-    }
+      const intent = buildOwnerDecisionIntent({
+        candidateId,
+        decision: action,
+        ...(action === 'reuse' ? { selectedPrincipleId } : {}),
+        ownerId: ownerIdentity.ownerId,
+        identitySource: 'console_owner_session',
+        reason,
+      });
+      const recorded = await handle.stateManager.recordOwnerDecision(candidateId, intent);
+      if (recorded.status === 'refused') {
+        sendError(res, 409, 'owner_decision_refused', `Owner decision could not be recorded: ${recorded.reason}`);
+        return;
+      }
 
-    sendSuccess(res, {
-      status: action === 'reuse' ? 'reused' : 'created',
-      candidateId,
-      decisionId: recorded.decision.decisionId,
-      principleId: resultingPrincipleId,
-      nextAction: action === 'reuse'
-        ? '已合并到所选原则，后续将持续累积该原则的行为证据。'
-        : '已创建为新原则，系统将继续推进后续审阅与生效流程。',
-    });
+      const service = new CandidateIntakeService({
+        stateManager: handle.stateManager,
+        ledgerAdapter,
+        reuseStateDir: stateDir,
+      });
+      // #17: Resolve verified Pain ID along the parent diagnosis chain; never
+      // treat a diag_router/child task's inputRef (parent task ID) as a Pain ID.
+      let painIdHint: string | undefined;
+      const readSourcePainId = (diagJson: string | null | undefined): string | undefined => {
+        if (typeof diagJson !== 'string' || diagJson.trim().length === 0) return undefined;
+        try {
+          const diag: unknown = JSON.parse(diagJson);
+          if (isRecord(diag) && typeof diag.sourcePainId === 'string' && diag.sourcePainId.trim().length > 0) {
+            return diag.sourcePainId.trim();
+          }
+        } catch {
+          return undefined;
+        }
+        return undefined;
+      };
+      const sourceTask = await handle.stateManager.getTask(candidate.taskId);
+      if (sourceTask) {
+        if (sourceTask.taskKind === 'diag_router' || sourceTask.taskKind === 'diag_distiller' || sourceTask.taskKind === 'diag_rootcause') {
+          painIdHint = readSourcePainId(sourceTask.diagnosticJson);
+          if (!painIdHint && typeof sourceTask.inputRef === 'string' && sourceTask.inputRef.trim().length > 0) {
+            const parentTask = await handle.stateManager.getTask(sourceTask.inputRef.trim());
+            if (parentTask && parentTask.taskKind === 'diagnostician') {
+              painIdHint = readSourcePainId(parentTask.diagnosticJson)
+                ?? (typeof parentTask.inputRef === 'string' && parentTask.inputRef.trim().length > 0 ? parentTask.inputRef.trim() : undefined);
+            }
+          }
+        } else if (sourceTask.taskKind === 'diagnostician') {
+          painIdHint = readSourcePainId(sourceTask.diagnosticJson)
+            ?? (typeof sourceTask.inputRef === 'string' && sourceTask.inputRef.trim().length > 0 ? sourceTask.inputRef.trim() : undefined);
+        } else {
+          painIdHint = readSourcePainId(sourceTask.diagnosticJson);
+        }
+      }
+      let intakeResult;
+      try {
+        intakeResult = await service.intake(candidateId, {
+          ownerDecision: { decisionId: recorded.decision.decisionId },
+          ...(painIdHint ? { painIdHint } : {}),
+        });
+      } catch (err: unknown) {
+        if (err instanceof CandidateIntakeError) {
+          sendError(res, 409, 'candidate_intake_refused', err.message);
+          return;
+        }
+        throw err;
+      }
+
+      const resultingPrincipleId =
+        intakeResult.outcome === 'refused' && intakeResult.reason === 'reuse_selected'
+          ? (intakeResult.selectedPrincipleId ?? selectedPrincipleId)
+          : intakeResult.outcome === 'ledger_entry'
+            ? intakeResult.entry.id
+            : undefined;
+
+      if (!resultingPrincipleId) {
+        sendError(res, 409, 'candidate_intake_incomplete', `Candidate intake returned ${intakeResult.outcome}; decision remains pending for retry.`);
+        return;
+      }
+
+      const completed = await handle.stateManager.completeOwnerDecision(
+        candidateId,
+        recorded.decision.decisionId,
+        {
+          resultingPrincipleId,
+          queueCreateTail: action === 'create',
+        },
+      );
+      if (completed.status === 'refused') {
+        sendError(res, 409, 'owner_decision_completion_refused', completed.reason);
+        return;
+      }
+      if (action === 'reuse' || action === 'create') {
+        handle.stateManager.connection
+          .getDb()
+          .prepare("UPDATE principle_candidates SET status = 'consumed', consumed_at = COALESCE(consumed_at, ?) WHERE candidate_id = ? AND status = 'pending'")
+          .run(new Date().toISOString(), candidateId);
+      }
+
+      sendSuccess(res, {
+        status: action === 'reuse' ? 'reused' : 'created',
+        candidateId,
+        decisionId: recorded.decision.decisionId,
+        principleId: resultingPrincipleId,
+        nextAction: action === 'reuse'
+          ? '已合并到所选原则，后续将持续累积该原则的行为证据。'
+          : '已创建为新原则，系统将继续推进后续审阅与生效流程。',
+      });
+    };
+
+    if (typeof ledgerAdapter.withCandidateCoordination === 'function') {
+      await ledgerAdapter.withCandidateCoordination(candidateId, runDecisionSection);
+    } else {
+      await runDecisionSection();
+    }
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -402,7 +494,7 @@ export async function handleEvidenceDispositionRoute(
         sendMethodNotAllowed(res);
         return;
       }
-      await handleReuseQueueList(res, ctx.workspaceDir);
+      await handleReuseQueueList(req, res, ctx.workspaceDir);
       return;
     }
     const decideMatch = /^\/reuse-queue\/([^/]+)\/decide$/.exec(subPath);

@@ -245,9 +245,10 @@ describe('SqliteTrajectoryLocator', () => {
     it('returns only tasks whose diagnostic_json contains matching sessionIdHint', async () => {
       const { taskStore, runStore, locator } = createFixture();
 
-      // Task with matching sessionIdHint
+      // Task with matching sessionIdHint (non-diagnosis source task)
       await taskStore.createTask({
         ...makeTaskInput('task-session-match'),
+        taskKind: 'scribe',
         diagnosticJson: JSON.stringify({ sessionIdHint: 'session-abc' }),
       });
       await runStore.createRun(makeRunInput({ taskId: 'task-session-match', attemptNumber: 1 }));
@@ -299,9 +300,10 @@ describe('SqliteTrajectoryLocator', () => {
       const timeA = '2026-04-20T10:00:00.000Z';
       const timeB = '2026-04-21T10:00:00.000Z';
 
-      // Task that matches both sessionId and timeRange
+      // Task that matches both sessionId and timeRange (non-diagnosis source task)
       await taskStore.createTask({
         ...makeTaskInput('task-both-match'),
+        taskKind: 'scribe',
         diagnosticJson: JSON.stringify({ sessionIdHint: 'session-xyz' }),
       });
       await runStore.createRun(makeRunInput({ taskId: 'task-both-match', attemptNumber: 1, startedAt: timeA }));

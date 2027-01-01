@@ -193,7 +193,7 @@ export function bindNoticePolling(launch: ConsoleOpenResult, read: NoticeRead, a
           : '#/activation?activationId=' + encodeURIComponent(notice.rule.activationId);
       } else if (notice.kind === 'disposition') {
         if (!confirmed.disposition?.some(x => x.subject === notice.disposition.subject && x.disposition === 'requires_owner')) return;
-        route = '#/focus?disposition=' + encodeURIComponent(notice.disposition.subject);
+        route = '#/workbench?disposition=' + encodeURIComponent(notice.disposition.subject);
       } else {
         if (!confirmed.approvals?.pendingCount || (!notice.countOnly && !notice.ids.some(id => confirmed.approvals?.approvalIds.includes(id)))) return;
         const [id] = notice.ids;

@@ -150,7 +150,9 @@ export function assessRulePolicyProductionRoute(input: {
           routedAction = {
             ...routedAction,
             commandClasses: candidateAction.commandClasses,
-            ...(routedAction.normalizedPath === null && candidateAction.normalizedPath !== null
+            ...((routedAction.normalizedPath === null || routedAction.normalizedPath === '')
+              && candidateAction.normalizedPath !== null
+              && candidateAction.normalizedPath !== ''
               ? { normalizedPath: candidateAction.normalizedPath }
               : {}),
           };

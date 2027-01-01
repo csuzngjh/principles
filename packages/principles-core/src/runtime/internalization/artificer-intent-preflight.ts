@@ -783,26 +783,41 @@ export async function preflightArtificerIntentBasis(
     detail: boundedDetail(assessment.detail),
     createdAt: new Date().toISOString(),
   };
-  const reviewPersisted = await transitionToNeedsHumanReview(params, reviewContext, clearBackoff);
-
   // SPEC-PD-EVIDENCE-RECOVERY-001 FR-04 / FR-06 (V09): when a required trusted
-  // fact provider is absent, record an idempotent open fact_request so the gap
-  // is tracked as a machine/engineering need instead of silently stalling.
+  // fact provider is absent, record a per-task idempotent open fact_request
+  // BEFORE parking the task into needs_human_review so a transient write
+  // failure does not strand a parked task without a recorded fact_request, and
+  // retries never double-count request_count for the same task.
+  let factRequestPersisted: boolean | undefined;
+  let factRequestError: string | undefined;
   if (assessment.reasonCode === 'trusted_fact_provider_absent') {
     const conn = (params.stateManager as { connection?: SqliteConnection }).connection;
     if (conn !== undefined) {
       try {
-        new SqliteFactRequestStore(conn).recordFactRequest({
-          observe: `trusted_fact_provider_absent:${taskId}`,
-          why: boundedDetail(assessment.detail, 240),
-          possibleSource: 'host_trusted_facts_port',
-          principleId: piTask.correlationId ?? taskId,
-        });
-      } catch {
-        // Non-fatal: the NHR transition already persisted; telemetry below records the gap.
+        const observeKey = `trusted_fact_provider_absent:${taskId}`;
+        const factStore = new SqliteFactRequestStore(conn);
+        const alreadyRecorded = factStore
+          .listFactRequests({ limit: 1000 })
+          .some((req) => req.observe === observeKey);
+        if (!alreadyRecorded) {
+          factStore.recordFactRequest({
+            observe: observeKey,
+            why: boundedDetail(assessment.detail, 240),
+            possibleSource: 'host_trusted_facts_port',
+            principleId: piTask.correlationId ?? taskId,
+          });
+        }
+        factRequestPersisted = true;
+      } catch (err: unknown) {
+        factRequestPersisted = false;
+        factRequestError = err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200);
       }
     }
   }
+
+  const reviewPersisted = factRequestPersisted === false
+    ? false
+    : await transitionToNeedsHumanReview(params, reviewContext, clearBackoff);
 
   eventEmitter.emitTelemetry({
     eventType: 'artificer_blocked_on_intent_basis',
@@ -821,6 +836,8 @@ export async function preflightArtificerIntentBasis(
       detail: boundedDetail(assessment.detail),
       nextAction: withNhrOutEdge(assessment.nextAction),
       reviewPersisted,
+      ...(factRequestPersisted !== undefined ? { factRequestPersisted } : {}),
+      ...(factRequestError !== undefined ? { factRequestError } : {}),
     },
   });
 

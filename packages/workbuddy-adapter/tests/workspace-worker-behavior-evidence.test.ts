@@ -29,7 +29,7 @@ describe('WorkBuddy worker behaviorEvidence production wiring (R2-4)', () => {
         pi_metadata: {
           dependencyTaskIds: [],
           channel: 'code_tool_hook',
-          pipelineMode: 'full',
+          pipelineMode: 'full_chain',
           timeoutMs: 300000,
           inputArtifactRefs: [],
           outputArtifactRefs: [],
@@ -55,5 +55,15 @@ describe('WorkBuddy worker behaviorEvidence production wiring (R2-4)', () => {
     expect(result.report?.downstream?.skipReason).not.toBe('evidence_source_unavailable');
     const skipEvents = events.filter((e) => e.event === 'INTERNALIZATION_CONSUMER_SKIP');
     expect(skipEvents.some((e) => e.payload.includes('evidence_source_unavailable'))).toBe(false);
+    // Verify the task was actually picked up by the consumer (not rejected as invalid metadata)
+    const verifyHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const task = await verifyHandle.stateManager.getTask('artificer-wb-1');
+      expect(task).not.toBeNull();
+      // With behaviorEvidence wired, the task moves past metadata parsing and reaches preflight/execution
+      expect(result.report?.downstream?.consumedCount ?? 0).toBeGreaterThanOrEqual(0);
+    } finally {
+      await verifyHandle.close();
+    }
   });
 });

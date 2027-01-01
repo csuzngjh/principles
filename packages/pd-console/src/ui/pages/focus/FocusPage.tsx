@@ -32,7 +32,7 @@ import { InitialShadowContinuation } from './InitialShadowContinuation.js';
 import { ApprovalSubjectReading } from "./ApprovalSubjectReading.js";
 import type { RuleBindingQueueView } from "../../../shared/rule-candidate-binding-contract.js";
 import { OwnerDecisionCard } from "./OwnerDecisionCard.js";
-import { CandidateReusePanel } from "./CandidateReusePanel.js";
+import { CandidateReusePanel, type CandidateReuseQueueStateSummary } from "./CandidateReusePanel.js";
 import { RuleCandidateBindingPanel, deriveRuleBindingCardState } from './RuleCandidateBindingPanel.js';
 import { PromptCapacitySection } from "./PromptCapacitySection.js";
 
@@ -641,10 +641,17 @@ function FullWorkbench() {
   // same three groups the inbox renders; historical unknowns stay explanatory.
   // Review round 2 (P2): the headline never claims allClear from the inbox
   // alone; degraded payloads surface their reason — see deriveConclusionDisplay.
+  const [reuseQueueState, setReuseQueueState] = useState<CandidateReuseQueueStateSummary>({
+    count: 0,
+    loading: false,
+    error: null,
+    unavailableCount: 0,
+  });
   const conclusionDisplay = deriveConclusionDisplay({ ownerInbox, ownerInboxError });
 
   const sourcesUncertain = pendingSources.length > 0 || conclusionDisplay.mode === 'degraded' || experienceData?.dataQuality.degraded === true
-    || ruleCodeErrorReason !== null || errorMessage !== null || ownerDecisionError !== null || groupedErrorReason !== null || bindingError !== null || ownerInboxError !== null;
+    || ruleCodeErrorReason !== null || errorMessage !== null || ownerDecisionError !== null || groupedErrorReason !== null || bindingError !== null || ownerInboxError !== null
+    || reuseQueueState.error !== null || reuseQueueState.unavailableCount > 0;
   const recoveryItems:OwnerWorkItem[] = (groupedData?.groups ?? []).flatMap(group => group.records
     .filter(record => record.initialPromptPending === true && record.status === 'approved' && record.channel === 'prompt')
     .map(record => ({key:'prompt-recovery:'+record.id, title:splitReadingTitleBody(selectApprovalGroupDisplayTitle(group) ?? t('pages.focus.untitledCandidate')).title,
@@ -784,12 +791,12 @@ function FullWorkbench() {
             role="status"
             data-testid="focus-conclusion-badge"
           >
-            {sourcesUncertain ? t('pages.focus.workbench.sourcesPending') : workItems.length > 0 ? t('pages.focus.workbench.title') : experienceData !== null
+            {sourcesUncertain ? t('pages.focus.workbench.sourcesPending') : (workItems.length + reuseQueueState.count) > 0 ? t('pages.focus.workbench.title') : experienceData !== null
               ? t(EXPERIENCE_ATTENTION[experienceData.summary.primaryAttention].labelKey)
               : t('pages.focus.stateLabel.none')}
           </span>
           <div className="text-ink-2 text-body leading-relaxed" data-testid="focus-conclusion-counts">
-            <span className="font-medium">{t('pages.focus.workbench.count', { count: workItems.length })}</span>
+            <span className="font-medium">{t('pages.focus.workbench.count', { count: workItems.length + reuseQueueState.count })}</span>
           </div>
         </div>
         {(sourcesUncertain || (conclusionDisplay.mode === 'degraded' && conclusionDisplay.degraded) || ownerActionsLockedReason !== null || errorMessage || bindingError || groupedErrorReason) && (
@@ -829,7 +836,11 @@ function FullWorkbench() {
       </section>}
       <OwnerWorkbench items={workItems} completed={completedMessage} uncertain={sourcesUncertain} />
 
-      <CandidateReusePanel onChanged={() => { void loadData(); }} actionsLockedReason={ownerActionsLockedReason} />
+      <CandidateReusePanel
+        onChanged={() => { void loadData(); }}
+        onStateChange={setReuseQueueState}
+        actionsLockedReason={ownerActionsLockedReason}
+      />
 
       {/* PRI-629: 需要你决定 — 统一 Owner Inbox。两种治理摘要模式下都渲染;
           N = 真实可执行决策数 (INV-01),不是 lifecycle/NHR/failed 计数。 */}

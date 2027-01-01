@@ -172,10 +172,23 @@ export function readPluginCorrection(
 
       if (targetReply && targetReply.runId.length > 0 && targetUser) {
         const correctedAtMs = Date.parse(targetUser.createdAt);
+        const replyAtMs = Date.parse(targetReply.createdAt);
         try {
           const hasObservationOpportunities = db.prepare(
             `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'observation_opportunities' LIMIT 1`,
           ).get() !== undefined;
+          let hasOpportunityIdentityCols = false;
+          if (hasObservationOpportunities) {
+            const cols = db.prepare(`PRAGMA table_info(observation_opportunities)`).all() as { name?: string }[];
+            const colNames = new Set(cols.map((c) => c.name));
+            hasOpportunityIdentityCols = colNames.has('host_kind')
+              && colNames.has('host_session_id')
+              && colNames.has('turn_id')
+              && colNames.has('native_tool_call_id');
+          }
+          const oppJoinPredicate = hasOpportunityIdentityCols
+            ? `(oo.tool_call_rowid = tc.id OR (tc.tool_use_id IS NOT NULL AND oo.host_kind = 'openclaw' AND oo.host_session_id = tc.session_id AND oo.turn_id = tc.turn_id AND oo.native_tool_call_id = tc.tool_use_id))`
+            : `oo.tool_call_rowid = tc.id`;
           const toolRows = hasObservationOpportunities
             ? db.prepare(`
                 SELECT tc.id, tc.tool_name, tc.tool_use_id, tc.outcome, tc.error_message,
@@ -185,11 +198,14 @@ export function readPluginCorrection(
                           AND dup.session_id = tc.session_id
                           AND dup.tool_use_id IS NOT NULL
                           AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
-                       oo.correlation_status AS opp_status,
-                       oo.conflict_count AS opp_conflicts,
-                       oo.invalid_reason AS opp_invalid_reason
+                       EXISTS(
+                         SELECT 1 FROM observation_opportunities oo
+                         WHERE ${oppJoinPredicate}
+                           AND (COALESCE(oo.conflict_count, 0) != 0
+                                OR (oo.invalid_reason IS NOT NULL AND oo.invalid_reason != '')
+                                OR oo.correlation_status IN ('ambiguous', 'evidence_withdrawn'))
+                       ) AS opp_quarantined
                 FROM tool_calls tc
-                LEFT JOIN observation_opportunities oo ON oo.tool_call_rowid = tc.id
                 WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
                 ORDER BY tc.created_at ASC, tc.id ASC
                 LIMIT ?
@@ -202,9 +218,7 @@ export function readPluginCorrection(
                           AND dup.session_id = tc.session_id
                           AND dup.tool_use_id IS NOT NULL
                           AND dup.tool_use_id = tc.tool_use_id) AS id_copies,
-                       NULL AS opp_status,
-                       0 AS opp_conflicts,
-                       NULL AS opp_invalid_reason
+                       0 AS opp_quarantined
                 FROM tool_calls tc
                 WHERE tc.host_kind = 'openclaw' AND tc.session_id = ? AND tc.turn_id = ?
                 ORDER BY tc.created_at ASC, tc.id ASC
@@ -221,12 +235,10 @@ export function readPluginCorrection(
             if (typeof r.id !== 'number' || typeof r.tool_name !== 'string' || typeof r.created_at !== 'string') continue;
             const callMs = Date.parse(r.created_at);
             if (!Number.isFinite(callMs)) continue;
-            // Temporal boundary: never leak post-correction calls into pre-decision input.
+            // Temporal boundary: never leak post-reply or post-correction calls into pre-decision input.
             if (Number.isFinite(correctedAtMs) && callMs > correctedAtMs) continue;
-            const oppStatus = typeof r.opp_status === 'string' ? r.opp_status : null;
-            const oppConflicts = typeof r.opp_conflicts === 'number' ? r.opp_conflicts : 0;
-            const oppInvalid = typeof r.opp_invalid_reason === 'string' && r.opp_invalid_reason.length > 0;
-            if (oppConflicts !== 0 || oppInvalid || oppStatus === 'ambiguous' || oppStatus === 'evidence_withdrawn') {
+            if (Number.isFinite(replyAtMs) && callMs > replyAtMs) continue;
+            if (r.opp_quarantined === 1 || r.opp_quarantined === true) {
               continue;
             }
             const toolUseId = typeof r.tool_use_id === 'string' && r.tool_use_id.trim().length > 0

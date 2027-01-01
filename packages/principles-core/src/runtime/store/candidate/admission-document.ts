@@ -98,6 +98,47 @@ export interface AdmissionProcessingRecord {
   completedAt?: string;
   /** Bounded structured blocker when state is 'awaiting_owner' or 'exhausted'. */
   blockedReason?: string;
+  /** Durable SHA-256 fingerprint of source task evidence + ledger eligibility when waiting_for_evidence. */
+  lastObservedEvidenceFingerprint?: string;
+  /** Fingerprint for which this candidate was already reopened (at-most-once per fingerprint). */
+  reopenedForFingerprint?: string;
+}
+
+/**
+ * Compute the durable material fingerprint for a `waiting_for_evidence` candidate
+ * from its source diagnostician task + ledger eligibility. Shared by both
+ * `pain-signal-bridge.ts` (baseline at wait entry) and `diagnosis-post-processing.ts`
+ * (reconciliation scan) so evidence arriving before the first scan is never swallowed.
+ */
+export function computeCandidateEvidenceFingerprint(input: {
+  readonly sourceTaskDiagnosticJson: string | null;
+  readonly sourceTaskStatus: string | null;
+  readonly resolvedPrincipleId: string | null;
+  readonly resolvedPrincipleEligible: boolean;
+}): string {
+  let evidencePayload: unknown = null;
+  if (typeof input.sourceTaskDiagnosticJson === 'string' && input.sourceTaskDiagnosticJson.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(input.sourceTaskDiagnosticJson);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        evidencePayload = {
+          evidence: Reflect.get(parsed, 'evidence') ?? null,
+          correctionEvidence: Reflect.get(parsed, 'correctionEvidence') ?? null,
+          decisionBoundaryAt: Reflect.get(parsed, 'decisionBoundaryAt') ?? null,
+        };
+      }
+    } catch {
+      evidencePayload = 'unreadable';
+    }
+  }
+  return createHash('sha256')
+    .update(JSON.stringify({
+      sourceTaskStatus: input.sourceTaskStatus,
+      evidencePayload,
+      resolvedPrincipleId: input.resolvedPrincipleId,
+      resolvedPrincipleEligible: input.resolvedPrincipleEligible,
+    }))
+    .digest('hex');
 }
 
 /** A durable deadline belongs to the candidate, even when a sibling is ready. */
