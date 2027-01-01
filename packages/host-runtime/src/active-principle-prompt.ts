@@ -27,6 +27,7 @@ import { ADAPTIVE_DECISION_MAX_CANDIDATE_CHARS } from './adaptive-decision-proto
 import { revalidateAdaptivePrinciple } from './adaptive-principle-revalidation.js';
 import {
   computePrincipleCorpusFingerprint,
+  isShortContinuation,
   type SessionPrincipleSelectionCoordinator,
 } from './session-async-principle-selection.js';
 import {
@@ -817,7 +818,11 @@ export async function buildActivePrinciplePromptContext(input: {
   const isLocalBackend = ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic';
   const implicitDefaultThreshold = ss?.passthroughMaxItems ?? 15;
   const deferImplicitDefaultToNative =
-    ss?.isImplicitDefault === true && principles.length <= implicitDefaultThreshold;
+    // Small corpora still need relevance admission when the host supplied an
+    // instruction. Fall through to Native only when the existing shared
+    // input contract has no actionable text; never invent a negative score.
+    ss?.isImplicitDefault === true && principles.length <= implicitDefaultThreshold
+    && (typeof ss.currentInstruction !== 'string' || ss.currentInstruction.trim().length === 0);
   if (ss && !deferImplicitDefaultToNative && principles.length > 0 && (isLocalBackend || ss.coordinator !== undefined || hasAlwaysOnPins)) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
@@ -908,14 +913,20 @@ export async function buildActivePrinciplePromptContext(input: {
               },
             )
           : scorePrinciplesLexically(scorerInput, { relevanceThreshold, maxDynamicItems });
+        // A short unbound request (e.g. "verify") with no admitted match
+        // is insufficient evidence of irrelevance. Keep the existing small
+        // corpus Native fallback, but do not overwrite continuation history.
+        const unboundShortInput = ss.isImplicitDefault === true
+          && principles.length <= implicitDefaultThreshold && previous === undefined
+          && isShortContinuation(ss.currentInstruction ?? '')
+          && ![...scored.scores.values()].some(score => score > 0 && score >= relevanceThreshold);
         tieredPlan = selectPromptDirectivesByTier({
           candidates: nativeScanOrder,
           budgetChars,
           baseChars,
           blockCharsByActivationId,
           alwaysOnPrincipleIds: protectedIds,
-          relevanceScores: scored.scores,
-          completeScoreSet: true,
+          ...(!unboundShortInput ? {relevanceScores: scored.scores, completeScoreSet: true} : {}),
           relevanceThreshold,
           passthroughMaxItems,
         });
@@ -924,7 +935,7 @@ export async function buildActivePrinciplePromptContext(input: {
           .filter((p) => !alwaysOnIds.has(p.principleId))
           .sort((a, b) => (scored.scores.get(b.activationId) ?? 0) - (scored.scores.get(a.activationId) ?? 0))
           .map((p) => p.activationId);
-        if (!ss.transientInput) tracker.record({
+        if (!ss.transientInput && !unboundShortInput) tracker.record({
           ...(ss.hostKind ? { hostKind: ss.hostKind } : {}),
           workspaceDir: input.workspaceDir,
           sessionId: ss.sessionId,
@@ -936,7 +947,7 @@ export async function buildActivePrinciplePromptContext(input: {
           mode: tieredPlan.mode,
           cacheLookup: ss.transientInput ? 'transient_input' : 'hit_ok',
           refreshScheduled: false,
-          refreshReason: localBackend,
+          refreshReason: unboundShortInput ? `${localBackend}_skipped` : localBackend,
           scorerBackend: localBackend,
           inheritedContinuation: scored.inheritedContinuation,
           alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
@@ -996,7 +1007,11 @@ export async function buildActivePrinciplePromptContext(input: {
       let refreshScheduled = false;
       let refreshReason = 'under_budget_passthrough';
       if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
-        if (ss.transientInput === true) {
+        if (input.adaptivePriority !== undefined) {
+          // A separately admitted operator mapping already owns this round.
+          // Keep the existing pin/cache baseline, but never start another scorer.
+          refreshReason = 'adaptive_priority_claimed';
+        } else if (ss.transientInput === true) {
           refreshReason = 'transient_input';
         } else if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
           // Only what a score can change leaves the machine. An Always-On principle is packed by
@@ -1073,9 +1088,12 @@ export async function buildActivePrinciplePromptContext(input: {
     nativePacking = pack(nativeScanOrder);
     nativeResult = makeResult(nativePacking, principles);
   }
-  // This active local scorer owns relevance admission. Do not reintroduce withheld
-  // items or displace protected ones via an independent gap/priority repack.
-  if (!deferImplicitDefaultToNative && (ss?.backend === 'local_lexical' || ss?.backend === 'local_symbolic')) {
+  // An active whole-prompt scorer owns relevance admission, including cold
+  // start, abstention and failed requests. Never schedule a second independent
+  // gap scorer or reintroduce its withheld items. A pre-admitted operator
+  // mapping still uses its existing controlled delivery path (no refresh above).
+  if ((!deferImplicitDefaultToNative && isLocalBackend)
+    || (ss?.coordinator !== undefined && ss.model !== undefined && input.adaptivePriority === undefined)) {
     return nativeResult;
   }
   // Keep only pins that actually fit in the ordinary baseline. A pin that
