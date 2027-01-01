@@ -250,6 +250,18 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
       admissionDegradations: admissionDegradationsFromWarnings(outcome.warnings),
     });
   }
+  const lastLive = checkpoints.filter(row => row.initial).at(-1);
+  if (!scanDegradation && (lastLive || shared)) {
+    const lastUpdatedAt = (options.now ?? new Date()).toISOString();
+    try {
+      withCursors(store => {
+        if (lastLive) store.set(liveScope, { lastTaskId: lastLive.rolloutIdentity, lastUpdatedAt });
+        if (shared) store.set(queueScope, { lastTaskId: lastLive ? 'live' : 'checkpoint', lastUpdatedAt });
+      });
+    } catch { scanDegradation = cursorFailure('write'); }
+  }
+  // Diagnostics can degrade the report, but cannot prevent an already completed
+  // scan from yielding its slot. Transcript checkpoints are never advanced here.
   // Report the committed watermark AFTER each failed attempt, not the initial
   // queue position: a partial read can advance a prefix and fail further on.
   const degradedRows = rollouts.filter(row => row.outcome.status === 'degraded' || row.admissionDegradations.length);
@@ -265,16 +277,6 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
         scanDegradation ??= { reason: 'catch_up_warning_log_unavailable', nextAction: 'Inspect workspace diagnostic log access; the checkpoint was not changed by the warning writer.' };
       }
     }
-  }
-  const lastLive = checkpoints.filter(row => row.initial).at(-1);
-  if (!scanDegradation && (lastLive || shared)) {
-    const lastUpdatedAt = (options.now ?? new Date()).toISOString();
-    try {
-      withCursors(store => {
-        if (lastLive) store.set(liveScope, { lastTaskId: lastLive.rolloutIdentity, lastUpdatedAt });
-        if (shared) store.set(queueScope, { lastTaskId: lastLive ? 'live' : 'checkpoint', lastUpdatedAt });
-      });
-    } catch { scanDegradation = cursorFailure('write'); }
   }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);
 

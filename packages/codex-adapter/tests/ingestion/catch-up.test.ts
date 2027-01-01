@@ -583,3 +583,23 @@ it.each([false,true])('S4-A: actual mixed cycle (reverse=%s) reports only failur
   expect(readPain()).toEqual(before);
   expect(checkpoint(conflict)).toBeNull();
 });
+
+it('S4-B: a failing warning log cannot pin a completed scan to the same missing root', async () => {
+  const now = new Date('2026-12-31T07:00:00Z');
+  const ids = ['0001', '0002'].map(i => 'bbbb0000-0000-4000-8000-00000000' + i);
+  const seeded = ingestGovernanceObservations({workspaceDir, now, observations: ids.map(id => ({
+    hostKind:'codex', rolloutIdentity:id, rootSessionId:id, hostTurnId:'turn', kind:'user_turn',
+    logicalObservationKey:`codex|${id}|turn|user`, source:'live_hook', completeness:'complete',
+    observedAt:now.toISOString(), visibleText:'Synthetic catch-up fixture',
+  }))});
+  expect(seeded.ok).toBe(true);
+  // An existing directory at the event-file path makes append fail on Windows and Unix.
+  const log = path.join(workspaceDir,'.state','logs','events_2026-12-31.jsonl');
+  fs.mkdirSync(log,{recursive:true});
+  for (const [i,id] of ids.entries()) {
+    const pass = await catchUpCodexIngestion({workspaceDir, env:{CODEX_HOME:codexHome},maxRollouts:1,now:new Date(+now+i*120000)});
+    expect(pass).toMatchObject({status:'degraded',scanDegradation:{reason:'catch_up_warning_log_unavailable'},
+      rollouts:[{rolloutIdentity:id,outcome:{status:'degraded',reason:'catch_up_transcript_missing'}}]});
+    expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:id})).toBeNull();
+  }
+});
