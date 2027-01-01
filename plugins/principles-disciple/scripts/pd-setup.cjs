@@ -562,8 +562,9 @@ async function main() {
   // leave the machine byte-identical.
   const mcpConflict = checkCodexMcpServerConflict(root.pluginRoot);
   if (!mcpConflict.ok) { fail(mcpConflict.reason, mcpConflict.nextAction); return; }
-  if (args.pluginData && (!path.isAbsolute(args.pluginData) || !launcherCanFindData(root.pluginRoot, args.pluginData))) {
-    fail('plugin_data_not_discoverable', 'Run setup from the installed Codex plugin without --plugin-data so the MCP launcher can locate its binding.');
+  const requestedPluginData = args.pluginData || process.env.PLUGIN_DATA;
+  if (requestedPluginData && (!path.isAbsolute(requestedPluginData) || !launcherCanFindData(root.pluginRoot, requestedPluginData))) {
+    fail('plugin_data_not_discoverable', 'Run setup from the installed Codex plugin without --plugin-data or custom PLUGIN_DATA so the MCP launcher can locate its binding.');
     return;
   }
   const data = ensurePluginData(args.pluginData, root);
