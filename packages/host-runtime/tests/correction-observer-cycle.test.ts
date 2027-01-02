@@ -732,6 +732,8 @@ describe('worker-only correction observer controls', () => {
 
   it.each([
     {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{truncated:true,stopReason:'length'}),code:'model_output_truncated'},
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{evidencePack:{truncated:true,stopReason:'length'}}),code:'model_output_truncated'},
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{evidencePack:{truncated:false,stopReason:'length'}}),code:'model_output_invalid'},
     {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE contains length'),code:'model_output_invalid'},
     {error:new Error('PRIVATE RESPONSE contains timeout and finish_reason length'),code:'model_dispatch_failed'},
     {error:new PDRuntimeError('timeout','PRIVATE RESPONSE'),code:'model_timeout'},

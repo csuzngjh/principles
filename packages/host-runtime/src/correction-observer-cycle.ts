@@ -106,6 +106,24 @@ export interface CorrectionObserverCycleInput extends KeywordOptimizationPorts {
 
 class CorrectionObserverDispatchTimeout extends Error {}
 
+function isLengthTruncatedRecord(value: unknown): boolean {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    let truncated = false;
+    let stopReason: unknown;
+    for (const [key, entry] of Object.entries(value)) {
+        if (key === 'truncated' && entry === true) truncated = true;
+        if (key === 'stopReason') stopReason = entry;
+    }
+    return truncated && stopReason === 'length';
+}
+
+function isTruncatedOutputErrorDetails(details: Record<string, unknown> | undefined): boolean {
+    if (details === undefined) return false;
+    if (isLengthTruncatedRecord(details)) return true;
+    const { evidencePack } = details;
+    return isLengthTruncatedRecord(evidencePack);
+}
+
 /** Real adapter timeout uses the same cap as this tail's independent deadline.
  * A late resolution is observed by Promise.race but cannot commit any state. */
 async function withDispatchDeadline<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
@@ -302,7 +320,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const category:ObserverFailureCode = err instanceof CorrectionObserverDispatchTimeout
             || phase === 'model_dispatch_failed' && err instanceof PDRuntimeError && err.category === 'timeout' ? 'model_timeout'
             : phase === 'model_dispatch_failed' && err instanceof PDRuntimeError && err.category === 'output_invalid'
-                ? err.details?.truncated === true && err.details?.stopReason === 'length' ? 'model_output_truncated' : 'model_output_invalid'
+                ? isTruncatedOutputErrorDetails(err.details) ? 'model_output_truncated' : 'model_output_invalid'
                 : phase;
         const errMsg = `Correction observer cycle failed: ${category}`;
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
