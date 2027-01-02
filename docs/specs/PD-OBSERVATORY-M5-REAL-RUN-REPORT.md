@@ -12,8 +12,8 @@
 > **七阶段状态总览（本报告最重要的纪律）**
 > 1. 代码已实现 ✅（缺口一、缺口二、`live-*` 统一入口、orphan 幂等修复）
 > 2. 生产路径已接通 ✅（`main(argv, projection)` 受信维护通道 + 宿主原生加载日志 + WAL 快照子进程 + 生产 `createProductionHostRuntime` 写入路径）
-> 3. 隔离测试已通过 ✅（QC 五轮整改后：标准命令 `npm run test:scripts:core -- pd-observatory` **112/112** 连续两次通过；根目录直接 vitest 默认并行 **112/112**、串行 **112/112**；orphan 生产回归 **4/4** 经独立进程红转绿验证；下游既有测试全绿）
-> 4. 真实宿主实际加载 **严格区分构件（QC 五轮收紧）**：仅 OpenClaw 网关插件包（内嵌 core）`8.5.2` 有宿主原生加载证据（`instance: oc-pid-10568-1798852552`）；Codex adapter `0.20.2`、WorkBuddy adapter `0.13.5` 降级为 **inventory-only 库存事实**（`loadProven: false`，不再输出 native 加载回执，因为 Hook 成功+mtime+sha 不足以独立证明内存中实际加载的构件字节）；**本次 orphan 修复位于 `principles-core`，现场所有宿主均未加载新修复代码**
+> 3. 隔离测试已通过 ✅（与 Codex 并行 QC5 提交整合后：标准命令 `npm run test:scripts:core -- pd-observatory` **121/121** 连续两次通过；根目录直接 vitest 默认并行 **121/121**、串行 **121/121**；orphan 生产回归 **4/4** 经独立进程红转绿验证；下游既有测试全绿）
+> 4. 真实宿主实际加载 **三宿主统一保守不宣称（与 Codex 独立质控最终口径一致）**：本地采集器对 OpenClaw/Codex/WorkBuddy 一律输出 `loadedByHost=[]`、`nativeReceipts=[]`、`availability.native=false`（`reason=host_instance_loaded_version_unverified`），所有库存/活动 triage 信息 `loadProven:false`；`compare` 对三种历史启发式 producer 一律拒发 `loaded_receipt_binding_unverified`。**本次 orphan 修复位于 `principles-core`，现场所有宿主均未加载新修复代码**
 > 5. 真实运行症状恢复 **部分未发生**：orphan 写放大症状在现场修复部署前不会恢复（现场 compare 如实停在 `insufficient_evidence`）；OpenClaw 规则 unknown 症状经正式 compare 判定为 **`persists`**
 > 6. 修复归因成立 **仅工程与副本层成立**（同一输入修复前红、修复后绿、真实副本重放 0 新增且反向用例保留）；现场归因待部署加载后新机会证明
 > 7. Agent 行为改善 **未发生 / 未评估**（`behavior: not_evaluated`；PD-Lab D 级实验未在本轮授权与范围内执行，不以日志消失或计数推断行为改善）
@@ -41,7 +41,7 @@
 
 ### 1.2 缺口二：实际加载证据生产者
 
-> **QC 第五轮收紧声明（覆盖本节早期较宽松的采集口径）**：Codex/WorkBuddy 的 Hook 成功退出 + 文件 mtime + 当前文件 SHA-256 **不再**作为 native 加载证明，均返回 `loadedByHost: []`、`nativeReceipts: []`（降级为 `loadAvailability.inventoryOnly` 库存信息，core 构件显式 `loadProven: false`）。OpenClaw `instance` 改为绑定原生网关 PID 与启动时刻（`oc-pid-<pid>-<bootEpoch>`）而非路径摘要。详见 §11.4 与本节更新后规则。
+> **最终整合声明（QC 第五轮与 Codex 并行修复合并后的有效口径，覆盖本节下文早期描述）**：三宿主本地日志采集器（OpenClaw 注册日志、Codex `hook_timing`、WorkBuddy `HookExecutor`）**一律不输出 native 加载条目或回执**（`loadedByHost=[]`、`nativeReceipts=[]`、`native=false`），且 `compare` 拒绝任何携带 `openclaw_gateway_native_log` / `codex_host_hook_timing_log` / `workbuddy_host_hook_executor_log` producer 的历史回执（报 `loaded_receipt_binding_unverified`，即使报告密封有效）。调查者需要的进程/版本信息以 triage 形式放在 `availability.observedGatewayTriage`（OpenClaw 观测到的网关 PID 与注册时刻）和 `availability.inventoryOnly`（分离的 adapter 与 `@principles/core` 版本，全部 `loadProven:false`）。详见 §11.4 与 §11.7。
 
 生产者 `scripts/dev/observatory-load-evidence.mjs`（只读、独立开发工具模块，在产品热路径零侵入）：
 
@@ -80,7 +80,7 @@
 |---|---|---|---|
 | 宿主运行状态 | OpenClaw gateway **在运行**：PID `10568`，监听 `127.0.0.1:18789`，启动于 `2027-01-02T01:15:39Z`（09:15:39 本地） | Codex App / `app-server` **在运行**：`codex.exe app-server` PID `37036`（宿主日志 `process_uuid` 前缀 `pid:37036:...`），App 启动于 `2027-01-02` 09:28 本地 | WorkBuddy 主进程 **在运行**：宿主 PID `38564`（`[HookExecutor]` 日志活跃，最近 hook 退出记录于扫描前几秒内） |
 | 已安装运行时 | `~/.pd/runtime`（`active.json`：`productVersion 2.14.12`、`sourceCommit 3829335d9`、安装代次 `generation 36`，安装于 01-01 23:46） | 同一 canonical runtime + Codex 插件 cache 三版本目录（`0.3.122` / `0.3.124` / `0.3.125`），`pd-locate` 官方定位当前插件根为 `0.3.125` | canonical runtime `workbuddy-adapter` + 插件 cache `0.2.2`（`wrapper.cjs` dumb transport） |
-| 实际加载代码版本（按 QC 五轮严格口径） | **插件 bundle `8.5.2`**（内嵌 core），加载/注册时刻 `2027-01-02T01:17:27.150Z`，native 网关 PID `10568`（启动于 `01:15:52.192Z`），instance `oc-pid-10568-1798852552` | **native 未证明（降级）**：Hook Completed 日志可见，`inventoryOnly` 记录 adapter `0.20.2` 与解析到的 core `14.9.2`（`loadProven: false`） | **native 未证明（降级）**：Hook exit 0 日志可见，`inventoryOnly` 记录 adapter `0.13.5` 与解析到的 core `14.9.2`（`loadProven: false`） |
+| 实际加载代码版本（最终整合统一口径） | **native 未证明（不产回执）**：注册日志观测到网关 PID `10568`（启动 `01:15:52Z`）、插件注册 `01:17:27.150Z` 作为 `observedGatewayTriage`（`loadProven:false`）；库存插件版本 `8.5.2` 在 `inventoryOnly.plugin` | **native 未证明（不产回执）**：Hook Completed 计数在 `observedHookExecutions`；`inventoryOnly` 分离记录 adapter `0.20.2` 与解析到的 core `14.9.2`（`loadProven: false`） | **native 未证明（不产回执）**：`inventoryOnly` 分离记录 adapter `0.13.5` 与解析到的 core `14.9.2`（`loadProven: false`） |
 | Consent v3 账本（`readSourceMaterialAuthorization`） | 目标宿主 `granted`（本工具实时重读核验通过） | `granted`（`install_default`，实时核验通过） | `granted`（`install_default`，实时核验通过） |
 | 前向观察授权 | `ok:true, mode:'real_pilot'`，有效至 `2027-04-01`（限 openclaw） | `ok:true, mode:'real_pilot'`，有效至 `2027-01-20`（限 codex） | 试点授权 `expiresAt 2026-12-19` **已过期**，检查器回退 `mode:'local_owner_default'`（`local_owner_default` 不被本工具用来授予维护复制权限；复制权限来自 consent `granted` + Owner 本次维护指令租约） |
 | 原生 Hook 可观测性 | OpenClaw 网关 `openclaw-*.log` 可读（JSON 行，含 `_meta.date`） | `logs_2.sqlite`（90MB+，`stageWalSnapshot` 可读）含 `codex_hook_timing` 与 `codex_core_plugins::*`；原生日志**不含**版本字符串本身（版本绑定靠已加载入口文件 mtime+sha256 核验） | `HookExecutor` spawn 行含完整 wrapper 路径与版本目录，exit 行 `cmd=` 被宿主截断且 `code=0` 的退出被标为 `abnormal exit` Warning（退出码语义口径问题，见 §4 发现 F8） |
@@ -286,8 +286,8 @@ node scripts/dev/pd-observatory.mjs live-compare --before <before.json> --after 
 
 ### 10.2 测试与门禁实测结果（QC 第五轮整改后最新实测）
 
-- 仓库标准脚本命令（cwd 在 `scripts/`）：`npm run test:scripts:core -- pd-observatory` → **8 个文件 112/112 通过**；**连续第二次运行仍 112/112 通过**（无状态累积、无目录污染）。首次（整改前）本命令实测为 100/102（live 测试 2 项失败），整改后通过。
-- 根目录直接 vitest（8 个测试文件：既有 96 用例 + 本轮 live 套件扩至 16 用例）：**默认并行 112/112 通过**（50.7s）；**`--no-file-parallelism` 串行 112/112 通过**（70.6s）。测试中包含对正式 `artifacts/pd-observatory` 与 `.tmp/observatory` 全目录文件名+SHA-256 快照前后相等的硬断言（证明测试零写入、零轮转）。
+- 仓库标准脚本命令（cwd 在 `scripts/`）：`npm run test:scripts:core -- pd-observatory` → **8 个文件 121/121 通过**；**连续第二次运行仍 121/121 通过**（无状态累积、无目录污染）。首次（整改前）本命令实测为 100/102（live 测试 2 项失败），整改后通过。
+- 根目录直接 vitest（8 个测试文件，共 121 用例）：**默认并行 121/121 通过**；**`--no-file-parallelism` 串行 121/121 通过**。测试中包含对正式 `artifacts/pd-observatory` 与 `.tmp/observatory` 全目录文件名+SHA-256 快照前后相等的硬断言（证明测试零写入、零轮转）。
 - orphan 生产回归 `packages/host-runtime/tests/post-orphan-diagnostic-idempotence.test.ts`（增至 **4 用例**，新增 `recordVerifiedToolOutcomes` `skipped_final` 见证与晚到 Pre 生产路径补链）：在**独立子进程**中临时移除 `dist` 去重守卫后 **4/4 失败（exit 1）**，且 `executeOrphanReplayContract` `pass=false`、`extraDiagnosticsFromReplay=5`（1→6）；恢复守卫后 **4/4 通过（exit 0）**，契约 `pass=true`、`extraDiagnosticsFromReplay=0`（1→1）。测试间仅用全新子进程验证，避免 Node ESM 模块缓存导致假绿（本轮实测踩过并已用独立子进程修正方法学）。
 - 下游既有回归：`host-runtime` 5 文件（含 orphan 4 用例）**103/103**，`principles-core` 3 文件 **70/70**（其余 169 项下游测试全部保持绿）。
 - 既有 M5 离线模拟 `node scripts/dev/observatory-m5-offline.mjs`：**`ok=true`**；真实摄取 E2E `observatory-e2e-fault.mjs`：**exit 0**。
@@ -373,8 +373,7 @@ git diff --check
 
 ### 11.4 P1-04 原生加载证据推断过度 → 进程实例绑定、组件级诚实降级
 
-- **OpenClaw**：
-  - 从同一启动段（相邻 `starting...` 边界之间）的宿主原生日志 `native runtime: {"pid":...}` 解析真实网关 PID，`instance = oc-pid-<pid>-<bootEpochSec>`（PID + 启动段起始秒），进程重启或 PID 复用跨次启动都会产生不同 instance（测试用两个不同存活 PID 与不同 boot 时间验证同一路径下 instance 不同）。
+- **OpenClaw（注：初版曾按 QC 字面保留 PID 绑定回执，整合 Codex 质控意见后最终统一为不产本地回执，见 §11.7）**：早期实现曾把 `instance` 从路径摘要改为原生 PID + 启动时刻；与 Codex 的 `UNBOUND_LOAD_PRODUCERS` 严格质控合并后，OpenClaw 本地采集同样**不输出 native 回执**，仅把观测到的 PID/注册时刻放入非回执 `observedGatewayTriage`（下述 PID 区分逻辑作为 triage 观测仍有效）：
   - 绑定存活网关 PID、`loadFailedCount=0 registerFailedCount=0` trace、canonical 插件路径、`entry.mtime <= loadedAt`。实测本机网关日志 PID 10568，注册于 `2027-01-02T01:17:27.150Z`，instance `oc-pid-10568-1798852552`。
   - 构件归属：核实 OpenClaw `dist/bundle.js` 为内嵌 core 的单文件 esbuild bundle（含 `forward-evidence` 特征字符串且外部 `node_modules` 无 `@principles/core`），所以加载 bundle 即加载 bundle 内嵌的 core 字节——`components.core.loadProven=true` 仅限 OpenClaw 这种 bundle 形态，`version` 绑定插件 bundle 版本。
 - **Codex / WorkBuddy**：取消 native 加载回执输出（`loadedByHost=[]`、`nativeReceipts=[]`、`loadAvailability.native=false`）。`loadAvailability.inventoryOnly` 明确给出：① adapter 库存版本/入口 sha/mtime（`loadProven:false`）；② 从 adapter 入口用 Node `createRequire` 实际解析出的 `@principles/core` 包版本与入口 sha（`loadProven:false`）——把 adapter 版本和 core 版本分开，明确两者都未被 Hook 日志证明已加载，`principles-core` 修复更未被证明加载。
@@ -400,6 +399,18 @@ git diff --check
   - OBS-06 逐调用原生 ingress 来源能力**仍未具备**（显式标能力缺失）。
   - F2（Codex 宿主 hook 大量 1–3ms 无退出码启动失败）**未改 adapter 代码**，根因仍待宿主侧更细日志证据。
   - Agent 行为改善仍为 `not_evaluated`。
+
+### 11.7 与 Codex 并行 QC5 提交整合记录（Owner 拍板：整合双方成果重写指针）
+
+- **并发冲突的发现与保护**：我方完成 QC 五轮修复并推送原分支时，`git push --force-with-lease` 返回 `stale info` 拒绝覆盖——远端分支在本轮进行期间（`16:09`、`16:16`，时区 `-0800`、git 提交作者邮箱与 WorkBuddy 的 noreply 邮箱不同）被 Codex 并发推入 `d4e8307cf` 与合并提交 `7cacb0bda`。我方**未强行覆盖**（远端未被改动），先把本地已验证分支备份推至 `ai/adhoc-20270102-observatory-m5-qc5-workbuddy`（`1983708ec`）供审阅，并由 Owner 拍板采用"整合双方成果重写指针"。
+- **整合方式与拓扑**：在干净 `b9fa8610c`（#3437 头）上保留我方 M5 提交（`7b0b8afd4`）与 QC 五轮提交（`1983708ec`），无损引入 Codex 的非 main 增量（`observatory-checks.mjs`、`m3`、`auth` 测试与 `reader`/docs 增量），剔除早先合并进来的 `origin/main` 合并节点 `5589daaae`。最终相对 base 的 diff 只含 M5/QC5 文件（含 `observatory-checks.mjs` 等由 Codex 改动同步的文件），不含 `.changeset` 或主线无关 worker 重构。
+- **语义冲突的取舍（采用更严交集，绝不降低门槛）**：
+  1. **加载回执**：Codex 在 `compare` 中引入 `UNBOUND_LOAD_PRODUCERS = {openclaw_gateway_native_log, codex_host_hook_timing_log, workbuddy_host_hook_executor_log}` 黑名单（命中即 `loaded_receipt_binding_unverified`，连旧封存回执一并拒绝）并将本地 `collectNativeLoadEvidence` 全部退役。我方保留 OpenClaw native 回执的方案与之互斥。**整合采用 Codex 的更严方案**：三宿主本地采集统一 `loadedByHost=[]`、`nativeReceipts=[]`、`native=false`，全部 triage `loadProven=false`；我方 `inventoryOnly` 分离 core/adapter 版本与 `isPidAlive` `EPERM` 修复继续保留在 triage 信息里（不用于回执）。我方测试中"期望 OpenClaw 产 native 回执"的断言同步改为"三宿主本地日志一律不产 native 回执，且库存 core 与 adapter 版本分离"。`auth.test.mjs` 中 Codex 新增的 3 个 producer 拒绝测试与 1 个完整正例（`producer: trusted_caller` 完整回执仍 `recovered_in_scope`，证明门非一律拒死）**全部保留并通过**。
+  2. **引擎 `OBS-03` 准确率与 guardrail 强制下限**：完整保留 Codex 的收紧——非 unknown 决策只有在独立 oracle `expected` 一致或显式 `classification='correct'`（不与 `exprResult` 矛盾）时才计 `accuracy='correct'`，缺标签时 `accuracy_unverified` 且样本 `control=false`（报 `known_classification_control` 缺项而非默许为正确）；`compare` 强制用 `CHECK_GUARDRAILS[plan.checkId]` 完整下限，计划 `guardrails` 只能强调不能豁免。
+  3. **OBS-02 生产字段映射与 outcome**：并入 Codex 发现并修复的真实映射问题——生产 `execution_stage` 存的是 `'completed'`（原我方只认 `'complete'` 导致漏映射，现两种都映射为 `'complete'`）；`IDLE_OUTCOMES` 补入真实存在的 `inconclusive:injection_association_unproven`（归 `precondition_stop` 排除项而非未映射丢失）。
+  4. **缺库判定双兼容**：reader 返回给引擎的 `checkComplete` 保持我方按检查粒度精细判定（只依赖现存库的检查不受株连）；同时满足 Codex 测试对 `runLiveExtraction` 原始 `complete` 的期望（双库任一缺失时原始 `complete=false`，且 notes 含精确的 `'state_db_missing'`/`'trajectory_db_missing'`）。
+  5. **测试隔离不容倒退**：Codex 在其 `live.test.mjs` 里新加的 2 个测试仍调用默认 `cli`（会写正式目录），整合时已全部移植进我方完全隔离的 `isoCli`/`deps` 框架；此外 `runLiveExtraction` 在未显式传 `parentDir` 时默认使用 `os.tmpdir()`（生产 `runLiveScan` 显式传入受管 `dirs.inputRoot`，行为不变），**任何测试直接调用 `runLiveExtraction` 也不会在仓库 `.tmp/observatory` 建临时目录**。
+- **整合后实测全绿**：`npm run test:scripts:core -- pd-observatory` **121/121**（连续两次），根目录直接 vitest 默认并行 **121/121**、串行 **121/121**；M5 离线模拟 `ok=true`（exit 0）；真实摄取 E2E exit 0（`ok: true`）；orphan 包测试 4/4 保持通过。
 
 ## 一页摘要给 Owner
 

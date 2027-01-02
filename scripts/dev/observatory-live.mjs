@@ -197,7 +197,7 @@ export async function createMaintenanceSession({ workspace, host, purpose = DEFA
 }
 
 export function runLiveExtraction({ workspace, workspaceRef, host, window, checks, timeoutMs = 90000, parentDir }) {
-  const parent = parentDir ?? path.join(REPO_ROOT, '.tmp', 'observatory');
+  const parent = parentDir ?? os.tmpdir();
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
   const { root, tmp } = createManagedRoot(parent);
   const reqPath = path.join(root, 'req.json');

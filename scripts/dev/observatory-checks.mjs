@@ -56,6 +56,11 @@ export const LIMITS = Object.freeze({
 // Only these factCodes may prove that a version was loaded. Any other business
 // event — tool use (`tool_post`), refusals, gate outcomes — describes what the
 // agent DID, not what the host LOADED, so it can never back a loading entry.
+// Earlier live reports were sealed with these inventory/log joins mislabeled
+// as native. A valid file seal does not upgrade that source's evidence.
+const UNBOUND_LOAD_PRODUCERS = new Set([
+  'openclaw_gateway_native_log', 'codex_host_hook_timing_log', 'workbuddy_host_hook_executor_log',
+]);
 export const LOAD_RECEIPT_FACT_CODES = new Set(['loaded_version_receipt']);
 
 export const digest = (value) =>
@@ -547,6 +552,7 @@ const INCONCLUSIVE_REASONS = new Set([
   'activation_lifecycle_overwritten_or_out_of_window',
   'verification_error',
   'uncertain_judgments',
+  'injection_association_unproven',
 ]);
 function idleOutcomeClass(outcome) {
   if (typeof outcome !== 'string') return 'unknown_outcome';
@@ -575,7 +581,7 @@ function analyzeObs02(ctx) {
     if (r.host !== undefined) one(r.host, [...HOSTS, 'workspace']);
     requireFact(r.kind !== 'outcome' || isId(r.auditKey), 'invalid_evidence');
     if (r.kind === 'outcome') {
-      one(r.outcome, [...Object.keys(IDLE_OUTCOME_CLASS), 'inconclusive:no_evidence', 'inconclusive:no_active_principles', 'inconclusive:missing_injection_event', 'inconclusive:missing_immutable_principle_version', 'inconclusive:no_logs', 'inconclusive:missing_state_db', 'inconclusive:activation_lifecycle_overwritten_or_out_of_window', 'inconclusive:verification_error', 'inconclusive:uncertain_judgments'],);
+      one(r.outcome, [...Object.keys(IDLE_OUTCOME_CLASS), 'inconclusive:no_evidence', 'inconclusive:no_active_principles', 'inconclusive:missing_injection_event', 'inconclusive:missing_immutable_principle_version', 'inconclusive:no_logs', 'inconclusive:missing_state_db', 'inconclusive:activation_lifecycle_overwritten_or_out_of_window', 'inconclusive:verification_error', 'inconclusive:injection_association_unproven', 'inconclusive:uncertain_judgments'],);
       if (r.executionStage !== undefined) one(r.executionStage, ['complete', 'completion_unconfirmed']);
       if (r.adapterStarted !== undefined && r.adapterStarted !== null)
         requireFact(typeof r.adapterStarted === 'boolean', 'invalid_evidence');
@@ -4135,7 +4141,9 @@ export function compare(before, after, plan, context = {}) {
         realMissing.push('loaded_receipt_shared');
       } else {
         const r = receipts[0];
-        if (r.trust !== 'native' || !LOAD_RECEIPT_FACT_CODES.has(r.factCode)) {
+        if (UNBOUND_LOAD_PRODUCERS.has(r.producer)) {
+          realMissing.push('loaded_receipt_binding_unverified');
+        } else if (r.trust !== 'native' || !LOAD_RECEIPT_FACT_CODES.has(r.factCode)) {
           realMissing.push('loaded_receipt_event_mismatch');
         } else if (r.scopeRef !== hostEntry.scopeRef) {
           realMissing.push('loaded_receipt_scope_mismatch');

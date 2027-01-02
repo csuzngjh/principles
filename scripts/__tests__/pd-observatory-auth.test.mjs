@@ -219,6 +219,25 @@ describe('QC round 2 · P1 native loading binding (real entry)', () => {
     expect(c3.missingEvidence).toContain('loaded_binding_ambiguous');
   });
 
+  it.each(['openclaw_gateway_native_log', 'codex_host_hook_timing_log', 'workbuddy_host_hook_executor_log'])('does not accept an old sealed heuristic load receipt from %s', async producer => {
+    const before = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const after = await scanReal({
+      window: W2, rows: AFTER_ROWS,
+      loaded: [{ host: 'openclaw', version: 'v2', loadedAt: W2.from, trust: 'native', scopeRef: SCOPE_REF, instance: 'inst-a', evidenceRef: 'ld-1' }],
+      nativeReceipts: [{ ...RECEIPT(), producer }],
+    });
+    const plan = await sealPlan(planFor(before, { instance: 'inst-a' }));
+    const cmp = await compareSealed(before.persistence.name, after.persistence.name, plan.name, COMPARE_PROJECTION());
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_binding_unverified');
+    // This suite also exercises bounded retention; don't leave these fixtures
+    // frozen by plans in its shared synthetic directory.
+    for (const name of [plan.name, plan.name.replace(/\.json$/, '.sha256')]) fs.unlinkSync(path.join(tmp, name));
+    for (const { reportId } of [before, after]) {
+      for (const ext of ['.json', '.sha256']) fs.unlinkSync(path.join(saved, reportId + ext));
+    }
+  });
+
   it('accepts the fully bound native loading through the same formal entry (recovered_in_scope)', async () => {
     const before = await scanReal({ window: W, rows: BEFORE_ROWS });
     const after = await scanReal({

@@ -55,7 +55,7 @@ const IDLE_OUTCOMES = new Set([
   'inconclusive:no_evidence', 'inconclusive:no_active_principles', 'inconclusive:missing_injection_event',
   'inconclusive:missing_immutable_principle_version', 'inconclusive:no_logs',
   'inconclusive:missing_state_db', 'inconclusive:activation_lifecycle_overwritten_or_out_of_window',
-  'inconclusive:verification_error', 'inconclusive:uncertain_judgments',
+  'inconclusive:verification_error', 'inconclusive:injection_association_unproven', 'inconclusive:uncertain_judgments',
 ]);
 
 function configRefFor(workspace) {
@@ -169,6 +169,8 @@ async function runMain(reqPath) {
     checkComplete[checkId] = false;
   };
   let unlinkedGateEvents = 0;
+  if (!stateExists) notes.push('state_db_missing');
+  if (!trajExists) notes.push('trajectory_db_missing');
   let snapshotMeta = { statePresent: stateExists, trajectoryPresent: trajExists };
   const aggregateSignals = {};
 
@@ -294,7 +296,7 @@ async function runMain(reqPath) {
               ...(o.adapter_started === null ? {} : { adapterStarted: o.adapter_started === 1 }),
               ...(o.budget_reserved === null ? {} : { budgetReserved: o.budget_reserved === 1 }),
               ...(o.transport_attempts === null || o.transport_attempts === undefined ? {} : { transportAttempts: Number(o.transport_attempts) }),
-              ...(o.execution_stage === 'complete' || o.execution_stage === 'completion_unconfirmed' ? { executionStage: o.execution_stage } : {}),
+              ...(o.execution_stage === 'completed' || o.execution_stage === 'complete' ? { executionStage: 'complete' } : o.execution_stage === 'completion_unconfirmed' ? { executionStage: 'completion_unconfirmed' } : {}),
               ...(o.outcome === 'invalid_output' ? { invalidKind: 'unknown' } : {}),
             });
           }
@@ -595,7 +597,9 @@ async function runMain(reqPath) {
     if (hookStats) observedSignals.codexHookTimingWindow = hookStats;
   }
 
-  const overallComplete = checks.every((c) => checkComplete[c] === true);
+  // Raw extraction pair completeness (false if either DB is absent), while
+  // per-check checkComplete drives report state & coverage.status granularity.
+  const overallComplete = stateExists && trajExists && checks.every((c) => checkComplete[c] === true);
   const result = {
     ok: true,
     rowsByCheck,

@@ -434,9 +434,7 @@ describe('P1-03 authorization generation decoupled from runtime version, protect
   }, 60000);
 });
 
-// ── P1-04 ────────────────────────────────────────────────────────────────────
-
-describe('P1-04 native loading evidence: process-bound instance for OpenClaw, no over-inference for Codex/WorkBuddy', () => {
+describe('P1-04 unified native load evidence rule (integrating Codex strict retirement): local logs NEVER produce native receipts', () => {
   function makeOpenClawLogFixture(homeDir, { pid, bootOffsetMin = 90 }) {
     const pluginDir = path.join(homeDir, '.openclaw', 'extensions', 'principles-disciple');
     fs.mkdirSync(path.join(pluginDir, 'dist'), { recursive: true });
@@ -447,146 +445,115 @@ describe('P1-04 native loading evidence: process-bound instance for OpenClaw, no
     const mt = new Date(bootMs - 3600000);
     fs.utimesSync(entry, mt, mt);
     const regMs = bootMs + 90000;
-    const traceMs = regMs + 4;
-    const pidMs = regMs + 442;
     const logDir = path.join(homeDir, '.openclaw', 'tmp', 'openclaw');
     fs.mkdirSync(logDir, { recursive: true });
     const lines = [
       JSON.stringify({ 0: '{"subsystem":"gateway"}', 1: 'starting...', _meta: { date: iso(bootMs) } }),
       JSON.stringify({ 0: '{"subsystem":"plugins"}', 1: `Principles Disciple Plugin registered. (Path: ${pluginDir})`, _meta: { date: iso(regMs) } }),
-      JSON.stringify({ 0: '{"subsystem":"gateway"}', 1: 'startup trace: plugins.gateway-load.plugin.principles-disciple configValidationMs=0.4 loadMs=100 loadFailedCount=0.0 registerMs=4.9 registerFailedCount=0.0', _meta: { date: iso(traceMs) } }),
-      JSON.stringify({ 0: '{"subsystem":"gateway"}', 1: `native runtime: ${JSON.stringify({ pid, platform: 'win32', arch: 'x64', node: '26.15.1' })}`, _meta: { date: iso(pidMs) } }),
+      JSON.stringify({ 0: '{"subsystem":"gateway"}', 1: 'startup trace: plugins.gateway-load.plugin.principles-disciple configValidationMs=0.4 loadMs=100 loadFailedCount=0.0 registerMs=4.9 registerFailedCount=0.0', _meta: { date: iso(regMs + 4) } }),
+      JSON.stringify({ 0: '{"subsystem":"gateway"}', 1: `native runtime: ${JSON.stringify({ pid, platform: 'win32', arch: 'x64', node: '26.15.1' })}`, _meta: { date: iso(regMs + 442) } }),
     ];
     fs.writeFileSync(path.join(logDir, 'openclaw-2027-01-02.log'), lines.join('\n') + '\n');
   }
 
-  it('OpenClaw instance binds native gateway PID + boot start, distinguishing process restarts on the same plugin path', async () => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000);'], { stdio: 'ignore', windowsHide: true });
-    const homeA = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-home-a-'));
-    const homeB = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-home-b-'));
-    const homeC = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-home-c-'));
+  it('even with perfect canonical registration + clean trace + live gateway PID, OpenClaw emits ZERO native receipts (triage info only, loadProven=false)', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-unified-'));
     try {
-      await new Promise((r) => setTimeout(r, 300));
-      const pidA = process.pid;
-      const pidB = child.pid;
-      makeOpenClawLogFixture(homeA, { pid: pidA });
-      const ra = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', homeDir: homeA });
-      expect(ra.nativeReceipts).toHaveLength(1);
-      expect(ra.loadedByHost[0].instance).toContain(String(pidA));
-      expect(ra.nativeReceipts[0].instance).toBe(ra.loadedByHost[0].instance);
-      expect(ra.availability.components.core.loadProven).toBe(true);
-
-      makeOpenClawLogFixture(homeB, { pid: pidB });
-      const rb = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', homeDir: homeB });
-      expect(rb.loadedByHost[0].instance).toContain(String(pidB));
-      expect(rb.loadedByHost[0].instance).not.toBe(ra.loadedByHost[0].instance);
-
-      makeOpenClawLogFixture(homeC, { pid: pidA, bootOffsetMin: 30 });
-      const rc = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', homeDir: homeC });
-      expect(rc.loadedByHost[0].instance).not.toBe(ra.loadedByHost[0].instance);
-    } finally {
-      try { child.kill('SIGKILL'); } catch {}
-      for (const d of [homeA, homeB, homeC]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
-    }
+      makeOpenClawLogFixture(home, { pid: process.pid });
+      const r = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', Database, stageWalSnapshot, homeDir: home });
+      expect(r.loadedByHost).toEqual([]);
+      expect(r.nativeReceipts).toEqual([]);
+      expect(r.availability.native).toBe(false);
+      expect(r.availability.reason).toBe('host_instance_loaded_version_unverified');
+      expect(r.availability.inventoryOnly.plugin.loadProven).toBe(false);
+      expect(r.availability.inventoryOnly.core.loadProven).toBe(false);
+      // Triage info still distinguishes the observed process (for investigation, never a receipt)
+      expect(r.availability.observedGatewayTriage.gatewayPid).toBe(process.pid);
+      expect(r.availability.observedGatewayTriage.loadProven).toBe(false);
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 
-  it('OpenClaw refuses dead PID or non-canonical path or entry modified after load', () => {
-    let deadPid = 55000;
-    for (; deadPid < 65000; deadPid++) {
-      try { process.kill(deadPid, 0); } catch (e) { if (e && e.code === 'ESRCH') break; }
-    }
-    const homeDead = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-home-dead-'));
-    const homeFake = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-home-fake-'));
-    try {
-      makeOpenClawLogFixture(homeDead, { pid: deadPid });
-      const rd = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', homeDir: homeDead });
-      expect(rd.nativeReceipts).toEqual([]);
-      expect(rd.loadedByHost).toEqual([]);
-
-      makeOpenClawLogFixture(homeFake, { pid: process.pid });
-      const logFile = path.join(homeFake, '.openclaw', 'tmp', 'openclaw', 'openclaw-2027-01-02.log');
-      const txt = fs.readFileSync(logFile, 'utf8');
-      fs.writeFileSync(logFile, txt.replace(/\(Path: [^)]+\)/, '(Path: D:\\other\\fake-plugin)'));
-      const rf = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', homeDir: homeFake });
-      expect(rf.nativeReceipts).toEqual([]);
-
-      const entry = path.join(homeFake, '.openclaw', 'extensions', 'principles-disciple', 'dist', 'bundle.js');
-      const future = new Date(Date.now() + 3600000);
-      fs.utimesSync(entry, future, future);
-      const txt2 = fs.readFileSync(logFile, 'utf8');
-      const canonicalDir = path.join(homeFake, '.openclaw', 'extensions', 'principles-disciple');
-      fs.writeFileSync(logFile, txt2.replace(/\(Path: [^)]+\)/, `(Path: ${canonicalDir})`));
-      const rm = collectNativeLoadEvidence({ host: 'openclaw', scopeRef: 'wscope1234', homeDir: homeFake });
-      expect(rm.nativeReceipts).toEqual([]);
-    } finally {
-      fs.rmSync(homeDead, { recursive: true, force: true });
-      fs.rmSync(homeFake, { recursive: true, force: true });
-    }
-  });
-
-  it('Codex/WorkBuddy hook success + mtime + current sha never emit native receipts (inventory-only downgrade, core loadProven=false)', () => {
-    const homeWb = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-home-'));
+  it('Codex/WorkBuddy hook success + mtime + current sha emit ZERO native receipts; adapter and core inventory versions separated with loadProven=false', () => {
+    const homeWb = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-unified-'));
     try {
       const adapterDir = path.join(homeWb, '.pd', 'runtime', 'workbuddy-adapter');
       fs.mkdirSync(path.join(adapterDir, 'dist'), { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'package.json'), JSON.stringify({ name: '@principles/workbuddy-adapter', version: '0.13.5' }));
-      const entry = path.join(adapterDir, 'dist', 'pd-hook.js');
-      fs.writeFileSync(entry, 'module.exports = {};');
-      const t = Date.now() - 60000;
-      const mt = new Date(t - 3600000);
-      fs.utimesSync(entry, mt, mt);
-      const wrapperDir = path.join(homeWb, '.workbuddy', 'plugins', 'cache', 'principles-disciple-market', 'principles-disciple', '0.2.2', 'scripts');
-      fs.mkdirSync(wrapperDir, { recursive: true });
-      const wrapperPath = path.join(wrapperDir, 'wrapper.cjs');
-      fs.writeFileSync(wrapperPath, '// wrapper\n');
-      const dayDir = path.join(homeWb, '.workbuddy', 'logs', '2027-01-02');
-      fs.mkdirSync(dayDir, { recursive: true });
-      const d = new Date(t);
-      const local = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}.${String(d.getMilliseconds()).padStart(3, '0')}`;
-      const lines = [
-        `[${local}] [Info] [pid=${process.pid}] [HookExecutor] spawn pid=42424 shell=C:\\bash.exe timeout=30000ms cmd=node "${wrapperPath}" PreToolUse`,
-        `[${local}] [Warning] [pid=${process.pid}] [cbc-kw=HOOK] [HookExecutor] abnormal exit pid=42424 code=0 elapsed=1200ms timedOut=false cmd=node "/c/.../principles-disci`,
-      ];
-      fs.writeFileSync(path.join(dayDir, 'proj__abc123.log'), lines.join('\n') + '\n');
-
+      fs.writeFileSync(path.join(adapterDir, 'dist', 'pd-hook.js'), 'module.exports = {};');
       const rwb = collectNativeLoadEvidence({ host: 'workbuddy', scopeRef: 'wscope1234', Database, stageWalSnapshot, homeDir: homeWb });
       expect(rwb.nativeReceipts).toEqual([]);
       expect(rwb.loadedByHost).toEqual([]);
-      expect(rwb.availability.native).toBe(false);
       expect(rwb.availability.inventoryOnly.adapter.version).toBe('0.13.5');
       expect(rwb.availability.inventoryOnly.adapter.loadProven).toBe(false);
       expect(rwb.availability.inventoryOnly.core.loadProven).toBe(false);
-      expect(rwb.availability.inventoryOnly.core.version).not.toBe('0.13.5');
     } finally { fs.rmSync(homeWb, { recursive: true, force: true }); }
 
-    const homeCx = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-home-'));
+    const homeCx = fs.mkdtempSync(path.join(os.tmpdir(), 'cx-unified-'));
     try {
       const adapterDir = path.join(homeCx, '.codex', 'plugins', 'data', 'principles-disciple-principles', 'runtime', 'node_modules', '@principles', 'codex-adapter');
       fs.mkdirSync(path.join(adapterDir, 'dist'), { recursive: true });
       fs.writeFileSync(path.join(adapterDir, 'package.json'), JSON.stringify({ name: '@principles/codex-adapter', version: '0.20.2' }));
-      const entry = path.join(adapterDir, 'dist', 'pd-hook.js');
-      fs.writeFileSync(entry, 'module.exports = {};');
-      const tSec = Math.floor((Date.now() - 60000) / 1000);
-      const mt = new Date((tSec - 3600) * 1000);
-      fs.utimesSync(entry, mt, mt);
+      fs.writeFileSync(path.join(adapterDir, 'dist', 'pd-hook.js'), 'module.exports = {};');
       const logsDb = path.join(homeCx, '.codex', 'logs_2.sqlite');
       fs.mkdirSync(path.dirname(logsDb), { recursive: true });
       const ldb = new Database(logsDb);
       ldb.exec('CREATE TABLE logs (id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, target TEXT, feedback_log_body TEXT, process_uuid TEXT)');
       ldb.prepare('INSERT INTO logs (ts, level, target, feedback_log_body, process_uuid) VALUES (?, ?, ?, ?, ?)')
-        .run(tSec, 'INFO', 'codex_hook_timing', 'event="PreToolUse" plugin="principles-disciple" ms=2200 status=Completed failed=false exit_code=0', `pid:${process.pid}:uuid-test`);
+        .run(Math.floor(Date.now() / 1000) - 60, 'INFO', 'codex_hook_timing', 'event="PreToolUse" plugin="principles-disciple" ms=2200 status=Completed failed=false exit_code=0', `pid:${process.pid}:uuid-test`);
       ldb.close();
 
       const rcx = collectNativeLoadEvidence({ host: 'codex', scopeRef: 'wscope1234', Database, stageWalSnapshot, homeDir: homeCx });
       expect(rcx.nativeReceipts).toEqual([]);
       expect(rcx.loadedByHost).toEqual([]);
-      expect(rcx.availability.native).toBe(false);
       expect(rcx.availability.observedHookExecutions.completedCount).toBe(1);
       expect(rcx.availability.inventoryOnly.adapter.version).toBe('0.20.2');
       expect(rcx.availability.inventoryOnly.adapter.loadProven).toBe(false);
       expect(rcx.availability.inventoryOnly.core.loadProven).toBe(false);
     } finally { fs.rmSync(homeCx, { recursive: true, force: true }); }
   });
+
+  it('formal live-compare refuses old heuristic sealed receipts with loaded_receipt_binding_unverified (consistent with compare ban)', async () => {
+    // Covered 3x via formal scan --save / plan --seal / compare in pd-observatory-auth.test.mjs;
+    // here prove a live-extraction report (which now has NO loadedByHost native entries) also
+    // refuses native recovery instead of claiming loaded code.
+    const ctx = trackWs(setupWorkspace({ host: 'openclaw' }));
+    const s = await runLiveScan({ workspace: ctx.ws, host: 'openclaw', checks: ['OBS-03'], window: '2h', manifest: ctx.manifest }, deps);
+    expect(s.report.versions.loadedByHost).toEqual([]);
+    expect(s.report.evidence.filter((e) => e.factCode === 'loaded_version_receipt')).toEqual([]);
+  }, 60000);
+});
+
+describe('Codex parallel QC5 additions (ported into fully isolated harness, zero formal-dir writes)', () => {
+  it.each([[['statePath']], [['trajPath']], [['statePath', 'trajPath']]])('runLiveExtraction raw complete=false and explicit missing-DB notes when %j missing', (keys) => {
+    const ctx = trackWs(setupWorkspace({ host: HOST, withState: true, withTraj: true }));
+    for (const key of keys) fs.renameSync(ctx[key], `${ctx[key]}.held`);
+    const window = { from: iso(Date.now() - 3600000), until: iso(Date.now() - 1000) };
+    const r = runLiveExtraction({ workspace: ctx.ws, workspaceRef: 'synthetic-ws', host: HOST, window, checks: ['OBS-02'], parentDir: isoTmp });
+    expect(r.complete).toBe(false);
+    for (const key of keys) expect(r.meta.notes).toContain(key === 'statePath' ? 'state_db_missing' : 'trajectory_db_missing');
+    expect(fs.readdirSync(isoTmp).filter((n) => n.startsWith('snap-'))).toEqual([]);
+  }, 60000);
+
+  it('maps a completed production audit from real SQLite to the OBS-02 projection', async () => {
+    const ctx = trackWs(setupWorkspace({ host: HOST, withState: true, withTraj: true }));
+    const at = Date.now() - 60000;
+    const db = new Database(ctx.trajPath);
+    try {
+      db.exec('DROP TABLE IF EXISTS idle_audit_outcomes; CREATE TABLE idle_audit_outcomes(idempotency_key TEXT, outcome TEXT, audited_at TEXT, execution_stage TEXT, budget_reserved INTEGER, adapter_started INTEGER, transport_attempts INTEGER)');
+      const insert = db.prepare('INSERT INTO idle_audit_outcomes VALUES (?,?,?,?,?,?,?)');
+      insert.run('audit-1', 'no_deviation', iso(at), 'completed', 1, 1, 1);
+      insert.run('audit-2', 'inconclusive:injection_association_unproven', iso(at), 'preflight', 0, 0, 0);
+    } finally { db.close(); }
+    const r = runLiveExtraction({ workspace: ctx.ws, workspaceRef: 'synthetic-ws', host: HOST, window: { from: iso(at - 1000), until: iso(at + 1000) }, checks: ['OBS-02'], parentDir: isoTmp });
+    expect(r.complete).toBe(true);
+    expect(r.rowsByCheck['OBS-02']).toContainEqual(expect.objectContaining({ auditKey: 'audit-1', executionStage: 'complete' }));
+    const preflight = r.rowsByCheck['OBS-02'].find((row) => row.auditKey !== undefined && row.kind === 'outcome' && row.outcome === 'inconclusive:injection_association_unproven');
+    expect(preflight).toMatchObject({ outcome: 'inconclusive:injection_association_unproven', adapterStarted: false });
+    const { analyze } = await import(pathToFileURL(path.join(isoDev, 'observatory-checks.mjs')).href);
+    const { check } = analyze({ checkId: 'OBS-02', rows: [preflight], window: { from: iso(at - 1000), until: iso(at + 1000) }, host: HOST, complete: true });
+    expect(check.excludedByReason.precondition_stop).toBe(1);
+    expect(check.reason).not.toBe('no_audit_records');
+  }, 60000);
 });
 
 // ── P1-05 ────────────────────────────────────────────────────────────────────

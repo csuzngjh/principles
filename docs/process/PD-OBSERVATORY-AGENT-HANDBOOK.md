@@ -289,14 +289,17 @@ node scripts/dev/pd-observatory.mjs live-verify-orphan --workspace "C:\Users\Adm
   4. **授权代次与运行时版本代次已解耦**：`generation = digest(canonicalJson(本宿主consent记录) + host + purpose + workspaceRef)`——**正常升级产品（`active.json` 安装代次、`installedVersion`、`loadedByHost.version` 改变）不影响 `generation`**，部署修复后的 before/after 可以正常比较；而撤权立即阻断，consent 记录内容变更、purpose 变更、跨工作区混比一律拒绝（`authorization_changed`）。其他宿主的 consent 项变更也不会误伤本宿主代次。
 - 目录一致性：`main` 引擎实例导出 `storageDirs()`（`inputRoot` 与 `saved`），`observatory-live.mjs` 从同一个被注入的 engine 模块读取这两个目录——测试与生产隔离由此硬保证，测试绝不写正式 `artifacts/pd-observatory` / `.tmp/observatory`。
 
-### 13.3 实际加载证据来源（QC 五轮严格口径）
+### 13.3 实际加载证据来源（QC 五轮与 Codex 质控合并后的统一保守口径）
 
-| 宿主 | native 证据与 instance 绑定 | `loadedByHost` / `nativeReceipts` | `loadAvailability` 中的库存信息 |
-|---|---|---|---|
-| OpenClaw | 同一启动段的 `Principles Disciple Plugin registered.`（canonical 路径）+ `loadFailedCount=0 registerFailedCount=0` + `native runtime: {"pid":N}` 原生 PID，PID 存活，`bundle.js` `mtime <= loadedAt`；`instance = oc-pid-<pid>-<bootEpochSec>`（区分进程重启） | **输出 native 条目与回执**（`version=8.5.2` 插件 bundle 版本；bundle 内嵌 core 代码，`components.core.loadProven=true`） | `components.plugin` 与 `components.core` 均记 bundle sha256 |
-| Codex | Hook Completed + mtime + 当前 sha **不足以证明内存加载构件** → 降级 | **`loadedByHost=[]`、`nativeReceipts=[]`**（`native=false`） | `inventoryOnly.adapter`（如 `0.20.2`）与 `inventoryOnly.core`（经 `createRequire` 解析的 `@principles/core` 版本，如 `14.9.2`）分开列出，`loadProven` 均 `false`；`observedHookExecutions` 给窗口内 Completed/Failed 观测计数 |
-| WorkBuddy | Hook exit 0 + mtime + 当前 sha **不足以证明内存加载构件** → 降级 | **`loadedByHost=[]`、`nativeReceipts=[]`**（`native=false`） | `inventoryOnly.adapter`（如 `0.13.5`）与 `inventoryOnly.core`（`14.9.2`）分开列出，`loadProven` 均 `false` |
+**本地 hook/registration 日志 + 文件 mtime/sha 对三宿主一律不产出 native 加载回执**：`loadedByHost=[]`、`nativeReceipts=[]`、`loadAvailability.native=false`（`reason: host_instance_loaded_version_unverified`），所有 triage 项 `loadProven=false`。此外 `compare()` 内置 `UNBOUND_LOAD_PRODUCERS` 拒绝规则：凡回执 `producer` 为 `openclaw_gateway_native_log`、`codex_host_hook_timing_log`、`workbuddy_host_hook_executor_log` 三者之一，**即便报告密封有效也判 `insufficient_evidence` + `loaded_receipt_binding_unverified`**（防止旧封存的启发式回执被误用于原生恢复）。
 
-- 推论：Codex/WorkBuddy 当前 `loadedByHost` 为空，对其报告做引擎 `compare` 原生恢复会停在 `insufficient_evidence`（缺 native 加载事实）——**这是诚实降级，绝不可伪造 native 回执补齐**；要证明 `principles-core` 层修复在某宿主实际加载，需该宿主的直接构件加载证据。
-- `isPidAlive` 在 Windows 上将 `process.kill(pid,0)` 的 `EPERM` 视为存活（高权限网关进程常见），仅 `ESRCH` 判死。
+| 宿主 | native 回执输出 | `loadAvailability` 中的 triage 信息（仅供调查，绝不用于回执） |
+|---|---|---|
+| OpenClaw | 无（`loadedByHost=[]`） | `inventoryOnly.plugin`（磁盘插件版本如 `8.5.2` 与 bundle sha）、`inventoryOnly.core`（`bundled_in_plugin_bundle_on_disk`，`loadProven=false`）、`observedGatewayTriage`（观测到的注册时刻与网关 PID、PID 是否存活——注意进程重启观测仅供诊断） |
+| Codex | 无（`loadedByHost=[]`） | `inventoryOnly.adapter`（如 `0.20.2`）与 `inventoryOnly.core`（经 `createRequire` 解析的 `@principles/core` 版本如 `14.9.2`）分开列出；`observedHookExecutions` 给窗口内 Completed/Failed 计数 |
+| WorkBuddy | 无（`loadedByHost=[]`） | `inventoryOnly.adapter`（如 `0.13.5`）与 `inventoryOnly.core`（如 `14.9.2`）分开列出 |
+
+- 推论：当前任何 `live-scan` 真实报告都没有 native 加载声明，`compare` 的原生恢复门槛不会凭本工具本地采集被触发——只有受信调用者通过独立受信投影提供**非上述退役 producer**、且通过全部 R1–R4 绑定/业务语义校验的真实加载事实，`compare` 才会进入原生恢复评估（`auth.test.mjs` 的正例证明该通道仍然畅通，非一律拒死）。
+- `isPidAlive` 在 Windows 上将 `process.kill(pid,0)` 的 `EPERM` 视为存活（高权限进程常见），仅 `ESRCH` 判死。
+- `OBS-03` 准确性与 guardrail 下限（Codex 并行质控收紧，已并入）：非 unknown 决策须与独立 oracle `expected` 一致或有不被反驳的 `classification='correct'` 才计正确；无标签的已知决策计入覆盖（`evaluated`）但不算准确率证明（`control=false`）。`plan.guardrails` 只能强调、不能豁免该检查默认 guardrail 全集。
 - `lastDegradedReason` 是历史粘滞字段（有意契约），当前周期健康看 `lastCycleMode`。
