@@ -408,6 +408,9 @@ describe('three MVP paths through the real production runtime', () => {
     } finally {
       db.close();
     }
+    const next = runEntry(home, JSON.stringify(fixturePayload('user-prompt-submit.json', { cwd: project, generation_id: 'wb-intent-next' })), 'UserPromptSubmit');
+    expect(next.status).toBe(0);
+    expect(JSON.parse(next.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
     // The durable raw event line also exists (SPEC §13.7 replay source).
     const logsDir = path.join(governance, '.state', 'logs');
     const injectedLines = fs.readdirSync(logsDir)
@@ -416,71 +419,11 @@ describe('three MVP paths through the real production runtime', () => {
       .filter((line) => line.includes('"runtime_v2_prompt_activations_injected"'));
     expect(injectedLines.length).toBeGreaterThan(0);
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
-    expect(injectedLines.map(line=>JSON.parse(line).data)).toEqual(expect.arrayContaining([expect.objectContaining({
-      hostKind:'workbuddy',runId:'wb-intent-proof',intentDelivery:{lang:'en',blockDigest:parityDigest,final:true,completeSections:paritySections}
-    })]));
-  });
-
-  it('Phase 2: WorkBuddy SessionStart injects intent once, UserPromptSubmit deduplicates and hot-reloads on edit', async () => {
-    const { home, governance } = productionHome();
-    const project = makeProjectDir(home, 'phase2');
-    const sessionId = 'wb-phase2-session-001';
-
-    const sessionStartBase = {
-      hook_event_name: 'SessionStart',
-      session_id: sessionId,
-      transcript_path: null,
-      source: 'startup',
-      permission_mode: 'default',
-      client: 'workbuddy',
-      version: '0.2.2',
-    };
-
-    // Without INTENT.<lang>.md, SessionStart must stay strictly empty stdout (neutral).
-    const emptyStart = runEntry(home, JSON.stringify(sessionStartBase), 'SessionStart');
-    expect(emptyStart.status).toBe(0);
-    expect(emptyStart.stdout).toBe('');
-
-    const intentDir = path.join(governance, '.principles');
-    fs.mkdirSync(intentDir, { recursive: true });
-    const intentPath = path.join(intentDir, 'INTENT.en.md');
-    fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nWorkBuddy Phase 2 SessionStart primary injection.\n');
-    await activationArtifact(governance, {
-      id: 'art-wb-phase2', kind: 'principle', principleId: 'P_WB_PHASE2',
-      content: { principleId: 'P_WB_PHASE2', text: 'WB_PHASE2_DIRECTIVE' },
-      channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_WB_PHASE2',
-    });
-
-    const startRes = runEntry(home, JSON.stringify(sessionStartBase), 'SessionStart');
-    expect(startRes.status).toBe(0);
-    expect(startRes.stdout.trim().split(/\r?\n/)).toHaveLength(1);
-    const startOut = JSON.parse(startRes.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(startOut.hookSpecificOutput.hookEventName).toBe('SessionStart');
-    expect(startOut.hookSpecificOutput.additionalContext).toContain('<intent_anchor');
-    expect(startOut.hookSpecificOutput.additionalContext).toContain('WorkBuddy Phase 2 SessionStart primary injection.');
-
-    // Same session UserPromptSubmit must NOT duplicate <intent_anchor>.
-    const turn1 = runEntry(home, JSON.stringify(fixturePayload('user-prompt-submit.json', {
-      cwd: project,
-      session_id: sessionId,
-      generation_id: 'wb-phase2-gen-1',
-    })), 'UserPromptSubmit');
-    expect(turn1.status).toBe(0);
-    const turn1Out = JSON.parse(turn1.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(turn1Out.hookSpecificOutput.additionalContext).toContain('WB_PHASE2_DIRECTIVE');
-    expect(turn1Out.hookSpecificOutput.additionalContext).not.toContain('<intent_anchor');
-
-    // Mid-session edit triggers hot-reload on the next UserPromptSubmit.
-    fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nWorkBuddy updated intent mid-session.\n');
-    const turn2 = runEntry(home, JSON.stringify(fixturePayload('user-prompt-submit.json', {
-      cwd: project,
-      session_id: sessionId,
-      generation_id: 'wb-phase2-gen-2',
-    })), 'UserPromptSubmit');
-    expect(turn2.status).toBe(0);
-    const turn2Out = JSON.parse(turn2.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(turn2Out.hookSpecificOutput.additionalContext).toContain('<intent_anchor');
-    expect(turn2Out.hookSpecificOutput.additionalContext).toContain('WorkBuddy updated intent mid-session.');
+    for (const runId of ['wb-intent-proof', 'wb-intent-next']) {
+      expect(injectedLines.map(line=>JSON.parse(line).data)).toContainEqual(expect.objectContaining({
+        hostKind: 'workbuddy', runId, intentDelivery: { lang:'en',blockDigest:parityDigest,final:true,completeSections:paritySections }
+      }));
+    }
   });
 
   it('deny chain evidence failure never touches the encoded deny (P02 boundary)', async () => {

@@ -335,9 +335,6 @@ export function createHostIntentDocReader(options: HostIntentDocReaderOptions): 
 export { INTENT_INJECT_MAX_CHARS as INTENT_INJECT_MAX_CHARS_PER_TURN } from '@principles/core/runtime';
 const STOP_ESCALATION_EXCERPT_MAX_CHARS = 240;
 
-/** Lowest verified transport budget across the three native hosts. Apply once, before producing the shared digest. */
-export const INTENT_INJECT_MAX_UTF8_BYTES = 9000;
-
 export interface ActiveIntentPromptOptions {
   readonly lang?: IntentLang;
   readonly maxChars?: number;
@@ -351,7 +348,6 @@ export interface ActiveIntentPromptResult {
   readonly authoredSections: readonly (keyof IntentDocSections)[];
   /** Full escaped sections of this exact delivered block, not the whole document. */
   readonly deliveryBasis?: { lang: IntentLang; blockDigest: string; completeSections: readonly (keyof IntentDocSections)[] };
-  readonly byteLength: number;
   readonly estimatedTokens: number;
   readonly effectiveLang?: IntentLang;
   readonly effectiveFile?: string;
@@ -403,7 +399,6 @@ export function buildActiveIntentPrompt(
       injected: false,
       authoredSectionCount: 0,
       authoredSections: [],
-      byteLength: 0,
       estimatedTokens: 0,
       effectiveLang: lang,
       effectiveFile,
@@ -426,7 +421,6 @@ export function buildActiveIntentPrompt(
       contentHash: readResult.doc.contentHash,
       authoredSectionCount: 0,
       authoredSections: [],
-      byteLength: 0,
       estimatedTokens: 0,
       effectiveLang: lang,
       effectiveFile,
@@ -437,9 +431,7 @@ export function buildActiveIntentPrompt(
     rawIntentMd: readResult.doc.raw,
     lang,
     maxChars: options?.maxChars ?? INTENT_INJECT_MAX_CHARS,
-    maxUtf8Bytes: INTENT_INJECT_MAX_UTF8_BYTES,
   });
-  const byteLength = Buffer.byteLength(block, 'utf8');
 
   const rendered = /<intent_doc>\n([\s\S]*?)\n<\/intent_doc>/.exec(block)?.[1];
   const renderedSections = rendered === undefined ? {} : parseIntentDocSections(rendered);
@@ -469,8 +461,7 @@ export function buildActiveIntentPrompt(
     authoredSectionCount: authoredSections.length,
     authoredSections,
     deliveryBasis,
-    byteLength,
-    estimatedTokens: Math.ceil(byteLength / 4),
+    estimatedTokens: Math.ceil(Buffer.byteLength(block, 'utf8') / 4),
     effectiveLang: lang,
     effectiveFile,
     ...(stopEscalationExcerpt !== undefined ? { stopEscalationExcerpt } : {}),

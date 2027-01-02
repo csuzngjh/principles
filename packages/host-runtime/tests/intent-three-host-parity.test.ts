@@ -5,12 +5,9 @@ import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import {
   buildActiveIntentPrompt,
-  INTENT_INJECT_MAX_UTF8_BYTES,
   createProductionHostRuntime,
-  decideSessionIntentInjection,
   INTENT_INJECT_MAX_CHARS_PER_TURN,
   readIntentInjectionEvidence,
-  recordSessionIntentInjected,
   resetHostIntentDocCacheForTest,
   type ActiveIntentPromptResult,
 } from '../src/index.js';
@@ -239,131 +236,5 @@ describe('INTENT-ACTIVATION-V2 three-host parity & event-level read model', () =
     expect(report.injectionsTotal).toBe(2);
     expect(report.injectionsByHost).toEqual({ openclaw: 1, codex: 1, workbuddy: 0 });
     expect(report.observedHosts).toEqual(['openclaw', 'codex']);
-  });
-
-  it('renders identical bounded Chinese evidence for all three production runtimes', async () => {
-    writeIntent(tmpDir, AUTHORED_INTENT_ZH + '中文战略原则'.repeat(550));
-    const emitted: string[] = [];
-    const events = { recordRuntimeActivationsInjected(data) {
-      if (data.intentDelivery) emitted.push(data.intentDelivery.blockDigest);
-    } } as HostEventEmitter;
-    const rendered: string[] = [];
-    for (const hostKind of ['openclaw', 'codex', 'workbuddy'] as const) {
-      const rt = createProductionHostRuntime({ hostKind, events, ...(hostKind === 'openclaw'
-        ? { beforePromptBuild: (_event, _prompt, intent) => {
-            rendered.push(intent?.block ?? ''); return { decision: 'allow' as const, source: 'openclaw' };
-          } } : {}) });
-      const result = await rt.dispatch({ kind: 'before_prompt_build', source: hostKind,
-        context: { workspaceDir: tmpDir, sessionId: hostKind, turnId: 'one', promptContent: 'hi' }, rawPayload: {} });
-      if (hostKind !== 'openclaw') rendered.push(result.additionalContext ?? '');
-    }
-    expect(rendered).toHaveLength(3);
-    expect(new Set(rendered).size).toBe(1);
-    expect(emitted).toHaveLength(3);
-    expect(new Set(emitted).size).toBe(1);
-    expect(Buffer.byteLength(rendered[0]!, 'utf8')).toBeLessThanOrEqual(INTENT_INJECT_MAX_UTF8_BYTES);
-    expect(rendered[0]).toContain('[truncated: intent doc exceeds injection budget]');
-  });
-
-  it('does not suppress the next prompt with an expired cache entry in an idle workspace', () => {
-    writeIntent(tmpDir, AUTHORED_INTENT_ZH);
-    const intent = buildActiveIntentPrompt(tmpDir);
-    recordSessionIntentInjected({ workspaceDir: tmpDir, hostKind: 'codex', sessionId: 'idle',
-      contentHash: intent.contentHash!, now: Date.now() - 8 * 86400000 });
-    expect(decideSessionIntentInjection({ workspaceDir: tmpDir, hostKind: 'codex', sessionId: 'idle',
-      eventKind: 'before_prompt_build', intent }).shouldInject).toBe(true);
-  });
-
-  it('enforces UTF-8 byte ceiling on multibyte Chinese intent docs so Codex never triggers output_spill', () => {
-    writeIntent(tmpDir, AUTHORED_INTENT_ZH + '中文战略原则'.repeat(550));
-    const capped = buildActiveIntentPrompt(tmpDir);
-    expect(capped.injected).toBe(true);
-    expect(capped.byteLength).toBeLessThanOrEqual(INTENT_INJECT_MAX_UTF8_BYTES);
-    expect(Buffer.byteLength(capped.block, 'utf8')).toBe(capped.byteLength);
-    expect(capped.block).toContain('[truncated: intent doc exceeds injection budget]');
-    expect(capped.deliveryBasis?.completeSections).toEqual(['why', 'desiredOutcome', 'nonNegotiables', 'stopEscalation']);
-  });
-
-  it('dedupes Codex/WorkBuddy UserPromptSubmit after SessionStart, re-injects on compact or mid-session edit, and skips resume duplicates', async () => {
-    writeIntent(tmpDir, AUTHORED_INTENT_ZH);
-    const intentV1 = buildActiveIntentPrompt(tmpDir);
-    expect(intentV1.injected).toBe(true);
-    expect(intentV1.contentHash).toBeTruthy();
-
-    const startDecision = decideSessionIntentInjection({
-      workspaceDir: tmpDir,
-      hostKind: 'codex',
-      sessionId: 'sess-p2',
-      eventKind: 'session_start',
-      sessionStartSource: 'startup',
-      intent: intentV1,
-    });
-    expect(startDecision).toMatchObject({ shouldInject: true, reason: 'session_start_fresh' });
-    recordSessionIntentInjected({
-      workspaceDir: tmpDir,
-      hostKind: 'codex',
-      sessionId: 'sess-p2',
-      contentHash: intentV1.contentHash!,
-    });
-
-    const codexRt = createProductionHostRuntime({ hostKind: 'codex' });
-    const turn1 = await codexRt.dispatch({
-      kind: 'before_prompt_build',
-      source: 'codex:user_prompt_submit',
-      context: { workspaceDir: tmpDir, sessionId: 'sess-p2', promptContent: 'first turn' },
-      rawPayload: {},
-    });
-    expect(turn1.decision).toBe('allow');
-    expect(turn1.additionalContext).toBeUndefined();
-
-    const resumeSame = decideSessionIntentInjection({
-      workspaceDir: tmpDir,
-      hostKind: 'codex',
-      sessionId: 'sess-p2',
-      eventKind: 'session_start',
-      sessionStartSource: 'resume',
-      intent: intentV1,
-    });
-    expect(resumeSame).toMatchObject({ shouldInject: false, reason: 'session_start_already_injected' });
-
-    const compactSame = decideSessionIntentInjection({
-      workspaceDir: tmpDir,
-      hostKind: 'codex',
-      sessionId: 'sess-p2',
-      eventKind: 'session_start',
-      sessionStartSource: 'compact',
-      intent: intentV1,
-    });
-    expect(compactSame).toMatchObject({ shouldInject: true, reason: 'session_start_fresh' });
-
-    writeIntent(tmpDir, AUTHORED_INTENT_ZH + '\n补充：本轮新增约束。\n');
-    resetHostIntentDocCacheForTest(tmpDir);
-    const turn2 = await codexRt.dispatch({
-      kind: 'before_prompt_build',
-      source: 'codex:user_prompt_submit',
-      context: { workspaceDir: tmpDir, sessionId: 'sess-p2', promptContent: 'second turn after edit' },
-      rawPayload: {},
-    });
-    expect(turn2.decision).toBe('modify');
-    expect(turn2.additionalContext).toContain('补充：本轮新增约束。');
-
-    // A successful dispatch is not delivery: acknowledge the observed output as the adapter does.
-    const unconfirmed = await codexRt.dispatch({
-      kind: 'before_prompt_build', source: 'codex:user_prompt_submit',
-      context: { workspaceDir: tmpDir, sessionId: 'sess-p2', promptContent: 'retry before any host output' }, rawPayload: {},
-    });
-    expect(unconfirmed.additionalContext).toContain('补充：本轮新增约束。');
-    const changed = buildActiveIntentPrompt(tmpDir);
-    expect(turn2.additionalContext).toContain(changed.block);
-    recordSessionIntentInjected({ workspaceDir: tmpDir, hostKind: 'codex', sessionId: 'sess-p2', contentHash: changed.contentHash! });
-
-    const turn3 = await codexRt.dispatch({
-      kind: 'before_prompt_build',
-      source: 'codex:user_prompt_submit',
-      context: { workspaceDir: tmpDir, sessionId: 'sess-p2', promptContent: 'third turn unchanged' },
-      rawPayload: {},
-    });
-    expect(turn3.decision).toBe('allow');
-    expect(turn3.additionalContext).toBeUndefined();
   });
 });

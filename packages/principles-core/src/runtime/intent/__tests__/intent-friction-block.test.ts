@@ -37,6 +37,22 @@ describe('buildIntentFrictionBlock (PRI-467)', () => {
     expect(buildIntentFrictionBlock({ rawIntentMd: '   \n  \n  ' })).toBe('');
   });
 
+  it.each(['😀'.repeat(2001), '😀'.repeat(2000) + '0123456789'])('retains complete astral text inside both limits', raw => {
+    expect(buildIntentFrictionBlock({ rawIntentMd: raw })).toContain(`<intent_doc>\n${raw}\n</intent_doc>`);
+  });
+
+  it('enforces exact rendered UTF-8 bytes, including the wrapper and marker', () => {
+    const size = (s: string) => Buffer.byteLength(s, 'utf8');
+    const overhead = size(buildIntentFrictionBlock({ rawIntentMd: 'x' })) - 1;
+    const n = 9000 - overhead;
+    const full = '汉'.repeat(Math.floor(n / 3)) + 'x'.repeat(n % 3);
+    expect(size(buildIntentFrictionBlock({ rawIntentMd: full }))).toBe(9000);
+    expect(buildIntentFrictionBlock({ rawIntentMd: full })).not.toContain('[truncated:');
+    const overflow = buildIntentFrictionBlock({ rawIntentMd: full + 'x' });
+    expect(overflow).toContain('[truncated:');
+    expect(size(overflow)).toBeLessThanOrEqual(9000);
+  });
+
   // SPEC §23.2 case 3: flag on + valid intent → generates block
   it('generates a non-empty block for valid intent content', () => {
     const validIntent = `# INTENT.md

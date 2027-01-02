@@ -37,7 +37,7 @@ import process from 'node:process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData, SqliteConnection } from '@principles/core/runtime';
 import type { HostEventEmitter, HostEventResult } from '@principles/core/host';
-import { buildActiveIntentPrompt, decideSessionIntentInjection, invalidateFreshSessionIntent, recordSessionIntentInjected, matchesIntentOutputDigest, type RecordSessionIntentInjectedInput, finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
+import { finalizeIntentDeliveryEvent, buildSituationGuidanceInjection, attestHostDecisionInvocation, createAdaptivePriorityProviderForConfig, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, digestDecisionRegistrationInput, isDecisionRegistrationEnabledForHost, observeForwardTurnClose, createWorkbuddyRuleContextProvider, ensureLearningAuthorizationSelfAssembled, environmentFactDigestOrNull, loadPdConfigForPlugin, parseOwnerStatementPrefix, PENDING_DECISION_PROTOCOL, readHostDecisionAttestation, registerModeDeclaration, assessWorkbuddyCorrectionCandidate, resolveSharedCorrectionKeywordStoreForDetection, admitTrustedWorkbuddyLiveCorrection, isWorkbuddyLiveKeywordPainActive, buildWorkbuddyNativeTriggerSessionPrefix, ensureGovernanceDiagnosticianTask, resumeAwaitingEvidenceAdmissions, resolveHostToolSemanticsForHook, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import { WorkBuddyHooksHostAdapter } from './host-adapter.js';
 import { WORKBUDDY_TOOL_SEMANTIC_MAPPINGS, WORKBUDDY_TOOL_SEMANTICS } from './tool-semantics.js';
@@ -50,7 +50,7 @@ import { attemptPainReceiptFallback, extractReceiptText, painReceiptFallbackDiag
 import { isDecisionRegisterWorkbuddyToolName, isPainSubmitWorkbuddyToolName } from './codec/input-decoder.js';
 
 type EnvMap = Record<string, string | undefined>;
-export interface WorkBuddyPdHookResult { stdout: WorkBuddyHookOutput | null; exitCode: number; stderr: string[]; intentWrite?: RecordSessionIntentInjectedInput }
+export interface WorkBuddyPdHookResult { stdout: WorkBuddyHookOutput | null; exitCode: number; stderr: string[] }
 
 const MAX_DIAGNOSTIC = 500;
 
@@ -497,49 +497,11 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
 
   try {
     if (event.kind === 'session_start') {
-      // Phase 2 (SPEC-PD-INTENT-ACTIVATION-V2-001): health check + verified
-      // SessionStart additionalContext injection (P04 contract). Neutral
-      // result when no intent is authored remains EMPTY stdout.
-      const intentDiagnostics: string[] = [];
-      invalidateFreshSessionIntent({
-        workspaceDir: resolution.workspaceDir, hostKind: 'workbuddy', sessionId: event.context.sessionId,
-        warn: (msg) => intentDiagnostics.push(diagnostic('degraded', msg, 'Inspect the session intent dedup cache.')),
-      }, typeof event.context.source === 'string' ? event.context.source : undefined);
+      // SPEC §4.2: health check only — first version injects NO body, and the
+      // neutral result is an EMPTY stdout (any stdout is context-injected).
       const health = await createProductionHostRuntime({ hostKind: 'workbuddy' }).health(resolution.workspaceDir);
-      if (!health.ok) return neutralWithDiagnostics([...intentDiagnostics, diagnostic('degraded', health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the governance workspace runtime.')]);
-      let sessionStartIntentBlock: string | undefined;
-      let intentWrite: RecordSessionIntentInjectedInput | undefined;
-      try {
-        const intent = buildActiveIntentPrompt(resolution.workspaceDir);
-        const decision = decideSessionIntentInjection({
-          workspaceDir: resolution.workspaceDir,
-          hostKind: 'workbuddy',
-          sessionId: event.context.sessionId,
-          eventKind: 'session_start',
-          ...(typeof event.context.source === 'string' ? { sessionStartSource: event.context.source } : {}),
-          intent,
-          warn: (msg) => intentDiagnostics.push(diagnostic('degraded', msg, 'Inspect .state/intent-session-injections.json; SessionStart remains non-blocking.')),
-        });
-        if (decision.shouldInject && intent.contentHash) {
-          sessionStartIntentBlock = intent.block;
-          intentWrite = {
-            workspaceDir: resolution.workspaceDir,
-            hostKind: 'workbuddy',
-            sessionId: event.context.sessionId,
-            contentHash: intent.contentHash,
-          };
-        }
-      } catch (intentErr) {
-        intentDiagnostics.push(diagnostic('degraded', `session_start_intent_failed:${errorMessage(intentErr)}`, 'Inspect .principles/INTENT.<lang>.md; SessionStart remains non-blocking.'));
-      }
-      if (sessionStartIntentBlock === undefined) {
-        return neutralWithDiagnostics(intentDiagnostics);
-      }
-      const encodedUnknown = adapter.encodeOutput({ decision: 'modify', source: event.source, additionalContext: sessionStartIntentBlock }, 'session_start');
-      if (encodedUnknown !== null && !isWorkBuddyHookOutput(encodedUnknown)) {
-        throw new WorkBuddyEncoderError('encodeOutput produced a non-whitelisted document', 'Encode only the frozen hookSpecificOutput contract.');
-      }
-      return { stdout: encodedUnknown, exitCode: 0, stderr: intentDiagnostics, ...(intentWrite ? { intentWrite } : {}) };
+      if (!health.ok) return neutralWithDiagnostics([diagnostic('degraded', health.reason ?? 'runtime_unhealthy', health.nextAction ?? 'Inspect the governance workspace runtime.')]);
+      return neutralWithDiagnostics([]);
     }
 
     if (event.kind === 'turn_complete') {
@@ -978,12 +940,8 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       }
     }
     const finalOutput = receiptOutput(encoded);
-    let intentWrite: RecordSessionIntentInjectedInput | undefined;
     if (pendingIntentEvent) {
       const output = finalOutput;
-      if (pendingIntentEvent.intentDocHash && matchesIntentOutputDigest(output?.hookSpecificOutput?.additionalContext, pendingIntentEvent.intentDelivery?.blockDigest)) {
-        intentWrite = { workspaceDir: resolution.workspaceDir, hostKind: 'workbuddy', sessionId: event.context.sessionId, contentHash: pendingIntentEvent.intentDocHash };
-      }
       try { baseEmitter.recordRuntimeActivationsInjected(finalizeIntentDeliveryEvent(pendingIntentEvent, output?.hookSpecificOutput?.additionalContext)); }
       catch (error) { evidenceDiagnostics.push(diagnostic('degraded','intent_delivery_record_failed', errorMessage(error))); }
     }
@@ -995,7 +953,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
       ...toolSemanticsDiagnostics,
       ...receiptDiagnostics,
     ];
-    return { stdout: finalOutput, ...(intentWrite ? { intentWrite } : {}), exitCode: 0, stderr: [...stderr, ...(ownerReceipt === undefined ? [] : [ownerReceipt])] };
+    return { stdout: finalOutput, exitCode: 0, stderr: [...stderr, ...(ownerReceipt === undefined ? [] : [ownerReceipt])] };
   } catch (error) {
     const reason = error instanceof WorkBuddyEncoderError ? error.reason : `runtime_failed:${errorMessage(error)}`;
     const nextAction = error instanceof WorkBuddyEncoderError ? error.nextAction : 'Inspect the PD governance workspace state and retry.';
@@ -1058,15 +1016,9 @@ function reportStderrFailure(error: unknown): void {
   );
 }
 
-function writeStream(stream: 'stdout' | 'stderr', line: string, intentWrite?: RecordSessionIntentInjectedInput): boolean {
+function writeStream(stream: 'stdout' | 'stderr', line: string): boolean {
   try {
-    if (stream === 'stdout' && intentWrite && line !== '{}') {
-      process.stdout.write(`${line}\n`, (error) => {
-        if (!error) recordSessionIntentInjected({ ...intentWrite, warn: (msg) => writeStream('stderr', diagnostic('degraded', msg, 'Inspect the session intent dedup cache.')) });
-      });
-    } else {
-      process[stream].write(`${line}\n`);
-    }
+    process[stream].write(`${line}\n`);
     return true;
   } catch (error) {
     if (stream === 'stdout') reportStdoutFailure(error);
@@ -1130,7 +1082,7 @@ async function main(): Promise<void> {
   let {exitCode} = result;
   if (result.stdout !== null) {
     const { line, escalateToBlocking } = serializeStdout(result.stdout, channelEventName);
-    const delivered = line !== null && writeStream('stdout', line, result.intentWrite);
+    const delivered = line !== null && writeStream('stdout', line);
     if (escalateToBlocking && exitCode === 0) exitCode = 2;
     // A serialized deny whose bytes could not REACH stdout (sync write throw)
     // must not degrade to exit 0: on the blocking channel the exit code is

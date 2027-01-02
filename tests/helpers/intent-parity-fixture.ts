@@ -16,6 +16,7 @@ const fiveSectionIntent = [
 const allSections = ['why', 'desiredOutcome', 'nonNegotiables', 'stopEscalation', 'currentStrategicFocus'];
 export const intentParityCases = [
   { label: 'complete', parityIntent: fiveSectionIntent, paritySections: allSections },
+  { label: 'byte-bounded', parityIntent: fiveSectionIntent.replace('Compare observed deliveries. '.repeat(41), '') + '复核用户意图'.repeat(590), paritySections: allSections.slice(0, 4) },
   { label: 'bounded', parityIntent: fiveSectionIntent + 'Oversized focus & detail. '.repeat(180), paritySections: allSections.slice(0, 4) },
 ].map(entry => {
   // The canonical renderer supplies the bytes. The chapter expectations above

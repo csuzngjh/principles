@@ -47,7 +47,6 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 import { resolveAdaptiveSelectionModel, type AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildActiveIntentPrompt, type ActiveIntentPromptResult } from './intent-doc-reader.js';
-import { decideSessionIntentInjection } from './intent-session-state.js';
 import { captureExplicitOwnerIntentProposal } from './intent-proposal-capture.js';
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
@@ -766,31 +765,11 @@ export function createProductionHostRuntime(
         }
       }
       // Host slots differ; the Owner-authored document and its render budget do not.
-      // Codex enforces a UTF-8 byte ceiling (DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT = 2500 * 4 bytes)
-      // so multibyte intent blocks are capped safely before output_spill can truncate them.
       let intent: ActiveIntentPromptResult | undefined;
       try {
         intent = buildActiveIntentPrompt(event.context.workspaceDir);
       } catch (err) {
         emissionWarnings.push(`intent_assembly_failed:${err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120)}`);
-      }
-      // Phase 2 (SPEC-PD-INTENT-ACTIVATION-V2-001): Codex and WorkBuddy persist
-      // UserPromptSubmit additionalContext into conversation history. Only attach
-      // intent.block on UserPromptSubmit when this session has not received this
-      // contentHash yet (SessionStart fallback or mid-session hot-reload).
-      const isPersistentCliHost = !options.beforePromptBuild
-        && (options.hostKind === 'codex' || options.hostKind === 'workbuddy');
-      let shouldEmitIntentOnTurn = Boolean(intent?.injected);
-      if (isPersistentCliHost && intent !== undefined && options.hostKind !== undefined) {
-        const sessionDecision = decideSessionIntentInjection({
-          workspaceDir: event.context.workspaceDir,
-          hostKind: options.hostKind,
-          sessionId: event.context.sessionId,
-          eventKind: 'before_prompt_build',
-          intent,
-          warn: (msg) => emissionWarnings.push(msg),
-        });
-        shouldEmitIntentOnTurn = sessionDecision.shouldInject;
       }
       try {
         options.events?.recordRuntimeActivationsInjected(buildRuntimeActivationsInjectedEvent({
@@ -801,8 +780,8 @@ export function createProductionHostRuntime(
           ...(event.context.turnId !== undefined ? { runId: event.context.turnId } : {}),
           ...(intent !== undefined ? {
             intent: {
-              injected: shouldEmitIntentOnTurn,
-              ...(shouldEmitIntentOnTurn ? { docHash: intent.contentHash, sectionCount: intent.authoredSectionCount,
+              injected: intent.injected,
+              ...(intent.injected ? { docHash: intent.contentHash, sectionCount: intent.authoredSectionCount,
                 ...(intent.deliveryBasis ? { deliveryBasis: { ...intent.deliveryBasis, final: false } } : {}),
               } : {}),
             },
@@ -819,7 +798,7 @@ export function createProductionHostRuntime(
         if (emissionWarnings.length === 0) return custom;
         return { ...custom, warnings: [...(custom.warnings ?? []), ...emissionWarnings] };
       }
-      const combinedAdditionalContext = [shouldEmitIntentOnTurn ? (intent?.block ?? '') : '', prompt.additionalContext]
+      const combinedAdditionalContext = [intent?.block ?? '', prompt.additionalContext]
         .filter((part) => part.length > 0)
         .join('\n\n');
       return {
@@ -856,7 +835,6 @@ export * from './adaptive-behavior-linkage.js';
 // shared by PD CLI (pain record / diagnose / pain retry) and governance
 // admission. Business semantics stay in Core; this is the I/O adapter only.
 export * from './intent-doc-reader.js';
-export * from './intent-session-state.js';
 export {
   SLOW_CHARTER_SECTIONS,
   FAST_TACTICAL_SECTIONS,

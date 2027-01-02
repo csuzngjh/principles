@@ -113,15 +113,9 @@ describe('encodeWorkbuddyOutput', () => {
     expect(encodeError({ decision: 'modify', modifiedInput: { a: 1 }, source: 'workbuddy:x' }, 'before_tool_call').reason).toContain('modifiedInput');
   });
 
-  it('accepts additionalContext on before_prompt_build and session_start (P04 contract), rejecting empty or tool-event additionalContext', () => {
+  it('rejects empty additionalContext and additionalContext outside before_prompt_build (v1 channel discipline)', () => {
     expect(encodeError({ decision: 'modify', additionalContext: '  ', source: 'workbuddy:x' }, 'before_prompt_build').reason).toContain('non-empty');
-    expect(encodeError({ decision: 'modify', additionalContext: '  ', source: 'workbuddy:x' }, 'session_start').reason).toContain('non-empty');
-    const sessionStartDoc = encodeWorkbuddyOutput({ decision: 'modify', additionalContext: '<intent_anchor>test</intent_anchor>', source: 'workbuddy:session_start' }, 'session_start');
-    expect(sessionStartDoc).toEqual({
-      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '<intent_anchor>test</intent_anchor>' },
-    });
-    expect(workbuddyOutputFieldsAreWhitelisted(sessionStartDoc).ok).toBe(true);
-    for (const kind of ['before_tool_call', 'after_tool_call'] as const) {
+    for (const kind of ['before_tool_call', 'after_tool_call', 'session_start'] as const) {
       expect(encodeError({ decision: 'allow', additionalContext: 'ctx', source: 'workbuddy:x' }, kind).reason).toContain('additionalContext is unsupported');
     }
   });

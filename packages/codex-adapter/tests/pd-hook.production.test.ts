@@ -22,7 +22,7 @@ function workspace(enabled = true): string {
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   return root;
 }
-function invoke(payload: unknown, options: { stripForwardNonce?: boolean; failStdout?: boolean } = {}) {
+function invoke(payload: unknown, options: { stripForwardNonce?: boolean } = {}) {
   // fileURLToPath instead of import.meta.dirname: dirname needs Node >=20.11
   // while ADR-0020 declares Node >=20 for the host runtime.
   const hookEntry = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'pd-hook.js');
@@ -42,14 +42,7 @@ function invoke(payload: unknown, options: { stripForwardNonce?: boolean; failSt
   if (options.stripForwardNonce === true) delete env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE;
   env.HOME = sandboxHome;
   env.USERPROFILE = sandboxHome;
-  const args = [hookEntry];
-  if (options.failStdout) {
-    // Fail this child's transport only; stderr and subsequent hook processes are untouched.
-    const preload = path.join(sandboxHome, 'broken-output.cjs');
-    fs.writeFileSync(preload, 'process.stdout.write = (_bytes, done) => { const err = new Error("broken hook pipe"); if (typeof done === "function") done(err); process.stdout.emit("error", err); return false; };');
-    args.unshift('--require', preload);
-  }
-  return spawnSync(process.execPath, args, { input: JSON.stringify(payload), encoding: 'utf8', env });
+  return spawnSync(process.execPath, [hookEntry], { input: JSON.stringify(payload), encoding: 'utf8', env });
 }
 function realCodexConfigFingerprint(): string | null {
   const file = path.join(os.homedir(), '.codex', 'config.toml');
@@ -324,78 +317,24 @@ describe('pd-hook executable shared MVP paths', () => {
     });
 
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
+    const second = invoke({ ...base(root), turn_id: 'codex-turn-next', hook_event_name: 'UserPromptSubmit', prompt: 'again' });
+    expect(second.status).toBe(0);
+    expect(JSON.parse(second.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
     // (b) the emitted injection event must not claim fair rotation
     const logsDir = path.join(root, '.state', 'logs');
     const events = fs.readdirSync(logsDir)
       .filter((f) => f.startsWith('events_') && f.endsWith('.jsonl'))
       .flatMap((f) => fs.readFileSync(path.join(logsDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string; data: Record<string, unknown> }))
       .filter((e) => e.type === 'runtime_v2_prompt_activations_injected');
-    expect(events.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(events.map(e => e.data.runId))).toEqual(new Set(['codex-turn-523', 'codex-turn-next']));
     for (const e of events) {
-      expect(e.data).toMatchObject({hostKind:'codex',sessionId:'codex-session-523',runId:'codex-turn-523',
+      expect(e.data).toMatchObject({hostKind:'codex',sessionId:'codex-session-523',
         intentDelivery:{lang:'en',final:true,blockDigest:parityDigest,completeSections:paritySections}});
       expect(e.data['selectionPolicy']).toBe('legacy_fifo_prefix_v1');
       expect(e.data['rotationStartIndex']).toBeUndefined();
       expect(e.data['selectionRoundOrdinal']).toBeUndefined();
       expect(e.data['selectionRoundSource']).toBeUndefined();
     }
-  });
-
-  it('Phase 2: Codex SessionStart injects intent once, UserPromptSubmit deduplicates and hot-reloads on edit, compact re-injects', async () => {
-    const root = workspace();
-    const intentDir = path.join(root, '.principles');
-    fs.mkdirSync(intentDir, { recursive: true });
-    const intentPath = path.join(intentDir, 'INTENT.en.md');
-    fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nShip Phase 2 SessionStart intent injection.\n');
-    await artifact(root, { id: 'art-prompt-phase2', kind: 'principle', principleId: 'P_CODEX_PHASE2', content: { principleId: 'P_CODEX_PHASE2', text: 'CODEX_PHASE2_DIRECTIVE' }, channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_CODEX_PHASE2' });
-
-    const sessionPayload = { ...base(root), session_id: 'codex-phase2-sess', hook_event_name: 'SessionStart', source: 'startup' };
-    // Failed first handoff must not suppress the ordinary prompt fallback in this session.
-    const brokenId = 'codex-phase2-broken-pipe';
-    const lost = invoke({ ...sessionPayload, session_id: brokenId }, { failStdout: true });
-    expect(lost.status).toBe(0);
-    expect(lost.stdout).toBe('');
-    expect(lost.stderr).toContain('hook_stream_failed');
-    const retry = invoke({ ...base(root), session_id: brokenId, hook_event_name: 'UserPromptSubmit', prompt: 'recover' });
-    expect(JSON.parse(retry.stdout).hookSpecificOutput.additionalContext).toContain('Ship Phase 2 SessionStart intent injection.');
-
-    const startRes = invoke(sessionPayload);
-    expect(startRes.status).toBe(0);
-    const startOut = JSON.parse(startRes.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(startOut.hookSpecificOutput.hookEventName).toBe('SessionStart');
-    expect(startOut.hookSpecificOutput.additionalContext).toContain('<intent_anchor');
-    expect(startOut.hookSpecificOutput.additionalContext).toContain('Ship Phase 2 SessionStart intent injection.');
-
-    // Same session UserPromptSubmit must NOT duplicate <intent_anchor>, while still injecting prompt activations.
-    const turn1 = invoke({ ...base(root), session_id: 'codex-phase2-sess', turn_id: 'turn-1', hook_event_name: 'UserPromptSubmit', prompt: 'hello' });
-    expect(turn1.status).toBe(0);
-    const turn1Out = JSON.parse(turn1.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(turn1Out.hookSpecificOutput.additionalContext).toContain('CODEX_PHASE2_DIRECTIVE');
-    expect(turn1Out.hookSpecificOutput.additionalContext).not.toContain('<intent_anchor');
-
-    // Existing H from the previous history must not suppress recovery after a failed compact/clear.
-    for (const source of ['compact', 'clear']) {
-      const resetLost = invoke({ ...sessionPayload, source }, { failStdout: true });
-      expect(resetLost.stdout).toBe('');
-      expect(resetLost.stderr).toContain('hook_stream_failed');
-      const recovered = invoke({ ...base(root), session_id: sessionPayload.session_id, turn_id: 'after-' + source, hook_event_name: 'UserPromptSubmit', prompt: 'continue' });
-      expect(JSON.parse(recovered.stdout).hookSpecificOutput.additionalContext).toContain('Ship Phase 2 SessionStart intent injection.');
-    }
-
-    // Editing INTENT.en.md mid-session triggers hot-reload on the next UserPromptSubmit.
-    fs.writeFileSync(intentPath, '# INTENT.md\n\n## 5. Current Strategic Focus\nUpdated mid-session intent goal.\n');
-    const turn2 = invoke({ ...base(root), session_id: 'codex-phase2-sess', turn_id: 'turn-2', hook_event_name: 'UserPromptSubmit', prompt: 'next step' });
-    expect(turn2.status).toBe(0);
-    const turn2Out = JSON.parse(turn2.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(turn2Out.hookSpecificOutput.additionalContext).toContain('<intent_anchor');
-    expect(turn2Out.hookSpecificOutput.additionalContext).toContain('Updated mid-session intent goal.');
-
-    // SessionStart(compact) re-injects even when INTENT.en.md has not changed since turn-2.
-    const compactRes = invoke({ ...base(root), session_id: 'codex-phase2-sess', hook_event_name: 'SessionStart', source: 'compact' });
-    expect(compactRes.status).toBe(0);
-    const compactOut = JSON.parse(compactRes.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext?: string } };
-    expect(compactOut.hookSpecificOutput.hookEventName).toBe('SessionStart');
-    expect(compactOut.hookSpecificOutput.additionalContext).toContain('Updated mid-session intent goal.');
   });
 });
 

@@ -131,13 +131,8 @@ export function finalizeIntentDeliveryEvent(
 ): RuntimePromptActivationsInjectedEventData {
   const basis = data.intentDelivery;
   if (!basis || typeof additionalContext !== 'string' || !data.runId?.trim() || data.runId === 'unknown' || !data.sessionId.trim() || data.sessionId === 'unknown' || !data.eventId) return data;
-  return { ...data, intentDelivery: { ...basis, final: matchesIntentOutputDigest(additionalContext, basis.blockDigest) } };
-}
-
-/** An encoded block is eligible for deduplication only if exactly that block survived assembly. */
-export function matchesIntentOutputDigest(additionalContext: unknown, digest: string | undefined): boolean {
-  if (typeof additionalContext !== 'string' || !digest) return false;
   const blocks = [...additionalContext.matchAll(/<intent_anchor>\n[\s\S]*?<\/intent_anchor>\n\n<intent_doc>\n[\s\S]*?\n<\/intent_doc>/g)];
   const block = blocks[0]?.[0];
-  return blocks.length === 1 && typeof block === 'string' && createHash('sha256').update(block).digest('hex') === digest;
+  const final = blocks.length === 1 && typeof block === 'string' && createHash('sha256').update(block).digest('hex') === basis.blockDigest;
+  return { ...data, intentDelivery: { ...basis, final } };
 }
