@@ -8,6 +8,10 @@
  * All pi-ai calls are mocked — no real API keys needed.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { saveProviderApiKey } from '../../config/pd-credentials.js';
 import { PDRuntimeError } from '../../error-categories.js';
 
 // Mock @earendil-works/pi-ai/compat (value facade used by the adapter) at module level
@@ -361,6 +365,34 @@ describe('PiAiRuntimeAdapter', () => {
       // zero-duration test execution.
       expect(options.timeoutMs).toBeGreaterThan(80_000);
       expect(options.timeoutMs).toBeLessThanOrEqual(90_000);
+    });
+
+    it('dispatches with the current saved file key when no nonblank env exists, without exporting credentials', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'pd-observer-adapter-credential-'));
+      const keyName = 'TEST_API_KEY';
+      const fileKey = 'synthetic-file-dispatch-key';
+      const envKey = 'synthetic-env-dispatch-key';
+      try {
+        vi.stubEnv('PD_EXPERIMENT_ROOT', root);
+        vi.stubEnv(keyName, undefined);
+        expect(saveProviderApiKey(keyName, fileKey, { homeDir: root }).ok).toBe(true);
+        const adapter = makeAdapter();
+        await adapter.startRun(makeStartRunInput());
+        expect(mockComplete.mock.calls.at(-1)?.[2]).toMatchObject({ apiKey:fileKey });
+        expect(process.env[keyName]).toBeUndefined();
+        vi.stubEnv(keyName, '  ');
+        await adapter.startRun(makeStartRunInput());
+        expect(mockComplete.mock.calls.at(-1)?.[2]).toMatchObject({ apiKey:fileKey });
+        expect(process.env[keyName]).toBe('  ');
+        vi.stubEnv(keyName, `  ${envKey}  `);
+        await adapter.startRun(makeStartRunInput());
+        expect(mockComplete.mock.calls.at(-1)?.[2]).toMatchObject({ apiKey:envKey });
+        expect(process.env[keyName]).toBe(`  ${envKey}  `);
+        expect(mockComplete).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(root, { recursive:true, force:true });
+      }
     });
 
     it('returns RunHandle with runId, runtimeKind="pi-ai", and valid ISO startedAt', async () => {

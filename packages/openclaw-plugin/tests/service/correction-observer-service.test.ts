@@ -133,7 +133,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
   return {
     ...actual,
     PiAiRuntimeAdapter: class {},
-    CorrectionObserver: class {},
     AgentScheduler: class {
       register = mockRegister;
       dispatch = mockDispatch;

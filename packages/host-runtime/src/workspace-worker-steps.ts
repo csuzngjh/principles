@@ -20,7 +20,6 @@ import type { CorrectionObserverLogger } from './keyword-optimization-service.js
 import type { SourceMaterialAuthorizationPort } from './source-material-authorization.js';
 
 const DEFAULT_CORRECTION_OBSERVER_MIN_INTERVAL_MS = 15 * 60_000;
-const DEFAULT_CORRECTION_OBSERVER_TIMEOUT_MS = 10_000;
 
 export interface RunWorkerStage2CorrectionStepInput {
   readonly discoveryHost?: 'codex' | 'workbuddy';
@@ -96,6 +95,7 @@ export interface RunWorkerCorrectionObserverTailInput {
   readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
   readonly minIntervalMs?: number;
   readonly timeoutMs?: number;
+  readonly remainingParentBudgetMs?: number;
   readonly now?: Date;
 }
 
@@ -116,7 +116,8 @@ export async function runWorkerCorrectionObserverTail(
         sourceMaterialAuthorization: input.sourceMaterialAuthorization,
       }),
       minIntervalMs: input.minIntervalMs ?? DEFAULT_CORRECTION_OBSERVER_MIN_INTERVAL_MS,
-      timeoutMs: input.timeoutMs ?? DEFAULT_CORRECTION_OBSERVER_TIMEOUT_MS,
+      ...(input.timeoutMs === undefined ? {} : {timeoutMs: input.timeoutMs}),
+      ...(input.remainingParentBudgetMs === undefined ? {} : {remainingParentBudgetMs: input.remainingParentBudgetMs}),
       ...(fixedNow === undefined ? {} : { now: () => fixedNow }),
     });
   } catch {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler } from '@principles/core/runtime';
+import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler, PDRuntimeError } from '@principles/core/runtime';
 import { hasActionableHoldout, readCorrectionHoldout } from './correction-cue-holdout.js';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import { readActiveCueFeedbackStats, consumeObservedCorrectionMisses } from './cue-feedback.js';
@@ -50,11 +50,12 @@ export function resolveCorrectionObserver(workspaceDir: string, logger?: Correct
             return null;
         }
 
+        const timeoutMs = CorrectionObserver.effectiveTimeoutMs(observerConfig.timeoutMs);
         const adapter = new PiAiRuntimeAdapter({
             provider: observerConfig.provider ?? 'anthropic',
             model: observerConfig.model ?? 'anthropic/claude-3-5-sonnet',
             apiKeyEnv: observerConfig.apiKeyEnv ?? 'ANTHROPIC_API_KEY',
-            timeoutMs: observerConfig.timeoutMs ?? undefined,
+            timeoutMs,
             // PRI-788 G3: profile 的 maxTokens 透传（思考型本地模型小 token 预算会返回空）
             maxTokens: observerConfig.maxTokens ?? undefined,
             baseUrl: observerConfig.baseUrl ?? undefined,
@@ -63,7 +64,7 @@ export function resolveCorrectionObserver(workspaceDir: string, logger?: Correct
             fallbackProfiles: observerConfig.fallbackProfiles,
             onProfileFailover: (event) => logger?.info?.('[PD:CorrectionObserver] Runtime profile attempt: ' + JSON.stringify(event)),
         });
-        return new CorrectionObserver({ runtimeAdapter: adapter }, { timeoutMs: observerConfig.timeoutMs ?? undefined });
+        return new CorrectionObserver({ runtimeAdapter: adapter }, { timeoutMs });
     } catch {
         logger?.warn?.('[PD:CorrectionObserver] Failed to resolve CorrectionObserver: configuration_error');
         return null;
@@ -93,8 +94,11 @@ export interface CorrectionObserverCycleInput extends KeywordOptimizationPorts {
     onHealthWriteError?: SignalHealthWriteError;
     minIntervalMs?: number;
     now?: () => Date;
-    /** Optional bound on model dispatch. Omit to preserve OpenClaw's profile-only budget. */
+    /** Optional explicit shorter caller limit; all hosts otherwise use the
+     * same bounded runtime profile/default policy. */
     timeoutMs?: number;
+    /** Trusted parent's remaining relative budget at cycle entry. */
+    remainingParentBudgetMs?: number;
     onCycleError?: (message: string) => void;
     /** Same shared loader by default; adapters may supply their config-resolution facade. */
     resolveConfig?: typeof resolveObserverConfig;
@@ -102,10 +106,27 @@ export interface CorrectionObserverCycleInput extends KeywordOptimizationPorts {
 
 class CorrectionObserverDispatchTimeout extends Error {}
 
+function isLengthTruncatedRecord(value: unknown): boolean {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    let truncated = false;
+    let stopReason: unknown;
+    for (const [key, entry] of Object.entries(value)) {
+        if (key === 'truncated' && entry === true) truncated = true;
+        if (key === 'stopReason') stopReason = entry;
+    }
+    return truncated && stopReason === 'length';
+}
+
+function isTruncatedOutputErrorDetails(details: Record<string, unknown> | undefined): boolean {
+    if (details === undefined) return false;
+    if (isLengthTruncatedRecord(details)) return true;
+    const { evidencePack } = details;
+    return isLengthTruncatedRecord(evidencePack);
+}
+
 /** Real adapter timeout uses the same cap as this tail's independent deadline.
  * A late resolution is observed by Promise.race but cannot commit any state. */
-async function withDispatchDeadline<T>(operation: () => Promise<T>, timeoutMs?: number): Promise<T> {
-    if (timeoutMs === undefined) return operation();
+async function withDispatchDeadline<T>(operation: () => Promise<T>, timeoutMs: number): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const deadline = new Promise<never>((_resolve, reject) => {
@@ -121,6 +142,15 @@ async function withDispatchDeadline<T>(operation: () => Promise<T>, timeoutMs?: 
 export async function runCorrectionObserverOptimizationCycle(input: CorrectionObserverCycleInput): Promise<void> {
     const { workspaceDir, stateDir, logger, confirmedCount = 0, isStale, minIntervalMs = 0 } = input;
     if (isStale?.()) return;
+    const startedAt = performance.now();
+    // A nearly spent managed allocation cannot support a useful model attempt.
+    // Recheck after evidence preparation, without constraining explicit direct callers.
+    const remainingParent = () => {
+        if (input.remainingParentBudgetMs === undefined) return undefined;
+        const remaining = input.remainingParentBudgetMs - (performance.now() - startedAt);
+        return Number.isFinite(remaining) && remaining >= 1_000 ? remaining : 0;
+    };
+    if (CorrectionObserver.effectiveTimeoutMs(null,input.timeoutMs,remainingParent()) <= 0) return;
     const openTrajectory = input.openTrajectory ?? (() => openCorrectionTrajectory(workspaceDir));
     let isSourceAuthorized: (() => boolean) | undefined;
     let withConsentGeneration: CorrectionTrajectoryReader['withConsentGeneration'];
@@ -144,14 +174,16 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             const elapsed = last ? (input.now?.() ?? new Date()).getTime() - Date.parse(last) : NaN;
             if (elapsed >= 0 && elapsed < minIntervalMs) return;
         }
-        const timeoutMs = input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
-            ? Math.max(1, Math.min(Math.trunc(input.timeoutMs), 2_147_483_647))
-            : undefined;
         const resolveConfig = input.resolveConfig ?? resolveObserverConfig;
-        const observer = resolveCorrectionObserver(workspaceDir, logger, timeoutMs === undefined ? resolveConfig : (...args) => {
+        let selectedConfig: ReturnType<typeof resolveObserverConfig> | undefined;
+        let effectiveBudget = 0;
+        let observer = resolveCorrectionObserver(workspaceDir, logger, (...args) => {
             const config = resolveConfig(...args);
-            return { ...config, timeoutMs: Math.min(config.timeoutMs ?? timeoutMs, timeoutMs) };
+            selectedConfig = config;
+            effectiveBudget = CorrectionObserver.effectiveTimeoutMs(config.timeoutMs,input.timeoutMs,remainingParent());
+            return {...config,timeoutMs:effectiveBudget};
         });
+        if (effectiveBudget <= 0) return;
         if (!observer) {
             // PRI-307: No noisy "no API key" cycling. Only log at debug level.
             logger?.debug?.(`[PD:CorrectionObserver] Observer not resolved. Skipping cycle.`);
@@ -238,6 +270,17 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             trajectoryHistory: [],
         };
 
+        if (isStale?.() || isSourceAuthorized?.() === false || (dispatchFence !== undefined && dispatchFence(value => value) !== dispatchGeneration)) return;
+        // The parent's relative allocation also covers evidence/holdout prep.
+        // Reuse the already resolved config without another credential lookup;
+        // only recreate the adapter if prep consumed part of a tighter budget.
+        const timeoutMs = Math.min(effectiveBudget,CorrectionObserver.effectiveTimeoutMs(selectedConfig?.timeoutMs,input.timeoutMs,remainingParent()));
+        if (timeoutMs <= 0 || selectedConfig === undefined) return;
+        if (timeoutMs !== effectiveBudget) {
+            const config = selectedConfig;
+            observer = resolveCorrectionObserver(workspaceDir,logger,() => ({...config,timeoutMs}));
+            if (!observer) return;
+        }
         const scheduler = new AgentScheduler();
         scheduler.register({
             agentId: 'correction-observer',
@@ -245,8 +288,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             runner: observer,
         });
 
-        logger?.info?.(`[PD:CorrectionObserver] Dispatching ${trainingSources.length} confirmed MISS examples.`);
-        if (isSourceAuthorized?.() === false || (dispatchFence !== undefined && dispatchFence(value => value) !== dispatchGeneration)) return;
+        logger?.info?.(`[PD:CorrectionObserver] Dispatching ${trainingSources.length} confirmed MISS examples with bounded budget=${timeoutMs}ms.`);
         phase = 'model_dispatch_failed';
         const result = await withDispatchDeadline(() => scheduler.dispatch('correction-observer', payload), timeoutMs);
         if (isSourceAuthorized?.() === false) return;
@@ -275,7 +317,11 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         recordObserverCycleSuccess(input, digest);
     } catch (err) {
         if (isSourceAuthorized?.() === false) return;
-        const category:ObserverFailureCode = err instanceof CorrectionObserverDispatchTimeout ? 'model_timeout' : phase;
+        const category:ObserverFailureCode = err instanceof CorrectionObserverDispatchTimeout
+            || phase === 'model_dispatch_failed' && err instanceof PDRuntimeError && err.category === 'timeout' ? 'model_timeout'
+            : phase === 'model_dispatch_failed' && err instanceof PDRuntimeError && err.category === 'output_invalid'
+                ? isTruncatedOutputErrorDetails(err.details) ? 'model_output_truncated' : 'model_output_invalid'
+                : phase;
         const errMsg = `Correction observer cycle failed: ${category}`;
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
         input.onCycleError?.(errMsg);

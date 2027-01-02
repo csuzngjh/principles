@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, pdProviderCredentials, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, PDRuntimeError, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   CorrectionCueLearner,
@@ -12,8 +12,8 @@ import {
   readSignalHealth,
   loadCorrectionKeywordStore,
   saveCorrectionKeywordStore,
-  resolveObserverConfig,
-  runCorrectionObserverOptimizationCycle,
+  resolveObserverConfig, resolveCorrectionObserver,
+  runCorrectionObserverOptimizationCycle, runWorkerCorrectionObserverTail,
   updateSignalHealth,
   _resetCorrectionCueCache,
   _resetCorrectionCueLearnerInstance,
@@ -156,6 +156,92 @@ afterEach(() => {
   _resetCorrectionCueCache();
   _resetCorrectionCueLearnerInstance();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('shared observer credential readiness', () => {
+  const keyName = 'PD_TEST_CORRECTION_CYCLE_KEY';
+  const fileKey = 'synthetic-file-observer-key';
+  const envKey = 'synthetic-environment-observer-key';
+
+  function isolatedWorkspace() {
+    const ctx = workspace({ withTrajectory: false });
+    vi.stubEnv('PD_EXPERIMENT_ROOT', ctx.workspaceDir);
+    vi.stubEnv(keyName, undefined);
+    return ctx;
+  }
+
+  it.each([undefined, '   '])('accepts a Console-saved file-only key with env %s without exporting it', (envValue) => {
+    const ctx = isolatedWorkspace();
+    vi.stubEnv(keyName, envValue);
+    expect(pdProviderCredentials.save(keyName, fileKey, { homeDir: ctx.workspaceDir }).ok).toBe(true);
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'not_ready', apiKeyPresent: true });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+    expect(JSON.stringify(config)).not.toContain(fileKey);
+    expect(process.env[keyName]).toBe(envValue);
+  });
+
+  it('accepts environment-only credentials, and never echoes them', () => {
+    const ctx = isolatedWorkspace();
+    vi.stubEnv(keyName, envKey);
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'not_ready', apiKeyPresent: true });
+    expect(JSON.stringify(config)).not.toContain(envKey);
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+  });
+
+  it('requires setup when neither source contains a key, even for whitespace env', () => {
+    const ctx = isolatedWorkspace();
+    vi.stubEnv(keyName, '   ');
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'needs_setup', apiKeyPresent: false });
+    expect(config.nextAction).toContain(keyName);
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeNull();
+  });
+
+  it('reports malformed credentials without leaking file contents, but accepts valid env-first key', () => {
+    const ctx = isolatedWorkspace();
+    const credentials = pdProviderCredentials.filePath(ctx.workspaceDir);
+    fs.writeFileSync(credentials, `schemaVersion: ${fileKey}\ncredentials: {}\n`);
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'needs_setup', apiKeyPresent: false });
+    expect(config.reason).toContain('credentials_malformed');
+    expect(JSON.stringify(config)).not.toContain(fileKey);
+    vi.stubEnv(keyName, envKey);
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ readiness: 'not_ready', apiKeyPresent: true });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+  });
+
+  it('honors explicit observer opt-out even with a usable saved key', () => {
+    const ctx = isolatedWorkspace();
+    expect(pdProviderCredentials.save(keyName, fileKey, { homeDir: ctx.workspaceDir }).ok).toBe(true);
+    const configPath = path.join(ctx.workspaceDir, '.pd', 'config.yaml');
+    fs.writeFileSync(configPath, fs.readFileSync(configPath, 'utf8').replace('correctionObserver: { enabled: true', 'correctionObserver: { enabled: false'));
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ enabled: false, readiness: 'disabled' });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeNull();
+  });
+
+  it('allows only the configured default backup route and refuses a bad credential home', () => {
+    const ctx = isolatedWorkspace();
+    const configPath = path.join(ctx.workspaceDir, '.pd', 'config.yaml');
+    const base = fs.readFileSync(configPath, 'utf8');
+    const backupKeyName = 'PD_TEST_CORRECTION_BACKUP_KEY';
+    vi.stubEnv(backupKeyName, undefined);
+    expect(pdProviderCredentials.save(backupKeyName, fileKey, { homeDir: ctx.workspaceDir }).ok).toBe(true);
+    const configured = base.replace('internalAgents:', `  unavailable:\n    type: pi-ai\n    provider: anthropic\n    model: claude-3-5-sonnet\n    apiKeyEnv: ${keyName}\n  backup:\n    type: pi-ai\n    provider: anthropic\n    model: claude-3-5-sonnet\n    apiKeyEnv: ${backupKeyName}\ninternalAgents:`)
+      .replace('defaultRuntime: openclaw.default', 'defaultRuntime: fake\n  fallbackRuntimeProfiles: [backup]');
+    fs.writeFileSync(configPath, configured.replace('runtimeProfile: fake', 'runtimeProfile: unavailable'));
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ readiness: 'needs_setup', apiKeyPresent: false }); // explicit per-agent binding
+    fs.writeFileSync(configPath, configured.replace('correctionObserver: { enabled: true, runtimeProfile: fake }', 'correctionObserver: { enabled: true }'));
+    const fallback = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(fallback).toMatchObject({ readiness:'not_ready', apiKeyPresent:false, fallbackProfiles:[{ runtimeProfileId:'backup', apiKeyEnv:backupKeyName }] });
+    expect(JSON.stringify(fallback)).not.toContain(fileKey);
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+    vi.stubEnv('PD_EXPERIMENT_ROOT', 'invalid-relative-home');
+    vi.stubEnv(keyName, envKey);
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ readiness: 'needs_setup', apiKeyPresent: false, reason: 'The PD credential directory could not be resolved.' });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeNull();
+  });
 });
 
 describe('shared correction observation cycle', () => {
@@ -506,8 +592,8 @@ describe('shared correction observation cycle', () => {
     const onCycleError = vi.fn();
     await runCorrectionObserverOptimizationCycle({ ...ctx, logger: { warn }, onCycleError });
     expect(respond).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledExactlyOnceWith('[PD:CorrectionObserver] Correction observer cycle failed: model_dispatch_failed');
-    expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: model_dispatch_failed');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[PD:CorrectionObserver] Correction observer cycle failed: model_output_invalid');
+    expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: model_output_invalid');
     expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
     expect(readSignalHealth(ctx.stateDir)?.observerInputDigests).toBeUndefined();
   });
@@ -610,6 +696,58 @@ describe('worker-only correction observer controls', () => {
     expect(readSignalHealth(ctx.stateDir)).toBeNull();
   });
 
+  it.each(['openclaw','codex','workbuddy'] as const)('accepts a 12-second healthy result on the actual %s shared worker path', async (hostKind) => {
+    const ctx=workspace();
+    if (hostKind==='openclaw') {seedOpenClawMiss(ctx);seedHeldout(ctx);}
+    else governedFixture(ctx,hostKind);
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockImplementation(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,12_000));
+      return noChanges;
+    });
+    vi.useFakeTimers();
+    try {
+      const active=hostKind==='openclaw'?runCorrectionObserverOptimizationCycle(ctx):
+        runWorkerCorrectionObserverTail({workspaceDir:ctx.workspaceDir,hostKind});
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(run).toHaveBeenCalledOnce();
+      expect(readSignalHealth(ctx.stateDir)).toBeNull(); // still executing, not silently capped
+      await vi.advanceTimersByTimeAsync(2_000);
+      await active;
+      expect(readSignalHealth(ctx.stateDir)).toMatchObject({observerLastSuccessAt:expect.any(String),observerConsecutiveFailures:0});
+      const db=new Database(ctx.dbPath,{readonly:true});
+      try{expect(db.prepare('SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL AND host_kind=?').get(hostKind)).toEqual({count:1});}
+      finally{db.close();}
+    } finally {vi.useRealTimers();}
+  });
+
+  it.each([0, 75, 999])('skips an exhausted parent allocation without opening evidence or charging a failure', async (remainingParentBudgetMs) => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const openTrajectory=vi.fn(()=>{throw new Error('exhausted window must not read');});
+    const run=vi.spyOn(CorrectionObserver.prototype,'run');
+    await runCorrectionObserverOptimizationCycle({...ctx,remainingParentBudgetMs,openTrajectory});
+    expect(openTrajectory).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+
+  it.each([
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{truncated:true,stopReason:'length'}),code:'model_output_truncated'},
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{evidencePack:{truncated:true,stopReason:'length'}}),code:'model_output_truncated'},
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{evidencePack:{truncated:false,stopReason:'length'}}),code:'model_output_invalid'},
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE contains length'),code:'model_output_invalid'},
+    {error:new Error('PRIVATE RESPONSE contains timeout and finish_reason length'),code:'model_dispatch_failed'},
+    {error:new PDRuntimeError('timeout','PRIVATE RESPONSE'),code:'model_timeout'},
+  ])('records trustworthy fixed category $code, not model/error body', async ({error,code}) => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockRejectedValue(error);
+    const warn=vi.fn();
+    await runCorrectionObserverOptimizationCycle({...ctx,logger:{warn}});
+    expect(run).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(`[PD:CorrectionObserver] Correction observer cycle failed: ${code}`);
+    expect(readSignalHealth(ctx.stateDir)?.observerLastFailureCodes?.openclaw).toBe(code);
+    expect(JSON.stringify(readSignalHealth(ctx.stateDir))).not.toContain('PRIVATE RESPONSE');
+  });
+
   it('returns at the timeout and ignores the verdict even if the model subsequently resolves', async () => {
     const ctx = workspace();
     seedOpenClawMiss(ctx);seedHeldout(ctx);
@@ -633,6 +771,8 @@ describe('worker-only correction observer controls', () => {
       });
       await vi.advanceTimersByTimeAsync(1);
       expect(learner.find('late cue')).toBeUndefined();
+      const db = new Database(ctx.dbPath,{readonly:true});
+      try {expect(db.prepare('SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({count:0});} finally {db.close();}
       expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
     } finally {
       vi.useRealTimers();

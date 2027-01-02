@@ -14,6 +14,9 @@ import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/r
 import { createCodexWorkerAdapter } from '../../../src/services/service-host/worker-adapter-codex.js';
 import { createWorkbuddyWorkerAdapter } from '../../../src/services/service-host/worker-adapter-workbuddy.js';
 import { WORKER_ADAPTER_CONTRACT_VERSION, resolveActiveReleaseCliEntry } from '../../../src/services/service-host/worker-adapter.js';
+import { dispatchWorkspaceAdapters } from '../../../src/services/service-host/workspace-dispatch.js';
+import { WORKER_OBSERVER_BUDGET_ENV } from '../../../src/services/service-host/worker-env.js';
+import { remainingObserverLaunchBudgetMs } from '../../../src/commands/worker-contract-error.js';
 import { readTaskProgressSnapshot } from '../../../src/services/service-host/progress-evidence.js';
 import type { WorkerProcessOptions, WorkerProcessResult } from '../../../src/services/service-host/worker-process.js';
 import { resolveCoordinatorInstallIdentity } from '../../../src/services/service-host/install-identity.js';
@@ -328,6 +331,7 @@ describe('environment + liveness projection', () => {
       timeoutMs: 5_000,
       identity,
       inheritedEnv: {
+        [WORKER_OBSERVER_BUDGET_ENV]: '999999',
         PD_EXPERIMENT_ROOT: '/evil/root',
         PD_WORKSPACE_DIR: '/evil/ws',
         CODEX_HOME: '/evil/codex',
@@ -348,6 +352,7 @@ describe('environment + liveness projection', () => {
     expect(env?.PD_INVOCATION_SOURCE).toBe('service_host');
     expect(env?.CODEX_HOME).toBe(identity.hostRoots.codexHome);
     expect(env?.HOME).toBe(identity.homeDir);
+    expect(env?.[WORKER_OBSERVER_BUDGET_ENV]).toBeUndefined();
     expect(env?.PD_EXPERIMENT_ROOT).toBeUndefined();
     expect(env?.PD_WORKSPACE_DIR).toBeUndefined();
     expect(env?.PATH).toBe('/usr/bin');
@@ -821,6 +826,60 @@ describe('CR review fixes — signal kill + paused degradations', () => {
     });
     expect(result.cycleOutcome).toBe('paused');
     expect(result.reason).toBe('host.codex_disabled');
+  });
+});
+
+describe('optional observer fair parent budget', () => {
+  it('five-second workspace, two eligible hosts: the first optional tail cannot consume the second host’s slot', async () => {
+    const workspace = await workspaceWithStore();
+    const identity = sandboxIdentity();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const launches: WorkerProcessOptions[] = [];
+    try {
+      const result = await dispatchWorkspaceAdapters({
+        workspaceDir: workspace,
+        descriptor: descriptor({ canonicalDir: workspace, claimingHosts: ['codex', 'workbuddy'] }),
+        hostKinds: ['codex', 'workbuddy', 'openclaw'],
+        timeoutMs: 5_000,
+        adapters: { codex: createCodexWorkerAdapter(), workbuddy: createWorkbuddyWorkerAdapter() },
+        activeRelease: { present: true, readable: true, valid: true, verdict: 'ok' },
+        identity, inheritedEnv: { [WORKER_OBSERVER_BUDGET_ENV]: '999999' }, isAborted: () => false,
+        probes: {
+          ...FIXTURE_ENTRY_PROBE,
+          spawnWorkerProcess: async options => {
+            launches.push(options);
+            // Old binaries see exactly the same argv; the new launch-only
+            // environment key is backward compatible. Forged inherited
+            // value must be replaced with a measured budget.
+            expect(options.args).toEqual([options.args[0], 'worker', '--once', '--json', '--workspace', workspace]);
+            const optional = Number(options.env[WORKER_OBSERVER_BUDGET_ENV]);
+            // A worker which uses its entire optional window still leaves time
+            // for the later adapter; the actual main timeout is not shortened.
+            clock.mockReturnValue(performance.now() + optional);
+            return procResult({ stdout: JSON.stringify({ workspaceDir: workspace, mode: 'ready' }) });
+          },
+        },
+      });
+      expect(launches.map(x => x.args[0])).toEqual(['codex', 'workbuddy']);
+      expect(launches[0]?.timeoutMs).toBe(5_000);
+      expect(launches[0]?.env[WORKER_OBSERVER_BUDGET_ENV]).toBe('1875');
+      expect(launches[1]?.timeoutMs).toBe(3_125);
+      expect(Number(launches[1]?.env[WORKER_OBSERVER_BUDGET_ENV])).toBeLessThan(3_125);
+      expect(result.entries.map(x => x.outcome.kind)).toEqual(['executed', 'executed', 'unsupported']);
+      expect(result.entries.slice(0, 2).every(x => x.outcome.kind === 'executed' && x.outcome.result.cycleOutcome === 'cycle_completed_without_business_progress')).toBe(true);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('accounts for child startup and rejects malformed optional durations without changing a direct worker default', () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(900);
+    try {
+      const managed = (value: string) => ({ PD_INVOCATION_SOURCE: 'service_host', [WORKER_OBSERVER_BUDGET_ENV]: value });
+      expect(remainingObserverLaunchBudgetMs({ [WORKER_OBSERVER_BUDGET_ENV]: '500' })).toBeUndefined();
+      expect(remainingObserverLaunchBudgetMs(managed('2000'))).toBe(1100);
+      expect(remainingObserverLaunchBudgetMs(managed('500'))).toBe(0);
+      expect(remainingObserverLaunchBudgetMs(managed('Infinity'))).toBe(0);
+      expect(remainingObserverLaunchBudgetMs(managed('-1'))).toBe(0);
+    } finally { clock.mockRestore(); }
   });
 });
 

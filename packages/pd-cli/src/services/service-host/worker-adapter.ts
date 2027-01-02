@@ -26,7 +26,7 @@ import { collectWorkspaceCredentialEnvNames, loadPdConfigForPlugin, settleTermin
 import type { InstallIdentity } from './install-identity.js';
 import type { ActiveReleaseFacts } from './status/service-run-status.js';
 import type { WorkspaceDiscoveryVerdict } from './workspace-discovery.js';
-import { buildWorkerEnvironment, LAUNCH_CONTROL_ENV_VARS, type WorkerEnvironmentReport } from './worker-env.js';
+import { buildWorkerEnvironment, LAUNCH_CONTROL_ENV_VARS, WORKER_OBSERVER_BUDGET_ENV, type WorkerEnvironmentReport } from './worker-env.js';
 import { runWorkerProcess, type WorkerProcessOptions, type WorkerProcessResult } from './worker-process.js';
 import {
   diffTaskProgress,
@@ -146,6 +146,8 @@ export interface WorkerAdapterExecuteInput {
    * one from `timeoutMs`. It is never persisted or used as wall clock.
    */
   readonly deadlineAtMs?: number;
+  /** Monotonic fair-share deadline for the optional observer tail only. */
+  readonly observerDeadlineAtMs?: number;
   readonly signal?: AbortSignal;
   readonly identity: InstallIdentity;
   /** Environment the allowlist is applied to (default: process.env). */
@@ -304,6 +306,7 @@ const POINTER_ENV_NAMES = new Set([
   'PD_EXPERIMENT_ROOT', 'PD_WORKSPACE_DIR', 'OPENCLAW_STATE_DIR', 'OPENCLAW_HOME',
   'PD_COMPANION_WORKER_IPC', 'PD_INVOCATION_SOURCE', 'HOME', 'USERPROFILE', 'CODEX_HOME',
   'WORKBUDDY_CONFIG_DIR',
+  WORKER_OBSERVER_BUDGET_ENV,
   ...LAUNCH_CONTROL_ENV_VARS,
 ]);
 
@@ -473,6 +476,14 @@ export function createOnceCliWorkerAdapter(config: CliWorkerHostConfig): WorkerA
 
       // ── The bounded real cycle: pd <host> worker --once --json --workspace <dir> ──
       const runProcess = input.probes?.spawnWorkerProcess ?? runWorkerProcess;
+      if ((config.hostKind === 'codex' || config.hostKind === 'workbuddy') && input.observerDeadlineAtMs !== undefined) {
+        // Duration, not another process's monotonic timestamp. The child
+        // deducts its own startup and business work. Pin only here, AFTER
+        // the untrusted environment has been filtered. An older active CLI
+        // ignores the unknown env key instead of failing its business command.
+        const optionalBudgetMs = Math.max(0, Math.floor(Math.min(deadlineAtMs, input.observerDeadlineAtMs) - performance.now()));
+        env[WORKER_OBSERVER_BUDGET_ENV] = String(optionalBudgetMs < 1000 ? 0 : optionalBudgetMs);
+      }
       const proc = await runProcess({
         cliEntry: entry.entry,
         args: [config.hostKind, 'worker', '--once', '--json', '--workspace', workspaceDir],

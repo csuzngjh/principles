@@ -1,3 +1,5 @@
+import { WORKER_OBSERVER_BUDGET_ENV } from '../services/service-host/worker-env.js';
+
 type StatusWorker = 'codex' | 'workbuddy';
 
 const workerTags = { codex: 'CodexWorker', workbuddy: 'WorkbuddyWorker', openclaw: 'OpenClawWorker' };
@@ -34,4 +36,16 @@ export function validateStatusWorkerMode(
       `The ${name} worker is bounded by design: pass --once for one cycle or --status for the no-op scan. There is no continuous mode — the PD Service Host owns triggering.`);
   }
   return false;
+}
+
+/** The coordinator-pinned launch value is a duration from child process startup, not a wall
+ * clock or an entitlement. Bad explicit values fail closed for the optional
+ * tail alone. A manual worker without Service Host launch metadata keeps its existing behavior. */
+export function remainingObserverLaunchBudgetMs(env: Readonly<Record<string, string | undefined>> = process.env): number | undefined {
+  if (env.PD_INVOCATION_SOURCE !== 'service_host') return undefined;
+  const value = env[WORKER_OBSERVER_BUDGET_ENV];
+  if (value === undefined) return undefined;
+  if (!/^\d+$/u.test(value)) return 0;
+  const duration = Number(value);
+  return Number.isSafeInteger(duration) ? Math.max(0, duration - performance.now()) : 0;
 }

@@ -128,6 +128,8 @@ export interface WorkbuddyWorkerCycleOptions {
   /** Test seams for the bounded, consent-gated correction optimization tail. */
   readonly correctionObserverMinIntervalMs?: number;
   readonly correctionObserverTimeoutMs?: number;
+  /** Optional remaining parent time at worker entry; never limits business work. */
+  readonly remainingParentBudgetMs?: number;
   /** Test seam: undefined = production auditor resolution; null = explicitly unavailable. */
   readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
@@ -187,7 +189,7 @@ async function pickNextDiagnosticianCandidate(
   return pickDiagnosticianCandidate(stateManager, limit, new Date().toISOString(), 'workbuddy');
 }
 
-async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<WorkbuddyWorkerCycleResult> {
+async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCycleLiveness, observerDeadlineAtMs?: number): Promise<WorkbuddyWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((_event: string, _payload: string) => undefined);
@@ -475,6 +477,7 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
     sourceMaterialAuthorization,
     ...(options.correctionObserverMinIntervalMs !== undefined ? { minIntervalMs: options.correctionObserverMinIntervalMs } : {}),
     ...(options.correctionObserverTimeoutMs !== undefined ? { timeoutMs: options.correctionObserverTimeoutMs } : {}),
+    ...(observerDeadlineAtMs !== undefined ? { remainingParentBudgetMs: Math.max(0, observerDeadlineAtMs - performance.now()) } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   return {
@@ -493,5 +496,7 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
  * nextAction.
  */
 export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerCycleOptions): Promise<WorkbuddyWorkerCycleResult> {
-  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: LIVENESS_FILE }, new Date(), (liveness) => runCycle(options, liveness));
+  const observerDeadlineAtMs = options.remainingParentBudgetMs === undefined ? undefined
+    : performance.now() + Math.max(0, options.remainingParentBudgetMs);
+  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: LIVENESS_FILE }, new Date(), (liveness) => runCycle(options, liveness, observerDeadlineAtMs));
 }
