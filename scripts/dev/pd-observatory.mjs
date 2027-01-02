@@ -152,6 +152,7 @@ function stringList(v) {
 }
 
 const KNOWN_REASONS = new Set([
+  'snapshot_failed',
   'maintenance_authorization_required',
   'authorization_changed',
   'consent_denied',
@@ -179,7 +180,7 @@ const KNOWN_REASONS = new Set([
   'source_changed',
   'cleanup_failed',
 ]);
-const INTERNAL_REASONS = new Set(['cleanup_failed', 'output_limit']);
+const INTERNAL_REASONS = new Set(['cleanup_failed', 'output_limit', 'snapshot_failed']);
 
 const DEFAULT_CHECKS = (host) => (host === 'codex' ? [...CHECK_IDS] : CHECK_IDS.filter((c) => c !== 'OBS-01'));
 const HOST_DEFAULT_CHECK = (host) => (host === 'codex' ? 'OBS-01' : 'OBS-04');
@@ -1199,13 +1200,61 @@ export function classifyError(err) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const argv = process.argv.slice(2);
-    const result = await main(argv);
-    const json = JSON.stringify(result);
-    check(Buffer.byteLength(json) <= LIMITS.maxReportBytes, 'output_limit');
-    const isCompare = result.schema === 'pd.observatory.comparison.v1';
-    const isSeal = result && result.sealed === true;
-    console.log(argv.includes('--json') || isSeal ? json : buildMarkdown(result));
-    process.exitCode = isCompare ? exitForCompare(result) : exitForScan(result);
+    // Trusted maintenance execution environment subcommands (M5 wiring).
+    // These NEVER bypass main()'s seal/authorization/evidence-floor checks: they
+    // build a live-verified projection and delegate to main(argv, projection).
+    if (argv[0] === 'live-scan' || argv[0] === 'live-compare' || argv[0] === 'live-plan') {
+      const { runLiveScan, runLiveCompare, runLivePlan } = await import('./observatory-live.mjs');
+      const { values } = parseArgs({
+        args: argv.slice(1),
+        allowPositionals: false,
+        options: {
+          workspace: { type: 'string' }, host: { type: 'string' }, window: { type: 'string' },
+          from: { type: 'string' }, until: { type: 'string' }, checks: { type: 'string' }, checkId: { type: 'string' },
+          before: { type: 'string' }, after: { type: 'string' }, plan: { type: 'string' },
+          target: { type: 'string' }, targetVersion: { type: 'string' }, instance: { type: 'string' },
+          planRef: { type: 'string' }, name: { type: 'string' }, controlRef: { type: 'string' },
+          targetReason: { type: 'string' },
+          prior: { type: 'string', multiple: true },
+          save: { type: 'boolean' }, json: { type: 'boolean' }, blind: { type: 'boolean' },
+          explain: { type: 'boolean' },
+        },
+      });
+      const liveDeps = { main, exitForScan, exitForCompare };
+      if (argv[0] === 'live-scan') {
+        const out = await runLiveScan({
+          workspace: values.workspace, host: values.host, window: values.window, from: values.from, until: values.until,
+          checks: values.checks ? values.checks.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+          prior: values.prior, save: values.save === true, blind: values.blind === true,
+        }, liveDeps);
+        const text = JSON.stringify(values.explain ? out : out.report);
+        check(Buffer.byteLength(text) <= LIMITS.maxReportBytes * 2, 'output_limit');
+        console.log(values.json !== false || values.explain ? text : buildMarkdown(out.report));
+        process.exitCode = out.exitCode;
+      } else if (argv[0] === 'live-compare') {
+        const out = await runLiveCompare({ before: values.before, after: values.after, plan: values.plan, workspace: values.workspace }, liveDeps);
+        const text = JSON.stringify(out.result);
+        check(Buffer.byteLength(text) <= LIMITS.maxReportBytes, 'output_limit');
+        console.log(values.json !== false ? text : buildMarkdown(out.result));
+        process.exitCode = out.exitCode;
+      } else {
+        const out = await runLivePlan({
+          before: values.before, name: values.name, target: values.target, checkId: values.checkId,
+          targetVersion: values.targetVersion, instance: values.instance, planRef: values.planRef,
+          controlRef: values.controlRef, targetReason: values.targetReason,
+        }, liveDeps);
+        console.log(JSON.stringify({ sealed: out.sealed, plan: out.planFile, digest: out.digest }));
+        process.exitCode = 0;
+      }
+    } else {
+      const result = await main(argv);
+      const json = JSON.stringify(result);
+      check(Buffer.byteLength(json) <= LIMITS.maxReportBytes, 'output_limit');
+      const isCompare = result.schema === 'pd.observatory.comparison.v1';
+      const isSeal = result && result.sealed === true;
+      console.log(argv.includes('--json') || isSeal ? json : buildMarkdown(result));
+      process.exitCode = isCompare ? exitForCompare(result) : exitForScan(result);
+    }
   } catch (err) {
     const classified = classifyError(err);
     console.log(JSON.stringify(classified.result));
