@@ -48,6 +48,13 @@ export interface CodexCatchUpRolloutResult {
   readonly outcome: CodexIngestionOutcome;
   /** Admission degradations from this rollout's candidates (Stage 1 runs in the ingestion transaction). */
   readonly admissionDegradations: readonly { reason: string; nextAction: string }[];
+  /**
+   * PRI-1378: this rollout carried NO checkpoint when the pass began — its
+   * transcript was read from byte 0 through the live-roots queue. Reports use
+   * it to tell a first/from-zero ingestion apart from a routine checkpoint
+   * resume; an ok result alone never revealed that a re-read had happened.
+   */
+  readonly initial?: true;
 }
 
 export type CodexCatchUpResult =
@@ -259,6 +266,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
           lagBytes: 0, admissionCandidates: [], rolloutIdentity: checkpoint.rolloutIdentity,
         },
         admissionDegradations: [],
+        ...(checkpoint.initial ? { initial: true as const } : {}),
       });
       continue;
     }
@@ -270,6 +278,7 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
           status: 'degraded', reason: located.reason, nextAction: located.nextAction, warnings: [],
         }),
         admissionDegradations: [],
+        ...(checkpoint.initial ? { initial: true as const } : {}),
       });
       continue;
     }
@@ -284,10 +293,20 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     if (outcome.status !== 'ok' || outcome.lagBytes > 0) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
     }
+    const initialIngest = checkpoint.initial === true;
+    // PRI-1378: a from-zero ingestion because no checkpoint existed is
+    // acceptable by design, but the decision must stay observable on the
+    // SUCCESS path as a stable warning (ERR-204) — an ok result alone never
+    // revealed that a re-read had happened, and replayed evidence rows used
+    // to be indistinguishable from live writes in the report.
+    const stampedOutcome = initialIngest && outcome.status === 'ok'
+      ? { ...outcome, warnings: [...outcome.warnings, 'transcript_initial_ingest'] }
+      : outcome;
     rollouts.push({
       rolloutIdentity: checkpoint.rolloutIdentity,
-      outcome: !checkpoint.initial && outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : outcome,
+      outcome: !initialIngest && outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : stampedOutcome,
       admissionDegradations: admissionDegradationsFromWarnings(outcome.warnings),
+      ...(initialIngest ? { initial: true as const } : {}),
     });
   }
   const lastLive = checkpoints.filter(row => row.initial).at(-1);

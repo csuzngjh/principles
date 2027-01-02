@@ -313,6 +313,35 @@ describe('CR-01 verified-outcome upgrade (recordVerifiedToolOutcomes)', () => {
     expect(Object.keys(row)).not.toContain('occurred_at');
   });
 
+  it('PRI-1378: stamps inserted rows with the validated native record time, keeping the write stamp when it is untrustworthy', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-02T00:00:00.000Z'));
+    const workspaceDir = workspaceWithCanonicalTrajectory();
+    const results = recordVerifiedToolOutcomes({
+      workspaceDir, sessionId: 'session-cr01', hostKind: 'codex',
+      outcomes: [
+        { toolUseId: 'exec-native-time', toolName: 'Bash', exitCode: 0, nativeRecordedAt: '2026-12-27T00:50:34.653Z' },
+        { toolUseId: 'exec-bad-time', toolName: 'Bash', exitCode: 1, nativeRecordedAt: 'not-a-timestamp' },
+        // Shape-valid but a non-existent calendar date: a shape-only reading
+        // would accept it; the parse round-trip must refuse it (ERR-146).
+        { toolUseId: 'exec-impossible-date', toolName: 'Bash', exitCode: 0, nativeRecordedAt: '2026-02-30T00:00:00.000Z' },
+        { toolUseId: 'exec-no-time', toolName: 'Bash', exitCode: 0 },
+      ],
+    });
+    expect(results.map((result) => result.status)).toEqual(['inserted', 'inserted', 'inserted', 'inserted']);
+    const native = readRow(workspaceDir, "SELECT created_at FROM tool_calls WHERE tool_use_id = 'exec-native-time'");
+    const bad = readRow(workspaceDir, "SELECT created_at FROM tool_calls WHERE tool_use_id = 'exec-bad-time'");
+    const impossible = readRow(workspaceDir, "SELECT created_at FROM tool_calls WHERE tool_use_id = 'exec-impossible-date'");
+    const none = readRow(workspaceDir, "SELECT created_at FROM tool_calls WHERE tool_use_id = 'exec-no-time'");
+    // A replayed row carries the recorded EVENT time when the record proved one.
+    expect(native.created_at).toBe('2026-12-27T00:50:34.653Z');
+    // Untrustworthy or absent native time never invents an event time:
+    // the row keeps the documented write-time stamp.
+    expect(bad.created_at).toBe('2027-01-02T00:00:00.000Z');
+    expect(impossible.created_at).toBe('2027-01-02T00:00:00.000Z');
+    expect(none.created_at).toBe('2027-01-02T00:00:00.000Z');
+  });
+
   it('treats a pre-existing blocked row as final for verified upgrade purposes', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const runtime = createProductionHostRuntime({ hostKind: 'codex', projectDir: workspaceDir });
