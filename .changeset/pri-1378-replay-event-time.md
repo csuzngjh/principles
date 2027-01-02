@@ -2,7 +2,6 @@
 "@principles/host-runtime": patch
 "@principles/codex-adapter": patch
 "@principles/pd-cli": patch
-"@principles/pd-console": patch
 "create-principles-disciple": patch
 ---
 
