@@ -194,8 +194,9 @@ function seedRealAudit(session='audit-1') {
   writeInjectionEvent({workspaceDir:w.workspaceDir,hostKind:'openclaw',sessionId:session,principleIds:['p-test'],activationIds:['act-1'],artifactIds:['art-1']});
   return w;
 }
-function sse(result:unknown) {
-  const chunks = [{choices:[{index:0,delta:{role:'assistant',content:''},finish_reason:null}]},{choices:[{index:0,delta:{content:JSON.stringify(result)},finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:'stop'}]}];
+function sse(result:unknown) { return sseText(JSON.stringify(result), 'stop'); }
+function sseText(content: string, finish: string | null) {
+  const chunks = [{choices:[{index:0,delta:{role:'assistant',content:''},finish_reason:null}]},{choices:[{index:0,delta:{content},finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:finish}]}];
   return new Response(chunks.map(c=>'data: '+JSON.stringify(c)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
 }
 function readCounts(w:{trajectoryDbPath:string}) {
@@ -243,6 +244,62 @@ describe('S5a stable idle audit on actual shared cycle and SQLite',()=>{
       const report=await runIdleTurnAuditCycle({workspaceDir:w.workspaceDir,now:fixtureNow,auditor});
       expect(sends).toBeGreaterThan(0);expect(report).toMatchObject({budgetReserved:true,adapterStarts:1,transportAttempts:sends,skippedReason:label==='404'?'model_unavailable':'invalid_output'});
     }
+  });
+  it.each([
+    ['stop', 'not JSON'], ['stop', ''], ['length', '{"unfinished":'], ['length', ''],
+  ] as const)('persists invalid_output as completed after one terminal %s response (%j)', async (finish, content) => {
+    const w = seedRealAudit();
+    const fetch = vi.fn(async () => sseText(content, finish));
+    const auditor = mockWireAuditor(w, fetch);
+    const run = () => runIdleTurnAuditCycle({workspaceDir:w.workspaceDir,now:fixtureNow,auditor});
+    expect(await run()).toMatchObject({executionStage:'completed',skippedReason:'invalid_output',transportAttempts:1,adapterStarts:1,budgetReservations:1,effectiveJudgmentSessions:0});
+    expect((await run()).budgetReserved).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(readCounts(w)).toEqual({budget:1,outcome:['invalid_output'],verdicts:0});
+    const db = new Database(w.trajectoryDbPath,{readonly:true});
+    try {
+      expect(db.prepare('SELECT execution_stage FROM idle_audit_outcomes').pluck().get()).toBe('completed');
+    } finally { db.close(); }
+  });
+  it.each([null,'network_error','unexpected_finish'])('partial text without a normal finish (%s) does not prove completion', async finish => {
+    const w=seedRealAudit();
+    const auditor=mockWireAuditor(w,async()=>sseText('partial answer',finish));
+    const report=await runIdleTurnAuditCycle({workspaceDir:w.workspaceDir,now:fixtureNow,auditor});
+    expect(report).toMatchObject({executionStage:'completion_unconfirmed',effectiveJudgmentSessions:0});
+  });
+  it('a prior ambiguous dispatch is not cleared by the final terminal invalid response',async()=>{
+    const w=seedRealAudit();
+    const fetch=vi.fn(async()=>sseText('not JSON','stop'));
+    fetch.mockImplementationOnce(async()=>new Response('upstream failed',{status:502,headers:{'retry-after':'0'}}));
+    const auditor=mockWireAuditor(w,fetch);
+    const r=await runIdleTurnAuditCycle({workspaceDir:w.workspaceDir,now:fixtureNow,auditor});
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(r).toMatchObject({executionStage:'completion_unconfirmed',skippedReason:'invalid_output',budgetReservations:1,adapterStarts:1,transportAttempts:2,effectiveJudgmentSessions:0});
+  });
+  it.each([false, true])('profile failover wrapper preserves terminal proof only for a single dispatch (earlier failed: %s)', async earlierFailed => {
+    const w=seedRealAudit();
+    const fetch=vi.fn(async()=>sseText('bad JSON','stop'));
+    if (earlierFailed) fetch.mockImplementationOnce(async()=>sseText('','network_error'));
+    wire.fetch=fetch;
+    vi.stubEnv(fakeProfile.apiKeyEnv,'offline-test-only');
+    try {
+      const auditor=createIdleTurnAuditor({...fakeProfile,runtimeProfileId:'primary',fallbackProfiles:[{
+        ...fakeProfile,runtimeProfileId:'backup',baseUrl:'https://s5a-backup.invalid/v1',
+      }]},w.workspaceDir);
+      const result=await runIdleTurnAuditCycle({workspaceDir:w.workspaceDir,now:fixtureNow,auditor});
+      expect(result).toMatchObject({executionStage:earlierFailed?'completion_unconfirmed':'completed',
+        skippedReason:'invalid_output',transportAttempts:earlierFailed?2:1,budgetReservations:1,effectiveJudgmentSessions:0});
+      expect(fetch).toHaveBeenCalledTimes(earlierFailed?2:1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it.each([false,true])('a real 401 settles only an observed single request (after 502: %s)',async afterUpstreamError=>{
+    const w=seedRealAudit();
+    const fetch=vi.fn(async()=>new Response('unauthorized',{status:401}));
+    if(afterUpstreamError) fetch.mockImplementationOnce(async()=>new Response('upstream unavailable',{status:502,headers:{'retry-after':'0'}}));
+    const auditor=mockWireAuditor(w,fetch);
+    const r=await runIdleTurnAuditCycle({workspaceDir:w.workspaceDir,now:fixtureNow,auditor});
+    expect(r).toMatchObject({executionStage:afterUpstreamError?'completion_unconfirmed':'completed',skippedReason:'provider_failed',
+      transportAttempts:afterUpstreamError?2:1,budgetReservations:1,effectiveJudgmentSessions:0});
   });
   it('two real cycles race one same observation; exactly 1 send, 1 budget, 1 outcome',async()=>{
     const w=seedRealAudit();
