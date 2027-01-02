@@ -1,5 +1,5 @@
 import { InitialShadowContinuation } from './InitialShadowContinuation.js';
-import { OwnerBrief, useApprovalBrief } from './OwnerBrief.js';
+import { isFocusedExcerpt, OwnerBrief, TemplatedEvidence, useApprovalBrief } from './OwnerBrief.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { WorkspaceLink as Link } from "../../components/scope/workspace-link.js";
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -42,7 +42,7 @@ function ActivationReceipt({ principleId, artifactId }: { principleId: string; a
   </p>;
 }
 
-export function ApprovalSubjectReading({ principleId, approvalId, artifactId, channel, lockedReason: permissionLock, targetHost, onResolved, onDeferred, initialReview, initialView, revisionReview, revisionReviewUnavailable, allowedActions: prescribedActions, reflectionCheck, reflectionBlock, visibleOwnerQuote, budgetNotice, promptInjection, sourceUnlinked, strategicConflict, showPrincipleLink = true, quiet = false }: {
+export function ApprovalSubjectReading({ principleId, approvalId, artifactId, channel, lockedReason: permissionLock, targetHost, onResolved, onDeferred, initialReview, initialView, revisionReview, revisionReviewUnavailable, allowedActions: prescribedActions, reflectionCheck, reflectionBlock, visibleOwnerQuote, budgetNotice, budgetPreview, promptInjection, sourceUnlinked, strategicConflict, showPrincipleLink = true, quiet = false }: {
   principleId: string; approvalId: string; artifactId: string; channel: string; lockedReason?: string;
   targetHost?: 'openclaw' | 'codex' | 'workbuddy'; onResolved?: (message: string) => void;
   onDeferred?: () => void;
@@ -56,7 +56,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   visibleOwnerQuote?: string;
   /** Backend-assessed actions for THIS approval; absent means no per-action gate (the guarded submit still applies). */
   allowedActions?: readonly ('approve' | 'reject' | 'edit_approval')[];
-  budgetNotice?: string; promptInjection?: ApprovalsGroupedData['promptInjection']; sourceUnlinked?: boolean;
+  budgetNotice?: string; budgetPreview?: string; promptInjection?: ApprovalsGroupedData['promptInjection']; sourceUnlinked?: boolean;
   /** SIA v1.2: server-computed strategic-conflict verdict; display only, the write path enforces it. */
   strategicConflict?: ApprovalGroupRecordData['strategicConflict']; showPrincipleLink?: boolean; quiet?: boolean;
 }) {
@@ -78,7 +78,12 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const [reason, setReason] = useState('');
   const [newArtifact, setNewArtifact] = useState('');
   const [intentReviewed, setIntentReviewed] = useState(false);
-  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [readMaterialKey, setReadMaterialKey] = useState<string>();
+  const version = review?.expectedReview;
+  const materialKey = version?.artifactState === 'present'
+    ? JSON.stringify([principleId, version.approvalId, version.channel, version.artifactId, version.artifactDigest])
+    : undefined;
+  const materialsOpen = materialKey !== undefined && materialKey === readMaterialKey;
   const [approveNote, setApproveNote] = useState('');
   const epoch = useRef(0);
   // This page views one workspace; the day's route keys name it.
@@ -94,7 +99,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     return null;
   }, [approvalId]);
   useEffect(() => {
-    setDeferred(null); setError(''); setResultText(''); setMode(null); setReason(''); setNewArtifact(''); setApproveNote(''); setIntentReviewed(false); setMaterialsOpen(false);
+    setDeferred(null); setError(''); setResultText(''); setMode(null); setReason(''); setNewArtifact(''); setApproveNote(''); setIntentReviewed(false); setReadMaterialKey(undefined);
     let current = true;
     const reuseReview = initialReview && initialReview.expectedReview.approvalId === approvalId;
     if (reuseReview) {
@@ -292,23 +297,46 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       : channel === 'defer_archive' ? 'archive' : 'unknown';
     const materials = fullMaterialsPath('approval:' + approvalId);
     const targetBehavior = review.material.targetBehavior;
-    return <>
-      <OwnerBrief reader={reader} showEvent={!reflecting} allowAdvice={!missing && !readOnly} original={() => {
-        if (original.current) { original.current.open = true; original.current.scrollIntoView({block:'start'}); }
-      }}/>
-      {!reader.data && !reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
-        <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
-        <p className="judgment-lead break-words">{summary ? truncateByCodePoints(summary, 180) : t(!view ? 'pages.judgment.gap.unavailable' : 'pages.judgment.gap.source')}</p>
-        {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
-      </section>}
-      <section className="judgment-panel judgment-proposal" data-testid="reflection-proposal">
+    const compact = isFocusedExcerpt(reader.data);
+    const materialsDisclosure = (
+      <details key={materialKey ?? approvalId} ref={original} className="judgment-material" data-testid="judgment-material" onToggle={event => { if (event.currentTarget.open) setReadMaterialKey(materialKey); }}>
+        <summary className={compact ? 'quiet-open-material' : 'reflection-link'}>{compact ? <><span className="quiet-read-label">{t('pages.brief.readVersion')}</span><span className="quiet-close-label">{t('pages.brief.closeVersion')}</span></> : t('pages.judgment.materials')}</summary>
+        <div className="mt-3 space-y-3">
+          {incident && !reflecting && <p className="whitespace-pre-wrap">{incident}</p>}
+          {bodyText && <section data-testid={comparison ? 'approval-comparison' : 'judgment-exact-version'}>
+            <h3>{t('pages.judgment.exactVersion')}</h3>
+            {comparison && <p className="whitespace-pre-wrap">{comparison.oldStatement}</p>}
+            <p className="whitespace-pre-wrap">{bodyText}</p>
+            {revisionIntent && <dl>{Object.entries(revisionIntent).map(([key, value]) => <div key={key}>
+              <dt>{t('pages.reflection.intent.' + key, { defaultValue: key })}</dt><dd>{value}</dd>
+            </div>)}</dl>}
+          </section>}
+          {compact && reader.data && <TemplatedEvidence brief={reader.data} showEvent={!reflecting}/>}
+          {compact && budgetNotice && <p>{budgetNotice}</p>}
+          {targetBehavior && <p className="whitespace-pre-wrap">{targetBehavior}</p>}
+          {review.material.rationale && <p className="whitespace-pre-wrap">{review.material.rationale}</p>}
+          {review.material.scope.length
+            ? <ul className="list-disc pl-5">{review.material.scope.map(value => <li key={value}>{value}</li>)}</ul>
+            : <p>{t('pages.focus.workbench.scopeUnknown')}</p>}
+          {risk.length > 0 && <ul className="text-amber">{risk.map(value => <li key={value}>{value}</li>)}</ul>}
+          {revisionReviewUnavailable && <p role="alert">{t('pages.focus.revisionReviewUnavailable')}</p>}
+          {reflectionBlock && <p>{t(`pages.review.approveBlocked.${reflectionBlock.code}`)}</p>}
+          {!readOnly && readiness.canApprove && <label className="block">{t('pages.reflection.note')}
+            <textarea value={approveNote} maxLength={2000} onChange={event => setApproveNote(event.target.value)} className="mt-2 block w-full rounded border border-line bg-panel px-3 py-2" />
+          </label>}
+          {(readOnly || !missing) && <Link to={materials} state={trackDay ? { todayReviewId: dailyId } : undefined} className="reflection-link">{t('pages.judgment.workbench')}</Link>}
+        </div>
+      </details>
+    );
+    const conditions = (
+      <section className={compact ? "quiet-conditions" : "judgment-panel judgment-proposal"} data-testid="reflection-proposal">
         {!reader.data && <><JudgmentSectionTitle cue="behavior">{t('pages.judgment.behavior')}</JudgmentSectionTitle>
         <p className="judgment-lead whitespace-pre-wrap" data-testid="judgment-wording">
           {plainProposal ? truncateByCodePoints(plainProposal, 190) : t('pages.judgment.gap.wording')}
         </p>
         <JudgmentSectionTitle cue="effect">{t('pages.judgment.effect')}</JudgmentSectionTitle>
         <p className="mt-1">{t('pages.judgment.effects.' + affect)}</p></>}
-        {budgetNotice && <p className="mt-2 text-amber">{budgetNotice}</p>}
+        {budgetNotice && <p className={compact ? "quiet-warning" : "mt-2 text-amber"}>{compact ? budgetPreview ?? budgetNotice : budgetNotice}</p>}
         {!reader.data && risk.length > 0 && <div className="mt-2 text-amber">
           {risk.slice(0, 2).filter(value => readableText(value)).map(value =>
             <p key={value}>{truncateByCodePoints(readableText(value), 125)}</p>)}
@@ -320,9 +348,11 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           <strong>{t('pages.judgment.blocked')}</strong><p>{reasonForBlock}</p>{!readOnly && <Link className="reflection-link" state={trackDay ? { todayReviewId: dailyId } : undefined} to={materials}>{t('pages.judgment.workbench')}</Link>}
         </div>}
       </section>
+    );
+    const actions = (
       <section className="judgment-actions" data-testid="judgment-actions">
         {error && <p role="alert" className="text-amber">{error}</p>}
-        {fullNeeded && !materialsOpen && !readOnly && !missing && <p className="text-ink-2">{t('pages.judgment.mustRead')}</p>}
+        {!compact && fullNeeded && !materialsOpen && !readOnly && !missing && <p className="text-ink-2">{t('pages.judgment.mustRead')}</p>}
         {revisionReview && !readOnly && !missing && <label className="judgment-check">
           <input type="checkbox" disabled={!materialsOpen} checked={intentReviewed} onChange={event => setIntentReviewed(event.target.checked)} />
           {t('pages.focus.workbench.intentReviewed')}
@@ -347,32 +377,19 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           <button type="button" disabled={busy} onClick={() => setMode(null)} className="ml-3 reflection-link">{t('pages.focus.workbench.cancel')}</button>
         </form>}
       </section>
-      <details ref={original} className="judgment-material" data-testid="judgment-material" onToggle={event => { if (event.currentTarget.open) setMaterialsOpen(true); }}>
-        <summary className="reflection-link">{t('pages.judgment.materials')}</summary>
-        <div className="mt-3 space-y-3">
-          {incident && !reflecting && <p className="whitespace-pre-wrap">{incident}</p>}
-          {bodyText && <section data-testid={comparison ? 'approval-comparison' : 'judgment-exact-version'}>
-            <h3>{t('pages.judgment.exactVersion')}</h3>
-            {comparison && <p className="whitespace-pre-wrap">{comparison.oldStatement}</p>}
-            <p className="whitespace-pre-wrap">{bodyText}</p>
-            {revisionIntent && <dl>{Object.entries(revisionIntent).map(([key, value]) => <div key={key}>
-              <dt>{t('pages.reflection.intent.' + key, { defaultValue: key })}</dt><dd>{value}</dd>
-            </div>)}</dl>}
-          </section>}
-          {targetBehavior && <p className="whitespace-pre-wrap">{targetBehavior}</p>}
-          {review.material.rationale && <p className="whitespace-pre-wrap">{review.material.rationale}</p>}
-          {review.material.scope.length
-            ? <ul className="list-disc pl-5">{review.material.scope.map(value => <li key={value}>{value}</li>)}</ul>
-            : <p>{t('pages.focus.workbench.scopeUnknown')}</p>}
-          {risk.length > 0 && <ul className="text-amber">{risk.map(value => <li key={value}>{value}</li>)}</ul>}
-          {revisionReviewUnavailable && <p role="alert">{t('pages.focus.revisionReviewUnavailable')}</p>}
-          {reflectionBlock && <p>{t(`pages.review.approveBlocked.${reflectionBlock.code}`)}</p>}
-          {!readOnly && readiness.canApprove && <label className="block">{t('pages.reflection.note')}
-            <textarea value={approveNote} maxLength={2000} onChange={event => setApproveNote(event.target.value)} className="mt-2 block w-full rounded border border-line bg-panel px-3 py-2" />
-          </label>}
-          {(readOnly || !missing) && <Link to={materials} state={trackDay ? { todayReviewId: dailyId } : undefined} className="reflection-link">{t('pages.judgment.workbench')}</Link>}
-        </div>
-      </details>
+    );
+    return <>
+      <OwnerBrief reader={reader} showEvent={!reflecting} allowAdvice={!missing && !readOnly} original={() => {
+        if (original.current) { original.current.open = true; original.current.scrollIntoView({block:'start'}); }
+      }}>
+        {compact && <>{conditions}{materialsDisclosure}{actions}</>}
+      </OwnerBrief>
+      {!reader.data && !reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
+        <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
+        <p className="judgment-lead break-words">{summary ? truncateByCodePoints(summary, 180) : t(!view ? 'pages.judgment.gap.unavailable' : 'pages.judgment.gap.source')}</p>
+        {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
+      </section>}
+      {!compact && <>{conditions}{actions}{materialsDisclosure}</>}
     </>;
   }
   return <div className="owner-work-approval space-y-7 pb-40">

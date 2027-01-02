@@ -75,9 +75,9 @@ const { fixture } = vi.hoisted(() => {
         workspace: '/synthetic/workspace',
         idleAudit:{readStatus:'ok',recordedOutcomes:32,effectiveJudgmentSessions:0,lastEffectiveJudgmentAt:null,budgetReservations:21,
           observedAdapterStarts:0,observedTransportAttempts:0,unknownAdapterSessions:32,unknownTransportSessions:32,completionUnconfirmed:1,legacyUnclassified:32,
-          reasons:{llm_failed:15,timeout:1,no_active_principles:16}},
+          reasons:{llm_failed:10,timeout:1,no_finding:4,no_active_principles:16,injection_association_unproven:1}},
         ingestion: {
-          codex: {...monitored,checkpoints:{...monitored.checkpoints,warningWindow:{advancedGroups:1,partial:true,groups:[{
+          codex: {...monitored,checkpoints:{...monitored.checkpoints,warningWindow:{advancedGroups:1,partial:true,initialIngests:2,groups:[{
             session:checkpointSession.rolloutIdentity, reason:'catch_up_transcript_missing', count:100,
             checkpoint:50, firstAt:'2026-11-11T18:00:00.000Z', lastAt:'2026-11-11T19:00:00.000Z'
           }, {
@@ -134,6 +134,9 @@ describe('IngestionStatusPage — degraded facts reach the rendered card', () =>
     expect(screen.getByText('No active principles, so no review was run: 16.')).toBeTruthy();
     expect(screen.getByText('32 older records have incomplete request evidence.')).toBeTruthy();
     expect(screen.getByText(/Completion unconfirmed: 1/)).toBeTruthy();
+    expect(screen.getByText(/Unverified injection associations: 1/)).toBeTruthy();
+    const zh=(await import('../../src/ui/i18n/zh-CN.json')).default;
+    expect(zh.pages.ingestionStatus.idleAudit.associationUnproven).toContain('不代表注入失败');
   });
   it('renders UNKNOWN flag diagnostics, undetectable lag, the clean-checkpoint watermark and report freshness', async () => {
     const { container } = render(
@@ -149,6 +152,8 @@ describe('IngestionStatusPage — degraded facts reach the rendered card', () =>
     // disclosure, not as reading-path prose.
     expect(text).toContain('100 attempts');
     expect(text).toContain('1 groups have since advanced');
+    expect(text).toContain('Newly discovered conversations (last two UTC calendar days)');
+    expect(text).toContain('At least 2 processed successfully');
     expect(text).toContain('The session transcript file could not be found.');
     expect(text).toContain('Two versions of the same record disagree; the original was not overwritten.');
     expect(text).toContain('aaaaaaaa-0000-4000-8000-0000000000f1 · catch_up_transcript_missing');

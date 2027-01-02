@@ -526,7 +526,8 @@ describe('environment + liveness projection', () => {
                 status: 'ok',
                 rollouts: [
                   // Re-examined, already-synced session: an entry WITHOUT writes.
-                  { rolloutIdentity: 'r1', outcome: { status: 'ok', inserted: 0 } },
+                  { rolloutIdentity: 'aaaaaaaa-0000-4000-8000-000000000001', initial: true, outcome: { status: 'ok', inserted: 0, warnings: ['transcript_initial_ingest'] } },
+                  { rolloutIdentity: 'archived', initial: true, outcome: { status: 'ok', inserted: 0, warnings: ['transcript_archived'] } },
                   // Degraded rollout: no persisted rows either.
                   { rolloutIdentity: 'r2', outcome: { status: 'degraded', reason: 'x' } },
                 ],
@@ -539,6 +540,7 @@ describe('environment + liveness projection', () => {
     });
     expect(result.cycleOutcome).toBe('cycle_completed_without_business_progress');
     expect(result.businessProgress.catchUpProcessed).toBe(0);
+    expect(result.businessProgress.catchUpInitialIngests).toBe(1);
     expect(result.lastProgressAt).toBeNull();
   });
 

@@ -29,7 +29,7 @@ import {
   showsUnlinkedCandidateNote,
   validateApprovalsGroupedData as validateApprovalsGroupedDataReal,
 } from "../../src/ui/pages/focus/focus-validation.js";
-import { partitionInboxForDisplay, deriveConclusionDisplay } from "../../src/ui/pages/focus/FocusPage.js";
+import { approvalBudgetMessageKeys, partitionInboxForDisplay, deriveConclusionDisplay } from "../../src/ui/pages/focus/FocusPage.js";
 
 const approvalReaderSource = fs.readFileSync(nodePath.resolve(__dirname, "../../src/ui/pages/focus/ApprovalSubjectReading.tsx"), "utf-8");
 const workbenchSource = fs.readFileSync(nodePath.resolve(__dirname, "../../src/ui/pages/focus/OwnerWorkbench.tsx"), "utf-8");
@@ -984,9 +984,29 @@ describe("FocusPage: PRI-1017 budget observation rendering contract", () => {
   ];
 
   it("never renders the numeric queue badge on an unconfirmed route (no first-host impersonation)", () => {
-    expect(focusSrc).toMatch(/budgetNotice=\{groupedData\?\.promptInjection\?\.truncated === true && groupedData\.promptInjection\.capacityStatus !== ['"]unconfirmed['"]/);
+    expect(approvalBudgetMessageKeys(undefined, {})).toBeUndefined();
+    expect(approvalBudgetMessageKeys(unconfirmedStatus, { fitsPromptBudget: true })).toBeUndefined();
+    expect(approvalBudgetMessageKeys(starvedStatus, {})).toBeUndefined();
+    expect(approvalBudgetMessageKeys({ ...unconfirmedStatus, truncated: false, capacityStatus: "confirmed" }, {})).toBeUndefined();
+    expect(focusSrc).toContain("approvalBudgetMessageKeys(injection, group)");
+    expect(focusSrc).toContain("{...budgetMessages(group)}");
     expect(focusSrc).toContain("promptInjection={groupedData?.promptInjection}");
     expect(approvalReaderSource).toContain("{budgetNotice && channel === 'prompt'");
+  });
+
+  it("uses the same five confirmed capacity meanings in both full and compact readings", () => {
+    const confirmed = { ...unconfirmedStatus, capacityStatus: "confirmed" as const };
+    const rotating = { ...confirmed, productionRotation: "rotates" as const };
+    expect(approvalBudgetMessageKeys(rotating, { fitsPromptBudget: true, promptBudgetTierFit: "model_dependent" }))
+      .toEqual(["approveQueueBadgeRotationModelDependent", "capacityModelDependent"]);
+    expect(approvalBudgetMessageKeys(rotating, { fitsPromptBudget: true }))
+      .toEqual(["approveQueueBadgeRotation", "capacityRotates"]);
+    expect(approvalBudgetMessageKeys(rotating, { fitsPromptBudget: false }))
+      .toEqual(["approveQueueBadgeOversized", "capacityOversized"]);
+    expect(approvalBudgetMessageKeys({ ...confirmed, productionRotation: "does_not_rotate" }, {}))
+      .toEqual(["approveQueueBadge", "capacityFull"]);
+    expect(approvalBudgetMessageKeys({ ...confirmed, productionRotation: "unknown" }, {}))
+      .toEqual(["approveQueueBadgeRotationUnknown", "capacityUnknown"]);
   });
 
   it("an observation-backed budget is labelled as a PAST observation, with source + window", () => {

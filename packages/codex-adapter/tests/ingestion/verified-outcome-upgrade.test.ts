@@ -67,7 +67,7 @@ afterEach(() => {
 function toolCallsRows(): Array<Record<string, unknown>> {
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
   try {
-    return db.prepare('SELECT tool_name, outcome, exit_code, tool_use_id, params_json FROM tool_calls ORDER BY id').all() as Array<Record<string, unknown>>;
+    return db.prepare('SELECT tool_name, outcome, exit_code, tool_use_id, params_json, created_at FROM tool_calls ORDER BY id').all() as Array<Record<string, unknown>>;
   } finally {
     db.close();
   }
@@ -250,5 +250,44 @@ describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', 
     const second = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
     expect(second.status).toBe('ok');
     expect(toolCallsRows()).toHaveLength(1);
+  });
+});
+
+/**
+ * PRI-1378: when a transcript is re-read (e.g. a from-zero catch-up of an old
+ * rollout), the INSERTed evidence row must carry the record's OWN event time —
+ * the replay/write clock must not pass itself off as the event time. Records
+ * without a trustworthy timestamp keep the documented write-time stamp.
+ */
+describe('PRI-1378 replay rows never pass replay time off as event time', () => {
+  const REPLAY_NOW = new Date('2027-01-02T00:00:00.000Z');
+
+  it('stamps the inserted row with the record native time when the record proved one', () => {
+    writeNativeTranscript([
+      nativeToolCall('cmd-1', 'exec_command'),
+      { type: 'event_msg', timestamp: '2026-12-27T00:50:34.653Z', payload: { type: 'item_completed', turn_id: TOOL_TURN,
+        item: { type: 'CommandExecution', id: 'cmd-1', exit_code: 0, command: ['echo fixture'] } } },
+    ]);
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome }, now: REPLAY_NOW });
+    expect(result.status).toBe('ok');
+    const rows = toolCallsRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ tool_name: 'Bash', outcome: 'success', exit_code: 0, created_at: '2026-12-27T00:50:34.653Z' });
+  });
+
+  it('keeps the write-time stamp when the record carries no timestamp', () => {
+    writeNativeTranscript([
+      nativeToolCall('cmd-1', 'exec_command'),
+      nativeCommandCompletion('cmd-1', 0, 'echo fixture'),
+    ]);
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome }, now: REPLAY_NOW });
+    expect(result.status).toBe('ok');
+    const rows = toolCallsRows();
+    expect(rows).toHaveLength(1);
+    const createdAt = Date.parse(String(rows[0]!.created_at));
+    expect(Number.isFinite(createdAt)).toBe(true);
+    // The writer stamps its own clock, not the pipeline's replay `now`.
+    expect(Math.abs(createdAt - Date.now())).toBeLessThan(120_000);
+    expect(String(rows[0]!.created_at)).not.toBe(REPLAY_NOW.toISOString());
   });
 });

@@ -52,6 +52,20 @@ type DecisionResult =
   | { success: true; warning?: string }
   | { success: false; error: string; nextAction?: string };
 
+/** Preserve the same confirmed capacity and production-rotation meaning in
+ * both the full reading and the shorter daily reflection. */
+export function approvalBudgetMessageKeys(
+  injection: ApprovalsGroupedData['promptInjection'],
+  group: Pick<ApprovalsGroupedData['groups'][number], 'fitsPromptBudget' | 'promptBudgetTierFit'>,
+): readonly [string, string] | undefined {
+  if (injection?.truncated !== true || injection.capacityStatus === 'unconfirmed') return undefined;
+  return injection.productionRotation === 'rotates'
+    ? group.fitsPromptBudget === true ? group.promptBudgetTierFit === 'model_dependent'
+      ? ['approveQueueBadgeRotationModelDependent', 'capacityModelDependent'] : ['approveQueueBadgeRotation', 'capacityRotates']
+      : ['approveQueueBadgeOversized', 'capacityOversized']
+    : injection.productionRotation === 'does_not_rotate' ? ['approveQueueBadge', 'capacityFull'] : ['approveQueueBadgeRotationUnknown', 'capacityUnknown'];
+}
+
 /**
  * PRI-889: 「需要你决定」区的决策卡来源选择。
  * 分组审批数据可用时，activation_approval 决策由 PendingReviewCard（带
@@ -659,6 +673,13 @@ function FullWorkbench() {
       kind:approvalWorkKind('prompt'), summary:t('pages.focus.workbench.initialPromptPending'),
       content:<InitialShadowContinuation key={record.id} approvalId={record.id} locked={ownerActionsLockedReason !== null}
         onResolved={()=>{setCompletedMessage({key:'prompt-recovery:'+record.id,message:t('pages.focus.workbench.initialPromptStarted')});void loadData();}} />})));
+  function budgetMessages(group: ApprovalsGroupedData['groups'][number]) {
+    const injection = groupedData?.promptInjection;
+    const keys = approvalBudgetMessageKeys(injection, group);
+    if (!injection || !keys) return {};
+    const [full, preview] = keys;
+    return { budgetNotice:t('pages.focus.' + full, {used:injection.usedChars, budget:injection.budget}), budgetPreview:t('pages.brief.' + preview) };
+  }
   const workItems: OwnerWorkItem[] = [
     ...recoveryItems,
     ...ruleCodePending.filter(item => !decisionItems.some(decision => decision.kind === 'rulecode_decision' && decision.taskId === item.activationId)).map(item => ({ key: `activation:${item.activationId}`, title: splitReadingTitleBody(t('pages.focus.workbench.rulePromotion')).title,
@@ -679,13 +700,7 @@ function FullWorkbench() {
         sourceUnlinked={showsUnlinkedCandidateNote(group)}
         strategicConflict={record.strategicConflict}
         promptInjection={groupedData?.promptInjection}
-        budgetNotice={groupedData?.promptInjection?.truncated === true && groupedData.promptInjection.capacityStatus !== 'unconfirmed' ? t(
-          // PRI-1137 final review (P1-1/P1-3): three-state rotation copy —
-          // 'unknown' (unbound multi-host) never renders the FIFO-flavoured
-          // generic badge; it says a single conclusion cannot be drawn.
-          groupedData.promptInjection.productionRotation === 'rotates' ? group.fitsPromptBudget === true ? group.promptBudgetTierFit === 'model_dependent'
-            ? 'pages.focus.approveQueueBadgeRotationModelDependent' : 'pages.focus.approveQueueBadgeRotation' : 'pages.focus.approveQueueBadgeOversized' : groupedData.promptInjection.productionRotation === 'does_not_rotate' ? 'pages.focus.approveQueueBadge' : 'pages.focus.approveQueueBadgeRotationUnknown',
-          { used: groupedData.promptInjection.usedChars, budget: groupedData.promptInjection.budget }) : undefined}
+        {...budgetMessages(group)}
         onResolved={message => { setCompletedMessage({ key: `approval:${record.id}`, message }); void loadData(); }} />,
     }))),
     ...(bindingQueue?.items ?? []).filter(item => !['bound_generating', 'bound_advanced', 'bound_not_built'].includes(deriveRuleBindingCardState(item))).map(item => ({ key: `binding:${item.candidateId}`, title: splitReadingTitleBody(item.text).title,

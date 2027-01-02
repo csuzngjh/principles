@@ -243,6 +243,11 @@ function MonitoredHostCard({ host, row, onChanged }: { host: HostKey; row: Inges
             </>
           )}
           <SummaryLine label={t('pages.ingestionStatus.lastSuccess')} value={checkpoints.lastSuccessAt === null ? '—' : formatTime(checkpoints.lastSuccessAt)} />
+          {host === 'codex' && checkpoints.warningWindow?.initialIngests !== undefined && checkpoints.warningWindow.initialIngests > 0 && (
+            <SummaryLine label={t('pages.ingestionStatus.initialIngests')}
+              value={t(checkpoints.warningWindow.partial ? 'pages.ingestionStatus.initialIngestsPartial' : 'pages.ingestionStatus.initialIngestsCount',
+                {count:String(checkpoints.warningWindow.initialIngests)})} />
+          )}
           {checkpoints.warningWindow && (checkpoints.warningWindow.groups.length > 0 || checkpoints.warningWindow.advancedGroups > 0 || checkpoints.warningWindow.partial) && (
             <>
               <SummaryLine label={t('pages.ingestionStatus.warningWindow')} value={t('pages.ingestionStatus.warningAdvanced', {count:String(checkpoints.warningWindow.advancedGroups)})} />
@@ -457,6 +462,9 @@ function IngestionOfOneWorkspace() {
           <TechnicalDetails testId="idle-audit-calls"><p>{t('pages.ingestionStatus.idleAudit.calls',{budget:result.idleAudit.budgetReservations,starts:result.idleAudit.observedAdapterStarts,wire:result.idleAudit.observedTransportAttempts,unknown:result.idleAudit.unknownTransportSessions})}</p></TechnicalDetails>
           <p>{t('pages.ingestionStatus.idleAudit.unconfirmed',{count:result.idleAudit.completionUnconfirmed})}</p>
           <p>{t('pages.ingestionStatus.idleAudit.last')}: {result.idleAudit.lastEffectiveJudgmentAt ? formatDate(result.idleAudit.lastEffectiveJudgmentAt,i18n.language,TIMESTAMP_FORMAT) : '—'}</p>
+          {(result.idleAudit.reasons.injection_association_unproven ?? 0) > 0 && <p className="text-ink-2">
+            {t('pages.ingestionStatus.idleAudit.associationUnproven', { count: result.idleAudit.reasons.injection_association_unproven })}
+          </p>}
           {Object.keys(result.idleAudit.reasons).length>0 && <TechnicalDetails testId="idle-audit-reasons">
             {Object.entries(result.idleAudit.reasons).map(([reason,count])=><TechnicalRow key={reason} label={reason} value={String(count)} />)}
           </TechnicalDetails>}

@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateStatusWorkerMode } from './worker-contract-error.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
-import { runCodexWorkspaceWorkerCycle, type CodexWorkerCycleResult } from '@principles/codex-adapter';
+import { countCodexInitialIngests, runCodexWorkspaceWorkerCycle, type CodexWorkerCycleResult } from '@principles/codex-adapter';
 import { parseInstallManifest } from '@principles/install-layout';
 import { retentionWarning, runTrajectoryRetention } from '@principles/host-runtime';
 import { admitServiceWorkerCycle, readServiceWorkerOwnership } from './worker-service-host-gate.js';
@@ -237,7 +237,7 @@ function printCycleReport(result: CodexWorkerCycleResult, json: boolean): void {
   ];
   if (result.report !== undefined) {
     const {catchUp} = result.report;
-    const catchUpSummary = catchUp.status === 'skipped' ? `skipped (${catchUp.reason})` : `${catchUp.status} — processed=${catchUp.rollouts.length} lag=${catchUp.remainingLagRollouts.length}`;
+    const catchUpSummary = catchUp.status === 'skipped' ? `skipped (${catchUp.reason})` : `${catchUp.status} — processed=${catchUp.rollouts.length} initial=${countCodexInitialIngests(catchUp.rollouts)} lag=${catchUp.remainingLagRollouts.length}`;
     lines.push(`  catch-up:    ${catchUpSummary}`);
     lines.push(`  reconcile:   ok=${result.report.reconcile.ok} ensured=${result.report.reconcile.tasksEnsured} linksRepaired=${result.report.reconcile.linksRepaired}`);
     if (result.report.diagnostician !== null) {

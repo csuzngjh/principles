@@ -207,6 +207,7 @@ export function printHumanManaged(result: Extract<ManagedRunResult, { outcome: '
     const progress = record.lastProgressAt !== null ? record.lastProgressAt : 'none yet';
     console.log(`    [${record.workspaceState}] ${execution.workspaceDir} (${execution.hostKind} via ${execution.worker.cliEntrySource}) — ${execution.cycleOutcome}${execution.reason !== undefined ? ` (${execution.reason})` : ''}`);
     console.log(`        progress: last=${progress} (source=${record.lastProgressSource ?? 'none'}); tasks changed=${execution.businessProgress.changedTaskCount}; duration=${execution.durationMs}ms`);
+    if (execution.businessProgress.catchUpInitialIngests !== undefined) console.log(`        initial ingests: ${execution.businessProgress.catchUpInitialIngests}`);
     if (execution.nextAction !== undefined) console.log(`        next: ${execution.nextAction}`);
   }
   if (result.statusWrite.ok) {

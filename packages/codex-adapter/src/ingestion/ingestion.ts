@@ -215,6 +215,11 @@ function collectVerifiedToolOutcomes(observations: readonly GovernanceObservatio
       params: liveShapeCommand !== undefined ? { command: liveShapeCommand } : undefined,
       exitCode,
       ...(previewParts.length > 0 ? { outputPreview: previewParts.join('\n') } : {}),
+      // PRI-1378: the CommandExecution record's own timestamp (decoder carries
+      // it only when the record proved one). The writer stamps INSERTed rows
+      // with it so a from-zero re-read never passes replay time off as event
+      // time; records without a trustworthy clock keep the write-time stamp.
+      ...(observation.nativeRecordTime !== undefined ? { nativeRecordedAt: observation.nativeRecordTime } : {}),
     });
   }
   return outcomes;

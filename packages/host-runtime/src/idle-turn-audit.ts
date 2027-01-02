@@ -42,6 +42,8 @@ import { withCurrentConversationConsentGeneration } from './conversation-ingesti
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
 import {
   readAuditEvidenceSnapshot,
+  canNativeCodexReceiptPrecedeObservation,
+  hasUnprovenOpenClawReceiptAssociation,
   type AuditEvidenceCoverage,
   type EvidenceRow,
 } from './idle-audit-evidence.js';
@@ -189,6 +191,7 @@ export type PrincipleVisibilityVerdict =
       readonly reason:
         | 'no_logs'
         | 'missing_injection_event'
+        | 'injection_association_unproven'
         | 'missing_state_db'
         | 'missing_immutable_principle_version'
         | 'activation_lifecycle_overwritten_or_out_of_window'
@@ -303,6 +306,7 @@ export interface IdleAuditLlmFinding {
     | 'no_evidence'
     | 'no_active_principles'
     | 'missing_injection_event'
+    | 'injection_association_unproven'
     | 'ledger_unavailable'
     | 'evidence_read_error'
     | 'injection_log_read_error'
@@ -824,7 +828,7 @@ function findMatchingInjectionEvent(params: {
   readonly runId?: string;
   readonly turnStartedAt?: string;
   readonly preloadedInjectionContext?: SessionInjectionContext;
-}): { readonly found: MatchedInjectionEvent | null; readonly hasLogs: boolean } {
+}): { readonly found: MatchedInjectionEvent | null; readonly hasLogs: boolean; readonly associationUnproven?: boolean } {
   const ctx =
     params.preloadedInjectionContext ??
     readSessionInjectionEvents({
@@ -843,11 +847,20 @@ function findMatchingInjectionEvent(params: {
   const missing = { found: null, hasLogs: true };
   if (!Number.isFinite(end) || (!run && (params.hostKind !== 'workbuddy' || !Number.isFinite(start)))) return missing;
   let match: MatchedInjectionEvent | null = null;
+  let associationUnproven = false;
 
   for (const ev of ctx.events) {
     if (run && ev.runId !== run) continue;
     const eventMs = Date.parse(ev.ts ?? '');
-    if (!Number.isFinite(eventMs) || eventMs > end || (Number.isFinite(start) && eventMs < start)) continue;
+    if (!Number.isFinite(eventMs) || eventMs > end) continue;
+    if (Number.isFinite(start) && eventMs < start && !canNativeCodexReceiptPrecedeObservation({
+      hostKind: params.hostKind, event: ev, scopedEvents: ctx.events, actionRunId: run, actionTime: end,
+    })) {
+      associationUnproven ||= ev.principleIds.includes(params.principleId) && hasUnprovenOpenClawReceiptAssociation({
+        hostKind: params.hostKind, event: ev, actionRunId: run, actionTime: end, userObservedTime: start,
+      });
+      continue;
+    }
     // A newer selection that dropped the principle must not resurrect an older injection.
     // Without a stable run id require a unique injection in the WorkBuddy user window.
     if (
@@ -872,7 +885,7 @@ function findMatchingInjectionEvent(params: {
     };
     if (run) return { found: match, hasLogs: true };
   }
-  return { found: match, hasLogs: true };
+  return { found: match, hasLogs: true, associationUnproven };
 }
 
 function extractPrincipleVersionFromArtifactContent(args: {
@@ -944,7 +957,7 @@ export function verifyPrincipleVisibilityForAudit(
     return { verdict: 'INCONCLUSIVE', reason: 'no_logs' };
   }
   if (injection.found === null) {
-    return { verdict: 'INCONCLUSIVE', reason: 'missing_injection_event' };
+    return { verdict: 'INCONCLUSIVE', reason: injection.associationUnproven ? 'injection_association_unproven' : 'missing_injection_event' };
   }
 
   const idx = injection.found.principleIds.indexOf(input.principleId);
@@ -1342,7 +1355,7 @@ async function runSingleIdleTurnAuditStep(
   let finding: IdleAuditLlmFinding | null = prepared.kind==='local'?prepared.finding:null;
   if(finding?.failure){
     const {failure}=finding;
-    if(failure==='no_evidence'||failure==='no_active_principles'||failure==='missing_injection_event')return finish('inconclusive:'+failure);
+    if(failure==='no_evidence'||failure==='no_active_principles'||failure==='missing_injection_event'||failure==='injection_association_unproven')return finish('inconclusive:'+failure);
     return finish(failure,false);
   }
   const needsDispatch=prepared.kind==='dispatch';
@@ -1387,7 +1400,7 @@ async function runSingleIdleTurnAuditStep(
   if(dispatchBlockReason)return finish(dispatchBlockReason,false);
   stage=finding?.completionUnconfirmed||finding?.failure==='timeout'||finding?.failure==='adapter_cancelled'?'completion_unconfirmed':'completed';
   if (!finding) return finish('invalid_output', false);
-  if (finding.failure === 'no_evidence' || finding.failure === 'no_active_principles' || finding.failure === 'missing_injection_event') {
+  if (finding.failure === 'no_evidence' || finding.failure === 'no_active_principles' || finding.failure === 'missing_injection_event' || finding.failure === 'injection_association_unproven') {
     return finish('inconclusive:' + finding.failure);
   }
   if (finding.failure) return finish(finding.failure, finding.failure === 'timeout');
@@ -1953,7 +1966,7 @@ function emptyAuditExecutionSummary(readStatus:IdleAuditExecutionSummary['readSt
     completionUnconfirmed:0,legacyUnclassified:0,reasons:{}};
 }
 const AUDIT_OUTCOME_REASONS=new Set(['no_deviation','no_finding','inbox_candidate','in_flight','llm_failed','timeout','timed_out','invalid_output','auditor_error','ledger_unavailable','evidence_read_error','injection_log_read_error','intent_read_error','model_unavailable','provider_rate_limited','provider_unavailable','provider_failed','adapter_cancelled','execution_unknown','adapter_failed','preflight_error','preflight_timeout','dispatch_state_write_error','outcome_write_error','gsa_table_absent','observation_replaced','authorization_blocked','inconclusive']);
-const INCONCLUSIVE_OUTCOME_REASONS=new Set(['no_evidence','no_active_principles','missing_injection_event','missing_immutable_principle_version','no_logs','missing_state_db','activation_lifecycle_overwritten_or_out_of_window','verification_error','uncertain_judgments']);
+const INCONCLUSIVE_OUTCOME_REASONS=new Set(['no_evidence','no_active_principles','missing_injection_event','injection_association_unproven','missing_immutable_principle_version','no_logs','missing_state_db','activation_lifecycle_overwritten_or_out_of_window','verification_error','uncertain_judgments']);
 function auditOutcomeReason(value:string):string{
   const [key,suffix]=value.split(':',2);
   if(key==='inconclusive'&&suffix!==undefined&&INCONCLUSIVE_OUTCOME_REASONS.has(suffix))return suffix;
