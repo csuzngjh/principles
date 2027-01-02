@@ -650,6 +650,9 @@
         "transcriptReadFailed": "读取转录文件失败",
         "checkpointInconsistent": "检查点数据不一致，本轮读取暂停推进",
         "ingestionAssessmentFailed": "采集健康评估在这一宿主上中途失败",
+        "syncCheckFailed": "暂时无法读取对话同步进度，工具操作记录单独读取。",
+        "syncLiveSessionsFailed": "暂时无法读取实时会话状态。",
+        "syncStatsFailed": "暂时无法读取对话同步统计。",
         "healthCollectionFailed": "采集健康报告执行失败",
         "healthReportUnparseable": "采集健康报告无法解析"
       },
@@ -668,6 +671,7 @@
         "transcriptReadFailed": "确认宿主转录文件可读，然后刷新本页。",
         "checkpointInconsistent": "刷新本页重试；若持续出现请反馈问题。",
         "ingestionAssessmentFailed": "刷新本页重试；若持续出现请运行安装器修复。",
+        "syncReportFailed": "请刷新重试；若问题持续出现，请反馈技术详情。",
         "healthCollectionFailed": "稍后刷新本页重试；若持续出现请反馈问题。",
         "healthReportUnparseable": "稍后刷新本页重试；若持续出现请反馈问题。",
         "consentFlagOnWithoutGrant": "在安装流程中做出同意决定（或由您明确指示）后，读取才会开始。",

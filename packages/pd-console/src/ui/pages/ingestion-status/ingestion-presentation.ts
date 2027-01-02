@@ -60,6 +60,9 @@ const REASON_CODE_LABEL_KEYS: ReadonlyMap<string, string> = new Map([
  * detail included — stays available in the technical disclosure.
  */
 const REASON_CODE_PREFIX_KEYS: readonly { prefix: string; labelKey: string; actionKey: string }[] = [
+  { prefix: "governance_checkpoints_failed:", labelKey: "pages.ingestionStatus.reasonCodes.syncCheckFailed", actionKey: "pages.ingestionStatus.nextActions.syncReportFailed" },
+  { prefix: "governance_live_sessions_failed:", labelKey: "pages.ingestionStatus.reasonCodes.syncLiveSessionsFailed", actionKey: "pages.ingestionStatus.nextActions.syncReportFailed" },
+  { prefix: "governance_stats_failed:", labelKey: "pages.ingestionStatus.reasonCodes.syncStatsFailed", actionKey: "pages.ingestionStatus.nextActions.syncReportFailed" },
   { prefix: "host_adapter_unavailable:", labelKey: "pages.ingestionStatus.reasonCodes.hostAdapterUnavailable", actionKey: "pages.ingestionStatus.nextActions.hostAdapterUnavailable" },
   { prefix: "transcript_read_failed:", labelKey: "pages.ingestionStatus.reasonCodes.transcriptReadFailed", actionKey: "pages.ingestionStatus.nextActions.transcriptReadFailed" },
   { prefix: "ingestion_assessment_failed:", labelKey: "pages.ingestionStatus.reasonCodes.ingestionAssessmentFailed", actionKey: "pages.ingestionStatus.nextActions.ingestionAssessmentFailed" },

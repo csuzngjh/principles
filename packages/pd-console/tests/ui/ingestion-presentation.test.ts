@@ -82,6 +82,18 @@ describe('ingestion-presentation — fallback ladder', () => {
     expect(result.technical).toBe('transcript_read_failed:EACCES: permission denied');
   });
 
+  it.each(['governance_checkpoints_failed','governance_live_sessions_failed','governance_stats_failed'])('localizes %s and preserves SQL diagnostics only as technical details', prefix=>{
+    const reason=prefix+':no such table: governance_transcript_checkpoints';
+    for(const t of [tZh,tEn]){
+      const result=presentDegradedSection({reason,nextAction:'inspect database'},t);
+      expect(result.reason.text).not.toMatch(I18N_KEY_PATTERN);
+      expect(result.reason.text).not.toContain('no such table');
+      expect(result.reason.technical).toBe(reason);
+      expect(result.nextAction.text).not.toMatch(I18N_KEY_PATTERN);
+      expect(result.nextAction.technical).toBe('inspect database');
+    }
+  });
+
   it('adapter family carries the localized repair guidance', () => {
     const result = presentDegradedSection(
       { reason: 'host_adapter_unavailable:@principles/codex-adapter', nextAction: 'The host adapter package failed to resolve…' },

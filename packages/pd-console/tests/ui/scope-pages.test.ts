@@ -145,6 +145,25 @@ describe('采集健康 across workspaces', () => {
     expect(screen.queryByTestId('read-scope-notice')).toBeNull();
   });
 
+  it('keeps SQL checkpoint and live-session failures out of the reading surface', async () => {
+    const checkpointReason='governance_checkpoints_failed:no such table: governance_transcript_checkpoints';
+    const liveReason='governance_live_sessions_failed:no such table: governance_observations';
+    const reply=health({codex:{...monitored('ENABLED',null),checkpoints:{reason:checkpointReason,nextAction:'inspect database'},
+      liveOnly:{reason:liveReason,nextAction:'inspect database'}},workbuddy:notWired,openclaw:notWired});
+    installFetch(call=>call.url==='/api/health/ingestion' && addressedTo(call)===REF_A ? reply : undefined);
+    await act(async()=>{mount('/ingestion-status',createElement(IngestionStatusPage));});
+    const row=await within(cardOf(REF_A)).findByTestId('ingestion-host-codex');
+    const details=within(row).getByTestId('ingestion-row-details-codex');
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(details.textContent).toContain(checkpointReason);
+    expect(details.textContent).toContain(liveReason);
+    const reading=row.cloneNode(true) as HTMLElement;
+    reading.querySelector('details')?.remove();
+    expect(reading.textContent).not.toContain('no such table');
+    expect(reading.textContent).toContain('pages.ingestionStatus.reasonCodes.syncCheckFailed');
+    expect(reading.textContent).toContain('pages.ingestionStatus.reasonCodes.syncLiveSessionsFailed');
+  });
+
   it('ends loading when there are no readable workspaces', async () => {
     applyConsoleCatalog(installCatalog([{...ALPHA,readable:false,writable:false},{...BETA,readable:false,writable:false}]));
     const calls = installFetch(() => undefined);

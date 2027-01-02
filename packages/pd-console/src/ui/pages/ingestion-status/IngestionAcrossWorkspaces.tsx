@@ -83,6 +83,8 @@ function WorkspaceHealthCard({ read, dataset, hostKind, t }: { read: TargetRead<
           {hosts.flatMap((host) => {
             const row = data.ingestion?.[host];
             if (row === undefined) return [<li key={host} className="text-ink-3">{t(`pages.ingestionStatus.host.${host}`)} · {t("pages.ingestionStatus.reportMissingHost")}</li>];
+            const checkpointIssue = row.status === "monitored" && "reason" in row.checkpoints ? presentDegradedSection(row.checkpoints, translate) : null;
+            const liveIssue = row.status === "monitored" && "reason" in row.liveOnly ? presentDegradedSection(row.liveOnly, translate) : null;
             return [
               <li key={host} className="flex flex-wrap items-center gap-2" data-testid={`ingestion-host-${host}`} data-workspace={ref} data-state={row.status === "monitored" ? row.ingestionFlag.state : "not_wired"}>
                 <span className="font-medium text-ink-1">{t(`pages.ingestionStatus.host.${host}`)}</span>
@@ -90,8 +92,19 @@ function WorkspaceHealthCard({ read, dataset, hostKind, t }: { read: TargetRead<
                   <>
                     <StatusChip state={row.ingestionFlag.state} />
                     {"reason" in row.checkpoints
-                      ? <span className="text-ink-3">{t("pages.ingestionStatus.degraded")} — {presentDegradedSection(row.checkpoints, translate).reason.text}</span>
+                      ? <span className="text-ink-3">{checkpointIssue?.reason.text}</span>
                       : <span className="text-ink-3">{t("pages.ingestionStatus.lastSuccess")}: {row.checkpoints.lastSuccessAt === null ? "—" : formatDate(row.checkpoints.lastSuccessAt,i18n.language,{year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}
+                    {liveIssue && <span className="text-ink-3">{liveIssue.reason.text}</span>}
+                    {[checkpointIssue,liveIssue].some(issue=>issue?.reason.technical || issue?.nextAction.technical) && (
+                      <TechnicalDetails testId={`ingestion-row-details-${host}`} className="w-full">
+                        {[checkpointIssue,liveIssue].map((issue,index)=>issue && (
+                          <div key={index}>
+                            {issue.reason.technical && <TechnicalRow label={t("pages.ingestionStatus.reason")} value={issue.reason.technical}/>}
+                            {issue.nextAction.technical && <TechnicalRow label={t("pages.ingestionStatus.nextAction")} value={issue.nextAction.technical}/>}
+                          </div>
+                        ))}
+                      </TechnicalDetails>
+                    )}
                   </>
                 ) : (
                   <span className="text-ink-3">{t("pages.ingestionStatus.notWired")} — {presentNotWired(translate, row).reason.text}</span>

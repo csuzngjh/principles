@@ -650,6 +650,9 @@
         "transcriptReadFailed": "Reading the transcript file failed",
         "checkpointInconsistent": "Checkpoint data is inconsistent; this read paused without advancing",
         "ingestionAssessmentFailed": "The ingestion health assessment failed midway for this host",
+        "syncCheckFailed": "Unable to read conversation sync progress. Tool activity is read separately.",
+        "syncLiveSessionsFailed": "Unable to read live session status.",
+        "syncStatsFailed": "Unable to read conversation sync statistics.",
         "healthCollectionFailed": "Running the ingestion health report failed",
         "healthReportUnparseable": "The ingestion health report could not be parsed"
       },
@@ -668,6 +671,7 @@
         "transcriptReadFailed": "Make sure the host's transcript file is readable, then refresh this page.",
         "checkpointInconsistent": "Refresh this page to retry; report it if this keeps happening.",
         "ingestionAssessmentFailed": "Refresh this page to retry; if it persists, re-run the installer to repair.",
+        "syncReportFailed": "Refresh to retry. If the problem persists, report the technical details.",
         "healthCollectionFailed": "Refresh this page again later; report it if this keeps happening.",
         "healthReportUnparseable": "Refresh this page again later; report it if this keeps happening.",
         "consentFlagOnWithoutGrant": "Reading starts after a consent decision is made (setup flow or your explicit directive).",
