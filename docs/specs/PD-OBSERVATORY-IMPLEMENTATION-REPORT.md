@@ -192,3 +192,74 @@ node scripts/dev/observatory-m5-offline.mjs
 # 端到端故障执行链路（执行产生观测输入；含独立质控隐藏变体验收记录）
 node scripts/dev/observatory-e2e-fault.mjs
 ```
+
+## 11. QC 整改二轮（2027-01-02 · PR #3437 第二次 Request Changes → 已整改待复审）
+
+本轮六项全部在同一分支同一套实现内完成，反例与正例均经**真实入口**（`main(argv, projection)` / 裸 CLI spawn + `scan --save` → `plan --seal` → `compare`）证明，未新增检查器、通用框架、授权账本或后台服务。
+
+### 11.1 P1 实际加载绑定（native + instance + evidenceRef + 歧义）
+
+- **质控复现**：`loadedByHost` 条目 `trust=inventory`、无 `instance`、无 `evidenceRef`，仅版本/host/scopeRef 匹配即返回 `recovered_in_scope`。
+- **修复**（`observatory-checks.mjs` compare 真实模式段重写）：
+  - 仅 `trust === 'native'` 的条目可作绑定（安装库存 `inventory` 永远不算原生加载）；
+  - 绑定候选必须 host+scopeRef 双匹配，且 `plan.scopeRef` 必须出现在 after 报告自身的 `scope.scopeRefs` 中（工作区绑定）；
+  - `plan.instance` 必填（`plan_instance_binding`），加载条目必须有 `instance`（`loaded_instance_binding`）且与计划一致（`loaded_instance_mismatch`）；
+  - `evidenceRef` 必须解析到**同一 after 报告内** `trust='native'` 的证据条目（`loaded_native_evidence_receipt`）；
+  - 同一 host+scopeRef 出现 ≥2 个 native 条目 → `loaded_binding_ambiguous`，绝不静默猜测。
+- **反例（全部真实入口，`pd-observatory-auth.test.mjs`）**：缺实例 / 错实例 / inventory / 加载歧义 → 全部 `insufficient_evidence` + `nativeRecovery=unverified`；完整绑定（native + instance + evidenceRef + native receipt + 授权重验通过）经同一入口返回 `recovered_in_scope`——证明门不是"一律拒绝"。**状态：已实现 + 真实入口红转绿通过。**
+
+### 11.2 P1 授权过期后禁止真实恢复验收（SPEC §4.1）
+
+- **质控复现**：短期投影完成 `scan --save` 后投影过期，裸 CLI `compare` 仍返回 `recovered_in_scope`。
+- **修复**：
+  - `scan --save` 时把报告绑定到授权记录 `report.authorization = { ref, purpose, generation, host, workspaceRef, expiresAt }`（ref 为 workspace+purpose+generation+scope 的摘要，同一授权代次的两次扫描共享同一 ref；租约到期时间仅作出处记录）；
+  - `compare` 对真实报告**重新核验**（SPEC §4.1）：授权有效性（expiresAt > now）、撤回状态（`revoked !== true`）、用途、代次、宿主与工作区绑定（与报告记录的 authorization 逐字段相等）——任何不符 → exit 3 `authorization_changed`；
+  - 无投影（裸 CLI）→ 比较仍可运行，但 compare() 以不可削弱门把真实报告的判定封顶在 `insufficient_evidence`（`compare_time_authorization_unverified`），**永不升级为原生恢复**；
+  - 授权通道复用既有受信投影 seam（同一 schema、同一校验路径），未自签授权、未新增授权账本。
+- **反例（真实入口）**：过期投影 → `authorization_changed`；撤销 → `authorization_changed`；用途/代次/工作区不符 → `authorization_changed`；裸 CLI → `insufficient_evidence`（exit 2）。**状态：已实现 + 真实入口红转绿通过；受权维护调用者接入前，普通 CLI 无法产生原生恢复判定。**
+
+### 11.3 P1 修复后报告完整性（受信采集绑定摘要）
+
+- **质控复现**：保持冻结计划与摘要不变，仅修改 after 报告内的版本字段，判定从 `insufficient_evidence` 变为 `recovered_in_scope`。
+- **修复**：受信采集任务（`scan --save` 真实路径）发布报告时同目录写入独立完整性 sidecar `<reportId>.sha256`（digest 与 plan --seal 同机制复用）；`compare` 对真实报告无条件核对——sidecar 缺失 → exit 3 `report_seal_missing`，文件与封存摘要不符（被编辑/替换）→ exit 3 `report_digest_mismatch`。拒绝发生在任何判定计算之前。fixture 报告无需密封，离线排演路径不受影响。
+- **反例（真实入口）**：篡改 after 报告版本字段 → `report_digest_mismatch`；删除 sidecar → `report_seal_missing`；未篡改原件经同一入口正常通过。未新增签名平台或数据库。**状态：已实现 + 真实入口红转绿通过。**
+
+### 11.4 投影工作区身份与覆盖计数
+
+- **工作区身份**：投影新增必填 `workspaceRef`（受信调用者提供的真实、稳定、脱敏的工作区绑定摘要）。报告 scopeRef 现在从 `workspaceRef` 派生——不同工作区不再塌缩到同一 scopeRef；报告 `scope.workspaceAlias` 直接携带该身份。
+- **覆盖计数**：`coverage.rows` / `knownTotal` 改为从**实际消费的行数**计算（检查引擎真实接收的行），不再等于投影声明的总数；`status=complete` 仍为受信调用者声明且由证据下限兜底。
+- **反例（真实入口）**：两个不同 `workspaceRef` 的投影 → 不同 scopeRef（报告级与检查级均不同）；5 行输入 → `coverage.rows=5 && knownTotal=5`，partial 声明下计数不变且 `partialCoverage=true`。**状态：已实现 + 真实入口验证通过。**
+
+### 11.5 E2E 真实摄取（禁字节推算）
+
+- **质控判定**：原 harness 以文件增长字节数推算 `inserted`、以文件长度代替检查点、硬编码 `replayDiagnostics=0`——禁止。
+- **修复**（`observatory-e2e-fault.mjs` 重写摄取段）：
+  - 隔离 PD 工作区（自有 `.pd/config.yaml`、consent 账本、`state.db`、`trajectory.db`——同运行时基线测试 helper 的产物形状）；
+  - 经**真实 hook 写入路径** `ingestCodexConversation` 播种检查点，再归档/追加真实增长记录；
+  - 经**真实生产写入路径** `catchUpCodexIngestion`（构建产物 dist 导入；补丁相经 resolve hook 把定位器模块重定向到修复副本）执行两轮重复摄取；
+  - 观测行携带真实值：`inserted` = 摄取事务真实新增记录数、`offset/previousOffset` = 已提交检查点 byteOffset（`readGovernanceCheckpoint`）、重复摄取诊断 = 两轮真实 warning/degradation；
+  - 字节增长仅作为场景刺激，绝不用于推断入库。
+- **行为随实际改变（真实摄取证据）**：缺陷相——双归档 rollout 被静默误分类为 `archived`（inserted=0、检查点不动、重复摄取重复同一误分类诊断）；补丁相——同一形态被诚实拒绝为 `catch_up_transcript_ambiguous`（诊断随行为改变）；健康 live rollout 两相均真实插入记录、检查点提交到文件大小、第二轮零插入零新诊断（幂等）。21/21 断言。
+- 定位器故障测试（probe 双归档）与隐藏变体机制（patchLocator + resolve hook）原样保留。**状态：已接通现有生产摄取路径 + 隔离环境验证通过；实际宿主恢复/行为改善未发生（无受权真实现场）。**
+
+### 11.6 架构收敛确认
+
+- 本轮**零新增**检查器、抽象层、平台、账本、服务或运行时依赖。授权绑定复用投影 seam（单一通道），密封复用 plan --seal 机制（文件 sidecar），证据下限是引擎内常量表。
+- 接通的现有生产消费者：`catchUpCodexIngestion` + `ingestCodexConversation`（codex-adapter 构建产物）+ `readGovernanceCheckpoint`（host-runtime）+ `SqliteConnection`/`applyTrajectorySchemaBase`（core）——全部只读复用，隔离工作区运行。
+- `runManagedSnapshot` 仍无生产消费者（保留并标注，随受权调用者由 Owner 决策）；`auditFiles` 消费者不变。
+- 未获得实际授权的部分单独列为未完成项（见 §11.7 五态表）。
+
+### 11.7 整改后五态与复现指令
+
+| 交付物 | 状态 |
+| --- | --- |
+| 七项检查、比较协议、封存、密封、证据下限、授权重验、投影身份/计数 | 已实现 + 已接通 + 离线验证通过（真实入口 74 用例 + M5 + E2E 21 断言） |
+| 真实摄取链路（catchUpCodexIngestion → 隔离 DB → 观测行） | 已接通现有生产路径 + 隔离环境验证通过 |
+| 实际宿主恢复（recovered_in_scope 于真实现场） | **未发生**——需受权维护调用者签发授权 + `loadedAt` 后新真实机会 |
+| 行为改善（Owner 可见的行为变化于真实日常开发） | **未发生**——不由任何离线绿灯代表 |
+
+```powershell
+npm run test:scripts:core -- pd-observatory.test.mjs pd-observatory-m2.test.mjs pd-observatory-m3.test.mjs pd-observatory-snapshot.test.mjs pd-observatory-schema.test.mjs pd-observatory-repair.test.mjs pd-observatory-auth.test.mjs
+node scripts/dev/observatory-m5-offline.mjs
+node scripts/dev/observatory-e2e-fault.mjs
+```

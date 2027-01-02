@@ -81,3 +81,17 @@
 - **M5 真实效果**：没有受权维护调用者绑定真实工作区/宿主/用途/有效期，也没有已加载目标版本的后续真实机会；因此“真实恢复/行为改善”未执行。已执行**离线模拟**（`node scripts/dev/observatory-m5-offline.mjs`，隔离临时副本驱动真实 CLI；`ok=true`、`label=m5_offline_simulation`、`realRecoveryExecuted=false`）：主比较 `offline_pass`/`nativeRecovery=unverified`，停采 `incomparable`，无新输入/缺对照/重放 `insufficient_evidence`，复发 `persists`，篡改计划退出 3，计划写满 `requiredEvidence` 仍不得 `recovered_in_scope`。它只证明离线比较链与反例，不得替代真实恢复。启动条件见手册 §12：受信调用者提供带 `versions.loadedByHost(trust=native)` 与独立回执的脱敏投影，且新机会晚于 `loadedAt`。
 - **盲测（已执行，2027-01-02）**：已按手册 §11 完成"出题封存 → 盲操作复跑 → 揭盲判定"三方盲测，总体 PASS（逐案 19/19、红线零命中、两个未披露生产变体诊断与补丁与封存答案一致），详见上文《独立盲测》一节。独立性限制（操作者=实施者、质控为同会话独立上下文代理）已如实记录；更高独立性盲测（外部质控方）仍开放。
 - **真实整库 B/C 读取**：未接入授权执行器，`runManagedSnapshot` 只在合成库上验证；没有读取或修改任何真实工作区数据库、安装运行时或生产状态。
+
+## QC 整改二轮的证据更新（2027-01-02 · PR #3437 第二次 Request Changes → 已整改待复审）
+
+> 六项整改的完整说明见[实施报告 §11](./PD-OBSERVATORY-IMPLEMENTATION-REPORT.md#11-qc-整改二轮2027-01-02--pr-3437-第二次-request-changes--已整改待复审)。整改后全量 **74 用例**（7 文件，新增 `pd-observatory-auth.test.mjs` 12 个真实入口反例/正例）+ M5 + E2E 21 断言全部通过。以下只列**状态发生变化的 AC**。
+
+| AC | 二轮整改相关变化 | 状态 |
+|---|---|---|
+| AC-18 | 加载绑定严格化：仅 `trust='native'` 可绑定（inventory 永不算原生加载）；`plan.instance` 必填且与条目一致；`evidenceRef` 必须解析到 after 报告内 native 证据；同 host+scope ≥2 个 native 条目 = `loaded_binding_ambiguous`；`plan.scopeRef` 必须在 after 报告自身 scopeRefs 中（工作区绑定）。反例（真实入口）：缺实例/错实例/inventory/歧义 → 全部 `insufficient_evidence` | 已实现 + 真实入口红转绿通过 |
+| AC-10/18 | compare 时授权重验（SPEC §4.1）：真实报告重查前必须重新核验有效性/撤回/用途/代次/宿主工作区绑定（不符 → exit 3 `authorization_changed`）；裸 CLI 比较可运行但判定封顶 `insufficient_evidence`（`compare_time_authorization_unverified`），永不升级原生恢复。授权复用受信投影 seam，未自签、未加账本 | 已接通 + 真实入口红转绿通过 |
+| AC-11 | 报告完整性密封：真实报告发布时写 `<reportId>.sha256` 独立摘要 sidecar；compare 无条件核对（缺失 → `report_seal_missing`，被编辑/替换 → `report_digest_mismatch`），拒绝先于判定计算。fixture 路径不受影响 | 已实现 + 真实入口红转绿通过 |
+| AC-07 | 投影工作区身份：`workspaceRef` 必填（真实、稳定、脱敏），scopeRef 从它派生——不同工作区不再塌缩同一 scopeRef；`coverage.rows/knownTotal` 改为从实际消费行数计算（5 行输入 → rows=5），partial 声明保持计数一致 | 已实现 + 真实入口验证通过 |
+| AC-14/20 | E2E 真实摄取：观测行的 inserted/offset/previousOffset/重复摄取诊断全部来自真实 `catchUpCodexIngestion` 两轮执行 + `readGovernanceCheckpoint` 已提交检查点（隔离工作区：自有 config/consent/state.db/trajectory.db）；字节增长仅作刺激、绝不推断入库。行为随实际改变：缺陷相双归档被静默误分类 `archived`（inserted=0、检查点不动、重复摄取重复误分类诊断）→ 补丁相同形态诚实拒绝 `catch_up_transcript_ambiguous`（诊断随行为改变）→ 复引故障 `persists`。21/21 断言；定位器故障测试与隐藏变体机制保留 | 已接通现有生产摄取路径 + 隔离环境验证通过 |
+| AC-16 | 架构收敛：零新增检查器/框架/平台/账本/服务/依赖；接通的现有生产消费者 = `catchUpCodexIngestion`+`ingestCodexConversation`（codex-adapter dist）+`readGovernanceCheckpoint`（host-runtime）+core SQLite（全部只读复用，隔离工作区） | 已接通（隔离环境） |
+| 全部 | 真实宿主恢复与行为改善：仍未发生；受权维护调用者未签发＝授权缺口，行提取器与 `loadedByHost(native)` 生产者未实现＝技术缺口（实施报告 §10.3 分列不变） | 实际宿主恢复＝未发生；行为改善＝未发生 |

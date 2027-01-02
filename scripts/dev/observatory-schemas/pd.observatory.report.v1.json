@@ -476,6 +476,39 @@
     },
     "blind": {
       "type": "boolean"
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "purpose",
+        "generation",
+        "host",
+        "workspaceRef",
+        "expiresAt"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "workspaceRef": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "number"
+        }
+      },
+      "description": "Authorization binding recorded by the trusted collection task at save time; compare re-verifies it."
     }
   },
   "definitions": {

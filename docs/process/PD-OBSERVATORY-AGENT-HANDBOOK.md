@@ -37,7 +37,7 @@ node scripts/dev/pd-observatory.mjs compare --before a.json --after b.json --pla
 - `--scope`：只接受 `.tmp/observatory/` 下的受管输入文件名（`^[a-zA-Z0-9_-]{1,90}\.json$`）；拒绝绝对路径、`..`、符号链接、硬链接、未知字段。
 - 窗口：默认 `24h`，最大 `7d`（168h）；`--from/--until` 必须成对、UTC `Z` 结尾、互斥于 `--window`、`until <= 本次采样时刻`；区间为半开 `[from, until)`。`--prior` 可重复最多 3 份，必须互不重叠且不早于当前窗口，按窗口排序。
 - `--checks`：固定 ID 集合（`OBS-01`..`OBS-07`），默认：fixture 模式取 fixture 声明/宿主默认（codex→OBS-01，其他→OBS-04），真实模式取宿主默认或显式指定。
-- `--save`：仅限 fixture 报告，原子写入 `<worktree>/artifacts/pd-observatory/<reportId>.json`（gitignored）。真实/投影报告不可保存（`maintenance_authorization_required`）。
+- `--save`：fixture 报告直接原子写入 `<worktree>/artifacts/pd-observatory/<reportId>.json`（gitignored）；真实报告仅受信调用者在投影授权下可保存（进程内 `main(argv, projection)`），且发布时同目录写入完整性 sidecar `<reportId>.sha256` 与授权绑定 `report.authorization`（ref/purpose/generation/host/workspaceRef/expiresAt）。裸 CLI 对真实报告 `--save` 拒绝（`maintenance_authorization_required`）。
 - `--blind`：剥离 finding 中的调查建议（`hypothesis/alternatives/falsify/codeHints/nextAction/verify`）并把顶层 `nextActions` 收敛为 `review_coverage_and_findings`，供盲测出题使用。
 - `--json`：stdout 只含一个 JSON 对象；不带 `--json` 时输出由同一对象生成的中文 Markdown 摘要。
 - 退出码：`0` 成功（可含发现）；`2` 部分覆盖（`coverage.status != complete`）或比较结论为 `incomparable / insufficient_evidence / waiting_observation`；`3` 输入错误或权限拒绝（无可读范围）；`4` 内部错误或清理失败（含 `cleanup_failed`、无法序列化的 `output_limit`）。裁决优先级 `4 > 3 > 2 > 0`。错误对象为 `{code, reason, nextAction}`，不回显原始异常。
@@ -182,9 +182,9 @@ node scripts/dev/pd-observatory.mjs compare --before a.json --after b.json --pla
 ## 9. 比较协议（`compare`）
 
 - 先冻结计划：在修复前把 `plan.v1` 放进 `.tmp/observatory/`，记录 `beforeDigest = SHA-256(按原键序 JSON.stringify(解析后的 before 报告))`、`beforeRef`、`scopeRef`、`checkId`、`revision`、`targetRef`、`changeAxis:'loadedVersion'`、`opportunity`、`success`、`minNew`、`guardrails[]`、`requiredEvidence[]`、`windowHours`；可选 `planRef`、`controlRef`、`targetVersion`、`targetReason`。调用者另存 `planDigest`；`compare` 返回的 `planDigest` 必须与冻结值一致。未知字段、篡改字段一律拒绝。
-- `compare` 只读 `artifacts/pd-observatory/` 下受管报告名与 `.tmp/observatory/` 下受管计划名；禁止隐式换报告。裸 CLI 只接受 `sourceKind=fixture` 的两份报告（真实/投影比较需受信维护调用者通过函数式 `compare` 绑定，见下）。
+- `compare` 只读 `artifacts/pd-observatory/` 下受管报告名与 `.tmp/observatory/` 下受管计划名；禁止隐式换报告。计划必须先 `plan --seal` 封存（缺 → `plan_seal_missing`、漂移 → `plan_digest_mismatch`）。真实报告还需：完整性 sidecar 核对（缺失 → `report_seal_missing`、被编辑/替换 → `report_digest_mismatch`，exit 3），以及**重查时授权重验**（SPEC §4.1）——调用方提供当前有效投影，其 purpose/generation/host/workspaceRef 必须与报告记录的 authorization 逐字段一致（不符 → `authorization_changed`）；裸 CLI（无投影）可比较但判定封顶 `insufficient_evidence`（`compare_time_authorization_unverified`），永不升级原生恢复。
 - `verdict`：`incomparable`（窗口/源/范围/revision 不同，覆盖下降或 after 超出 plan 窗口）、`insufficient_evidence`（缺基线发现、缺稳定机会身份、重放、缺控制/反向指标、绑定缺失、截断）、`waiting_observation`（无新目标机会）、`persists`（目标发现仍存在）、`regressed`（出现新的 P0/关键问题或保护项 `no_duplicate/no_duplicate_budget_charge/wrong_*/no_duplicate_side_effect/control_workspace_not_polluted` 失败）、`offline_pass`（仅 fixture，`nativeRecovery=unverified`，`attribution=offline_only`）、`recovered_in_scope`（仅真实报告且满足 `requiredEvidence` 绑定）。
-- `requiredEvidence`：`loaded_at`（`versions.loadedByHost` 含目标宿主的 `version` 与 `loadedAt`；如给出 `targetVersion` 必须相等；所有新目标机会 `at >= loadedAt`）、`eligible_input`、`native_receipt`（新成功样本的证据 `trust=native`）、`control_observation`、`progress_sample`、`invalid_reject_control`。
+- `requiredEvidence`：`loaded_at`（`versions.loadedByHost` 含目标宿主的 `version` 与 `loadedAt`；如给出 `targetVersion` 必须相等；所有新目标机会 `at >= loadedAt`）——且无论计划如何声明，真实恢复一律额外要求：`trust=native`（inventory 不算）、`plan.instance` 必填且与条目 `instance` 一致（缺失/不符/同 host+scope ≥2 个 native 条目均拒绝）、`evidenceRef` 解析到 after 报告内 native 证据、`plan.scopeRef` 在 after 报告自身 scopeRefs 中（工作区绑定）、after 覆盖 complete。`eligible_input`、`native_receipt`（新成功样本的证据 `trust=native`）、`control_observation`、`progress_sample`、`invalid_reject_control`。
 - 输出分列 `symptom / attribution / behavior / nativeRecovery`：fixture 只能到 `offline_only / offline_only / not_evaluated / unverified`；真实报告未满足绑定时不得输出 `recovered_in_scope`。`differences[]` 只给观测差异，不签发批准。
 - 计划不得削弱 §5 要求：`targetRef` 只能指向既有发现 reason 或样本对象别名；`success/opportunity/guardrails` 按检查白名单校验；`minNew` 正整数（OBS-06 至少 2）。
 

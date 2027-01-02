@@ -82,6 +82,9 @@ describe('v1 strict schemas and examples', () => {
         { kind: 'conflict', session: 's', turn: 't', call: 'c', at: W.from, tool: 'exec', paramsRef: 'p' },
       ],
       unlinkedGateEvents: 0,
+      workspaceRef: 'wpref-schema-01',
+      purpose: 'observatory_maintenance_scan',
+      generation: 'gen-1',
     };
     expect(validateProjection(projection)).toBe(true);
     expect(validateProjection({ ...projection, approved: true })).toBe(false);
@@ -133,7 +136,17 @@ describe('v1 strict schemas and examples', () => {
         repoSha: { value: null, basis: 'b' },
         installedVersion: { value: null, basis: 'b' },
         installedSourceSha: { value: null, basis: 'b' },
-        loadedByHost: [{ host: 'openclaw', scopeRef: 'sc', version: loaded, loadedAt: window.from, trust: 'native' }],
+        loadedByHost: [
+          {
+            host: 'openclaw',
+            scopeRef: 'sc',
+            version: loaded,
+            loadedAt: window.from,
+            trust: 'native',
+            instance: 'inst-a',
+            evidenceRef: 'ld-1',
+          },
+        ],
         bindingEpoch: { value: null, basis: 'b' },
         configRef: { value: null, basis: 'b' },
         ruleSetVersion: { value: null, basis: 'b' },
@@ -154,6 +167,14 @@ describe('v1 strict schemas and examples', () => {
     });
     const before = wrap(beforeRes, W, 'v1');
     const after = wrap(afterRes, W2, 'v2');
+    // native loading receipt in the after report, referenced by evidenceRef
+    after.evidence = [
+      ...after.evidence,
+      { ref: 'ld-1', originRef: 'origin-1', producer: 'trusted_caller', derivedFrom: [], trust: 'native', scopeRef: 'sc', observedAt: W2.from, coverageRef: 'c1', factCode: 'loaded_version_receipt' },
+    ];
+    const authorization = { ref: 'auth-1', purpose: 'observatory_maintenance_scan', generation: 'gen-1', host: 'openclaw', workspaceRef: 'wpref-schema-01', expiresAt: Date.now() + 600000 };
+    before.authorization = authorization;
+    after.authorization = authorization;
     expect(validateReport(before)).toBe(true);
     expect(validateReport(after)).toBe(true);
     const plan = {
@@ -166,6 +187,7 @@ describe('v1 strict schemas and examples', () => {
       scopeRef: 'sc',
       targetRef: 'refusal_receipt_conflict',
       targetVersion: 'v2',
+      instance: 'inst-a',
       changeAxis: 'loadedVersion',
       opportunity: 'denied_call',
       success: 'refusal_receipt_with_control',
@@ -178,7 +200,8 @@ describe('v1 strict schemas and examples', () => {
     expect(validatePlan({ ...plan, extra: true })).toBe(false);
     expect(validatePlan({ ...plan, success: 'anything' })).toBe(false);
     expect(() => compare(before, after, { ...plan, extra: true })).toThrow('invalid_evidence');
-    const cmp = compare(before, after, plan);
+    const authContext = { authorization: { verified: true, ref: authorization.ref, purpose: authorization.purpose, generation: authorization.generation, host: authorization.host, workspaceRef: authorization.workspaceRef } };
+    const cmp = compare(before, after, plan, authContext);
     expect(cmp.verdict).toBe('recovered_in_scope');
     expect(validateComparison(cmp)).toBe(true);
     expect(validateComparison({ ...cmp, verdict: 'approved' })).toBe(false);
@@ -193,7 +216,7 @@ describe('v1 strict schemas and examples', () => {
     expect(validateReport(exampleReport)).toBe(true);
     expect(validateScope(exampleScope)).toBe(true);
     expect(validatePlan(examplePlan)).toBe(true);
-    expect(validateProjection({ schema: 'pd.observatory.projection.v1', host: 'openclaw', ...W, expiresAt: 1, rows: [], unlinkedGateEvents: 0 })).toBe(true);
+    expect(validateProjection({ schema: 'pd.observatory.projection.v1', host: 'openclaw', ...W, expiresAt: 1, rows: [], unlinkedGateEvents: 0, workspaceRef: 'wpref-schema-01', purpose: 'observatory_maintenance_scan', generation: 'gen-1' })).toBe(true);
     expect(exampleReport.findings[0].reason).toBe('possible_archive_misclassification');
     expect(exampleScope.fixture).toBe('observatory-example-fixture.json');
     expect(exampleFixture.complete).toBe(true);

@@ -1025,9 +1025,12 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
       samples: result.samples,
       objects: result.objects,
       limits: {},
+      authorization: { ref: 'auth-ac18', purpose: 'observatory_maintenance_scan', generation: 'gen-1', host: 'openclaw', workspaceRef: 'wpref-ac18-001', expiresAt: Date.now() + 600000 },
     };
   }
-  function build({ afterRows, afterAt = W2.from, beforeRows, loaded, afterLoaded, truncate = false, sourceKind = 'real' }) {
+  const AUTH_CTX = { authorization: { verified: true, ref: 'auth-ac18', purpose: 'observatory_maintenance_scan', generation: 'gen-1', host: 'openclaw', workspaceRef: 'wpref-ac18-001' } };
+  const FULL_LOADED = { version: 'v2', loadedAt: W2.from, trust: 'native', instance: 'inst-a', evidenceRef: 'ld-1' };
+  function build({ afterRows, afterAt = W2.from, beforeRows, loaded = FULL_LOADED, afterLoaded, truncate = false, sourceKind = 'real' }) {
     const scopeRef = 'sc-1';
     const beforeRes = analyze({
       checkId: 'OBS-04',
@@ -1057,8 +1060,13 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
       scopeRef,
       host: 'openclaw',
     });
-    const before = wrap(beforeRes, { window: W, sourceKind, loaded: { version: 'v1', loadedAt: W.from, trust: 'native' } });
-    const after = wrap(afterRes, { window: W2, sourceKind, loaded: afterLoaded ?? { version: 'v2', loadedAt: W2.from, trust: 'native' } });
+    const before = wrap(beforeRes, { window: W, sourceKind, loaded: { version: 'v1', loadedAt: W.from, trust: 'native', instance: 'inst-a', evidenceRef: 'ld-1' } });
+    const after = wrap(afterRes, { window: W2, sourceKind, loaded: afterLoaded ?? loaded });
+    // native loading receipt referenced by evidenceRef, produced by the trusted caller
+    after.evidence = [
+      ...after.evidence,
+      { ref: 'ld-1', originRef: 'origin-1', producer: 'trusted_caller', derivedFrom: [], trust: 'native', scopeRef: 'sc-1', observedAt: W2.from, coverageRef: 'c1', factCode: 'loaded_version_receipt' },
+    ];
     if (truncate) after.limits.truncated = true;
     const plan = {
       schema: 'pd.observatory.plan.v1',
@@ -1070,6 +1078,7 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
       scopeRef,
       targetRef: 'refusal_receipt_conflict',
       targetVersion: 'v2',
+      instance: 'inst-a',
       changeAxis: 'loadedVersion',
       opportunity: 'denied_call',
       success: 'refusal_receipt_with_control',
@@ -1082,15 +1091,15 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
   }
   it('accepts only complete same-type new opportunities with loaded binding and control', () => {
     const { before, after, plan } = build({});
-    const cmp = compare(before, after, plan);
+    const cmp = compare(before, after, plan, AUTH_CTX);
     expect(cmp.verdict).toBe('recovered_in_scope');
     expect(cmp).toMatchObject({ attribution: 'bound_to_loaded_target', nativeRecovery: 'recovered_in_scope', behavior: 'not_evaluated' });
     expect(cmp.guardrails.every((g) => g.status === 'pass')).toBe(true);
   });
   it('rejects version mismatch, replay, missing control, truncation, tampered plan and mixed source kinds', () => {
     // loaded version does not match target version
-    const v = build({ afterLoaded: { version: 'v1', loadedAt: W2.from, trust: 'native' } });
-    const r1 = compare(v.before, v.after, v.plan);
+    const v = build({ afterLoaded: { version: 'v1', loadedAt: W2.from, trust: 'native', instance: 'inst-a', evidenceRef: 'ld-1' } });
+    const r1 = compare(v.before, v.after, v.plan, AUTH_CTX);
     expect(r1.verdict).toBe('insufficient_evidence');
     expect(r1.missingEvidence).toContain('loaded_target_version_mismatch');
     expect(r1.nativeRecovery).toBe('unverified');
@@ -1107,7 +1116,7 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
         gateRow('post_success', 'c-ctl', W2.from),
       ],
     });
-    const rEarly = compare(early.before, early.after, early.plan);
+    const rEarly = compare(early.before, early.after, early.plan, AUTH_CTX);
     expect(rEarly.verdict).toBe('insufficient_evidence');
     expect(rEarly.missingEvidence).toContain('opportunity_before_loaded_at');
 
@@ -1121,20 +1130,20 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
         gateRow('post_success', 'c-ctl', W2.from),
       ],
     });
-    const rReplay = compare(replay.before, replay.after, replay.plan);
+    const rReplay = compare(replay.before, replay.after, replay.plan, AUTH_CTX);
     expect(rReplay.verdict).toBe('insufficient_evidence');
 
     // control disappeared
     const noCtrl = build({
       afterRows: [gateRow('deny', 'c-new', W2.from), gateRow('refused', 'c-new', W2.from)],
     });
-    const rCtrl = compare(noCtrl.before, noCtrl.after, noCtrl.plan);
+    const rCtrl = compare(noCtrl.before, noCtrl.after, noCtrl.plan, AUTH_CTX);
     expect(rCtrl.verdict).toBe('insufficient_evidence');
     expect(rCtrl.missingEvidence).toEqual(expect.arrayContaining(['control_preserved', 'normal_execution_control']));
 
     // truncated after samples
     const trunc = build({ truncate: true });
-    const rTrunc = compare(trunc.before, trunc.after, trunc.plan);
+    const rTrunc = compare(trunc.before, trunc.after, trunc.plan, AUTH_CTX);
     expect(rTrunc.verdict).toBe('insufficient_evidence');
     expect(rTrunc.missingEvidence).toContain('after_samples_truncated');
 
@@ -1142,13 +1151,13 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
     const base = build({});
     expect(() => compare(base.before, base.after, { ...base.plan, minNew: 0 })).toThrow('invalid_evidence');
     expect(() => compare(base.before, base.after, { ...base.plan, extraField: true })).toThrow('invalid_evidence');
-    const original = compare(base.before, base.after, base.plan);
-    const tampered = compare(base.before, { ...base.after }, { ...base.plan, targetRef: 'post_for_denied_unresolved' });
+    const original = compare(base.before, base.after, base.plan, AUTH_CTX);
+    const tampered = compare(base.before, { ...base.after }, { ...base.plan, targetRef: 'post_for_denied_unresolved' }, AUTH_CTX);
     expect(tampered.planDigest).not.toBe(original.planDigest);
     expect(tampered.verdict).not.toBe('recovered_in_scope');
     // source kind change is incomparable
     const mixed = { ...base.after, sourceKind: 'fixture' };
-    expect(compare(base.before, mixed, base.plan).verdict).toBe('incomparable');
+    expect(compare(base.before, mixed, base.plan, AUTH_CTX).verdict).toBe('incomparable');
   });
   it('QC remediation · evidence floor cannot be weakened by plan, source labels or partial coverage', () => {
     const base = build({});
@@ -1157,6 +1166,7 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
       base.before,
       { ...base.after, versions: { ...base.after.versions, loadedByHost: [] } },
       { ...base.plan, requiredEvidence: [] },
+      AUTH_CTX,
     );
     expect(noBinding.verdict).toBe('insufficient_evidence');
     expect(noBinding.nativeRecovery).toBe('unverified');
@@ -1174,6 +1184,7 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
         },
       },
       base.plan,
+      AUTH_CTX,
     );
     expect(wrongScope.verdict).toBe('insufficient_evidence');
     expect(wrongScope.missingEvidence).toContain('loaded_host_scope_binding');
@@ -1182,12 +1193,12 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
     const partialize = (r) => ({ ...r, coverage: r.coverage.map((c) => ({ ...c, status: 'partial' })) });
     const beforePartial = partialize(base.before);
     const partialPlan = { ...base.plan, beforeDigest: digest(beforePartial) };
-    const partial = compare(beforePartial, partialize(base.after), partialPlan);
+    const partial = compare(beforePartial, partialize(base.after), partialPlan, AUTH_CTX);
     expect(partial.missingEvidence).toContain('complete_after_coverage');
     // (4) a plan without targetVersion is refused the version binding
     const noTarget = { ...base.plan };
     delete noTarget.targetVersion;
-    const noTv = compare(base.before, base.after, noTarget);
+    const noTv = compare(base.before, base.after, noTarget, AUTH_CTX);
     expect(noTv.verdict).toBe('insufficient_evidence');
     expect(noTv.missingEvidence).toContain('loaded_target_version_binding');
     // (5) loadedAt after the new opportunities (stale binding) is refused
@@ -1201,6 +1212,7 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
         },
       },
       base.plan,
+      AUTH_CTX,
     );
     expect(lateLoad.missingEvidence).toContain('opportunity_before_loaded_at');
   });

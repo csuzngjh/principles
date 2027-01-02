@@ -127,6 +127,9 @@ describe('AC-01 · independent lightweight runner', () => {
       expiresAt: Date.now() + 60000,
       rows: [gateRow('deny'), gateRow('conflict')],
       unlinkedGateEvents: 0,
+      workspaceRef: 'wpref-ac01-0001',
+      purpose: 'observatory_maintenance_scan',
+      generation: 'gen-1',
     };
     const report = await isoCli.main(['scan', '--scope', sc, '--from', W.from, '--until', W.until], projection);
     expect(report.sourceKind).toBe('real');
@@ -529,6 +532,9 @@ describe('AC-05 · OBS-04 denials, four counterexamples, duplicates and ordering
       expiresAt: Date.now() + 60000,
       rows,
       unlinkedGateEvents: 4,
+      workspaceRef: 'wpref-ac05-0001',
+      purpose: 'observatory_maintenance_scan',
+      generation: 'gen-1',
     };
     return isoCli.main(['scan', '--scope', sc, '--from', W.from, '--until', W.until], projection).then((r) => {
       const clue = r.findings.find((f) => f.reason === 'missing_exact_gate_identity');
@@ -715,6 +721,9 @@ describe('AC-10 · authorization, scope boundaries and hostile input', () => {
       ...W,
       rows: [gateRow('deny'), gateRow('conflict')],
       unlinkedGateEvents: 0,
+      workspaceRef: 'wpref-ac10-0001',
+      purpose: 'observatory_maintenance_scan',
+      generation: 'gen-1',
     };
     await expect(isoCli.main(args, { ...base, expiresAt: Date.now() - 1 })).rejects.toThrow();
     // expire between validation and output → authorization_changed

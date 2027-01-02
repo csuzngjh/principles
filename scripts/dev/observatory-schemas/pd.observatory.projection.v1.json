@@ -10,7 +10,10 @@
     "from",
     "until",
     "expiresAt",
-    "unlinkedGateEvents"
+    "unlinkedGateEvents",
+    "workspaceRef",
+    "purpose",
+    "generation"
   ],
   "properties": {
     "schema": {
@@ -70,6 +73,85 @@
     "independent": {
       "type": "boolean",
       "description": "Trusted caller attestation that rows are backed by evidence independent of PD records."
+    },
+    "workspaceRef": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Trusted caller digest binding this projection to one real workspace (redacted, stable)."
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Declared authorized purpose of this projection."
+    },
+    "generation": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Binding epoch of the authorization this projection carries."
+    },
+    "revoked": {
+      "type": "boolean",
+      "description": "Trusted caller attestation that the authorization has been revoked."
+    },
+    "nativeReceipts": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "originRef",
+          "producer",
+          "derivedFrom",
+          "trust",
+          "scopeRef",
+          "observedAt",
+          "coverageRef",
+          "factCode"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "originRef": {
+            "type": "string"
+          },
+          "producer": {
+            "type": "string"
+          },
+          "derivedFrom": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16
+          },
+          "trust": {
+            "const": "native"
+          },
+          "scopeRef": {
+            "type": "string"
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "coverageRef": {
+            "type": "string"
+          },
+          "factCode": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Native loading receipts supplied by the trusted caller; back loadedByHost evidenceRef bindings."
     }
   }
 }

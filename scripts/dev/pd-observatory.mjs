@@ -124,6 +124,8 @@ const KNOWN_REASONS = new Set([
   'invalid_plan',
   'plan_seal_missing',
   'plan_digest_mismatch',
+  'report_seal_missing',
+  'report_digest_mismatch',
   'invalid_report',
   'overlapping_windows',
   'binding_unverified',
@@ -360,6 +362,12 @@ function retentionAndPublish(report, protectedIds, nowMs) {
   const body = JSON.stringify(report);
   check(Buffer.byteLength(body) <= LIMITS.maxReportBytes, 'output_limit');
   atomicPublish(saved, `${report.reportId}.json`, body);
+  if (report.sourceKind === 'real') {
+    // Independent integrity seal written by the same trusted collection task
+    // that published the report. compare refuses a real report whose file no
+    // longer matches this seal (edited, replaced or unsealed).
+    atomicWriteSeal(saved, `${report.reportId}.sha256`, digest(JSON.parse(body)) + '\n');
+  }
   return persistence;
 }
 
@@ -477,6 +485,9 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
   }
   // rows by host
   const rowsByHost = Object.fromEntries(hostList.map((h) => [h, (source.rowsByHost?.[h] ?? [])]));
+  // Coverage counts are computed from the rows ACTUALLY consumed by the checks
+  // below — never from an attested total that was never read.
+  const consumedByHost = Object.fromEntries(hostList.map((h) => [h, 0]));
   const rowsByCheckHost = (checkId, host) => {
     if (source.rowsByCheck) return (source.rowsByCheck[checkId] ?? []).filter((r) => {
       if (r.host !== undefined) return r.host === host;
@@ -507,6 +518,7 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
       if (checkId === 'OBS-06' && source.observationGap) context.observationGap = source.observationGap;
       const rows = rowsByCheckHost(checkId, host);
       rawRows += rows.length;
+      if (host in consumedByHost) consumedByHost[host] += rows.length;
       const scopeRef = host === 'workspace' ? `w:${digest([scope.workspaceAlias ?? scope.workspace, 'workspace']).slice(0, 16)}` : `w:${scope.workspaceAlias ?? scope.workspace}:${host}`;
       const scopeRefSafe = `w${digest([scope.workspaceAlias ?? scope.workspace, host]).slice(0, 16)}`;
       const res = analyze({
@@ -536,8 +548,8 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
       from: window.from,
       to: window.until,
       readBytes: source.rawBytes,
-      rows: source.rowCountByHost?.[host] ?? 0,
-      knownTotal: source.rowCountByHost?.[host] ?? 0,
+      rows: consumedByHost[host] ?? 0,
+      knownTotal: consumedByHost[host] ?? 0,
       truncated: source.complete ? 0 : null,
       reason: sourceKind === 'fixture' ? 'synthetic_input' : source.complete ? 'trusted_projection_attestation' : 'independent_evidence_unverified',
       checkRefs: results.filter((r) => r.host === host).map((r) => r.check.checkId),
@@ -547,7 +559,10 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
   const checksOut = results.map((r) => r.check);
   const findings = results.flatMap((r) => r.findings);
   const cases = results.flatMap((r) => r.cases);
-  const evidence = results.flatMap((r) => r.evidence);
+  // Native loading receipts supplied by the trusted caller ride the same
+  // projection as the loadedByHost entries they back; they are appended to the
+  // per-check evidence (refs are caller-chosen and validated in loadProjection).
+  const evidence = [...results.flatMap((r) => r.evidence), ...(source.nativeReceipts ?? [])];
   const windowRef = digest([window.from, window.until]);
   const coverageRefByScope = Object.fromEntries(
     results.map((r) => [r.scopeRef, r.check.coverageRefs?.[0] ?? coverageRefByHost[r.host] ?? coverage[0].ref]),
@@ -596,6 +611,7 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
     ...(f.verify !== undefined ? { verify: f.verify } : {}),
   }));
 
+  const reportScopeRef = `w${digest([scope.workspaceAlias ?? scope.workspace, hostList.join(',')]).slice(0, 16)}`;
   const report = {
     schema: 'pd.observatory.report.v1',
     reportId: randomUUID(),
@@ -605,8 +621,10 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
     thresholdsVersion: THRESHOLDS_VERSION,
     sourceKind,
     scope: {
-      scopeRef: `w${digest([scope.workspaceAlias ?? scope.workspace, hostList.join(',')]).slice(0, 16)}`,
-      workspaceAlias: scope.workspace === 'fixture' || scope.workspace === 'projection' ? scope.workspace : digest(scope.workspace).slice(0, 16),
+      scopeRef: reportScopeRef,
+      workspaceAlias:
+        scope.workspaceAlias ??
+        (scope.workspace === 'fixture' || scope.workspace === 'projection' ? scope.workspace : digest(scope.workspace).slice(0, 16)),
       hosts: hostList,
       sources: scope.sources,
       scopeRefs: results
@@ -622,6 +640,7 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
         ...rest,
         derivedFrom: e.derivedFrom ?? [],
         trust: e.trust ?? 'pd_record',
+        scopeRef: e.scopeRef ?? reportScopeRef,
         coverageRef: e.coverageRef ?? 'coverage',
       };
     }),
@@ -782,6 +801,12 @@ function loadProjection(scope, window, projection, selectedChecks) {
     'maintenance_authorization_required',
   );
   const expiresAt = projection.expiresAt;
+  // workspaceRef: the trusted caller's real, stable, redacted workspace-bound
+  // identity (a digest of the authorized workspace path). Two different
+  // workspaces can therefore never produce the same scopeRef. purpose and
+  // generation bind this projection to one authorized use and one binding
+  // epoch — compare re-verifies both against the saved authorization record.
+  const tokenPattern = /^[\w.:@+-]{4,120}$/;
   check(
     scope.workspace === 'projection' &&
       scope.sources.length === 1 &&
@@ -791,7 +816,14 @@ function loadProjection(scope, window, projection, selectedChecks) {
       projection.from === window.from &&
       projection.until === window.until &&
       Number.isSafeInteger(expiresAt) &&
-      expiresAt > Date.now(),
+      expiresAt > Date.now() &&
+      typeof projection.workspaceRef === 'string' &&
+      tokenPattern.test(projection.workspaceRef) &&
+      typeof projection.purpose === 'string' &&
+      tokenPattern.test(projection.purpose) &&
+      typeof projection.generation === 'string' &&
+      tokenPattern.test(projection.generation) &&
+      projection.revoked !== true,
     'invalid_evidence',
   );
   check(
@@ -810,6 +842,29 @@ function loadProjection(scope, window, projection, selectedChecks) {
     total += v.length;
     for (const r of v) check(r && typeof r === 'object' && !Array.isArray(r), 'invalid_evidence');
   }
+  // Native loading receipts come through the same trusted channel as the
+  // loadedByHost entries they back. Strict shape, bounded count, always
+  // trust:'native' — the caller cannot smuggle weaker trust in here.
+  const nativeReceipts = (Array.isArray(projection.nativeReceipts) ? projection.nativeReceipts : []).filter(
+    (e) =>
+      e &&
+      typeof e === 'object' &&
+      !Array.isArray(e) &&
+      typeof e.ref === 'string' &&
+      /^[\w.:@+-]{1,120}$/.test(e.ref) &&
+      typeof e.originRef === 'string' &&
+      /^[\w.:@+-]{1,120}$/.test(e.originRef) &&
+      typeof e.producer === 'string' &&
+      /^[\w.:@+-]{1,120}$/.test(e.producer) &&
+      typeof e.factCode === 'string' &&
+      /^[\w.:@+-]{1,120}$/.test(e.factCode) &&
+      typeof e.observedAt === 'string' &&
+      Number.isFinite(Date.parse(e.observedAt)) &&
+      Array.isArray(e.derivedFrom) &&
+      e.derivedFrom.every((d) => typeof d === 'string' && d.length <= 120),
+  );
+  check(nativeReceipts.length <= 16, 'invalid_evidence');
+  check(new Set(nativeReceipts.map((e) => e.ref)).size === nativeReceipts.length, 'invalid_evidence');
   return {
     sourceKind: 'real',
     // Completeness/independence are the trusted caller's attestation; the bare
@@ -819,6 +874,10 @@ function loadProjection(scope, window, projection, selectedChecks) {
     rowsByCheck,
     context: {},
     versions: versionsOf('real', projection.versions),
+    workspaceRef: projection.workspaceRef,
+    purpose: projection.purpose,
+    generation: projection.generation,
+    nativeReceipts,
     rawBytes: Buffer.byteLength(JSON.stringify(rowsByCheck)),
     rowCount: total,
     unlinkedGateEvents: projection.unlinkedGateEvents,
@@ -864,6 +923,20 @@ export async function main(argv, projection) {
     const before = named(saved, v.before, 'invalid_name');
     const after = named(saved, v.after, 'invalid_name');
     check(v.before === before.reportId + '.json' && v.after === after.reportId + '.json', 'invalid_evidence');
+    // Report integrity (trusted-caller collection binding): a real report may
+    // only enter an acceptance if the file on disk is byte-identical to what
+    // the trusted collection task published — its seal sidecar (written at
+    // --save time) must exist and match. An edited, replaced or unsealed
+    // report is refused outright, before any verdict is computed.
+    const realCompare = before.sourceKind === 'real' || after.sourceKind === 'real';
+    if (realCompare) {
+      for (const r of [before, after]) {
+        if (r.sourceKind !== 'real') continue;
+        const sealPath = path.join(saved, `${r.reportId}.sha256`);
+        check(fs.existsSync(sealPath), 'report_seal_missing');
+        check(fs.readFileSync(sealPath, 'utf8').trim() === digest(r), 'report_digest_mismatch');
+      }
+    }
     const plan = named(inputRoot, v.plan, 'invalid_name');
     // Tamper seal: the plan must match the digest the external task froze
     // independently. A modified plan can never re-enter an existing acceptance.
@@ -871,12 +944,55 @@ export async function main(argv, projection) {
     check(fs.existsSync(sealPath), 'plan_seal_missing');
     const seal = fs.readFileSync(sealPath, 'utf8').trim();
     check(seal === digest(plan), 'plan_digest_mismatch');
+    // Authorization re-verification at compare time (SPEC §4.1): real reports
+    // may only be re-judged under a CURRENT projection whose purpose,
+    // generation, host and workspace binding match the authorization the
+    // reports were collected under. A bare CLI (no projection) may compare,
+    // but compare() caps the verdict below native recovery.
+    let context = {};
+    if (realCompare) {
+      let authorization = null;
+      if (projection !== undefined) {
+        check(
+          projection &&
+            typeof projection === 'object' &&
+            projection.schema === 'pd.observatory.projection.v1' &&
+            Number.isSafeInteger(projection.expiresAt) &&
+            projection.expiresAt > Date.now() &&
+            projection.revoked !== true,
+          'authorization_changed',
+        );
+        for (const r of [before, after]) {
+          if (r.sourceKind !== 'real') continue;
+          const a = r.authorization;
+          check(a && typeof a === 'object', 'authorization_changed');
+          check(
+            projection.purpose === a.purpose &&
+              projection.generation === a.generation &&
+              projection.host === a.host &&
+              projection.workspaceRef === a.workspaceRef,
+            'authorization_changed',
+          );
+        }
+        const realA = (realCompare && [before, after].find((r) => r.sourceKind === 'real')).authorization;
+        authorization = {
+          verified: true,
+          ref: realA.ref,
+          purpose: realA.purpose,
+          generation: realA.generation,
+          host: realA.host,
+          workspaceRef: realA.workspaceRef,
+        };
+      }
+      context = { authorization };
+    }
     // Fixture comparison is the engineering rehearsal path. Real comparison is
     // allowed on already-saved trusted-caller reports: the authorization gate
-    // sits at save time (projection expiry binding), the sealed plan binds the
-    // acceptance, and compare() itself enforces the un-weakenable evidence floor
-    // before any native recovery verdict.
-    const result = compare(before, after, plan);
+    // sits at save time AND at compare time (re-verified above), the sealed
+    // plan binds the acceptance, the sealed report digests bind the evidence,
+    // and compare() itself enforces the un-weakenable evidence floor before
+    // any native recovery verdict.
+    const result = compare(before, after, plan, context);
     return result;
   }
   check(op === 'scan' && !v.plan && !v.before && !v.after, 'invalid_options');
@@ -933,11 +1049,16 @@ export async function main(argv, projection) {
     }
   }
   const scopeForReport = { ...scope, workspaceAlias: scope.workspace === 'fixture' || scope.workspace === 'projection' ? scope.workspace : digest(scope.workspace).slice(0, 16) };
+  // The workspace identity comes from the trusted caller's real, stable,
+  // redacted workspaceRef — never from the fixed literal 'projection', so two
+  // different workspaces can no longer collapse onto one scopeRef.
+  if (source.sourceKind === 'real') scopeForReport.workspaceAlias = source.workspaceRef;
   let report = buildReport({ scope: scopeForReport, window, source, selected, priors, startedAt, nowMs });
   report = shrinkReport(report);
   if (v.blind) stripHints(report);
   if (projection && source.sourceKind === 'real') {
     check(projection.expiresAt > Date.now(), 'authorization_changed');
+    check(projection.revoked !== true, 'authorization_changed');
     check(
       report.window.from === projection.from && report.window.until === projection.until && report.scope.hosts.includes(projection.host),
       'authorization_changed',
@@ -948,6 +1069,23 @@ export async function main(argv, projection) {
       report.sourceKind === 'fixture' || (projection !== undefined && report.sourceKind === 'real'),
       'maintenance_authorization_required',
     );
+    if (report.sourceKind === 'real') {
+      // Bind the report to the authorization it was collected under. compare
+      // re-verifies this record against a CURRENT projection before any real
+      // recovery verdict (SPEC §4.1) — no separate authorization ledger.
+      report.authorization = {
+        // The ref binds workspace + purpose + generation + scope. The per-scan
+        // lease expiry is recorded separately as provenance; compare re-checks
+        // liveness against the CURRENT projection, so two scans under the same
+        // authorization generation share one ref even with different leases.
+        ref: digest([source.workspaceRef, source.purpose, source.generation, report.scope.scopeRef]),
+        purpose: source.purpose,
+        generation: source.generation,
+        host: report.scope.hosts[0],
+        workspaceRef: source.workspaceRef,
+        expiresAt: projection.expiresAt,
+      };
+    }
     const protectedIds = protectedReportIds(priors);
     retentionAndPublish(report, protectedIds, nowMs);
   }

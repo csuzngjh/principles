@@ -3586,7 +3586,7 @@ function findingMatchesTarget(f, targetRef, targetReason, samples) {
   return samples.some((s) => refs.has(s.ref) && s.objectRef === targetRef);
 }
 
-export function compare(before, after, plan) {
+export function compare(before, after, plan, context = {}) {
   requireFact(isObject(before) && isObject(after) && isObject(plan), 'invalid_evidence');
   for (const r of [before, after]) {
     requireFact(
@@ -3614,6 +3614,7 @@ export function compare(before, after, plan) {
     'targetRef',
     'targetVersion',
     'targetReason',
+    'instance',
     'changeAxis',
     'opportunity',
     'success',
@@ -3632,6 +3633,7 @@ export function compare(before, after, plan) {
       (plan.planRef === undefined || isId(plan.planRef)) &&
       (plan.targetVersion === undefined || isId(plan.targetVersion)) &&
       (plan.targetReason === undefined || isId(plan.targetReason)) &&
+      (plan.instance === undefined || isId(plan.instance)) &&
       (plan.controlRef === undefined || isId(plan.controlRef)) &&
       plan.revision === CHECK_REVISION &&
       plan.changeAxis === 'loadedVersion' &&
@@ -4054,13 +4056,66 @@ export function compare(before, after, plan) {
   // every entry must be present for recovered_in_scope, regardless of what the
   // plan, source labels or partial coverage claim.
   if (!isFixture) {
+    const realMissing = [];
+
+    // (R1) Compare-time authorization (SPEC §4.1): a real report may only be
+    // re-judged under a CURRENTLY verified authorization. The caller (CLI) has
+    // re-checked validity, revocation, purpose, generation and host/workspace
+    // binding against the reports' recorded authorization; compare independently
+    // requires that verification result AND that both reports were saved under
+    // the exact same authorization binding. Without it, no real comparison can
+    // ever produce recovered_in_scope — not for an expired projection, not for a
+    // bare CLI that simply re-opens saved files.
+    const auth = isObject(context) ? context.authorization : undefined;
+    const reportAuthOk =
+      isObject(before.authorization) &&
+      isObject(after.authorization) &&
+      isObject(auth) &&
+      auth.verified === true &&
+      auth.ref === before.authorization.ref &&
+      auth.ref === after.authorization.ref;
+    if (!reportAuthOk) {
+      return result('insufficient_evidence', {
+        opportunities,
+        guardrails,
+        missingEvidence: ['compare_time_authorization_unverified'],
+        differences: [{ kind: 'authorization_unverified_at_compare_time' }],
+        nextActions: ['re-verify_current_authorization_before_real_recovery'],
+      });
+    }
+
     const loadedEntries = (after.versions?.loadedByHost ?? []).filter((e) => isObject(e));
     const hostName = after.scope?.hosts?.[0];
-    // Host, scope AND instance must agree on one entry; a host-only or
-    // scope-only match is not a binding.
-    const hostEntry = loadedEntries.find((e) => e.host === hostName && e.scopeRef === plan.scopeRef);
-    const realMissing = [];
-    if (!hostEntry) realMissing.push('loaded_host_scope_binding');
+    // Host, scope AND workspace must agree; the workspace binding additionally
+    // requires the plan's scopeRef to be one of the after report's own scopeRefs.
+    const bindingCandidates = loadedEntries.filter((e) => e.host === hostName && e.scopeRef === plan.scopeRef);
+    // (R2) Only a trusted-caller NATIVE loading fact counts. Installation
+    // inventory (trust 'inventory') is never a native load, a missing or wrong
+    // instance is not a binding, and two competing native entries are ambiguity —
+    // never silently resolved.
+    const nativeCandidates = bindingCandidates.filter((e) => e.trust === 'native');
+    const hostEntry = nativeCandidates.length === 1 ? nativeCandidates[0] : undefined;
+    if (!bindingCandidates.length) realMissing.push('loaded_host_scope_binding');
+    else if (!nativeCandidates.length) realMissing.push('loaded_native_trust_required');
+    else if (nativeCandidates.length > 1) realMissing.push('loaded_binding_ambiguous');
+    if (!(after.scope?.scopeRefs ?? []).some((s) => isObject(s) && s.scopeRef === plan.scopeRef)) {
+      realMissing.push('loaded_workspace_binding');
+    }
+    if (plan.instance === undefined) realMissing.push('plan_instance_binding');
+    if (!hostEntry || typeof hostEntry.instance !== 'string' || hostEntry.instance.length === 0) {
+      realMissing.push('loaded_instance_binding');
+    } else if (plan.instance !== undefined && hostEntry.instance !== plan.instance) {
+      realMissing.push('loaded_instance_mismatch');
+    }
+    // The native loading fact must carry a receipt that resolves to a native
+    // evidence entry inside the SAME after report.
+    if (
+      hostEntry &&
+      (!hostEntry.evidenceRef ||
+        !(after.evidence ?? []).some((e) => isObject(e) && e.ref === hostEntry.evidenceRef && e.trust === 'native'))
+    ) {
+      realMissing.push('loaded_native_evidence_receipt');
+    }
     if (plan.targetVersion === undefined) realMissing.push('loaded_target_version_binding');
     if (!(after.coverage ?? []).some((c) => isObject(c) && c.status === 'complete')) realMissing.push('complete_after_coverage');
     if (requiredEvidence.includes('loaded_at')) {
@@ -4072,7 +4127,7 @@ export function compare(before, after, plan) {
     }
     if (requiredEvidence.includes('native_receipt')) {
       const success = newTarget.filter((s) => s.success);
-      const nativeRefs = new Set((after.evidence ?? []).filter((e) => e.trust === 'native').map((e) => e.ref));
+      const nativeRefs = new Set((after.evidence ?? []).filter((e) => isObject(e) && e.trust === 'native').map((e) => e.ref));
       if (!success.length) realMissing.push('eligible_input');
       else if (!success.some((s) => (s.evidenceRefs ?? []).some((r) => nativeRefs.has(r)))) realMissing.push('native_receipt');
     }
