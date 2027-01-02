@@ -1,5 +1,7 @@
+import { useWorkspaceStamp } from "../../utils/scope-read.js";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { WorkspaceLink as Link, sourceDestination } from "../../components/scope/workspace-link.js";
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { PageShell } from '../../components/layout/page-shell.js';
@@ -31,6 +33,7 @@ import {
 export function ExaminerConfigurePage(): React.ReactElement {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const source = useWorkspaceStamp();
   const [searchParams] = useSearchParams();
   const prefillPrinciple = searchParams.get('principle');
   const [principles, setPrinciples] = useState<ExaminerPrincipleItem[] | null>(null);
@@ -150,7 +153,7 @@ export function ExaminerConfigurePage(): React.ReactElement {
       return;
     }
     toast.success(t('pages.examiner.created', { studyId: response.data.studyId }));
-    void navigate(`/examiner/studies/${encodeURIComponent(response.data.studyId)}`);
+    void navigate(sourceDestination(`/examiner/studies/${encodeURIComponent(response.data.studyId)}`, source?.workspaceRef));
   };
 
   if (principles === null && principlesError === null) return <PageLoading label={t('pages.examiner.loading')} />;

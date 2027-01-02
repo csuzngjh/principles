@@ -28,7 +28,7 @@ import { ExaminerConfigurePage } from "./pages/examiner/ExaminerConfigurePage.js
 import { ExaminerStudyPage } from "./pages/examiner/ExaminerStudyPage.js";
 import { ExaminerReportPage } from "./pages/examiner/ExaminerReportPage.js";
 import { ControlCenterPage } from "./pages/control-center/ControlCenterPage.js";
-import { SettingsPage } from "./pages/settings/SettingsPage.js";
+import { SettingsTargetPage } from "./pages/settings/SettingsPage.js";
 import { UpdatePage } from "./pages/settings/UpdatePage.js";
 import { ReportProblemPage } from "./pages/report-problem/ReportProblemPage.js";
 import { FailedTasksPage } from "./pages/failed-tasks/FailedTasksPage.js";
@@ -39,6 +39,7 @@ import { DesignSystemPage } from "./pages/design-system/DesignSystemPage.js";
 import { WelcomePage } from "./pages/welcome/WelcomePage.js";
 import { ReflectionPage, isReflectionPath } from "./pages/reflection/ReflectionPage.js";
 import { isJudgmentPath } from "./pages/reflection/JudgmentSheet.js";
+import { getConsoleTargetState } from "./utils/console-target-store.js";
 import { getOnboardingState } from "./utils/onboarding-state.js";
 
 // Vite replaces import.meta.env.DEV with a boolean literal at build time, so a
@@ -123,12 +124,18 @@ function AuthRoutes() {
   // rc-9: on fetch failure, set featureFlags to {} so the redirect effect
   // fires (defaults to /focus — safe, no onboarding forced).
   useEffect(() => {
+    const shell = getConsoleTargetState();
+    const aggregate = shell.scopeMode === "aggregate";
+    const selected = shell.target;
     Promise.all([
-      fetchWorkspaces().catch(() => null),
-      fetchConfigSummary().catch(() => null),
+      aggregate ? null : fetchWorkspaces().catch(() => null),
+      aggregate && !selected ? null : fetchConfigSummary(selected).catch(() => null),
     ]).then(([wsResult, cfgResult]) => {
       // Update workspaceId first (if we have a real workspace)
-      if (
+      if (aggregate && selected !== null) {
+        setCurrentWorkspaceId(selected.workspaceRef);
+        setWorkspaceReady(true);
+      } else if (
         wsResult &&
         wsResult.success &&
         Array.isArray(wsResult.data) &&
@@ -222,7 +229,7 @@ function AuthRoutes() {
                     <Route path="/examiner/studies/:studyId/report" element={<RequiresTarget><ExaminerReportPage /></RequiresTarget>} />
                     <Route path="/control-center" element={<RequiresTarget><ControlCenterPage /></RequiresTarget>} />
                     {/* A workspace's settings are that workspace's: in the all-hosts scope the page views one (§3.1.6); installation-level records on it stay the installation's. */}
-                    <Route path="/settings" element={<RequiresTarget><SettingsPage /></RequiresTarget>} />
+                    <Route path="/settings" element={<SettingsTargetPage />} />
                     <Route path="/update" element={<UpdatePage />} />
                     <Route path="/report-problem" element={<RequiresTarget><ReportProblemPage /></RequiresTarget>} />
                     <Route path="/failed-tasks" element={<FailedTasksPage />} />

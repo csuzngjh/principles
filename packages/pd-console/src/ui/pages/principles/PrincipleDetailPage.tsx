@@ -1,6 +1,9 @@
+import { useWorkspaceStamp } from "../../utils/scope-read.js";
+import { routeForScopeChange } from "../../utils/console-target.js";
 import { useAlwaysOnPins } from './useAlwaysOnPins.js';
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useParams, useNavigate, useLocation, useOutletContext, Link } from "react-router-dom";
+import { WorkspaceLink as Link, sourceDestination } from "../../components/scope/workspace-link.js";
+import { useParams, useNavigate, useLocation, useOutletContext } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Activity, ChevronDown, Layers, Target } from "lucide-react";
@@ -265,13 +268,14 @@ export function PrincipleDetailPage() {
   const { t, i18n } = useTranslation("pages");
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const workspace = useWorkspaceStamp();
   const location = useLocation();
   const refreshCatalog = useOutletContext<(() => void) | undefined>();
   const navigationState: unknown = location.state;
   const requestedReturn: unknown = navigationState !== null && typeof navigationState === 'object' && Object.hasOwn(navigationState, 'returnTo') ? Reflect.get(navigationState, 'returnTo') : null;
   const returnTo = typeof requestedReturn === 'string' && (requestedReturn === '/focus' || requestedReturn.startsWith('/focus?') || requestedReturn === '/workbench' || requestedReturn.startsWith('/workbench?'))
     ? requestedReturn
-    : `/principles${location.search}`;
+    : routeForScopeChange("/principles", location.search);
   const readerHeading = useRef<HTMLHeadingElement>(null);
   const focusedId = useRef<string | undefined>(undefined);
 
@@ -688,7 +692,7 @@ export function PrincipleDetailPage() {
             data-testid="principle-feedback"
             onClick={() => {
               const params = new URLSearchParams({ source: "principle_page", principleId: id ?? "" });
-              navigate(`/report-problem?${params.toString()}`);
+              navigate(sourceDestination(`/report-problem?${params.toString()}`, workspace?.workspaceRef));
             }}
           >
             {t("reportProblem.entryFeedback")}

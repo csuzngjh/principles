@@ -4,7 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import { BINDING_REVISION_HEADER, WORKSPACE_REF_HEADER } from '../../src/server/console-targets.js';
-import { cleanupConsoleFixtures, createAggregateFixture, send } from './helpers/aggregate-console-fixture.js';
+import { cleanupConsoleFixtures, createAggregateFixture, seedTestOpportunities, send } from './helpers/aggregate-console-fixture.js';
 
 afterEach(cleanupConsoleFixtures);
 
@@ -31,4 +31,31 @@ it('pauses only the addressed workspace, retains its counters and rejects stale 
     expect(forwardObservationScopeAuthorized(fixture.alpha,'codex')).toBe(!paused);
     expect(forwardObservationScopeAuthorized(fixture.beta,'workbuddy')).toBe(true);
   }
+});
+
+it('reads actual trajectory counts from three separate workspaces, including a shared binding', async () => {
+  const fixture = await createAggregateFixture({withThird:true});
+  const gamma = fixture.gamma!;
+  const sources = [
+    {dir:fixture.alpha, rows:[['codex',2]]},
+    {dir:fixture.beta, rows:[['openclaw',1]]},
+    {dir:gamma, rows:[['workbuddy',3]]},
+  ] as const;
+  for (const {dir, rows} of sources) {
+    for (const [host, count] of rows) seedTestOpportunities(dir, host, count);
+  }
+  const read = async (dir:string) => {
+    const target=fixture.target(dir);
+    const response=await send(fixture.handler,{method:'GET',url:'/api/ingestion/dataset-health',
+      headers:{[WORKSPACE_REF_HEADER]:target.workspaceRef,[BINDING_REVISION_HEADER]:target.bindingRevision}});
+    expect(response.status,response.body).toBe(200);
+    return JSON.parse(response.body).data;
+  };
+  for(const {dir,rows} of sources){
+    const data=await read(dir);
+    expect(data.counts).toMatchObject(rows.map(([host,opportunities])=>({host,opportunities,sessions:1})));
+  }
+  expect(fixture.target(fixture.beta).hostKinds).toEqual(expect.arrayContaining(['openclaw','workbuddy']));
+  fs.unlinkSync(path.join(gamma,'.state','trajectory.db'));
+  expect((await read(gamma)).counts).toBeNull();
 });

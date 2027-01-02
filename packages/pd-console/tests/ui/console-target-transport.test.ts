@@ -22,6 +22,7 @@ import {
 import {
   applyConsoleCatalog,
   clearConsoleTarget,
+  getConsoleTargetState,
   onTargetProblem,
   requestTargetChoice,
   resetConsoleTargetState,
@@ -351,4 +352,12 @@ describe('request() — a refusal about the target reaches the shell', () => {
     unsubscribe();
     expect(handler).not.toHaveBeenCalled();
   });
+});
+
+
+it('an explicit workspace does not retain the previous global host filter', () => {
+  selectHostKind('workbuddy');
+  selectConsoleTarget(target(REF_A));
+  expect(getConsoleTargetState().hostKind).toBeNull();
+  expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_A);
 });

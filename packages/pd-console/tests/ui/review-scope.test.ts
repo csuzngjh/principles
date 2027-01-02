@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { bindNoticePolling, noticeTargets, type NoticeRead } from '../../../pd-companion/src/main/notice-targets.js';
 import { tryParseConsoleOpenOutput } from '../../../pd-companion/src/lib/launch-result.js';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
@@ -384,6 +384,97 @@ describe('Today and the card in the all-hosts scope', () => {
     expect(screen.getByTestId('review-source').textContent).toContain('beta');
   });
 
+  it.each([['alpha',true],['beta',false],['unknown',false]] as const)(
+    'uses the source workspace owner brief flag, not startup config (%s)', async (kind, enabled) => {
+      const source = kind === 'alpha' ? ALPHA : BETA;
+      const calls = installFetch(call => {
+        if(call.url === '/api/config/summary') {
+          if(kind === 'unknown') return {status:503,error:'unreadable'};
+          return {success:true,data:{version:1,source:'user_config',features:[{id:'owner_brief_generation',category:'governance',enabled:addressedTo(call)===REF_A}],runtimeProfiles:[],defaultRuntime:'default',agents:[],ui:{diagnostics:{mode:'normal'}},warnings:[]}};
+        }
+        if(call.url.startsWith('/api/governance/experience')) return {success:true,data:CONFIGURED_EXPERIENCE};
+        return script([
+          {of:ALPHA,approvals:approvals([approvalGroup('pa',SAME_ID,'alpha wording')])},
+          {of:BETA,approvals:approvals([approvalGroup('pb',SAME_ID,'beta wording')])},
+        ])(call);
+      });
+      function WorkbenchProbe(){return createElement('output',{'data-testid':'bench'},useLocation().search);}
+      render(createElement(MemoryRouter,{initialEntries:[`/review/${encodeURIComponent(approvalRouteId(SAME_ID,stampOf(source)))}`]},createElement(Routes,null,
+        createElement(Route,{path:'/review/:id',element:createElement(ReviewPage,{featureFlags:{owner_brief_generation:{enabled:!enabled}}})}),
+        createElement(Route,{path:'/workbench',element:createElement(WorkbenchProbe)}))));
+      if(enabled) expect((await screen.findByTestId('bench')).textContent).toContain(`workspaceRef=${REF_A}`);
+      else expect((await screen.findByTestId('review-card')).getAttribute('data-review-id')).toBe(approvalRouteId(SAME_ID,stampOf(source)));
+      expect(calls.filter(c=>c.url==='/api/config/summary').map(c=>[addressedTo(c),revisionOf(c)])).toEqual([[source.workspaceRef,source.bindingRevision]]);
+    });
+  it('opens the classic review within the read budget when the optional brief config hangs, ignoring a late enabled reply', async () => {
+    const calls=installFetch(call=>{
+      if(call.url==='/api/config/summary') return {success:true,data:{version:1,source:'user_config',features:[
+        {id:'owner_brief_generation',category:'governance',enabled:true}
+      ],runtimeProfiles:[],defaultRuntime:'default',agents:[],ui:{diagnostics:{mode:'normal'}},warnings:[]}};
+      if(call.url.startsWith('/api/governance/experience')) return {success:true,data:CONFIGURED_EXPERIENCE};
+      return script([{of:ALPHA,approvals:approvals([approvalGroup('pa',SAME_ID,'alpha wording')])}])(call);
+    });
+    const immediate=globalThis.fetch;
+    let release!:()=>void;
+    const pending=new Promise<void>(resolve=>{release=resolve;});
+    let delivered=false;
+    let configSignal: AbortSignal | null | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (input:RequestInfo|URL,init?:RequestInit)=>{
+      const response=await immediate(input,init);
+      // Simulate a response ignoring abort, to verify the UI's independent deadline.
+      if(String(input).endsWith('/api/config/summary')) {configSignal=init?.signal;await pending;delivered=true;}
+      return response;
+    }));
+    const key=approvalRouteId(SAME_ID,stampOf(ALPHA));
+    try {
+      render(createElement(MemoryRouter,{initialEntries:['/review/'+encodeURIComponent(key)]},createElement(Routes,null,
+        createElement(Route,{path:'/review/:id',element:createElement(ReviewPage,{})}),
+        createElement(Route,{path:'/workbench',element:createElement(Answered)}))));
+      await waitFor(()=>expect(calls.some(c=>c.url==='/api/config/summary' && addressedTo(c)===REF_A)).toBe(true));
+      expect(screen.getByTestId('review-loading')).toBeTruthy();
+      expect((await screen.findByTestId('review-card',{}, {timeout:4300})).getAttribute('data-review-id')).toBe(key);
+      expect(configSignal?.aborted).toBe(true);
+      await act(async()=>{release();await pending;});
+      expect(delivered).toBe(true);
+      expect(screen.queryByTestId('answered')).toBeNull();
+      expect(screen.getByTestId('review-card').getAttribute('data-review-id')).toBe(key);
+      expect(calls.filter(c=>c.url==='/api/config/summary').map(c=>[addressedTo(c),revisionOf(c)])).toEqual([[REF_A,ALPHA.bindingRevision]]);
+      expect(calls.filter(c=>c.method==='POST')).toHaveLength(0);
+    } finally {release();}
+  }, 8_000);
+
+  it('ignores a late enabled response after moving to another source', async () => {
+    const calls=installFetch(call=>{
+      if(call.url==='/api/config/summary') return {success:true,data:{version:1,source:'user_config',features:[
+        {id:'owner_brief_generation',category:'governance',enabled:addressedTo(call)===REF_A}
+      ],runtimeProfiles:[],defaultRuntime:'default',agents:[],ui:{diagnostics:{mode:'normal'}},warnings:[]}};
+      return script([
+        {of:ALPHA,approvals:approvals([approvalGroup('pa',SAME_ID,'alpha wording')])},
+        {of:BETA,approvals:approvals([approvalGroup('pb',SAME_ID,'beta wording')])},
+      ])(call);
+    });
+    const immediate = globalThis.fetch;
+    let release!:()=>void;
+    const gate = new Promise<void>(resolve=>{release=resolve;});
+    vi.stubGlobal('fetch', vi.fn(async (input:RequestInfo|URL,init?:RequestInit)=>{
+      const response=await immediate(input,init);
+      if(String(input).endsWith('/api/config/summary') && (init?.headers as Record<string,string>)[WORKSPACE_REF_HEADER]===REF_A) await gate;
+      return response;
+    }));
+    function Surface(){
+      const navigate=useNavigate();
+      return createElement('div',null,createElement('button',{onClick:()=>navigate('/review/'+encodeURIComponent(approvalRouteId(SAME_ID,stampOf(BETA))))},'Go beta'),
+        createElement(Routes,null,createElement(Route,{path:'/review/:id',element:createElement(ReviewPage,{})}),
+          createElement(Route,{path:'/workbench',element:createElement(Answered)})));
+    }
+    render(createElement(MemoryRouter,{initialEntries:['/review/'+encodeURIComponent(approvalRouteId(SAME_ID,stampOf(ALPHA)))]},createElement(Surface)));
+    await waitFor(()=>expect(calls.some(c=>c.url==='/api/config/summary' && addressedTo(c)===REF_A)).toBe(true));
+    await act(async()=>{fireEvent.click(screen.getByText('Go beta'));});
+    expect((await screen.findByTestId('review-card')).getAttribute('data-review-id')).toBe(approvalRouteId(SAME_ID,stampOf(BETA)));
+    await act(async()=>{release();await gate;});
+    expect(screen.queryByTestId('answered')).toBeNull();
+    expect(screen.getByTestId('review-card').getAttribute('data-review-id')).toBe(approvalRouteId(SAME_ID,stampOf(BETA)));
+  });
   it('approving the card of one workspace posts to that workspace — never to the one holding the same id', async () => {
     const calls = installFetch((call) => {
       // The card's own lock: one workspace's answer.

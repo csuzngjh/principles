@@ -1,7 +1,8 @@
 import { InitialShadowContinuation } from './InitialShadowContinuation.js';
 import { isFocusedExcerpt, OwnerBrief, TemplatedEvidence, useApprovalBrief } from './OwnerBrief.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { WorkspaceLink as Link } from "../../components/scope/workspace-link.js";
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalReview, fetchOwnerDecisionView, approveApproval, rejectApproval, editApproval, fetchAllActivations } from '../../api.js';
 import { approvalRouteId, isTodayReview } from '../review/review-items.js';

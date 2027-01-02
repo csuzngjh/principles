@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useWorkspaceStamp } from '../../utils/scope-read.js';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CircuitDiagram } from '../../components/onboarding/CircuitDiagram.js';
@@ -52,7 +53,8 @@ function parseDemoResponse(value: unknown): DemoResponse | null {
   }
   return { demo, simulated: v.simulated };
 }
-export function WelcomePage({ workspaceId }: WelcomePageProps) {
+export function WelcomePage({ workspaceId: singleWorkspaceId }: WelcomePageProps) {
+  const workspaceId = useWorkspaceStamp()?.workspaceRef ?? singleWorkspaceId;
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);

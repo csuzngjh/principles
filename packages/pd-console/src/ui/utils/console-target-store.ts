@@ -103,7 +103,7 @@ export function applyConsoleCatalog(catalog: ConsoleCatalog): void {
 }
 
 export function selectConsoleTarget(target: ConsoleTarget): void {
-  update({ target, choiceRequested: false, impliedTarget: null });
+  update({ target, hostKind: null, choiceRequested: false, impliedTarget: null });
 }
 
 export function clearConsoleTarget(): void {

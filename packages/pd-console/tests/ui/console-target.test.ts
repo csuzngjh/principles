@@ -28,7 +28,7 @@ import {
   readRequestedHostKind,
   readRequestedTargetRef,
   retainSelectedTarget,
-  scopeAddress,
+  scopeAddress, routeForScopeChange, withPageSource,
   scopeTargets,
   targetAddress,
   targetRequestHeaders,
@@ -162,7 +162,7 @@ describe('parseInstanceScope and readRequestedTargetRef', () => {
   it('builds the address of the all-hosts scope, narrowed to a host or not, and drops a stale target link from it', () => {
     expect(scopeAddress('/', '#/focus', null)).toBe('/#/focus');
     expect(scopeAddress('/index.html', '', 'codex')).toBe('/index.html?host=codex');
-    expect(scopeAddress('/?workspaceRef=ws_old&host=workbuddy', '#/pain', null)).toBe('/?host=workbuddy#/pain');
+    expect(scopeAddress('/?workspaceRef=ws_old&host=workbuddy', '#/pain', null)).toBe('/#/pain');
     expect(scopeAddress('/?workspaceRef=ws_old', '#/pain', 'codex')).toBe('/?host=codex#/pain');
   });
 
@@ -323,5 +323,22 @@ describe('retainSelectedTarget — the selection across catalog samples', () => 
     expect(retainSelectedTarget(target(REF_C), catalog())).toBeNull();
     expect(retainSelectedTarget(target(REF_B), catalog({ targets: [target(REF_A), target(REF_B, { readable: false })] }))).toBeNull();
     expect(retainSelectedTarget(null, catalog())).toBeNull();
+  });
+});
+
+describe("switching scope does not reinterpret a source-local ID", () => {
+  it.each([
+    ["/ingestion-status", "?workspaceRef=A", "/ingestion-status"],
+    ["/principles/same", "?workspaceRef=A&q=safety", "/principles?q=safety"],
+    ["/review/42", "?workspaceRef=A", "/focus"],
+    ["/examiner/studies/42/report", "", "/examiner"],
+    ["/activation", "?activationId=42&workspaceRef=A", "/activation"],
+    ["/workbench", "?view=full&review=approval%3A42", "/workbench"],
+    ["/settings", "?workspaceRef=A&tab=runtime", "/settings?tab=runtime"],
+    ["/principles/core", "?workspaceRef=A", "/principles/core"],
+  ])("%s %s → %s", (path, search, expected) => expect(routeForScopeChange(path, search)).toBe(expected));
+  it("replaces duplicate source keys, retaining the list search", () => {
+    expect(withPageSource("workspaceRef=A&q=x&workspaceRef=B", "C")).toBe("q=x&workspaceRef=C");
+    expect(withPageSource("workspaceRef=A&q=x", null)).toBe("q=x");
   });
 });

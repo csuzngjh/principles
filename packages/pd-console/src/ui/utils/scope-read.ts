@@ -101,7 +101,9 @@ export interface ScopedList<TItem> {
 export function scopeKey(scope: ReadScope): string {
   if (scope.kind === "single") return "single";
   if (scope.kind === "target") return `target|${scope.target.workspaceRef}|${scope.target.bindingRevision}`;
-  return `all|${scope.hostKind ?? ""}`;
+  const sources = scope.targets.map(({ workspaceRef, bindingRevision }) => [workspaceRef, bindingRevision] as const)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(["all", scope.hostKind, sources]);
 }
 
 /**

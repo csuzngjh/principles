@@ -7,6 +7,8 @@
  * the REAL hooks send. The two strict response parsers have their own tests
  * and are identity here; this file is about what the rail makes of answers.
  */
+import zh from '../../src/ui/i18n/zh-CN.json';
+import en from '../../src/ui/i18n/en.json';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
@@ -126,7 +128,16 @@ describe('the lines of one workspace', () => {
     expect(interactionLine(metric({ status: 'known', knownLowerBound: 5 }), translate)).toBe('pages.today.rail.interactionAtLeast|{"count":5}');
     expect(interactionLine(metric({ status: 'empty' }), translate)).toBe('pages.today.rail.interactionNone');
     expect(interactionLine(metric({ status: 'unavailable' }), translate)).toBe('pages.today.rail.unavailable');
-    expect(interactionLine(metric({ status: 'unavailable', reason: 'db_locked' }), translate)).toBe('pages.today.rail.unavailableReason|{"reason":"db_locked"}');
+    expect(interactionLine(metric({ status: 'unavailable', reason: 'db_locked' }), translate)).toBe('pages.today.rail.interactionsUnavailable');
+  });
+
+  it('explains missing schema in ordinary words in both locales', () => {
+    const reason='table_missing:governance_observations';
+    for (const dictionary of [zh,en]) {
+      const t = (key:string) => (key.split('.').reduce((value:unknown,part)=>value && typeof value==='object' ? (value as Record<string,unknown>)[part] : undefined,dictionary) as string);
+      expect(interactionLine(metric({reason}),t)).toBe(dictionary.pages.today.rail.interactionsUnavailable);
+      expect(interactionLine(metric({reason}),t)).not.toContain('table_missing');
+    }
   });
 
   it('rules in effect: the checks of the readable rules, the latest of them, and a note when other rules could not be read', () => {
@@ -212,6 +223,24 @@ describe('the rail in the all-hosts scope', () => {
     expect(chainCalls).toHaveLength(1);
     expect(chainCalls[0]?.headers[SCOPE_HEADER]).toBe('all');
     expect(addressedTo(chainCalls[0] as Call)).toBe('');
+  });
+
+  it('keeps missing schema out of the collapsed summary and preserves it in technical details', async () => {
+    const reason='table_missing:governance_observations';
+    installCatalog([ALPHA]);
+    installFetch(call=>{
+      if (call.url.startsWith('/api/ingestion/flow-status')) return {success:true,data:flowOf({codex:metric({reason})})};
+      if (call.url.startsWith('/api/evidence-chain')) return chain([evidence(ALPHA)],[]);
+      if (call.url.startsWith('/api/rule-policy/activity')) return {success:true,data:ruleActivity([])};
+      return undefined;
+    });
+    render(createElement(MemoryRouter,null,createElement(HostActivityRail)));
+    const technical=await screen.findByTestId('host-interaction-technical');
+    expect(technical.hasAttribute('open')).toBe(false);
+    expect(technical.textContent).toContain(reason);
+    const summary=screen.getByTestId('host-activity').querySelector('button');
+    expect(summary?.textContent).toContain('pages.today.rail.interactionsUnavailable');
+    expect(summary?.textContent).not.toContain(reason);
   });
 
   it('a workspace that did not answer the evidence chain says so with its reason on the lines that need it — its other lines are its own', async () => {

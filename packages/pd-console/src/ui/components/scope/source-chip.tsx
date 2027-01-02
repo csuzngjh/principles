@@ -26,7 +26,7 @@ export function SourceChip({ source, className }: { source: ItemSource | null; c
     <span
       data-testid="source-chip"
       title={source.workspaceName}
-      className={className ?? "inline-flex max-w-full items-center gap-1 rounded-[var(--radius-sm)] border border-line/70 bg-paper-2/60 px-1.5 py-0.5 text-[11px] leading-snug text-ink-3"}
+      className={`inline-flex max-w-full items-center gap-1 rounded-[var(--radius-sm)] border border-line/70 bg-paper-2/60 px-1.5 py-0.5 text-[11px] leading-snug text-ink-3 ${className ?? ""}`.trim()}
     >
       <span>{hosts.join(" / ")}</span>
       {ambiguous && <span className="truncate font-mono text-ink-4">{source.workspaceName}</span>}

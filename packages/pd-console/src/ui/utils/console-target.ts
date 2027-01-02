@@ -160,6 +160,7 @@ export function readRequestedHostKind(search: string): string | null {
 /** The address that opens one target: the query comes before the hash route, so HashRouter never sees it. */
 export function targetAddress(pathname: string, hash: string, workspaceRef: string): string {
   const url = new URL(`http://console.invalid${pathname}`);
+  url.searchParams.delete("host");
   url.searchParams.set("workspaceRef", workspaceRef);
   return `${url.pathname}${url.search}${hash}`;
 }
@@ -168,8 +169,34 @@ export function targetAddress(pathname: string, hash: string, workspaceRef: stri
 export function scopeAddress(pathname: string, hash: string, hostKind: string | null): string {
   const url = new URL(`http://console.invalid${pathname}`);
   url.searchParams.delete("workspaceRef");
+  url.searchParams.delete("host");
   if (hostKind !== null) url.searchParams.set("host", hostKind);
   return `${url.pathname}${url.search}${hash}`;
+}
+
+
+/** A detail is local to its source. On an explicit scope change keep the user's
+ * location and ordinary list filters, never carry a record ID, decision or deep-link
+ * state into another workspace. Opening a bookmark/history entry is NOT a switch. */
+export function routeForScopeChange(pathname: string, search: string): string {
+  let list = pathname;
+  if (/^\/principles\/(?!core\/?$)[^/]+\/?$/.test(list)) list = "/principles";
+  else if (list.startsWith("/examiner/studies/")) list = "/examiner";
+  else if (list.startsWith("/review/")) list = "/focus";
+  const params = new URLSearchParams(search);
+  for (const key of [...params.keys()]) {
+    if (!["tab", "status", "mode", "q", "sort", "disposition"].includes(key)) params.delete(key);
+  }
+  const filters = params.toString();
+  return list + (filters ? "?" + filters : "");
+}
+
+/** Replace (not append) a page-local source, or drop it when leaving a detail. */
+export function withPageSource(search: string | URLSearchParams, ref: string | null): string {
+  const params = new URLSearchParams(search);
+  params.delete("workspaceRef");
+  if (ref !== null) params.set("workspaceRef", ref);
+  return params.toString();
 }
 
 /** Whether a request path is one the server dispatches by target. The query never decides; the mount does. */

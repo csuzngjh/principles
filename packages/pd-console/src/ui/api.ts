@@ -540,8 +540,8 @@ async function markFeedbackReportSent(
 
 // ── Config / Control Center API (PRI-303, PRI-309) ───────────────────────────
 
-async function fetchConfigSummary(target?: TargetAddress | null): Promise<ApiResponse<ConfigSummaryData>> {
-  return request<ConfigSummaryData>('/api/config/summary', { target: target ?? undefined }, validateConfigSummary);
+async function fetchConfigSummary(target?: TargetAddress | null, signal?: AbortSignal): Promise<ApiResponse<ConfigSummaryData>> {
+  return request<ConfigSummaryData>('/api/config/summary', { target: target ?? undefined, ...(signal ? {signal} : {}) }, validateConfigSummary);
 }
 
 async function fetchConfigCatalog(): Promise<ApiResponse<ConfigCatalogData>> {

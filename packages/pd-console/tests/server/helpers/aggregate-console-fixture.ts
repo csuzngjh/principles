@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 /**
  * An aggregate Console instance for tests: real temp workspaces, the catalog
  * fed through its runtime seam (no `pd service status` is spawned), and the
@@ -20,7 +21,9 @@ import { WorkspaceService } from '../../../src/server/models/WorkspaceService.js
 import { getFeedbackMaintainerEmail, getFeedbackChannelConfig } from '../../../src/server/config/pd-config-store.js';
 import { createTargetCatalogManager, type ServedTarget, type TargetCatalogManager } from '../../../src/server/console-targets.js';
 import type { ServiceHostStatusRuntime } from '../../../src/server/routes/service-host.js';
-import { createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, createRuntimeStateHandle, getDefaultPdConfig } from '@principles/core/runtime';
+import { recordObservationOpportunity } from '@principles/core/runtime/forward-evidence';
+import { ensureGovernanceSchema } from '@principles/host-runtime';
 import { deriveInstallationId } from '@principles/install-layout';
 
 export const PD_HOME = 'D:\\pd-home-dispatch';
@@ -189,4 +192,19 @@ export function cleanupConsoleFixtures(): void {
   for (const dir of createdDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** A small genuine local trajectory DB in the disposable test workspaces (never production). */
+export function seedTestOpportunities(dir: string, host: 'codex' | 'openclaw' | 'workbuddy', count: number): void {
+  fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  const db = new Database(path.join(dir, '.state', 'trajectory.db'));
+  try {
+    // Use the product schema and writer: the CLI reads conversation checkpoints from this same database.
+    applyTrajectorySchemaBase(db);
+    ensureGovernanceSchema(db);
+    for (let i = 0; i < count; i++) recordObservationOpportunity(db, {
+      hostKind: host, sessionId: 's', turnId: 'fixture-turn', toolCallId: 'call-' + i,
+      toolName: 'fixture_read', preReceivedAt: '2027-01-01T01:00:00Z',
+    });
+  } finally { db.close(); }
 }

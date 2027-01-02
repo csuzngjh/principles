@@ -17,12 +17,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
+import { HashRouter } from 'react-router-dom';
+const gate = (child: ReactNode) => createElement(HashRouter, null, createElement(ConsoleTargetGate, null, child));
 import { ConsoleTargetGate } from '../../src/ui/components/layout/console-target-gate.js';
 import { WorkspaceIdentityBadge } from '../../src/ui/components/layout/workspace-identity-badge.js';
 import { request } from '../../src/ui/api-client.js';
+import * as consoleApi from '../../src/ui/api.js';
 import { BINDING_REVISION_HEADER, SCOPE_ALL, SCOPE_HEADER, scopeTargets, WORKSPACE_REF_HEADER, type ConsoleTarget } from '../../src/ui/utils/console-target.js';
-import { getConsoleTargetState, requestCatalogResample, requestTargetChoice, resetConsoleTargetState } from '../../src/ui/utils/console-target-store.js';
+import { setConsoleScopeMode, selectConsoleTarget, getConsoleTargetState, requestCatalogResample, requestTargetChoice, resetConsoleTargetState } from '../../src/ui/utils/console-target-store.js';
 
 const { tStub } = vi.hoisted(() => ({
   tStub: (key: string, options?: Record<string, unknown>): string =>
@@ -158,7 +161,7 @@ afterEach(() => {
 describe('ConsoleTargetGate — a single-workspace instance', () => {
   it('renders the app as it always did and never reads a catalog', async () => {
     const calls = installFetch({ health: () => healthOf('single') });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(calls.map((call) => call.url)).toEqual(['/api/health']);
     expect(getConsoleTargetState().scopeMode).toBe('single');
@@ -166,19 +169,19 @@ describe('ConsoleTargetGate — a single-workspace instance', () => {
 
   it('renders the app when the instance declares no scope — an older server is not blocked by the gate', async () => {
     installFetch({ health: () => ({ success: true, data: { authenticationMode: 'no_auth' } }) });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(getConsoleTargetState().scopeMode).toBe('unknown');
   });
 
   it('renders the app when health itself cannot be read — the app reports that, as before', async () => {
     installFetch({ health: () => ({ success: false }) });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
   });
 
   it('the sidebar badge shows the workspace path only — no host tabs, no target name, no switch', async () => {
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
 
     await waitFor(() => expect(screen.getByTestId('workspace-identity')).toBeTruthy());
     expect(screen.getByText('D:\\workspaces\\alpha')).toBeTruthy();
@@ -192,7 +195,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
   it('the sidebar badge leads with the name the Owner chose, keeps the path as the witness, and offers the switch and the way back', async () => {
     window.history.replaceState(null, '', `/?workspaceRef=${REF_A}`);
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
 
     await waitFor(() => expect(screen.getByTestId('target-name')).toBeTruthy());
     expect(screen.getByTestId('target-name').textContent).toBe('alpha');
@@ -200,13 +203,13 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
     expect(screen.getByTestId('target-hosts').textContent).toContain('components.consoleTarget.hostsLabel');
     expect(screen.getByTestId('target-switch')).toBeTruthy();
     expect(screen.getByTestId('target-back-all')).toBeTruthy();
-    expect(screen.queryByTestId('host-scope')).toBeNull();
+    expect(screen.getByTestId('scope-tab-codex')).toBeTruthy();
   });
 
   it('"back to all hosts" leaves the one-target view: no workspace is named any more, the link is dropped, reads ask for the scope', async () => {
     window.history.replaceState(null, '', `/?workspaceRef=${REF_A}#/pain`);
     const calls = installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
     await waitFor(() => expect(screen.getByTestId('target-back-all')).toBeTruthy());
 
     await act(async () => { fireEvent.click(screen.getByTestId('target-back-all')); });
@@ -223,7 +226,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
   it('a deep link to a readable target enters it, addresses requests to it, and keeps the link in the address bar', async () => {
     window.history.replaceState(null, '', `/?workspaceRef=${REF_B}#/pain`);
     const calls = installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(screen.queryByTestId('console-target-gate')).toBeNull();
     expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_B);
@@ -239,7 +242,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
   it('a deep link to a workspace that is no longer served is told, and never swapped for another', async () => {
     window.history.replaceState(null, '', `/?workspaceRef=${REF_GONE}`);
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await waitFor(() => expect(screen.getAllByTestId('console-target-option')).toHaveLength(2));
     expectChooser();
     expect(screen.getByTestId('target-deep-link-unknown')).toBeTruthy();
@@ -254,7 +257,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
   it('a dead target link can be answered with "all hosts" — which drops the dead link from the address bar', async () => {
     window.history.replaceState(null, '', `/?workspaceRef=${REF_GONE}#/focus`);
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await waitFor(() => expect(screen.getByTestId('console-scope-all')).toBeTruthy());
     await act(async () => { fireEvent.click(screen.getByTestId('console-scope-all')); });
     await expectApp();
@@ -267,7 +270,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
     window.history.replaceState(null, '', `/?workspaceRef=${REF_B}`);
     const unreadable = target(REF_B, { readable: false, writable: false, discoveryVerdict: 'conflicting', conflict: true, reason: 'workspace_containment_conflict:x', nextAction: 'Fix the binding.' });
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, unreadable])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await waitFor(() => expect(screen.getAllByTestId('console-target-option')).toHaveLength(2));
     expect(screen.getByTestId('target-deep-link-unreadable').textContent).toContain('components.consoleTarget.deepLinkUnreadable|bb');
     const [first, second] = screen.getAllByTestId('console-target-option') as HTMLButtonElement[];
@@ -279,7 +282,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
 
   it('“switch workspace” from inside the app returns to the choice — which offers all hosts — even though the address bar still names a readable target, and nothing is addressed meanwhile', async () => {
     const calls = installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     await act(async () => { requestTargetChoice(); });
     await waitFor(() => expect(screen.getAllByTestId('console-target-option')).toHaveLength(2));
@@ -299,7 +302,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
 
   it('with a single readable target, “switch workspace” still shows the choice instead of bouncing straight back in', async () => {
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, target(REF_B, { readable: false, reason: 'no_governance_state' })])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     await act(async () => { requestTargetChoice(); });
     await waitFor(() => expect(screen.getAllByTestId('console-target-option')).toHaveLength(2));
@@ -316,7 +319,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
       other: () => ({ success: false, error: 'target_stale', message: 'The binding of this target changed.', nextAction: 'Reload.' }),
     });
     window.history.replaceState(null, '', `/?workspaceRef=${REF_A}`);
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_A);
     // Something on the page wrote against a binding that moved.
@@ -335,7 +338,7 @@ describe('ConsoleTargetGate — an aggregate instance, the one-target view', () 
 describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () => {
   it('with no link the entry is the all-hosts scope: nothing is asked, no workspace is named, and a merged read asks for the scope', async () => {
     const calls = installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(screen.queryByTestId('console-target-gate')).toBeNull();
     expect(getConsoleTargetState().target).toBeNull();
@@ -355,7 +358,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
   it('a link that narrows the scope to a host lands narrowed; a host nothing is bound to reads every host', async () => {
     window.history.replaceState(null, '', '/?host=workbuddy#/focus');
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(getConsoleTargetState().hostKind).toBe('workbuddy');
     expect(window.location.search).toBe('?host=workbuddy');
@@ -363,7 +366,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
     cleanup();
     window.history.replaceState(null, '', '/?host=zcode');
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(getConsoleTargetState().hostKind).toBeNull();
     expect(window.location.search).toBe('');
@@ -372,7 +375,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
   it('the sidebar shows the host tabs and how many workspaces can be read — what cannot be read is named, never counted as connected', async () => {
     const unreadable = target(REF_C, { name: 'gamma', hostKinds: ['workbuddy'], readable: false, writable: false, discoveryVerdict: 'conflicting', conflict: true, reason: 'two bindings disagree' });
     const calls = installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA, unreadable])] });
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
     await waitFor(() => expect(screen.getByTestId('host-scope')).toBeTruthy());
     expect(screen.queryByTestId('workspace-identity')).toBeNull();
     expect(screen.queryByTestId('target-name')).toBeNull();
@@ -398,7 +401,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
 
   it('a host tab narrows the scope, keeps the choice in the address bar, and every merged read carries the host', async () => {
     const calls = installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
     await waitFor(() => expect(screen.getByTestId('scope-tab-workbuddy')).toBeTruthy());
 
     await act(async () => { fireEvent.click(screen.getByTestId('scope-tab-workbuddy')); });
@@ -420,19 +423,19 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
 
   it('a workspace on the sidebar opens its one-target view', async () => {
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])] });
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
     await waitFor(() => expect(screen.getByTestId(`scope-workspace-${REF_B}`)).toBeTruthy());
 
     await act(async () => { fireEvent.click(screen.getByTestId(`scope-workspace-${REF_B}`)); });
     await waitFor(() => expect(screen.getByTestId('target-name')).toBeTruthy());
     expect(screen.getByTestId('target-name').textContent).toBe('beta');
-    expect(screen.queryByTestId('host-scope')).toBeNull();
+    expect(screen.getByTestId('scope-tab-codex')).toBeTruthy();
     expect(window.location.search).toBe(`?workspaceRef=${REF_B}`);
   });
 
   it('with one readable workspace the entry is the same all-hosts scope — the Owner is not asked to pick the only thing there is', async () => {
     installFetch({ health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, target(REF_B, { readable: false, writable: false, reason: 'no_governance_state' })])] });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(screen.queryByTestId('console-target-option')).toBeNull();
     expect(getConsoleTargetState().target).toBeNull();
@@ -448,7 +451,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
         target(REF_B, { readable: false, writable: false, discoveryVerdict: 'unavailable', reason: 'directory_missing', nextAction: 'Reinstall PD in that workspace.' }),
       ])],
     });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await waitFor(() => expect(screen.getAllByTestId('console-target-option')).toHaveLength(2));
     expectChooser();
     expect(screen.getByTestId('target-none-readable')).toBeTruthy();
@@ -466,7 +469,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
       health: () => healthOf('aggregate'),
       catalog: [catalogData([], { status: 'pending' }), catalogData([ALPHA])],
     });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     expect(catalogReads(calls)).toHaveLength(2);
     expect(scopeTargets(getConsoleTargetState().catalog, null).map((entry) => entry.workspaceRef)).toEqual([REF_A]);
@@ -477,7 +480,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
       health: () => healthOf('aggregate'),
       catalog: [{ error: 'internal_error', message: 'pd service status failed' }, catalogData([ALPHA])],
     });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await waitFor(() => expect(screen.getByTestId('console-target-failed')).toBeTruthy());
     expect(screen.queryByText(APP)).toBeNull();
     expect(screen.getByTestId('console-target-failed').textContent).toContain('components.consoleTarget.failedTitle');
@@ -494,7 +497,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
         catalogData([ALPHA, BETA]),
       ],
     });
-    render(createElement(ConsoleTargetGate, null, badge));
+    render(gate(badge));
     await waitFor(() => expect(screen.getByTestId('host-scope-stale')).toBeTruthy());
     expect(screen.getByTestId('host-scope-stale').textContent).toContain('components.scope.staleNote');
     // The refresh asks for a new sample: a POST that answers after it.
@@ -508,7 +511,7 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
       health: () => healthOf('aggregate'),
       catalog: [catalogData([ALPHA, BETA]), catalogData([target(REF_A, { readable: false, writable: false, reason: 'directory_missing' })])],
     });
-    render(createElement(ConsoleTargetGate, null, app));
+    render(gate(app));
     await expectApp();
     // A re-sample (asked for by hand, or by a refused request) finds nothing readable any more.
     await act(async () => { requestCatalogResample(); });
@@ -517,4 +520,62 @@ describe('ConsoleTargetGate — an aggregate instance, the all-hosts scope', () 
     expect(screen.getByTestId('target-none-readable')).toBeTruthy();
     expect(screen.queryByTestId('console-scope-all')).toBeNull();
   });
+});
+
+
+it("restores a named route with Back instead of keeping the later host's reads", async () => {
+  window.history.replaceState(null, "", "/#/ingestion-status?workspaceRef=" + REF_A);
+  installFetch({health: () => healthOf("aggregate"), catalog: [catalogData([ALPHA, BETA])]});
+  render(gate(badge));
+  await waitFor(() => expect(screen.getByTestId("scope-tab-workbuddy")).toBeTruthy());
+  fireEvent.click(screen.getByTestId("scope-tab-workbuddy"));
+  await waitFor(() => expect(window.location.search + window.location.hash).toBe("?host=workbuddy#/ingestion-status"));
+  await act(async () => { window.history.back(); });
+  await waitFor(() => expect(getConsoleTargetState().hostKind).toBeNull());
+  expect(window.location.hash).toBe("#/ingestion-status?workspaceRef=" + REF_A);
+  await act(async () => { window.history.forward(); });
+  await waitFor(() => expect(getConsoleTargetState().hostKind).toBe("workbuddy"));
+  expect(window.location.hash).toBe("#/ingestion-status");
+});
+
+it('restores a chosen target on Forward after Back displayed an invalid bookmark', async () => {
+  const invalid = `/?workspaceRef=${REF_GONE}#/focus`;
+  window.history.replaceState(null, '', invalid);
+  installFetch({health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])]});
+  render(gate(app));
+  await screen.findByTestId('target-deep-link-unknown');
+  await act(async () => fireEvent.click(screen.getAllByTestId('console-target-option')[0]!));
+  await expectApp();
+  expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_A);
+
+  await act(async () => window.history.back());
+  await screen.findByTestId('target-deep-link-unknown');
+  expectChooser();
+  expect(window.location.search).toBe(`?workspaceRef=${REF_GONE}`);
+  await act(async () => window.history.forward());
+  await waitFor(() => expect(window.location.search).toBe(`?workspaceRef=${REF_A}`));
+  await expectApp();
+  expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_A);
+  expect(screen.queryByTestId('console-target-gate')).toBeNull();
+});
+
+it('never labels a new workspace with another directory, even if the new read fails', async () => {
+  const read = vi.spyOn(consoleApi, 'fetchConfigSummary');
+  try {
+    setConsoleScopeMode('aggregate');
+    selectConsoleTarget(ALPHA);
+    render(createElement(HashRouter, null, badge));
+    await screen.findByText('D:\\workspaces\\alpha');
+    const later = { ...ALPHA, bindingRevision: 'bind_new' };
+    read.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => { selectConsoleTarget(later); });
+    expect(read).toHaveBeenLastCalledWith(later);
+    expect(screen.queryByText('D:\\workspaces\\alpha')).toBeNull();
+    expect(screen.getByTestId('workspace-identity').textContent).toContain('components.consoleTarget.unreadable');
+    read.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => { selectConsoleTarget(BETA); });
+    expect(read).toHaveBeenLastCalledWith(BETA);
+    expect(screen.getByTestId('target-name').textContent).toBe(BETA.name);
+    expect(screen.queryByTestId('workspace-empty-hint')).toBeNull();
+  } finally { read.mockRestore(); }
 });

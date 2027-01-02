@@ -194,6 +194,19 @@ describe('the library across workspaces', () => {
     expect(screen.getByText('alpha principle')).toBeTruthy();
   });
 
+  it("opening another copy of the same ID replaces the old source, never appends a second ref", async () => {
+    installFetch(TWO_RECORDS);
+    // A bookmarked list may carry a stale page-local source left by the previous UI.
+    await act(async () => { mountLibrary('/principles?workspaceRef=' + REF_A); });
+    await screen.findByText('alpha principle');
+    await act(async () => { fireEvent.click(within(cardOf('alpha')).getByText('alpha principle')); });
+    expect((await screen.findByTestId('reader')).textContent).toBe(SAME_ID + '@alpha');
+    await act(async () => { fireEvent.click(within(cardOf('beta')).getByText('beta principle')); });
+    expect(screen.getByTestId('reader').textContent).toBe(SAME_ID + '@beta');
+    const search = screen.getByTestId('location').textContent?.split('?')[1];
+    expect(new URLSearchParams(search).getAll('workspaceRef')).toEqual([REF_B]);
+  });
+
   it('changing the filter while a reader is open still reads the whole scope — not the reader\'s workspace', async () => {
     const calls = installFetch(TWO_RECORDS);
     await act(async () => { mountLibrary(`/principles/${SAME_ID}?workspaceRef=${REF_B}`); });

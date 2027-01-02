@@ -1,7 +1,9 @@
+import { useWorkspaceStamp } from "../../utils/scope-read.js";
 import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../../../lib/utils.js";
+import { RequiresTarget } from "../../components/scope/requires-target.js";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
@@ -106,6 +108,28 @@ interface ConfirmState {
 // ── Main page component ──────────────────────────────────────────────────────
 
 type LoadingState = "loading" | "loaded" | "error";
+
+function SettingsHeader() {
+  const {t} = useTranslation();
+  return <>
+    <div className="font-mono text-[12px] tracking-[0.14em] text-ink-3 uppercase mb-3">
+      {t("pages.settings.eyebrow")}
+    </div>
+    <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
+      {t("pages.settings.title")}
+    </h1>
+    <p className="text-ink-3 text-[14px] max-w-[760px] leading-relaxed mb-7">
+      {t("pages.settings.subtitle")}
+    </p>
+  </>;
+}
+
+/** The choice is a Settings page too; do not mount or read settings until addressed. */
+export function SettingsTargetPage() {
+  return <RequiresTarget choiceLayout={content => <PageShell width="standard"><SettingsHeader />{content}</PageShell>}>
+    <SettingsPage />
+  </RequiresTarget>;
+}
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -404,11 +428,9 @@ export function SettingsPage() {
   }, [fullPipelineFlagEnabled, t]);
 
   // ── Onboarding reset handler ───────────────────────────────────────────
-  // Mirror App.tsx currentWorkspaceId derivation (App.tsx default="default",
-  // then workspaces[0].name after fetch). Using the same key ensures
-  // resetOnboardingState targets the same localStorage entry the onboarding
-  // wizard wrote — avoids a silent no-op reset (EP-09 test-reality gap).
-  const currentWorkspaceId = workspaces[0]?.name ?? "default";
+  // On an aggregate installation the wizard and reset share the addressed
+  // workspace identity, not the first named workspace in the registry.
+  const currentWorkspaceId = useWorkspaceStamp()?.workspaceRef ?? workspaces[0]?.name ?? "default";
 
   const handleResetOnboarding = useCallback(() => {
     const confirmed = window.confirm(
@@ -461,16 +483,7 @@ export function SettingsPage() {
   return (
     <PageShell width="standard">
       <div>
-      {/* Layer 1: Conclusion — eyebrow + title + subtitle */}
-      <div className="font-mono text-[12px] tracking-[0.14em] text-ink-3 uppercase mb-3">
-        {t("pages.settings.eyebrow")}
-      </div>
-      <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
-        {t("pages.settings.title")}
-      </h1>
-      <p className="text-ink-3 text-[14px] max-w-[760px] leading-relaxed mb-7">
-        {t("pages.settings.subtitle")}
-      </p>
+      <SettingsHeader />
 
       {/* Adaptive Activation: workspace state FIRST, before any other setting
           (the Owner needs to know whether this workspace can even append). */}

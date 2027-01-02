@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { RuleEvents } from './RuleEvents.js';
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { WorkspaceLink as Link, sourceDestination } from "../../components/scope/workspace-link.js";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { RequiresTarget } from "../../components/scope/requires-target.js";
 import { ActivationAcrossWorkspaces } from "./ActivationAcrossWorkspaces.js";
-import { useShellScope } from "../../utils/scope-read.js";
+import { useWorkspaceStamp, useShellScope } from "../../utils/scope-read.js";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
@@ -180,6 +181,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const navigateAfterRepair = useNavigate();
+  const workspace = useWorkspaceStamp();
   const [params] = useSearchParams();
   const targeted = params.get('activationId') === record.activationId;
   const [note, setNote] = useState('');
@@ -249,7 +251,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
     const result = await ruleCodeDecision(record.activationId, action, body); setBusy(false);
     if (result.success && action === 'recover-to-shadow' && result.data.shadowActivationId && result.data.sourceActivationId === record.activationId) {
       toast.success(t('pages.activation.policyEnforcement.repaired'));
-      navigateAfterRepair(`/activation?activationId=${encodeURIComponent(result.data.shadowActivationId)}`);
+      navigateAfterRepair(sourceDestination(`/activation?activationId=${encodeURIComponent(result.data.shadowActivationId)}`, workspace?.workspaceRef));
       onChanged();
       return;
     }
@@ -591,6 +593,7 @@ export function ActivationFactCard({
 }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const workspace = useWorkspaceStamp();
   const [showConfirm, setShowConfirm] = useState(false);
   const neverActivated = record.activatedAt === null;
   // Only a live activation can be "not running"; a deactivated one never was.
@@ -1023,7 +1026,7 @@ export function ActivationFactCard({
             if (record.principleId) {
               params.set("principleId", record.principleId);
             }
-            navigate(`/report-problem?${params.toString()}`);
+            navigate(sourceDestination(`/report-problem?${params.toString()}`, workspace?.workspaceRef));
           }}
         >
           {t("pages.reportProblem.entryFeedback")}

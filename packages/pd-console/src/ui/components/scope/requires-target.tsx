@@ -20,22 +20,24 @@
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, useLocation, useNavigate, Link } from "react-router-dom";
 import { useConsoleTargetState, readScopeOf, setImpliedTarget } from "../../utils/console-target-store.js";
 import { Badge } from "../ui/badge.js";
-import type { ConsoleTarget } from "../../utils/console-target.js";
+import { routeForScopeChange, withPageSource, type ConsoleTarget } from "../../utils/console-target.js";
 
 const same = (left: ConsoleTarget | null | undefined, right: ConsoleTarget | null): boolean =>
   left !== null && left !== undefined && right !== null
   && left.workspaceRef === right.workspaceRef && left.bindingRevision === right.bindingRevision;
 
-export function RequiresTarget({ children }: { children: React.ReactNode }) {
+export function RequiresTarget({ children, choiceLayout = (content) => content }: { children: React.ReactNode; choiceLayout?: (content: React.ReactNode) => React.ReactNode }) {
   const { t } = useTranslation();
   const state = useConsoleTargetState();
   // The scope the SHELL is in — without the workspace this page itself names
   // for it, which would otherwise read back as "one target" right here.
   const scope = React.useMemo(() => readScopeOf({ ...state, impliedTarget: null }), [state]);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
   const named = searchParams.get("workspaceRef");
   // The workspace this page last named to the store. The page itself mounts
   // only once that is the one being viewed.
@@ -62,16 +64,28 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
   }, [scope.kind, viewing?.workspaceRef, viewing?.bindingRevision, notedRef, notedRevision]);
   React.useEffect(() => () => setImpliedTarget(null), []);
 
-  if (scope.kind !== "all") return <>{children}</>;
+  const cleanRoute = routeForScopeChange(location.pathname, location.search);
+  const chooseSource = (ref: string | null): void => {
+    const url = new URL(cleanRoute, "http://console.invalid");
+    const query = withPageSource(url.search, ref);
+    void navigate(url.pathname + (query ? "?" + query : ""), { state: null });
+  };
+  // A forged, obsolete or ambiguous deep link must not read that ID from a
+  // different explicit workspace (including two copies of workspaceRef).
+  if (searchParams.getAll("workspaceRef").length > 1
+    || (scope.kind === "target" && named !== null && named !== scope.target.workspaceRef)) {
+    return <>{choiceLayout(<div role="status" className="space-y-2 text-body text-ink-3"><p>{t("components.scope.recordSourceMismatch")}</p><Link className="text-gov underline" to={cleanRoute}>{t("pages.principles.detail.backToList")}</Link></div>)}</>;
+  }
+  if (scope.kind !== "all") return <React.Fragment key={scope.kind === "target" ? scope.target.workspaceRef + ":" + scope.target.bindingRevision : "single"}>{children}</React.Fragment>;
   if (viewing === null) {
     if (scope.targets.length === 0) {
-      return (
+      return <>{choiceLayout(
         <p className="rounded-[var(--radius-sm)] border border-line bg-paper-2/60 px-3 py-2 text-body text-ink-3" role="status" data-testid="requires-target-none">
           {t("components.scope.noWorkspaceToView")}
         </p>
-      );
+      )}</>;
     }
-    return (
+    return <>{choiceLayout(
       <section className="max-w-xl rounded-[var(--radius-md)] border border-line bg-panel p-4" aria-labelledby="requires-target-title" data-testid="requires-target-choice">
         <h2 id="requires-target-title" className="text-[14px] font-medium text-ink">
           {t("components.scope.requiresTargetTitle")}
@@ -82,11 +96,7 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
             <li key={target.workspaceRef}>
               <button
                 type="button"
-                onClick={() => setSearchParams((previous) => {
-                  const next = new URLSearchParams(previous);
-                  next.set("workspaceRef", target.workspaceRef);
-                  return next;
-                }, { replace: true })}
+                onClick={() => chooseSource(target.workspaceRef)}
                 data-testid="requires-target-option"
                 className="flex w-full flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-line/70 bg-paper px-3 py-2 text-left hover:border-gov focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
               >
@@ -99,11 +109,11 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           ))}
         </ul>
       </section>
-    );
+    )}</>;
   }
   // One commit behind: the store names the workspace in this component's own
   // effect, and the page's first request must already find it there.
-  if (!same(addressed, viewing)) return null;
+  if (!same(addressed, viewing) || !same(state.impliedTarget, viewing)) return null;
   return (
     <>
       {/* Said out loud, always: this page is one workspace's — whatever it
@@ -117,14 +127,7 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           ))}
           <button
             type="button"
-            onClick={() => {
-              // The route's workspace goes with the choice, or it would be re-entered at once.
-              setSearchParams((previous) => {
-                const next = new URLSearchParams(previous);
-                next.delete("workspaceRef");
-                return next;
-              }, { replace: true });
-            }}
+            onClick={() => chooseSource(null)}
             data-testid="requires-target-another"
             className="text-gov underline underline-offset-2 hover:text-gov-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
           >
@@ -132,7 +135,7 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           </button>
         </div>
       )}
-      {children}
+      <React.Fragment key={viewing.workspaceRef + ":" + viewing.bindingRevision}>{children}</React.Fragment>
     </>
   );
 }
