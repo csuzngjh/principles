@@ -158,6 +158,14 @@ export type {
   WorkerLivenessSettlement,
   WorkerLivenessStage,
 } from './worker-liveness.js';
+export {
+  runWorkerStage2CorrectionStep,
+  runWorkerIdleTurnAuditStep,
+  runWorkerCorrectionObserverTail,
+  type RunWorkerStage2CorrectionStepInput,
+  type RunWorkerIdleTurnAuditStepInput,
+  type RunWorkerCorrectionObserverTailInput,
+} from './workspace-worker-steps.js';
 // PRI-624 Slice C: shared internalization consumer execution (OpenClaw
 // auto-consumer + Service-Host-spawned workspace workers call the same cycle).
 export * from './internalization-consumer-governance.js';
