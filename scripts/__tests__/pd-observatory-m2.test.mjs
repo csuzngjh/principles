@@ -5,7 +5,7 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { analyze, compare, computeDiff, digest, normalizeReport } from '../dev/observatory-checks.mjs';
+import { analyze, compare, computeDiff, digest, LIMITS, normalizeReport } from '../dev/observatory-checks.mjs';
 
 const worktreeRoot = fileURLToPath(new URL('../../', import.meta.url));
 function makeEnv() {
@@ -525,6 +525,9 @@ describe('AC-12 · symptom, attribution, native recovery and recurrence', () => 
       const before = await saveScan(e, [{ ...old, at: W.from }], W);
       expect(before.findings[0].reason).toBe('possible_archive_misclassification');
       const plan = put(e, planFor(before));
+      const [sealCode, sealResult] = cli(e, 'plan', '--seal', plan);
+      expect(sealCode).toBe(0);
+      expect(sealResult).toMatchObject({ sealed: true, plan });
       // true recovery
       const after = await saveScan(
         e,
@@ -887,6 +890,109 @@ describe('AC-17 · continuous external runs, restart, history and retention', ()
   });
 });
 
+// ── QC remediation · retention plan-first eviction and frozen-plan seal ──────
+describe('QC remediation · expired frozen baseline never deletes fresh evidence; seal blocks plan drift', () => {
+  it('refuses with retention_limit and deletes NOTHING when only an expired frozen baseline blocks (plan-first eviction)', async () => {
+    const e = makeEnv();
+    try {
+      const m = await loadCliModule(e);
+      const sc = scopeFile(e, { hosts: ['codex'], fixture: fixtureFile(e, { rows: [], checks: ['OBS-01'] }) });
+      const baseArgs = ['scan', '--scope', sc, '--from', W.from, '--until', W.until, '--save'];
+      for (let i = 0; i < 30; i++) await m.main(baseArgs);
+      // Freeze the oldest report via a pending plan, then age it past retention.
+      // QC reproduction of the old behaviour: the age condition stayed true for the
+      // protected baseline, the loop evicted every fresh unprotected report and THEN
+      // still refused — destroying valid evidence for nothing (red).
+      const remaining = fs
+        .readdirSync(e.saved)
+        .filter((n) => n.endsWith('.json'))
+        .map((n) => ({ name: n, mtime: fs.statSync(path.join(e.saved, n)).mtimeMs }))
+        .sort((a, b) => a.mtime - b.mtime);
+      const frozen = remaining[0].name;
+      put(e, { schema: 'pd.observatory.plan.v1', planRef: 'expired-baseline', beforeRef: frozen.slice(0, -5) }, 'expired-baseline.json');
+      const oldTime = new Date(Date.now() - 20 * 86400000);
+      fs.utimesSync(path.join(e.saved, frozen), oldTime, oldTime);
+      const beforeFiles = fs.readdirSync(e.saved).filter((n) => n.endsWith('.json')).sort();
+      expect(beforeFiles).toHaveLength(30);
+      await expect(m.main(baseArgs)).rejects.toThrow('retention_limit');
+      // green: nothing was deleted; every fresh report survives untouched
+      const afterFiles = fs.readdirSync(e.saved).filter((n) => n.endsWith('.json')).sort();
+      expect(afterFiles).toEqual(beforeFiles);
+    } finally {
+      fs.rmSync(e.isolated, { recursive: true, force: true });
+    }
+  });
+
+  it('still evicts stale UNPROTECTED reports below and above capacity (fresh protection unaffected)', async () => {
+    const e = makeEnv();
+    try {
+      const m = await loadCliModule(e);
+      const sc = scopeFile(e, { hosts: ['codex'], fixture: fixtureFile(e, { rows: [], checks: ['OBS-01'] }) });
+      const baseArgs = ['scan', '--scope', sc, '--from', W.from, '--until', W.until, '--save'];
+      const r1 = await m.main(baseArgs);
+      // a stale unprotected report is evicted even far below capacity
+      const staleName = 'stale-report.json';
+      fs.writeFileSync(path.join(e.saved, staleName), JSON.stringify({ ...r1, reportId: 'stale-report' }));
+      const staleTime = new Date(Date.now() - (LIMITS.maxSavedAgeDays + 1) * 86400000);
+      fs.utimesSync(path.join(e.saved, staleName), staleTime, staleTime);
+      const r2 = await m.main(baseArgs);
+      expect(fs.existsSync(path.join(e.saved, staleName))).toBe(false);
+      expect(r2.persistence.evicted).toContain(staleName);
+    } finally {
+      fs.rmSync(e.isolated, { recursive: true, force: true });
+    }
+  });
+
+  it('plan seal: missing seal, digest drift on a VALID modified plan, restore reopens acceptance', async () => {
+    const e = makeEnv();
+    try {
+      const sc = scopeFile(e, { hosts: ['codex'], fixture: fixtureFile(e, { rows: [{ session: 's', offset: 1, reason: 'missing', file: 'archived', at: W.from }], checks: ['OBS-01'] }) });
+      const [, r0] = cli(e, 'scan', '--scope', sc, '--from', W.from, '--until', W.until, '--save');
+      const plan = {
+        schema: 'pd.observatory.plan.v1',
+        planRef: 'seal-p1',
+        beforeRef: r0.reportId,
+        beforeDigest: digest(r0),
+        checkId: 'OBS-01',
+        revision: 1,
+        scopeRef: r0.checks[0].scopeRef,
+        targetRef: 'possible_archive_misclassification',
+        changeAxis: 'loadedVersion',
+        opportunity: 'archive_recovery',
+        success: 'archive_recognized_and_progress',
+        minNew: 1,
+        guardrails: ['coverage_not_lower', 'control_preserved', 'no_replay'],
+        requiredEvidence: [],
+        windowHours: 24,
+      };
+      const planName = put(e, plan, 'seal-plan.json');
+      // (a) no seal → refuse outright
+      const [c0, rSeal0] = cli(e, 'compare', '--before', r0.persistence.name, '--after', r0.persistence.name, '--plan', planName);
+      expect(c0).toBe(3);
+      expect(rSeal0).toMatchObject({ code: 'refused', reason: 'plan_seal_missing' });
+      // (b) seal → fixture compare works; a VALID modified plan drifts from the seal → refuse
+      const [cSeal, sealResult] = cli(e, 'plan', '--seal', planName);
+      expect(cSeal).toBe(0);
+      expect(sealResult).toMatchObject({ sealed: true, plan: planName });
+      // same-report compare is refused for its own reasons (identical windows), so
+      // assert on the seal mechanism, not the verdict: drift must be caught BEFORE compare.
+      const planPath = path.join(e.tmp, planName);
+      const originalBytes = fs.readFileSync(planPath, 'utf8');
+      fs.writeFileSync(planPath, JSON.stringify({ ...plan, minNew: 2 }));
+      const [c1, rDrift] = cli(e, 'compare', '--before', r0.persistence.name, '--after', r0.persistence.name, '--plan', planName);
+      expect(c1).toBe(3);
+      expect(rDrift).toMatchObject({ code: 'refused', reason: 'plan_digest_mismatch' });
+      // (c) restoring the exact original bytes reopens the acceptance path
+      fs.writeFileSync(planPath, originalBytes);
+      const [c2, rOk] = cli(e, 'compare', '--before', r0.persistence.name, '--after', r0.persistence.name, '--plan', planName);
+      expect(c2).not.toBe(3);
+      expect(rOk.reason).not.toBe('plan_digest_mismatch');
+    } finally {
+      fs.rmSync(e.isolated, { recursive: true, force: true });
+    }
+  });
+});
+
 // ── AC-18 native recovery guards ─────────────────────────────────────────────
 describe('AC-18 · compare refuses native recovery for tamper, replay, version mismatch, missing control and truncation', () => {
   const gateRow = (kind, call, at, extra = {}) => ({
@@ -1043,5 +1149,59 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
     // source kind change is incomparable
     const mixed = { ...base.after, sourceKind: 'fixture' };
     expect(compare(base.before, mixed, base.plan).verdict).toBe('incomparable');
+  });
+  it('QC remediation · evidence floor cannot be weakened by plan, source labels or partial coverage', () => {
+    const base = build({});
+    // (1) empty plan.requiredEvidence + no loading entry at all: every floor item missing
+    const noBinding = compare(
+      base.before,
+      { ...base.after, versions: { ...base.after.versions, loadedByHost: [] } },
+      { ...base.plan, requiredEvidence: [] },
+    );
+    expect(noBinding.verdict).toBe('insufficient_evidence');
+    expect(noBinding.nativeRecovery).toBe('unverified');
+    expect(noBinding.missingEvidence).toEqual(
+      expect.arrayContaining(['loaded_host_scope_binding', 'loaded_at']),
+    );
+    // (2) a loading entry whose scopeRef disagrees is not a binding
+    const wrongScope = compare(
+      base.before,
+      {
+        ...base.after,
+        versions: {
+          ...base.after.versions,
+          loadedByHost: [{ host: 'openclaw', scopeRef: 'sc-other', version: 'v2', loadedAt: W2.from, trust: 'native' }],
+        },
+      },
+      base.plan,
+    );
+    expect(wrongScope.verdict).toBe('insufficient_evidence');
+    expect(wrongScope.missingEvidence).toContain('loaded_host_scope_binding');
+    // (3) partial coverage can never carry a native recovery verdict: with BOTH
+    // sides partial the coverage guardrail passes, so the floor itself must fire
+    const partialize = (r) => ({ ...r, coverage: r.coverage.map((c) => ({ ...c, status: 'partial' })) });
+    const beforePartial = partialize(base.before);
+    const partialPlan = { ...base.plan, beforeDigest: digest(beforePartial) };
+    const partial = compare(beforePartial, partialize(base.after), partialPlan);
+    expect(partial.missingEvidence).toContain('complete_after_coverage');
+    // (4) a plan without targetVersion is refused the version binding
+    const noTarget = { ...base.plan };
+    delete noTarget.targetVersion;
+    const noTv = compare(base.before, base.after, noTarget);
+    expect(noTv.verdict).toBe('insufficient_evidence');
+    expect(noTv.missingEvidence).toContain('loaded_target_version_binding');
+    // (5) loadedAt after the new opportunities (stale binding) is refused
+    const lateLoad = compare(
+      base.before,
+      {
+        ...base.after,
+        versions: {
+          ...base.after.versions,
+          loadedByHost: [{ host: 'openclaw', scopeRef: 'sc-1', version: 'v2', loadedAt: '2027-01-01T23:00:00.000Z', trust: 'native' }],
+        },
+      },
+      base.plan,
+    );
+    expect(lateLoad.missingEvidence).toContain('opportunity_before_loaded_at');
   });
 });

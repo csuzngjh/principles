@@ -289,6 +289,8 @@ describe('AC-16 / AC-18 · OBS-07 plan comparison with control object', () => {
         windowHours: 24,
       };
       const planName = put(e, plan);
+      const [sealCode] = cli(e, 'plan', '--seal', planName);
+      expect(sealCode).toBe(0);
       // true recovery
       const after = [];
       for (let i = 0; i < 2; i++) {
@@ -327,6 +329,8 @@ describe('AC-16 / AC-18 · OBS-07 plan comparison with control object', () => {
       // minNew=2 with only one new opportunity
       const plan2 = { ...plan, beforeDigest: digest(r0), minNew: 2 };
       const planName2 = put(e, plan2, 'plan-min2.json');
+      const [sealCode2] = cli(e, 'plan', '--seal', planName2);
+      expect(sealCode2).toBe(0);
       const oneB = [
         fulfilled('mandatory-A', 0, W2.from, { tag: 'a0' }),
         fulfilled('mandatory-A', 1, W2.from, { tag: 'a1' }),

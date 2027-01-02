@@ -90,7 +90,13 @@ function freezePlan(tag, beforeSaved, overrides = {}) {
     ...overrides,
   };
   const planName = put(plan, `m5-plan-${tag}.json`);
-  return { plan, planName, planDigest: digest(plan) };
+  // Freeze the digest sidecar exactly as an external task would; compare later
+  // refuses any plan whose content drifted from this independently saved seal.
+  const seal = run(['plan', '--seal', planName]);
+  if (seal.status !== 0 || seal.json?.sealed !== true) {
+    throw new Error(`plan seal failed: ${JSON.stringify(seal.json)} ${seal.stderr}`);
+  }
+  return { plan, planName, planDigest: digest(plan), sealDigest: seal.json.digest };
 }
 
 function compare(beforeName, afterName, frozen) {
@@ -251,10 +257,22 @@ try {
   expect('recurrence symptom', rcCmp.result?.symptom, 'observed_again');
   expect('recurrence native', rcCmp.result?.nativeRecovery, 'unverified');
 
-  // 10) A tampered plan (extra field) is refused with the closed error object.
+  // 10) Plan tamper-proofing against the independently saved seal:
+  //     (a) a plan without any seal sidecar is refused outright;
+  //     (b) a VALID modified plan whose digest drifted from the seal is refused
+  //         (this is the bypass the seal exists to close);
+  //     (c) restoring the exact original bytes reopens the acceptance.
   const tamperedName = put({ ...frozen.plan, approved: true }, 'm5-plan-tampered.json');
   const tampered = run(['compare', '--before', before.savedName, '--after', afterFix.savedName, '--plan', tamperedName]);
-  expect('tampered plan refused', { status: tampered.status, reason: tampered.json?.reason }, { status: 3, reason: 'invalid_evidence' });
+  expect('unsealed plan refused', { status: tampered.status, reason: tampered.json?.reason }, { status: 3, reason: 'plan_seal_missing' });
+  const planPath = path.join(inputRoot, frozen.planName);
+  const originalBytes = fs.readFileSync(planPath, 'utf8');
+  fs.writeFileSync(planPath, JSON.stringify({ ...frozen.plan, minNew: 2 }, null, 2));
+  const drifted = run(['compare', '--before', before.savedName, '--after', afterFix.savedName, '--plan', frozen.planName]);
+  expect('digest-drifted plan refused', { status: drifted.status, reason: drifted.json?.reason }, { status: 3, reason: 'plan_digest_mismatch' });
+  fs.writeFileSync(planPath, originalBytes);
+  const restored = run(['compare', '--before', before.savedName, '--after', afterFix.savedName, '--plan', frozen.planName]);
+  expect('restored plan passes again', { status: restored.status, verdict: restored.json?.verdict }, { status: 0, verdict: 'offline_pass' });
 
   const ok = checks.every((c) => c.ok);
   console.log(
@@ -275,6 +293,9 @@ try {
           replayed: { verdict: rpCmp.result?.verdict, missingEvidence: rpCmp.result?.missingEvidence },
           recurrence: { verdict: rcCmp.result?.verdict, symptom: rcCmp.result?.symptom },
           tampered: { status: tampered.status, reason: tampered.json?.reason },
+          digestDrift: { status: drifted.status, reason: drifted.json?.reason },
+          restored: { status: restored.status, verdict: restored.json?.verdict },
+          planSeal: { sealed: true, digest: frozen.sealDigest },
         },
         checks,
         ok,

@@ -62,6 +62,20 @@
 
 **独立性限制（如实记录）**：操作者即 Observatory 实施者，熟悉检查语义，其"盲"依靠纪律保证（未读封存答案、未改工具，经裁判重跑核对证实）；出题者与裁判为同一会话内不同上下文的独立代理，非外部第三方。本结果证明协议机制可执行、反例可拦截、操作纪律可核验，不替代未来由外部质控方执行的更高独立性盲测。
 
+## QC 整改后的证据更新（2027-01-02 第二轮 · PR #3437 Request Changes → 已整改待复审）
+
+> 六项整改的完整说明见[实施报告 §10](./PD-OBSERVATORY-IMPLEMENTATION-REPORT.md#10-qc-整改2027-01-02-第二轮--pr-3437-request-changes--已整改待复审)。整改后全量 62 用例通过；以下只列**状态发生变化的 AC**，未列出的 AC 证据不变。五态用语：已实现 / 已接通 / 离线验证通过 / 实际宿主恢复（未发生）/ 行为改善（未发生）。
+
+| AC | 整改相关变化 | 状态 |
+|---|---|---|
+| AC-01/10 | 真实投影保存语义翻转：有效投影授权下 `--save` 保存真实报告（persistence.saved、sourceKind=real、落盘核验），过期投影仍拒绝（入口 `invalid_evidence`、中途撤回 `authorization_changed`）；裸 CLI（无投影参数）依旧拒绝 | 已接通（进程内受信调用者路径，离线验证通过） |
+| AC-12 | M5 模拟升级：plan `--seal` 封存语义（无封存 exit 3 `plan_seal_missing`；合法修改后 digest 漂移 exit 3 `plan_digest_mismatch`；恢复原文重新通过） | 已实现 + 离线验证通过 |
+| AC-17 | 保留策略改为 plan-first：先算可行淘汰方案再删除；过期冻结基线阻塞时拒绝且**一个文件都不删**（红转绿回归：30 份报告逐一对比未变）；无保护超龄仍正常淘汰 | 已实现 + 离线验证通过 |
+| AC-18 | 证据下限不可削弱：每检查内置 `EVIDENCE_FLOOR` 与计划声明取并集；宿主+scopeRef 双匹配、`targetVersion` 必填、after 覆盖须 complete、新机会 ≥ loadedAt；5 组绕过反例全部 `insufficient_evidence`/`nativeRecovery=unverified` | 已实现 + 离线验证通过；`recovered_in_scope` 未发生（无真实绑定） |
+| AC-09/19 | `runManagedSnapshot` 消费者复核：当前仅自身测试（无生产接线，属"已建成待接通"，非死代码）；接通随受权调用者由 Owner 决策 | 已实现 + 离线验证通过；生产消费未接线 |
+| AC-14/20 | 端到端故障执行链路 `observatory-e2e-fault.mjs`：观测输入由实际执行产生（真实定位器副本 + 真实磁盘场景 + 独立枚举 + 真实字节增长），无静态 JSON 期望；三阶段红→绿→persists 12/12；独立质控自选隐藏变体（禁用嵌套子树遍历）同链路 18/18 断言通过，判定 pass（`D:\pd-probe-observatory-blind\e2e-qc\verdict.json`） | 已接通 + 离线验证通过（含独立隐藏变体验收） |
+| 全部 | 真实宿主恢复与行为改善：仍未发生，不由任何离线绿灯代表 | 实际宿主恢复＝未发生；行为改善＝未发生 |
+
 ## 未执行 / 等待条件（诚实缺口）
 
 - **M5 真实效果**：没有受权维护调用者绑定真实工作区/宿主/用途/有效期，也没有已加载目标版本的后续真实机会；因此“真实恢复/行为改善”未执行。已执行**离线模拟**（`node scripts/dev/observatory-m5-offline.mjs`，隔离临时副本驱动真实 CLI；`ok=true`、`label=m5_offline_simulation`、`realRecoveryExecuted=false`）：主比较 `offline_pass`/`nativeRecovery=unverified`，停采 `incomparable`，无新输入/缺对照/重放 `insufficient_evidence`，复发 `persists`，篡改计划退出 3，计划写满 `requiredEvidence` 仍不得 `recovered_in_scope`。它只证明离线比较链与反例，不得替代真实恢复。启动条件见手册 §12：受信调用者提供带 `versions.loadedByHost(trust=native)` 与独立回执的脱敏投影，且新机会晚于 `loadedAt`。

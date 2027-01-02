@@ -4,17 +4,72 @@
   "title": "PD Observatory in-memory redacted projection v1 (trusted maintenance caller only)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "host", "from", "until", "expiresAt", "unlinkedGateEvents"],
+  "required": [
+    "schema",
+    "host",
+    "from",
+    "until",
+    "expiresAt",
+    "unlinkedGateEvents"
+  ],
   "properties": {
-    "schema": { "const": "pd.observatory.projection.v1" },
-    "host": { "enum": ["openclaw", "codex", "workbuddy"] },
-    "from": { "type": "string", "format": "date-time" },
-    "until": { "type": "string", "format": "date-time" },
-    "expiresAt": { "type": "integer", "minimum": 0 },
-    "rows": { "type": "array", "maxItems": 50000, "items": { "type": "object" } },
-    "rowsByCheck": { "type": "object" },
-    "checkId": { "enum": ["OBS-01", "OBS-02", "OBS-03", "OBS-04", "OBS-05", "OBS-06", "OBS-07"] },
-    "unlinkedGateEvents": { "type": "integer", "minimum": 0 },
-    "versions": { "type": "object" }
+    "schema": {
+      "const": "pd.observatory.projection.v1"
+    },
+    "host": {
+      "enum": [
+        "openclaw",
+        "codex",
+        "workbuddy"
+      ]
+    },
+    "from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "object"
+      }
+    },
+    "rowsByCheck": {
+      "type": "object"
+    },
+    "checkId": {
+      "enum": [
+        "OBS-01",
+        "OBS-02",
+        "OBS-03",
+        "OBS-04",
+        "OBS-05",
+        "OBS-06",
+        "OBS-07"
+      ]
+    },
+    "unlinkedGateEvents": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "versions": {
+      "type": "object"
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "Trusted caller attestation that rows cover the full declared window for the declared checks."
+    },
+    "independent": {
+      "type": "boolean",
+      "description": "Trusted caller attestation that rows are backed by evidence independent of PD records."
+    }
   }
 }

@@ -3763,7 +3763,18 @@ export function compare(before, after, plan) {
   }
 
   const isFixture = before.sourceKind === 'fixture';
-  const requiredEvidence = plan.requiredEvidence ?? [];
+  // Un-weakenable evidence floor for native recovery: plan.requiredEvidence may
+  // ADD requirements but can never subtract these. A plan declaring fewer (or no)
+  // requirements must not open a path to recovered_in_scope without a loaded
+  // version binding, native-trust receipts, fresh eligible input and a control.
+  const EVIDENCE_FLOOR = {
+    'OBS-01': ['loaded_at', 'native_receipt', 'eligible_input', 'progress_sample', 'control_observation'],
+    'OBS-02': ['loaded_at', 'native_receipt', 'eligible_input', 'invalid_reject_control', 'control_observation'],
+  };
+  const DEFAULT_FLOOR = ['loaded_at', 'native_receipt', 'eligible_input', 'control_observation'];
+  const requiredEvidence = [
+    ...new Set([...(EVIDENCE_FLOOR[plan.checkId] ?? DEFAULT_FLOOR), ...(plan.requiredEvidence ?? [])]),
+  ];
   const guardrails = [];
   const addGuardrail = (name, ok, actual, expected, missing = false) => {
     const entry = { name, status: ok ? 'pass' : missing ? 'missing_evidence' : 'fail', actual, expected };
@@ -4039,18 +4050,25 @@ export function compare(before, after, plan) {
     });
   }
 
-  // Real-mode binding & required evidence
+  // Real-mode binding & required evidence. The floor below is not plan-configurable:
+  // every entry must be present for recovered_in_scope, regardless of what the
+  // plan, source labels or partial coverage claim.
   if (!isFixture) {
     const loadedEntries = (after.versions?.loadedByHost ?? []).filter((e) => isObject(e));
     const hostName = after.scope?.hosts?.[0];
-    const hostEntry = loadedEntries.find((e) => e.host === hostName || e.scopeRef === plan.scopeRef);
+    // Host, scope AND instance must agree on one entry; a host-only or
+    // scope-only match is not a binding.
+    const hostEntry = loadedEntries.find((e) => e.host === hostName && e.scopeRef === plan.scopeRef);
     const realMissing = [];
+    if (!hostEntry) realMissing.push('loaded_host_scope_binding');
+    if (plan.targetVersion === undefined) realMissing.push('loaded_target_version_binding');
+    if (!(after.coverage ?? []).some((c) => isObject(c) && c.status === 'complete')) realMissing.push('complete_after_coverage');
     if (requiredEvidence.includes('loaded_at')) {
       if (!hostEntry || !isAt(hostEntry.loadedAt) || !isId(hostEntry.version)) realMissing.push('loaded_at');
       else if (newTarget.some((s) => s.at < hostEntry.loadedAt)) realMissing.push('opportunity_before_loaded_at');
     }
-    if (plan.targetVersion !== undefined) {
-      if (!hostEntry || hostEntry.version !== plan.targetVersion) realMissing.push('loaded_target_version_mismatch');
+    if (hostEntry && plan.targetVersion !== undefined && hostEntry.version !== plan.targetVersion) {
+      realMissing.push('loaded_target_version_mismatch');
     }
     if (requiredEvidence.includes('native_receipt')) {
       const success = newTarget.filter((s) => s.success);

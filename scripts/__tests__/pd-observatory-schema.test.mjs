@@ -133,7 +133,7 @@ describe('v1 strict schemas and examples', () => {
         repoSha: { value: null, basis: 'b' },
         installedVersion: { value: null, basis: 'b' },
         installedSourceSha: { value: null, basis: 'b' },
-        loadedByHost: [{ host: 'openclaw', version: loaded, loadedAt: window.from, trust: 'native' }],
+        loadedByHost: [{ host: 'openclaw', scopeRef: 'sc', version: loaded, loadedAt: window.from, trust: 'native' }],
         bindingEpoch: { value: null, basis: 'b' },
         configRef: { value: null, basis: 'b' },
         ruleSetVersion: { value: null, basis: 'b' },

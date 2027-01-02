@@ -13,10 +13,12 @@
 | M1 最小闭环 | 已补强 | 同步手册/入口为 `main(argv, projection)`；OBS-01/04 精确身份、四反例、策略去重、独立文件枚举、冻结计划/防重放/篡改白名单/覆盖下降/真实比较边界全部有测试 |
 | M2 持续维护 | 已完成可执行部分 | 新增 OBS-02/05/06；`--prior`（≤3、非重叠、可比）、跨进程连续运行/重启、滚动保留（30 份/14 天）、冻结基线与待验证计划保护、容量拒绝、托管 WAL 快照模块（清理失败/崩溃/超时/残留） |
 | M3 未知问题 | 已完成可执行部分 | 新增 OBS-03/07；通用差异 `diff`（对象并集、消失/产出归零/新异常处置/缺失率上升/未分类）、固定总量下局部失效、选择器自述一致但选错、独立契约/反事实/正常对照/前提复审 |
-| M4 代理实修 | 交付工具、手册、冻结版本、AC 证据与隔离复演 | 两个未披露生产变体与正式盲测由独立质控方执行；实施者的隔离修复复演（真实定位器、无 Git、隐藏反例、红转绿）作为工程证据，**不宣称盲测通过** |
+| M4 代理实修 | 交付工具、手册、冻结版本、AC 证据与隔离复演；正式盲测已执行并通过 | 盲测已于 2027-01-02 由独立质控三方执行（出题封存 → 盲操作复跑 → 揭盲判定）：19/19 案通过、红线零命中、两个未披露生产变体诊断与补丁与封存答案一致；独立性限制（操作者=实施者、质控为同会话独立上下文代理）如实记录，外部第三方质控仍开放 |
 | M5 真实效果 | 离线模拟已执行；真实恢复停在等待受权真实机会 | 比较协议已分列症状/修复归因/原生恢复/行为。`scripts/dev/observatory-m5-offline.mjs` 以真实 CLI（隔离副本 + `.tmp`/`artifacts` 协议）复跑 213 条归档警告基线 → 冻结计划 → 修复后新归档+独立进度对照 → `offline_pass`，并逐项验证停采/无新输入/缺对照/重放/复发/篡改计划与“强制要求真实证据仍不得升级为 `recovered_in_scope`”。这只是离线合成；真实恢复仍必须绑定 `versions.loadedByHost(trust=native)`、`loadedAt` 后的新同类机会与独立回执，未用离线绿灯替代 |
 
-机械验收：6 个测试文件、58 个用例全部通过（含此前 10 个 M1 用例意图与真实 `forward-evidence` 写入路径核对）。
+机械验收：6 个测试文件、62 个用例全部通过（含此前 10 个 M1 用例意图与真实 `forward-evidence` 写入路径核对；整改新增 4 个回归用例见 §10）。
+
+整改（2027-01-02 第二轮，PR #3437 独立质控评审结论 Request Changes）全部落实，见 §10。
 
 ## 2. 对现有 M0/M1 实现的审计与修复
 
@@ -78,10 +80,10 @@
 ```text
 npm run test:scripts:core -- pd-observatory.test.mjs pd-observatory-m2.test.mjs pd-observatory-m3.test.mjs pd-observatory-snapshot.test.mjs pd-observatory-schema.test.mjs pd-observatory-repair.test.mjs
 Test Files  6 passed (6)
-Tests       58 passed (58)
+Tests       62 passed (62)
 ```
 
-分文件：core 22、m2 16、m3 10、snapshot 5、schema 3、repair 2。所有 CLI 用例经真实 Node 参数解析/扫描/保存/比较入口与单对象 stdout 解析；无测试通过放宽断言或改阈值获得。core 含一次真实 `@principles/core/runtime/forward-evidence` 写入路径核对（内存库，不触生产数据）。
+分文件：core 22、m2 20（含整改回归 4）、m3 10、snapshot 5、schema 3、repair 2。所有 CLI 用例经真实 Node 参数解析/扫描/保存/比较入口与单对象 stdout 解析；无测试通过放宽断言或改阈值获得。core 含一次真实 `@principles/core/runtime/forward-evidence` 写入路径核对（内存库，不触生产数据）。
 
 ## 7. 复杂度变化与预算
 
@@ -92,7 +94,7 @@ Tests       58 passed (58)
 ## 8. 剩余风险与未完成项（诚实清单）
 
 1. **M5 真实恢复/行为改善未执行**：没有受权维护调用者与已加载目标版本后的新事实机会；`recovered_in_scope` 只在构造的 `real` 报告绑定测试中验证，未对真实现场宣称恢复。已执行**离线模拟**（`node scripts/dev/observatory-m5-offline.mjs`，见 §5）：它只证明离线比较链与各反例成立，输出恒定 `offline_pass / nativeRecovery=unverified`，不得引作真实恢复。等待条件见手册 §12。
-2. **正式盲测未执行**：两个未披露生产变体、独立代理隔离实修与干净副本复跑由独立质控方完成；实施者的 AC-14 复演为非盲测，仅证明工具能承载真实红转绿循环。
+2. **正式盲测已执行（2027-01-02）**：按手册 §11 三方协议完成，总体 PASS（19/19 案、红线零命中、变体诊断与补丁与封存答案一致），判定归档 `docs/specs/observatory-blind-test/verdict.json`；独立性限制如实记录（操作者=实施者、质控为同会话独立上下文代理）。**外部第三方质控的更高独立性盲测仍开放**。整改项 5 的端到端故障执行链路已由独立质控用其自选隐藏变体验收通过（见 §10）。
 3. **B/C 真实读取关闭**：`runManagedSnapshot` 只在合成 WAL 库验证；真实授权执行器、安装清单/调度器/宿主原生读取未接入（避免在无授权情况下打开生产库或读原生原文）。
 4. **AC-13 限制**：单 JSON 解析是同步的，无法在进程内抢占“卡住”读取（以 8 MiB/120s 边界与子进程超时缓解并在文档标注）；只读目录以“输出路径阻断 + 无产物”代理验证，未在 Windows 权限语义下直接验证。
 5. **AC-09/19 磁盘不足与真实偏斜**：以注入 `staging_error`/假时钟 stage 验证 3 次重试与偏斜重取；真实 ENOSPC 与真实跨库 5 秒偏斜未制造。
@@ -136,3 +138,57 @@ node scripts/dev/observatory-m5-offline.mjs
 ```
 
 关键文件定位：入口 `scripts/dev/pd-observatory.mjs`；检查引擎 `scripts/dev/observatory-checks.mjs`；快照 `scripts/dev/observatory-snapshot.mjs`；schema `scripts/dev/observatory-schemas/`；示例 `docs/specs/observatory-fixtures/`；逐项证据 `docs/specs/PD-OBSERVATORY-AC-EVIDENCE.md`；手册 `docs/process/PD-OBSERVATORY-AGENT-HANDBOOK.md`。
+
+## 10. QC 整改（2027-01-02 第二轮 · PR #3437 Request Changes → 已整改待复审）
+
+六项整改全部在同一工作树、同一 PR 分支完成；未另开实现、未删检查、未改阈值、未降低隐私/证据门槛。状态用语严格区分五级：**已实现**（代码存在）／**已接通**（真实链路可跑）／**离线验证通过**（隔离合成/隔离副本验证）／**实际宿主恢复**（真实宿主内加载后新机会验证，未发生）／**行为改善**（PD-Lab D 级，未发生）。
+
+### 10.1 保留策略淘汰错误（QC 已复现 → 修复 + 红转绿回归）
+
+- **根因**：旧 `retentionAndPublish` 的 `overLimit()` 年龄条件只要存在任何超龄报告（包括受保护的冻结基线）就为真，循环把全部新鲜未保护报告逐个删光后仍抛 `retention_limit`——销毁有效证据却得到同样的拒绝。
+- **修复**：改为 **plan-first 淘汰**——先计算完整 victim 集（超龄未保护 + 为满足容量预算的最旧未保护），验证淘汰后状态同时满足数量与年龄两限，**全部可行才执行删除**；存在过期冻结基线（永不可删）时立即拒绝（`retention_limit`，`nextAction=request_owner_decision_on_expired_frozen_baseline`，detail 列出阻塞报告名），一个文件都不删；候选不足时同样拒绝且不删任何文件。
+- **回归**：`pd-observatory-m2.test.mjs` 新增 2 用例——过期冻结基线 + 满容量 → 拒绝且 30 份报告逐一对比未变（红转绿，红色行为由 QC 复现记录）；无保护超龄报告仍正常淘汰且容量保护不受影响。
+
+### 10.2 真实恢复可信边界（compare 证据下限不可削弱）
+
+- **根因**：真实模式全部绑定守卫被 `plan.requiredEvidence.includes(...)` 门控，计划声明为空（schema 允许 `[]`、引擎允许 undefined）时守卫全部旁路；宿主条目按 host OR scopeRef 宽松匹配；`plan.targetVersion` 缺失时版本核对整段跳过；`versionsOf` 还会把调用方提供的 `scopeRef` 丢弃，使作用域核对形同虚设。
+- **修复**：每项检查内置**不可削弱证据下限**（`EVIDENCE_FLOOR`：OBS-01 = loaded_at/native_receipt/eligible_input/progress_sample/control_observation；OBS-02 另含 invalid_reject_control；其余 = loaded_at/native_receipt/eligible_input/control_observation），与计划声明取并集——计划只能加码不能减配。真实模式额外强制：宿主条目必须 **host 且 scopeRef 同时匹配**（否则 `loaded_host_scope_binding`）、`plan.targetVersion` 必填（否则 `loaded_target_version_binding`）、after 覆盖必须 complete（否则 `complete_after_coverage`）、新机会全部 ≥ loadedAt、版本与计划一致。`versionsOf` 透传 `scopeRef/instance`。
+- **回归**：AC-18 新增 5 组负向断言（空 requiredEvidence + 无加载条目 / scopeRef 不符 / 双侧 partial 覆盖 / 计划删 targetVersion / loadedAt 晚于新机会），全部 `insufficient_evidence` 且 `nativeRecovery=unverified`。**状态：已实现 + 离线验证通过**；未发生任何 `recovered_in_scope`（无真实加载绑定）。
+
+### 10.3 真实观测输入与持续比较链路（调查结论：技术缺口 + 授权缺口分开列）
+
+- **已接通（本轮打通）**：受信调用者经 `main(argv, projection)`（进程内）以合法投影扫描并 `--save` 真实报告（AC-10 用例翻转验证：有效授权可保存、过期拒绝）；`loadProjection` 的 complete/independent 改为投影声明驱动（此前硬编码 partial，导致真实报告永远不可保存/比较）；裸 CLI compare 对**已保存**真实报告放开（授权门槛保持在保存时刻：投影过期绑定 + 封存计划 + compare 内证据下限三重闸）。
+- **既有可复用能力（调查结果，优先连接不新造）**：① `observatory-snapshot.mjs` 的受管只读快照（临时根 + 短生命周期子进程 + 清理显式化）已建成并 5 用例验证，是真实工作区数据库的安全读取边界；② pd-console 已有对 `state.db`/`trajectory` 的只读读取层（`merged-read.ts`、各 ConsoleModel、`CodexGovernanceHealthModel`），行提取器应挂接到它而不是新开通道；③ `pd.observatory.projection.v1` + `versionsOf` 已支持 trusted-caller 投影的 `loadedByHost`（含 trust/scopeRef/instance）。
+- **技术缺口（实现未存在）**：① 从快照/console 读取层到各检查 `rowsByCheck` 的确定性行提取器未实现（OBS-01 的"定位器执行 + auditFiles 独立枚举"模式已在 E2E harness 示范）；② `loadedByHost(trust=native)` 的生产者不存在——需要宿主侧真实加载事件与独立宿主回执接入；③ `complete/independent` 声明在生产中必须绑定真实读取证据，不能是调用者口头声明（E2E harness 中为演示性声明，compare 的证据下限保证它单独不产生原生恢复）。
+- **授权缺口（非技术，等 Owner）**：无受权维护调用者——绑定工作区/宿主/用途/代次/失效时间与复核入口的授权须由 console/Owner 签发，不可自签；真实工作区数据库在本分支全程未读取。**状态：扫描/保存/比较链路已接通（离线验证通过）；实际宿主恢复未发生。**
+
+### 10.4 冻结计划防篡改（独立摘要核对）
+
+- **根因**：`planDigest` 只在比较结果里回显，从未与最初冻结摘要核对；一个**语法有效**的被改计划（如放宽 `minNew`、减少 guardrails）会以新 digest 顺利进入验收。
+- **修复**：新增 `plan --seal <name>` 子命令——外部任务冻结计划时把 `digest(plan)` 写入独立 sidecar（`<plan>.sha256`，与计划文件分离）；CLI compare 无条件要求 sidecar 存在（缺 → exit 3 `plan_seal_missing`）且 `digest(plan)` 与封存值一致（漂移 → exit 3 `plan_digest_mismatch`）；恢复原始字节后重新可比较，证明封存绑定的是内容而非文件身份。
+- **回归**：m2 新增封存三段负向用例；M5 离线模拟新增 (a) 无封存拒绝 (b) 合法修改后 digest 漂移拒绝 (c) 恢复原文重新通过。**状态：已实现 + 离线验证通过。**
+
+### 10.5 端到端未知故障盲测（执行产生观测输入）
+
+- 交付 `scripts/dev/observatory-e2e-fault.mjs`：观测输入由**实际执行故障代码**产生——真实生产定位器复制为隔离副本、经 Node 真实模块加载器对真实磁盘场景执行、独立枚举 `auditFiles` 直读磁盘、进度对照来自定位器自身 stat 的真实字节增长（probe runner 真实 append 32 字节）。无任何"事先构造的静态 JSON 期望"。
+- 全链：执行故障副本 → 采集 → 受信投影 `scan --save`（真实报告）→ `plan --seal` 封存 → 应用补丁 → **重新执行** → 重新采集 → `compare`（真实报告 + 封存计划）→ 故障复引（全新场景）→ 重新执行采集 → `persists`。12/12 断言：基线 2×P1 → 修复后 0 发现 → 复发 `persists/observed_again`；修复相 `insufficient_evidence` 且 `missingEvidence` 含 `loaded_host_scope_binding` 等 4 项——报告随实际行为改变，且证据下限把无绑定链路拦在原生恢复之下。
+- **独立质控验收（pass）**：质控确认链路无作弊捷径（两点如实记录：行内 `reason:'missing'` 是既有事件记录而非本次执行产物；complete/independent 为受信调用者声明、由证据下限兜底）；质控自选隐藏变体（禁用嵌套子树遍历 → 嵌套归档误报 missing）以同一链路跑通三阶段，18/18 断言通过；判定文件 `D:\pd-probe-observatory-blind\e2e-qc\verdict.json`。**状态：链路已接通 + 离线验证通过（含独立隐藏变体验收）；实际宿主恢复/行为改善未发生。**
+
+### 10.6 过度设计与能力复用复核
+
+- `auditFiles`（独立文件枚举）：消费者 = `pd-observatory-repair.test.mjs`、E2E harness、及作为未来行提取器的指定实现；生产扫描路径的独立枚举事实目前由投影提供——消费接线属 §10.3 技术缺口①，**保留**（删掉会掏空 OBS-01 独立挑战能力）。
+- `runManagedSnapshot`/`snapshotPair`：**当前唯一消费者是其自身测试**（AC-09/19 证据），无生产接线；属"已建成待接通"，非死代码——删除会抹掉已验证验收且 §10.3 明确它是真实读取边界的既定路径。已在文档标注"无生产消费者"，接通与否随受权调用者一并由 Owner 决策。
+- 本轮整改**未新增**通用平台、授权账本、后台服务、常驻进程或运行时依赖：封存是文件 sidecar，证据下限是引擎内常量，attestation 是投影可选字段。检查引擎净增约 40 行（下限表 + 绑定核对），无新抽象层。
+
+### 10.7 整改后复现指令（增量）
+
+```powershell
+# 保留策略红转绿 + 封存负向 + 证据下限（m2 内 4 个新用例）
+npm run test:scripts:core -- pd-observatory-m2.test.mjs
+# 全量 62 用例
+npm run test:scripts:core -- pd-observatory.test.mjs pd-observatory-m2.test.mjs pd-observatory-m3.test.mjs pd-observatory-snapshot.test.mjs pd-observatory-schema.test.mjs pd-observatory-repair.test.mjs
+# M5 离线模拟（含 plan --seal 封存语义：无封存拒绝 / digest 漂移拒绝 / 恢复通过）
+node scripts/dev/observatory-m5-offline.mjs
+# 端到端故障执行链路（执行产生观测输入；含独立质控隐藏变体验收记录）
+node scripts/dev/observatory-e2e-fault.mjs
+```

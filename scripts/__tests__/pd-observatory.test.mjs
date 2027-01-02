@@ -727,8 +727,16 @@ describe('AC-10 · authorization, scope boundaries and hostile input', () => {
       },
     };
     await expect(isoCli.main(args, revoking)).rejects.toThrow('authorization_changed');
-    await expect(isoCli.main([...args, '--save'], { ...base, expiresAt: Date.now() + 60000 })).rejects.toThrow(
-      'maintenance_authorization_required',
+    // A trusted caller with a valid projection may save real reports (remediation:
+    // the continuous-comparison chain); expiry is still enforced at output time.
+    const savedReport = await isoCli.main([...args, '--save'], { ...base, expiresAt: Date.now() + 60000 });
+    expect(savedReport.persistence.saved).toBe(true);
+    expect(savedReport.sourceKind).toBe('real');
+    expect(fs.existsSync(path.join(saved, savedReport.persistence.name))).toBe(true);
+    // expired projection + save still refuses at projection load (invalid_evidence);
+    // only mid-run revocation yields authorization_changed
+    await expect(isoCli.main([...args, '--save'], { ...base, expiresAt: Date.now() - 1 })).rejects.toThrow(
+      'invalid_evidence',
     );
     // not even a self-issued callback/grant object is accepted
     await expect(isoCli.main(args, () => ({ active: true }))).rejects.toThrow('maintenance_authorization_required');

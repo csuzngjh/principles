@@ -195,6 +195,8 @@ node scripts/dev/pd-observatory.mjs compare --before a.json --after b.json --pla
 ```powershell
 # 第一次（无 prior）
 node scripts/dev/pd-observatory.mjs scan --scope scope.json --window 24h --save --json
+# 冻结验收计划并保存独立摘要（外部任务职责；compare 前必须完成）
+node scripts/dev/pd-observatory.mjs plan --seal plan.json
 # 之后（显式传入已成功保存的可比窗口；最多 3 份，按窗口排序、互不重叠）
 node scripts/dev/pd-observatory.mjs scan --scope scope.json --window 24h --prior <上一次报告名>.json --save --json
 ```
@@ -204,6 +206,7 @@ node scripts/dev/pd-observatory.mjs scan --scope scope.json --window 24h --prior
 - 重启：每次调用独立进程，只依赖文件（报告、计划、fixture/投影）；更换窗口不得重叠；丢失历史报告或传错 prior 会显式失败（`invalid_evidence / invalid_options / overlapping_windows`），不会静默当作首次运行。
 - 建议触发：每日一次、升级加载后一次、首个适用事件后一次；24h 无机会报 `waiting_observation` 待下一周期复核；7 天无样本转 `insufficient_exposure` 并停止高频追查（工具本身不创建定时任务）。
 - 每日采样不能推断中间每个 Worker 周期；疑似停滞由已有执行器在后续真实周期后短时复采，最多 3 次，只累计观察到的不同 run 且能证明负责同一目标的周期；无法证明归属时只报工作区进展缺口或 `cycle_evidence_missing`。
+- 保留淘汰为 plan-first：先计算可行淘汰方案（超龄未保护 + 容量预算），全部可行才删除；存在过期冻结基线时直接拒绝且不删除任何文件（`retention_limit`，`nextAction=request_owner_decision_on_expired_frozen_baseline`）。
 - 健康检查外部调用者还应验证“报告是否按时到达、退出码、窗口”；缺失报告一律视为观测中断（`observation_interruption` 或外部告警）。
 
 ## 11. 盲测与独立质控（M4）
@@ -233,6 +236,12 @@ node scripts/dev/pd-observatory.mjs scan --scope scope.json --window 24h --prior
 
 ```powershell
 node scripts/dev/observatory-m5-offline.mjs
+```
+
+端到端故障执行链路（观测输入由实际执行故障代码产生，非静态 JSON；整改项 5，已由独立质控隐藏变体验收）：
+
+```powershell
+node scripts/dev/observatory-e2e-fault.mjs
 ```
 
 - 在隔离临时副本用真实 CLI 跑“历史 213 条归档警告基线 → 冻结计划 → 修复后新归档 + 独立进度对照 → compare”，输出 `label=m5_offline_simulation`、`realRecoveryExecuted=false`、`ok`。

@@ -33,7 +33,12 @@ const mb = 1024 * 1024;
 const NAME = /^[a-zA-Z0-9_-]{1,90}\.json$/;
 
 function safe(p) {
-  check(typeof p === 'string' && path.resolve(p) === fs.realpathSync.native(p), 'unsafe_path');
+  // Windows paths are case-insensitive and mkdtemp-style temp roots can surface
+  // 8.3/short-name or casing variance between resolve() and realpath(); compare
+  // case-insensitively there so a same-directory spelling variance is not
+  // misread as an escape. The realpath check itself is never skipped.
+  const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  check(typeof p === 'string' && norm(path.resolve(p)) === norm(fs.realpathSync.native(p)), 'unsafe_path');
   const st = fs.lstatSync(p);
   check(!st.isSymbolicLink() && (st.isDirectory() || (st.isFile() && st.nlink === 1)), 'unsafe_path');
   return st;
@@ -117,6 +122,8 @@ const KNOWN_REASONS = new Set([
   'invalid_options',
   'invalid_evidence',
   'invalid_plan',
+  'plan_seal_missing',
+  'plan_digest_mismatch',
   'invalid_report',
   'overlapping_windows',
   'binding_unverified',
@@ -199,6 +206,8 @@ function versionsOf(sourceKind, supplied) {
         version: e.version,
         loadedAt: new Date(e.loadedAt).toISOString(),
         trust: ['native', 'inventory'].includes(e.trust) ? e.trust : 'inventory',
+        ...(typeof e.scopeRef === 'string' && /^[\w.:@+-]{1,300}$/.test(e.scopeRef) ? { scopeRef: e.scopeRef } : {}),
+        ...(typeof e.instance === 'string' && /^[\w.:@+-]{1,120}$/.test(e.instance) ? { instance: e.instance } : {}),
         ...(typeof e.evidenceRef === 'string' && /^[\w.:@+-]{1,120}$/.test(e.evidenceRef) ? { evidenceRef: e.evidenceRef } : {}),
       }));
   }
@@ -226,6 +235,24 @@ function windowOf(v, now) {
 function atomicPublish(dir, name, body) {
   check(NAME.test(name), 'invalid_name');
   const tmp = path.join(dir, `${name.slice(0, -5)}.${randomUUID()}.part`);
+  fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
+  try {
+    fs.linkSync(tmp, path.join(dir, name));
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* surfaced by caller through directory verification */
+    }
+  }
+}
+
+// Seal sidecars use their own extension; NAME only matches .json so the retention
+// and protection scans ignore them.
+const SEAL_NAME = /^[a-zA-Z0-9_-]{1,90}\.sha256$/;
+function atomicWriteSeal(dir, name, body) {
+  check(SEAL_NAME.test(name), 'invalid_name');
+  const tmp = path.join(dir, `${name.slice(0, -7)}.${randomUUID()}.part`);
   fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
   try {
     fs.linkSync(tmp, path.join(dir, name));
@@ -278,29 +305,48 @@ function retentionAndPublish(report, protectedIds, nowMs) {
     'unsafe_output',
   );
   const maxAgeMs = LIMITS.maxSavedAgeDays * 86400000;
-  let names = fs
+  const entries = fs
     .readdirSync(saved)
     .filter((n) => n.endsWith('.json'))
     .map((n) => {
       const st = safe(path.join(saved, n));
       return { name: n, mtimeMs: st.mtimeMs, id: n.slice(0, -5) };
-    })
-    .sort((a, b) => a.mtimeMs - b.mtimeMs);
-  const evicted = [];
-  const overLimit = () => names.length >= LIMITS.maxSavedReports || names.slice().sort((a, b) => a.mtimeMs - b.mtimeMs).some((n) => nowMs - n.mtimeMs > maxAgeMs);
-  while (overLimit()) {
-    const idx = names.findIndex((n) => !protectedIds.has(n.id));
-    if (idx === -1) {
-      const err = new Error('retention_limit');
-      err.nextAction = 'request_authorized_cleanup_of_unfrozen_reports';
-      throw err;
+    });
+  // Plan-first eviction: compute the full victim set and verify the post-eviction
+  // state satisfies BOTH limits (count and age) BEFORE deleting anything. When no
+  // plan can satisfy the limits — e.g. an expired FROZEN baseline that can never
+  // be removed — nothing is deleted: fresh evidence must never be sacrificed to
+  // end in the same refusal anyway.
+  const blockedByExpiredFrozen = entries.filter((n) => protectedIds.has(n.id) && nowMs - n.mtimeMs > maxAgeMs);
+  if (blockedByExpiredFrozen.length > 0) {
+    const err = new Error('retention_limit');
+    err.nextAction = 'request_owner_decision_on_expired_frozen_baseline';
+    err.detail = { expiredFrozenBaselines: blockedByExpiredFrozen.map((n) => n.name), deleted: [] };
+    throw err;
+  }
+  const victims = new Set(
+    entries.filter((n) => !protectedIds.has(n.id) && nowMs - n.mtimeMs > maxAgeMs).map((n) => n.id),
+  );
+  let survivors = entries.length - victims.size + 1; // + the report being published
+  for (const n of [...entries].sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+    if (survivors <= LIMITS.maxSavedReports) break;
+    if (!protectedIds.has(n.id) && !victims.has(n.id)) {
+      victims.add(n.id);
+      survivors -= 1;
     }
-    const victim = names[idx];
-    check(NAME.test(victim.name), 'unsafe_path');
-    fs.unlinkSync(path.join(saved, victim.name));
-    evicted.push(victim.name);
-    names = names.filter((n) => n !== victim);
-    if (evicted.length > 200) throw new Error('retention_limit');
+  }
+  if (survivors > LIMITS.maxSavedReports) {
+    const err = new Error('retention_limit');
+    err.nextAction = 'request_authorized_cleanup_of_unfrozen_reports';
+    err.detail = { protected: [...protectedIds].length, deletable: 0, deleted: [] };
+    throw err;
+  }
+  const evicted = [];
+  for (const n of [...entries].sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+    if (!victims.has(n.id)) continue;
+    check(NAME.test(n.name), 'unsafe_path');
+    fs.unlinkSync(path.join(saved, n.name));
+    evicted.push(n.name);
   }
   const body0 = JSON.stringify(report);
   check(Buffer.byteLength(body0) <= LIMITS.maxReportBytes, 'output_limit');
@@ -357,14 +403,17 @@ function coverageEntries(sourceKind, hosts, checks, window, rowsByHost, rawBytes
       ref: `c-${host}`,
       source: sourceKind === 'fixture' ? 'fixture' : 'projection',
       host,
-      status: sourceKind === 'fixture' ? (complete ? 'complete' : 'partial') : 'partial',
+      status: complete ? 'complete' : 'partial',
       from: window.from,
       to: window.until,
       readBytes: rawBytes,
       rows: rowsByHost[host] ?? 0,
       knownTotal: rowsByHost[host] ?? 0,
-      truncated: sourceKind === 'fixture' ? (complete ? 0 : null) : null,
-      reason: sourceKind === 'fixture' ? 'synthetic_input' : 'independent_evidence_unverified',
+      truncated: complete ? 0 : null,
+      // A real 'complete' status is the trusted caller's attestation recorded in
+      // the report; it never upgrades on its own and compare() still requires
+      // the un-weakenable evidence floor for any native recovery verdict.
+      reason: sourceKind === 'fixture' ? 'synthetic_input' : complete ? 'trusted_projection_attestation' : 'independent_evidence_unverified',
       checkRefs: checks.filter((c) => c.host === host || hosts.length === 1).map((c) => c.checkId),
     });
   }
@@ -483,14 +532,14 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
       ref: coverageRefByHost[host],
       source: sourceKind === 'fixture' ? 'fixture' : 'projection',
       host,
-      status: sourceKind === 'fixture' ? (source.complete ? 'complete' : 'partial') : 'partial',
+      status: source.complete ? 'complete' : 'partial',
       from: window.from,
       to: window.until,
       readBytes: source.rawBytes,
       rows: source.rowCountByHost?.[host] ?? 0,
       knownTotal: source.rowCountByHost?.[host] ?? 0,
-      truncated: sourceKind === 'fixture' ? (source.complete ? 0 : null) : null,
-      reason: sourceKind === 'fixture' ? 'synthetic_input' : 'independent_evidence_unverified',
+      truncated: source.complete ? 0 : null,
+      reason: sourceKind === 'fixture' ? 'synthetic_input' : source.complete ? 'trusted_projection_attestation' : 'independent_evidence_unverified',
       checkRefs: results.filter((r) => r.host === host).map((r) => r.check.checkId),
     });
   }
@@ -763,8 +812,10 @@ function loadProjection(scope, window, projection, selectedChecks) {
   }
   return {
     sourceKind: 'real',
-    complete: false,
-    independent: false,
+    // Completeness/independence are the trusted caller's attestation; the bare
+    // CLI never supplies a projection, so its real path stays unreachable.
+    complete: projection.complete === true,
+    independent: projection.independent === true,
     rowsByCheck,
     context: {},
     versions: versionsOf('real', projection.versions),
@@ -778,7 +829,7 @@ export async function main(argv, projection) {
   const startedAt = Date.now();
   const nowMs = Date.now();
   const [op, ...rest] = argv;
-  const strings = ['scope', 'from', 'until', 'window', 'checks', 'before', 'after', 'plan'];
+  const strings = ['scope', 'from', 'until', 'window', 'checks', 'before', 'after', 'plan', 'seal'];
   const { values: v, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -791,6 +842,20 @@ export async function main(argv, projection) {
     },
   });
   check(!positionals.length, 'invalid_options');
+  if (op === 'plan') {
+    check(
+      Object.keys(v).every((k) => ['seal', 'json'].includes(k)) && typeof v.seal === 'string',
+      'invalid_options',
+    );
+    const plan = named(inputRoot, v.seal, 'invalid_name');
+    check(plan && typeof plan === 'object' && !Array.isArray(plan) && plan.schema === 'pd.observatory.plan.v1', 'invalid_plan');
+    const digestHex = digest(plan);
+    // Seal sidecar: the external task freezes the plan digest independently of the
+    // plan file itself; compare later refuses any plan whose digest drifted.
+    const sealPath = path.join(inputRoot, v.seal.slice(0, -5) + '.sha256');
+    atomicWriteSeal(inputRoot, path.basename(sealPath), digestHex + '\n');
+    return { sealed: true, plan: v.seal, digest: digestHex };
+  }
   if (op === 'compare') {
     check(
       Object.keys(v).every((k) => ['before', 'after', 'plan', 'json', 'blind'].includes(k)),
@@ -799,10 +864,18 @@ export async function main(argv, projection) {
     const before = named(saved, v.before, 'invalid_name');
     const after = named(saved, v.after, 'invalid_name');
     check(v.before === before.reportId + '.json' && v.after === after.reportId + '.json', 'invalid_evidence');
-    // The bare CLI never re-opens real/projection evidence as an authorization
-    // to compare: real comparison needs a trusted maintenance caller.
-    check(before.sourceKind === 'fixture' && after.sourceKind === 'fixture', 'maintenance_authorization_required');
     const plan = named(inputRoot, v.plan, 'invalid_name');
+    // Tamper seal: the plan must match the digest the external task froze
+    // independently. A modified plan can never re-enter an existing acceptance.
+    const sealPath = path.join(inputRoot, v.plan.slice(0, -5) + '.sha256');
+    check(fs.existsSync(sealPath), 'plan_seal_missing');
+    const seal = fs.readFileSync(sealPath, 'utf8').trim();
+    check(seal === digest(plan), 'plan_digest_mismatch');
+    // Fixture comparison is the engineering rehearsal path. Real comparison is
+    // allowed on already-saved trusted-caller reports: the authorization gate
+    // sits at save time (projection expiry binding), the sealed plan binds the
+    // acceptance, and compare() itself enforces the un-weakenable evidence floor
+    // before any native recovery verdict.
     const result = compare(before, after, plan);
     return result;
   }
@@ -835,8 +908,10 @@ export async function main(argv, projection) {
       source = loadFixture(scope, window, selected);
     }
   } else {
-    check(!v.save, 'maintenance_authorization_required');
     check(scope.sources.length === 1 && scope.sources[0] === 'projection', 'maintenance_authorization_required');
+    // Bare CLI (no projection argument) cannot synthesize real evidence; only a
+    // trusted maintenance caller may drive this path in-process.
+    check(projection !== undefined, 'maintenance_authorization_required');
     if (!selected.length) selected = [HOST_DEFAULT_CHECK(scope.hosts[0])];
     source = loadProjection(scope, window, projection, selected);
   }
@@ -869,7 +944,10 @@ export async function main(argv, projection) {
     );
   }
   if (v.save) {
-    check(report.sourceKind === 'fixture', 'maintenance_authorization_required');
+    check(
+      report.sourceKind === 'fixture' || (projection !== undefined && report.sourceKind === 'real'),
+      'maintenance_authorization_required',
+    );
     const protectedIds = protectedReportIds(priors);
     retentionAndPublish(report, protectedIds, nowMs);
   }
@@ -895,7 +973,7 @@ export function classifyError(err) {
           ? 'request_authorized_cleanup_of_unfrozen_reports'
           : 'check_local_scope_and_coverage';
   const code = internal ? (reason === 'cleanup_failed' ? 'cleanup_failed' : 'internal_error') : 'refused';
-  return { result: { code, reason, nextAction }, exitCode: internal ? 4 : 3 };
+  return { result: { code, reason, nextAction, ...(err && err.detail && typeof err.detail === 'object' ? { detail: err.detail } : {}) }, exitCode: internal ? 4 : 3 };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -905,7 +983,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const json = JSON.stringify(result);
     check(Buffer.byteLength(json) <= LIMITS.maxReportBytes, 'output_limit');
     const isCompare = result.schema === 'pd.observatory.comparison.v1';
-    console.log(argv.includes('--json') ? json : buildMarkdown(result));
+    const isSeal = result && result.sealed === true;
+    console.log(argv.includes('--json') || isSeal ? json : buildMarkdown(result));
     process.exitCode = isCompare ? exitForCompare(result) : exitForScan(result);
   } catch (err) {
     const classified = classifyError(err);
