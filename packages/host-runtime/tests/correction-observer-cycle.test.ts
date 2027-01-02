@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, PDRuntimeError, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   CorrectionCueLearner,
@@ -13,7 +13,7 @@ import {
   loadCorrectionKeywordStore,
   saveCorrectionKeywordStore,
   resolveObserverConfig,
-  runCorrectionObserverOptimizationCycle,
+  runCorrectionObserverOptimizationCycle, runWorkerCorrectionObserverTail,
   updateSignalHealth,
   _resetCorrectionCueCache,
   _resetCorrectionCueLearnerInstance,
@@ -506,8 +506,8 @@ describe('shared correction observation cycle', () => {
     const onCycleError = vi.fn();
     await runCorrectionObserverOptimizationCycle({ ...ctx, logger: { warn }, onCycleError });
     expect(respond).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledExactlyOnceWith('[PD:CorrectionObserver] Correction observer cycle failed: model_dispatch_failed');
-    expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: model_dispatch_failed');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[PD:CorrectionObserver] Correction observer cycle failed: model_output_invalid');
+    expect(onCycleError).toHaveBeenCalledExactlyOnceWith('Correction observer cycle failed: model_output_invalid');
     expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
     expect(readSignalHealth(ctx.stateDir)?.observerInputDigests).toBeUndefined();
   });
@@ -610,6 +610,56 @@ describe('worker-only correction observer controls', () => {
     expect(readSignalHealth(ctx.stateDir)).toBeNull();
   });
 
+  it.each(['openclaw','codex','workbuddy'] as const)('accepts a 12-second healthy result on the actual %s shared worker path', async (hostKind) => {
+    const ctx=workspace();
+    if (hostKind==='openclaw') {seedOpenClawMiss(ctx);seedHeldout(ctx);}
+    else governedFixture(ctx,hostKind);
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockImplementation(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,12_000));
+      return noChanges;
+    });
+    vi.useFakeTimers();
+    try {
+      const active=hostKind==='openclaw'?runCorrectionObserverOptimizationCycle(ctx):
+        runWorkerCorrectionObserverTail({workspaceDir:ctx.workspaceDir,hostKind});
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(run).toHaveBeenCalledOnce();
+      expect(readSignalHealth(ctx.stateDir)).toBeNull(); // still executing, not silently capped
+      await vi.advanceTimersByTimeAsync(2_000);
+      await active;
+      expect(readSignalHealth(ctx.stateDir)).toMatchObject({observerLastSuccessAt:expect.any(String),observerConsecutiveFailures:0});
+      const db=new Database(ctx.dbPath,{readonly:true});
+      try{expect(db.prepare('SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL AND host_kind=?').get(hostKind)).toEqual({count:1});}
+      finally{db.close();}
+    } finally {vi.useRealTimers();}
+  });
+
+  it.each([0, 75, 999])('skips an exhausted parent allocation without opening evidence or charging a failure', async (remainingParentBudgetMs) => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const openTrajectory=vi.fn(()=>{throw new Error('exhausted window must not read');});
+    const run=vi.spyOn(CorrectionObserver.prototype,'run');
+    await runCorrectionObserverOptimizationCycle({...ctx,remainingParentBudgetMs,openTrajectory});
+    expect(openTrajectory).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+
+  it.each([
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE',{truncated:true,stopReason:'length'}),code:'model_output_truncated'},
+    {error:new PDRuntimeError('output_invalid','PRIVATE RESPONSE contains length'),code:'model_output_invalid'},
+    {error:new Error('PRIVATE RESPONSE contains timeout and finish_reason length'),code:'model_dispatch_failed'},
+    {error:new PDRuntimeError('timeout','PRIVATE RESPONSE'),code:'model_timeout'},
+  ])('records trustworthy fixed category $code, not model/error body', async ({error,code}) => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockRejectedValue(error);
+    const warn=vi.fn();
+    await runCorrectionObserverOptimizationCycle({...ctx,logger:{warn}});
+    expect(run).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(`[PD:CorrectionObserver] Correction observer cycle failed: ${code}`);
+    expect(readSignalHealth(ctx.stateDir)?.observerLastFailureCodes?.openclaw).toBe(code);
+    expect(JSON.stringify(readSignalHealth(ctx.stateDir))).not.toContain('PRIVATE RESPONSE');
+  });
+
   it('returns at the timeout and ignores the verdict even if the model subsequently resolves', async () => {
     const ctx = workspace();
     seedOpenClawMiss(ctx);seedHeldout(ctx);
@@ -633,6 +683,8 @@ describe('worker-only correction observer controls', () => {
       });
       await vi.advanceTimersByTimeAsync(1);
       expect(learner.find('late cue')).toBeUndefined();
+      const db = new Database(ctx.dbPath,{readonly:true});
+      try {expect(db.prepare('SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({count:0});} finally {db.close();}
       expect(readSignalHealth(ctx.stateDir)).toMatchObject({ observerLastSuccessAt: null, observerConsecutiveFailures: 1 });
     } finally {
       vi.useRealTimers();

@@ -22,6 +22,7 @@ interface Worker {
     stage2Classifier: null;
     idleTurnAuditor: null;
     correctionObserverMinIntervalMs?: number;
+    remainingParentBudgetMs?: number;
     logger?: { info(message: string): void; warn(message: string): void; error(message: string): void };
   }): Promise<{ mode: string; reason?: string }>;
 }
@@ -187,6 +188,35 @@ export function describeGovernedCorrectionWorker(
       expect(run).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(stateDir, 'correction_keywords.json'))).toBe(false);
       expect(readSignalHealth(stateDir)?.observerLastSuccessAt ?? null).toBeNull();
+    });
+
+    it('exhausted parent optional budget never consumes genuine evidence or degrades the completed main cycle', async () => {
+      const { workspaceDir, stateDir } = workspace();
+      setConsent(workspaceDir, host, 'granted');
+      seedTraining(workspaceDir, host);
+      const run = spyModel();
+      // The native worker clock starts before its actual main cycle.
+      // Advancing it past the allocated tail window does not change the
+      // simulated business clock or gate the worker itself.
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(6_000);
+      clock.mockReturnValueOnce(0);
+      try {
+        expect(await worker({
+          workspaceDir, now: at(1), stage2Classifier: null, idleTurnAuditor: null,
+          remainingParentBudgetMs: 5_000,
+        })).toMatchObject({ mode: 'ready' });
+        expect(run).not.toHaveBeenCalled();
+        expect(readSignalHealth(stateDir)?.observerLastSuccessAt ?? null).toBeNull();
+        expect(readSignalHealth(stateDir)?.observerConsecutiveFailures ?? 0).toBe(0);
+        const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true });
+        try {
+          expect(db.prepare("SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL").get()).toEqual({ count: 0 });
+        } finally { db.close(); }
+      } finally { clock.mockRestore(); }
+
+      // Direct worker callers supply no parent budget and still learn.
+      expect((await cycle(workspaceDir, at(2))).mode).toBe('ready');
+      expect(run).toHaveBeenCalledTimes(1);
     });
 
     it('does not count a model-supplied FP with no attested trajectory hit', async () => {

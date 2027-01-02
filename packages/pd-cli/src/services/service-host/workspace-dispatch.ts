@@ -65,19 +65,34 @@ export interface WorkspaceDispatchResult {
 export async function dispatchWorkspaceAdapters(args: DispatchWorkspaceAdaptersArgs): Promise<WorkspaceDispatchResult> {
   const deadlineAtMs = performance.now() + args.timeoutMs;
   const entries: AdapterDispatchEntry[] = [];
-  for (const hostKind of args.hostKinds) {
+  // Support is pure discovery evidence; count only eligible hosts so an
+  // unsupported adapter never claims a share of the optional time window.
+  if (args.isAborted()) return { deadlineAtMs, entries };
+  const support = args.hostKinds.map(hostKind => {
+    try { return { supported: args.adapters[hostKind]?.supports(args.descriptor).supported === true } as const; }
+    catch (error) { return { error } as const; }
+  });
+  let remainingSupportedHosts = support.filter(result => 'supported' in result && result.supported).length;
+  for (const [index, hostKind] of args.hostKinds.entries()) {
     if (args.isAborted()) break;
     const adapter = args.adapters[hostKind];
     if (adapter === undefined) {
       entries.push({ hostKind, outcome: { kind: 'unsupported' } });
       continue;
     }
-    const support = adapter.supports(args.descriptor);
-    if (!support.supported) {
+    const ownSupport = support[index];
+    if (ownSupport && 'error' in ownSupport) throw ownSupport.error;
+    if (!ownSupport?.supported) {
       entries.push({ hostKind, outcome: { kind: 'unsupported' } });
       continue;
     }
-    const remainingMs = deadlineAtMs - performance.now();
+    const dispatchStartedAtMs = performance.now();
+    const remainingMs = deadlineAtMs - dispatchStartedAtMs;
+    const shareMs = remainingMs / Math.max(1, remainingSupportedHosts--);
+    // Only optional observation is subject to this fair share. Main work
+    // retains the entire remaining workspace deadline; no new hard timeout.
+    // Reserve bounded slack for IPC startup/teardown and result bookkeeping.
+    const observerDeadlineAtMs = dispatchStartedAtMs + Math.max(0, shareMs - Math.min(1000, shareMs / 4));
     if (remainingMs <= 0) {
       // Budget exhausted by an earlier adapter on this workspace — record the
       // timeout truthfully instead of starting another Worker.
@@ -91,6 +106,7 @@ export async function dispatchWorkspaceAdapters(args: DispatchWorkspaceAdaptersA
         invocationId: randomUUID(),
         timeoutMs: remainingMs,
         deadlineAtMs,
+        observerDeadlineAtMs,
         ...(args.signal !== undefined ? { signal: args.signal } : {}),
         identity: args.identity,
         inheritedEnv: args.inheritedEnv,

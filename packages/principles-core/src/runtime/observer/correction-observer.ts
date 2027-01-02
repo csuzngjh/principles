@@ -1,6 +1,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 import type { PDRuntimeAdapter } from '../runtime-protocol.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
+import { PDRuntimeError } from '../error-categories.js';
 
 // ── Schemas ──────────────────────────────────────────────────────────────────
 
@@ -70,8 +71,19 @@ export class CorrectionObserver {
 
   constructor(deps: CorrectionObserverDeps, options?: CorrectionObserverOptions) {
     this.runtimeAdapter = deps.runtimeAdapter;
-    this.timeoutMs = options?.timeoutMs ?? 30_000;
+    this.timeoutMs = CorrectionObserver.effectiveTimeoutMs(options?.timeoutMs);
     this.agentId = options?.agentId ?? 'correction-observer';
+  }
+
+  /** One policy across host adapters; a valid explicit bound can only shorten
+   * the existing default/profile limit. A caller's exhausted parent window
+   * is a skip, not a zero/negative model timeout. */
+  static effectiveTimeoutMs(profile?: number | null, caller?: number, remainingParent?: number): number {
+    const valid = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+    const profileMs = valid(profile) ? Math.max(1, Math.floor(profile)) : 30_000;
+    const callerMs = valid(caller) ? Math.max(1, Math.floor(caller)) : Infinity;
+    const parentMs = remainingParent === undefined ? Infinity : Number.isFinite(remainingParent) ? Math.max(0, Math.floor(remainingParent)) : 0;
+    return Math.min(60_000,profileMs,callerMs,parentMs);
   }
 
   /**
@@ -151,52 +163,72 @@ export class CorrectionObserver {
    * Run the simplified one-shot Correction Observer.
    */
   async run(input: CorrectionObserverPayload): Promise<CorrectionObserverOutputV1> {
+    // A blocking provider startRun is part of the SAME invocation budget as
+    // fallback, polling and output reads. Use the monotonic clock; never
+    // restart the deadline after the provider returns.
+    const deadline = performance.now() + this.timeoutMs;
     const prompt = CorrectionObserver.buildPrompt(input);
-
-    // One-shot start run
-    const runHandle = await this.runtimeAdapter.startRun({
-      agentSpec: { agentId: this.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
-      taskRef: { taskId: `corr_obs_${Date.now()}` },
-      inputPayload: prompt,
-      contextItems: [],
-      outputSchemaRef: 'correction-observer-output',
-      timeoutMs: this.timeoutMs,
-      systemPrompt: CorrectionObserver.SYSTEM_PROMPT,
-    });
-
-    // Poll until terminal
-    const deadline = Date.now() + this.timeoutMs;
-    const pollIntervalMs = 500;
-    let terminal = false;
-
-    while (Date.now() < deadline) {
-      const status = await this.runtimeAdapter.pollRun(runHandle.runId);
-      if (status.status === 'succeeded') {
-        terminal = true;
-        break;
-      }
-      if (status.status === 'failed' || status.status === 'timed_out' || status.status === 'cancelled') {
-        throw new Error(`CorrectionObserver run failed: ${status.status} | reason: ${status.reason ?? 'unknown'}`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    let runId: string | undefined;
+    let expired = false;
+    let cancelled = false;
+    function deadlineError(): PDRuntimeError {
+      expired = true;
+      return new PDRuntimeError('timeout','CorrectionObserver run timed out at its bounded deadline',{observerDeadlineExceeded:true});
     }
-
-    if (!terminal) {
-      let cancelReason = '';
+    const cancelKnown = () => {
+      if (runId === undefined || cancelled) return;
+      cancelled = true;
+      // Best-effort cancellation must not itself extend this deadline.
+      try {void this.runtimeAdapter.cancelRun(runId).catch(() => undefined);} catch { /* adapter cancellation unavailable */ }
+    };
+    const withinDeadline = async <T>(work: () => Promise<T>): Promise<T> => {
+      const left = Math.floor(deadline - performance.now());
+      if (left <= 0) throw deadlineError();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await this.runtimeAdapter.cancelRun(runHandle.runId);
-      } catch (cancelErr) {
-        cancelReason = ` | cancelFailed: ${String(cancelErr)}`;
+        const deadlinePromise = new Promise<never>((_resolve,reject) => {
+          timer = setTimeout(() => reject(deadlineError()),left);
+        });
+        const value = await Promise.race([work(),deadlinePromise]);
+        if (performance.now() >= deadline) throw deadlineError();
+        return value;
+      } finally {clearTimeout(timer);}
+    };
+    let outputResult: Awaited<ReturnType<PDRuntimeAdapter['fetchOutput']>>;
+    try {
+      const runHandle = await withinDeadline(() => this.runtimeAdapter.startRun({
+        agentSpec: { agentId: this.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
+        taskRef: { taskId: `corr_obs_${Date.now()}` },
+        inputPayload: prompt,
+        contextItems: [],
+        outputSchemaRef: 'correction-observer-output',
+        timeoutMs: Math.max(1,Math.floor(deadline - performance.now())),
+        systemPrompt: CorrectionObserver.SYSTEM_PROMPT,
+      }).then(handle => {
+        runId = handle.runId;
+        // Some transports return their handle after the outer deadline.
+        if (expired || performance.now() >= deadline) cancelKnown();
+        return handle;
+      }));
+      while (true) {
+        const status = await withinDeadline(() => this.runtimeAdapter.pollRun(runHandle.runId));
+        if (status.status === 'succeeded') break;
+        if (status.status === 'timed_out') throw new PDRuntimeError('timeout','CorrectionObserver provider reported timed_out');
+        if (status.status === 'failed' || status.status === 'cancelled') {
+          // The human reason may contain private provider output.
+          throw new Error(`CorrectionObserver run failed: ${status.status}`);
+        }
+        await withinDeadline(() => new Promise<void>(resolve => setTimeout(resolve,Math.min(500,Math.max(1,Math.floor(deadline-performance.now()))))));
       }
-      throw new Error(`CorrectionObserver run timed out after ${this.timeoutMs}ms${cancelReason}`);
+      outputResult = await withinDeadline(() => this.runtimeAdapter.fetchOutput(runHandle.runId));
+    } catch(error) {
+      if (expired || error instanceof PDRuntimeError && error.category === 'timeout') cancelKnown();
+      throw error;
     }
 
-    // Fetch and parse output
-    const outputResult = await this.runtimeAdapter.fetchOutput(runHandle.runId);
-    if (!outputResult?.payload) {
-      throw new Error(`CorrectionObserver run yielded empty output`);
+    if (!outputResult?.payload || typeof outputResult.payload !== 'object' || Array.isArray(outputResult.payload)) {
+      throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: missing object');
     }
-
     const payload = outputResult.payload as Record<string, unknown>;
 
     // Strict runtime schema verification
@@ -206,41 +238,41 @@ export class CorrectionObserver {
       typeof payload.updated !== 'boolean' ||
       typeof payload.summary !== 'string'
     ) {
-      throw new Error(`CorrectionObserver output validation failed: ${JSON.stringify(payload).substring(0, 200)}`);
+      throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: invalid updated/summary');
     }
 
     if (payload.updates !== undefined && payload.updates !== null) {
       if (typeof payload.updates !== 'object' || Array.isArray(payload.updates)) {
-        throw new Error(`CorrectionObserver output validation failed: updates must be a record, got ${typeof payload.updates}`);
+        throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: updates must be a record');
       }
-      for (const [key, val] of Object.entries(payload.updates as Record<string, unknown>)) {
+      for (const val of Object.values(payload.updates as Record<string, unknown>)) {
         if (typeof val !== 'object' || val === null || Array.isArray(val)) {
-          throw new Error(`CorrectionObserver output validation failed: updates["${key}"] must be an object, got ${typeof val}`);
+          throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: updates entry must be an object');
         }
         const entry = val as Record<string, unknown>;
         if (!VALID_ACTIONS.has(entry.action as string)) {
-          throw new Error(`CorrectionObserver output validation failed: updates["${key}"].action must be add|update|remove, got "${String(entry.action)}"`);
+          throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: updates entry action must be add|update|remove');
         }
         if (typeof entry.reasoning !== 'string') {
-          throw new Error(`CorrectionObserver output validation failed: updates["${key}"].reasoning must be a string, got ${typeof entry.reasoning}`);
+          throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: updates entry reasoning must be a string');
         }
       }
     }
 
     if (payload.fpTerms !== undefined && payload.fpTerms !== null) {
       if (!Array.isArray(payload.fpTerms)) {
-        throw new Error(`CorrectionObserver output validation failed: fpTerms must be an array, got ${typeof payload.fpTerms}`);
+        throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: fpTerms must be an array');
       }
       for (let i = 0; i < payload.fpTerms.length; i++) {
         if (typeof payload.fpTerms[i] !== 'string') {
-          throw new Error(`CorrectionObserver output validation failed: fpTerms[${i}] must be a string, got ${typeof payload.fpTerms[i]}`);
+          throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: fpTerms entry must be a string');
         }
       }
     }
 
     if (payload.fpAnalysisStatus !== undefined && payload.fpAnalysisStatus !== null) {
       if (payload.fpAnalysisStatus !== 'completed' && payload.fpAnalysisStatus !== 'skipped') {
-        throw new Error(`CorrectionObserver output validation failed: fpAnalysisStatus must be completed|skipped, got "${String(payload.fpAnalysisStatus)}"`);
+        throw new PDRuntimeError('output_invalid','CorrectionObserver output validation failed: fpAnalysisStatus must be completed|skipped');
       }
     }
 

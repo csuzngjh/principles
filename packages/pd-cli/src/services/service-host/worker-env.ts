@@ -31,7 +31,10 @@
 import type { InstallIdentity } from './install-identity.js';
 import type { WorkerHostKind } from './worker-adapter.js';
 
-/** Every variable that can steer identity/workspace/host-root resolution. */
+/** Internal optional-tail launch budget; never inherited or used as authority. */
+export const WORKER_OBSERVER_BUDGET_ENV = 'PD_SERVICE_OBSERVER_BUDGET_MS';
+
+/** Every variable that can steer identity/workspace/host-root resolution or launch policy. */
 const POINTER_ENV_VARS = [
   'PD_EXPERIMENT_ROOT',
   'PD_WORKSPACE_DIR',
@@ -39,6 +42,7 @@ const POINTER_ENV_VARS = [
   'OPENCLAW_HOME',
   'PD_COMPANION_WORKER_IPC',
   'PD_INVOCATION_SOURCE',
+  WORKER_OBSERVER_BUDGET_ENV,
   'PD_SERVICE_PD_HOME',
   'HOME',
   'USERPROFILE',

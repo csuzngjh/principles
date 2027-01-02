@@ -15,7 +15,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateStatusWorkerMode } from './worker-contract-error.js';
+import { remainingObserverLaunchBudgetMs, validateStatusWorkerMode } from './worker-contract-error.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { countCodexInitialIngests, runCodexWorkspaceWorkerCycle, type CodexWorkerCycleResult } from '@principles/codex-adapter';
 import { parseInstallManifest } from '@principles/install-layout';
@@ -270,7 +270,8 @@ export async function handleCodexWorker(options: CodexWorkerOptions): Promise<vo
     return;
   }
   try {
-    const result = await runCodexWorkspaceWorkerCycle({ workspaceDir: workspace, env: { CODEX_HOME: process.env.CODEX_HOME }, emitEvent: (event, payloadJson) => console.error(`[PD:CodexWorker] ${event}: ${payloadJson}`) });
+    const remainingParentBudgetMs = remainingObserverLaunchBudgetMs();
+    const result = await runCodexWorkspaceWorkerCycle({ workspaceDir: workspace, ...(remainingParentBudgetMs !== undefined ? { remainingParentBudgetMs } : {}), env: { CODEX_HOME: process.env.CODEX_HOME }, emitEvent: (event, payloadJson) => console.error(`[PD:CodexWorker] ${event}: ${payloadJson}`) });
     runRetentionAfterCycle(workspace);
     printCycleReport(result, options.json === true);
     if (result.mode === 'degraded') process.exitCode = 1;

@@ -141,6 +141,8 @@ export interface CodexWorkerCycleOptions {
   /** Test seams for the bounded, consent-gated correction optimization tail. */
   readonly correctionObserverMinIntervalMs?: number;
   readonly correctionObserverTimeoutMs?: number;
+  /** Optional remaining parent time at worker entry; never limits business work. */
+  readonly remainingParentBudgetMs?: number;
   /** Test seam: undefined = production auditor resolution; null = explicitly unavailable. */
   readonly idleTurnAuditor?: IdleTurnAuditor | null;
 }
@@ -198,7 +200,7 @@ function workerCycleNextAction(error: unknown, fallback: string): string {
  * waiting task cannot starve a younger eligible one (review P1).
  */
 
-async function runCycle(options: CodexWorkerCycleOptions, liveness: WorkerCycleLiveness): Promise<CodexWorkerCycleResult> {
+async function runCycle(options: CodexWorkerCycleOptions, liveness: WorkerCycleLiveness, observerDeadlineAtMs?: number): Promise<CodexWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
   const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((_event: string, _payload: string) => undefined);
@@ -553,6 +555,7 @@ async function runCycle(options: CodexWorkerCycleOptions, liveness: WorkerCycleL
     sourceMaterialAuthorization,
     ...(options.correctionObserverMinIntervalMs !== undefined ? { minIntervalMs: options.correctionObserverMinIntervalMs } : {}),
     ...(options.correctionObserverTimeoutMs !== undefined ? { timeoutMs: options.correctionObserverTimeoutMs } : {}),
+    ...(observerDeadlineAtMs !== undefined ? { remainingParentBudgetMs: Math.max(0, observerDeadlineAtMs - performance.now()) } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   return {
@@ -588,5 +591,7 @@ export { computeCodexWorkerStatusMode } from '@principles/host-runtime';
  * every failure becomes a structured degraded result with a nextAction.
  */
 export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOptions): Promise<CodexWorkerCycleResult> {
-  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: LIVENESS_FILE }, new Date(), (liveness) => runCycle(options, liveness));
+  const observerDeadlineAtMs = options.remainingParentBudgetMs === undefined ? undefined
+    : performance.now() + Math.max(0, options.remainingParentBudgetMs);
+  return withWorkerCycleLiveness({ workspaceDir: path.resolve(options.workspaceDir), fileName: LIVENESS_FILE }, new Date(), (liveness) => runCycle(options, liveness, observerDeadlineAtMs));
 }

@@ -7,7 +7,7 @@
  * list) so no credential literal ever appears in this file.
  */
 import { describe, expect, it } from 'vitest';
-import { buildWorkerEnvironment } from '../../../src/services/service-host/worker-env.js';
+import { buildWorkerEnvironment, WORKER_OBSERVER_BUDGET_ENV } from '../../../src/services/service-host/worker-env.js';
 import { resolveCoordinatorInstallIdentity } from '../../../src/services/service-host/install-identity.js';
 
 const HOME = process.platform === 'win32' ? 'C:\\Users\\fixture-home' : '/tmp/fixture-home';
@@ -42,6 +42,16 @@ describe('pointer variables are dropped even when inherited (task §7 matrix)', 
     expect(report.stripped).toContain('PD_WORKSPACE_DIR');
     expect(report.stripped).toContain('OPENCLAW_STATE_DIR');
     expect(report.stripped).toContain('PD_COMPANION_WORKER_IPC');
+  });
+
+  it.each(['linux', 'win32'])('cannot re-admit an observer budget as a workspace credential on %s', platform => {
+    const key = platform === 'win32' ? WORKER_OBSERVER_BUDGET_ENV.toLowerCase() : WORKER_OBSERVER_BUDGET_ENV;
+    const { env, report } = buildWorkerEnvironment({
+      identity: identity(), hostKind: 'codex', platform,
+      inheritedEnv: { [key]: '999999' }, credentialEnvAllowlist: [key],
+    });
+    expect(env[key]).toBeUndefined();
+    expect(report.stripped).toContain(WORKER_OBSERVER_BUDGET_ENV);
   });
 
   it('a forged CODEX_HOME is replaced by the trusted canonical host root (codex child)', () => {

@@ -17,7 +17,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateStatusWorkerMode } from './worker-contract-error.js';
+import { remainingObserverLaunchBudgetMs, validateStatusWorkerMode } from './worker-contract-error.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolvePdHome, parseInstallManifest } from '@principles/install-layout';
 import { runWorkbuddyWorkspaceWorkerCycle, type WorkbuddyWorkerCycleResult } from '@principles/workbuddy-adapter';
@@ -239,7 +239,8 @@ export async function handleWorkbuddyWorker(options: WorkbuddyWorkerOptions): Pr
     return;
   }
   try {
-    const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: workspace, emitEvent: (event, payloadJson) => console.error(`[PD:WorkbuddyWorker] ${event}: ${payloadJson}`) });
+    const remainingParentBudgetMs = remainingObserverLaunchBudgetMs();
+    const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: workspace, ...(remainingParentBudgetMs !== undefined ? { remainingParentBudgetMs } : {}), emitEvent: (event, payloadJson) => console.error(`[PD:WorkbuddyWorker] ${event}: ${payloadJson}`) });
     runRetentionAfterCycle(workspace);
     printCycleReport(result, options.json === true);
     if (result.mode === 'degraded') process.exitCode = 1;
