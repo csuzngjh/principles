@@ -629,6 +629,7 @@ export function formatIngestionHealthLines(section: IngestionHealthSection): str
       // the label honest; see PR #2563 re-review 4546268135 (follow-up).
       lines.push(`    lastCleanCheckpoint: ${row.checkpoints.lastSuccessAt ?? 'n/a'}`);
       const window = row.checkpoints.warningWindow;
+      if (window?.initialIngests !== undefined) lines.push(`    initialIngests (last two UTC calendar days${window.partial ? ', partial' : ''}): ${window.initialIngests}`);
       if (window && (window.groups.length || window.advancedGroups || window.partial)) {
         lines.push(`    catchUpWarnings (last two UTC calendar days): advanced=${window.advancedGroups}, partial=${window.partial}`);
         for (const g of window.groups) lines.push(`      ${g.session} @${g.checkpoint ?? 'initial'} ${g.reason}: ${g.count} × (${g.firstAt} — ${g.lastAt})`);

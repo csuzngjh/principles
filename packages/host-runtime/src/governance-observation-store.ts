@@ -112,6 +112,14 @@ export interface GovernanceObservationInput {
   readonly observedAt: string;
   /** Original Codex user-message record timestamp, never the decoder's clock fallback. */
   readonly nativeUserMessageTime?: string;
+  /**
+   * PRI-1378: the transcript record's OWN timestamp that produced this
+   * observation, present only when the record carried a trustworthy clock —
+   * never the decoder's replay-time fallback. Carried so downstream evidence
+   * writers (CR-01 verified-outcome INSERT) can stamp the recorded event time
+   * instead of the replay/write time when a transcript is re-read from zero.
+   */
+  readonly nativeRecordTime?: string;
 }
 
 export interface GovernanceCheckpointInput {

@@ -452,6 +452,10 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
           source: 'transcript',
           completeness: 'complete',
           observedAt,
+          // PRI-1378: carry the record's own clock (only when it has one) so
+          // the verified-outcome writer can stamp the recorded event time
+          // instead of the replay/write time on a from-zero ingestion.
+          ...(timestamp !== null ? { nativeRecordTime: timestamp } : {}),
         });
         return;
       }

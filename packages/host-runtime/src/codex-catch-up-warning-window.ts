@@ -6,6 +6,7 @@ import { appendEventLogLine } from '@principles/core/runtime';
 import { readBoundedLogText } from './prompt-injection-budget-observation.js';
 
 const TYPE = 'codex_catch_up_checkpoint';
+const INITIAL_INGEST = 'transcript_initial_ingest';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const CODES = new Set([
   'catch_up_sessions_root_missing', 'catch_up_transcript_missing', 'catch_up_transcript_ambiguous', 'catch_up_lookup_exhausted',
@@ -19,6 +20,8 @@ export interface CatchUpWarningGroup {
 }
 export interface CatchUpWarningWindow {
   groups: CatchUpWarningGroup[]; advancedGroups: number; partial: boolean;
+  /** Distinct successfully processed, initially uncheckpointed rollouts within the bounded log window. */
+  initialIngests?: number;
 }
 
 /** Do not redirect diagnostics across a symlink. No lookup of transcript sources. */
@@ -48,9 +51,23 @@ export function recordCodexCatchUpWarning(workspaceDir: string, input: {session:
   }
 }
 
+/** Observational success, not a warning to retire on subsequent progress. */
+export function recordCodexCatchUpInitialIngest(
+  workspaceDir: string, input: { session: string; checkpoint: number }, now = new Date(),
+): void {
+  const { session, checkpoint } = input;
+  if (!UUID.test(session) || !Number.isSafeInteger(checkpoint) || checkpoint <= 0) return;
+  const ts = now.toISOString();
+  const file = logFile(workspaceDir, ts.slice(0,10));
+  appendEventLogLine(path.dirname(path.dirname(file)), {
+    ts, type: TYPE, category: 'observed', sessionId: session, data: { checkpoint, reason: INITIAL_INGEST },
+  });
+}
+
 export function readCodexCatchUpWarningWindow(workspaceDir: string, checkpoints: readonly {rolloutIdentity: string; byteOffset: number}[], now = new Date()): CatchUpWarningWindow {
   const offsets = new Map(checkpoints.map(row => [row.rolloutIdentity, row.byteOffset]));
   const seen = new Map<string, CatchUpWarningGroup>();
+  const initialIngests = new Set<string>();
   let partial = false;
   for (const day of [new Date(+now-86_400_000), now].map(date => date.toISOString().slice(0,10))) {
     let bounded;
@@ -72,8 +89,14 @@ export function readCodexCatchUpWarningWindow(workspaceDir: string, checkpoints:
         const {ts, sessionId:session} = row;
         const {reason,checkpoint} = row.data;
         if (typeof ts !== 'string' || ts.slice(0,10) !== day || new Date(ts).toISOString() !== ts || Date.parse(ts) > +now ||
-            typeof session !== 'string' || !UUID.test(session) || !CODES.has(reason) ||
+            typeof session !== 'string' || !UUID.test(session) ||
             (checkpoint !== null && !(Number.isSafeInteger(checkpoint) && checkpoint >= 0))) { partial = true; continue; }
+        if (reason === INITIAL_INGEST) {
+          if (row.category !== 'observed' || checkpoint === null || checkpoint <= 0) { partial = true; continue; }
+          initialIngests.add(session.toLowerCase());
+          continue;
+        }
+        if (!CODES.has(reason)) { partial = true; continue; }
         const key = `${session}:${checkpoint}:${reason}`;
         const group = seen.get(key);
         if (group) {
@@ -86,5 +109,6 @@ export function readCodexCatchUpWarningWindow(workspaceDir: string, checkpoints:
   }
   const groups = [...seen.values()].filter(g => (offsets.get(g.session) ?? 0) <= (g.checkpoint ?? 0));
   groups.sort((a,b) => b.lastAt.localeCompare(a.lastAt));
-  return { groups:groups.slice(0,8), advancedGroups:seen.size-groups.length, partial:partial || groups.length>8 };
+  return { groups:groups.slice(0,8), advancedGroups:seen.size-groups.length, partial:partial || groups.length>8,
+    ...(initialIngests.size > 0 ? { initialIngests: initialIngests.size } : {}) };
 }

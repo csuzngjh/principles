@@ -243,6 +243,11 @@ function MonitoredHostCard({ host, row, onChanged }: { host: HostKey; row: Inges
             </>
           )}
           <SummaryLine label={t('pages.ingestionStatus.lastSuccess')} value={checkpoints.lastSuccessAt === null ? '—' : formatTime(checkpoints.lastSuccessAt)} />
+          {host === 'codex' && checkpoints.warningWindow?.initialIngests !== undefined && checkpoints.warningWindow.initialIngests > 0 && (
+            <SummaryLine label={t('pages.ingestionStatus.initialIngests')}
+              value={t(checkpoints.warningWindow.partial ? 'pages.ingestionStatus.initialIngestsPartial' : 'pages.ingestionStatus.initialIngestsCount',
+                {count:String(checkpoints.warningWindow.initialIngests)})} />
+          )}
           {checkpoints.warningWindow && (checkpoints.warningWindow.groups.length > 0 || checkpoints.warningWindow.advancedGroups > 0 || checkpoints.warningWindow.partial) && (
             <>
               <SummaryLine label={t('pages.ingestionStatus.warningWindow')} value={t('pages.ingestionStatus.warningAdvanced', {count:String(checkpoints.warningWindow.advancedGroups)})} />

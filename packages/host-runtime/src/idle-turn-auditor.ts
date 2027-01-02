@@ -581,13 +581,13 @@ export function createIdleTurnAuditor(
 ): IdleTurnAuditor {
   const timeoutMs=Math.max(1,Math.floor(Math.min(profile.timeoutMs,options.timeoutMs??DEFAULT_AUDIT_TIMEOUT_MS)));
   const auditMaxTokens = Math.max(1, Math.trunc(Math.min(profile.maxTokens ?? 2_400, 2_400)));
-  const makeAdapter = (execution: IdleAuditExecution) => options.adapter ?? new PiAiRuntimeAdapter({
+  const makeAdapter = (onTransportAttempt: IdleAuditExecution['onTransport']) => options.adapter ?? new PiAiRuntimeAdapter({
     provider: profile.provider,
     model: profile.model,
     runtimeProfileId: profile.runtimeProfileId,
     fallbackProfiles: profile.fallbackProfiles,
     onProfileFailover: (event) => options.log?.('runtime_profile_attempt', JSON.stringify(event)),
-    onTransportAttempt: execution.onTransport,
+    onTransportAttempt,
     apiKeyEnv: profile.apiKeyEnv,
     timeoutMs,
     maxTokens: auditMaxTokens,
@@ -695,7 +695,13 @@ export function createIdleTurnAuditor(
       ...(verifiedContemporaneousIntent !== null ? { intentDocForAudit: verifiedContemporaneousIntent.summary } : {}),
     });
     return {kind:'dispatch',invoke: async (execution) => {
-    const adapter = makeAdapter(execution);
+    // A final reply cannot settle an earlier ambiguous SDK retry or profile attempt.
+    let observedSends: number | null = 0;
+    const adapter = makeAdapter(event => {
+      if (event === 'unobservable') observedSends = null;
+      else if (observedSends !== null) observedSends++;
+      execution.onTransport(event);
+    });
     const left=execution.remainingMs;
     let cancelKnownRun:(()=>void)|undefined;
     let terminalObserved=false;
@@ -752,9 +758,11 @@ export function createIdleTurnAuditor(
       const httpStatus=error instanceof PDRuntimeError?error.details?.httpStatus:undefined;
       // An upstream/network failure (including a proxy 5xx) cannot prove
       // server termination; an explicit non-timeout HTTP refusal can.
-      const knownRefusal=cancelKnownRun===undefined&&typeof httpStatus==='number'
+      const knownRefusal=cancelKnownRun===undefined&&(options.adapter!==undefined||observedSends===1)&&typeof httpStatus==='number'
         &&httpStatus>=400&&httpStatus<500&&httpStatus!==408;
-      if(!terminalObserved&&!knownRefusal){
+      const rejectedFinishedReply = cancelKnownRun === undefined && options.adapter === undefined
+        && observedSends === 1 && PiAiRuntimeAdapter.rejectedTerminalResponse(error);
+      if(!terminalObserved&&!knownRefusal&&!rejectedFinishedReply){
         cancelKnownRun?.();
         return {failure,completionUnconfirmed:true};
       }
