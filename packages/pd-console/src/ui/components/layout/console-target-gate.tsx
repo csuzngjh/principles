@@ -135,13 +135,13 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
       const current = getConsoleTargetState();
       if (current.scopeMode !== "aggregate" || current.catalog === null) return;
       const named = readRequestedTargetRef(window.location.search);
-      if (!current.choiceRequested && (current.target?.workspaceRef ?? null) === named
+      if (phase.kind === "enter" && !current.choiceRequested && (current.target?.workspaceRef ?? null) === named
         && (named !== null || current.hostKind === requestedScopeHost(current.catalog))) return;
       restore(current.catalog);
     };
     window.addEventListener("popstate", onTraverse);
     return () => window.removeEventListener("popstate", onTraverse);
-  }, [restore]);
+  }, [restore, phase.kind]);
 
   const choose = (choice: ConsoleTarget | string | null): void => {
     switchScope(choice);

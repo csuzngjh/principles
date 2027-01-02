@@ -538,6 +538,27 @@ it("restores a named route with Back instead of keeping the later host's reads",
   expect(window.location.hash).toBe("#/ingestion-status");
 });
 
+it('restores a chosen target on Forward after Back displayed an invalid bookmark', async () => {
+  const invalid = `/?workspaceRef=${REF_GONE}#/focus`;
+  window.history.replaceState(null, '', invalid);
+  installFetch({health: () => healthOf('aggregate'), catalog: [catalogData([ALPHA, BETA])]});
+  render(gate(app));
+  await screen.findByTestId('target-deep-link-unknown');
+  await act(async () => fireEvent.click(screen.getAllByTestId('console-target-option')[0]!));
+  await expectApp();
+  expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_A);
+
+  await act(async () => window.history.back());
+  await screen.findByTestId('target-deep-link-unknown');
+  expectChooser();
+  expect(window.location.search).toBe(`?workspaceRef=${REF_GONE}`);
+  await act(async () => window.history.forward());
+  await waitFor(() => expect(window.location.search).toBe(`?workspaceRef=${REF_A}`));
+  await expectApp();
+  expect(getConsoleTargetState().target?.workspaceRef).toBe(REF_A);
+  expect(screen.queryByTestId('console-target-gate')).toBeNull();
+});
+
 it('never labels a new workspace with another directory, even if the new read fails', async () => {
   const read = vi.spyOn(consoleApi, 'fetchConfigSummary');
   try {

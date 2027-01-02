@@ -19,6 +19,7 @@ import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
 import { loadReviewData, readReviewLock, type ReviewLoadResult } from './review-data.js';
 import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
 import { SourceChip } from '../../components/scope/source-chip.js';
+import { TARGET_READ_TIMEOUT_MS } from '../../utils/scope-read.js';
 import {
   rememberReviewAction,
   writeLastCompletedAt,
@@ -111,11 +112,28 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   const [brief, setBrief] = useState<{ key: string; enabled: boolean } | null>(null);
   useEffect(() => {
     if (briefKey === null || itemSource === null) return;
-    let current = true;
-    void fetchConfigSummary(itemSource).then(response => {
-      if (current) setBrief({key:briefKey,enabled:response.success && response.data.features.some(f=>f.id==='owner_brief_generation' && f.enabled)});
-    }).catch(() => { if (current) setBrief({key:briefKey,enabled:false}); });
-    return () => {current=false;};
+    const controller = new AbortController();
+    let settled = false;
+    const finish = (enabled: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      setBrief({ key: briefKey, enabled });
+    };
+    // The optional reading style must not hide the original card forever.
+    // Once it is visible, a late flag response must not take the Owner away.
+    const timer = window.setTimeout(() => {
+      finish(false);
+      controller.abort();
+    }, TARGET_READ_TIMEOUT_MS);
+    void fetchConfigSummary(itemSource, controller.signal).then(response => {
+      finish(response.success && response.data.features.some(f => f.id === 'owner_brief_generation' && f.enabled));
+    }).catch(() => finish(false));
+    return () => {
+      settled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [briefKey]);
   const briefEnabled = itemSource === null ? featureFlags?.owner_brief_generation?.enabled === true
     : briefKey !== null && brief?.key === briefKey && brief.enabled;
