@@ -28,9 +28,10 @@ function consent(workspaceDir: string, decision: 'granted' | 'revoked'): void {
   }).ok).toBe(true);
 }
 
-function seed(dbPath: string): void {
+function seed(dbPath: string, productionTrajectory = false): void {
   const db = new Database(dbPath);
   try {
+    if (productionTrajectory) applyTrajectorySchemaBase(db);
     ensureGovernanceSchema(db);
     const insertRollout = db.prepare('INSERT INTO governance_rollouts (host_kind, rollout_identity, root_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
     const insert = db.prepare(`
@@ -104,11 +105,9 @@ describe('governance correction trajectory', () => {
 
   it('returns exact retained MISS excerpts only for the current originating grant', () => {
     const ctx = fixture();
-    seed(ctx.dbPath);
+    seed(ctx.dbPath,true);
     consent(ctx.workspaceDir, 'granted');
     const scope = {workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
-    const production = new Database(ctx.dbPath);
-    try { applyTrajectorySchemaBase(production); } finally { production.close(); }
     expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);
     const key = 'codex:same-rollout:1';
     const db = new Database(ctx.dbPath);

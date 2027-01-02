@@ -9,7 +9,7 @@ import {
   CorrectionCueLearner,
   recordCueFeedback, recordConversationIngestionConsent, createConsentLedgerSourceMaterialAuthorization, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
   KeywordOptimizationService,
-  readSignalHealth, openCorrectionTrajectory,
+  readSignalHealth,
   loadCorrectionKeywordStore,
   saveCorrectionKeywordStore,
   resolveObserverConfig,
@@ -20,6 +20,7 @@ import {
 } from '../src/index.js';
 
 import { assignCueIdentities } from '../src/cue-state.js';
+import { openCorrectionTrajectory } from '../src/correction-trajectory-reader.js';
 import { recordSampledCorrectionMissCandidate } from '../src/cue-feedback.js';
 import { withCurrentConversationConsentGeneration } from '../src/conversation-ingestion/consent.js';
 
@@ -83,7 +84,7 @@ internalAgents:
 
 function seedOpenClawMiss(ctx:ReturnType<typeof workspace>, turnIndex=1):void {
   const db = new Database(ctx.dbPath);
-  const row = db.prepare("SELECT rowid FROM user_turns WHERE session_id='s1' AND turn_index=?").get(turnIndex) as {rowid:number};
+  const row = db.prepare("SELECT rowid AS rowid FROM user_turns WHERE session_id='s1' AND turn_index=?").get(turnIndex) as {rowid:number};
   db.close();
   const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
   expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);
@@ -182,7 +183,7 @@ describe('shared correction observation cycle', () => {
   it('permits legacy OpenClaw native excerpts without consent, but gates new exact MISS evidence and abandons its revoked in-flight result', async () => {
     const ctx = workspace();
     const db = new Database(ctx.dbPath);
-    const row = db.prepare("SELECT rowid FROM user_turns WHERE session_id='s1' AND turn_index=1").get() as {rowid:number};
+    const row = db.prepare("SELECT rowid AS rowid FROM user_turns WHERE session_id='s1' AND turn_index=1").get() as {rowid:number};
     db.close();
     const scope = {workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
     expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);

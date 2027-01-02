@@ -1,3 +1,5 @@
+import { getDefaultPdConfig, invalidatePainSignalBridge, SqliteConnection } from '@principles/core/runtime';
+import { runStage2CorrectionCycle } from '@principles/host-runtime';
 /**
  * End-to-end wiring proof (PRI-1171 P2, tickets ⑤/⑥).
  *
@@ -14,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import {
   listGovernanceObservations,
@@ -368,5 +370,62 @@ describe('worker catch-up (ticket ⑤)', () => {
     expect(caught.status).toBe('skipped');
     expect(caught.examined).toBe(0);
     expect(rowsOf(fixture.workspaceDir)).toHaveLength(0);
+  });
+});
+
+describe('native transcript to semantic correction verdict', () => {
+  it.each([
+    { text: 'The approved work keeps returning to my desk unstarted. Please carry out the existing decision.', positive: true },
+    { text: 'Please submit this document for approval.', positive: false },
+  ])('records one semantic verdict and does not duplicate it on replay: $text', async ({ text, positive }) => {
+    const { home, workspaceDir, transcriptPath, payload } = makeFixture({ ingestionFlag: true, consent: 'granted' });
+    const config = getDefaultPdConfig();
+    config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
+    config.features['host.workbuddy'] = { category: 'quiet', enabled: true };
+    config.features.workbuddy_live_keyword_pain = { category: 'quiet', enabled: true };
+    config.features.workbuddy_conversation_ingestion = { category: 'quiet', enabled: true };
+    const state = new SqliteConnection(workspaceDir);
+    try { state.getDb(); } finally { state.close(); }
+    config.runtimeProfiles['pd.default'] = { type: 'pi-ai', provider: 'local-test', model: 'fixture', apiKeyEnv: 'PD_NATIVE_CUE_TEST_KEY', baseUrl: 'http://127.0.0.1:1/v1' };
+    config.internalAgents.defaultRuntime = 'pd.default';
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    vi.stubEnv('PD_NATIVE_CUE_TEST_KEY', 'fixture');
+    const now = Date.now();
+    const prior = 'I paused the approved task to ask for approval again.';
+    const id = '00000000-0000-4000-8000-000000000007';
+    const generation = '94000000-0000-4000-8000-000000000007';
+    const key = `wb|${SESSION_ID}|${id}`;
+    const transcript = [
+      { id: '00000000-0000-4000-8000-000000000001', timestamp: now - 3000, type: 'message', sessionId: SESSION_ID, role: 'assistant', content: [{ type: 'output_text', text: prior }], providerData: { messageId: 'msg_prior' } },
+      { id, timestamp: now - 2000, type: 'message', sessionId: SESSION_ID, role: 'user', content: [{ type: 'input_text', text: `<user_query>${text}</user_query>` }],
+        providerData: { startsNewUserRequest: true, conversationRequestId: generation },
+        _meta: { baggage: `codebuddy.session_id=${SESSION_ID},codebuddy.conversation_request_id=${generation}` } },
+    ];
+    fs.writeFileSync(transcriptPath, transcript.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const ingest = () => ingestWorkbuddyConversation({ workspaceDir, rawPayload: payload, sessionId: SESSION_ID, ingestionEnabled: true, home });
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(ingest().status).toBe('ingested');
+      expect(db.prepare('SELECT visible_text, completeness, native_trigger_key FROM governance_observations WHERE logical_key=?').get(key))
+        .toEqual({ visible_text: text, completeness: 'complete', native_trigger_key: JSON.stringify(['workbuddy', SESSION_ID, generation]) });
+      const feedback = () => db.prepare('SELECT recalled,outcome FROM governance_cue_feedback WHERE detection_key=?').all(key);
+      expect(feedback()).toEqual([{ recalled: 0, outcome: 'unknown' }]);
+      const classifier = vi.fn(async (utterance: string) => {
+        expect(utterance).toBe(text);
+        return { is_feedback: positive, type: positive ? 'correction' as const : 'none' as const, confidence: 0.98, reason: positive ? 'Approved work was left undone.' : 'Ordinary request.' };
+      });
+      const cycle = () => runStage2CorrectionCycle({ workspaceDir, discoveryHost: 'workbuddy', classifier, now: new Date() });
+      expect((await cycle()).admitted).toBe(positive ? 1 : 0);
+      ingest();
+      await cycle();
+      expect(classifier).toHaveBeenCalledTimes(1);
+      expect(feedback()).toEqual([{ recalled: 0, outcome: positive ? 'miss' : 'tn' }]);
+      const admitted = db.prepare("SELECT canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key=? AND decision='admitted'").all(key);
+      expect(admitted).toEqual(positive ? [{ canonical_pain_id: expect.any(String) }] : []);
+    } finally {
+      db.close();
+      invalidatePainSignalBridge(workspaceDir);
+      vi.unstubAllEnvs();
+    }
   });
 });

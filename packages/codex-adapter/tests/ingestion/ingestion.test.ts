@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getDefaultPdConfig, invalidatePainSignalBridge } from '@principles/core/runtime';
+import { runStage2CorrectionCycle } from '@principles/host-runtime';
+import Database from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -992,5 +995,59 @@ describe('§9.1 缺助手轮次 — Stop fires, the assistant turn never arrives
     if (hydration.status !== 'hydrated') return;
     expect(hydration.context.priorAssistantTurnCount).toBe(0);
     expect(hydration.context.recentAssistantTurns).toEqual([]);
+  });
+});
+
+describe('native transcript to semantic correction verdict', () => {
+  it.each([
+    { text: 'The approved work keeps returning to my desk unstarted. Please carry out the existing decision.', positive: true },
+    { text: 'Please submit this document for approval.', positive: false },
+  ])('records one semantic verdict and does not duplicate it on replay: $text', async ({ text, positive }) => {
+    const config = getDefaultPdConfig();
+    config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
+    config.runtimeProfiles['pd.default'] = { type: 'pi-ai', provider: 'local-test', model: 'fixture', apiKeyEnv: 'PD_NATIVE_CUE_TEST_KEY', baseUrl: 'http://127.0.0.1:1/v1' };
+    config.internalAgents.defaultRuntime = 'pd.default';
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    vi.stubEnv('PD_NATIVE_CUE_TEST_KEY', 'fixture');
+    const now = Date.now();
+    const prior = 'I paused the approved task to ask for approval again.';
+    // A fixed sampled native turn. No prebuilt observation objects or fake DB rows.
+    const id = '00000000-0000-4000-8000-000000000002';
+    const key = `codex|${ROOT_SESSION}|${id}|user`;
+    const meta: unknown = JSON.parse(fs.readFileSync(transcriptPath, 'utf8').split('\n')[0]!);
+    const record = (ordinal: number, turn: string, item: object) => ({
+      ordinal, timestamp: new Date(now - 3000 + ordinal).toISOString(), type: 'event_msg',
+      payload: { type: 'item_completed', thread_id: ROOT_SESSION, turn_id: turn, item },
+    });
+    const transcript = [meta,
+      record(1, TURN_1, { type: 'AgentMessage', id: 'msg_prior', phase: 'final_answer', content: [{ type: 'Text', text: prior }] }),
+      record(2, id, { type: 'UserMessage', id: 'user_2', content: [{ type: 'text', text, text_elements: [] }] }),
+    ];
+    fs.writeFileSync(transcriptPath, transcript.map(row => JSON.stringify(row)).join('\n') + '\n');
+    const ingest = () => ingestCodexConversation(stopPayload({ turn_id: id }), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      expect(ingest().status).toBe('ok');
+      expect(db.prepare('SELECT visible_text, completeness, host_turn_id FROM governance_observations WHERE logical_key=?').get(key))
+        .toEqual({ visible_text: text, completeness: 'complete', host_turn_id: id });
+      const feedback = () => db.prepare('SELECT recalled,outcome FROM governance_cue_feedback WHERE detection_key=?').all(key);
+      expect(feedback()).toEqual([{ recalled: 0, outcome: 'unknown' }]);
+      const classifier = vi.fn(async (utterance: string) => {
+        expect(utterance).toBe(text);
+        return { is_feedback: positive, type: positive ? 'correction' as const : 'none' as const, confidence: 0.98, reason: positive ? 'Approved work was left undone.' : 'Ordinary request.' };
+      });
+      const cycle = () => runStage2CorrectionCycle({ workspaceDir, discoveryHost: 'codex', classifier, now: new Date() });
+      expect((await cycle()).admitted).toBe(positive ? 1 : 0);
+      ingest();
+      await cycle();
+      expect(classifier).toHaveBeenCalledTimes(1);
+      expect(feedback()).toEqual([{ recalled: 0, outcome: positive ? 'miss' : 'tn' }]);
+      const admitted = db.prepare("SELECT canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key=? AND decision='admitted'").all(key);
+      expect(admitted).toEqual(positive ? [{ canonical_pain_id: expect.any(String) }] : []);
+    } finally {
+      db.close();
+      invalidatePainSignalBridge(workspaceDir);
+      vi.unstubAllEnvs();
+    }
   });
 });
