@@ -42,6 +42,7 @@ import { withCurrentConversationConsentGeneration } from './conversation-ingesti
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
 import {
   readAuditEvidenceSnapshot,
+  canNativeCodexReceiptPrecedeObservation,
   type AuditEvidenceCoverage,
   type EvidenceRow,
 } from './idle-audit-evidence.js';
@@ -847,7 +848,10 @@ function findMatchingInjectionEvent(params: {
   for (const ev of ctx.events) {
     if (run && ev.runId !== run) continue;
     const eventMs = Date.parse(ev.ts ?? '');
-    if (!Number.isFinite(eventMs) || eventMs > end || (Number.isFinite(start) && eventMs < start)) continue;
+    if (!Number.isFinite(eventMs) || eventMs > end) continue;
+    if (Number.isFinite(start) && eventMs < start && !canNativeCodexReceiptPrecedeObservation({
+      hostKind: params.hostKind, event: ev, scopedEvents: ctx.events, actionRunId: run, actionTime: end,
+    })) continue;
     // A newer selection that dropped the principle must not resurrect an older injection.
     // Without a stable run id require a unique injection in the WorkBuddy user window.
     if (
