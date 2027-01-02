@@ -186,6 +186,14 @@ describe('owner brief fallback reading', () => {
     expect(approve).toHaveProperty('disabled',true);
     expect(original).toHaveProperty('open',false);
     expect(original.contains(evidence)).toBe(true);
+    // The large-screen spread leaves the actual decision and its original
+    // material in the same column, with no duplicate gate or actionable art.
+    const card = screen.getByTestId('owner-brief');
+    expect(card.querySelector('.quiet-scene')?.textContent).toContain('pages.brief.thisTime');
+    expect(card.querySelector('.quiet-scene')?.querySelector('button,summary,a')).toBeNull();
+    expect(card.querySelector('.quiet-decision')?.contains(original)).toBe(true);
+    expect(card.querySelector('.quiet-decision')?.contains(approve)).toBe(true);
+    expect(card.querySelectorAll('[data-testid="judgment-material"]')).toHaveLength(1);
     const b = fallback();
     for (const line of [b.event,b.claim,...b.points,...b.risks]) {
       expect(evidence.textContent).toContain(line.text);

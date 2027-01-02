@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalBrief } from '../../api.js';
 import type { ApprovalReviewGuard } from '../../utils/approval-review.js';
@@ -59,7 +59,7 @@ export const isFocusedExcerpt = (b: ApprovalBrief | null): boolean =>
 
 // Show a short *quotation*, not a model-generated paraphrase. Never present an
 // identifier or a raw JSON document as a human-readable incident or principle.
-function TemplatedReading({brief:b,showEvent}:{brief:ApprovalBrief;showEvent:boolean}) {
+function TemplatedReading({brief:b,showEvent,children}:{brief:ApprovalBrief;showEvent:boolean;children?:ReactNode}) {
   const {t} = useTranslation();
   const excerpt = (text:string, bound:number, fallback:string) => {
     const value = text.trim().replace(/\s+/g, ' ');
@@ -70,25 +70,30 @@ function TemplatedReading({brief:b,showEvent}:{brief:ApprovalBrief;showEvent:boo
   };
   const important = b.risks.filter(line => line.high);
   return <>
-    <div className="quiet-hero">
-      <div><p className="quiet-label"><span>{t('pages.brief.nextTime')}</span>
-        <span role="status">{t('pages.brief.templated')}</span></p>
-        <h2 className="quiet-proposal"><TechnicalText text={excerpt(b.claim.text, 84, 'pages.brief.proposalInMaterial')}/></h2>
-      </div>
+    <div className="quiet-scene">
+      {showEvent && <dl className="quiet-context"><div><dt>{t('pages.brief.thisTime')}</dt>
+        <dd><TechnicalText text={excerpt(b.event.text, 60, 'pages.brief.incidentInMaterial')}/></dd></div></dl>}
     </div>
-    <dl className="quiet-context">
-      {showEvent && <div><dt>{t('pages.brief.thisTime')}</dt>
-        <dd><TechnicalText text={excerpt(b.event.text, 60, 'pages.brief.incidentInMaterial')}/></dd></div>}
-      <div><dt>{t('pages.brief.afterAdopt')}</dt><dd>{excerpt(b.execution, 72, 'pages.brief.effectInMaterial')}</dd></div>
-    </dl>
-    {(b.risks.length > 0 || b.unknowns.length > 0) && <p className="quiet-notes">
-      {[b.risks.length > 0 && t('pages.brief.recordedRisks',{count:b.risks.length}),
-        important.length > 0 && t('pages.brief.importantRisks',{count:important.length}),
-        b.unknowns.length > 0 && t('pages.brief.unconfirmedCount',{count:b.unknowns.length})].filter(Boolean).join(' · ')}
-    </p>}
-    {important.length > 0 && <p className="quiet-warning">
-      <TechnicalText text={excerpt(important[0]!.text, 80, 'pages.brief.riskInMaterial')}/>
-    </p>}
+    <div className="quiet-decision">
+      <div className="quiet-hero">
+        <div><p className="quiet-label"><span>{t('pages.brief.nextTime')}</span>
+          <span role="status">{t('pages.brief.templated')}</span></p>
+          <h2 className="quiet-proposal"><TechnicalText text={excerpt(b.claim.text, 84, 'pages.brief.proposalInMaterial')}/></h2>
+        </div>
+      </div>
+      <dl className="quiet-context">
+        <div><dt>{t('pages.brief.afterAdopt')}</dt><dd>{excerpt(b.execution, 72, 'pages.brief.effectInMaterial')}</dd></div>
+      </dl>
+      {(b.risks.length > 0 || b.unknowns.length > 0) && <p className="quiet-notes">
+        {[b.risks.length > 0 && t('pages.brief.recordedRisks',{count:b.risks.length}),
+          important.length > 0 && t('pages.brief.importantRisks',{count:important.length}),
+          b.unknowns.length > 0 && t('pages.brief.unconfirmedCount',{count:b.unknowns.length})].filter(Boolean).join(' · ')}
+      </p>}
+      {important.length > 0 && <p className="quiet-warning">
+        <TechnicalText text={excerpt(important[0]!.text, 80, 'pages.brief.riskInMaterial')}/>
+      </p>}
+      {children}
+    </div>
   </>;
 }
 
@@ -106,7 +111,7 @@ export function TemplatedEvidence({brief:b,showEvent}:{brief:ApprovalBrief;showE
       </div>;
 }
 
-export function OwnerBrief({reader, original, showEvent, allowAdvice}:{reader:ReturnType<typeof useApprovalBrief>;original?:()=>void;showEvent:boolean;allowAdvice:boolean}) {
+export function OwnerBrief({reader, original, showEvent, allowAdvice, children}:{reader:ReturnType<typeof useApprovalBrief>;original?:()=>void;showEvent:boolean;allowAdvice:boolean;children?:ReactNode}) {
   const {t} = useTranslation();
   const b = reader.data;
   if (!b) return reader.unavailable ? <p role="status" className="text-body text-ink-3">{t('pages.brief.unavailable')}</p> : null;
@@ -118,7 +123,7 @@ export function OwnerBrief({reader, original, showEvent, allowAdvice}:{reader:Re
         <a className="reflection-link" href="#approval-section-what" onClick={e=>{e.preventDefault();document.getElementById('approval-section-what')?.scrollIntoView();}}>{t('pages.brief.original')}</a>}
     </header>}
     {compact
-      ? <TemplatedReading brief={b} showEvent={showEvent}/> : <>
+      ? <TemplatedReading brief={b} showEvent={showEvent}>{children}</TemplatedReading> : <>
     {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
       <Citation line={b.event}/>{b.points.map((line,index)=><Citation key={index} line={line}/>)}</div>}
     <div><h3 className="font-medium text-ink-2">{t('pages.judgment.behavior')}</h3>

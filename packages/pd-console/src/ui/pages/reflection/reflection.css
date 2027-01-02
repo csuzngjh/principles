@@ -374,17 +374,80 @@ details[open] > summary.reflection-link::before { content: '−'; }
   font-family: "Songti SC", "Noto Serif CJK SC", Georgia, serif; color: var(--color-ink);
   font-size: clamp(1.45rem, 1.15rem + .6vw, 2.75rem); font-weight: 500; line-height: 1.5; text-wrap: pretty;
 }
+:lang(en) .quiet-proposal { font-family: Georgia, "Times New Roman", serif; }
 .quiet-context { display: grid; gap: .35em; }
 .quiet-context > div { display: grid; grid-template-columns: 5.75em minmax(0, 1fr); gap: .5em; align-items: baseline; }
 .quiet-context dt, .quiet-notes { color: var(--color-ink-3); font-size: var(--text-caption); }
 .quiet-context dd { color: var(--color-ink-2); }
-@media (min-width: 48rem) and (forced-colors: none) {
-  .quiet-hero { grid-template-columns: minmax(0, 1fr) minmax(5rem, 20%); gap: 1.2em; }
-  .quiet-hero::after {
-    content: ""; display: block; inline-size: 100%; aspect-ratio: 1.9;
-    background: url("/assets/judgment-margin-art.webp") center / contain no-repeat; opacity: .75;
+/* A single editorial spread, not a widened reading column.  The existing
+   Today artwork vocabulary belongs to the quiet reflection, not its evidence. */
+.quiet-scene:empty { display: none; }
+.quiet-decision { min-inline-size: 0; display: grid; gap: .75em; align-content: center; }
+@media (min-width: 80rem) and (min-height: 45rem) {
+  .judgment-sheet:has(> .quiet-reading) {
+    width: min(calc(100% - 2 * var(--judgment-inset)), clamp(70rem, 69vw, 160rem));
+    margin-block-start: clamp(5.5rem, 15svh - 1rem, 22rem);
+    padding: clamp(1.5rem, 3.3svh, 4.5rem) clamp(2rem, 3.2vw, 5rem);
+    row-gap: clamp(1.3rem, 2.6svh, 3.4rem);
   }
-  [data-theme="dark"] .quiet-hero::after { filter: invert(1) hue-rotate(180deg); }
+  .judgment-sheet:has(> .quiet-reading) .judgment-head { padding-block-end: 1em; }
+  .judgment-sheet:has(> .quiet-reading) .reflection-heading { font-size: var(--text-body); }
+  .quiet-reading {
+    grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
+    align-items: start;
+    gap: clamp(2rem, 4vw, 6rem);
+  }
+  .quiet-decision {
+    max-inline-size: 46rem;
+    align-self: center;
+    gap: clamp(.8rem, 1.45svh, 2rem);
+  }
+  .quiet-decision:has(details[open]) { align-self: start; }
+  .quiet-hero { padding: 0 0 .75em; }
+  .quiet-proposal {
+    margin-block-start: .45em;
+    font-size: clamp(1.65rem, 1.3rem + .9vw, 3.6rem);
+    line-height: 1.43;
+    text-wrap: pretty;
+  }
+  .quiet-context > div { display: block; }
+  .quiet-context dt { margin-block-end: .35em; font-weight: 500; }
+  .quiet-scene .quiet-context {
+    margin-block-start: clamp(1rem, 2svh, 2rem);
+    padding-inline: .2em;
+  }
+  .quiet-scene .quiet-context dd { max-inline-size: 30em; line-height: 1.65; }
+  .quiet-scene .quiet-context dt { color: var(--color-gov); }
+  .quiet-scene .quiet-context dd { font-size: var(--text-body); }
+  .quiet-reading .judgment-material { margin-block-start: .2em; }
+  .quiet-reading .judgment-actions { margin-block-start: .25em; }
+}
+@media (min-width: 80rem) and (min-height: 45rem) and (forced-colors: none) {
+  .quiet-scene:empty { display: block; }
+  .quiet-scene::before {
+    content: "";
+    display: block;
+    inline-size: 100%;
+    aspect-ratio: 1;
+    border-radius: clamp(.65rem, 1.2vw, 1.4rem);
+    background: url("/assets/today-art-3.webp") center / cover no-repeat;
+  }
+  [data-theme="dark"] .quiet-scene::before { filter: brightness(.78); }
+}
+@media (min-width: 100rem) and (min-height: 56.25rem) {
+  .judgment-sheet:has(> .quiet-reading) {
+    --text-body: clamp(1.13rem, .85rem + .45vw, 1.9rem);
+    --text-caption: clamp(.875rem, .7rem + .36vw, 1.45rem);
+  }
+  .judgment-sheet:has(> .quiet-reading) .reflection-heading {
+    font-size: clamp(1.3rem, .95rem + .5vw, 2.2rem);
+  }
+  .quiet-proposal { font-size: clamp(2rem, 1.55rem + .85vw, 4rem); }
+  .quiet-decision { max-inline-size: 63rem; }
+  .quiet-reading .quiet-open-material { min-height: 2.6em; }
+}
+@media (forced-colors: active) {
+  .quiet-reading { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 29rem) {
   .quiet-context > div { grid-template-columns: 3.7em minmax(0,1fr); }
@@ -401,6 +464,6 @@ details[open] > .quiet-open-material::after { content: '−'; }
 .quiet-close-label, details[open] > summary .quiet-read-label { display: none; }
 details[open] > summary .quiet-close-label { display: inline; }
 details[open] > .quiet-open-material { color: var(--color-gov); background: transparent; }
-.quiet-reading ~ .judgment-actions [data-testid^="approve-btn-"]:enabled {
+.quiet-reading .judgment-actions [data-testid^="approve-btn-"]:enabled {
   background: var(--color-gov); border-color: var(--color-gov); color: var(--color-paper);
 }

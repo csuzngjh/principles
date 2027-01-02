@@ -327,15 +327,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         </div>
       </details>
     );
-    return <>
-      <OwnerBrief reader={reader} showEvent={!reflecting} allowAdvice={!missing && !readOnly} original={() => {
-        if (original.current) { original.current.open = true; original.current.scrollIntoView({block:'start'}); }
-      }}/>
-      {!reader.data && !reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
-        <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
-        <p className="judgment-lead break-words">{summary ? truncateByCodePoints(summary, 180) : t(!view ? 'pages.judgment.gap.unavailable' : 'pages.judgment.gap.source')}</p>
-        {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
-      </section>}
+    const conditions = (
       <section className={compact ? "quiet-conditions" : "judgment-panel judgment-proposal"} data-testid="reflection-proposal">
         {!reader.data && <><JudgmentSectionTitle cue="behavior">{t('pages.judgment.behavior')}</JudgmentSectionTitle>
         <p className="judgment-lead whitespace-pre-wrap" data-testid="judgment-wording">
@@ -355,7 +347,8 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           <strong>{t('pages.judgment.blocked')}</strong><p>{reasonForBlock}</p>{!readOnly && <Link className="reflection-link" state={trackDay ? { todayReviewId: dailyId } : undefined} to={materials}>{t('pages.judgment.workbench')}</Link>}
         </div>}
       </section>
-      {compact && materialsDisclosure}
+    );
+    const actions = (
       <section className="judgment-actions" data-testid="judgment-actions">
         {error && <p role="alert" className="text-amber">{error}</p>}
         {!compact && fullNeeded && !materialsOpen && !readOnly && !missing && <p className="text-ink-2">{t('pages.judgment.mustRead')}</p>}
@@ -383,7 +376,19 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           <button type="button" disabled={busy} onClick={() => setMode(null)} className="ml-3 reflection-link">{t('pages.focus.workbench.cancel')}</button>
         </form>}
       </section>
-      {!compact && materialsDisclosure}
+    );
+    return <>
+      <OwnerBrief reader={reader} showEvent={!reflecting} allowAdvice={!missing && !readOnly} original={() => {
+        if (original.current) { original.current.open = true; original.current.scrollIntoView({block:'start'}); }
+      }}>
+        {compact && <>{conditions}{materialsDisclosure}{actions}</>}
+      </OwnerBrief>
+      {!reader.data && !reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
+        <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
+        <p className="judgment-lead break-words">{summary ? truncateByCodePoints(summary, 180) : t(!view ? 'pages.judgment.gap.unavailable' : 'pages.judgment.gap.source')}</p>
+        {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
+      </section>}
+      {!compact && <>{conditions}{actions}{materialsDisclosure}</>}
     </>;
   }
   return <div className="owner-work-approval space-y-7 pb-40">

@@ -51,6 +51,20 @@ type DecisionResult =
   | { success: true; warning?: string }
   | { success: false; error: string; nextAction?: string };
 
+/** Preserve the same confirmed capacity and production-rotation meaning in
+ * both the full reading and the shorter daily reflection. */
+export function approvalBudgetMessageKeys(
+  injection: ApprovalsGroupedData['promptInjection'],
+  group: Pick<ApprovalsGroupedData['groups'][number], 'fitsPromptBudget' | 'promptBudgetTierFit'>,
+): readonly [string, string] | undefined {
+  if (injection?.truncated !== true || injection.capacityStatus === 'unconfirmed') return undefined;
+  return injection.productionRotation === 'rotates'
+    ? group.fitsPromptBudget === true ? group.promptBudgetTierFit === 'model_dependent'
+      ? ['approveQueueBadgeRotationModelDependent', 'capacityModelDependent'] : ['approveQueueBadgeRotation', 'capacityRotates']
+      : ['approveQueueBadgeOversized', 'capacityOversized']
+    : injection.productionRotation === 'does_not_rotate' ? ['approveQueueBadge', 'capacityFull'] : ['approveQueueBadgeRotationUnknown', 'capacityUnknown'];
+}
+
 /**
  * PRI-889: 「需要你决定」区的决策卡来源选择。
  * 分组审批数据可用时，activation_approval 决策由 PendingReviewCard（带
@@ -660,12 +674,9 @@ function FullWorkbench() {
         onResolved={()=>{setCompletedMessage({key:'prompt-recovery:'+record.id,message:t('pages.focus.workbench.initialPromptStarted')});void loadData();}} />})));
   function budgetMessages(group: ApprovalsGroupedData['groups'][number]) {
     const injection = groupedData?.promptInjection;
-    if (!injection?.truncated || injection.capacityStatus === 'unconfirmed') return {};
-    const [full, preview] = injection.productionRotation === 'rotates'
-      ? group.fitsPromptBudget === true ? group.promptBudgetTierFit === 'model_dependent'
-        ? ['approveQueueBadgeRotationModelDependent', 'capacityModelDependent'] : ['approveQueueBadgeRotation', 'capacityRotates']
-        : ['approveQueueBadgeOversized', 'capacityOversized']
-      : injection.productionRotation === 'does_not_rotate' ? ['approveQueueBadge', 'capacityFull'] : ['approveQueueBadgeRotationUnknown', 'capacityUnknown'];
+    const keys = approvalBudgetMessageKeys(injection, group);
+    if (!injection || !keys) return {};
+    const [full, preview] = keys;
     return { budgetNotice:t('pages.focus.' + full, {used:injection.usedChars, budget:injection.budget}), budgetPreview:t('pages.brief.' + preview) };
   }
   const workItems: OwnerWorkItem[] = [
