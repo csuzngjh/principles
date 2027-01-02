@@ -86,6 +86,7 @@ export interface ServiceHostStatusManagedExecution {
   readonly cycleOutcome?: string;
   readonly cycleReason?: string;
   readonly cycleNextAction?: string;
+  readonly catchUpInitialIngests?: number;
   readonly lastProgressAt: string | null;
   readonly lastProgressSource: string | null;
 }
@@ -284,6 +285,12 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
                   // Bounded strings only — never the worker report itself.
                   ...(execution.execution !== undefined ? {
                     cycleOutcome: execution.execution.cycleOutcome,
+                    // The persisted run is untrusted. Preserve a bounded, nonnegative
+                    // integer fact only; a missing/invalid field is not a zero.
+                    ...(execution.hostKind === 'codex' && typeof execution.execution.businessProgress?.catchUpInitialIngests === 'number'
+                      && Number.isSafeInteger(execution.execution.businessProgress.catchUpInitialIngests)
+                      && execution.execution.businessProgress.catchUpInitialIngests >= 0
+                      ? {catchUpInitialIngests: execution.execution.businessProgress.catchUpInitialIngests} : {}),
                     ...(execution.execution.reason !== undefined ? { cycleReason: bounded(execution.execution.reason, 240) } : {}),
                     ...(execution.execution.nextAction !== undefined ? { cycleNextAction: bounded(execution.execution.nextAction, 240) } : {}),
                   } : {}),

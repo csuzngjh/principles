@@ -297,6 +297,14 @@ export interface VerifiedToolOutcomeInput {
   /** Verified process exit code from the host's authoritative tool-fact record. */
   readonly exitCode: number;
   readonly outputPreview?: string;
+  /**
+   * PRI-1378: the transcript record's OWN timestamp that proved this outcome
+   * (ISO-8601 UTC; the writer validates before use). When present, an
+   * INSERTed row is stamped with the recorded event time instead of the
+   * replay/write time, so a from-zero re-read never passes replay time off
+   * as event time. Absent/untrustworthy → the row keeps the write-time stamp.
+   */
+  readonly nativeRecordedAt?: string;
 }
 
 export type VerifiedToolOutcomeStatus =
@@ -304,6 +312,25 @@ export type VerifiedToolOutcomeStatus =
   | { status: 'inserted'; id: number }
   | { status: 'skipped_final'; id: number; reason: 'outcome_already_final' }
   | { status: 'unavailable'; reason: 'trajectory_db_not_found' | 'trajectory_write_failed' | `trajectory_write_failed:${string}` | `trajectory_migration_failed:${string}` };
+
+/**
+ * PRI-1378: validated transcript-record timestamp for evidence-row stamping.
+ * Accepts only the exact ISO-8601 UTC shape the decoder reads from records
+ * (same strictness as the store's nativeUserMessageTime gate); anything else
+ * yields null and the caller keeps the write-time stamp — a replayed row never
+ * invents a time it cannot prove.
+ */
+const NATIVE_RECORDED_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+function validatedNativeRecordTime(value: string | undefined, writeAt: string): string | null {
+  if (typeof value !== 'string' || !NATIVE_RECORDED_AT_PATTERN.test(value)) return null;
+  const ms = Date.parse(value);
+  // The record has already occurred when the verified outcome is written.
+  // Never let a future source clock extend retention or appear as new work.
+  if (!Number.isFinite(ms) || ms > Date.parse(writeAt)) return null;
+  const canonical = new Date(ms).toISOString();
+  // All trajectory range queries compare ISO UTC TEXT at millisecond resolution.
+  return canonical.slice(0, 19) === value.slice(0, 19) ? canonical : null;
+}
 
 /**
  * SPEC-CODEX-PAIN-CLOSURE-001 CR-01: upgrade the live-hook observation of a
@@ -461,12 +488,19 @@ export function recordVerifiedToolOutcomes(args: {
           continue;
         }
         upsertSession.run(args.sessionId, createdAt, createdAt);
+        // PRI-1378: an INSERTed replay row carries the recorded EVENT time when
+        // the transcript record proved one — the replay/write time must not
+        // pass itself off as the event time. Provenance and opportunity-link
+        // timestamps keep `createdAt`: they describe when PD wrote, not when
+        // the action happened. Live-row upgrades are untouched (frozen contract:
+        // an UPDATE never rewrites the row's original write time).
+        const rowCreatedAt = validatedNativeRecordTime(input.nativeRecordedAt, createdAt) ?? createdAt;
         // GFI-COMPLETE-REMOVAL-001 follow-up: commit 62e2cab15 dropped the two
         // retired GFI columns from this INSERT but left their placeholder
         // arguments behind, so every verified-outcome write threw
         // "Too many parameter values were provided". Keep the values aligned
         // with the 12 remaining columns.
-        const info = insertVerified.run(args.sessionId, input.toolName, finalOutcome, null, input.exitCode, null, null, stable(sanitizedParams), boundedPreview, createdAt, input.toolUseId, args.hostKind ?? null, input.hostTurnId ?? null);
+        const info = insertVerified.run(args.sessionId, input.toolName, finalOutcome, null, input.exitCode, null, null, stable(sanitizedParams), boundedPreview, rowCreatedAt, input.toolUseId, args.hostKind ?? null, input.hostTurnId ?? null);
         const rowid = Number(info.lastInsertRowid);
         if (args.hostKind !== undefined && forwardAuthorizedAtWrite) {
           claimFirstWriterProvenance(database, {

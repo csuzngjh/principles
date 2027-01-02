@@ -134,6 +134,31 @@ describe('native command identity enrichment', () => {
   });
 });
 
+describe('PRI-1378: native record time carried for evidence stamping', () => {
+  function commandCompletion(id: string, extra: Record<string, unknown> = {}) {
+    return { type: 'event_msg', ...extra, payload: {
+      type: 'item_completed', turn_id: TURN_1,
+      item: { type: 'CommandExecution', id, exit_code: 7, command: ['echo fixture'] },
+    } };
+  }
+
+  it('carries the record timestamp on the CommandExecution observation only when the record proved one', () => {
+    const records = [
+      commandCompletion('native', { timestamp: '2026-12-27T00:50:34.653Z' }),
+      commandCompletion('native2'),
+    ];
+    const decoded = decodeWindow(records.map((record, ordinal) => JSON.stringify({ ...record, ordinal })).join('\n') + '\n');
+    const first = decoded.observations.find((observation) => observation.toolUseId === 'native');
+    const second = decoded.observations.find((observation) => observation.toolUseId === 'native2');
+    expect(first).toBeDefined();
+    expect(first?.nativeRecordTime).toBe('2026-12-27T00:50:34.653Z');
+    expect(first?.observedAt).toBe('2026-12-27T00:50:34.653Z');
+    // No clock on the record → never the decoder's replay-time fallback.
+    expect(second?.nativeRecordTime).toBeUndefined();
+    expect(second?.observedAt).toBe('2026-08-29T12:00:00.000Z');
+  });
+});
+
 describe('lineage traps (G1 fixtures)', () => {
   it('subagent rollout: root lineage is the parent thread id; agent identity and depth are captured; ordinals restart in the child space', () => {
     const decoded = decodeFull('transcripts/subagent-child.jsonl', 'child-rollout-uuid');
