@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, PDRuntimeError, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS, pdProviderCredentials, PiAiRuntimeAdapter, TestDoubleRuntimeAdapter, PDRuntimeError, type CorrectionObserverOutputV1 } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   CorrectionCueLearner,
@@ -12,7 +12,7 @@ import {
   readSignalHealth,
   loadCorrectionKeywordStore,
   saveCorrectionKeywordStore,
-  resolveObserverConfig,
+  resolveObserverConfig, resolveCorrectionObserver,
   runCorrectionObserverOptimizationCycle, runWorkerCorrectionObserverTail,
   updateSignalHealth,
   _resetCorrectionCueCache,
@@ -156,6 +156,92 @@ afterEach(() => {
   _resetCorrectionCueCache();
   _resetCorrectionCueLearnerInstance();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('shared observer credential readiness', () => {
+  const keyName = 'PD_TEST_CORRECTION_CYCLE_KEY';
+  const fileKey = 'synthetic-file-observer-key';
+  const envKey = 'synthetic-environment-observer-key';
+
+  function isolatedWorkspace() {
+    const ctx = workspace({ withTrajectory: false });
+    vi.stubEnv('PD_EXPERIMENT_ROOT', ctx.workspaceDir);
+    vi.stubEnv(keyName, undefined);
+    return ctx;
+  }
+
+  it.each([undefined, '   '])('accepts a Console-saved file-only key with env %s without exporting it', (envValue) => {
+    const ctx = isolatedWorkspace();
+    vi.stubEnv(keyName, envValue);
+    expect(pdProviderCredentials.save(keyName, fileKey, { homeDir: ctx.workspaceDir }).ok).toBe(true);
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'not_ready', apiKeyPresent: true });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+    expect(JSON.stringify(config)).not.toContain(fileKey);
+    expect(process.env[keyName]).toBe(envValue);
+  });
+
+  it('accepts environment-only credentials, and never echoes them', () => {
+    const ctx = isolatedWorkspace();
+    vi.stubEnv(keyName, envKey);
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'not_ready', apiKeyPresent: true });
+    expect(JSON.stringify(config)).not.toContain(envKey);
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+  });
+
+  it('requires setup when neither source contains a key, even for whitespace env', () => {
+    const ctx = isolatedWorkspace();
+    vi.stubEnv(keyName, '   ');
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'needs_setup', apiKeyPresent: false });
+    expect(config.nextAction).toContain(keyName);
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeNull();
+  });
+
+  it('reports malformed credentials without leaking file contents, but accepts valid env-first key', () => {
+    const ctx = isolatedWorkspace();
+    const credentials = pdProviderCredentials.filePath(ctx.workspaceDir);
+    fs.writeFileSync(credentials, `schemaVersion: ${fileKey}\ncredentials: {}\n`);
+    const config = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(config).toMatchObject({ enabled: true, readiness: 'needs_setup', apiKeyPresent: false });
+    expect(config.reason).toContain('credentials_malformed');
+    expect(JSON.stringify(config)).not.toContain(fileKey);
+    vi.stubEnv(keyName, envKey);
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ readiness: 'not_ready', apiKeyPresent: true });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+  });
+
+  it('honors explicit observer opt-out even with a usable saved key', () => {
+    const ctx = isolatedWorkspace();
+    expect(pdProviderCredentials.save(keyName, fileKey, { homeDir: ctx.workspaceDir }).ok).toBe(true);
+    const configPath = path.join(ctx.workspaceDir, '.pd', 'config.yaml');
+    fs.writeFileSync(configPath, fs.readFileSync(configPath, 'utf8').replace('correctionObserver: { enabled: true', 'correctionObserver: { enabled: false'));
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ enabled: false, readiness: 'disabled' });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeNull();
+  });
+
+  it('allows only the configured default backup route and refuses a bad credential home', () => {
+    const ctx = isolatedWorkspace();
+    const configPath = path.join(ctx.workspaceDir, '.pd', 'config.yaml');
+    const base = fs.readFileSync(configPath, 'utf8');
+    const backupKeyName = 'PD_TEST_CORRECTION_BACKUP_KEY';
+    vi.stubEnv(backupKeyName, undefined);
+    expect(pdProviderCredentials.save(backupKeyName, fileKey, { homeDir: ctx.workspaceDir }).ok).toBe(true);
+    const configured = base.replace('internalAgents:', `  unavailable:\n    type: pi-ai\n    provider: anthropic\n    model: claude-3-5-sonnet\n    apiKeyEnv: ${keyName}\n  backup:\n    type: pi-ai\n    provider: anthropic\n    model: claude-3-5-sonnet\n    apiKeyEnv: ${backupKeyName}\ninternalAgents:`)
+      .replace('defaultRuntime: openclaw.default', 'defaultRuntime: fake\n  fallbackRuntimeProfiles: [backup]');
+    fs.writeFileSync(configPath, configured.replace('runtimeProfile: fake', 'runtimeProfile: unavailable'));
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ readiness: 'needs_setup', apiKeyPresent: false }); // explicit per-agent binding
+    fs.writeFileSync(configPath, configured.replace('correctionObserver: { enabled: true, runtimeProfile: fake }', 'correctionObserver: { enabled: true }'));
+    const fallback = resolveObserverConfig(ctx.workspaceDir, 'correctionObserver');
+    expect(fallback).toMatchObject({ readiness:'not_ready', apiKeyPresent:false, fallbackProfiles:[{ runtimeProfileId:'backup', apiKeyEnv:backupKeyName }] });
+    expect(JSON.stringify(fallback)).not.toContain(fileKey);
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeInstanceOf(CorrectionObserver);
+    vi.stubEnv('PD_EXPERIMENT_ROOT', 'invalid-relative-home');
+    vi.stubEnv(keyName, envKey);
+    expect(resolveObserverConfig(ctx.workspaceDir, 'correctionObserver')).toMatchObject({ readiness: 'needs_setup', apiKeyPresent: false, reason: 'The PD credential directory could not be resolved.' });
+    expect(resolveCorrectionObserver(ctx.workspaceDir)).toBeNull();
+  });
 });
 
 describe('shared correction observation cycle', () => {

@@ -2,6 +2,7 @@ import {
   INTERNAL_AGENT_NAMES,
   resolveRuntimeConfigForAgent,
   isRuntimeConfigError,
+  pdProviderCredentials,
   type RuntimeConfig,
   type InternalAgentName,
 } from '@principles/core/runtime';
@@ -76,11 +77,17 @@ export function resolveObserverConfig(
   if (!apiKeyEnv) {
     return { enabled: true, readiness: 'needs_setup', ...base(result), ...emptyRuntime(), runtimeProfileId, runtimeProfileType: profile.type, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `pi-ai profile '${runtimeProfileId}' missing apiKeyEnv`, nextAction: `Add apiKeyEnv to runtime profile '${runtimeProfileId}' in .pd/config.yaml` };
   }
-  const apiKeyPresent = Object.hasOwn(process.env, apiKeyEnv) && Boolean(process.env[apiKeyEnv]);
+  // Same env-first/file-second lookup as the PiAi adapter. Keep only presence;
+  // the adapter independently resolves the current secret at dispatch time.
+  const apiKeyPresent = pdProviderCredentials.resolve(apiKeyEnv).value !== null;
   const resolved = resolveRuntimeConfigForAgent(result.effective, observerAgentName, { getEnvVar: name => process.env[name] });
-  const fallbackProfiles = isRuntimeConfigError(resolved) ? undefined : resolved.fallbackProfiles;
+  if (isRuntimeConfigError(resolved)) {
+    return { enabled: true, readiness: 'needs_setup', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: resolved.message, nextAction: resolved.nextAction };
+  }
+  const { fallbackProfiles } = resolved;
   if (!apiKeyPresent && !fallbackProfiles?.length) {
-    return { enabled: true, readiness: 'needs_setup', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent: false, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `Environment variable '${apiKeyEnv}' is not set or empty`, nextAction: `Set the environment variable '${apiKeyEnv}' with a valid API key` };
+    // A key could be removed between the two reads. Do not pretend readiness.
+    return { enabled: true, readiness: 'needs_setup', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent, provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `No API key for '${apiKeyEnv}' in env or ~/.pd/credentials.yaml`, nextAction: `Save an API key for '${apiKeyEnv}' in the PD Console, or set the environment variable` };
   }
   return { enabled: true, readiness: 'not_ready', ...base(result), runtimeProfileId, runtimeProfileType: profile.type, apiKeyEnv, apiKeyPresent, ...(fallbackProfiles?.length ? { fallbackProfiles } : {}), provider: profile.provider ?? null, model: profile.model ?? null, timeoutMs: profile.timeoutMs ?? null, maxTokens: profile.maxTokens ?? null, baseUrl: profile.baseUrl ?? null, reason: `pi-ai profile configured with apiKeyEnv='${apiKeyEnv}' (${apiKeyPresent ? 'key present' : 'backup route configured'}); runtime availability unknown`, nextAction: 'Run pd runtime probe to verify end-to-end connectivity' };
 }
