@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 8.5.4
+
+### Patch Changes
+
+- e3516cc: A missing keyword no longer rules out a correction. Sample retained, authorized Codex and WorkBuddy turns for bounded semantic review. Learn from event-bound verdicts without reprocessing unchanged inputs; preserve explicit opt-outs.
+
 ## 8.5.3
 
 ### Patch Changes
