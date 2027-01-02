@@ -9,7 +9,7 @@ import {
   CorrectionCueLearner,
   recordCueFeedback, recordConversationIngestionConsent, createConsentLedgerSourceMaterialAuthorization, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
   KeywordOptimizationService,
-  readSignalHealth,
+  readSignalHealth, openCorrectionTrajectory,
   loadCorrectionKeywordStore,
   saveCorrectionKeywordStore,
   resolveObserverConfig,
@@ -121,7 +121,7 @@ describe('shared correction observation cycle', () => {
     const store = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(store.keywords).toContainEqual(expect.objectContaining({ term: 'fir', weight: 0.6, source: 'llm' }));
     expect(store.keywords).not.toContainEqual(expect.objectContaining({ term: 'add' }));
-    expect(audit).toHaveBeenCalledExactlyOnceWith('ADD term="fir" weight=0.6');
+    expect(audit).toHaveBeenCalledExactlyOnceWith('ADD applied weight=0.6');
     expect(store.keywords).not.toContainEqual(expect.objectContaining({ term: 'invented word' }));
     expect(readSignalHealth(ctx.stateDir)).toMatchObject({
       observerLastSuccessAt: expect.any(String),
@@ -160,6 +160,41 @@ describe('shared correction observation cycle', () => {
     const wb=run.mock.calls[2]![0].keywordStoreSummary.terms.find(k=>k.term==='tracked cue');
     expect(wb).not.toHaveProperty('falsePositiveCount');
     expect(fs.readFileSync(path.join(ctx.stateDir,'correction_keywords.json'),'utf8')).toBe(bytes);
+  });
+
+  it('permits legacy OpenClaw native excerpts without consent, but gates new exact MISS evidence and abandons its revoked in-flight result', async () => {
+    const ctx = workspace();
+    const db = new Database(ctx.dbPath);
+    const row = db.prepare("SELECT rowid FROM user_turns WHERE session_id='s1' AND turn_index=1").get() as {rowid:number};
+    db.close();
+    const scope = {workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+    expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);
+    const receipt = recordCueFeedback({...scope,target:{id:scope.targetId,active:true},
+      source:{kind:'classifier',evidenceRef:'fixture-clf'},verdict:'positive',
+      detection:{hostKind:'openclaw',detectionKey:`openclaw|s1|user_turn:${row.rowid}`,recalled:false,storeRevision:1,attribution:[]},
+    });
+    expect(receipt).toMatchObject({ok:true,outcome:'miss'});
+    const reader = openCorrectionTrajectory(ctx.workspaceDir);
+    try {
+      expect(reader.listUserTurnsForSession('s1')).toHaveLength(2);
+      expect(reader.listConfirmedMissExcerpts?.()).toEqual([]);
+    } finally { reader.close?.(); }
+    const run = vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue(noChanges);
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({recentMessages:['first','second'],confirmedMissMessages:[]}));
+    const consent = (decision:'granted'|'revoked') => recordConversationIngestionConsent(ctx.workspaceDir,'openclaw',{
+      decision,decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'fixture',
+    });
+    expect(consent('granted').ok).toBe(true);
+    const before = readSignalHealth(ctx.stateDir);
+    run.mockImplementationOnce(async () => {
+      expect(consent('revoked').ok).toBe(true);
+      return {updated:true,summary:'fixture',updates:{fir:{action:'add',weight:0.6,reasoning:'fixture'}}};
+    });
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenNthCalledWith(2,expect.objectContaining({confirmedMissMessages:['first']}));
+    expect(CorrectionCueLearner.get(ctx.stateDir).find('fir')).toBeUndefined();
+    expect(readSignalHealth(ctx.stateDir)).toEqual(before);
   });
 
   it('skips unchanged input without extending cooldown, but accepts newly confirmed evidence', async () => {

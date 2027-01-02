@@ -137,6 +137,8 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
     let isSourceAuthorized: (() => boolean) | undefined;
     let withConsentGeneration: CorrectionTrajectoryReader['withConsentGeneration'];
     let sourceGeneration: string | null = null;
+    let withFeedbackConsentGeneration: CorrectionTrajectoryReader['withFeedbackConsentGeneration'];
+    let feedbackGeneration: string | null = null;
     // Stable, safe diagnostic categories; never stringify exception messages.
     let phase = 'configuration_error';
     try {
@@ -169,12 +171,16 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const governanceSource = db.sourceKind === 'governance-observations';
         isSourceAuthorized = db.isSourceAuthorized?.bind(db);
         withConsentGeneration = db.withConsentGeneration?.bind(db);
+        withFeedbackConsentGeneration = db.withFeedbackConsentGeneration?.bind(db);
         try {
             if (withConsentGeneration !== undefined) {
                 sourceGeneration = withConsentGeneration(value => value);
                 if (sourceGeneration === null) return;
             }
-            confirmedMissExcerpts = db.listConfirmedMissExcerpts?.() ?? [];
+            feedbackGeneration = withFeedbackConsentGeneration?.(value => value) ?? null;
+            if (withFeedbackConsentGeneration === undefined || feedbackGeneration !== null) {
+                confirmedMissExcerpts = db.listConfirmedMissExcerpts?.() ?? [];
+            }
             const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
             recentSessionIds = recentSessions.map(s => s.sessionId);
 
@@ -222,11 +228,19 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         // Historical JSON counters are not current feedback. Only an
         // authorized, active cue UUID supplies a count; missing evidence is
         // deliberately omitted, never inferred from the lexicon or another host.
-        const scoped = readActiveCueFeedbackStats({
+        const scoped = withFeedbackConsentGeneration !== undefined && feedbackGeneration === null
+            ? undefined : readActiveCueFeedbackStats({
             workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID,
             hostKind: input.hostKind ?? 'openclaw',
         });
-        const counts = scoped.ok ? scoped.counts : undefined;
+        // Additional native-host ledger material is permissioned separately
+        // from the historical native trajectory; without a valid scoped read
+        // don't consume or disclose a supposedly confirmed MISS.
+        if (!scoped?.ok) confirmedMissExcerpts = [];
+        const usesFeedback = scoped?.ok === true;
+        const dispatchFence = withConsentGeneration ?? (usesFeedback ? withFeedbackConsentGeneration : undefined);
+        const dispatchGeneration = withConsentGeneration !== undefined ? sourceGeneration : feedbackGeneration;
+        const counts = scoped?.ok ? scoped.counts : undefined;
         const feedbackCounts = counts === undefined ? undefined : { tp: counts.tp, fp: counts.fp, miss: counts.miss, tn: counts.tn };
         if (recentMessages.length === 0 && confirmedMissExcerpts.length === 0) {
             logger?.info?.('[PD:CorrectionObserver] No recent sessions found with usable input or feedback. Skipping correction optimization.');
@@ -236,7 +250,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         // samples, participates in deduplication. The current batch's digest
         // remains the receipt even if feedback changes while the model runs.
         const digest = createHash('sha256').update(JSON.stringify([
-            recentTurns, trajectoryHistory, confirmedMissExcerpts, scoped.ok ? scoped.verdictDigest : null,
+            recentTurns, trajectoryHistory, confirmedMissExcerpts, scoped?.ok ? scoped.verdictDigest : null,
         ])).digest('hex');
         if (confirmedCount === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
             logger?.debug?.('[PD:CorrectionObserver] No new evidence: input snapshot unchanged.');
@@ -247,8 +261,8 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const keywordStoreSummary = {
             totalKeywords: keywords.length,
             terms: keywords.map(k => {
-                const cueId = scoped.ok ? scoped.activeCueIds[k.term.trim().toLowerCase()] : undefined;
-                const counts = scoped.ok && cueId !== undefined ? scoped.cues[cueId] : undefined;
+                const cueId = scoped?.ok ? scoped.activeCueIds[k.term.trim().toLowerCase()] : undefined;
+                const counts = scoped?.ok && cueId !== undefined ? scoped.cues[cueId] : undefined;
                 return { term: k.term, weight: k.weight,
                     ...(counts ? { truePositiveCount: counts.tp, falsePositiveCount: counts.fp } : {}) };
             }),
@@ -272,7 +286,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         });
 
         logger?.info?.(`[PD:CorrectionObserver] Dispatching with ${trajectoryHistory.length} trajectory events, ${recentMessages.length} recent messages.`);
-        if (isSourceAuthorized?.() === false || (withConsentGeneration !== undefined && withConsentGeneration(value => value) !== sourceGeneration)) return;
+        if (isSourceAuthorized?.() === false || (dispatchFence !== undefined && dispatchFence(value => value) !== dispatchGeneration)) return;
         phase = 'model_dispatch_failed';
         const result = await withDispatchDeadline(() => scheduler.dispatch('correction-observer', payload), timeoutMs);
         if (isSourceAuthorized?.() === false) return;
@@ -290,7 +304,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         phase = 'keyword_store_failed';
         // Feedback-derived decisions must remain authorized; re-read the same
         // scope instead of trusting the pre-await snapshot after a revocation.
-        if (scoped.ok) {
+        if (scoped?.ok) {
             const current = readActiveCueFeedbackStats({
                 workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID,
                 hostKind: input.hostKind ?? 'openclaw',
@@ -308,8 +322,8 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         // not an unrelated ordinary turn that happened to be in the window.
         const apply = () => optimizationService.applyResult(verdict,
             governanceSource || positiveSources.length > 0 ? positiveSources : recentMessages);
-        const application = withConsentGeneration === undefined ? apply() :
-            withConsentGeneration(generation => generation === sourceGeneration ? apply() : null);
+        const application = dispatchFence === undefined ? apply() :
+            dispatchFence(generation => generation === dispatchGeneration ? apply() : null);
         if (application === null) return;
         logger?.info?.(`[PD:CorrectionObserver] Applied=${application.applied}, rejected=${application.rejected}, failed=${application.failed}`);
         if (application.failed > 0) throw new Error('keyword_store_write_failed');

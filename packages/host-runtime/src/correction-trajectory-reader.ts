@@ -25,6 +25,9 @@ export interface CorrectionTrajectoryReader {
   isSourceAuthorized?(): boolean;
   /** Optional short consent-locked generation fence; never used across model await. */
   withConsentGeneration?<T>(use: (generation: string) => T): T | null;
+  /** Legacy native text has its existing permission; additional ledger-derived
+   * MISS material and feedback alone require this separate consent fence. */
+  withFeedbackConsentGeneration?<T>(use: (generation: string) => T): T | null;
   /** Omit for a connection owned by the calling host. */
   close?(): void;
 }
@@ -36,7 +39,11 @@ export interface CorrectionTrajectoryReader {
  */
 export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajectoryReader {
   const db = openTrajectoryDbReadonly(workspaceDir);
+  const auth = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
+  const withFeedbackConsentGeneration = <T>(use: (generation:string) => T): T | null =>
+    auth.withCurrentDraftConsent?.(['openclaw'],use) ?? null;
   return {
+    withFeedbackConsentGeneration,
     listRecentSessions({ limit }) {
       return db.prepare(`
         SELECT session_id, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?
@@ -65,15 +72,17 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
       });
     },
     listConfirmedMissExcerpts() {
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
-      return db.prepare(`
-        SELECT f.contribution_key AS evidenceKey, t.raw_excerpt AS excerpt
-        FROM governance_cue_feedback f JOIN user_turns t
-          ON f.detection_key = 'openclaw|' || t.session_id || '|user_turn:' || t.rowid
-        WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
-          AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
-        ORDER BY f.updated_at DESC, f.contribution_key ASC LIMIT 12
-      `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string }[];
+      return withFeedbackConsentGeneration(() => {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
+        return db.prepare(`
+          SELECT f.contribution_key AS evidenceKey, t.raw_excerpt AS excerpt
+          FROM governance_cue_feedback f JOIN user_turns t
+            ON f.detection_key = 'openclaw|' || t.session_id || '|user_turn:' || t.rowid
+          WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
+            AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
+          ORDER BY f.updated_at DESC, f.contribution_key ASC LIMIT 12
+        `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string }[];
+      }) ?? [];
     },
     close: () => { db.close(); },
   };

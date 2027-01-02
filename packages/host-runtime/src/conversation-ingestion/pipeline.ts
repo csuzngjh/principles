@@ -412,8 +412,8 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
     if (verdict !== undefined && !verdict.ok) return { ...verdict, warnings: [] };
     // The consent lock is already held for Codex. Prepare its lexicon before
     // taking the trajectory write lock: cue publication uses another connection.
-    const assessWithinTransaction = consentGeneration === undefined ? undefined
-      : prepareTranscriptCorrectionAssessment({ workspaceDir: args.workspaceDir, observations: delta.observations, now }, args.source.hostKind === 'workbuddy' ? 'workbuddy' : 'codex', consentGeneration);
+    const assessWithinTransaction = consentGeneration === undefined || (args.source.hostKind !== 'codex' && args.source.hostKind !== 'workbuddy') ? undefined
+      : prepareTranscriptCorrectionAssessment({ workspaceDir: args.workspaceDir, observations: delta.observations, now }, args.source.hostKind, consentGeneration);
     return ingestGovernanceObservations({
       workspaceDir: args.workspaceDir,
       maxVisibleTextChars: textPolicy.maxChars,

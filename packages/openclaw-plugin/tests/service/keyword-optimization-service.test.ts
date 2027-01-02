@@ -145,7 +145,7 @@ describe('KeywordOptimizationService', () => {
       expect(() => service.applyResult(result)).not.toThrow();
       expect(mockLearner.add).toHaveBeenCalledTimes(2);
       expect(mockLearner.add).toHaveBeenCalledWith({ term: 'other-term', weight: 0.5, source: 'llm' });
-      expect(mockSystemLog).toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', 'ADD term="other-term" weight=0.5');
+      expect(mockSystemLog).toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', 'ADD applied weight=0.5');
     });
   });
 
@@ -185,7 +185,7 @@ describe('KeywordOptimizationService', () => {
       expect(mockLearner.remove).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining(
-          'REMOVE skipped for term="有据之词": automatic weight changes and retirement are not enabled',
+          'REMOVE skipped: automatic weight changes and retirement are not enabled',
         ),
       );
       // 被拒绝的删除绝不能留下"已成功删除"的审计
@@ -254,7 +254,7 @@ describe('KeywordOptimizationService', () => {
       } as any);
 
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('REMOVE skipped for term="消失之词": automatic weight changes and retirement are not enabled'),
+        expect.stringContaining('REMOVE skipped: automatic weight changes and retirement are not enabled'),
       );
       expect(mockSystemLog).not.toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('REMOVE'),
@@ -272,7 +272,7 @@ describe('KeywordOptimizationService', () => {
       } as any);
 
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('UPDATE skipped for term="消失之词": automatic weight changes and retirement are not enabled'),
+        expect.stringContaining('UPDATE skipped: automatic weight changes and retirement are not enabled'),
       );
       expect(mockSystemLog).not.toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('UPDATE'),
@@ -310,7 +310,7 @@ describe('KeywordOptimizationService', () => {
       } as any);
       expect(mockLearner.remove).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('REMOVE skipped for term="优化来优化去": not in store'),
+        expect.stringContaining('REMOVE skipped: not in store'),
       );
     });
 
@@ -367,9 +367,9 @@ describe('KeywordOptimizationService', () => {
         updates: { '新词': { action: 'add', weight: 0.6, reasoning: 'r' } },
         summary: 'at capacity',
       });
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('no automatic eviction'));
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('keyword_store_write_failed'));
       expect(mockLearner.remove).not.toHaveBeenCalled();
-      expect(mockSystemLog).not.toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('ADD term="新词"'));
+      expect(mockSystemLog).not.toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('ADD applied '));
     });
 
     it('does not re-ADD a term the store already holds, and audits the no-op', () => {
@@ -381,7 +381,7 @@ describe('KeywordOptimizationService', () => {
       expect(mockLearner.add).not.toHaveBeenCalled();
       expect(mockSystemLog).toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING',
-        expect.stringContaining('ADD_SKIPPED "又错了" already exists as "又错了"'),
+        expect.stringContaining('ADD_SKIPPED already present'),
       );
     });
 
@@ -391,7 +391,7 @@ describe('KeywordOptimizationService', () => {
         updates: { '新词': { action: 'add', weight: 0.6, reasoning: 'r' } },
       } as any);
       expect(mockSystemLog).toHaveBeenCalledWith(
-        '/tmp/test-state', 'KEYWORD_LEARNING', 'ADD term="新词" weight=0.6',
+        '/tmp/test-state', 'KEYWORD_LEARNING', 'ADD applied weight=0.6',
       );
     });
   });
@@ -406,7 +406,7 @@ describe('KeywordOptimizationService', () => {
       });
       await expect(svc.buildTrajectoryHistory(['s1'])).resolves.toEqual([]);
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to read trajectory for session s1'),
+        expect.stringContaining('Failed to read trajectory: session_read_failed'),
       );
       mockDb.listUserTurnsForSession.mockReturnValue([]);
     });

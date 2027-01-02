@@ -138,13 +138,6 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   const ordinarySlots = maxCandidates-reservedClaims.length;
   const claimedResult = ordinarySlots > 0 ? claimPendingCorrectionCandidates({ workspaceDir: input.workspaceDir, limit: ordinarySlots, now })
     : {ok:true as const,candidates:[],revoked:0,expired:0};
-  if (!claimedResult.ok) {
-    return {
-      ...emptyReport(classifierState, claimedResult.reason, claimedResult.nextAction),
-      durationMs: Math.round(performance.now() - startedAt),
-      degradations: [claimedResult.reason],
-    };
-  }
 
   let admitted = 0;
   let inboxCandidates = 0;
@@ -174,6 +167,15 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     }
   };
 
+  if (!claimedResult.ok) {
+    for (const candidate of reservedClaims) releaseClaim(candidate);
+    return {
+      ...emptyReport(classifierState, claimedResult.reason, claimedResult.nextAction),
+      durationMs: Math.round(performance.now() - startedAt),
+      degradations: [claimedResult.reason, ...degradations],
+    };
+  }
+
   const tally = (outcome: PendingReviewResult): void => {
     if (outcome.disposition === 'admitted') admitted += 1;
     else if (outcome.disposition === 'inbox_candidate') inboxCandidates += 1;
@@ -184,9 +186,9 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   };
 
   if (reserved && !reserved.ok) degradations.push(reserved.reason);
-  const work = [...claimedResult.candidates,...reservedClaims];
-  // A maximum of one sampled zero-hit competes only for otherwise unused
-  // capacity; ordinary keyword candidates keep their priority and max budget.
+  const work = [...reservedClaims, ...claimedResult.candidates];
+  // An overdue discovery receives the first slot, before the ordinary queue
+  // can spend the remaining wall-clock budget. Otherwise use spare capacity.
   if (reservedClaims.length === 0 && input.discoveryHost !== undefined && input.classifier !== null
       && work.length < maxCandidates && performance.now() - startedAt < budgetMs) {
     const extra = claimSpareCorrectionDiscovery({ workspaceDir: input.workspaceDir, host: input.discoveryHost, now });
@@ -308,7 +310,18 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
           // Discovery with missing authority/ordering is unevaluated, never
           // evidence for a negative result. TTL and durable context deferral
           // bound the waiting period without charging a model attempt.
-          releaseClaim(candidate); skipped += 1;
+          if (candidate.claimToken !== null) {
+            const deferred = deferPendingCorrectionForContext({
+              workspaceDir: input.workspaceDir,
+              logicalObservationKey: candidate.logicalObservationKey,
+              claimToken: candidate.claimToken,
+              reason: 'discovery_context_unavailable',
+              nextRetryAt: new Date(now.getTime() + 300_000).toISOString(),
+              now,
+            });
+            if (!deferred.ok) releaseClaim(candidate);
+          }
+          skipped += 1;
           degradations.push('discovery_context_unavailable'); continue;
         }
         const stage2Context = hydration.context;

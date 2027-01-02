@@ -66,9 +66,11 @@ export class KeywordOptimizationService {
     let applied = 0;
     let rejected = 0;
     let failed = 0;
-    const skip = (rawKey: string, action: string, reason: string) => {
-      if (sourceMessages === undefined) this.skip(rawKey, action, reason);
-      else this.logger?.warn?.(`[KeywordOptimizationService] ${action.toUpperCase()} skipped: ${reason}`);
+    const skip = (action: string, reason: string) => {
+      // Model-provided keys and reasons can contain private text. Emit only
+      // the fixed operation/category, never the actual proposal.
+      const name = ['add', 'update', 'remove'].includes(action) ? action.toUpperCase() : 'INVALID';
+      this.logger?.warn?.(`[KeywordOptimizationService] ${name} skipped: ${reason}`);
     };
     const learner = CorrectionCueLearner.get(this.stateDir);
 
@@ -78,30 +80,30 @@ export class KeywordOptimizationService {
         const term = rawKey.trim().toLowerCase();
         if (term === '' || RESERVED_UPDATE_KEYS.has(term)) {
           rejected++;
-          skip(rawKey, update.action, "not a term (blank or action word)");
+          skip(update.action, "not a term (blank or action word)");
           continue;
         }
 
         const existing = learner.find(term);
         if (update.action !== 'add' && !existing) {
           rejected++;
-          skip(rawKey, update.action, 'not in store');
+          skip(update.action, 'not in store');
           continue;
         }
         if (update.action !== 'add') {
           rejected++;
-          skip(rawKey, update.action, 'automatic weight changes and retirement are not enabled');
+          skip(update.action, 'automatic weight changes and retirement are not enabled');
           continue;
         }
 
         try {
           if (existing) {
-            this.audit('ADD_SKIPPED', `"${term}" already exists as "${existing.term}"`);
+            this.audit('ADD_SKIPPED', 'already present');
             continue;
           }
           if (term.includes(',')) {
             rejected++;
-            skip(rawKey, 'add', 'joined cue of several terms, not one learnable term');
+            skip('add', 'joined cue of several terms, not one learnable term');
             continue;
           }
           // The runtime sends only bounded, authorized evidence. A model cannot
@@ -123,7 +125,7 @@ export class KeywordOptimizationService {
             : 0.5;
           learner.add({ term, weight, source: 'llm' });
           applied++;
-          this.audit('ADD', `term="${term}" weight=${weight}`);
+          this.audit('ADD', `applied weight=${weight}`);
         } catch {
           failed++;
           this.logger?.warn?.('[KeywordOptimizationService] ADD failed: keyword_store_write_failed');
@@ -156,15 +158,6 @@ export class KeywordOptimizationService {
   private audit(action: string, detail: string): void {
     this.logger?.info?.(`[KeywordOptimizationService] ${action} ${detail}`);
     this.ports.audit?.(`${action} ${detail}`);
-  }
-
-  /**
-   * A verdict the store cannot act on. Reported, not thrown: the model
-   * paraphrases term keys constantly, and each refusal still needs a reason
-   * (rc-9 — degradation must be observable).
-   */
-  private skip(term: string, action: string, reason: string): void {
-    this.logger?.warn?.(`[KeywordOptimizationService] ${action.toUpperCase()} skipped for term="${term}": ${reason}`);
   }
 
   /**
@@ -217,7 +210,7 @@ export class KeywordOptimizationService {
           }
         } catch (dbErr) {
           // Skip individual session DB errors — try remaining sessions
-          this.logger?.warn?.(`[KeywordOptimizationService] Failed to read trajectory for session ${sessionId}: ${String(dbErr)}`);
+          this.logger?.warn?.('[KeywordOptimizationService] Failed to read trajectory: session_read_failed');
         }
         if (history.length >= 50) break;
       }

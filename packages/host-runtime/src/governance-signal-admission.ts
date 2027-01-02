@@ -33,6 +33,7 @@
  */
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { isCorrectionDiscoverySample } from './correction-discovery-sampling.js';
 import type Database from 'better-sqlite3';
 import {
   collectSync,
@@ -1436,12 +1437,6 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
   }
 }
 
-/** A stable word-independent 1/8 cohort, keyed by the canonical retained host event.
- * Selection does not assert a verdict. Unselected ordinary turns write nothing. */
-export function isCorrectionDiscoverySample(host: 'codex' | 'workbuddy', key: string): boolean {
-  return (createHash('sha256').update(JSON.stringify([host, key])).digest()[0]! & 7) === 0;
-}
-
 /** Prepare the shared lexicon outside the trajectory writer; publishing it can write cue identities. */
 export function prepareCodexTranscriptCorrectionAssessment(input: {
   readonly workspaceDir: string;
@@ -1667,10 +1662,15 @@ export function claimSpareCorrectionDiscovery(input: ClaimPendingCandidatesInput
         const threshold = new Date(now.getTime() - interval).toISOString();
         if (input.reserved && db.prepare(`SELECT 1 FROM governance_signal_admissions a
           JOIN governance_cue_feedback f ON a.logical_observation_key=f.detection_key AND a.host_kind=f.host_kind
-          WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.sample_consent_generation=? AND a.created_at>? LIMIT 1`)
-          .get(CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,host,generation,threshold)) return null;
-        const row = db.prepare(`SELECT o.logical_key,o.rollout_identity,o.root_session_id,o.host_turn_id,o.observed_at,o.visible_text,o.native_trigger_key
+          WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.sample_consent_generation=? AND (
+            (f.outcome IN ('tp','fp','miss','tn') AND f.updated_at>?)
+            OR (a.decision='pending_llm_review' AND json_valid(a.task_payload_json)
+              AND json_extract(a.task_payload_json,'$.review.lastAttemptAt')>?)
+          ) LIMIT 1`)
+          .get(CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,host,generation,threshold,threshold)) return null;
+        const row = db.prepare(`SELECT o.logical_key,o.rollout_identity,o.root_session_id,o.host_turn_id,o.observed_at,o.visible_text,o.native_trigger_key, prior.id AS pending_id
           FROM governance_cue_feedback f JOIN governance_observations o ON o.logical_key=f.detection_key AND o.host_kind=f.host_kind
+          LEFT JOIN governance_signal_admissions prior ON prior.logical_observation_key=o.logical_key
           WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.recalled=0 AND f.outcome='unknown'
             AND f.sample_consent_generation=? AND f.created_at<=? AND f.created_at>=? AND o.observed_at>=? AND o.observed_at<=?
             AND o.kind='user_turn' AND o.completeness='complete' AND o.retention_class IN ('operational','promoted')
@@ -1678,15 +1678,21 @@ export function claimSpareCorrectionDiscovery(input: ClaimPendingCandidatesInput
             AND (o.host_kind='codex' OR (o.native_trigger_key IS NOT NULL AND
               (SELECT COUNT(*) FROM governance_observations n WHERE n.host_kind=o.host_kind AND n.kind='user_turn'
                 AND n.native_trigger_key=o.native_trigger_key AND n.retention_class IN ('operational','promoted'))=1))
-            AND NOT EXISTS (SELECT 1 FROM governance_signal_admissions a WHERE a.logical_observation_key=o.logical_key
-                   OR (o.native_trigger_key IS NOT NULL AND a.native_trigger_key=o.native_trigger_key))
+            AND (prior.id IS NULL OR (prior.decision='pending_llm_review' AND json_valid(prior.task_payload_json)
+              AND json_extract(prior.task_payload_json,'$.trigger.discovery')=1
+              AND COALESCE(json_extract(prior.task_payload_json,'$.review.claimedAt'),'')<=?
+              AND COALESCE(json_extract(prior.task_payload_json,'$.review.contextDeferral.nextRetryAt'),'')<=?))
+            AND NOT EXISTS (SELECT 1 FROM governance_signal_admissions a WHERE o.native_trigger_key IS NOT NULL
+              AND a.native_trigger_key=o.native_trigger_key AND a.logical_observation_key!=o.logical_key)
           ORDER BY f.created_at ASC,f.contribution_key ASC LIMIT 1`)
           .get(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, host, generation, input.reserved ? threshold : now.toISOString(), new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(),
-            new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(), now.toISOString()) as {
+            new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(), now.toISOString(),
+            new Date(now.getTime()-PENDING_REVIEW_CLAIM_TTL_MS).toISOString(),now.toISOString()) as {
               logical_key:string; rollout_identity:string; root_session_id:string; host_turn_id:string;
-              observed_at:string; visible_text:string; native_trigger_key:string|null
+              observed_at:string; visible_text:string; native_trigger_key:string|null; pending_id:number|null
             } | undefined;
         if (!row) return null;
+        if (row.pending_id !== null) return row.logical_key;
         const outcome = admitCorrection({ db, workspaceDir, now, nowIso: now.toISOString(), sampledZeroHit: true,
           candidate: {kind:'user_correction',hostKind:host,logicalObservationKey:row.logical_key,rolloutIdentity:row.rollout_identity,
             rootSessionId:row.root_session_id,hostTurnId:row.host_turn_id,observedAt:row.observed_at,text:row.visible_text,

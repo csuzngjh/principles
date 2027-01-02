@@ -3,7 +3,8 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';i
 import {applyTrajectorySchemaBase,getDefaultPdConfig,invalidatePainSignalBridge,SqliteConnection} from '@principles/core/runtime';
 import {recordConversationIngestionConsent,withCurrentConversationConsentGeneration} from '../src/conversation-ingestion/consent.js';
 import {ingestGovernanceObservations,buildWorkbuddyNativeTriggerKey,type GovernanceObservationInput} from '../src/governance-observation-store.js';
-import {isCorrectionDiscoverySample,prepareTranscriptCorrectionAssessment} from '../src/governance-signal-admission.js';
+import {prepareTranscriptCorrectionAssessment} from '../src/governance-signal-admission.js';
+import {isCorrectionDiscoverySample} from '../src/correction-discovery-sampling.js';
 import {runStage2CorrectionCycle} from '../src/signal-stage2-cycle.js';
 
 type Host='codex'|'workbuddy';
@@ -30,19 +31,19 @@ beforeEach(()=>{
 });
 afterEach(()=>{delete process.env.PD_DISCOVERY_TEST_KEY;invalidatePainSignalBridge(ws);fs.rmSync(ws,{recursive:true,force:true});});
 
-function capture(host:Host,text:string,selected=true){
+function capture(host:Host,text:string,selected=true,from=0){
   const keyOf=(id:number)=>host==='codex'?'codex|roll-a|turn:'+id+'|user':'wb|roll-a|user-'+id;
-  let n=0;while(isCorrectionDiscoverySample(host,keyOf(n))!==selected)n++;
+  let n=from;while(isCorrectionDiscoverySample(host,keyOf(n))!==selected)n++;
   const key=keyOf(n);
   const observation:GovernanceObservationInput={hostKind:host,rolloutIdentity:'roll-a',rootSessionId:'session-a',hostTurnId:'turn:'+n,
-    kind:'user_turn',logicalObservationKey:key,transcriptRecordKey:host+'|rec-2',visibleText:text,source:'transcript',completeness:'complete',
+    kind:'user_turn',logicalObservationKey:key,transcriptRecordKey:host+'|rec-'+(n+20),visibleText:text,source:'transcript',completeness:'complete',
     observedAt:NOW.toISOString(),recordByteStart:80,recordOrdinal:2,...(host==='workbuddy'?{nativeTriggerKey:buildWorkbuddyNativeTriggerKey('session-a','g'+n)}:{})};
   const prior:GovernanceObservationInput={...observation,kind:'assistant_turn',hostTurnId:'prior',logicalObservationKey:host+'|prior|assistant',
     transcriptRecordKey:host+'|rec-1',assistantItemId:'prior-reply',visibleText:'I stopped and requested another approval.',recordByteStart:0,recordOrdinal:1};
   const observations=[prior,observation];
   const result=withCurrentConversationConsentGeneration(ws,[host],gen=>ingestGovernanceObservations({workspaceDir:ws,observations,now:NOW},
     prepareTranscriptCorrectionAssessment({workspaceDir:ws,observations,now:NOW},host,gen)));
-  expect(result?.ok).toBe(true);return key;
+  if (!result?.ok) throw new Error('capture failed: '+(result?.reason ?? 'unauthorized'));return key;
 }
 function rows(sql:string){const db=new Database(path.join(ws,'.state','trajectory.db'));try{return db.prepare(sql).all();}finally{db.close();}}
 const positive={is_feedback:true,type:'correction',confidence:0.98,reason:'Already settled decision was ignored.'} as const;
@@ -79,4 +80,20 @@ describe.each(['codex','workbuddy'] as const)('%s governed zero-hit discovery',h
    const classify=vi.fn(async()=>negative);await runStage2CorrectionCycle({workspaceDir:ws,discoveryHost:host,classifier:classify,now:NOW});
    expect(classify).not.toHaveBeenCalled();expect(rows('SELECT decision FROM governance_signal_admissions')).toEqual([]);
  });
+});
+
+it('dispatches the aged Codex exploration before the busy ordinary queue',async()=>{
+  grant('codex');
+  const existingHit='这个不对';
+  capture('codex',existingHit,false,100);
+  capture('codex',existingHit,false,200);
+  capture('codex',CORRECTION,true);
+  expect(rows("SELECT count(*) AS n FROM governance_signal_admissions WHERE decision='pending_llm_review'")).toEqual([{n:2}]);
+  const order:string[]=[];
+  const classify=vi.fn(async(text:string)=>{order.push(text);return negative;});
+  const later=new Date(NOW.getTime()+16*60_000);
+  await runStage2CorrectionCycle({workspaceDir:ws,discoveryHost:'codex',classifier:classify,maxCandidates:2,now:later});
+  expect(order).toEqual([CORRECTION,existingHit]);
+  await runStage2CorrectionCycle({workspaceDir:ws,discoveryHost:'codex',classifier:classify,maxCandidates:1,now:later});
+  expect(order).toEqual([CORRECTION,existingHit,existingHit]);
 });
