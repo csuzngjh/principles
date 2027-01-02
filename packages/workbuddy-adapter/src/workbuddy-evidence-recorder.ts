@@ -1,38 +1,22 @@
 /**
  * WorkBuddy Evidence Recorder — the WorkBuddy source adapter for the PD v2
- * evidence ledger (ADR-0027; SPEC workbuddy-host-adapter §4.6). Ports the
- * codex-adapter recorder pattern onto the frozen
- * `workbuddy_pd_hook_event_log` source kind with WorkBuddy's PROBE-VERIFIED
- * honesty boundaries:
- *
- * - agent_context_delivery: supported, max confirmation 'submitted' — the
- *   UserPromptSubmit additionalContext channel was verified in model-visible
- *   context by probe P04, but the adapter proves only submission on stdout;
- * - enforcement_delivery: supported, max confirmation 'runtime_loaded' —
- *   probe P02 VERIFIED a deny permissionDecision actually blocks the tool
- *   (target file not written), so unlike Codex (suspended, PRI-780) this
- *   host can honestly claim runtime enforcement for v1 live rules;
- * - application_self_report: unsupported — no self-report capture channel;
- * - v2 rule context: like Codex, WorkBuddy supplies NO runtime context
- *   provider, so v2 rules stay suspended (rule_context_v2_unavailable);
- *   nothing here claims v2 enforcement.
- *
- * All writes flow through the shared host-runtime ingress (SPEC §13.7 single
- * entry). Best-effort: degradation produces a bounded stderr diagnostic and
- * never changes an already computed tool decision (P02: an already-encoded
- * deny must survive evidence failure).
+ * evidence ledger (ADR-0027; SPEC workbuddy-host-adapter §4.6). Keeps
+ * WorkBuddy's probe-verified honesty boundaries while delegating observation
+ * construction, timestamp clamping, and ingress submission to the shared
+ * host-runtime recorder.
  */
-import { getInterventionEvidenceIngress } from '@principles/host-runtime';
-import type {
-  InterventionCapabilityDeclaration,
-  InterventionEvidenceBatchInput,
-  InterventionObservationInput,
-} from '@principles/core/runtime';
+import {
+  recordHostEnforcementEvidence,
+  recordHostPromptDeliveryEvidence,
+  type HostEvidenceAdapterProfile,
+  type HostEvidenceWarn,
+} from '@principles/host-runtime';
+import type { InterventionCapabilityDeclaration } from '@principles/core/runtime';
 
 /** Evidence adapter surface version (matches the frozen core contract test expectations). */
 export const WORKBUDDY_EVIDENCE_ADAPTER_VERSION = 'workbuddy-adapter@0.1.0';
 
-export type EvidenceWarn = (diagnosticLine: string) => void;
+export type EvidenceWarn = HostEvidenceWarn;
 
 export function workbuddyCapabilityDeclarations(): InterventionCapabilityDeclaration[] {
   return [
@@ -66,35 +50,16 @@ export function workbuddyCapabilityDeclarations(): InterventionCapabilityDeclara
   ];
 }
 
-function appendWorkbuddyBatch(
-  workspaceDir: string,
-  observations: InterventionObservationInput[],
-  warn: EvidenceWarn,
-): void {
-  if (observations.length === 0) return;
-  const ingress = getInterventionEvidenceIngress();
-  const batch: InterventionEvidenceBatchInput = {
-    evidenceScopeId: ingress.evidenceScopeIdFor(workspaceDir),
-    sourceKind: 'workbuddy_pd_hook_event_log',
-    adapterVersion: WORKBUDDY_EVIDENCE_ADAPTER_VERSION,
-    recordedAt: new Date().toISOString(),
-    observations,
-    capabilityDeclarations: workbuddyCapabilityDeclarations(),
-  };
-  const result = ingress.appendObservationBatch({ workspaceDir, batch });
-  if (!result.ok) {
-    warn(`[PD:Evidence] workbuddy append degraded: ${result.reason ?? 'unknown'}; next: ${result.nextAction ?? 'replay from durable source'}`);
-  }
-}
-
-function resolveOccurredAt(raw: string | undefined, recordedAtIso: string): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const recordedMs = Date.parse(recordedAtIso);
-  const parsedMs = Date.parse(raw);
-  if (!Number.isFinite(parsedMs)) return undefined;
-  if (Number.isFinite(recordedMs) && parsedMs > recordedMs) return recordedAtIso;
-  return new Date(parsedMs).toISOString();
-}
+const WORKBUDDY_EVIDENCE_PROFILE: HostEvidenceAdapterProfile = {
+  hostKind: 'workbuddy',
+  sourceKind: 'workbuddy_pd_hook_event_log',
+  sourceLocatorPrefix: 'workbuddy-pd-hook-event-log',
+  adapterVersion: WORKBUDDY_EVIDENCE_ADAPTER_VERSION,
+  capabilityDeclarations: workbuddyCapabilityDeclarations,
+  appendDegradedLabel: 'workbuddy',
+  promptSkippedLabel: 'workbuddy prompt delivery',
+  enforcementSkippedLabel: 'workbuddy deny chain',
+};
 
 export interface WorkbuddyPromptDeliveryEvidenceInput {
   workspaceDir: string;
@@ -117,50 +82,15 @@ export interface WorkbuddyPromptDeliveryEvidenceInput {
  */
 export function recordWorkbuddyPromptDeliveryEvidence(input: WorkbuddyPromptDeliveryEvidenceInput): void {
   if (!input.evidenceEnabled || input.injected.length === 0) return;
-  const ingress = getInterventionEvidenceIngress();
-  const observations: InterventionObservationInput[] = [];
-  for (const entry of input.injected) {
-    const observationKey = `workbuddy|delivery|agent_context|${input.sessionId}|${input.turnId ?? '-'}|${entry.activationId}`;
-    const sourceLocator = `workbuddy-pd-hook-event-log:${input.sessionId}`;
-    const existing = ingress.existingObservationRefs(input.workspaceDir, {
-      sourceKind: 'workbuddy_pd_hook_event_log', sourceLocator, observationKey,
-      principleId: entry.principleId, activationId: entry.activationId, ...(entry.artifactId ? { artifactId: entry.artifactId } : {}),
-    });
-    const activationRef = existing?.activationRef ?? ingress.resolveActivationOccurrenceRef(input.workspaceDir, entry.activationId);
-    if (!activationRef) {
-      input.warn(`[PD:Evidence] workbuddy prompt delivery skipped for activation ${entry.activationId}: occurrence snapshot unresolvable`);
-      continue;
-    }
-    if (entry.artifactId !== undefined && activationRef.artifactId !== entry.artifactId) {
-      input.warn(`[PD:Evidence] workbuddy prompt delivery skipped for activation ${entry.activationId}: source artifact does not match occurrence`);
-      continue;
-    }
-    const contentRef = existing?.contentRef ?? ingress.resolveInterventionContentRef(input.workspaceDir, activationRef, entry.principleId);
-    const occurredAt = resolveOccurredAt(input.occurredAt, new Date().toISOString());
-    observations.push({
-      observationKey,
-      sourceLocator,
-      kind: 'delivery',
-      nativeRefs: {
-        hostKind: 'workbuddy',
-        sessionId: input.sessionId,
-        ...(input.turnId ? { turnId: input.turnId } : {}),
-      },
-      principleId: entry.principleId,
-      contentRef: {
-        principleId: entry.principleId,
-        ...(activationRef.artifactId ? { artifactId: activationRef.artifactId } : {}),
-        ...(contentRef?.payloadDigest ? { payloadDigest: contentRef.payloadDigest } : {}),
-        // A stored contentRef is an OBJECT — its truthiness must not upgrade
-        // resolution: only a digest-carrying reference counts as resolved.
-        resolution: contentRef?.payloadDigest !== undefined ? 'resolved' : 'revision_reference_unresolved',
-      },
-      activationRef,
-      ...(occurredAt !== undefined ? { occurredAt } : {}),
-      payload: { targetKind: 'agent_context', confirmation: 'submitted', outcome: 'attempted' },
-    });
-  }
-  appendWorkbuddyBatch(input.workspaceDir, observations, input.warn);
+  recordHostPromptDeliveryEvidence({
+    profile: WORKBUDDY_EVIDENCE_PROFILE,
+    workspaceDir: input.workspaceDir,
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    occurredAt: input.occurredAt,
+    injected: input.injected,
+    warn: input.warn,
+  });
 }
 
 export interface WorkbuddyDenyEvidenceInput {
@@ -181,107 +111,31 @@ export interface WorkbuddyDenyEvidenceInput {
  * encoded to the WorkBuddy stdout channel. The proof boundary is the encoded
  * permissionDecision (probe P02 verified the host honors it by blocking the
  * tool) — PD claims exactly that, nothing broader.
- *
- * Episode identity requires the per-call toolCallId (WorkBuddy call_id).
- * Without it the chain is skipped: a hash fallback would mint an episode
- * with NO native event key, which the normalizer rejects and drops the
- * whole batch.
  */
+const WORKBUDDY_MISSING_TOOL_CALL_ID_WARN =
+  '[PD:Evidence] workbuddy deny chain skipped: no toolCallId — episode identity would lack a native event key';
+
 export function recordWorkbuddyDenyEvidence(input: WorkbuddyDenyEvidenceInput): void {
   if (!input.activationId || !input.principleId) return;
   if (!input.toolCallId) {
-    input.warn('[PD:Evidence] workbuddy deny chain skipped: no toolCallId — episode identity would lack a native event key');
+    input.warn(WORKBUDDY_MISSING_TOOL_CALL_ID_WARN);
     return;
   }
   if (!input.evidenceEnabled) return;
-  const ingress = getInterventionEvidenceIngress();
-  const toolKey = input.toolCallId;
-  const sessionPart = input.sessionId ?? '-';
-  const deliveryKey = `workbuddy|delivery|enforcement|${sessionPart}|${toolKey}|${input.activationId}`;
-  const sourceLocator = `workbuddy-pd-hook-event-log:${sessionPart}`;
-  const existing = ingress.existingObservationRefs(input.workspaceDir, {
-    sourceKind: 'workbuddy_pd_hook_event_log', sourceLocator, observationKey: deliveryKey,
-    principleId: input.principleId, activationId: input.activationId,
-  });
-  const activationRef = existing?.activationRef ?? ingress.resolveActivationOccurrenceRef(input.workspaceDir, input.activationId);
-  if (!activationRef) {
-    input.warn(`[PD:Evidence] workbuddy deny chain skipped for activation ${input.activationId}: occurrence snapshot unresolvable`);
-    return;
-  }
-  const episodeKey = `workbuddy|episode|${sessionPart}|${toolKey}`;
-  const content = existing?.contentRef ?? ingress.resolveInterventionContentRef(input.workspaceDir, activationRef, input.principleId);
-  const contentRef = {
+  recordHostEnforcementEvidence({
+    profile: WORKBUDDY_EVIDENCE_PROFILE,
+    workspaceDir: input.workspaceDir,
+    sessionId: input.sessionId,
+    toolCallId: input.toolCallId,
+    toolName: input.toolName,
+    activationId: input.activationId,
     principleId: input.principleId,
-    ...(activationRef.artifactId ? { artifactId: activationRef.artifactId } : {}),
-    ...(content?.payloadDigest ? { payloadDigest: content.payloadDigest } : {}),
-    resolution: content?.payloadDigest !== undefined ? 'resolved' as const : 'revision_reference_unresolved' as const,
-  };
-  const observations: InterventionObservationInput[] = [
-    {
-      observationKey: deliveryKey,
-      sourceLocator,
-      kind: 'delivery',
-      nativeRefs: {
-        hostKind: 'workbuddy',
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        toolCallId: input.toolCallId,
-        toolName: input.toolName,
-      },
-      principleId: input.principleId,
-      contentRef,
-      activationRef,
-      payload: { targetKind: 'runtime_enforcement', confirmation: 'runtime_loaded', outcome: 'delivered' },
-    },
-    {
-      observationKey: `workbuddy|application|runtime_verified|${sessionPart}|${toolKey}|${input.activationId}`,
-      sourceLocator,
-      kind: 'application',
-      nativeRefs: {
-        hostKind: 'workbuddy',
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        toolCallId: input.toolCallId,
-        toolName: input.toolName,
-      },
-      principleId: input.principleId,
-      activationRef,
-      episodeKey,
-      payload: { proofMethod: 'runtime_verified', action: 'tool_blocked', enforcementBoundary: 'workbuddy_permission_decision_encoded_p02_verified' },
-    },
-    {
-      observationKey: episodeKey,
-      sourceLocator,
-      kind: 'behavior_episode',
-      nativeRefs: {
-        hostKind: 'workbuddy',
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        toolCallId: input.toolCallId,
-        toolName: input.toolName,
-      },
-      payload: {
-        status: 'closed',
-        actionSummary: `${input.toolName} denied by rule ${input.ruleId ?? 'unknown'}`,
-        resultSummary: 'deny encoded to WorkBuddy permission decision (P02 verified blocking)',
-      },
-    },
-    {
-      observationKey: `workbuddy|effect|${sessionPart}|${toolKey}|${input.activationId}`,
-      sourceLocator,
-      kind: 'effect',
-      nativeRefs: {
-        hostKind: 'workbuddy',
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        toolCallId: input.toolCallId,
-        toolName: input.toolName,
-      },
-      principleId: input.principleId,
-      episodeKey,
-      contentRef,
-      activationRef,
-      payload: {
-        status: 'observed',
-        observationSummary: `rule ${input.ruleId ?? 'unknown'} denied ${input.toolName}`,
-      },
-    },
-  ];
-  appendWorkbuddyBatch(input.workspaceDir, observations, input.warn);
+    action: 'tool_blocked',
+    enforcementBoundary: 'workbuddy_permission_decision_encoded_p02_verified',
+    actionSummary: `${input.toolName} denied by rule ${input.ruleId ?? 'unknown'}`,
+    resultSummary: 'deny encoded to WorkBuddy permission decision (P02 verified blocking)',
+    observationSummary: `rule ${input.ruleId ?? 'unknown'} denied ${input.toolName}`,
+    warn: input.warn,
+    missingToolCallIdWarn: WORKBUDDY_MISSING_TOOL_CALL_ID_WARN,
+  });
 }

@@ -163,7 +163,7 @@ describe('recordSelfReportFromText — PRI-755 native prompt delivery validation
     expect(countSelfReports()).toBe(1);
   });
 
-  it('replays the original activation metadata after deactivation without resolving current artifact content', () => {
+  it('replays the original activation metadata and source time after deactivation and a clock rollback', () => {
     const cfg = getDefaultPdConfig() as unknown as {
       features: Record<string, { category?: string; enabled: boolean }>;
     };
@@ -220,12 +220,23 @@ describe('recordSelfReportFromText — PRI-755 native prompt delivery validation
       clearFaultDb.getDb().prepare('UPDATE activations SET deactivated_at = ? WHERE activation_id = ?')
         .run('2026-10-02T00:00:00.000Z', 'act-original');
       clearFaultDb.close();
-      recordSelfReportFromText(
-        workspaceDir,
-        '📌 应用了你的原则「T-01」：原始持久化声明',
-        sessionId,
-        { runId: 'nearby-native-run', logger },
-      );
+      // The source was committed before the mirror failed. Retry after a small
+      // clock rollback: the source time, not the retry time, identifies its mirror.
+      const sourceTime = readerConn!.getDb().prepare(
+        "SELECT created_at FROM principle_applications WHERE kind = 'self_reported' AND session_id = ?",
+      ).get(sessionId) as { created_at: string };
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(Date.parse(sourceTime.created_at) - 1000);
+        recordSelfReportFromText(
+          workspaceDir,
+          '📌 应用了你的原则「T-01」：原始持久化声明',
+          sessionId,
+          { runId: 'nearby-native-run', logger },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
       expect(countNormalizedRows()).toBe(1);
       deliver(sessionId, 'act-current', 'art-current', 'second-native-run');
       recordSelfReportFromText(
@@ -261,6 +272,7 @@ describe('recordSelfReportFromText — PRI-755 native prompt delivery validation
       });
       expect(normalized.content_ref_json).toBeNull();
       expect(normalized.occurred_at).toBe(source.created_at);
+      expect(warnings.some((message) => message.includes('normalized mirror identity is conflicting or malformed'))).toBe(false);
       // F13: the mirrored claimText IS the persisted digest (a fact-only
       // sha256 fingerprint) — the original verbatim claim text is stored
       // nowhere, and the replay cannot rewrite lineage with the new claim.
