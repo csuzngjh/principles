@@ -95,7 +95,7 @@ describe('useApprovalBrief', () => {
 
 // Synthetic shape mirrors the long deterministic fallback, never saved user text.
 const longEvent = '助手在准备提交前没有先查看现有材料。'.repeat(12);
-const longRisks = Array.from({length:8}, (_,i) => ({text:`风险 ${i+1}：`+'需核对现有行为与适用范围。'.repeat(14),
+const longRisks = Array.from({length:13}, (_,i) => ({text:`风险 ${i+1}：`+'需核对现有行为与适用范围。'.repeat(14),
   high:i === 3 || i === 5, sources:[`风险出处 ${i+1}`]}));
 const fallback = () => brief({
   origin:'templated', gate:'read_full', event:{text:longEvent,sources:Array.from({length:10},(_,i)=>`事件出处 ${i+1}`)},
@@ -109,37 +109,36 @@ function present(data:ApprovalBrief,showEvent=true) {
 }
 
 describe('owner brief fallback reading', () => {
-  it('keeps a long original excerpt compact with explicit risks and one disclosure, retaining all material', () => {
-    const b = fallback(); const {original,setAcknowledged} = present(b);
+  it('gives the decision priority without hiding high risks or opening the material', () => {
+    const {original,setAcknowledged} = present(fallback());
     const card = screen.getByTestId('owner-brief');
-    const detail = screen.getByTestId('owner-brief-evidence');
-    expect(detail).toHaveProperty('open',false);
-    expect(card.querySelectorAll('details')).toHaveLength(1);
+    expect(card.querySelectorAll('details,button,a')).toHaveLength(0);
     expect(card.textContent).toContain('pages.brief.templated');
-    const visible = [...card.children].filter(node => node !== detail).map(node=>node.textContent).join(' ');
-    expect(visible).toContain('pages.brief.recordedRisks:8');
-    expect(visible).toContain('pages.brief.importantRisks:2');
-    expect(visible).toContain('风险 4：');
-    expect(visible).toContain('pages.brief.unconfirmedCount:2');
-    expect(visible).not.toContain(longEvent);
-    expect(visible).not.toContain('风险 8：');
-    expect(visible).not.toContain('事件出处 10');
-    expect(visible).not.toContain('补充事件经过');
-    expect(visible.length).toBeLessThan(800);
-    fireEvent.click(within(detail).getByText('pages.brief.evidenceAndSources'));
-    expect(detail).toHaveProperty('open',true);
-    expect(detail.textContent).toContain(longEvent);
-    for(const line of [b.event,b.claim,...b.points,...b.risks]) {
-      expect(detail.textContent).toContain(line.text);
-      for(const source of line.sources) expect(detail.textContent).toContain(source);
-    }
-    for(const unknown of b.unknowns) expect(detail.textContent).toContain(unknown);
-    expect(detail.textContent).toContain(b.execution);
+    expect(card.textContent).toContain('pages.brief.recordedRisks:13');
+    expect(card.textContent).toContain('pages.brief.importantRisks:2');
+    expect(card.textContent).toContain('风险 4：');
+    expect(card.textContent).toContain('pages.brief.unconfirmedCount:2');
+    expect(card.textContent).not.toContain(longEvent);
+    expect(card.textContent).not.toContain('风险 13：');
+    expect(card.textContent).not.toContain('事件出处 10');
+    expect(card.textContent).not.toContain('补充事件经过');
     expect(original).not.toHaveBeenCalled();
     expect(setAcknowledged).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'pages.brief.original'}));
-    expect(original).toHaveBeenCalledTimes(1);
-    expect(setAcknowledged).not.toHaveBeenCalled();
+  });
+  it('preserves short qualifications and explicitly marks longer quotations as excerpts', () => {
+    const claim = '允许整理草稿。删除前必须先确认。';
+    present({...fallback(),claim:{text:claim,sources:[]},event:{text:'review.ts 已检查。'+'后续材料。'.repeat(30),sources:[]}});
+    const card = screen.getByTestId('owner-brief');
+    expect(card.textContent).toContain(claim);
+    expect(card.textContent).toContain('review.ts 已检查。…');
+  });
+  it('never prints an ordinary raw constraint or a JSON event as the preview', () => {
+    present({...fallback(),risks:[{text:'non_negotiables intentContract',sources:[]}],
+      event:{text:'{"raw":"opaque"}',sources:[]}});
+    const card = screen.getByTestId('owner-brief');
+    expect(card.textContent).toContain('pages.brief.incidentInMaterial');
+    expect(card.textContent).not.toContain('intentContract');
+    expect(card.textContent).not.toContain('opaque');
   });
   it('preserves generated and acknowledge-risk layouts, including normal sources and advice', () => {
     const b = brief({ risks:[longRisks[3]!,longRisks[5]!], gate:'acknowledge_risks',recommendation:'defer',reason:'核对后再决定。' });
@@ -161,7 +160,7 @@ describe('owner brief fallback reading', () => {
   it('does not introduce incident text on surfaces that intentionally omit the event', () => {
     present(fallback(),false);
     expect(screen.getByTestId('owner-brief').textContent).not.toContain('事件出处');
-    expect(screen.getByTestId('owner-brief-evidence').textContent).not.toContain('补充事件经过');
+    expect(screen.getByTestId('owner-brief').textContent).not.toContain('补充事件经过');
   });
   it('retains full-original gate on the actual focused approval reader', async () => {
     Element.prototype.scrollIntoView = vi.fn();
@@ -177,20 +176,45 @@ describe('owner brief fallback reading', () => {
         revisionArtifactId:{status:'known',value:'art-1'},materialGates:[]}],availableActions:[],
     }});
     api.fetchAllActivations.mockResolvedValue({success:false});
-    render(createElement(MemoryRouter,null,createElement(ApprovalSubjectReading,{principleId:'principle-1',approvalId:'apr-1',artifactId:'art-1',channel:'prompt',quiet:true})));
-    const details = await screen.findByTestId('owner-brief-evidence');
+    const ui = (lockedReason?:string) => createElement(MemoryRouter,null,createElement(ApprovalSubjectReading,
+      {principleId:'principle-1',approvalId:'apr-1',artifactId:'art-1',channel:'prompt',quiet:true,lockedReason,
+       targetHost:'codex',budgetNotice:'9649/10000 · model dependent',budgetPreview:'采用后查看生效情况'}));
+    const {rerender} = render(ui());
+    const evidence = await screen.findByTestId('owner-brief-evidence');
     const original = screen.getByTestId('judgment-material');
     const approve = screen.getByTestId('approve-btn-principle-1');
     expect(approve).toHaveProperty('disabled',true);
-    fireEvent.click(within(details).getByText('pages.brief.evidenceAndSources'));
-    expect(details).toHaveProperty('open',true);
     expect(original).toHaveProperty('open',false);
-    expect(approve).toHaveProperty('disabled',true);
+    expect(original.contains(evidence)).toBe(true);
+    // The large-screen spread leaves the actual decision and its original
+    // material in the same column, with no duplicate gate or actionable art.
+    const card = screen.getByTestId('owner-brief');
+    expect(card.querySelector('.quiet-scene')?.textContent).toContain('pages.brief.thisTime');
+    expect(card.querySelector('.quiet-scene')?.querySelector('button,summary,a')).toBeNull();
+    expect(card.querySelector('.quiet-decision')?.contains(original)).toBe(true);
+    expect(card.querySelector('.quiet-decision')?.contains(approve)).toBe(true);
+    expect(card.querySelectorAll('[data-testid="judgment-material"]')).toHaveLength(1);
+    const b = fallback();
+    for (const line of [b.event,b.claim,...b.points,...b.risks]) {
+      expect(evidence.textContent).toContain(line.text);
+      for (const source of line.sources) expect(evidence.textContent).toContain(source);
+    }
+    for (const unknown of b.unknowns) expect(evidence.textContent).toContain(unknown);
+    expect(evidence.textContent).toContain(b.execution);
     expect(api.approveApproval).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'pages.brief.original'}));
+    fireEvent.click(within(original).getByText('pages.brief.readVersion'));
     expect(original).toHaveProperty('open',true);
     expect(original.textContent).toContain('完整原则原文');
     await waitFor(()=>expect(approve).toHaveProperty('disabled',false));
-    expect(api.approveApproval).not.toHaveBeenCalled();
+    expect(original.textContent).toContain('9649/10000');
+    expect(screen.getByTestId('reflection-proposal').textContent).toBe('采用后查看生效情况');
+    rerender(ui('只读'));
+    expect(screen.queryByTestId('approve-btn-principle-1')).toBeNull();
+    expect(screen.queryByTestId('reject-btn-principle-1')).toBeNull();
+    rerender(ui());
+    api.approveApproval.mockResolvedValue({success:false,error:'isolated refusal',status:409});
+    fireEvent.click(screen.getByTestId('approve-btn-principle-1'));
+    await waitFor(()=>expect(api.approveApproval).toHaveBeenCalledWith('apr-1',undefined,
+      {briefReceipt:'r',expectedReview:guard,targetHost:'codex'}));
   });
 });
