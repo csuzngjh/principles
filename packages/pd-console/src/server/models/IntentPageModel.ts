@@ -494,7 +494,7 @@ export class IntentPageModel {
         telemetry,
         injectionPreview: {
           text: previewText,
-          estimatedTokens: Math.ceil(previewText.length / 4),
+          estimatedTokens: Math.ceil(Buffer.byteLength(previewText, 'utf8') / 4),
           effectiveLang: lang,
           effectiveFile,
           runtimeEffectiveFile,

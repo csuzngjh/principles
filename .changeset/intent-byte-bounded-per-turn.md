@@ -1,5 +1,6 @@
 ---
 "@principles/core": patch
+"@principles/pd-console": patch
 "@principles/host-runtime": patch
 "@principles/codex-adapter": patch
 "@principles/workbuddy-adapter": patch
