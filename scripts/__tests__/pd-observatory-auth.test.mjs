@@ -5,7 +5,7 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { digest } from '../dev/observatory-checks.mjs';
+import { digest, LIMITS } from '../dev/observatory-checks.mjs';
 
 // PR #3437 second-round QC remediation — every case below drives the FORMAL
 // entry points (in-process main(argv, projection) or the bare spawned CLI)
@@ -24,6 +24,8 @@ fs.mkdirSync(tmp, { recursive: true });
 const saved = path.join(isolated, 'artifacts', 'pd-observatory');
 const W = { from: '2027-01-01T08:00:00.000Z', until: '2027-01-01T15:30:00.000Z' };
 const W2 = { from: '2027-01-01T15:30:00.000Z', until: '2027-01-01T23:00:00.000Z' };
+// must stay strictly before the real wall clock (windowOf refuses future windows)
+const W3 = { from: '2027-01-01T23:00:00.000Z', until: '2027-01-02T04:00:00.000Z' };
 afterAll(() => fs.rmSync(isolated, { recursive: true, force: true }));
 const cli = await import(pathToFileURL(path.join(dev, 'pd-observatory.mjs')).href);
 
@@ -350,5 +352,184 @@ describe('QC round 2 · projection workspace identity and coverage counts (real 
     expect(partial.partialCoverage).toBe(true);
     // never claims more than was consumed
     expect(report.coverage[0].rows).toBeGreaterThan(0);
+  });
+});
+
+// ── QC round 3 ───────────────────────────────────────────────────────────────
+
+describe('QC round 3 · P1 loading receipt business semantics (real entry)', () => {
+  const loaded = (evidenceRef = 'ld-1') => [
+    { host: 'openclaw', version: 'v2', loadedAt: W2.from, trust: 'native', scopeRef: SCOPE_REF, instance: 'inst-a', evidenceRef },
+  ];
+  const run = async ({ nativeReceipts }) => {
+    const before = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const after = await scanReal({ window: W2, rows: AFTER_ROWS, loaded: loaded(), nativeReceipts });
+    const { name: planName } = await sealPlan(planFor(before, { instance: 'inst-a' }));
+    return compareSealed(before.persistence.name, after.persistence.name, planName, COMPARE_PROJECTION());
+  };
+
+  it('refuses a receipt whose scopeRef differs from the loading entry (never recovered_in_scope)', async () => {
+    const cmp = await run({ nativeReceipts: [RECEIPT('wother-scope-000000000')] });
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.nativeRecovery).toBe('unverified');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_scope_mismatch');
+  });
+
+  it('refuses a receipt whose factCode is a business event (tool_post)', async () => {
+    const cmp = await run({
+      nativeReceipts: [{ ...RECEIPT(), factCode: 'tool_post' }],
+    });
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_event_mismatch');
+  });
+
+  it('refuses a stale 2020 receipt: load-time skew is bounded', async () => {
+    const cmp = await run({ nativeReceipts: [RECEIPT(SCOPE_REF, '2020-01-01T00:00:00.000Z')] });
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_stale');
+  });
+
+  it('refuses when the receipt is gone and evidenceRef points at a refusal_confirmed evidence entry', async () => {
+    const before = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const after = await scanReal({
+      window: W2,
+      rows: AFTER_ROWS,
+      // the loading entry points at a native business event (refusal_confirmed)
+      // instead of a version-loading receipt — a refusal is not a load.
+      loaded: [{ host: 'openclaw', version: 'v2', loadedAt: W2.from, trust: 'native', scopeRef: SCOPE_REF, instance: 'inst-a', evidenceRef: 'rc-bus1' }],
+      nativeReceipts: [{ ...RECEIPT(), ref: 'rc-bus1', factCode: 'refusal_confirmed' }],
+    });
+    const { name: planName } = await sealPlan(planFor(before, { instance: 'inst-a' }));
+    const cmp = await compareSealed(before.persistence.name, after.persistence.name, planName, COMPARE_PROJECTION());
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_event_mismatch');
+    expect(cmp.missingEvidence).not.toContain('loaded_native_evidence_receipt');
+  });
+
+  it('refuses a receipt shared by two loadedByHost entries (evidence uniqueness)', async () => {
+    const before = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const after = await scanReal({
+      window: W2,
+      rows: AFTER_ROWS,
+      // one native (the candidate) + one inventory entry reusing the same
+      // receipt: not ambiguous (only one native candidate) but the receipt is
+      // no longer unique evidence of ONE loading event.
+      loaded: [
+        { host: 'openclaw', version: 'v2', loadedAt: W2.from, trust: 'native', scopeRef: SCOPE_REF, instance: 'inst-a', evidenceRef: 'ld-1' },
+        { host: 'openclaw', version: 'v2', loadedAt: W2.from, trust: 'inventory', scopeRef: SCOPE_REF, instance: 'inst-b', evidenceRef: 'ld-1' },
+      ],
+      nativeReceipts: [RECEIPT()],
+    });
+    const { name: planName } = await sealPlan(planFor(before, { instance: 'inst-a' }));
+    const cmp = await compareSealed(before.persistence.name, after.persistence.name, planName, COMPARE_PROJECTION());
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_shared');
+  });
+
+  it('a receipt with the exact load time, scope and loading factCode still recovers (positive control)', async () => {
+    const cmp = await run({ nativeReceipts: [RECEIPT(SCOPE_REF, W2.from)] });
+    expect(cmp.verdict).toBe('recovered_in_scope');
+  });
+});
+
+describe('QC round 3 · P1 scan --prior shares the compare trust boundary (real entry)', () => {
+  async function scanWithPrior({ window, rows, prior, generation = GENERATION }) {
+    const scope = put({ schema: 'pd.observatory.scope.v1', workspace: 'projection', hosts: ['openclaw'], sources: ['projection'] });
+    const projection = {
+      schema: 'pd.observatory.projection.v1',
+      host: 'openclaw',
+      from: window.from,
+      until: window.until,
+      expiresAt: Date.now() + 120000,
+      rowsByCheck: { 'OBS-04': rows },
+      unlinkedGateEvents: 0,
+      complete: true,
+      independent: true,
+      workspaceRef: WORKSPACE_REF,
+      purpose: PURPOSE,
+      generation,
+    };
+    const args = ['scan', '--scope', scope, '--from', window.from, '--until', window.until, '--checks', 'OBS-04', '--save'];
+    for (const p of prior ?? []) args.push('--prior', p);
+    return cli.main(args, projection);
+  }
+
+  it('refuses a prior from another authorization generation with authorization_changed', async () => {
+    const p1 = await scanReal({ window: W, rows: BEFORE_ROWS });
+    await expect(
+      scanWithPrior({ window: W2, rows: AFTER_ROWS, prior: [p1.persistence.name], generation: 'generation-auth-2' }),
+    ).rejects.toThrow('authorization_changed');
+    // the cross-generation prior was never consumed: no new report was saved
+  });
+
+  it('refuses a prior whose integrity seal is missing with report_seal_missing', async () => {
+    const p1 = await scanReal({ window: W, rows: BEFORE_ROWS });
+    fs.unlinkSync(path.join(saved, `${p1.reportId}.sha256`));
+    await expect(scanWithPrior({ window: W2, rows: AFTER_ROWS, prior: [p1.persistence.name] })).rejects.toThrow(
+      'report_seal_missing',
+    );
+  });
+
+  it('a same-generation sealed prior is still consumed and produces trend deltas (positive control)', async () => {
+    const p1 = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const r2 = await scanWithPrior({ window: W2, rows: AFTER_ROWS, prior: [p1.persistence.name] });
+    expect(r2.sourceKind).toBe('real');
+    expect(r2.reportId).toBeTruthy();
+    expect(r2.diff).toBeTruthy();
+  });
+});
+
+describe('QC round 3 · P2 retention removes the seal with the report (real entry)', () => {
+  it('an evicted real report loses BOTH the json and its seal; missing seals are tolerated', async () => {
+    const old1 = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const fresh = await scanReal({ window: W2, rows: AFTER_ROWS });
+    const oldPath = path.join(saved, old1.persistence.name);
+    const oldSeal = path.join(saved, `${old1.reportId}.sha256`);
+    expect(fs.existsSync(oldSeal)).toBe(true);
+    // age the old report beyond maxSavedAgeDays, then trigger retention with a
+    // real scan --save
+    const stale = new Date(Date.now() - (LIMITS.maxSavedAgeDays + 2) * 86400000);
+    fs.utimesSync(oldPath, stale, stale);
+    const trigger = await scanReal({ window: W3, rows: AFTER_ROWS });
+    expect(fs.existsSync(oldPath)).toBe(false);
+    expect(fs.existsSync(oldSeal)).toBe(false); // seal evicted together
+    expect(fs.existsSync(path.join(saved, trigger.persistence.name))).toBe(true);
+    // a victim whose seal is ALREADY missing is still evicted cleanly
+    const old2 = await scanReal({ window: W3, rows: AFTER_ROWS });
+    fs.utimesSync(path.join(saved, old2.persistence.name), stale, stale);
+    fs.unlinkSync(path.join(saved, `${old2.reportId}.sha256`));
+    const trigger2 = await scanReal({ window: W2, rows: AFTER_ROWS });
+    expect(fs.existsSync(path.join(saved, old2.persistence.name))).toBe(false);
+    expect(fs.existsSync(path.join(saved, trigger2.persistence.name))).toBe(true);
+  });
+
+  it('an expired FROZEN baseline keeps its json AND seal; nothing is deleted', async () => {
+    const before = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const { name: planName } = await sealPlan(planFor(before, { instance: 'inst-a' }));
+    // the plan's beforeRef freezes the baseline; age it beyond retention
+    const stale = new Date(Date.now() - (LIMITS.maxSavedAgeDays + 2) * 86400000);
+    const beforePath = path.join(saved, before.persistence.name);
+    fs.utimesSync(beforePath, stale, stale);
+    await expect(scanReal({ window: W2, rows: AFTER_ROWS })).rejects.toThrow('retention_limit');
+    expect(fs.existsSync(beforePath)).toBe(true);
+    expect(fs.existsSync(path.join(saved, `${before.reportId}.sha256`))).toBe(true);
+    // un-freeze: remove the plan (and its seal) so later cases are not blocked
+    // by this expired frozen baseline
+    fs.unlinkSync(path.join(tmp, planName));
+    fs.unlinkSync(path.join(tmp, planName.slice(0, -5) + '.sha256'));
+  });
+
+  it('a FAILED seal removal never deletes the report (one retention unit, fail-closed)', async () => {
+    const old1 = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const oldPath = path.join(saved, old1.persistence.name);
+    const oldSeal = path.join(saved, `${old1.reportId}.sha256`);
+    const stale = new Date(Date.now() - (LIMITS.maxSavedAgeDays + 2) * 86400000);
+    fs.utimesSync(oldPath, stale, stale);
+    // sabotage the seal by replacing it with a directory: safe() must refuse
+    fs.rmSync(oldSeal);
+    fs.mkdirSync(oldSeal);
+    await expect(scanReal({ window: W2, rows: AFTER_ROWS })).rejects.toThrow('unsafe_path');
+    expect(fs.existsSync(oldPath)).toBe(true); // report intact for a retry
+    fs.rmSync(oldSeal, { recursive: true });
   });
 });

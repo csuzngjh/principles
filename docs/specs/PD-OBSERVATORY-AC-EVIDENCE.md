@@ -95,3 +95,15 @@
 | AC-14/20 | E2E 真实摄取：观测行的 inserted/offset/previousOffset/重复摄取诊断全部来自真实 `catchUpCodexIngestion` 两轮执行 + `readGovernanceCheckpoint` 已提交检查点（隔离工作区：自有 config/consent/state.db/trajectory.db）；字节增长仅作刺激、绝不推断入库。行为随实际改变：缺陷相双归档被静默误分类 `archived`（inserted=0、检查点不动、重复摄取重复误分类诊断）→ 补丁相同形态诚实拒绝 `catch_up_transcript_ambiguous`（诊断随行为改变）→ 复引故障 `persists`。21/21 断言；定位器故障测试与隐藏变体机制保留 | 已接通现有生产摄取路径 + 隔离环境验证通过 |
 | AC-16 | 架构收敛：零新增检查器/框架/平台/账本/服务/依赖；接通的现有生产消费者 = `catchUpCodexIngestion`+`ingestCodexConversation`（codex-adapter dist）+`readGovernanceCheckpoint`（host-runtime）+core SQLite（全部只读复用，隔离工作区） | 已接通（隔离环境） |
 | 全部 | 真实宿主恢复与行为改善：仍未发生；受权维护调用者未签发＝授权缺口，行提取器与 `loadedByHost(native)` 生产者未实现＝技术缺口（实施报告 §10.3 分列不变） | 实际宿主恢复＝未发生；行为改善＝未发生 |
+
+## QC 整改三轮的证据更新（2027-01-02 · PR #3437 第三次 Request Changes → 已整改待复审）
+
+> 详细说明见[实施报告 §12](./PD-OBSERVATORY-IMPLEMENTATION-REPORT.md#12-qc-整改三轮2027-01-02--pr-3437-第三次-request-changes--已整改待复审)。整改后全量 **86 用例**（`pd-observatory-auth.test.mjs` 增至 24 个真实入口用例）+ M5 + E2E 21 断言，**默认并行与串行各 6 连跑全绿**。全部反例经正式入口证明修复前失败、修复后通过。
+
+| AC | 三轮整改相关变化 | 状态 |
+|---|---|---|
+| AC-18 | 加载回执业务语义收紧：回执必须为版本加载事件（`LOAD_RECEIPT_FACT_CODES` 白名单，`tool_post` 等业务事件一律 `loaded_receipt_event_mismatch`）、回执 `scopeRef` 与加载条目逐字一致（`loaded_receipt_scope_mismatch`）、`observedAt` 与 `loadedAt` 偏差 ≤1h（`loaded_receipt_stale`，2020 年历史回执拒绝）、回执证据唯一性（`loaded_receipt_shared`：同 evidenceRef 不得被两条加载条目共享/不得解析到多条证据）。反例（真实入口）：不同 scopeRef / tool_post / 2020 回执 / evidenceRef 指向 refusal_confirmed 证据 / 共享回执 → 全部 `insufficient_evidence`；完整回执正例仍 `recovered_in_scope` | 已实现 + 真实入口红转绿通过 |
+| AC-10/18 | `scan --prior` 收敛到 compare 同一信任边界（共享 `verifyRealReport`）：密封核对（缺 → `report_seal_missing`、漂移 → `report_digest_mismatch`）+ 授权绑定逐字段核对（代次/用途/宿主/工作区不一致 → exit 3 `authorization_changed`）。跨代关联当前无合法映射机制，一律 fail-closed 拒绝，历史趋势绝不静默掺入。反例：`generation-auth-1` 报告 + `generation-auth-2` 投影 --prior → `authorization_changed`；删 prior 密封 → `report_seal_missing`。正例：同代密封 prior 正常产生趋势差 | 已接通 + 真实入口红转绿通过 |
+| AC-17 | 轮转留存单元：victim 先删 `<id>.sha256` 再删 json（密封删除失败 → json 保留可重试，fail-closed）；摘要缺失容错；过期冻结基线 json+密封都保留（`retention_limit`）；不扩大清理目录。真实入口验证：过期 victim 两文件同删 / 缺密封 victim 干净淘汰 / 冻结基线两文件保留 / 密封替换为目录 → 拒绝且 json 完好 | 已实现 + 真实入口验证通过 |
+| 全部 | 工程健壮性：发布原语改 `writeFileSync(.part)+renameSync`（消除 NTFS 链接计数延迟窗口——文件索引遍历证明 nlink=2 误报无第二链接），`safe()`/`safeDir()` 逐段路径别名验证（8.3 短名/大小写放行、symlink 逃逸 fail-closed）；单链接守卫未削弱 | 已实现 + 并行/串行各 6 连跑 86/86 全绿 |
+| 全部 | 真实宿主恢复与行为改善：仍未发生（授权缺口与技术缺口分列不变）；SPEC 未宣布完成 | 实际宿主恢复＝未发生；行为改善＝未发生 |

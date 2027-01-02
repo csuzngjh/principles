@@ -48,7 +48,15 @@ export const LIMITS = Object.freeze({
   snapshotAttempts: 3,
   skewWindowMs: 5000,
   crossDbWriteAllowanceMs: 60000,
+  // A version-loading receipt must be observed within this skew of the load
+  // time it backs. Years-old receipts (stale history) never prove a load.
+  loadedReceiptMaxSkewMs: 3600000,
 });
+
+// Only these factCodes may prove that a version was loaded. Any other business
+// event — tool use (`tool_post`), refusals, gate outcomes — describes what the
+// agent DID, not what the host LOADED, so it can never back a loading entry.
+export const LOAD_RECEIPT_FACT_CODES = new Set(['loaded_version_receipt']);
 
 export const digest = (value) =>
   createHash('sha256')
@@ -4107,14 +4115,36 @@ export function compare(before, after, plan, context = {}) {
     } else if (plan.instance !== undefined && hostEntry.instance !== plan.instance) {
       realMissing.push('loaded_instance_mismatch');
     }
-    // The native loading fact must carry a receipt that resolves to a native
-    // evidence entry inside the SAME after report.
-    if (
-      hostEntry &&
-      (!hostEntry.evidenceRef ||
-        !(after.evidence ?? []).some((e) => isObject(e) && e.ref === hostEntry.evidenceRef && e.trust === 'native'))
-    ) {
-      realMissing.push('loaded_native_evidence_receipt');
+    // (R3) The loading receipt must carry the right business semantics, not
+    // merely a native trust level. A receipt proving "version X was loaded"
+    // must: exist exactly once, be native trust, be a version-LOADING event
+    // (LOAD_RECEIPT_FACT_CODES — tool use, refusals and other business events
+    // can never prove a load), live in the SAME scope as the loading entry it
+    // backs, and be observed within a bounded skew of the attested load time.
+    // Evidence uniqueness: exactly one loadedByHost entry may reference it.
+    if (hostEntry) {
+      const receipts = (after.evidence ?? []).filter((e) => isObject(e) && e.ref === hostEntry.evidenceRef);
+      if (loadedEntries.filter((e) => e.evidenceRef === hostEntry.evidenceRef).length !== 1) {
+        realMissing.push('loaded_receipt_shared');
+      }
+      if (!receipts.length) {
+        realMissing.push('loaded_native_evidence_receipt');
+      } else if (receipts.length > 1) {
+        realMissing.push('loaded_receipt_shared');
+      } else {
+        const r = receipts[0];
+        if (r.trust !== 'native' || !LOAD_RECEIPT_FACT_CODES.has(r.factCode)) {
+          realMissing.push('loaded_receipt_event_mismatch');
+        } else if (r.scopeRef !== hostEntry.scopeRef) {
+          realMissing.push('loaded_receipt_scope_mismatch');
+        } else if (
+          !isAt(r.observedAt) ||
+          !isAt(hostEntry.loadedAt) ||
+          Math.abs(Date.parse(r.observedAt) - Date.parse(hostEntry.loadedAt)) > LIMITS.loadedReceiptMaxSkewMs
+        ) {
+          realMissing.push('loaded_receipt_stale');
+        }
+      }
     }
     if (plan.targetVersion === undefined) realMissing.push('loaded_target_version_binding');
     if (!(after.coverage ?? []).some((c) => isObject(c) && c.status === 'complete')) realMissing.push('complete_after_coverage');

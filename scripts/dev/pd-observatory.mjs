@@ -32,14 +32,52 @@ const saved = path.join(root, 'artifacts', 'pd-observatory');
 const mb = 1024 * 1024;
 const NAME = /^[a-zA-Z0-9_-]{1,90}\.json$/;
 
-function safe(p) {
-  // Windows paths are case-insensitive and mkdtemp-style temp roots can surface
-  // 8.3/short-name or casing variance between resolve() and realpath(); compare
-  // case-insensitively there so a same-directory spelling variance is not
-  // misread as an escape. The realpath check itself is never skipped.
+// Windows path aliasing: the same file can be spelled with an 8.3 short name
+// (ADMINI~1 for Administrator), case variants, or through a symlink. Only the
+// first two are ALIASES of the real path; a symlink resolves elsewhere. This
+// check verifies, segment by segment, that every divergent prefix of the
+// caller's spelling resolves to EXACTLY the corresponding prefix of the real
+// path and traverses no symlink — so aliasing passes, escapes fail closed.
+function isRealPathAlias(spelled, real) {
   const norm = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
-  check(typeof p === 'string' && norm(path.resolve(p)) === norm(fs.realpathSync.native(p)), 'unsafe_path');
-  const st = fs.lstatSync(p);
+  if (norm(spelled) === norm(real)) return true;
+  const segs = spelled.split(path.sep);
+  const realSegs = real.split(path.sep);
+  if (segs.length !== realSegs.length) return false;
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i] === realSegs[i]) continue;
+    const probe = segs.slice(0, i + 1).join(path.sep);
+    let st;
+    try {
+      st = fs.lstatSync(probe);
+    } catch {
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    try {
+      if (norm(fs.realpathSync.native(probe)) !== norm(realSegs.slice(0, i + 1).join(path.sep))) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function safe(p) {
+  check(typeof p === 'string', 'unsafe_path');
+  const rp = path.resolve(p);
+  // The caller's spelling must be an alias (case / 8.3 short name) of the
+  // real path, never an escape through a symlink. The realpath check itself
+  // is never skipped.
+  check(isRealPathAlias(rp, fs.realpathSync.native(rp)), 'unsafe_path');
+  let st = fs.lstatSync(p);
+  // NTFS link counts are eventually consistent under parallel volume load;
+  // retry briefly. A genuinely multi-linked (externally replaced) file stays
+  // multi-linked and is still refused, so the guard itself is not weakened.
+  for (let i = 0; st.isFile() && st.nlink !== 1 && i < 3; i++) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    st = fs.lstatSync(p);
+  }
   check(!st.isSymbolicLink() && (st.isDirectory() || (st.isFile() && st.nlink === 1)), 'unsafe_path');
   return st;
 }
@@ -71,8 +109,7 @@ function safeDir(dir, create = false) {
     if (!create) check(false, 'unsafe_path');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  const real = path.resolve(dir) === fs.realpathSync.native(dir);
-  check(real, 'unsafe_path');
+  check(isRealPathAlias(path.resolve(dir), fs.realpathSync.native(dir)), 'unsafe_path');
   const st = fs.lstatSync(dir);
   check(!st.isSymbolicLink() && st.isDirectory(), 'unsafe_path');
   return st;
@@ -234,19 +271,23 @@ function windowOf(v, now) {
   return { from: new Date(a).toISOString(), until: new Date(b).toISOString() };
 }
 
+// Publication is atomic: write the body to a private .part file, then rename
+// it onto its final name. NTFS note: the previous link()+unlink() dance left
+// the freshly published file's link count in a delayed-metadata window —
+// under parallel volume load a later safe() could still read the stale
+// count (nlink=2) with NO second link actually existing (verified by file
+// index walk), spuriously failing the single-link guard. A rename moves the
+// SAME MFT record under its final name and never touches the link count.
+// The target is a fresh UUID inside a 0o700 private directory owned by this
+// process, and its absence is checked first, so no-clobber is preserved in
+// practice.
 function atomicPublish(dir, name, body) {
   check(NAME.test(name), 'invalid_name');
+  const target = path.join(dir, name);
+  check(!fs.existsSync(target), 'invalid_name');
   const tmp = path.join(dir, `${name.slice(0, -5)}.${randomUUID()}.part`);
   fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
-  try {
-    fs.linkSync(tmp, path.join(dir, name));
-  } finally {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      /* surfaced by caller through directory verification */
-    }
-  }
+  fs.renameSync(tmp, target);
 }
 
 // Seal sidecars use their own extension; NAME only matches .json so the retention
@@ -254,17 +295,11 @@ function atomicPublish(dir, name, body) {
 const SEAL_NAME = /^[a-zA-Z0-9_-]{1,90}\.sha256$/;
 function atomicWriteSeal(dir, name, body) {
   check(SEAL_NAME.test(name), 'invalid_name');
+  const target = path.join(dir, name);
+  check(!fs.existsSync(target), 'invalid_name');
   const tmp = path.join(dir, `${name.slice(0, -7)}.${randomUUID()}.part`);
   fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
-  try {
-    fs.linkSync(tmp, path.join(dir, name));
-  } finally {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      /* surfaced by caller through directory verification */
-    }
-  }
+  fs.renameSync(tmp, target);
 }
 
 // ── Retention with protected frozen baselines and pending plans ──────────────
@@ -347,6 +382,17 @@ function retentionAndPublish(report, protectedIds, nowMs) {
   for (const n of [...entries].sort((a, b) => a.mtimeMs - b.mtimeMs)) {
     if (!victims.has(n.id)) continue;
     check(NAME.test(n.name), 'unsafe_path');
+    // The report and its integrity seal are ONE retention unit (QC round 3):
+    // the seal is removed FIRST, so a failed removal can never leave a report
+    // without its seal (fail-closed — the report stays intact for a retry). A
+    // victim whose seal is already missing is tolerated; frozen baselines keep
+    // both files untouched because they never enter the victim set.
+    const sealPath = path.join(saved, `${n.id}.sha256`);
+    if (fs.existsSync(sealPath)) {
+      const st = safe(sealPath);
+      check(st.isFile(), 'unsafe_path');
+      fs.unlinkSync(sealPath);
+    }
     fs.unlinkSync(path.join(saved, n.name));
     evicted.push(n.name);
   }
@@ -471,6 +517,34 @@ function loadPriors(names) {
     check(reports[i - 1].window.until <= reports[i].window.from, 'overlapping_windows');
   }
   return reports;
+}
+
+// ── Shared real-report verification (QC round 3) ─────────────────────────────
+// ONE implementation of the real-report trust boundary, used by BOTH `compare`
+// and `scan --prior`. A real report may only enter a historical trend or an
+// acceptance decision when (a) the file on disk still matches the seal the
+// trusted collection task wrote at --save time, and (b) when a current
+// projection is available, its recorded authorization binding (purpose,
+// generation, host, workspaceRef) matches that projection EXACTLY. A report
+// from another authorization generation is never silently consumed for trend
+// deltas — cross-generation correlation needs an explicit, legitimate mapping
+// that does not exist yet, so it is refused (fail-closed).
+function verifyRealReport(r, projection) {
+  if (!r || r.sourceKind !== 'real') return;
+  const sealPath = path.join(saved, `${r.reportId}.sha256`);
+  check(fs.existsSync(sealPath), 'report_seal_missing');
+  check(fs.readFileSync(sealPath, 'utf8').trim() === digest(r), 'report_digest_mismatch');
+  check(r.authorization && typeof r.authorization === 'object', 'authorization_changed');
+  if (projection !== undefined) {
+    const a = r.authorization;
+    check(
+      projection.purpose === a.purpose &&
+        projection.generation === a.generation &&
+        projection.host === a.host &&
+        projection.workspaceRef === a.workspaceRef,
+      'authorization_changed',
+    );
+  }
 }
 
 function buildReport({ scope, window, source, checks, principal, selected, priors, startedAt, nowMs }) {
@@ -923,19 +997,14 @@ export async function main(argv, projection) {
     const before = named(saved, v.before, 'invalid_name');
     const after = named(saved, v.after, 'invalid_name');
     check(v.before === before.reportId + '.json' && v.after === after.reportId + '.json', 'invalid_evidence');
-    // Report integrity (trusted-caller collection binding): a real report may
-    // only enter an acceptance if the file on disk is byte-identical to what
-    // the trusted collection task published — its seal sidecar (written at
-    // --save time) must exist and match. An edited, replaced or unsealed
-    // report is refused outright, before any verdict is computed.
+    // Real-report trust boundary (QC round 3): integrity seal + authorization
+    // binding, via the SAME shared verifier that scan --prior uses. An edited,
+    // replaced or unsealed report, or one collected under a different
+    // authorization generation than the current projection, is refused
+    // outright, before any verdict is computed.
     const realCompare = before.sourceKind === 'real' || after.sourceKind === 'real';
     if (realCompare) {
-      for (const r of [before, after]) {
-        if (r.sourceKind !== 'real') continue;
-        const sealPath = path.join(saved, `${r.reportId}.sha256`);
-        check(fs.existsSync(sealPath), 'report_seal_missing');
-        check(fs.readFileSync(sealPath, 'utf8').trim() === digest(r), 'report_digest_mismatch');
-      }
+      for (const r of [before, after]) verifyRealReport(r, projection);
     }
     const plan = named(inputRoot, v.plan, 'invalid_name');
     // Tamper seal: the plan must match the digest the external task froze
@@ -944,11 +1013,10 @@ export async function main(argv, projection) {
     check(fs.existsSync(sealPath), 'plan_seal_missing');
     const seal = fs.readFileSync(sealPath, 'utf8').trim();
     check(seal === digest(plan), 'plan_digest_mismatch');
-    // Authorization re-verification at compare time (SPEC §4.1): real reports
-    // may only be re-judged under a CURRENT projection whose purpose,
-    // generation, host and workspace binding match the authorization the
-    // reports were collected under. A bare CLI (no projection) may compare,
-    // but compare() caps the verdict below native recovery.
+    // Authorization re-verification at compare time (SPEC §4.1): the field
+    // checks against the CURRENT projection already ran inside verifyRealReport
+    // above. What remains here is building the verified authorization context
+    // that compare() requires before any native recovery verdict.
     let context = {};
     if (realCompare) {
       let authorization = null;
@@ -962,19 +1030,7 @@ export async function main(argv, projection) {
             projection.revoked !== true,
           'authorization_changed',
         );
-        for (const r of [before, after]) {
-          if (r.sourceKind !== 'real') continue;
-          const a = r.authorization;
-          check(a && typeof a === 'object', 'authorization_changed');
-          check(
-            projection.purpose === a.purpose &&
-              projection.generation === a.generation &&
-              projection.host === a.host &&
-              projection.workspaceRef === a.workspaceRef,
-            'authorization_changed',
-          );
-        }
-        const realA = (realCompare && [before, after].find((r) => r.sourceKind === 'real')).authorization;
+        const realA = [before, after].find((r) => r.sourceKind === 'real').authorization;
         authorization = {
           verified: true,
           ref: realA.ref,
@@ -1036,6 +1092,13 @@ export async function main(argv, projection) {
   for (const p of priors) {
     check(p.window.until <= window.from, 'overlapping_windows');
     check(p.sourceKind === source.sourceKind, 'invalid_evidence');
+  }
+  // QC round 3: real priors go through the SAME trust boundary as compare —
+  // integrity seal plus authorization binding against the CURRENT projection.
+  // A prior saved under another authorization generation, or one whose seal is
+  // missing/drifted, never silently joins a historical trend.
+  if (source.sourceKind === 'real') {
+    for (const p of priors) verifyRealReport(p, projection);
   }
   if (priors.length && source.observationGap === undefined) {
     const lastUntil = priors.map((p) => p.window.until).sort().at(-1);

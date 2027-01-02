@@ -263,3 +263,55 @@ npm run test:scripts:core -- pd-observatory.test.mjs pd-observatory-m2.test.mjs 
 node scripts/dev/observatory-m5-offline.mjs
 node scripts/dev/observatory-e2e-fault.mjs
 ```
+
+## 12. QC 整改三轮（2027-01-02 · PR #3437 第三次 Request Changes → 已整改待复审）
+
+> 本轮范围收敛：仅修评审点，零新增通用框架/服务/账本；全部反例经正式入口（进程内 `main(argv, projection)` 的 `scan --save` / `plan --seal` / `compare` 及裸 CLI spawn）证明修复前失败、修复后通过。整改后全量 **86 用例**（7 文件，`pd-observatory-auth.test.mjs` 增至 24 用例）+ M5（`ok=true`）+ 真实摄取 E2E（21 断言，exit 0）**并行与串行各六连跑/复跑全绿**。
+
+### 12.1 加载回执业务语义收紧（P1）
+
+- **原缺陷**：`compare()` 对 `loadedByHost.evidenceRef` 只校验"ref 解析到 after 报告内 native 证据"——不同 scopeRef 的回执、业务事件回执（`tool_post`）、多年前的历史回执、甚至把 `evidenceRef` 指向 `refusal_confirmed` 证据都能 `recovered_in_scope`。
+- **收紧**（`observatory-checks.mjs` R3 段，新码均属 `insufficient_evidence`）：
+  - **事件类型**：`LOAD_RECEIPT_FACT_CODES = {loaded_version_receipt}` 白名单常量——只有版本加载事件能证明"版本已加载"，工具调用/拒绝/门禁业务事件一律 `loaded_receipt_event_mismatch`；
+  - **scopeRef**：回执 `scopeRef` 必须与加载条目 `scopeRef`（即 `plan.scopeRef`）逐字一致 → `loaded_receipt_scope_mismatch`；
+  - **加载时间**：回执 `observedAt` 与 `loadedAt` 偏差 ≤ `LIMITS.loadedReceiptMaxSkewMs`（1h）→ 否则 `loaded_receipt_stale`（2020 年历史回拒之门外）；
+  - **证据唯一性**：同一 `evidenceRef` 只能被恰好一个 `loadedByHost` 条目引用、只能解析到唯一证据条目 → `loaded_receipt_shared`；
+  - 缺少适用的可信回执时保留 `loaded_native_evidence_receipt`。
+- **反例（真实入口，修复前全部 `recovered_in_scope`，修复后全部 `insufficient_evidence`）**：不同 scopeRef 回执 / `factCode=tool_post` / `observedAt=2020` 回执 / 移除回执后 `evidenceRef` 指向 `refusal_confirmed` native 证据 / 一条回执被 native+inventory 两条加载条目共享；正例（回执 scopeRef=plan.scopeRef、factCode=loaded_version_receipt、observedAt=loadedAt）仍 `recovered_in_scope`——证明收紧不是一律拒绝。**状态：已实现 + 真实入口红转绿通过。**
+
+### 12.2 scan --prior 收敛到 compare 的同一信任边界（P1）
+
+- **原缺陷**：`loadPriors` 只做 schema/窗口/源类型检查——跨代授权的历史报告仍被消费产生趋势差异；删除 `.sha256` 后仍可读取。
+- **修复**：抽出共享内部函数 `verifyRealReport(report, projection)`（完整性密封 + 授权绑定核对），**compare 与 scan --prior 都必须经过**：
+  - 密封核对（缺 → `report_seal_missing`、漂移 → `report_digest_mismatch`）；
+  - 授权核对：真实 prior 必须携带 `authorization`，且在当前投影存在时 `purpose/generation/host/workspaceRef` 逐字段一致 → 否则 `authorization_changed`（exit 3，不产出报告）；
+  - **跨代关联**：当前不存在明确的合法跨代映射机制（不加新映射/账本），凡代次/用途/宿主/工作区不一致一律 fail-closed 拒绝——历史趋势绝不静默掺入。
+- **反例（真实入口）**：`generation-auth-1` 保存的报告 + `generation-auth-2` 投影 `scan --prior` → `authorization_changed`；删除 prior 的 `.sha256` → `report_seal_missing`。正例：同代密封 prior 正常消费且产生趋势差（`diff` 存在）。**状态：已实现 + 真实入口红转绿通过。**
+
+### 12.3 轮转把报告与摘要作为同一留存单元（P2）
+
+- **修复**（`retentionAndPublish`）：淘汰 victim 时**先删 `<id>.sha256` 再删 json**——密封删除失败则 json 保持完整（fail-closed，可重试），报告永不以"无密封"状态存活；victim 密封已缺失则容错跳过；冻结基线（plan 引用 / frozen 声明）始终同时保留两文件。未扩大任何清理目录范围（不扫孤立密封，不碰 saved 之外）。
+- **反例/验证（真实入口）**：过期 victim json+密封同删；摘要缺失 victim 仍被干净淘汰；过期冻结基线 → `retention_limit` 且 json+密封都保留；密封被替换为目录（模拟删除失败）→ 整体拒绝且 json 完好（一个留存单元，失败恢复）。**状态：已实现 + 真实入口验证通过。**
+
+### 12.4 Windows 发布原语与 safe() 路径别名修复（工程健壮性，随本轮验证暴露）
+
+- 并行验证暴露两类本机真问题并根治（不属评审点，但属交付质量）：
+  - **发布原语**：`atomicPublish`/`atomicWriteSeal` 的 `link()+unlink()` dance 在并行同卷删除压力下留下 NTFS 链接计数延迟窗口（文件索引遍历证明仅一个名字却读出 `nlink=2`），导致 `safe()` 单链接守卫误报。改为 **`writeFileSync(.part) + renameSync`**——同一 MFT 记录换名，原子性不变、不触碰链接计数、目标先验存在性保留 no-clobber 语义。这同时消除了上一轮遗留的"并行偶发 unsafe_path"噪音根因。
+  - **路径别名**：宿主 `TMP` 为 8.3 短名（`ADMINI~1`）时 `resolve` 与 `realpath` 字面不等。`safe()`/`safeDir()` 改用逐段别名验证 `isRealPathAlias`：每一段必须解析到 realpath 对应前缀且不穿过 symlink——大小写/短名别名放行，symlink 逃逸仍然 fail-closed。
+- 修复后并行与串行各 6 连跑 86/86 全绿。**nlink 单链接守卫本身未被削弱**（真实多链接文件重试后仍拒绝）。
+
+### 12.5 整改后五态（三轮）
+
+| 交付物 | 状态 |
+| --- | --- |
+| 加载回执业务语义、scan --prior 信任边界、轮转留存单元 | 已实现 + 已接通 + 离线验证通过（真实入口 86 用例） |
+| M5 离线模拟 / 真实摄取 E2E | 验证通过（M5 `ok=true`；E2E 21 断言 exit 0） |
+| 实际宿主恢复（`recovered_in_scope` 于真实现场） | **未发生**——需受权维护调用者签发授权 + 真实加载事实 |
+| 行为改善（Owner 可见行为变化） | **未发生**——不由任何离线绿灯代表；SPEC 未宣布完成 |
+
+```powershell
+npx vitest run scripts/__tests__/pd-observatory.test.mjs scripts/__tests__/pd-observatory-schema.test.mjs scripts/__tests__/pd-observatory-m2.test.mjs scripts/__tests__/pd-observatory-m3.test.mjs scripts/__tests__/pd-observatory-repair.test.mjs scripts/__tests__/pd-observatory-snapshot.test.mjs scripts/__tests__/pd-observatory-auth.test.mjs
+npx vitest run --no-file-parallelism <同上 7 个文件>
+node scripts/dev/observatory-m5-offline.mjs
+node scripts/dev/observatory-e2e-fault.mjs
+```
