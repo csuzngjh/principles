@@ -81,6 +81,17 @@ internalAgents:
   return { workspaceDir, stateDir, dbPath };
 }
 
+function seedOpenClawMiss(ctx:ReturnType<typeof workspace>, turnIndex=1):void {
+  const db = new Database(ctx.dbPath);
+  const row = db.prepare("SELECT rowid FROM user_turns WHERE session_id='s1' AND turn_index=?").get(turnIndex) as {rowid:number};
+  db.close();
+  const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+  expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);
+  expect(recordConversationIngestionConsent(ctx.workspaceDir,'openclaw',{decision:'granted',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'fixture'}).ok).toBe(true);
+  expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'classifier',evidenceRef:'fixture-result'},
+    verdict:'positive',detection:{hostKind:'openclaw',detectionKey:`openclaw|s1|user_turn:${row.rowid}`,recalled:false,storeRevision:1,attribution:[]}})).toMatchObject({ok:true,outcome:'miss'});
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -93,7 +104,10 @@ afterEach(() => {
 describe('shared correction observation cycle', () => {
   it('uses canonical config/SQLite, dispatches bounded excerpts, and flushes a real learner mutation', async () => {
     const ctx = workspace();
-    const sourceBefore = fs.readFileSync(ctx.dbPath);
+    seedOpenClawMiss(ctx);
+    const sourceBeforeDb = new Database(ctx.dbPath,{readonly:true});
+    const sourceBefore = sourceBeforeDb.prepare('SELECT * FROM user_turns ORDER BY turn_index').all();
+    sourceBeforeDb.close();
     const audit = vi.fn();
     const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue({
       updated: true,
@@ -127,7 +141,10 @@ describe('shared correction observation cycle', () => {
       observerLastSuccessAt: expect.any(String),
       observerConsecutiveFailures: 0,
     });
-    expect(fs.readFileSync(ctx.dbPath)).toEqual(sourceBefore);
+    const checkDb = new Database(ctx.dbPath,{readonly:true});
+    expect(checkDb.prepare('SELECT * FROM user_turns ORDER BY turn_index').all()).toEqual(sourceBefore);
+    expect(checkDb.prepare('SELECT observer_consumed_at FROM governance_cue_feedback').get()).toEqual({observer_consumed_at:expect.any(String)});
+    checkDb.close();
   });
 
   it('uses only authorized current cue statistics, omits unavailable counts and does not re-dispatch a consumed input', async () => {
@@ -227,8 +244,11 @@ describe('shared correction observation cycle', () => {
         const db = new Database(ctx.dbPath, {readonly:true});
         try {
           if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
-          const row = db.prepare("SELECT outcome FROM governance_cue_feedback WHERE detection_key='sample-1'").get() as {outcome:string} | undefined;
-          return row?.outcome === 'miss' ? [{evidenceKey:'sample-1',excerpt:'fixture missed correction'}] : [];
+          const row = db.prepare(`SELECT outcome,observer_consumed_at,contribution_key AS evidenceKey,
+            json_array(updated_at,owner_verdict,owner_evidence_ref,classifier_verdict,classifier_evidence_ref) AS feedbackVersion
+            FROM governance_cue_feedback WHERE detection_key='sample-1'`).get() as {outcome:string;observer_consumed_at:string|null;evidenceKey:string;feedbackVersion:string} | undefined;
+          return row?.outcome === 'miss' && row.observer_consumed_at === null
+            ? [{evidenceKey:row.evidenceKey,feedbackVersion:row.feedbackVersion,excerpt:'fixture missed correction'}] : [];
         } finally { db.close(); }
       },
       isSourceAuthorized: () => createConsentLedgerSourceMaterialAuthorization(ctx.workspaceDir).isHostSourceMaterialAuthorized('codex').authorized,
@@ -268,6 +288,7 @@ describe('shared correction observation cycle', () => {
 
   it('does not consume input or retain a phantom cue after a failed write; retries same input', async () => {
     const ctx = workspace();
+    seedOpenClawMiss(ctx);
     const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue({
       updated: true, summary:'fixture', updates:{fir:{action:'add',weight:0.6,reasoning:'fixture'}},
     });
@@ -275,17 +296,53 @@ describe('shared correction observation cycle', () => {
     const flush = vi.spyOn(learner, 'flush').mockImplementationOnce(() => { throw new Error('fixture IO failure'); });
     await runCorrectionObserverOptimizationCycle(ctx);
     expect(learner.find('fir')).toBeUndefined();
-    expect(readSignalHealth(ctx.stateDir)).toMatchObject({observerLastSuccessAt:null,observerConsecutiveFailures:1});
+    expect(readSignalHealth(ctx.stateDir)).toMatchObject({observerLastSuccessAt:null,observerConsecutiveFailures:1,observerLastFailureCodes:{openclaw:'keyword_store_failed'}});
     expect(readSignalHealth(ctx.stateDir)?.observerInputDigests?.openclaw).toBeUndefined();
     flush.mockRestore();
     await runCorrectionObserverOptimizationCycle(ctx);
     expect(run).toHaveBeenCalledTimes(2);
     expect(learner.find('fir')).toBeDefined();
+    expect(readSignalHealth(ctx.stateDir)?.observerLastFailureCodes?.openclaw).toBeUndefined();
     _resetCorrectionCueCache();
     _resetCorrectionCueLearnerInstance();
     expect(CorrectionCueLearner.get(ctx.stateDir).find('fir')).toBeDefined();
     await runCorrectionObserverOptimizationCycle(ctx);
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('drains more than one bounded MISS batch without reprocessing consumed evidence', async () => {
+    const ctx=workspace();
+    const db=new Database(ctx.dbPath);
+    const keys:string[]=[];
+    try {
+      const insert=db.prepare(`INSERT INTO user_turns(session_id,turn_index,raw_text,raw_excerpt,correction_detected,created_at)
+        VALUES ('s1',?, 'private fixture', ?,1,?)`);
+      for(let n=3;n<16;n++) keys.push(`openclaw|s1|user_turn:${insert.run(n,`fixture correction ${n}`,activityAt).lastInsertRowid}`);
+    } finally {db.close();}
+    const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+    expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);
+    expect(recordConversationIngestionConsent(ctx.workspaceDir,'openclaw',{decision:'granted',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'fixture'}).ok).toBe(true);
+    for(const key of keys) expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'classifier',evidenceRef:key},
+      verdict:'positive',detection:{hostKind:'openclaw',detectionKey:key,recalled:false,storeRevision:1,attribution:[]}})).toMatchObject({ok:true,outcome:'miss'});
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue(noChanges);
+    await runCorrectionObserverOptimizationCycle(ctx);
+    await runCorrectionObserverOptimizationCycle(ctx);
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenCalledTimes(2);
+    const batches=run.mock.calls.map(call=>call[0].confirmedMissMessages!);
+    expect(batches.map(batch=>batch.length)).toEqual([12,1]);
+    expect(new Set(batches.flat()).size).toBe(13);
+    const verify=new Database(ctx.dbPath,{readonly:true});
+    try {expect(verify.prepare("SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL").get()).toEqual({count:13});}
+    finally {verify.close();}
+  });
+
+  it('does not learn a literal cue from an ordinary, non-adjudicated legacy message', async () => {
+    const ctx=workspace();
+    vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue({updated:true,summary:'fixture',updates:{fir:{action:'add',weight:0.6,reasoning:'fixture'}}});
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(CorrectionCueLearner.get(ctx.stateDir).find('fir')).toBeUndefined();
+    expect(readSignalHealth(ctx.stateDir)?.observerConsecutiveFailures).toBe(0);
   });
 
   it('shares cooldown without consuming another host’s earlier turns; catches late input with an unchanged timestamp', async () => {

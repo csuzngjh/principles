@@ -27,6 +27,7 @@
  */
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { isCorrectionDiscoverySample } from './correction-discovery-sampling.js';
 import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
@@ -122,6 +123,7 @@ const FEEDBACK_CREATE_STATEMENTS = [
     classifier_evidence_ref TEXT,
     classifier_sources_json TEXT NOT NULL DEFAULT '{}',
     sample_consent_generation TEXT,
+    observer_consumed_at TEXT,
     outcome TEXT NOT NULL,
     exclusion_reason TEXT,
     created_at TEXT NOT NULL,
@@ -139,6 +141,9 @@ function ensureCueFeedbackSchema(db: Database.Database): void {
     const columns = db.prepare('PRAGMA table_info(governance_cue_feedback)').all();
     if (!columns.some(column => isRecord(column) && column.name === 'sample_consent_generation')) {
       db.exec('ALTER TABLE governance_cue_feedback ADD COLUMN sample_consent_generation TEXT');
+    }
+    if (!columns.some(column => isRecord(column) && column.name === 'observer_consumed_at')) {
+      db.exec('ALTER TABLE governance_cue_feedback ADD COLUMN observer_consumed_at TEXT');
     }
     // Earlier revisions of this (unreleased) table had a conflict_json column;
     // SQLite keeps unknown columns harmlessly, nothing reads it any more.
@@ -391,6 +396,12 @@ function writeContribution(db: Database.Database, args: WriteContributionArgs): 
       classifier_verdict = excluded.classifier_verdict,
       classifier_evidence_ref = excluded.classifier_evidence_ref,
       classifier_sources_json = excluded.classifier_sources_json,
+      observer_consumed_at = CASE WHEN governance_cue_feedback.outcome IS excluded.outcome
+        AND governance_cue_feedback.owner_verdict IS excluded.owner_verdict
+        AND governance_cue_feedback.owner_evidence_ref IS excluded.owner_evidence_ref
+        AND governance_cue_feedback.classifier_verdict IS excluded.classifier_verdict
+        AND governance_cue_feedback.classifier_evidence_ref IS excluded.classifier_evidence_ref
+        THEN governance_cue_feedback.observer_consumed_at ELSE NULL END,
       outcome = excluded.outcome,
       exclusion_reason = excluded.exclusion_reason,
       updated_at = excluded.updated_at`)
@@ -432,6 +443,31 @@ export function recordSampledCorrectionMissCandidate(db: Database.Database, inpu
     outcome: 'unknown', reason: 'no_valid_verdict', nowIso: input.nowIso, createdAt: input.nowIso,
   });
   db.prepare('UPDATE governance_cue_feedback SET sample_consent_generation = ? WHERE contribution_key = ?').run(input.consentGeneration,key);
+}
+
+/** Confirm only actual, bounded MISS contributions passed to the observer.
+ * The caller holds the original consent generation fence. */
+export function consumeObservedCorrectionMisses(input: {
+  workspaceDir:string; hostKind:SourceMaterialHostKind;
+  samples:readonly {evidenceKey:string;feedbackVersion:string}[]; nowIso:string;
+}): boolean {
+  if (input.samples.length === 0) return true;
+  if (input.samples.length > 12) return false;
+  const opened = openFeedbackStore(input.workspaceDir);
+  if (!opened.ok) return false;
+  try {
+    return opened.db.transaction(() => {
+      const consume = opened.db.prepare(`UPDATE governance_cue_feedback SET observer_consumed_at=?
+        WHERE domain=? AND target_id=? AND host_kind=? AND contribution_key=? AND outcome='miss'
+        AND observer_consumed_at IS NULL
+        AND json_array(updated_at,owner_verdict,owner_evidence_ref,classifier_verdict,classifier_evidence_ref)=?`);
+      for (const sample of input.samples) {
+        if (consume.run(input.nowIso,CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,input.hostKind,
+          sample.evidenceKey,sample.feedbackVersion).changes !== 1) throw new Error('miss_feedback_changed');
+      }
+      return true;
+    }).immediate();
+  } catch { return false; } finally { opened.close(); }
 }
 
 /**
@@ -642,7 +678,7 @@ function openClawInboxDirtySourcesSql(inboxProof: string): string {
 }
 
 export type ReadActiveCueFeedbackStatsResult =
-  | { readonly ok: true; readonly counts: CueFeedbackStats['counts']; readonly activeCueIds: Readonly<Record<string, string>>; readonly cues: CueFeedbackStats['cues']; readonly verdictDigest: string }
+  | { readonly ok: true; readonly counts: CueFeedbackStats['counts']; readonly activeCueIds: Readonly<Record<string, string>>; readonly cues: CueFeedbackStats['cues']; readonly verdictDigest: string; readonly independentCohortCounts?: CueFeedbackStats['counts'] }
   | CueDegradation;
 
 /**
@@ -695,12 +731,16 @@ export function readActiveCueFeedbackStats(input: {
       }
       const feedbackColumns = opened.prepare('PRAGMA table_info(governance_cue_feedback)').all();
       const hasGeneration = feedbackColumns.some(column => isRecord(column) && column.name === 'sample_consent_generation');
-      const rows = opened.prepare(`SELECT contribution_key, outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict
+      const rows = opened.prepare(`SELECT contribution_key, detection_key, outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict
         FROM governance_cue_feedback WHERE domain = ? AND target_id = ? AND host_kind = ?
         ${hasGeneration ? 'AND (sample_consent_generation IS NULL OR sample_consent_generation = ?)' : ''}
         ORDER BY contribution_key ASC`)
         .all(input.domain, input.targetId, input.hostKind, ...(hasGeneration ? [generation] : []));
       const stats = deriveCueFeedbackStats(rows, true);
+      // Observed sample counts only, never population coverage/recall.
+      const independentCohortCounts = deriveCueFeedbackStats(rows.filter(row =>
+        isRecord(row) && typeof row.detection_key === 'string'
+          && isCorrectionDiscoverySample(input.hostKind,row.detection_key)),true).counts;
       const cues: Record<string, { tp: number; fp: number; exposure: number }> = Object.create(null);
       for (const cueId of Object.values(activeCueIds)) {
         cues[cueId] = stats.cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
@@ -714,7 +754,7 @@ export function readActiveCueFeedbackStats(input: {
             row.owner_verdict, row.owner_evidence_ref, row.classifier_verdict, row.classifier_evidence_ref]));
         }
       }
-      return { ok: true, counts: stats.counts, activeCueIds, cues, verdictDigest: digest.digest('hex') };
+      return { ok: true, counts: stats.counts, activeCueIds, cues, verdictDigest: digest.digest('hex'), independentCohortCounts };
     })();
     if (!authorized()) return unavailable('cue_feedback_source_unauthorized');
     if (generation !== null && auth.withCurrentDraftConsent?.([input.hostKind], value => value) !== generation) {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler } from '@principles/core/runtime';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
-import { readActiveCueFeedbackStats } from './cue-feedback.js';
+import { readActiveCueFeedbackStats, consumeObservedCorrectionMisses } from './cue-feedback.js';
 import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 import { resolveObserverConfig } from './correction-observer-config.js';
 import { openCorrectionTrajectory, type CorrectionTrajectoryReader } from './correction-trajectory-reader.js';
@@ -10,7 +10,7 @@ import {
     type CorrectionObserverLogger,
     type KeywordOptimizationPorts,
 } from './keyword-optimization-service.js';
-import { readSignalHealth, updateSignalHealth, type CorrectionObserverHostKind, type SignalHealthWriteError } from './signal-health.js';
+import { readSignalHealth, updateSignalHealth, type CorrectionObserverHostKind, type SignalHealthWriteError, type ObserverFailureCode } from './signal-health.js';
 
 const CORRECTION_OBSERVER_MAX_RECENT_SESSIONS = 20;
 // PRI-823: aligned with buildTrajectoryHistory's 10-session window — the FP
@@ -90,6 +90,7 @@ function recordObserverCycleSuccess(input: CorrectionObserverCycleInput, digest:
         state.observerLastSuccessAt = (input.now?.() ?? new Date()).toISOString();
         state.observerInputDigests = { ...state.observerInputDigests, [input.hostKind ?? 'openclaw']: digest };
         state.observerConsecutiveFailures = 0;
+        if (state.observerLastFailureCodes) delete state.observerLastFailureCodes[input.hostKind ?? 'openclaw'];
     }, input.onHealthWriteError);
 }
 
@@ -140,7 +141,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
     let withFeedbackConsentGeneration: CorrectionTrajectoryReader['withFeedbackConsentGeneration'];
     let feedbackGeneration: string | null = null;
     // Stable, safe diagnostic categories; never stringify exception messages.
-    let phase = 'configuration_error';
+    let phase:ObserverFailureCode = 'configuration_error';
     try {
         if (minIntervalMs > 0 && confirmedCount === 0) {
             const last = readSignalHealth(stateDir)?.observerLastSuccessAt;
@@ -165,7 +166,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
 
         phase = 'trajectory_read_failed';
         let recentSessionIds: string[];
-        let confirmedMissExcerpts: readonly {excerpt:string; evidenceKey:string}[] = [];
+        let confirmedMissExcerpts: readonly {excerpt:string; evidenceKey:string; feedbackVersion?:string}[] = [];
         const recentTurns: { sessionId: string; observedAt: string; excerpt: string }[] = [];
         const db = openTrajectory();
         const governanceSource = db.sourceKind === 'governance-observations';
@@ -246,13 +247,13 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             logger?.info?.('[PD:CorrectionObserver] No recent sessions found with usable input or feedback. Skipping correction optimization.');
             return;
         }
-        // Exact scoped evidence, not derived keyword-state revisions or unknown
-        // samples, participates in deduplication. The current batch's digest
-        // remains the receipt even if feedback changes while the model runs.
+        // The aggregate input digest does not consume the MISS queue:
+        // individual contributions are acknowledged in the original ledger
+        // only after valid application. Other MISS rows remain pending.
         const digest = createHash('sha256').update(JSON.stringify([
-            recentTurns, trajectoryHistory, confirmedMissExcerpts, scoped?.ok ? scoped.verdictDigest : null,
+            recentTurns, trajectoryHistory, scoped?.ok ? scoped.verdictDigest : null,
         ])).digest('hex');
-        if (confirmedCount === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
+        if (confirmedCount === 0 && confirmedMissExcerpts.length === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
             logger?.debug?.('[PD:CorrectionObserver] No new evidence: input snapshot unchanged.');
             return;
         }
@@ -317,11 +318,20 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
                 if (JSON.stringify(latestReader.listConfirmedMissExcerpts?.() ?? []) !== JSON.stringify(confirmedMissExcerpts)) return;
             } finally { latestReader.close?.(); }
         }
-        const positiveSources = [...confirmedMissExcerpts.map(row => row.excerpt), ...trajectoryHistory.map(event => event.userMessage)];
-        // A new governed cue must occur in a genuinely confirmed positive,
-        // not an unrelated ordinary turn that happened to be in the window.
-        const apply = () => optimizationService.applyResult(verdict,
-            governanceSource || positiveSources.length > 0 ? positiveSources : recentMessages);
+        // All hosts use the same persisted ADD criterion: exact independently
+        // confirmed previously missed turns, not arbitrary conversation.
+        const positiveSources = confirmedMissExcerpts.map(row => row.excerpt);
+        const apply = () => {
+            const application = optimizationService.applyResult(verdict, positiveSources);
+            if (application.failed === 0 && confirmedMissExcerpts.length > 0) {
+                const samples = confirmedMissExcerpts.flatMap(row => row.feedbackVersion === undefined ? [] :
+                    [{evidenceKey:row.evidenceKey,feedbackVersion:row.feedbackVersion}]);
+                if (samples.length !== confirmedMissExcerpts.length || !consumeObservedCorrectionMisses({
+                    workspaceDir,hostKind:input.hostKind ?? 'openclaw',samples,nowIso:(input.now?.() ?? new Date()).toISOString(),
+                })) throw new Error('miss_feedback_consumption_failed');
+            }
+            return application;
+        };
         const application = dispatchFence === undefined ? apply() :
             dispatchFence(generation => generation === dispatchGeneration ? apply() : null);
         if (application === null) return;
@@ -330,14 +340,17 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         recordObserverCycleSuccess(input, digest);
     } catch (err) {
         if (isSourceAuthorized?.() === false) return;
-        const category = err instanceof CorrectionObserverDispatchTimeout ? 'model_timeout' : phase;
+        const category:ObserverFailureCode = err instanceof CorrectionObserverDispatchTimeout ? 'model_timeout' : phase;
         const errMsg = `Correction observer cycle failed: ${category}`;
         logger?.warn?.(`[PD:CorrectionObserver] ${errMsg}`);
         input.onCycleError?.(errMsg);
         // PRI-788 G4: 失败计数上浮到健康产物（doctor 呈现 degraded）。
         // 若本轮已因 stop/重启失效，则不再把失败记到新一代的计数上。
         if (!isStale?.()) {
-            updateSignalHealth(stateDir, (state) => { state.observerConsecutiveFailures += 1; }, input.onHealthWriteError);
+            updateSignalHealth(stateDir, (state) => {
+                state.observerConsecutiveFailures += 1;
+                state.observerLastFailureCodes = {...state.observerLastFailureCodes,[input.hostKind ?? 'openclaw']:category};
+            }, input.onHealthWriteError);
         }
     }
 }

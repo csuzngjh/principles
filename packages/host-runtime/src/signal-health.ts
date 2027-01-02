@@ -27,6 +27,19 @@ const SIGNAL_HEALTH_FILE = 'signal-health.json';
 const CORRECTION_OBSERVER_HOSTS = ['openclaw', 'codex', 'workbuddy'] as const;
 export type CorrectionObserverHostKind = typeof CORRECTION_OBSERVER_HOSTS[number];
 type ObserverInputDigests = Partial<Record<CorrectionObserverHostKind, string>>;
+const OBSERVER_FAILURE_CODES = ['configuration_error','trajectory_read_failed','keyword_store_failed','model_dispatch_failed','model_timeout'] as const;
+export type ObserverFailureCode = typeof OBSERVER_FAILURE_CODES[number];
+type ObserverFailureCodes = Partial<Record<CorrectionObserverHostKind,ObserverFailureCode>>;
+function parseObserverFailureCodes(value:unknown):ObserverFailureCodes | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const row = value as Record<string,unknown>;
+  const result:ObserverFailureCodes = {};
+  for (const host of CORRECTION_OBSERVER_HOSTS) {
+    const candidate = row[host];
+    if (typeof candidate === 'string' && (OBSERVER_FAILURE_CODES as readonly string[]).includes(candidate)) result[host] = candidate as ObserverFailureCode;
+  }
+  return Object.keys(result).length === 0 ? undefined : result;
+}
 
 function parseObserverInputDigests(value: unknown): ObserverInputDigests | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
@@ -73,6 +86,8 @@ export interface SignalHealthState {
   observerLastSuccessAt: string | null;
   /** One digest per host of its last successfully processed, bounded input. No transcript text. */
   observerInputDigests?: ObserverInputDigests;
+  /** Host-scoped latest failure category, never model output or an exception string. */
+  observerLastFailureCodes?: ObserverFailureCodes;
   /** observer 周期连续失败次数（成功即归零） */
   observerConsecutiveFailures: number;
   /** 归零基准日（YYYY-MM-DD） */
@@ -150,6 +165,7 @@ function parseSignalHealthState(value: unknown): SignalHealthState | null {
   if (Object.hasOwn(obj, 'stage2BatchSkipped') && typeof obj.stage2BatchSkipped !== 'number') return null;
   if (Object.hasOwn(obj, 'stage2DiscoverySkipped') && typeof obj.stage2DiscoverySkipped !== 'number') return null;
   const digests = parseObserverInputDigests(obj.observerInputDigests);
+  const failures = parseObserverFailureCodes(obj.observerLastFailureCodes);
   return {
     stage1Strong,
     stage2Confirmed,
@@ -162,6 +178,7 @@ function parseSignalHealthState(value: unknown): SignalHealthState | null {
     lastStage2SuccessAt: optionalStr('lastStage2SuccessAt'),
     observerLastSuccessAt: optionalStr('observerLastSuccessAt'),
     ...(digests === undefined ? {} : { observerInputDigests: digests }),
+    ...(failures === undefined ? {} : {observerLastFailureCodes:failures}),
     observerConsecutiveFailures,
     day,
     updatedAt,

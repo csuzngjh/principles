@@ -128,7 +128,7 @@ describe('governance correction trajectory', () => {
       source:{kind:'classifier',evidenceRef:'test-verdict'},verdict:'positive',
       detection:{detectionKey:key,hostKind:'codex',recalled:false,storeRevision:1,attribution:[]},
     })).toMatchObject({ok:true,outcome:'miss'});
-    expect(reader.listConfirmedMissExcerpts?.()).toEqual([{evidenceKey:expect.any(String),excerpt:'codex admitted same-rollout first'}]);
+    expect(reader.listConfirmedMissExcerpts?.()).toEqual([expect.objectContaining({evidenceKey:expect.any(String),excerpt:'codex admitted same-rollout first',feedbackVersion:expect.any(String)})]);
     expect(readActiveCueFeedbackStats({...scope,hostKind:'codex'})).toMatchObject({ok:true,counts:{miss:1}});
     consent(ctx.workspaceDir,'revoked');
     expect(reader.listConfirmedMissExcerpts?.()).toEqual([]);

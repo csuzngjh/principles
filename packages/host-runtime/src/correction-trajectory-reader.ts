@@ -20,7 +20,7 @@ export interface CorrectionTrajectoryReader {
     createdAt: string;
   }[];
   /** Bounded, exact retained original text of independently settled misses. */
-  listConfirmedMissExcerpts?(): readonly { excerpt: string; evidenceKey: string }[];
+  listConfirmedMissExcerpts?(): readonly { excerpt: string; evidenceKey: string; feedbackVersion?: string }[];
   /** Optional live authorization gate; the cycle also checks it on both sides of dispatch. */
   isSourceAuthorized?(): boolean;
   /** Optional short consent-locked generation fence; never used across model await. */
@@ -74,14 +74,18 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
     listConfirmedMissExcerpts() {
       return withFeedbackConsentGeneration(() => {
         if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
+        const columns = db.prepare('PRAGMA table_info(governance_cue_feedback)').all() as {name:string}[];
+        const unconsumed = columns.some(column => column.name === 'observer_consumed_at') ? 'AND f.observer_consumed_at IS NULL' : '';
         return db.prepare(`
-          SELECT f.contribution_key AS evidenceKey, t.raw_excerpt AS excerpt
+          SELECT f.contribution_key AS evidenceKey, t.raw_excerpt AS excerpt,
+            json_array(f.updated_at,f.owner_verdict,f.owner_evidence_ref,f.classifier_verdict,f.classifier_evidence_ref) AS feedbackVersion
           FROM governance_cue_feedback f JOIN user_turns t
             ON f.detection_key = 'openclaw|' || t.session_id || '|user_turn:' || t.rowid
           WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
             AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
-          ORDER BY f.updated_at DESC, f.contribution_key ASC LIMIT 12
-        `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string }[];
+          ${unconsumed}
+          ORDER BY f.updated_at ASC, f.contribution_key ASC LIMIT 12
+        `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
       }) ?? [];
     },
     close: () => { db.close(); },
@@ -163,9 +167,11 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
         const columns = db.prepare('PRAGMA table_info(governance_cue_feedback)').all() as {name:string}[];
         const generationPredicate = columns.some(column => column.name === 'sample_consent_generation')
           ? 'AND (f.sample_consent_generation IS NULL OR f.sample_consent_generation = ?)' : '';
+        const unconsumed = columns.some(column => column.name === 'observer_consumed_at') ? 'AND f.observer_consumed_at IS NULL' : '';
         const args = generationPredicate ? [CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, hostKind, generation] : [CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, hostKind];
         return db.prepare(`
-          SELECT f.contribution_key AS evidenceKey, o.visible_text AS excerpt
+          SELECT f.contribution_key AS evidenceKey, o.visible_text AS excerpt,
+            json_array(f.updated_at,f.owner_verdict,f.owner_evidence_ref,f.classifier_verdict,f.classifier_evidence_ref) AS feedbackVersion
           FROM governance_cue_feedback f JOIN governance_observations o
             ON f.detection_key = o.logical_key AND f.host_kind = o.host_kind
           WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = ?
@@ -174,9 +180,9 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
             AND o.transcript_record_key IS NOT NULL AND TRIM(o.transcript_record_key) <> ''
             AND o.host_turn_id IS NOT NULL AND TRIM(o.host_turn_id) <> ''
             AND length(o.visible_text) BETWEEN 1 AND 400 AND TRIM(o.visible_text) <> ''
-            ${generationPredicate}
-          ORDER BY f.updated_at DESC, f.contribution_key ASC LIMIT 12
-        `).all(...args) as { excerpt:string; evidenceKey:string }[];
+            ${generationPredicate} ${unconsumed}
+          ORDER BY f.updated_at ASC, f.contribution_key ASC LIMIT 12
+        `).all(...args) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
       })) ?? [];
     },
     listUserTurnsForSession(sessionId) {
