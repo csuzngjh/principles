@@ -408,6 +408,9 @@ describe('three MVP paths through the real production runtime', () => {
     } finally {
       db.close();
     }
+    const next = runEntry(home, JSON.stringify(fixturePayload('user-prompt-submit.json', { cwd: project, generation_id: 'wb-intent-next' })), 'UserPromptSubmit');
+    expect(next.status).toBe(0);
+    expect(JSON.parse(next.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
     // The durable raw event line also exists (SPEC §13.7 replay source).
     const logsDir = path.join(governance, '.state', 'logs');
     const injectedLines = fs.readdirSync(logsDir)
@@ -416,9 +419,11 @@ describe('three MVP paths through the real production runtime', () => {
       .filter((line) => line.includes('"runtime_v2_prompt_activations_injected"'));
     expect(injectedLines.length).toBeGreaterThan(0);
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
-    expect(injectedLines.map(line=>JSON.parse(line).data)).toEqual(expect.arrayContaining([expect.objectContaining({
-      hostKind:'workbuddy',runId:'wb-intent-proof',intentDelivery:{lang:'en',blockDigest:parityDigest,final:true,completeSections:paritySections}
-    })]));
+    for (const runId of ['wb-intent-proof', 'wb-intent-next']) {
+      expect(injectedLines.map(line=>JSON.parse(line).data)).toContainEqual(expect.objectContaining({
+        hostKind: 'workbuddy', runId, intentDelivery: { lang:'en',blockDigest:parityDigest,final:true,completeSections:paritySections }
+      }));
+    }
   });
 
   it('deny chain evidence failure never touches the encoded deny (P02 boundary)', async () => {

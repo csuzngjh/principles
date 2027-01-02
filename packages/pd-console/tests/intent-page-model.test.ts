@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import * as yaml from 'js-yaml';
+import { buildActiveIntentPrompt } from '@principles/host-runtime';
 import { IntentPageModel } from '../src/server/models/IntentPageModel.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
@@ -52,7 +53,7 @@ describe('IntentPageModel (INTENT-ACTIVATION-V2 §4.6)', () => {
   it('returns honest no_logs / no_db states and exact compact preview for requested lang', async () => {
     writeConfig(tmpDir, true);
     fs.mkdirSync(path.join(tmpDir, '.principles'), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'), INTENT_ZH, 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.principles', 'INTENT.zh-CN.md'), INTENT_ZH + '😀'.repeat(2001), 'utf8');
 
     const model = new IntentPageModel(tmpDir);
     const summary = await model.getSummary('zh-CN');
@@ -65,7 +66,11 @@ describe('IntentPageModel (INTENT-ACTIVATION-V2 §4.6)', () => {
     expect(summary.injectionPreview?.effectiveLang).toBe('zh-CN');
     expect(summary.injectionPreview?.text).toContain('<intent_anchor>');
     expect(summary.injectionPreview?.text).not.toContain('<intent_friction>');
-    expect(summary.injectionPreview?.estimatedTokens).toBe(Math.ceil((summary.injectionPreview?.text.length ?? 0) / 4));
+    const actual = buildActiveIntentPrompt(tmpDir, { lang: 'zh-CN' });
+    expect(actual.block).toContain('😀'.repeat(2001));
+    expect(summary.injectionPreview?.text).toBe(actual.block);
+    expect(summary.injectionPreview?.estimatedTokens).toBe(Math.ceil(Buffer.byteLength(actual.block, 'utf8') / 4));
+    expect(summary.injectionPreview?.estimatedTokens).toBe(actual.estimatedTokens);
   });
 
   it('aggregates 7-day injections and audit verdicts from fixture logs and trajectory.db', async () => {

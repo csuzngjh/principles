@@ -317,15 +317,18 @@ describe('pd-hook executable shared MVP paths', () => {
     });
 
     expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
+    const second = invoke({ ...base(root), turn_id: 'codex-turn-next', hook_event_name: 'UserPromptSubmit', prompt: 'again' });
+    expect(second.status).toBe(0);
+    expect(JSON.parse(second.stdout).hookSpecificOutput.additionalContext).toContain(parityBlock);
     // (b) the emitted injection event must not claim fair rotation
     const logsDir = path.join(root, '.state', 'logs');
     const events = fs.readdirSync(logsDir)
       .filter((f) => f.startsWith('events_') && f.endsWith('.jsonl'))
       .flatMap((f) => fs.readFileSync(path.join(logsDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string; data: Record<string, unknown> }))
       .filter((e) => e.type === 'runtime_v2_prompt_activations_injected');
-    expect(events.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(events.map(e => e.data.runId))).toEqual(new Set(['codex-turn-523', 'codex-turn-next']));
     for (const e of events) {
-      expect(e.data).toMatchObject({hostKind:'codex',sessionId:'codex-session-523',runId:'codex-turn-523',
+      expect(e.data).toMatchObject({hostKind:'codex',sessionId:'codex-session-523',
         intentDelivery:{lang:'en',final:true,blockDigest:parityDigest,completeSections:paritySections}});
       expect(e.data['selectionPolicy']).toBe('legacy_fifo_prefix_v1');
       expect(e.data['rotationStartIndex']).toBeUndefined();

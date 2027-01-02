@@ -730,6 +730,10 @@ describe('native WebChat message_received -> registered prompt hook -> decision 
       expect(fetchFixture).toHaveBeenCalledTimes(3);
       expect(JSON.stringify(readOnlyResult)).toContain(chosenText);
       expect(JSON.stringify(readOnlyResult)).toContain('OC_NATIVE_SCOPE');
+      expect(readOnlyResult).toMatchObject({ appendSystemContext: expect.stringContaining(parityBlock) });
+      expect(log.recordRuntimeActivationsInjected).toHaveBeenCalledWith(expect.objectContaining({
+        runId: 'read-only', intentDelivery: { lang:'en', final:true, completeSections:paritySections, blockDigest:parityDigest },
+      }));
       await observe('cron');
       await hook?.({...prepared}, {...native('cron'), trigger: 'cron', jobId: 'scheduled'});
       await observe('internal');

@@ -461,7 +461,7 @@ export function buildActiveIntentPrompt(
     authoredSectionCount: authoredSections.length,
     authoredSections,
     deliveryBasis,
-    estimatedTokens: Math.ceil(block.length / 4),
+    estimatedTokens: Math.ceil(Buffer.byteLength(block, 'utf8') / 4),
     effectiveLang: lang,
     effectiveFile,
     ...(stopEscalationExcerpt !== undefined ? { stopEscalationExcerpt } : {}),
