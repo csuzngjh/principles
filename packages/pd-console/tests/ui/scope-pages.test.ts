@@ -16,7 +16,7 @@ import { ReflectionPage } from '../../src/ui/pages/reflection/ReflectionPage.js'
 import { reflectionReviewTarget } from '../../src/ui/pages/focus/reflection-review.js';
 import { formatDate } from '../../src/ui/utils/format-date.js';
 import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
-import { SettingsPage } from '../../src/ui/pages/settings/SettingsPage.js';
+import { SettingsPage, SettingsTargetPage } from '../../src/ui/pages/settings/SettingsPage.js';
 import { RequiresTarget } from '../../src/ui/components/scope/requires-target.js';
 import {
   BINDING_REVISION_HEADER,
@@ -309,8 +309,10 @@ describe('设置 inside the all-hosts scope', () => {
 
   it('without a named workspace the settings page asks which one — naming every host a shared workspace is bound to', async () => {
     const calls = installFetch((call) => (call.url === '/api/workspaces' ? { success: true, data: [{ name: 'one', path: '/one', lastSync: null }] } : undefined));
-    await act(async () => { mount('/settings', createElement(RequiresTarget, null, createElement(SettingsPage)), '/settings'); });
+    await act(async () => { mount('/settings', createElement(SettingsTargetPage), '/settings'); });
     const choice = await screen.findByTestId('requires-target-choice');
+    expect(screen.getByRole('heading',{level:1}).textContent).toBe('pages.settings.title');
+    expect(choice.closest('.mx-auto')?.classList.contains('py-8')).toBe(true);
     const options = within(choice).getAllByTestId('requires-target-option').map((option) => option.textContent ?? '');
     expect(options).toHaveLength(2);
     expect(options[0]).toContain('alpha');

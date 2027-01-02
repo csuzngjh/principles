@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../../../lib/utils.js";
+import { RequiresTarget } from "../../components/scope/requires-target.js";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
@@ -107,6 +108,28 @@ interface ConfirmState {
 // ── Main page component ──────────────────────────────────────────────────────
 
 type LoadingState = "loading" | "loaded" | "error";
+
+function SettingsHeader() {
+  const {t} = useTranslation();
+  return <>
+    <div className="font-mono text-[12px] tracking-[0.14em] text-ink-3 uppercase mb-3">
+      {t("pages.settings.eyebrow")}
+    </div>
+    <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
+      {t("pages.settings.title")}
+    </h1>
+    <p className="text-ink-3 text-[14px] max-w-[760px] leading-relaxed mb-7">
+      {t("pages.settings.subtitle")}
+    </p>
+  </>;
+}
+
+/** The choice is a Settings page too; do not mount or read settings until addressed. */
+export function SettingsTargetPage() {
+  return <RequiresTarget choiceLayout={content => <PageShell width="standard"><SettingsHeader />{content}</PageShell>}>
+    <SettingsPage />
+  </RequiresTarget>;
+}
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -460,16 +483,7 @@ export function SettingsPage() {
   return (
     <PageShell width="standard">
       <div>
-      {/* Layer 1: Conclusion — eyebrow + title + subtitle */}
-      <div className="font-mono text-[12px] tracking-[0.14em] text-ink-3 uppercase mb-3">
-        {t("pages.settings.eyebrow")}
-      </div>
-      <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
-        {t("pages.settings.title")}
-      </h1>
-      <p className="text-ink-3 text-[14px] max-w-[760px] leading-relaxed mb-7">
-        {t("pages.settings.subtitle")}
-      </p>
+      <SettingsHeader />
 
       {/* Adaptive Activation: workspace state FIRST, before any other setting
           (the Owner needs to know whether this workspace can even append). */}

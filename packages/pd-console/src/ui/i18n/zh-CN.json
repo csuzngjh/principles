@@ -361,6 +361,7 @@
         "checking": "正在读取…",
         "attentionStatus": "需要关注",
         "unavailable": "暂时读不到",
+        "interactionsUnavailable": "暂时无法读取交互记录",
         "unavailableReason": "暂时读不到：{{reason}}",
         "notRead": "没读到（{{reason}}）",
         "sourcesCount": "{{count}} 个来源",
@@ -632,7 +633,7 @@
         "pending": "待定",
         "failed": "失败",
         "not_present": "无记录",
-        "flag_on_without_grant": "开关开但未同意",
+        "flag_on_without_grant": "已开启，尚未授权",
         "unreadable": "不可读"
       },
       "reasonCodes": {
@@ -4143,6 +4144,7 @@
         "not_present": "待确认授权",
         "unreadable": "状态不可读"
       },
+      "consentUnknown": "授权状态暂不明确",
       "dim": {
         "hostSwitch": "宿主开关",
         "ingestionSwitch": "采集开关",

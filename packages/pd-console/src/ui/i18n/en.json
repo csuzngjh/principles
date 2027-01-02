@@ -361,6 +361,7 @@
         "checking": "Reading…",
         "attentionStatus": "Needs attention",
         "unavailable": "not readable right now",
+        "interactionsUnavailable": "Temporarily unable to read interaction records",
         "unavailableReason": "not readable right now: {{reason}}",
         "notRead": "not read ({{reason}})",
         "sourcesCount": "{{count}} sources",
@@ -632,7 +633,7 @@
         "pending": "Pending",
         "failed": "Failed",
         "not_present": "No record",
-        "flag_on_without_grant": "Flag on, no grant",
+        "flag_on_without_grant": "Enabled but not authorized",
         "unreadable": "Unreadable"
       },
       "reasonCodes": {
@@ -4143,6 +4144,7 @@
         "not_present": "Awaiting Consent",
         "unreadable": "Unreadable"
       },
+      "consentUnknown": "Authorization status unknown",
       "dim": {
         "hostSwitch": "Host Switch",
         "ingestionSwitch": "Ingestion Switch",

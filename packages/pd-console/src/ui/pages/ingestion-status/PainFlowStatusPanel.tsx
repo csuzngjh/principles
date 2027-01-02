@@ -20,6 +20,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/badge.js';
+import { TechnicalDetails, TechnicalRow } from '../../components/ui/technical-details.js';
 import { Button } from '../../components/ui/button.js';
 import {
   fetchIngestionFlowStatus,
@@ -381,7 +382,7 @@ export function PainFlowStatusPanel({ showFlowSummary = true, refreshVersion = 0
                 </div>
 
                 {/* 6 dimensions */}
-                <dl className="grid grid-cols-2 gap-2 text-xs">
+                <dl className="grid grid-cols-2 gap-2 text-xs break-words">
                   <div>
                     <dt className="text-ink-3">{t('pages.painPerception.dim.hostSwitch')}</dt>
                     <dd className="text-ink font-medium">
@@ -396,7 +397,9 @@ export function PainFlowStatusPanel({ showFlowSummary = true, refreshVersion = 0
                   </div>
                   <div>
                     <dt className="text-ink-3">{t('pages.painPerception.dim.consentState')}</dt>
-                    <dd className="text-ink font-mono">{host.consentState}</dd>
+                    <dd className="text-ink font-medium" data-testid={`consent-state-${hostKey}`}>
+                      {t(`pages.ingestionStatus.consentState.${host.consentState}`, { defaultValue: t('pages.painPerception.consentUnknown') })}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-ink-3">{t('pages.painPerception.dim.llmStatus')}</dt>
@@ -429,6 +432,9 @@ export function PainFlowStatusPanel({ showFlowSummary = true, refreshVersion = 0
                     </dd>
                   </div>
                 </dl>
+                <TechnicalDetails testId={`consent-technical-${hostKey}`}>
+                  <TechnicalRow label={t('pages.painPerception.dim.consentState')} value={host.consentState} />
+                </TechnicalDetails>
               </div>
 
               {/* Separated Controls: Pause/Resume vs. Explicit Disclosure Grant vs. Revoke & Purge */}

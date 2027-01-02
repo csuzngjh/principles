@@ -19,7 +19,7 @@ import { computeIngestionFlowStatus } from '../../src/server/routes/ingestion-fl
 const NOW = new Date('2026-12-03T12:00:00.000Z');
 const AS_OF = NOW.toISOString();
 
-const state = vi.hoisted(() => ({ document: null as unknown }));
+const state = vi.hoisted(() => ({ document: null as unknown, language: "en" }));
 
 vi.mock('../../src/ui/api.js', () => ({
   fetchIngestionFlowStatus: vi.fn(async () => ({ success: true, data: state.document })),
@@ -31,16 +31,17 @@ vi.mock('../../src/ui/api.js', () => ({
 // Resolve the REAL English dictionary: a missing key would render as the key itself.
 vi.mock('react-i18next', async () => {
   const en = (await import('../../src/ui/i18n/en.json')).default as Record<string, unknown>;
+  const zh = (await import('../../src/ui/i18n/zh-CN.json')).default as Record<string, unknown>;
   const resolve = (key: string): unknown =>
-    key.split('.').reduce<unknown>((node, part) => (node !== null && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), en);
+    key.split('.').reduce<unknown>((node, part) => (node !== null && typeof node === 'object' ? (node as Record<string, unknown>)[part] : undefined), state.language === 'en' ? en : zh);
   return {
     useTranslation: () => ({
       t: (key: string, options?: Record<string, unknown>) => {
         const value = resolve(key);
-        const text = typeof value === 'string' ? value : key;
+        const text = typeof value === 'string' ? value : String(options?.defaultValue ?? key);
         return text.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => String(options?.[name] ?? ''));
       },
-      i18n: { language: 'en' },
+      i18n: { language: state.language },
     }),
   };
 });
@@ -50,6 +51,7 @@ import { PainFlowStatusPanel } from '../../src/ui/pages/ingestion-status/PainFlo
 const dirs: string[] = [];
 afterEach(() => {
   cleanup();
+  state.language='en';
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -79,6 +81,21 @@ function tile(label: string): string {
 }
 
 describe('PainFlowStatusPanel — a metric is a number, "nothing recorded" or "unreadable"', () => {
+  it.each([['en','Enabled but not authorized'],['zh-CN','已开启，尚未授权']])('renders no-grant status in %s without long overlapping machine text',async(language,label)=>{
+    state.language=language;
+    const document=documentWith({});
+    const perception=document.perception as {hosts:Record<string,Record<string,unknown>>};
+    expect(perception.hosts.codex).toMatchObject({ingestionFlagEnabled:true,consentDecision:'not_present',consentState:'flag_on_without_grant'});
+    state.document=document;
+    render(createElement(MemoryRouter,null,createElement(PainFlowStatusPanel)));
+    const status=await screen.findByTestId('consent-state-codex');
+    expect(status.textContent).toBe(label);
+    const details=screen.getByTestId('consent-technical-codex');
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(details.textContent).toContain('flag_on_without_grant');
+    expect(status.closest('dl')?.classList.contains('break-words')).toBe(true);
+  });
+
   it('an unread store renders every tile as unreadable, with the reason on the page — no zero anywhere', async () => {
     const reason = 'trajectory_db_unreadable:SQLITE_NOTADB';
     const allUnread = {

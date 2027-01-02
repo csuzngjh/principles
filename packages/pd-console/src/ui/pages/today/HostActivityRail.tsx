@@ -21,6 +21,7 @@ import { parseRuleActivitySummary, type UiRuleActivity, type UiRuleActivitySumma
 import { enumLabel } from "../../utils/enum-labels.js";
 import { formatDate } from "../../utils/format-date.js";
 import { sourceFailureText } from "../../components/scope/read-scope-notice.js";
+import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-details.js";
 import { SourceChip } from "../../components/scope/source-chip.js";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -50,7 +51,7 @@ export function interactionLine(metric: FlowMetricData, t: Translate): string {
       : t("pages.today.rail.interaction", { count: metric.value });
   }
   if (metric.status === "empty") return t("pages.today.rail.interactionNone");
-  return metric.reason === null ? t("pages.today.rail.unavailable") : t("pages.today.rail.unavailableReason", { reason: metric.reason });
+  return metric.reason === null ? t("pages.today.rail.unavailable") : t("pages.today.rail.interactionsUnavailable");
 }
 
 type LiveActivity = Extract<UiRuleActivity, { readonly status: "ok" }>;
@@ -260,6 +261,8 @@ function HostWorkspace(props: {
   readonly t: Translate;
 }) {
   const { target, host, named, flow, rule, chainRows, chainLine, time, notRead, t } = props;
+  const metric = flow?.status === "ok" && flow.data !== null
+    ? flow.data.metrics.userTurns[host as keyof typeof flow.data.metrics.userTurns] : undefined;
   return (
     <li className="today-host-workspace" data-testid="host-activity-workspace" data-workspace={target.name}>
       {named && <SourceChip source={stampOfTarget(target)} className="today-host-workspace-chip" />}
@@ -269,6 +272,11 @@ function HostWorkspace(props: {
         <dl className="today-host-facts">
           <Row label={t("pages.today.rail.interactionLabel")}>
             {flow === undefined || flow.status === "loading" ? t("pages.today.rail.checking") : flow.status !== "ok" || flow.data === null ? notRead(flow.error) : interactionLine(flow.data.metrics.userTurns[host as keyof typeof flow.data.metrics.userTurns], t)}
+            {metric?.status === "unavailable" && metric.reason && (
+              <TechnicalDetails testId="host-interaction-technical">
+                <TechnicalRow label={t("pages.today.rail.interactionLabel")} value={metric.reason}/>
+              </TechnicalDetails>
+            )}
           </Row>
           <Row label={t("pages.today.rail.lastPainLabel")}>
             {chainLine(target.workspaceRef, chainRows.filter((row) => row.canonicalPainId?.trim()), (rows) => {

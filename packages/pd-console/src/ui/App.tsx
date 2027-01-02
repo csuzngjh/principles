@@ -28,7 +28,7 @@ import { ExaminerConfigurePage } from "./pages/examiner/ExaminerConfigurePage.js
 import { ExaminerStudyPage } from "./pages/examiner/ExaminerStudyPage.js";
 import { ExaminerReportPage } from "./pages/examiner/ExaminerReportPage.js";
 import { ControlCenterPage } from "./pages/control-center/ControlCenterPage.js";
-import { SettingsPage } from "./pages/settings/SettingsPage.js";
+import { SettingsTargetPage } from "./pages/settings/SettingsPage.js";
 import { UpdatePage } from "./pages/settings/UpdatePage.js";
 import { ReportProblemPage } from "./pages/report-problem/ReportProblemPage.js";
 import { FailedTasksPage } from "./pages/failed-tasks/FailedTasksPage.js";
@@ -229,7 +229,7 @@ function AuthRoutes() {
                     <Route path="/examiner/studies/:studyId/report" element={<RequiresTarget><ExaminerReportPage /></RequiresTarget>} />
                     <Route path="/control-center" element={<RequiresTarget><ControlCenterPage /></RequiresTarget>} />
                     {/* A workspace's settings are that workspace's: in the all-hosts scope the page views one (§3.1.6); installation-level records on it stay the installation's. */}
-                    <Route path="/settings" element={<RequiresTarget><SettingsPage /></RequiresTarget>} />
+                    <Route path="/settings" element={<SettingsTargetPage />} />
                     <Route path="/update" element={<UpdatePage />} />
                     <Route path="/report-problem" element={<RequiresTarget><ReportProblemPage /></RequiresTarget>} />
                     <Route path="/failed-tasks" element={<FailedTasksPage />} />

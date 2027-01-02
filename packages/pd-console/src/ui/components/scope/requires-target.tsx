@@ -29,7 +29,7 @@ const same = (left: ConsoleTarget | null | undefined, right: ConsoleTarget | nul
   left !== null && left !== undefined && right !== null
   && left.workspaceRef === right.workspaceRef && left.bindingRevision === right.bindingRevision;
 
-export function RequiresTarget({ children }: { children: React.ReactNode }) {
+export function RequiresTarget({ children, choiceLayout = (content) => content }: { children: React.ReactNode; choiceLayout?: (content: React.ReactNode) => React.ReactNode }) {
   const { t } = useTranslation();
   const state = useConsoleTargetState();
   // The scope the SHELL is in — without the workspace this page itself names
@@ -74,18 +74,18 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
   // different explicit workspace (including two copies of workspaceRef).
   if (searchParams.getAll("workspaceRef").length > 1
     || (scope.kind === "target" && named !== null && named !== scope.target.workspaceRef)) {
-    return <div role="status" className="space-y-2 text-body text-ink-3"><p>{t("components.scope.recordSourceMismatch")}</p><Link className="text-gov underline" to={cleanRoute}>{t("pages.principles.detail.backToList")}</Link></div>;
+    return <>{choiceLayout(<div role="status" className="space-y-2 text-body text-ink-3"><p>{t("components.scope.recordSourceMismatch")}</p><Link className="text-gov underline" to={cleanRoute}>{t("pages.principles.detail.backToList")}</Link></div>)}</>;
   }
   if (scope.kind !== "all") return <React.Fragment key={scope.kind === "target" ? scope.target.workspaceRef + ":" + scope.target.bindingRevision : "single"}>{children}</React.Fragment>;
   if (viewing === null) {
     if (scope.targets.length === 0) {
-      return (
+      return <>{choiceLayout(
         <p className="rounded-[var(--radius-sm)] border border-line bg-paper-2/60 px-3 py-2 text-body text-ink-3" role="status" data-testid="requires-target-none">
           {t("components.scope.noWorkspaceToView")}
         </p>
-      );
+      )}</>;
     }
-    return (
+    return <>{choiceLayout(
       <section className="max-w-xl rounded-[var(--radius-md)] border border-line bg-panel p-4" aria-labelledby="requires-target-title" data-testid="requires-target-choice">
         <h2 id="requires-target-title" className="text-[14px] font-medium text-ink">
           {t("components.scope.requiresTargetTitle")}
@@ -109,7 +109,7 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
           ))}
         </ul>
       </section>
-    );
+    )}</>;
   }
   // One commit behind: the store names the workspace in this component's own
   // effect, and the page's first request must already find it there.
