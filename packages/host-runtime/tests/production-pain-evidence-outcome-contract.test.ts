@@ -342,6 +342,40 @@ describe('CR-01 verified-outcome upgrade (recordVerifiedToolOutcomes)', () => {
     expect(none.created_at).toBe('2027-01-02T00:00:00.000Z');
   });
 
+  it('PRI-1378: native event time sorts and filters chronologically and rejects future clocks', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-02T00:00:00.000Z'));
+    const workspaceDir = workspaceWithCanonicalTrajectory();
+    const suffixes = ['Z', '.1Z', '.20Z', '.900Z', '.123456789Z'];
+    const outcomes = suffixes.map((suffix, i) => ({
+      toolUseId: `native-${i}`, toolName: 'Bash', exitCode: 0,
+      nativeRecordedAt: `2026-12-27T00:50:34${suffix}`,
+    }));
+    outcomes.push(
+      { toolUseId: 'future-year', toolName: 'Bash', exitCode: 0, nativeRecordedAt: '2099-01-01T00:00:00Z' },
+      { toolUseId: 'future-ms', toolName: 'Bash', exitCode: 0, nativeRecordedAt: '2027-01-02T00:00:00.001Z' },
+      { toolUseId: 'write-boundary', toolName: 'Bash', exitCode: 0, nativeRecordedAt: '2027-01-02T00:00:00Z' },
+    );
+    expect(recordVerifiedToolOutcomes({ workspaceDir, sessionId: 'session-cr01', hostKind: 'codex', outcomes })
+      .every(row => row.status === 'inserted')).toBe(true);
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      // Exact SQLite TEXT bounds used by trajectory consumers: a whole-second
+      // source must neither sort after fractions nor disappear from the range.
+      const rows = db.prepare(`SELECT tool_use_id AS id,created_at FROM tool_calls
+        WHERE created_at BETWEEN ? AND ? ORDER BY created_at`).all('2026-12-27T00:50:34.000Z','2026-12-27T00:50:34.999Z');
+      expect(rows).toEqual([
+        { id:'native-0',created_at:'2026-12-27T00:50:34.000Z' },
+        { id:'native-1',created_at:'2026-12-27T00:50:34.100Z' },
+        { id:'native-4',created_at:'2026-12-27T00:50:34.123Z' },
+        { id:'native-2',created_at:'2026-12-27T00:50:34.200Z' },
+        { id:'native-3',created_at:'2026-12-27T00:50:34.900Z' },
+      ]);
+      expect(db.prepare('SELECT created_at FROM tool_calls WHERE tool_use_id IN (?,?,?) ORDER BY tool_use_id')
+        .pluck().all('future-year','future-ms','write-boundary')).toEqual(Array(3).fill('2027-01-02T00:00:00.000Z'));
+    } finally { db.close(); }
+  });
+
   it('treats a pre-existing blocked row as final for verified upgrade purposes', async () => {
     const workspaceDir = workspaceWithTrajectory();
     const runtime = createProductionHostRuntime({ hostKind: 'codex', projectDir: workspaceDir });

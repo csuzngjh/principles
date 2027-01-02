@@ -265,7 +265,7 @@ export function printHumanStatus(status: ServiceHostStatusDocument): void {
       for (const execution of executions.filter((candidate) => candidate.admission === 'executed').slice(0, 3)) {
         // a degraded / failed cycle says why and what to do next
         const why = execution.cycleReason !== undefined ? ` — ${execution.cycleReason}` : execution.workspaceState === 'completed' ? '' : ` — ${execution.cycleOutcome ?? 'no reason recorded'}`;
-        console.log(`    executed: ${execution.canonicalDir} — ${execution.workspaceState}${why}${execution.cycleNextAction !== undefined ? `; next: ${execution.cycleNextAction}` : ''}`);
+        console.log(`    executed: ${execution.canonicalDir} — ${execution.workspaceState}${why}${execution.catchUpInitialIngests !== undefined ? `; initial ingests: ${execution.catchUpInitialIngests}` : ''}${execution.cycleNextAction !== undefined ? `; next: ${execution.cycleNextAction}` : ''}`);
       }
       if (executed > 3) console.log(`    executed: ... ${executed - 3} more (see --json)`);
       for (const execution of skipped.slice(0, 3)) {

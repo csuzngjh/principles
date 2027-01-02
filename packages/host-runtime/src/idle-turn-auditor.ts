@@ -624,7 +624,9 @@ export function createIdleTurnAuditor(
       if (injectionContext.injectedPrincipleIds === null && !injectionContext.events.some((ev) => ev.intentInjected === true)) {
         return { kind:'local',finding: { failure: 'missing_injection_event' } };
       }
-      const overlappingEvents = injectionContext.events.filter((ev) => canInjectionOverlapEvidence(ev.runId, ev.ts, evidence));
+      const overlappingEvents = injectionContext.events.filter(event => canInjectionOverlapEvidence({
+        event, evidence, hostKind: candidate.hostKind, scopedEvents: injectionContext.events,
+      }));
       if (overlappingEvents.length === 0) return { kind:'local',finding: { failure: 'missing_injection_event' } };
       injectedIds = new Set(overlappingEvents.flatMap((ev) => ev.principleIds.map((id) => id.trim()).filter(Boolean)));
 

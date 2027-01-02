@@ -42,7 +42,7 @@ export interface IngestionCheckpointSessionData {
 
 interface WarningWindow {
   groups: {session:string;checkpoint:number|null;reason:string;count:number;firstAt:string;lastAt:string}[];
-  partial:boolean;advancedGroups:number;
+  partial:boolean;advancedGroups:number;initialIngests?:number;
 }
 export interface IngestionCheckpointSummaryData {
   warningWindow?: WarningWindow;
@@ -175,7 +175,10 @@ function checkpointSummaryData(v: unknown): IngestionCheckpointSummaryData | { r
           !isString(g.firstAt) || !isString(g.lastAt) || !Number.isFinite(Date.parse(g.firstAt)) || !Number.isFinite(Date.parse(g.lastAt))) return null;
       groups.push({session:g.session,reason:g.reason,checkpoint:g.checkpoint,count:g.count,firstAt:g.firstAt,lastAt:g.lastAt});
     }
-    warningWindow = {groups, partial:w.partial, advancedGroups:w.advancedGroups};
+    const {initialIngests} = w;
+    if (Object.hasOwn(w, 'initialIngests') && (!isFiniteNumber(initialIngests) || !Number.isSafeInteger(initialIngests) || initialIngests < 0)) return null;
+    warningWindow = {groups, partial:w.partial, advancedGroups:w.advancedGroups,
+      ...(isFiniteNumber(initialIngests) ? {initialIngests} : {})};
   }
   return {
     ...(warningWindow ? {warningWindow} : {}),

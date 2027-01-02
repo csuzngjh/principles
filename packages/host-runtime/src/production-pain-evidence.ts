@@ -321,11 +321,15 @@ export type VerifiedToolOutcomeStatus =
  * invents a time it cannot prove.
  */
 const NATIVE_RECORDED_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
-function validatedNativeRecordTime(value: string | undefined): string | null {
+function validatedNativeRecordTime(value: string | undefined, writeAt: string): string | null {
   if (typeof value !== 'string' || !NATIVE_RECORDED_AT_PATTERN.test(value)) return null;
   const ms = Date.parse(value);
-  if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? value : null;
+  // The record has already occurred when the verified outcome is written.
+  // Never let a future source clock extend retention or appear as new work.
+  if (!Number.isFinite(ms) || ms > Date.parse(writeAt)) return null;
+  const canonical = new Date(ms).toISOString();
+  // All trajectory range queries compare ISO UTC TEXT at millisecond resolution.
+  return canonical.slice(0, 19) === value.slice(0, 19) ? canonical : null;
 }
 
 /**
@@ -490,7 +494,7 @@ export function recordVerifiedToolOutcomes(args: {
         // timestamps keep `createdAt`: they describe when PD wrote, not when
         // the action happened. Live-row upgrades are untouched (frozen contract:
         // an UPDATE never rewrites the row's original write time).
-        const rowCreatedAt = validatedNativeRecordTime(input.nativeRecordedAt) ?? createdAt;
+        const rowCreatedAt = validatedNativeRecordTime(input.nativeRecordedAt, createdAt) ?? createdAt;
         // GFI-COMPLETE-REMOVAL-001 follow-up: commit 62e2cab15 dropped the two
         // retired GFI columns from this INSERT but left their placeholder
         // arguments behind, so every verified-outcome write threw

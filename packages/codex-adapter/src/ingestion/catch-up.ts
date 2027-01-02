@@ -26,6 +26,7 @@ import {
   readConversationIngestionConsent,
   readGovernanceCheckpoint,
   recordCodexCatchUpWarning,
+  recordCodexCatchUpInitialIngest,
   listGovernanceUncheckpointedSessions,
 } from '@principles/host-runtime';
 import type { GovernanceIngestConflict } from '@principles/host-runtime';
@@ -49,10 +50,10 @@ export interface CodexCatchUpRolloutResult {
   /** Admission degradations from this rollout's candidates (Stage 1 runs in the ingestion transaction). */
   readonly admissionDegradations: readonly { reason: string; nextAction: string }[];
   /**
-   * PRI-1378: this rollout carried NO checkpoint when the pass began — its
-   * transcript was read from byte 0 through the live-roots queue. Reports use
-   * it to tell a first/from-zero ingestion apart from a routine checkpoint
-   * resume; an ok result alone never revealed that a re-read had happened.
+   * PRI-1378: this rollout had no checkpoint when selected from the live-roots
+   * queue. (A concurrent native Stop may establish one before its read.)
+   * The successful `transcript_initial_ingest` warning additionally requires
+   * a positive committed checkpoint; it does not claim the entire file was read.
    */
   readonly initial?: true;
 }
@@ -80,6 +81,30 @@ export type CodexCatchUpResult =
   };
 
 /** A normal lagging or merely unexamined rollout is never evidence of a failure. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function successfulInitialIngest(row: unknown): boolean {
+  if (!isRecord(row) || !Object.hasOwn(row, 'initial') || row.initial !== true || !Object.hasOwn(row, 'outcome')) return false;
+  const {outcome} = row;
+  return isRecord(outcome) && Object.hasOwn(outcome, 'status') && outcome.status === 'ok'
+    && Object.hasOwn(outcome, 'warnings') && Array.isArray(outcome.warnings) && outcome.warnings.every(value => typeof value === 'string')
+    && outcome.warnings.includes('transcript_initial_ingest');
+}
+
+/** Count successful initially uncheckpointed rollouts; archived or failed scans are not successful ingestion. */
+export function countCodexInitialIngests(rollouts: unknown): number {
+  if (!Array.isArray(rollouts)) return 0;
+  const sessions = new Set<string>();
+  for (const row of rollouts) {
+    if (isRecord(row) && Object.hasOwn(row, 'rolloutIdentity') && typeof row.rolloutIdentity === 'string'
+      && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(row.rolloutIdentity) && successfulInitialIngest(row))
+      sessions.add(row.rolloutIdentity.toLowerCase());
+  }
+  return sessions.size;
+}
+
 export function summarizeCodexCatchUpFailures(result: CodexCatchUpResult): { reason: string; nextAction: string }[] {
   if (result.status !== 'degraded') return [];
   const failures: { reason: string; nextAction: string }[] = [];
@@ -218,6 +243,8 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   const rollouts: CodexCatchUpRolloutResult[] = [];
   const remainingLagRollouts: string[] = [];
   const archived: string[] = [];
+  const initialCheckpoints = new Map<string,number>();
+  let initialReportUnverified = false;
   // The store lists oldest first. A failed rollout must yield its slot
   // without moving the committed byte offset or consuming later records.
   const deferFailure = (rolloutIdentity: string, failure: Extract<CodexIngestionOutcome, { status: 'degraded' }>) => {
@@ -299,7 +326,17 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     // SUCCESS path as a stable warning (ERR-204) — an ok result alone never
     // revealed that a re-read had happened, and replayed evidence rows used
     // to be indistinguishable from live writes in the report.
-    const stampedOutcome = initialIngest && outcome.status === 'ok'
+    if (initialIngest && outcome.status === 'ok') {
+      // A successful probe of an empty tail is not a successful ingestion.
+      // Pin the actual committed watermark once for CLI and event reporting.
+      try {
+        const watermark = readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:checkpoint.rolloutIdentity,readonly:true});
+        if (watermark && !('byteOffset' in watermark)) throw Error('checkpoint_unavailable');
+        if (watermark && Number.isSafeInteger(watermark.byteOffset) && watermark.byteOffset > 0)
+          initialCheckpoints.set(checkpoint.rolloutIdentity,watermark.byteOffset);
+      } catch { initialReportUnverified = true; }
+    }
+    const stampedOutcome = initialIngest && outcome.status === 'ok' && initialCheckpoints.has(checkpoint.rolloutIdentity)
       ? { ...outcome, warnings: [...outcome.warnings, 'transcript_initial_ingest'] }
       : outcome;
     rollouts.push({
@@ -324,8 +361,18 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   // Report the committed watermark AFTER each failed attempt, not the initial
   // queue position: a partial read can advance a prefix and fail further on.
   const degradedRows = rollouts.filter(row => row.outcome.status === 'degraded' || row.admissionDegradations.length);
-  const logConsent = degradedRows.length ? readConversationIngestionConsent(workspaceDir, 'codex') : null;
+  if (initialReportUnverified) scanDegradation ??= {reason:'catch_up_initial_checkpoint_unavailable',nextAction:'Inspect the committed checkpoint; the initial-ingestion report could not verify progress.'};
+  const logConsent = degradedRows.length || initialCheckpoints.size ? readConversationIngestionConsent(workspaceDir, 'codex') : null;
   if (logConsent?.ok && logConsent.record?.decision === 'granted') {
+    // Use the committed checkpoint as the witness. Empty/incomplete files
+    // that have not advanced any checkpoint do not fabricate success history.
+    for (const [session, checkpoint] of initialCheckpoints) {
+      try {
+        recordCodexCatchUpInitialIngest(workspaceDir, {session,checkpoint}, options.now);
+      } catch {
+        scanDegradation ??= { reason: 'catch_up_initial_log_unavailable', nextAction: 'Inspect workspace diagnostic log access; initial ingestion already completed and its checkpoint was not changed by the report writer.' };
+      }
+    }
     for (const row of degradedRows) {
       try {
         const watermark = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: row.rolloutIdentity, readonly:true });

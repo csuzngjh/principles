@@ -76,6 +76,8 @@ export interface BusinessProgressEvidence {
   readonly downstreamRan: boolean;
   readonly postProcessingResumed: number;
   readonly catchUpProcessed: number;
+  /** Codex successful initially uncheckpointed rollout count; not a persisted row count or progress proof. */
+  readonly catchUpInitialIngests?: number;
   /** False when the pre/post task snapshots could not be read (rc-9). */
   readonly evidenceReadable: boolean;
   readonly evidenceReason?: string;

@@ -119,6 +119,14 @@ it('PRI-1378: a from-zero live-root ingestion is flagged initial, stamps native 
   const [work] = first.rollouts;
   expect(work).toMatchObject({rolloutIdentity:ROLLOUT_UUID,initial:true,outcome:{status:'ok'}});
   expect(work?.outcome.warnings).toContain('transcript_initial_ingest');
+  const { readCodexCatchUpWarningWindow } = await import('@principles/host-runtime');
+  const healthWindow = (now: Date) => {
+    const listed = listGovernanceCheckpoints({workspaceDir,hostKind:'codex',readonly:true});
+    if(!listed.ok) throw Error(listed.reason);
+    return readCodexCatchUpWarningWindow(workspaceDir,listed.checkpoints,now);
+  };
+  expect(healthWindow(replayAt)).toMatchObject({initialIngests:1,groups:[],advancedGroups:0});
+
   // Positive proof the from-zero pass ran to completion: the checkpoint now
   // sits at the end of the transcript (not merely "no error reported").
   expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
@@ -143,7 +151,23 @@ it('PRI-1378: a from-zero live-root ingestion is flagged initial, stamps native 
   expect(again?.initial).toBeUndefined();
   expect(again?.outcome.warnings ?? []).not.toContain('transcript_initial_ingest');
   expect(again?.outcome).toMatchObject({status:'ok',inserted:0});
+  expect(healthWindow(new Date(+replayAt + 120_000))).toMatchObject({initialIngests:1,groups:[],advancedGroups:0});
   expect(countCoverageDiagnostics()).toBe(diagnosticsBefore);
+});
+
+it.each(['', '{"incomplete":'])('does not count an initially uncheckpointed empty/incomplete transcript as ingested (%j)', async body => {
+  const env = {CODEX_HOME:codexHome};
+  const raw = {...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE'};
+  expect(ingestCodexConversation(raw,'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  fs.writeFileSync(transcriptPath, body);
+  const result = await catchUpCodexIngestion({workspaceDir,env});
+  if (result.status === 'skipped') throw Error(result.reason);
+  expect(result.rollouts[0]).toMatchObject({rolloutIdentity:ROLLOUT_UUID,initial:true});
+  expect(result.rollouts[0]?.outcome.warnings).not.toContain('transcript_initial_ingest');
+  const watermark = readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID});
+  expect(watermark && 'byteOffset' in watermark ? watermark.byteOffset : 0).toBe(0);
+  const { readCodexCatchUpWarningWindow } = await import('@principles/host-runtime');
+  expect(readCodexCatchUpWarningWindow(workspaceDir,[],new Date()).initialIngests).toBeUndefined();
 });
 
 describe('locateCodexTranscriptByRolloutIdentity', () => {

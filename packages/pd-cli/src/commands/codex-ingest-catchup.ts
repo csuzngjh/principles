@@ -20,7 +20,7 @@
  *   mutated on failure (the ingestion seam is transactional per rollout).
  */
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
-import { catchUpCodexIngestion, summarizeCodexCatchUpFailures, type CodexCatchUpResult } from '@principles/codex-adapter';
+import { catchUpCodexIngestion, summarizeCodexCatchUpFailures, countCodexInitialIngests, type CodexCatchUpResult } from '@principles/codex-adapter';
 
 interface CodexIngestCatchUpOptions {
   workspace?: string;
@@ -45,6 +45,7 @@ export interface CodexIngestCatchUpReport {
   reason?: string;
   nextAction?: string;
   rolloutsProcessed: number;
+  initialIngests: number;
   remainingLagRollouts: string[];
   unexaminedRollouts: string[];
   moreLiveRoots?: true;
@@ -65,6 +66,7 @@ function buildReport(generatedAt: string, workspace: string, result: CodexCatchU
       reason: result.reason,
       nextAction: result.nextAction,
       rolloutsProcessed: 0,
+      initialIngests: 0,
       remainingLagRollouts: [],
       unexaminedRollouts: [],
       degradations: [],
@@ -91,6 +93,7 @@ function buildReport(generatedAt: string, workspace: string, result: CodexCatchU
     workspace,
     status: result.status,
     rolloutsProcessed: result.rollouts.length,
+    initialIngests: countCodexInitialIngests(result.rollouts),
     remainingLagRollouts: [...result.remainingLagRollouts],
     unexaminedRollouts: [...result.unexaminedRollouts],
     ...(result.moreLiveRoots ? {moreLiveRoots:true} : {}),
@@ -122,6 +125,7 @@ export async function handleCodexIngestCatchUp(options: CodexIngestCatchUpOption
     `Codex ingestion catch-up (${workspace})`,
     `  status:             ${report.status}`,
     `  rollouts processed: ${report.rolloutsProcessed}`,
+    `  initial ingests:    ${report.initialIngests}`,
     `  remaining lag:      ${report.remainingLagRollouts.length}`,
     `  unexamined (bound): ${report.unexaminedRollouts.length}${report.moreLiveRoots ? ' + additional roots beyond page' : ''}`,
   ];
