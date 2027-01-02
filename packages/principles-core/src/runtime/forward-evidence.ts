@@ -406,6 +406,24 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
   }
   const row = db.prepare('SELECT opportunity_id, tool_name, params_json, pd_action, correlation_status, tool_call_rowid FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string; tool_name: string; params_json: string | null; pd_action: string; correlation_status: string; tool_call_rowid: number | null } | undefined;
   if (row === undefined) {
+    // Idempotence on redelivery (ERR-244 sibling branch): callers of the
+    // existing-Post branch already treat redelivery of the same physical call
+    // as idempotent (`metadata.duplicate = true`), yet an orphan link left the
+    // retry loop free to insert one identical orphan diagnostic per worker
+    // cycle (observed live: 41 posts x 162 identical diagnostics at exact 120s
+    // cadence). An orphan already durably recorded for THIS tool_calls row is
+    // not re-logged, while status:'orphan' is still returned unchanged.
+    // Scope is strictly (host_kind, session_id, toolCallRowid): a different
+    // physical Post always gets its own diagnostic, conflict/incomplete
+    // diagnostics are untouched, and no state is mutated so a later Pre
+    // opportunity can still link this row on replay.
+    const alreadyDiagnosed = db.prepare(`SELECT 1 FROM observation_coverage_diagnostics
+      WHERE diagnostic_kind = 'orphan_post_tool_call' AND host_kind IS ? AND session_id IS ?
+        AND json_extract(source_event_identity_json, '$.toolCallRowid') = ? LIMIT 1`)
+      .get(input.hostKind ?? null, input.sessionId ?? null, input.toolCallRowid);
+    if (alreadyDiagnosed !== undefined) {
+      return { status: 'orphan' };
+    }
     recordCoverageDiagnostic(db, {
       hostKind: input.hostKind,
       sessionId: input.sessionId ?? null,

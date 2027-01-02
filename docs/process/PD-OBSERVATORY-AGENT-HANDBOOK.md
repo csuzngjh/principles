@@ -247,3 +247,57 @@ node scripts/dev/observatory-e2e-fault.mjs
 - 在隔离临时副本用真实 CLI 跑“历史 213 条归档警告基线 → 冻结计划 → 修复后新归档 + 独立进度对照 → compare”，输出 `label=m5_offline_simulation`、`realRecoveryExecuted=false`、`ok`。
 - 它只能得到 `offline_pass`（`nativeRecovery=unverified`），即使计划写满 `requiredEvidence` 也不会变成 `recovered_in_scope`；停采得 `incomparable`，无新输入/缺对照/重放得 `insufficient_evidence`，复发得 `persists`，篡改计划退出 3。
 - 不得把该脚本的绿灯写入真实事件结论；真实恢复仍需满足上面 1–4 条。
+
+## 13. M5 真实运行日常维护统一入口（受信维护执行环境）
+
+> 供其他 AI 助手与日常维护直接执行。**不需要**手动查询数据库、填写内部 ID 或构造 projection JSON。全部命令只读生产数据；不修改 `.pd/`、`.state/` 或已安装运行时 `~/.pd/runtime/`；输出中绝不包含对话正文、命令参数或密钥。
+
+### 13.1 三个日常命令（`scripts/dev/pd-observatory.mjs` 仍是唯一入口）
+
+```powershell
+# 1. 扫描当前 PD 运行状态（默认全部适用检查，24h；--explain 附带 provenance 与独立聚合信号）
+node scripts/dev/pd-observatory.mjs live-scan --workspace "D:/.openclaw/workspace" --host openclaw --window 24h --save --json
+node scripts/dev/pd-observatory.mjs live-scan --workspace "C:/Users/Administrator/.codex/pd-workspace" --host codex --window 24h --explain --json
+# 可选窗口：--window 72h | --window 168h | --from <UTC ISO Z> --until <UTC ISO Z>（区间 [from, until)，最大 168h）
+# 可选检查子集：--checks OBS-03 --checks 或逗号分隔；--prior <上一次报告.json>（最多 3 份，须互不重叠且早于当前窗口）
+
+# 2. 冻结修复前验证计划并封存（target 取 before 报告中真实存在的 finding.reason；--targetVersion/--instance 不传时自动取 before 报告 native loadedByHost）
+node scripts/dev/pd-observatory.mjs live-plan --before <before报告.json> --checkId OBS-03 --target rule_unknown_rate_above_threshold --targetVersion 8.5.2 --instance oc-inst-81631cf010b9675e --windowHours 24
+
+# 3. 重扫与正式比较（自动实时重验当前授权；before/after 必须非重叠、after 更晚）
+node scripts/dev/pd-observatory.mjs live-compare --before <before报告.json> --after <after报告.json> --plan <plan文件名.json> --json
+```
+
+- 工作区与宿主对应（来自安装器绑定清单 `~/.pd/install.json`）：
+  - OpenClaw：`D:/.openclaw/workspace` + `--host openclaw`（OBS-01 不适用）
+  - Codex：`C:/Users/Administrator/.codex/pd-workspace` + `--host codex`（适用 OBS-01..07 中有真实来源的部分）
+  - WorkBuddy：`C:/Users/Administrator/.workbuddy/pd-workspace` + `--host workbuddy`（OBS-01 不适用）
+- `--explain`：stdout 为 `{ report, exitCode, provenance }`；`provenance` 包含实时授权核验状态、前向授权状态、快照 skew/capturedAt、实际加载证据来源（`loadAvailability`）、当前 liveness（只看 `lastCycleMode`，**不读粘滞历史字段 `lastDegradedReason`**）、`observedSignals`（孤儿诊断重复倍数、窗口内覆盖诊断 Top、机会动作分布、Codex 宿主 `hook_timing` 窗口统计）和子进程峰值 RSS（`childMaxRssKiB`）。
+- 退出码沿用 §3（`0` 成功/含发现；`2` 部分覆盖或比较结论为 `insufficient_evidence`/`waiting_observation`/`incomparable`；`3` 权限拒绝或输入错误；`4` 内部错误/快照失败/临时目录残留 `cleanup_failed`）。调用方必须解析 `findings`，不能只看退出码。
+- **常规保存与报告体量**：高流量全检查窗口若原始样本超过 1 MiB 上限，会按 SPEC §9 规则裁剪 `samples`（`limits.truncated: true`）——此类报告可用于看 `findings` 与覆盖，但 `compare` 会正确拒绝给恢复结论。要做正式 `compare` 验证时，请按单一 `--checks <id>` 扫描并保持窗口非重叠。
+
+### 13.2 受信维护执行环境的授权与可核验边界（非自签、无账本）
+
+- `live-*` 子命令内部由 `scripts/dev/observatory-live.mjs` 构造 `maintenance session` 并把内存投影交给进程内 `main(argv, projection)`，**不改**裸 CLI `main` 的任何校验规则；裸 CLI `scan --save` / `compare` 没有投影时行为与四轮质控后完全一致（拒绝真实保存 / compare 封顶 `insufficient_evidence`）。
+- 每次会话绑定与重验（扫描前、快照后输出前、保存后、compare 前各一次）：
+  1. 路径必须真实解析后出现在安装器清单 `~/.pd/install.json` 的 `workspaces[]` 中（否则 `maintenance_authorization_required`）；
+  2. 实时重读会话同意账本 `readSourceMaterialAuthorization`（无缓存）且为 `granted`，未被撤回；`localObservationPause` 未暂停；
+  3. 任务用途 `purpose = observatory_m5_maintenance`、短租约（默认 30 分钟）未过期、`revoked = false`；
+  4. `generation` 派生自当前 consent 账本字节 + 当前宿主 + purpose + `~/.pd/active.json` 安装代次：账本/代次不变则跨次扫描同代可比；一旦撤回、重写账本或安装代次变更，旧报告 `live-compare` 会因 `generation` 不符拒绝（`authorization_changed`）。
+- 数据来源真实性：生产 SQLite 只由受管临时根内短生命周期子进程经 `snapshotPair`/`stageWalSnapshot` WAL 快照读取副本，**绝不 SQLite 打开生产原库**；行内不含正文、参数或原始错误文本；`complete` 仅在快照成功、skew ≤5s、查询无截断、无身份不全被跳过时声明；`source` 字段显式区分 `pd_record` 与 `native`。
+
+### 13.3 实际加载证据来源（`loadedByHost` 与 `nativeReceipts`）
+
+由 `scripts/dev/observatory-load-evidence.mjs` 从**宿主自身原生日志**采集，并核验"当前磁盘字节就是当时加载的字节"（`entry.mtime <= loadedAt`，容差 2–5 秒）：
+
+| 宿主 | 原生证据源 | 绑定版本 | 无合格记录时的行为 |
+|---|---|---|---|
+| OpenClaw | `~/.openclaw/tmp/openclaw/openclaw-*.log` 的 `Principles Disciple Plugin registered.`（路径须为规范扩展目录）+ `loadFailedCount=0.0 registerFailedCount=0.0` 启动 trace | `<pluginDir>/package.json` version + `dist/bundle.js` SHA-256 | `loadedByHost=[]`，`loadAvailability.native=false` 附原因 |
+| Codex | `~/.codex/logs_2.sqlite` `codex_hook_timing` 的 `plugin="principles-disciple" status=Completed exit_code=0` 且宿主进程仍存活、执行时间晚于 entry mtime | `PLUGIN_DATA/runtime` 下 `@principles/codex-adapter` version + `dist/pd-hook.js` SHA-256 | 同上（绝不从 cache 目录名或配置推断实际加载） |
+| WorkBuddy | `~/.workbuddy/logs/<日期>/*.log` `[HookExecutor]` 的 `wrapper.cjs` spawn 与对应子进程 `code=0 timedOut=false` 退出配对、宿主进程仍存活（宿主截断 exit 行 `cmd=`，按子进程 PID 关联 spawn） | `~/.pd/runtime/workbuddy-adapter` version + `dist/pd-hook.js` SHA-256 | 同上 |
+
+### 13.4 日常调查纪律
+
+- 报告 `coverage: complete` 只表示所读来源完整，**不表示该检查在所有维度都有适用分母**：看到 `not_applicable` 必须看 `reason` 与 `--explain` 的 `observedSignals`（例如 Codex 检查器行在现有口径下可能 `not_applicable`，但 `observedSignals` 和宿主原生日志能揭示孤儿 Post 与 hook 失败）。
+- `lastDegradedReason` 是**历史最后一次降级原因**（`worker-liveness.ts` 有意契约，既有测试锁定），在 `lastCycleMode: "ready"` 时残留不代表当前故障；看当前周期健康用 `lastCycleMode` 与 `livenessObserved`。
+- 比较协议不变：`before` 必须含目标 finding（`baseline_finding_for_target`），`plan` 必须 `plan --seal` 封存，真实恢复必须通过 §9 全部证据下限（含回执 host/instance/version 绑定与加载后新机会）。
