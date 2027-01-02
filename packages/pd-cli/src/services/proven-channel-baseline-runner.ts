@@ -1,5 +1,6 @@
 import * as path from 'path';
 import * as os from 'os';
+import { MVP_CHANNELS } from '@principles/core/runtime';
 import {
   runPromptFixture,
   runRuleHostFixture,
@@ -8,13 +9,8 @@ import {
   generateContinuityMatrix,
   recommendProvenChannelNextIssue,
   isMvpChannel,
-  MVP_CHANNELS,
-} from '@principles/core/runtime';
-import type {
-  ChannelFixtureResult,
-  ProvenChannelBaselineSummary,
-  MvpChannel,
-} from '@principles/core/runtime';
+} from '@principles/core/runtime/lab';
+import type { ChannelFixtureResult, ProvenChannelBaselineSummary, MvpChannel } from '@principles/core/runtime/lab';
 
 export interface ProvenChannelBaselineRunnerOptions {
   workspaceDir: string;

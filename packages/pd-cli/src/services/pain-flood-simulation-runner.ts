@@ -18,12 +18,8 @@ import { PainSignalBridge } from '@principles/core/runtime';
 import { isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
 import { CandidateIntakeService } from '@principles/core/runtime';
 import { PrincipleTreeLedgerAdapter } from '@principles/core/runtime';
-import { makeDeterministicDiagnosticianOutput } from '@principles/core/runtime';
-import type {
-  PainFloodSimulationSummary,
-  PainFloodStage,
-  PainFloodScenarioName,
-} from '@principles/core/runtime';
+import { makeDeterministicDiagnosticianOutput } from '@principles/core/runtime/lab';
+import type { PainFloodSimulationSummary, PainFloodStage, PainFloodScenarioName } from '@principles/core/runtime/lab';
 import {
   computeFloodStatus,
   computeFloodTotals,
@@ -34,7 +30,7 @@ import {
   truncateReason,
   FLOOD_SCENARIO_EXPECTATIONS,
   computeMaxAllowedTasks,
-} from '@principles/core/runtime';
+} from '@principles/core/runtime/lab';
 
 export interface PainFloodSimulationRunnerOptions {
   workspaceDir: string;
