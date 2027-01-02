@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import type { IdleAuditSessionCandidate } from './idle-turn-audit.js';
+import type { IdleAuditHostKind, IdleAuditSessionCandidate, SessionInjectionEvent } from './idle-turn-audit.js';
 import {
   truncateHeadTail,
   type ToolFileOperation,
@@ -30,20 +30,53 @@ export const MAX_FACT_ROWS = 120;
 const MAX_ENTRY_CHARS = 520;
 const MAX_TOTAL_EVIDENCE_CHARS = 9_000;
 
+/**
+ * Codex's prompt receipt runId and governance host_turn_id refer to the same
+ * native turn. The first user row's observed_at is a recording timestamp,
+ * not a proven start of that turn. Only a unique, structurally valid receipt
+ * in the already workspace/host/session-scoped log may precede it. No
+ * timestamp tolerance or inferred run identity; never admit a receipt later
+ * than the cited action. Other hosts keep their existing time boundaries.
+ */
+export function canNativeCodexReceiptPrecedeObservation(input: {
+  readonly hostKind: IdleAuditHostKind;
+  readonly event: SessionInjectionEvent;
+  readonly scopedEvents: readonly SessionInjectionEvent[];
+  readonly actionRunId: string | null | undefined;
+  readonly actionTime: number;
+}): boolean {
+  const { hostKind, event, scopedEvents, actionRunId, actionTime } = input;
+  const eventTime = Date.parse(event.ts ?? '');
+  const knownId = (id: string | null): boolean => id !== null && id.length > 0 && id === id.trim() && id !== 'unknown';
+  return hostKind === 'codex' && knownId(event.runId) && event.runId === actionRunId
+    && knownId(event.eventId) && Number.isFinite(eventTime) && Number.isFinite(actionTime) && eventTime <= actionTime
+    && event.arraysValid
+    && event.principleIds.length === event.activationIds.length && event.principleIds.length === event.artifactIds.length
+    && new Set(event.principleIds).size === event.principleIds.length
+    && [...event.principleIds, ...event.activationIds, ...event.artifactIds].every(knownId)
+    && scopedEvents.filter(other => other.runId === event.runId || other.eventId === event.eventId).length === 1;
+}
+
 /** A missing run/turn identifier is not evidence of a mismatch. Reject only
  * events that fall outside every observed non-Owner action's known context. */
-export function canInjectionOverlapEvidence(
-  runId: string | null, eventAt: string | null, evidence: readonly EvidenceRow[],
-): boolean {
+export function canInjectionOverlapEvidence(input: {
+  readonly event: SessionInjectionEvent;
+  readonly evidence: readonly EvidenceRow[];
+  readonly hostKind: IdleAuditHostKind;
+  readonly scopedEvents: readonly SessionInjectionEvent[];
+}): boolean {
+  const { event, evidence, hostKind, scopedEvents } = input;
+  const { runId } = event;
   const actions = evidence.filter((row) => row.kind !== 'user' && row.kind !== 'user_turn');
   if (actions.length === 0) return true;
-  const eventTime = Date.parse(eventAt ?? '');
+  const eventTime = Date.parse(event.ts ?? '');
   return actions.some((row) => {
     if (runId && runId !== 'unknown' && row.runId && row.runId !== 'unknown' && runId !== row.runId) return false;
     const start = Date.parse(row.turnStartedAt ?? '');
     const end = Date.parse(row.at);
     return !Number.isFinite(eventTime)
-      || ((!Number.isFinite(start) || eventTime >= start) && (!Number.isFinite(end) || eventTime <= end));
+      || ((!Number.isFinite(end) || eventTime <= end) && (!Number.isFinite(start) || eventTime >= start
+        || canNativeCodexReceiptPrecedeObservation({ hostKind, event, scopedEvents, actionRunId: row.runId, actionTime: end })));
   });
 }
 
