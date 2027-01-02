@@ -129,6 +129,10 @@ export async function createMaintenanceSession({ workspace, host, purpose = DEFA
   const consentPath = path.join(realWs, '.state', 'conversation-ingestion-consent.json');
   const { readSourceMaterialAuthorization, localObservationPause, inspectForwardObservationAuthorization } = await authModules();
 
+  let consentRaw = '';
+  try { consentRaw = fs.readFileSync(consentPath, 'utf8'); } catch { consentRaw = 'unreadable'; }
+  const generation = computeGeneration(consentRaw, host, purpose, workspaceRef);
+
   function liveStatus() {
     const s = readSourceMaterialAuthorization({ workspaceDir: realWs, hostKind: host });
     if (s.status !== 'authorized') return { ok: false, code: 'maintenance_authorization_required', detail: `consent_${s.reason ?? s.status}` };
@@ -136,6 +140,15 @@ export async function createMaintenanceSession({ workspace, host, purpose = DEFA
     try { pause = localObservationPause(realWs); } catch { pause = { paused: true }; }
     if (pause.paused) return { ok: false, code: 'maintenance_authorization_required', detail: 'local_observation_paused' };
     if (Date.now() >= expiresAt) return { ok: false, code: 'authorization_changed', detail: 'lease_expired' };
+    // Re-derive THIS host's authorization generation on EVERY liveness check:
+    // revoke+re-grant or consent-record edits can leave status==='authorized'
+    // while the generation changed; an old session must never emit/save under
+    // the old generation. Other hosts' slots and install releases are excluded.
+    let currentRaw = '';
+    try { currentRaw = fs.readFileSync(consentPath, 'utf8'); } catch { return { ok: false, code: 'authorization_changed', detail: 'consent_ledger_unreadable' }; }
+    if (computeGeneration(currentRaw, host, purpose, workspaceRef) !== generation) {
+      return { ok: false, code: 'authorization_changed', detail: 'consent_generation_changed' };
+    }
     return { ok: true };
   }
 
@@ -148,10 +161,6 @@ export async function createMaintenanceSession({ workspace, host, purpose = DEFA
     }
   };
   assertLive();
-
-  let consentRaw = '';
-  try { consentRaw = fs.readFileSync(consentPath, 'utf8'); } catch { consentRaw = 'unreadable'; }
-  const generation = computeGeneration(consentRaw, host, purpose, workspaceRef);
 
   function forwardInfo() {
     try {
@@ -332,7 +341,9 @@ export async function runLiveScan(opts, deps = {}) {
   argv.push('--json');
 
   const { main, exitForScan } = engine;
-  const report = await main(argv, projection);
+  // beforeSave re-checks live generation inside main() right before retention
+  // rotation / report + seal writes, closing the window between extraction and save.
+  const report = await main(argv, projection, session.assertLive);
   session.assertLive(); // post-output / post-save liveness verification
 
   return {

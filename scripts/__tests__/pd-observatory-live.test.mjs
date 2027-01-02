@@ -22,8 +22,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SqliteConnection } from '@principles/core/runtime';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime/trajectory-schema';
 import { stageWalSnapshot } from '@principles/core/runtime/pain-recall';
-import { runLiveScan, runLiveCompare, runLivePlan, runLiveOrphanVerification, runLiveExtraction, executeOrphanReplayContract } from '../dev/observatory-live.mjs';
+import { runLiveScan, runLiveCompare, runLivePlan, runLiveOrphanVerification, runLiveExtraction, executeOrphanReplayContract, createMaintenanceSession } from '../dev/observatory-live.mjs';
 import { collectNativeLoadEvidence } from '../dev/observatory-load-evidence.mjs';
+import { readSourceMaterialAuthorization } from '@principles/host-runtime/source-material-authorization';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -94,6 +95,24 @@ function setupWorkspace({ host = HOST, withState = true, withTraj = true, hosts 
   }
   writeConsent(ws, 'granted', hosts);
   return { ws, manifest: { workspaces: [ws] }, statePath, trajPath };
+}
+
+function patchHostConsent(ws, host, patch) {
+  const p = path.join(ws, '.state', 'conversation-ingestion-consent.json');
+  const ledger = JSON.parse(fs.readFileSync(p, 'utf8'));
+  ledger.hosts[host] = { ...ledger.hosts[host], ...patch };
+  fs.writeFileSync(p, JSON.stringify(ledger));
+  return ledger.hosts[host];
+}
+
+function isHostAuthorized(ws, host = HOST) {
+  return readSourceMaterialAuthorization({ workspaceDir: ws, hostKind: host }).status === 'authorized';
+}
+
+function snapshotObservatoryArtifacts() {
+  // `?? {}` treats a not-yet-created directory and an empty directory identically:
+  // what matters is the exact set of files (reports, .sha256 seals, scopes) inside.
+  return { saved: dirDigestMap(isoSaved) ?? {}, tmp: dirDigestMap(isoTmp) ?? {} };
 }
 
 function cleanupWs(ws) {
@@ -431,6 +450,187 @@ describe('P1-03 authorization generation decoupled from runtime version, protect
     const filesBefore = fs.readdirSync(isoTmp).filter((n) => n.startsWith('plan-')).length;
     await expect(runLivePlan({ before: s.report.persistence.name, checkId: 'OBS-01', target: 'stalled_no_progress', windowHours: 24 }, deps)).rejects.toThrow('baseline_finding_for_target');
     expect(fs.readdirSync(isoTmp).filter((n) => n.startsWith('plan-')).length).toBe(filesBefore);
+  }, 60000);
+});
+
+// ── QC round 6 P1: mid-scan authorization generation drift ───────────────────
+
+describe('QC round 6 P1: assertLive re-verifies current consent generation against session generation', () => {
+  it('QC exact repro: revoke + re-grant during REAL runLiveExtraction -> runLiveScan refuses authorization_changed, old session refuses, zero new files', async () => {
+    const ctx = trackWs(setupWorkspace({ host: HOST }));
+    seedPolicyRows(ctx.statePath, Date.now() - 30 * 60000, 20, true);
+    const consentPath = path.join(ctx.ws, '.state', 'conversation-ingestion-consent.json');
+    const writeRecord = (rec) => fs.writeFileSync(consentPath, JSON.stringify({ schemaVersion: '3', hosts: { [HOST]: { ...rec, decidedVia: 'pd_console', schemaVersion: '3' } } }));
+    writeRecord({ decision: 'granted', disclosureVersion: 't1', decidedAt: '2027-01-02T10:00:00.000Z' });
+    expect(isHostAuthorized(ctx.ws)).toBe(true);
+
+    const oldSession = await createMaintenanceSession({ workspace: ctx.ws, host: HOST, manifest: ctx.manifest });
+    const gen1 = oldSession.generation;
+    let extractionCompletedAndConsentRegranted = false;
+    const mutatingExtract = (args) => {
+      const ex = runLiveExtraction(args); // real child-process WAL snapshot extraction
+      expect(ex.ok).toBe(true); // predecessor stage provably succeeded (EP-09)
+      // 1) Revoke generation 1 mid-scan.
+      patchHostConsent(ctx.ws, HOST, { decision: 'revoked', decidedAt: '2027-01-02T10:10:00.000Z' });
+      expect(isHostAuthorized(ctx.ws)).toBe(false);
+      // 2) Re-grant generation 2: current authorization IS active again, record differs.
+      patchHostConsent(ctx.ws, HOST, { decision: 'granted', decidedAt: '2027-01-02T10:11:00.000Z', disclosureVersion: 't1-regranted' });
+      expect(isHostAuthorized(ctx.ws)).toBe(true);
+      extractionCompletedAndConsentRegranted = true;
+      return ex;
+    };
+
+    const before = snapshotObservatoryArtifacts();
+    await expect(runLiveScan(
+      { workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true },
+      { ...deps, runExtraction: mutatingExtract },
+    )).rejects.toThrow('authorization_changed');
+
+    expect(extractionCompletedAndConsentRegranted).toBe(true);
+    // Positive proof of the bug's preconditions: currently authorized (NOT blocked), yet generation changed.
+    expect(readSourceMaterialAuthorization({ workspaceDir: ctx.ws, hostKind: HOST })).toEqual({ status: 'authorized' });
+    expect(dirDigestMap(isoSaved) ?? {}).toEqual(before.saved); // no new report or .sha256 in saved dir
+    expect(dirDigestMap(isoTmp) ?? {}).toEqual(before.tmp); // no scope/report/seal residue or leftover snap dirs
+    expect(fs.readdirSync(isoTmp).filter((n) => n.startsWith('snap-'))).toEqual([]);
+
+    // The pre-change maintenance session itself must refuse to keep issuing projections.
+    expect(() => oldSession.assertLive()).toThrow('authorization_changed');
+    expect(() => oldSession.makeProjection({
+      from: new Date(Date.now() - 3600000).toISOString(), until: new Date(Date.now() - 60000).toISOString(), rowsByCheck: {},
+    })).toThrow('authorization_changed');
+    expect(oldSession.generation).toBe(gen1);
+  }, 60000);
+
+  it('own host consent record change while still granted/authorized -> rejects with authorization_changed (both during extraction and inside main before --save)', async () => {
+    const ctx = trackWs(setupWorkspace({ host: HOST }));
+    seedPolicyRows(ctx.statePath, Date.now() - 30 * 60000, 20, true);
+    const seed = await runLiveScan({ workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true }, deps);
+    expect(fs.existsSync(path.join(isoSaved, `${seed.report.reportId}.sha256`))).toBe(true);
+
+    // (A) Record field changes (disclosureVersion) during extraction; decision stays 'granted'.
+    const beforeA = snapshotObservatoryArtifacts();
+    const patchDuringExtract = (args) => {
+      const ex = runLiveExtraction(args);
+      expect(ex.ok).toBe(true);
+      patchHostConsent(ctx.ws, HOST, { disclosureVersion: 't-disclosure-v2' });
+      expect(isHostAuthorized(ctx.ws)).toBe(true);
+      return ex;
+    };
+    await expect(runLiveScan(
+      { workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true },
+      { ...deps, runExtraction: patchDuringExtract },
+    )).rejects.toThrow('authorization_changed');
+    expect(dirDigestMap(isoSaved) ?? {}).toEqual(beforeA.saved);
+    expect(dirDigestMap(isoTmp) ?? {}).toEqual(beforeA.tmp);
+
+    // (B) Mutation AFTER post-extraction assertLive, right inside main() before --save.
+    const beforeB = snapshotObservatoryArtifacts();
+    const wrappedMain = async (argv, projection, beforeSave) => {
+      if (argv[0] === 'scan') {
+        patchHostConsent(ctx.ws, HOST, { decidedAt: '2027-01-02T12:00:00.000Z', evidenceRef: 'owner-directive-grant-2' });
+        expect(isHostAuthorized(ctx.ws)).toBe(true);
+      }
+      return deps.main(argv, projection, beforeSave);
+    };
+    await expect(runLiveScan(
+      { workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true },
+      { ...deps, main: wrappedMain },
+    )).rejects.toThrow('authorization_changed');
+    expect(dirDigestMap(isoSaved) ?? {}).toEqual(beforeB.saved);
+    expect(dirDigestMap(isoTmp) ?? {}).toEqual(beforeB.tmp);
+    expect(isHostAuthorized(ctx.ws)).toBe(true);
+  }, 90000);
+
+  it('other host authorization changes mid-extraction (revoke codex + add workbuddy grant) do NOT affect openclaw session or scan', async () => {
+    const ctx = trackWs(setupWorkspace({ host: 'openclaw', hosts: ['openclaw', 'codex'] }));
+    seedPolicyRows(ctx.statePath, Date.now() - 30 * 60000, 20, true);
+    const baseline = await runLiveScan({ workspace: ctx.ws, host: 'openclaw', checks: ['OBS-03'], window: '2h', manifest: ctx.manifest }, deps);
+
+    const mutateOtherHosts = (args) => {
+      const ex = runLiveExtraction(args);
+      expect(ex.ok).toBe(true);
+      patchHostConsent(ctx.ws, 'codex', { decision: 'revoked', decidedAt: '2027-01-02T10:10:00.000Z' });
+      const p = path.join(ctx.ws, '.state', 'conversation-ingestion-consent.json');
+      const ledger = JSON.parse(fs.readFileSync(p, 'utf8'));
+      ledger.hosts.workbuddy = { decision: 'granted', disclosureVersion: 't-wb', decidedAt: '2027-01-02T10:10:00.000Z', decidedVia: 'pd_console', schemaVersion: '3' };
+      fs.writeFileSync(p, JSON.stringify(ledger));
+      expect(isHostAuthorized(ctx.ws, 'codex')).toBe(false);
+      expect(isHostAuthorized(ctx.ws, 'workbuddy')).toBe(true);
+      expect(isHostAuthorized(ctx.ws, 'openclaw')).toBe(true);
+      return ex;
+    };
+
+    const savedCountBefore = Object.keys(dirDigestMap(isoSaved)).length;
+    const out = await runLiveScan(
+      { workspace: ctx.ws, host: 'openclaw', checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true },
+      { ...deps, runExtraction: mutateOtherHosts },
+    );
+    expect(out.provenance.generation).toBe(baseline.provenance.generation);
+    expect(out.provenance.consentVerifiedLive).toBe(true);
+    expect(out.report.authorization.generation).toBe(baseline.provenance.generation);
+    expect(fs.existsSync(path.join(isoSaved, out.report.persistence.name))).toBe(true);
+    expect(fs.existsSync(path.join(isoSaved, `${out.report.reportId}.sha256`))).toBe(true);
+    expect(Object.keys(dirDigestMap(isoSaved)).length).toBe(savedCountBefore + 2);
+  }, 60000);
+
+  it('install/runtime version upgrade mid-extraction does NOT change authorization generation; pre-upgrade session stays live', async () => {
+    const ctx = trackWs(setupWorkspace({ host: HOST }));
+    seedPolicyRows(ctx.statePath, Date.now() - 30 * 60000, 20, true);
+    const session = await createMaintenanceSession({ workspace: ctx.ws, host: HOST, manifest: ctx.manifest });
+    const gen1 = session.generation;
+
+    const upgradeDuringExtract = (args) => {
+      const ex = runLiveExtraction(args);
+      expect(ex.ok).toBe(true);
+      // Installer upgrades active release + installedVersion while scan is running;
+      // consent ledger is not modified.
+      fs.writeFileSync(path.join(ctx.ws, '.state', 'active-release-sim.json'), JSON.stringify({ generation: 'release-gen-999', installedVersion: '2.15.0' }));
+      session.assertLive();
+      return { ...ex, versions: { ...ex.versions, installedVersion: '2.15.0' } };
+    };
+
+    const out = await runLiveScan(
+      { workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true },
+      { ...deps, runExtraction: upgradeDuringExtract },
+    );
+    expect(out.provenance.generation).toBe(gen1);
+    expect(out.report.authorization.generation).toBe(gen1);
+    expect(out.report.versions.installedVersion?.value).toBe('2.15.0');
+    session.assertLive();
+    const p = session.makeProjection({
+      from: new Date(Date.now() - 3600000).toISOString(), until: new Date(Date.now() - 60000).toISOString(), rowsByCheck: {},
+    });
+    expect(p.generation).toBe(gen1);
+  }, 60000);
+
+  it('same authorization generation (including key-order/whitespace canonicalization) still passes scan and session reuse', async () => {
+    const ctx = trackWs(setupWorkspace({ host: HOST }));
+    seedPolicyRows(ctx.statePath, Date.now() - 30 * 60000, 20, true);
+    const session = await createMaintenanceSession({ workspace: ctx.ws, host: HOST, manifest: ctx.manifest });
+    const gen1 = session.generation;
+
+    const reformatSameConsent = (args) => {
+      const ex = runLiveExtraction(args);
+      expect(ex.ok).toBe(true);
+      const p = path.join(ctx.ws, '.state', 'conversation-ingestion-consent.json');
+      const ledger = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const r = ledger.hosts[HOST];
+      const reordered = { schemaVersion: r.schemaVersion, decidedVia: r.decidedVia, decidedAt: r.decidedAt, disclosureVersion: r.disclosureVersion, decision: r.decision };
+      fs.writeFileSync(p, JSON.stringify({ hosts: { [HOST]: reordered }, schemaVersion: '3' }, null, 2));
+      expect(isHostAuthorized(ctx.ws)).toBe(true);
+      session.assertLive();
+      return ex;
+    };
+
+    const out = await runLiveScan(
+      { workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true },
+      { ...deps, runExtraction: reformatSameConsent },
+    );
+    expect(out.provenance.generation).toBe(gen1);
+    expect(out.provenance.consentVerifiedLive).toBe(true);
+    expect(out.exitCode).toBeLessThan(4); // real scan completed (exit 0 or coverage partial 2, never auth failure)
+    expect(fs.existsSync(path.join(isoSaved, `${out.report.reportId}.sha256`))).toBe(true);
+    session.assertLive();
   }, 60000);
 });
 

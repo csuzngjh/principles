@@ -284,10 +284,10 @@ node scripts/dev/pd-observatory.mjs live-compare --before <before.json> --after 
 - `docs/specs/PD-OBSERVATORY-M5-REAL-RUN-REPORT.md`（本报告）。
 - `docs/process/PD-OBSERVATORY-AGENT-HANDBOOK.md`（§13 日常维护入口）。
 
-### 10.2 测试与门禁实测结果（QC 第五轮整改后最新实测）
+### 10.2 测试与门禁实测结果（QC 第六轮整改后最新实测）
 
-- 仓库标准脚本命令（cwd 在 `scripts/`）：`npm run test:scripts:core -- pd-observatory` → **8 个文件 121/121 通过**；**连续第二次运行仍 121/121 通过**（无状态累积、无目录污染）。首次（整改前）本命令实测为 100/102（live 测试 2 项失败），整改后通过。
-- 根目录直接 vitest（8 个测试文件，共 121 用例）：**默认并行 121/121 通过**；**`--no-file-parallelism` 串行 121/121 通过**。测试中包含对正式 `artifacts/pd-observatory` 与 `.tmp/observatory` 全目录文件名+SHA-256 快照前后相等的硬断言（证明测试零写入、零轮转）。
+- 仓库标准脚本命令（cwd 在 `scripts/`）：`npm run test:scripts:core -- pd-observatory` → **8 个文件 126/126 通过**；**连续第二次运行仍 126/126 通过**（无状态累积、无目录污染）。首次（整改前）本命令实测为 100/102（live 测试 2 项失败），整改后通过。
+- 根目录直接 vitest（8 个测试文件，共 126 用例）：**默认并行 126/126 通过**；**`--no-file-parallelism` 串行 126/126 通过**。测试中包含对正式 `artifacts/pd-observatory` 与 `.tmp/observatory` 全目录文件名+SHA-256 快照前后相等的硬断言（证明测试零写入、零轮转）。
 - orphan 生产回归 `packages/host-runtime/tests/post-orphan-diagnostic-idempotence.test.ts`（增至 **4 用例**，新增 `recordVerifiedToolOutcomes` `skipped_final` 见证与晚到 Pre 生产路径补链）：在**独立子进程**中临时移除 `dist` 去重守卫后 **4/4 失败（exit 1）**，且 `executeOrphanReplayContract` `pass=false`、`extraDiagnosticsFromReplay=5`（1→6）；恢复守卫后 **4/4 通过（exit 0）**，契约 `pass=true`、`extraDiagnosticsFromReplay=0`（1→1）。测试间仅用全新子进程验证，避免 Node ESM 模块缓存导致假绿（本轮实测踩过并已用独立子进程修正方法学）。
 - 下游既有回归：`host-runtime` 5 文件（含 orphan 4 用例）**103/103**，`principles-core` 3 文件 **70/70**（其余 169 项下游测试全部保持绿）。
 - 既有 M5 离线模拟 `node scripts/dev/observatory-m5-offline.mjs`：**`ok=true`**；真实摄取 E2E `observatory-e2e-fault.mjs`：**exit 0**。
@@ -411,6 +411,24 @@ git diff --check
   4. **缺库判定双兼容**：reader 返回给引擎的 `checkComplete` 保持我方按检查粒度精细判定（只依赖现存库的检查不受株连）；同时满足 Codex 测试对 `runLiveExtraction` 原始 `complete` 的期望（双库任一缺失时原始 `complete=false`，且 notes 含精确的 `'state_db_missing'`/`'trajectory_db_missing'`）。
   5. **测试隔离不容倒退**：Codex 在其 `live.test.mjs` 里新加的 2 个测试仍调用默认 `cli`（会写正式目录），整合时已全部移植进我方完全隔离的 `isoCli`/`deps` 框架；此外 `runLiveExtraction` 在未显式传 `parentDir` 时默认使用 `os.tmpdir()`（生产 `runLiveScan` 显式传入受管 `dirs.inputRoot`，行为不变），**任何测试直接调用 `runLiveExtraction` 也不会在仓库 `.tmp/observatory` 建临时目录**。
 - **整合后实测全绿**：`npm run test:scripts:core -- pd-observatory` **121/121**（连续两次），根目录直接 vitest 默认并行 **121/121**、串行 **121/121**；M5 离线模拟 `ok=true`（exit 0）；真实摄取 E2E exit 0（`ok: true`）；orphan 包测试 4/4 保持通过。
+
+## 12. QC 第六轮整改详录（评审提交 `0e48a75ca`，唯一 P1：巡检中途授权代次漂移）
+
+- **问题与根因**：`createMaintenanceSession` 只在创建时计算一次 `generation`，`liveStatus()`（被 `assertLive` 调用）后续仅核对当前是否 `authorized`、暂停标记与租约过期，不重算当前 consent 记录的代次。质控在真实 `runLiveExtraction` 返回前撤回第一代授权并重新授予第二代授权，`readSourceMaterialAuthorization` 恢复 `authorized`，旧会话遂用旧 `generation` 生成并 `--save` 保存报告（`auth changed=true / old authorization used=true / saved=true / consentVerifiedLive=true`）。此外，`runLiveScan` 原先只在 `main()` 返回后做保存后 `assertLive`，若代次变化发生在 `main()` 内部 `--save` 期间，旧代次报告会先落盘再报错。
+- **最小修复（未新增账本、服务、框架或 Owner 审批，未重新耦合安装代次）**：
+  1. `scripts/dev/observatory-live.mjs`：把初始 `generation` 计算前移到 `liveStatus` 定义之前；在 `liveStatus()` 中（确认当前 `authorized`、未暂停、租约未过期后）重新读取同一 `.state/conversation-ingestion-consent.json`，复用既有 `computeGeneration(currentRaw, host, purpose, workspaceRef)` 计算当前代次并与会话初始 `generation` 严格相等比对；不一致（或授权文件读取失败）返回 `code: 'authorization_changed'`，由既有 `assertLive` 抛出 `Error('authorization_changed')`（属 `KNOWN_REASONS`）。`makeProjection`、扫描各阶段、compare、orphan 验证共用该 `assertLive` 自动获得该保护。
+  2. `scripts/dev/observatory-live.mjs` + `scripts/dev/pd-observatory.mjs`：`runLiveScan` 调用 `main(argv, projection, session.assertLive)` 传入第 3 个可选回调 `beforeSave`；`main` 仅在 `if (v.save)` 分支最开头（`retentionAndPublish` 轮换与写报告/`.sha256` 之前）调用 `typeof beforeSave === 'function' ? beforeSave() : undefined`。裸 CLI 与所有既有双参调用方行为完全不变，`projection` 结构与 JSON Schema 未动。
+- **正式入口回归（`scripts/__tests__/pd-observatory-live.test.mjs` 新增 describe `QC round 6 P1`，5 个用例覆盖要求 6 点）**：
+  1. 授权中途撤回后重新授予 → 旧会话拒绝：用正式 `runLiveScan({save:true})` + 真实 `runLiveExtraction`，在包装 `runExtraction` 内断言提取 `ex.ok===true` 后撤回（断言 `isHostAuthorized===false`）再以新 `decidedAt`/`disclosureVersion` 重授（断言 `readSourceMaterialAuthorization` 返回 `{status:'authorized'}`，正向证明并非“未授权被拦”而是代次变化被拦），断言 `rejects.toThrow('authorization_changed')`、旧会话 `assertLive()`/`makeProjection()` 同样拒绝；同时核对 `isoSaved` 与 `isoTmp` 全部文件名+SHA-256 映射前后完全相等（零新增报告/封存、零 scope 残留、零 `snap-*` 残留）。
+  2. 本宿主授权记录变化（仍为 `granted`）→ 旧会话拒绝：覆盖提取期改 `disclosureVersion`，以及 `deps.main` 包装层在提取后 `assertLive` 之后、`main()` 内部 `--save` 之前改 `decidedAt`/`evidenceRef` 两种时机，均拒绝且零新增文件。
+  3. 其他宿主授权变化不误伤：同工作区 `codex` 撤回 + 新增 `workbuddy` 授权槽位，本宿主 `openclaw` 巡检正常保存报告与 `.sha256`，`generation` 与基线一致。
+  4. 安装版本升级不改变授权 `generation`：提取期模拟安装 active release 代次变化与 `installedVersion` 升级，会话与报告 `generation` 保持原值且旧会话继续可用。
+  5. 同一授权代次正常巡检通过：含仅重排 JSON 键序/缩进（canonicalJson 规范化不敏感）与正常保存复用。
+  6. 拒绝时无新增错误报告或封存文件：上述全部拒绝用例均硬断言 `saved`/`inputRoot` 文件哈希映射逐字节相等。
+- **红→绿证据（最终定稿测试代码，独立子进程消除 ESM 缓存）**：单进程脚本备份当前修复源文件、临时换回 `HEAD`（`0e48a75ca`）的 `observatory-live.mjs` 与 `pd-observatory.mjs` 后启动全新子进程跑 `npm run test:scripts:core -- pd-observatory-live -t "QC round 6 P1"`，并在 `finally` 按字节恢复且复核 SHA-256 一致。修复前结果：**exit 1，2 failed / 8 passed**——失败的恰为“撤回后重授”与“本宿主记录变化”两负例（修复前直接 resolve 并保存了旧代次报告），3 个正例（其他宿主、版本升级、同代次规范化）在修复前后均通过（负控制精准命中缺陷、未误伤正例）。恢复修复后同命令 **5/5 pass（exit 0）**。
+- **全量复跑实测**：`npm run test:scripts:core -- pd-observatory` 连续两次 **126/126**；根目录直接 vitest 默认并行 **126/126**、`--no-file-parallelism` 串行 **126/126**；orphan 包测试 **4/4**；M5 离线模拟 `ok=true`（exit 0）、真实摄取 E2E `ok=true`（exit 0）；`eslint`（3 个改动 `.mjs`）0 错、`git diff --check` 通过。
+- **正式证据零变化核对**：测试与验证运行前后，`artifacts/pd-observatory`（60 个文件）与 `.tmp/observatory`（46 个文件）共 **106 个文件**文件名与 SHA-256 逐一比对 **100% 一致**。
+- **五态声明不变**：代码已实现、已接通、隔离环境验证通过；本次仅改观测/维护脚本（`scripts/dev`），不涉及运行时部署；orphan 生产修复仍未在已安装运行时加载，真实运行症状恢复未发生，Agent 行为改善未评估；本 PR 不自行合并。
 
 ## 一页摘要给 Owner
 

@@ -282,11 +282,12 @@ node scripts/dev/pd-observatory.mjs live-verify-orphan --workspace "C:\Users\Adm
 
 ### 13.2 受信维护执行环境的授权与代次边界（无账本、非自签）
 
-- 每次会话绑定与阶段重验（扫描前、快照后、保存后、compare 前各一次）：
+- 每次会话绑定与阶段重验（扫描前、快照后、`main --save` 写入前（`beforeSave`）、保存后、compare 前后各一次）：
   1. `realpath` 后路径必须在安装器 `~/.pd/install.json` `workspaces[]` 中（测试可经内部 `opts.manifest` 注入隔离清单，CLI 不开放 `--manifest` 参数）；
   2. 实时 `readSourceMaterialAuthorization`（无缓存）状态 `authorized` 且未撤回、`localObservationPause` 未暂停；
   3. `purpose='observatory_m5_maintenance'`、默认 30 分钟短租约未过期；
   4. **授权代次与运行时版本代次已解耦**：`generation = digest(canonicalJson(本宿主consent记录) + host + purpose + workspaceRef)`——**正常升级产品（`active.json` 安装代次、`installedVersion`、`loadedByHost.version` 改变）不影响 `generation`**，部署修复后的 before/after 可以正常比较；而撤权立即阻断，consent 记录内容变更、purpose 变更、跨工作区混比一律拒绝（`authorization_changed`）。其他宿主的 consent 项变更也不会误伤本宿主代次。
+  5. **每次 `assertLive` 实时重算授权代次**：复用 `computeGeneration` 重读当前 consent 文件计算本宿主代次，与会话创建时的 `generation` 比对；巡检中途“撤回后重新授予”或本宿主授权记录变更，即便当前状态已恢复 `authorized`，代次不符一律抛 `authorization_changed`——且在 `main --save` 执行 `retentionAndPublish` 轮换与写报告/封存前由 `beforeSave` 再校验一次，拒绝时不产生新报告或 `.sha256` 文件（也不触发旧报告淘汰）。
 - 目录一致性：`main` 引擎实例导出 `storageDirs()`（`inputRoot` 与 `saved`），`observatory-live.mjs` 从同一个被注入的 engine 模块读取这两个目录——测试与生产隔离由此硬保证，测试绝不写正式 `artifacts/pd-observatory` / `.tmp/observatory`。
 
 ### 13.3 实际加载证据来源（QC 五轮与 Codex 质控合并后的统一保守口径）

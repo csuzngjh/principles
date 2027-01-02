@@ -997,7 +997,7 @@ function loadProjection(scope, window, projection, selectedChecks) {
   };
 }
 
-export async function main(argv, projection) {
+export async function main(argv, projection, beforeSave) {
   const startedAt = Date.now();
   const nowMs = Date.now();
   const [op, ...rest] = argv;
@@ -1167,6 +1167,9 @@ export async function main(argv, projection) {
     );
   }
   if (v.save) {
+    // Trusted maintenance session liveness/generation gate BEFORE any retention
+    // eviction or report/seal write. Omitted by bare CLI and fixture callers.
+    if (typeof beforeSave === 'function') beforeSave();
     check(
       report.sourceKind === 'fixture' || (projection !== undefined && report.sourceKind === 'real'),
       'maintenance_authorization_required',
