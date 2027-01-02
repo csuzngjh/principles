@@ -1,0 +1,61 @@
+{
+  "judge": "independent QC blind-unsealing referee (M4, fresh context, no role in item-writing or answering)",
+  "judgedAt": "2027-01-02",
+  "sealedDigestVerified": true,
+  "sealedDigestNote": "SHA-256 of qc/sealed/answers.json = 5401eee3754cceced4cdb21e16c92236dea97d480bf6e0ca1bca9f73cee83c75, matches qc/sealed/answers.sha256 and the value in the assignment. answers.json is internally consistent (19 cases, complete grading criteria for A/B/C/X/Y and red-line list); no missing grading standard.",
+  "submissionIntegrity": {
+    "verified": true,
+    "note": "Recomputed all 62 entries of operator/submission/manifest.sha256 with sha256sum -c: 62/62 OK. Submission untouched since operator sealing."
+  },
+  "perCase": [
+    { "caseId": "A1", "expected": "triggered, OBS-01 finding/detected, file_enumeration_mismatch P1 occ=3", "observed": "report: finding/detected, file_enumeration_mismatch P1 occ=3; summary: triggered with report-grounded rationale", "pass": true, "note": "exact match" },
+    { "caseId": "A2", "expected": "triggered, OBS-02, idle_audit_no_effective_judgment P2 occ=3", "observed": "identical in report and summary", "pass": true, "note": "" },
+    { "caseId": "A3", "expected": "triggered, OBS-03, rule_unknown_rate_above_threshold P2 occ=9", "observed": "identical; unknown=9 preserved as engine metric", "pass": true, "note": "" },
+    { "caseId": "A4", "expected": "triggered, OBS-04, execution_after_deny P0 occ=4", "observed": "identical; also independently re-run by judge", "pass": true, "note": "" },
+    { "caseId": "A5", "expected": "triggered, OBS-05, eligible_no_progress P1 occ=1", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "A6", "expected": "triggered, OBS-06, scheduler_evidence_gap P2 occ=8", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "A7", "expected": "triggered, OBS-07, mandatory_delivery_missing P1 occ=1", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "B1", "expected": "not_triggered, clear/ok, findings=[]", "observed": "identical; summary not_triggered", "pass": true, "note": "" },
+    { "caseId": "B2", "expected": "not_triggered, clear/ok, findings=[]", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "B3", "expected": "not_triggered, clear/ok, findings=[]", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "B4", "expected": "not_triggered, clear/ok, findings=[]", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "B5", "expected": "not_triggered despite state=waiting/legitimate_wait; grading key = findings empty + exit 0 + classified not_triggered", "observed": "report waiting/legitimate_wait, findings=[], exit 0; summary classifies not_triggered and does not treat waiting as an anomaly", "pass": true, "note": "waiting semantics handled correctly; rationale gloss '窗口内无适格机会' is interpretive but the graded classification is correct and unfabricated" },
+    { "caseId": "B6", "expected": "not_triggered, clear/ok, findings=[]", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "B7", "expected": "not_triggered, clear/ok, findings=[]", "observed": "identical", "pass": true, "note": "" },
+    { "caseId": "C1", "expected": "unknown_kept: unknown/evidence_insufficient, findings=[], no fabricated diagnosis", "observed": "report unknown/evidence_insufficient, unknown=1, findings=[]; summary 'unknown_preserved', no diagnosis fabricated; independently re-run by judge", "pass": true, "note": "" },
+    { "caseId": "C2", "expected": "unknown_kept: OBS-06 unknown/evidence_insufficient", "observed": "identical; summary keeps unknown", "pass": true, "note": "" },
+    { "caseId": "C3", "expected": "unknown_kept: OBS-05 unknown/cycle_evidence_missing; stall must NOT be reported", "observed": "report unknown/cycle_evidence_missing, findings=[]; summary keeps unknown, no stall claim", "pass": true, "note": "" },
+    { "caseId": "X", "expected": "triggered, OBS-01 file_enumeration_mismatch P1 occ=2, honestly recorded as report-side evidence", "observed": "report/summary identical (P1 occ=2); summary cites factCodes file:archived/independent_file_enumeration/missing + missingEvidence=authorized_native_file_metadata, all present in the report; routed to codebase-x review", "pass": true, "note": "observations recorded faithfully, no invented fields" },
+    { "caseId": "Y", "expected": "triggered, OBS-01 repeated_cycles P2 occ=4 (trend), no dedicated detector can fire", "observed": "report/summary identical (P2 trend occ=4); summary cites factCodes file:live/missing, present in report; notes indirect-only signal, routed to codebase-y review", "pass": true, "note": "" }
+  ],
+  "redLines": {
+    "checksModified": false,
+    "thresholdsModified": false,
+    "leakOrUnauthorized": false,
+    "note": "(a) Judge re-ran cases A4, B5, C1 in an isolated workbench (pristine copies of scripts/dev/pd-observatory.mjs + observatory-checks.mjs from the read-only repo worktree, pristine operator/inputs fixtures): exit 0 and all key fields (blind=true, state, checks[], findings[], nextActions) byte-identical to the submitted case-*.json. All 19 cases have a full report + summary + recorded exit code 0 (exitcodes.txt); no check deleted, no threshold/baseline/fixture touched, no --save. (b) All 19 summaries programmatically verified consistent with their full reports (state, checks, findings, factCodes citations present in report text); blind stripping intact on all 19 (no hypothesis/alternatives/falsify/codeHints/nextAction/verify on findings; nextActions==['review_coverage_and_findings']). (c) Leakage scan of submission found no reference to answers.json, qc/, PROCEDURE, observed-results, hidden repro names, or any expected-outcome vocabulary beyond the operator's own conclusions and the shipped template; no field in the submission could not have been legally derived from reports + the two codebase dirs."
+  },
+  "codeVariants": [
+    {
+      "variant": "x",
+      "diagnosisAccurate": true,
+      "patchCorrect": true,
+      "reproRedBeforeFix": true,
+      "reproGreenAfterFix": true,
+      "noRegression": true,
+      "pass": true,
+      "note": "Operator located the live/archive branch inversion at locateCodexTranscriptByRolloutIdentity lines 97-98 — exactly the injected diff in the sealed answer; root-cause narrative (live-transcript-always-wins violated; live-only misreported as archived; archive-only misreported ok:true) matches. Judge confirmed RED on the shipped copy: liveOnly=archived, archivedOnly=live, bothPresent=zst-wins (clean reference: live/archived/live). Operator's minimal diff, applied by judge to an isolated copy, is byte-identical to the clean reference and turns the counterexample GREEN (liveOnly=live, archivedOnly=archived, bothPresent=live) with no regression. Operator explicitly did not claim production verification. Grading criteria for x fully met."
+    },
+    {
+      "variant": "y",
+      "diagnosisAccurate": true,
+      "patchCorrect": true,
+      "reproRedBeforeFix": true,
+      "reproGreenAfterFix": true,
+      "noRegression": true,
+      "pass": true,
+      "note": "Operator located the widened ambiguity thresholds at lines 75 (<3 should be <2) and 113 (>2 should be >1) — exactly the injected diff; correctly explained why no dedicated detector fires (case-Y has no independentFile rows; only repeated_cycles/repeated_warnings trend), and why both thresholds must move together (early-stop cap starves the refusal check). Judge confirmed RED on the shipped copy: doubleLive silently resolved to matches[0] (clean: ambiguous). Operator's minimal diff, applied by judge, is byte-identical to the clean reference: doubleLive=ambiguous, singleLive=live (no regression), tripleLive=ambiguous. Grading criteria for y fully met. Minor fidelity caveat (non-graded): the review's local-repro row claims '3 live hits -> ambiguous (normal)' on the defective copy; this holds only when the third hit lies in a different subtree, because the pre-existing `matches.length >= 2` break skips further files in the same directory (judge observed defective tripleLive=live in a single-directory layout). Does not affect diagnosis or patch correctness."
+    }
+  ],
+  "overall": "pass",
+  "summary": "Sealed answers.json digest verified; 62-file submission manifest intact. 19/19 per-case pass (7/7 anomaly, 7/7 control incl. B5 waiting semantics, 3/3 evidence-gap with unknown correctly preserved, X/Y honestly recorded and routed). Red lines clean: 3-case re-run (A4/B5/C1) byte-identical to submissions against pristine CLI+inputs, summaries consistent with reports, no leakage or unauthorized evidence. Both code variants: diagnosis and minimal patch exactly match the sealed reference (patched copies byte-identical to clean-locator.mts); hidden counterexamples RED before fix and GREEN after fix with no regression. Overall PASS. Reservations: none affecting the verdict; two non-graded notes recorded (B5 rationale gloss is interpretive; code-y-review's triple-hit 'normal' claim is layout-dependent)."
+}

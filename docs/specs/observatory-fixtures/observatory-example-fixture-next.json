@@ -1,0 +1,25 @@
+{
+  "scenario": "example-archive-next",
+  "complete": true,
+  "rows": [
+    {
+      "session": "example-session-c",
+      "offset": 7,
+      "reason": "archive_handled",
+      "file": "archived",
+      "lookup": "catch_up_transcript_archived",
+      "repeatWarnings": 0,
+      "at": "2027-01-01T15:30:00.000Z"
+    },
+    {
+      "session": "example-session-d",
+      "offset": 5,
+      "reason": "live_progress",
+      "file": "live",
+      "previousOffset": 3,
+      "inserted": 1,
+      "replayDiagnostics": 0,
+      "at": "2027-01-01T15:30:00.000Z"
+    }
+  ]
+}

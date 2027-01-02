@@ -1,0 +1,11 @@
+{
+  "schema": "pd.observatory.scope.v1",
+  "workspace": "fixture",
+  "hosts": [
+    "codex"
+  ],
+  "sources": [
+    "fixture"
+  ],
+  "fixture": "observatory-example-fixture.json"
+}

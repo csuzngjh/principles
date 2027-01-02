@@ -1,0 +1,21 @@
+{
+  "schema": "pd.observatory.plan.v1",
+  "planRef": "example-plan",
+  "beforeRef": "edc77fbb-71ed-486d-902b-9956a4f63a4f",
+  "beforeDigest": "b3ef15e8b4b125bcc25293c1b23a612d1301adc99898ca67371f08d56db53178",
+  "checkId": "OBS-01",
+  "revision": 1,
+  "scopeRef": "wd901dc0700c4fc07",
+  "targetRef": "possible_archive_misclassification",
+  "changeAxis": "loadedVersion",
+  "opportunity": "archive_recovery",
+  "success": "archive_recognized_and_progress",
+  "minNew": 1,
+  "guardrails": [
+    "coverage_not_lower",
+    "control_preserved",
+    "no_replay"
+  ],
+  "requiredEvidence": [],
+  "windowHours": 24
+}

@@ -1,0 +1,915 @@
+#!/usr/bin/env node
+// PD Observatory — the single lightweight development entry point.
+// Reads only caller-provided synthetic fixtures or an in-memory redacted
+// projection supplied by a trusted maintenance caller. Never opens a real
+// workspace database, never writes product state, never makes network calls.
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { parseArgs } from 'node:util';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import {
+  analyze,
+  compare,
+  computeDiff,
+  digest,
+  requireFact as check,
+  validateWindow,
+  normalizeReport,
+  CHECK_IDS,
+  HOSTS,
+  SOURCES,
+  LIMITS,
+  OBSERVER_VERSION,
+  THRESHOLDS_VERSION,
+} from './observatory-checks.mjs';
+
+const root = fs.realpathSync.native(fileURLToPath(new URL('../../', import.meta.url)));
+const home = path.join(os.homedir(), '.pd');
+const inputRoot = path.join(root, '.tmp', 'observatory');
+const saved = path.join(root, 'artifacts', 'pd-observatory');
+const mb = 1024 * 1024;
+const NAME = /^[a-zA-Z0-9_-]{1,90}\.json$/;
+
+function safe(p) {
+  check(typeof p === 'string' && path.resolve(p) === fs.realpathSync.native(p), 'unsafe_path');
+  const st = fs.lstatSync(p);
+  check(!st.isSymbolicLink() && (st.isDirectory() || (st.isFile() && st.nlink === 1)), 'unsafe_path');
+  return st;
+}
+function read(p, max = mb) {
+  const st = safe(p);
+  check(st.isFile() && st.size <= max, st.isFile() ? 'read_limit' : 'unsafe_path');
+  const data = fs.readFileSync(p);
+  check(data.length <= max && data.length === st.size, 'source_changed');
+  return data.toString('utf8').replace(/^\uFEFF/, '');
+}
+function parseJson(p, max = mb, reason = 'invalid_evidence') {
+  try {
+    return JSON.parse(read(p, max));
+  } catch (err) {
+    if (err && err.message && ['unsafe_path', 'read_limit', 'source_changed'].includes(err.message)) throw err;
+    throw new Error(reason);
+  }
+}
+function named(dir, name, reason = 'invalid_name') {
+  check(typeof name === 'string' && NAME.test(name), reason);
+  return parseJson(path.join(dir, name), mb, 'invalid_evidence');
+}
+function namedSource(name) {
+  check(typeof name === 'string' && NAME.test(name), 'invalid_name');
+  return parseJson(path.join(inputRoot, name), LIMITS.maxSourceBytes, 'invalid_evidence');
+}
+function safeDir(dir, create = false) {
+  if (!fs.existsSync(dir)) {
+    if (!create) check(false, 'unsafe_path');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const real = path.resolve(dir) === fs.realpathSync.native(dir);
+  check(real, 'unsafe_path');
+  const st = fs.lstatSync(dir);
+  check(!st.isSymbolicLink() && st.isDirectory(), 'unsafe_path');
+  return st;
+}
+
+// ── Independent file enumeration for Codex rollout identities ────────────────
+// No transcript contents, no symlink traversal. The product locator is
+// challenged by this independent count; a single locator answer cannot prove
+// it was unique.
+export function auditFiles(base, session) {
+  try {
+    const todo = [path.join(base, 'sessions')];
+    let active = 0;
+    let archived = 0;
+    let visited = 0;
+    while (todo.length) {
+      const dir = todo.pop();
+      const st = fs.lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) return 'unknown';
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (++visited > 5000) return 'unknown';
+        if (e.isSymbolicLink()) continue;
+        if (e.isDirectory()) todo.push(path.join(dir, e.name));
+        else if (e.isFile() && e.name.startsWith('rollout-')) {
+          const name = e.name.toLowerCase();
+          if (name.endsWith('-' + session + '.jsonl')) active++;
+          if (name.endsWith('-' + session + '.jsonl.zst')) archived++;
+        }
+      }
+    }
+    if (active > 1 || (!active && archived > 1)) return 'ambiguous';
+    return active ? 'live' : archived ? 'archived' : 'absent';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function stringList(v) {
+  return typeof v === 'string' && v.length ? v.split(',').map((s) => s.trim()).filter(Boolean) : [];
+}
+
+const KNOWN_REASONS = new Set([
+  'maintenance_authorization_required',
+  'authorization_changed',
+  'consent_denied',
+  'invalid_scope',
+  'invalid_options',
+  'invalid_evidence',
+  'invalid_plan',
+  'invalid_report',
+  'overlapping_windows',
+  'binding_unverified',
+  'unsafe_path',
+  'unsafe_output',
+  'retention_limit',
+  'unsupported_source',
+  'unsupported_check',
+  'invalid_window',
+  'read_limit',
+  'output_limit',
+  'fixture_only',
+  'invalid_name',
+  'source_changed',
+  'cleanup_failed',
+]);
+const INTERNAL_REASONS = new Set(['cleanup_failed', 'output_limit']);
+
+const DEFAULT_CHECKS = (host) => (host === 'codex' ? [...CHECK_IDS] : CHECK_IDS.filter((c) => c !== 'OBS-01'));
+const HOST_DEFAULT_CHECK = (host) => (host === 'codex' ? 'OBS-01' : 'OBS-04');
+
+function validateScope(raw) {
+  check(
+    raw && raw.schema === 'pd.observatory.scope.v1' && Array.isArray(raw.hosts) && raw.hosts.length > 0,
+    'invalid_scope',
+  );
+  const allowedKeys = ['schema', 'workspace', 'hosts', 'sources', 'fixture', 'inputs'];
+  check(Object.keys(raw).every((k) => allowedKeys.includes(k)), 'invalid_scope');
+  check(typeof raw.workspace === 'string' && raw.workspace.length > 0 && raw.workspace.length <= 1024, 'invalid_scope');
+  check(!/[\u0000-\u001f]/.test(raw.workspace), 'invalid_scope');
+  check(
+    raw.hosts.every((h) => HOSTS.includes(h)) && new Set(raw.hosts).size === raw.hosts.length,
+    'invalid_scope',
+  );
+  check(Array.isArray(raw.sources) && raw.sources.length > 0 && new Set(raw.sources).size === raw.sources.length, 'invalid_scope');
+  check(raw.sources.every((s) => SOURCES.includes(s) || s === 'fixture' || s === 'projection'), 'invalid_scope');
+  if (raw.inputs !== undefined) {
+    check(Array.isArray(raw.inputs) && raw.inputs.length <= 64, 'invalid_scope');
+    for (const i of raw.inputs) {
+      check(i && typeof i === 'object' && !Array.isArray(i), 'invalid_scope');
+      check(Object.keys(i).every((k) => ['source', 'host', 'ref'].includes(k)), 'invalid_scope');
+      check(SOURCES.includes(i.source) && HOSTS.includes(i.host) && NAME.test(i.ref), 'invalid_scope');
+    }
+  }
+  return raw;
+}
+
+function versionsOf(sourceKind, supplied) {
+  const base = {
+    repoSha: { value: null, basis: sourceKind === 'fixture' ? 'unavailable_in_fixture' : 'projection_unknown' },
+    installedVersion: { value: null, basis: sourceKind === 'fixture' ? 'unavailable_in_fixture' : 'projection_unknown' },
+    installedSourceSha: { value: null, basis: sourceKind === 'fixture' ? 'unavailable_in_fixture' : 'projection_unknown' },
+    loadedByHost: [],
+    bindingEpoch: { value: null, basis: sourceKind === 'fixture' ? 'unavailable_in_fixture' : 'projection_unknown' },
+    configRef: { value: null, basis: sourceKind === 'fixture' ? 'unavailable_in_fixture' : 'projection_unknown' },
+    ruleSetVersion: { value: null, basis: sourceKind === 'fixture' ? 'unavailable_in_fixture' : 'projection_unknown' },
+  };
+  if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) return base;
+  const basis = sourceKind === 'fixture' ? 'fixture_supplied' : 'trusted_caller_projection';
+  for (const key of ['repoSha', 'installedVersion', 'installedSourceSha', 'bindingEpoch', 'configRef', 'ruleSetVersion']) {
+    if (typeof supplied[key] === 'string' && /^[\w.:@+-]{1,120}$/.test(supplied[key])) {
+      base[key] = { value: supplied[key], basis };
+    }
+  }
+  if (Array.isArray(supplied.loadedByHost)) {
+    base.loadedByHost = supplied.loadedByHost
+      .filter(
+        (e) =>
+          e &&
+          typeof e === 'object' &&
+          HOSTS.includes(e.host) &&
+          typeof e.version === 'string' &&
+          /^[\w.:@+-]{1,120}$/.test(e.version) &&
+          typeof e.loadedAt === 'string' &&
+          Number.isFinite(Date.parse(e.loadedAt)),
+      )
+      .slice(0, 8)
+      .map((e) => ({
+        host: e.host,
+        version: e.version,
+        loadedAt: new Date(e.loadedAt).toISOString(),
+        trust: ['native', 'inventory'].includes(e.trust) ? e.trust : 'inventory',
+        ...(typeof e.evidenceRef === 'string' && /^[\w.:@+-]{1,120}$/.test(e.evidenceRef) ? { evidenceRef: e.evidenceRef } : {}),
+      }));
+  }
+  return base;
+}
+
+function windowOf(v, now) {
+  check(Boolean(v.from) === Boolean(v.until) && !(v.from && v.window), 'invalid_window');
+  const hours = /^([1-9]\d{0,2})h$/.exec(v.window ?? '24h');
+  check(hours, 'invalid_window');
+  const b = v.until ? Date.parse(v.until) : now;
+  const a = v.from ? Date.parse(v.from) : b - Number(hours[1]) * 3600000;
+  check(
+    Number.isFinite(a) &&
+      Number.isFinite(b) &&
+      b <= now &&
+      b > a &&
+      b - a <= LIMITS.maxWindowHours * 3600000 &&
+      (!v.from || [v.from, v.until].every((s) => typeof s === 'string' && s.endsWith('Z'))),
+    'invalid_window',
+  );
+  return { from: new Date(a).toISOString(), until: new Date(b).toISOString() };
+}
+
+function atomicPublish(dir, name, body) {
+  check(NAME.test(name), 'invalid_name');
+  const tmp = path.join(dir, `${name.slice(0, -5)}.${randomUUID()}.part`);
+  fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
+  try {
+    fs.linkSync(tmp, path.join(dir, name));
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* surfaced by caller through directory verification */
+    }
+  }
+}
+
+// ── Retention with protected frozen baselines and pending plans ──────────────
+// Frozen reports referenced by any plan in the managed input directory, plus
+// baselines referenced by this invocation, are never evicted. Unprotected old
+// reports roll off by budget; when only protected reports remain and limits
+// are still exceeded, saving is refused and the caller is told to clean up.
+function protectedReportIds(priors = []) {
+  const ids = new Set(priors.map((p) => p.reportId));
+  let names = [];
+  try {
+    names = fs.readdirSync(inputRoot).filter((n) => n.endsWith('.json'));
+  } catch {
+    names = [];
+  }
+  for (const n of names) {
+    if (!NAME.test(n)) continue;
+    try {
+      const p = JSON.parse(read(path.join(inputRoot, n), mb));
+      if (p && p.schema === 'pd.observatory.plan.v1') {
+        if (typeof p.beforeRef === 'string') ids.add(p.beforeRef);
+      }
+      if (p && p.schema === 'pd.observatory.report.v1' && typeof p.reportId === 'string' && p.frozen === true) {
+        ids.add(p.reportId);
+      }
+    } catch {
+      // A record that is not a readable plan/report cannot freeze evidence.
+    }
+  }
+  return ids;
+}
+
+function retentionAndPublish(report, protectedIds, nowMs) {
+  for (const dir of [path.dirname(saved), saved]) safeDir(dir, true);
+  check(
+    ![home].some((w) => {
+      const rel = path.relative(w, saved);
+      return !path.isAbsolute(rel) && rel !== '' && rel.split(path.sep)[0] !== '..';
+    }),
+    'unsafe_output',
+  );
+  const maxAgeMs = LIMITS.maxSavedAgeDays * 86400000;
+  let names = fs
+    .readdirSync(saved)
+    .filter((n) => n.endsWith('.json'))
+    .map((n) => {
+      const st = safe(path.join(saved, n));
+      return { name: n, mtimeMs: st.mtimeMs, id: n.slice(0, -5) };
+    })
+    .sort((a, b) => a.mtimeMs - b.mtimeMs);
+  const evicted = [];
+  const overLimit = () => names.length >= LIMITS.maxSavedReports || names.slice().sort((a, b) => a.mtimeMs - b.mtimeMs).some((n) => nowMs - n.mtimeMs > maxAgeMs);
+  while (overLimit()) {
+    const idx = names.findIndex((n) => !protectedIds.has(n.id));
+    if (idx === -1) {
+      const err = new Error('retention_limit');
+      err.nextAction = 'request_authorized_cleanup_of_unfrozen_reports';
+      throw err;
+    }
+    const victim = names[idx];
+    check(NAME.test(victim.name), 'unsafe_path');
+    fs.unlinkSync(path.join(saved, victim.name));
+    evicted.push(victim.name);
+    names = names.filter((n) => n !== victim);
+    if (evicted.length > 200) throw new Error('retention_limit');
+  }
+  const body0 = JSON.stringify(report);
+  check(Buffer.byteLength(body0) <= LIMITS.maxReportBytes, 'output_limit');
+  const persistence = {
+    saved: true,
+    name: `${report.reportId}.json`,
+    evicted,
+    protected: [...protectedIds].length,
+  };
+  report.persistence = persistence;
+  const body = JSON.stringify(report);
+  check(Buffer.byteLength(body) <= LIMITS.maxReportBytes, 'output_limit');
+  atomicPublish(saved, `${report.reportId}.json`, body);
+  return persistence;
+}
+
+function shrinkReport(report) {
+  const size = (r) => Buffer.byteLength(JSON.stringify(r));
+  if (size(report) <= LIMITS.maxReportBytes) return report;
+  const clone = JSON.parse(JSON.stringify(report));
+  clone.limits = clone.limits ?? {};
+  // 1) representative details first: trim case timelines to one entry
+  for (const c of clone.cases ?? []) {
+    if (Array.isArray(c.timeline) && c.timeline.length > 1) c.timeline = c.timeline.slice(0, 1);
+  }
+  // 2) heavy per-finding metric breakdowns stay but long sample lists are capped
+  if (size(clone) <= LIMITS.maxReportBytes) {
+    clone.limits.shrunk = 'case_timelines_trimmed';
+    return clone;
+  }
+  const cap = 2000;
+  if (Array.isArray(clone.samples) && clone.samples.length > cap) {
+    clone.limits.samplesTruncated = clone.samples.length - cap;
+    clone.samples = clone.samples.slice(0, cap);
+    for (const c of clone.checks ?? []) c.truncated = true;
+    clone.limits.truncated = true;
+  }
+  if (size(clone) <= LIMITS.maxReportBytes) return clone;
+  // 3) drop samples entirely but keep summary + missing evidence
+  if (Array.isArray(clone.samples)) {
+    clone.limits.samplesTruncated = Math.max(clone.limits.samplesTruncated ?? 0, clone.samples.length);
+    clone.samples = [];
+    for (const c of clone.checks ?? []) c.truncated = true;
+    clone.limits.truncated = true;
+  }
+  if (size(clone) <= LIMITS.maxReportBytes) return clone;
+  throw new Error('output_limit');
+}
+
+function coverageEntries(sourceKind, hosts, checks, window, rowsByHost, rawBytes, complete) {
+  const entries = [];
+  for (const host of hosts) {
+    entries.push({
+      ref: `c-${host}`,
+      source: sourceKind === 'fixture' ? 'fixture' : 'projection',
+      host,
+      status: sourceKind === 'fixture' ? (complete ? 'complete' : 'partial') : 'partial',
+      from: window.from,
+      to: window.until,
+      readBytes: rawBytes,
+      rows: rowsByHost[host] ?? 0,
+      knownTotal: rowsByHost[host] ?? 0,
+      truncated: sourceKind === 'fixture' ? (complete ? 0 : null) : null,
+      reason: sourceKind === 'fixture' ? 'synthetic_input' : 'independent_evidence_unverified',
+      checkRefs: checks.filter((c) => c.host === host || hosts.length === 1).map((c) => c.checkId),
+    });
+  }
+  return entries;
+}
+
+function summarize(report) {
+  const findings = report.findings ?? [];
+  const ordered = findings.slice().sort((a, b) => {
+    const pr = { P0: 0, P1: 1, P2: 2, P3: 3 };
+    const pa = pr[a.priority] ?? 9;
+    const pb = pr[b.priority] ?? 9;
+    return pa - pb || (b.occurrences ?? 0) - (a.occurrences ?? 0) || String(a.findingRef).localeCompare(String(b.findingRef));
+  });
+  const top = ordered.slice(0, 5);
+  return {
+    topFindingRefs: top.map((f) => f.findingRef),
+    totalFindings: findings.length,
+    overflowCount: Math.max(0, ordered.length - top.length),
+    p0Overflow: ordered.filter((f) => f.priority === 'P0').length > top.filter((f) => f.priority === 'P0').length,
+  };
+}
+
+function stripHints(report) {
+  for (const f of report.findings ?? []) {
+    for (const k of ['hypothesis', 'alternatives', 'falsify', 'codeHints', 'nextAction', 'verify']) delete f[k];
+  }
+  report.nextActions = ['review_coverage_and_findings'];
+  report.blind = true;
+  return report;
+}
+
+function loadPriors(names) {
+  if (!names || !names.length) return [];
+  check(Array.isArray(names) && names.length <= LIMITS.maxPriors, 'invalid_options');
+  check(new Set(names).size === names.length, 'invalid_options');
+  const reports = [];
+  for (const n of names) {
+    const r = named(saved, n, 'invalid_name');
+    check(r && r.schema === 'pd.observatory.report.v1' && r.reportId === n.slice(0, -5), 'invalid_evidence');
+    validateWindow(r.window);
+    check(Array.isArray(r.checks) && Array.isArray(r.findings) && Array.isArray(r.samples), 'invalid_evidence');
+    reports.push(r);
+  }
+  reports.sort((a, b) => String(a.window.from).localeCompare(String(b.window.from)));
+  for (let i = 1; i < reports.length; i++) {
+    check(reports[i - 1].window.until <= reports[i].window.from, 'overlapping_windows');
+  }
+  return reports;
+}
+
+function buildReport({ scope, window, source, checks, principal, selected, priors, startedAt, nowMs }) {
+  const sourceKind = source.sourceKind;
+  const hostList = scope.hosts;
+  const results = [];
+  const coverage = [];
+  let rawRows = 0;
+  const coverageRefByHost = Object.fromEntries(hostList.map((h) => [h, `c-${h}`]));
+  if (source.unlinkedGateEvents) {
+    // projection-only fact is attached once, to the OBS-04 check of its host
+  }
+  // rows by host
+  const rowsByHost = Object.fromEntries(hostList.map((h) => [h, (source.rowsByHost?.[h] ?? [])]));
+  const rowsByCheckHost = (checkId, host) => {
+    if (source.rowsByCheck) return (source.rowsByCheck[checkId] ?? []).filter((r) => {
+      if (r.host !== undefined) return r.host === host;
+      if (hostList.length === 1) return host === hostList[0];
+      return checkId === 'OBS-02' && host === 'workspace';
+    });
+    return (source.rows ?? []).filter((r) => {
+      if (r.host !== undefined) return r.host === host;
+      if (hostList.length === 1) return host === hostList[0];
+      return checkId === 'OBS-02' && host === 'workspace';
+    });
+  };
+  let callIndex = 0;
+  for (const checkId of selected) {
+    const hostsForCheck = [...hostList];
+    if (checkId === 'OBS-02' && hostList.length > 1) {
+      const workspaceRows = (source.rowsByCheck?.[checkId] ?? source.rows ?? []).filter((r) => r.host === undefined || r.host === 'workspace');
+      if (workspaceRows.length) hostsForCheck.push('workspace');
+    }
+    for (const host of hostsForCheck) {
+      if (checkId === 'OBS-01' && host !== 'codex' && host !== 'workspace') {
+        // OBS-01 is only applicable to the verified Codex file protocol.
+        continue;
+      }
+      const prefix = `c${++callIndex}`;
+      const ctxRaw = source.contextByCheck?.[checkId] ?? source.context ?? {};
+      const context = { ...ctxRaw, ...(checkId === 'OBS-04' && source.unlinkedGateEvents ? { unlinkedGateEvents: source.unlinkedGateEvents } : {}) };
+      if (checkId === 'OBS-06' && source.observationGap) context.observationGap = source.observationGap;
+      const rows = rowsByCheckHost(checkId, host);
+      rawRows += rows.length;
+      const scopeRef = host === 'workspace' ? `w:${digest([scope.workspaceAlias ?? scope.workspace, 'workspace']).slice(0, 16)}` : `w:${scope.workspaceAlias ?? scope.workspace}:${host}`;
+      const scopeRefSafe = `w${digest([scope.workspaceAlias ?? scope.workspace, host]).slice(0, 16)}`;
+      const res = analyze({
+        checkId,
+        rows,
+        window,
+        complete: source.complete,
+        independent: source.independent,
+        scopeRef: scopeRefSafe,
+        host,
+        prefix,
+        context,
+        coverageRefs: [coverageRefByHost[host] ?? coverageRefByHost[hostList[0]]],
+      });
+      res.check.checkRef = checkId;
+      res.check.coverageRefs = [coverageRefByHost[host] ?? coverageRefByHost[hostList[0]]];
+      if (res.waiting?.length) res.check.waiting = res.waiting;
+      results.push({ host, scopeRef: scopeRefSafe, ...res });
+    }
+  }
+  for (const host of hostList) {
+    coverage.push({
+      ref: coverageRefByHost[host],
+      source: sourceKind === 'fixture' ? 'fixture' : 'projection',
+      host,
+      status: sourceKind === 'fixture' ? (source.complete ? 'complete' : 'partial') : 'partial',
+      from: window.from,
+      to: window.until,
+      readBytes: source.rawBytes,
+      rows: source.rowCountByHost?.[host] ?? 0,
+      knownTotal: source.rowCountByHost?.[host] ?? 0,
+      truncated: sourceKind === 'fixture' ? (source.complete ? 0 : null) : null,
+      reason: sourceKind === 'fixture' ? 'synthetic_input' : 'independent_evidence_unverified',
+      checkRefs: results.filter((r) => r.host === host).map((r) => r.check.checkId),
+    });
+  }
+
+  const checksOut = results.map((r) => r.check);
+  const findings = results.flatMap((r) => r.findings);
+  const cases = results.flatMap((r) => r.cases);
+  const evidence = results.flatMap((r) => r.evidence);
+  const windowRef = digest([window.from, window.until]);
+  const coverageRefByScope = Object.fromEntries(
+    results.map((r) => [r.scopeRef, r.check.coverageRefs?.[0] ?? coverageRefByHost[r.host] ?? coverage[0].ref]),
+  );
+  const samples = results
+    .flatMap((r) => r.samples)
+    .map((s) => ({
+      ...s,
+      windowRef,
+      coverageRef: coverageRefByScope[s.scopeRef] ?? coverage[0].ref,
+      batchRef: digest([OBSERVER_VERSION, THRESHOLDS_VERSION, s.checkRevision]),
+    }));
+  const objects = results.flatMap((r) => r.objects);
+  // sort findings globally (stable within refs)
+  const pr = { P0: 0, P1: 1, P2: 2, P3: 3 };
+  findings.sort(
+    (a, b) =>
+      (pr[a.priority] ?? 9) - (pr[b.priority] ?? 9) ||
+      (b.occurrences ?? 0) - (a.occurrences ?? 0) ||
+      String(a.groupRef).localeCompare(String(b.groupRef)),
+  );
+  // Attach full contract fields with deterministic defaults for empty evidence.
+  const allFindings = findings.map((f) => ({
+    findingRef: f.findingRef,
+    checkId: f.checkId,
+    groupRef: f.groupRef,
+    scopeRef: f.scopeRef,
+    kind: f.kind,
+    priority: f.priority,
+    confidence: f.confidence,
+    reason: f.reason,
+    firstSeen: f.firstSeen ?? window.from,
+    lastSeen: f.lastSeen ?? null,
+    occurrences: f.occurrences ?? 0,
+    distinctSessions: f.distinctSessions ?? 0,
+    denominator: f.denominator ?? 0,
+    factCodes: f.factCodes ?? [],
+    evidenceRefs: f.evidenceRefs ?? [],
+    ...(f.rawRecords !== undefined ? { rawRecords: f.rawRecords } : {}),
+    ...(f.metrics !== undefined ? { metrics: f.metrics } : {}),
+    ...(f.hypothesis !== undefined ? { hypothesis: f.hypothesis } : {}),
+    ...(f.alternatives !== undefined ? { alternatives: f.alternatives } : {}),
+    ...(f.missingEvidence !== undefined ? { missingEvidence: f.missingEvidence } : {}),
+    ...(f.falsify !== undefined ? { falsify: f.falsify } : {}),
+    ...(f.nextAction !== undefined ? { nextAction: f.nextAction } : {}),
+    ...(f.verify !== undefined ? { verify: f.verify } : {}),
+  }));
+
+  const report = {
+    schema: 'pd.observatory.report.v1',
+    reportId: randomUUID(),
+    generatedAt: new Date(nowMs).toISOString(),
+    window,
+    observerVersion: OBSERVER_VERSION,
+    thresholdsVersion: THRESHOLDS_VERSION,
+    sourceKind,
+    scope: {
+      scopeRef: `w${digest([scope.workspaceAlias ?? scope.workspace, hostList.join(',')]).slice(0, 16)}`,
+      workspaceAlias: scope.workspace === 'fixture' || scope.workspace === 'projection' ? scope.workspace : digest(scope.workspace).slice(0, 16),
+      hosts: hostList,
+      sources: scope.sources,
+      scopeRefs: results
+        .filter((r, i, arr) => arr.findIndex((x) => x.scopeRef === r.scopeRef) === i)
+        .map((r) => ({ host: r.host, scopeRef: r.scopeRef })),
+    },
+    versions: source.versions,
+    coverage,
+    checks: checksOut,
+    evidence: evidence.map((e) => {
+      const { stratum, auditKeyDigest, sessionDigest, ...rest } = e;
+      return {
+        ...rest,
+        derivedFrom: e.derivedFrom ?? [],
+        trust: e.trust ?? 'pd_record',
+        coverageRef: e.coverageRef ?? 'coverage',
+      };
+    }),
+    findings: allFindings,
+    cases,
+    samples,
+    objects,
+    limits: {
+      observerVersion: OBSERVER_VERSION,
+      thresholdsVersion: THRESHOLDS_VERSION,
+      maxDurationMs: LIMITS.maxDurationMs,
+      durationMs: Date.now() - startedAt,
+      startedAt: new Date(startedAt).toISOString(),
+      finishedAt: new Date().toISOString(),
+      rowsRead: rawRows,
+      rowsLimit: LIMITS.maxRows,
+      maxReportBytes: LIMITS.maxReportBytes,
+      truncated: false,
+      cleanup: { created: 0, removed: 0, residual: 0, status: 'none' },
+      budget: { durationWarned: Date.now() - startedAt > LIMITS.maxDurationMs },
+    },
+    nextActions: [],
+  };
+  const partial = coverage.some((c) => c.status !== 'complete');
+  const states = new Set(checksOut.map((c) => c.state));
+  report.state = allFindings.length
+    ? 'finding'
+    : states.has('unknown')
+      ? 'unknown'
+      : states.has('waiting')
+        ? 'waiting'
+        : checksOut.every((c) => c.state === 'not_applicable')
+          ? 'not_applicable'
+          : 'clear';
+  if (priors.length) {
+    const diff = computeDiff({ current: report, priors });
+    report.diff = diff;
+    report.changes = diff.changes;
+  } else {
+    report.diff = computeDiff({ current: report, priors: [] });
+    report.changes = [];
+  }
+  report.summary = summarize(report);
+  const actions = new Set();
+  if (allFindings.length) actions.add('review_cases');
+  if (partial) actions.add('verify_independent_evidence');
+  if (checksOut.some((c) => c.state === 'waiting')) actions.add('respect_legitimate_wait');
+  if (report.changes?.some((c) => c.classification === 'unclassified')) actions.add('explain_one_unclassified_change');
+  if (!actions.size) actions.add('no_action');
+  report.nextActions = [...actions];
+  if (partial) report.partialCoverage = true;
+  return report;
+}
+
+function buildMarkdown(r) {
+  if (r.schema === 'pd.observatory.comparison.v1') {
+    const g = (r.guardrails ?? []).map((x) => `${x.name}:${x.status}`).join(', ');
+    return [
+      '# PD Observatory 比较',
+      `结论 ${r.verdict}`,
+      `可比性 ${r.comparability?.comparable ? '可比' : '不可比'} (${(r.comparability?.reasons ?? []).join(', ') || '-'})`,
+      `症状 ${r.symptom} · 归因 ${r.attribution} · 原生恢复 ${r.nativeRecovery} · 行为 ${r.behavior}`,
+      `机会 前 ${r.opportunities?.before} / 后 ${r.opportunities?.after} / 新 ${r.opportunities?.new} / 重放 ${r.opportunities?.replayed}`,
+      g ? `保护项 ${g}` : '',
+      ...(r.missingEvidence?.length ? [`缺证 ${r.missingEvidence.join(', ')}`] : []),
+      ...((r.differences ?? []).map((d) => `- ${d.kind}${d.reason ? ':' + d.reason : ''}${d.count !== undefined ? ' ×' + d.count : ''}`)),
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+  const lines = [
+    '# PD Observatory',
+    `巡检结论 ${r.state}（${r.sourceKind === 'fixture' ? '合成样本' : '真实投影'}）`,
+    `窗口 ${r.window.from} → ${r.window.until}`,
+    `版本 observer ${r.observerVersion} · thresholds ${r.thresholdsVersion}`,
+    `覆盖 ${(r.coverage ?? []).map((c) => `${c.host}:${c.status}`).join(' ') || '-'}`,
+    ...(r.sourceKind === 'real' || (r.coverage ?? []).some((c) => c.status !== 'complete') ? ['覆盖不完整，须核验独立证据'] : []),
+    ...r.checks.map(
+      (c) =>
+        `- ${c.checkId} [${c.host}] ${c.state} · 机会 ${c.eligible ?? '-'} · 未知 ${c.unknown ?? '-'} · ${c.reason}` +
+        (c.waiting?.length ? ` · 合法等待 ${c.waiting.map((w) => `${w.reason}→${w.resumeOn}`).join(',')}` : ''),
+    ),
+    ...(r.findings.length
+      ? ['## 发现（前 5 组）', ...r.summary.topFindingRefs.map((ref) => {
+          const f = r.findings.find((x) => x.findingRef === ref);
+          return `- ${f.findingRef} [${f.priority}] ${f.checkId} ${f.reason} × ${f.occurrences} · 独立会话 ${f.distinctSessions} · ${f.firstSeen} → ${f.lastSeen ?? '-'} · 证据 ${(f.evidenceRefs ?? []).slice(0, 3).join(',')}`;
+        })]
+      : ['## 发现', '无']),
+    ...(r.summary.p0Overflow ? ['P0 溢出展示预算，请查看完整 JSON'] : []),
+    ...(r.summary.overflowCount ? [`另有 ${r.summary.overflowCount} 组未在首页展示，见 JSON findings`] : []),
+    ...((r.changes ?? []).length ? ['## 变化', ...r.changes.slice(0, 5).map((c) => `- ${c.changeId} [${c.priority}] ${c.checkId} ${c.objectRef} ${c.classification}`)] : []),
+    ...(r.diff?.blocked?.length ? [`## 未比较 ${r.diff.blocked.map((b) => `${b.checkId ?? '-'}:${b.reason}`).join(', ')}`] : []),
+    `下一步 ${(r.nextActions ?? []).join(', ')}`,
+  ];
+  return lines.join('\n');
+}
+
+function exitForScan(report) {
+  const partial = (report.coverage ?? []).some((c) => c.status !== 'complete');
+  return partial ? 2 : 0;
+}
+function exitForCompare(result) {
+  return ['incomparable', 'insufficient_evidence', 'waiting_observation'].includes(result.verdict) ? 2 : 0;
+}
+
+function loadFixture(scope, window, selectedChecks) {
+  check(scope.workspace === 'fixture' && scope.sources.length === 1 && scope.sources[0] === 'fixture', 'fixture_only');
+  check(typeof scope.fixture === 'string', 'invalid_scope');
+  const fixture = namedSource(scope.fixture);
+  check(fixture && typeof fixture.scenario === 'string' && /^[\w-]{1,64}$/.test(fixture.scenario), 'invalid_scope');
+  check(typeof fixture.complete === 'boolean', 'invalid_evidence');
+  const rawBytes = Buffer.byteLength(JSON.stringify(fixture));
+  check(rawBytes <= LIMITS.maxSourceBytes, 'read_limit');
+  let rowsByCheck;
+  if (fixture.rowsByCheck !== undefined) {
+    check(fixture.rowsByCheck && typeof fixture.rowsByCheck === 'object' && !Array.isArray(fixture.rowsByCheck), 'invalid_evidence');
+    rowsByCheck = fixture.rowsByCheck;
+    for (const [k, v] of Object.entries(rowsByCheck)) {
+      check(CHECK_IDS.includes(k) && Array.isArray(v), 'invalid_evidence');
+      check(v.length <= LIMITS.maxRows, 'read_limit');
+    }
+  } else {
+    check(Array.isArray(fixture.rows) && fixture.rows.length <= LIMITS.maxRows, 'invalid_evidence');
+    rowsByCheck = Object.fromEntries(selectedChecks.map((c) => [c, fixture.rows]));
+  }
+  const totalRows = Object.values(rowsByCheck).reduce((a, v) => a + v.length, 0);
+  check(totalRows <= LIMITS.maxRows, 'read_limit');
+  const rowHosts = {};
+  for (const [k, rows] of Object.entries(rowsByCheck)) {
+    for (const r of rows) {
+      check(r && typeof r === 'object' && !Array.isArray(r), 'invalid_evidence');
+      check(r.at && Number.isFinite(Date.parse(r.at)), 'invalid_evidence');
+      if (r.host !== undefined) {
+        check(HOSTS.includes(r.host) || (k === 'OBS-02' && r.host === 'workspace'), 'invalid_evidence');
+        check(HOSTS.includes(r.host) || scope.hosts.length > 1, 'invalid_scope');
+      }
+    }
+  }
+  const contextByCheck = fixture.contextByCheck && typeof fixture.contextByCheck === 'object' ? fixture.contextByCheck : undefined;
+  return {
+    sourceKind: 'fixture',
+    complete: fixture.complete,
+    independent: true,
+    rowsByCheck,
+    context: fixture.context && typeof fixture.context === 'object' ? fixture.context : {},
+    contextByCheck,
+    versions: versionsOf('fixture', fixture.versions),
+    rawBytes,
+    rowCount: totalRows,
+  };
+}
+
+function loadProjection(scope, window, projection, selectedChecks) {
+  check(
+    projection &&
+      typeof projection === 'object' &&
+      projection.schema === 'pd.observatory.projection.v1',
+    'maintenance_authorization_required',
+  );
+  const expiresAt = projection.expiresAt;
+  check(
+    scope.workspace === 'projection' &&
+      scope.sources.length === 1 &&
+      scope.sources[0] === 'projection' &&
+      scope.hosts.length === 1 &&
+      projection.host === scope.hosts[0] &&
+      projection.from === window.from &&
+      projection.until === window.until &&
+      Number.isSafeInteger(expiresAt) &&
+      expiresAt > Date.now(),
+    'invalid_evidence',
+  );
+  check(
+    Number.isSafeInteger(projection.unlinkedGateEvents) && projection.unlinkedGateEvents >= 0,
+    'invalid_evidence',
+  );
+  const rowsByCheck = projection.rowsByCheck
+    ? projection.rowsByCheck
+    : projection.rows
+      ? Object.fromEntries(selectedChecks.map((c) => [c, projection.rows]))
+      : null;
+  check(rowsByCheck && typeof rowsByCheck === 'object' && !Array.isArray(rowsByCheck), 'invalid_evidence');
+  let total = 0;
+  for (const v of Object.values(rowsByCheck)) {
+    check(Array.isArray(v) && v.length <= LIMITS.maxRows, 'read_limit');
+    total += v.length;
+    for (const r of v) check(r && typeof r === 'object' && !Array.isArray(r), 'invalid_evidence');
+  }
+  return {
+    sourceKind: 'real',
+    complete: false,
+    independent: false,
+    rowsByCheck,
+    context: {},
+    versions: versionsOf('real', projection.versions),
+    rawBytes: Buffer.byteLength(JSON.stringify(rowsByCheck)),
+    rowCount: total,
+    unlinkedGateEvents: projection.unlinkedGateEvents,
+  };
+}
+
+export async function main(argv, projection) {
+  const startedAt = Date.now();
+  const nowMs = Date.now();
+  const [op, ...rest] = argv;
+  const strings = ['scope', 'from', 'until', 'window', 'checks', 'before', 'after', 'plan'];
+  const { values: v, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      ...Object.fromEntries(strings.map((k) => [k, { type: 'string' }])),
+      prior: { type: 'string', multiple: true },
+      save: { type: 'boolean' },
+      json: { type: 'boolean' },
+      blind: { type: 'boolean' },
+    },
+  });
+  check(!positionals.length, 'invalid_options');
+  if (op === 'compare') {
+    check(
+      Object.keys(v).every((k) => ['before', 'after', 'plan', 'json', 'blind'].includes(k)),
+      'invalid_options',
+    );
+    const before = named(saved, v.before, 'invalid_name');
+    const after = named(saved, v.after, 'invalid_name');
+    check(v.before === before.reportId + '.json' && v.after === after.reportId + '.json', 'invalid_evidence');
+    // The bare CLI never re-opens real/projection evidence as an authorization
+    // to compare: real comparison needs a trusted maintenance caller.
+    check(before.sourceKind === 'fixture' && after.sourceKind === 'fixture', 'maintenance_authorization_required');
+    const plan = named(inputRoot, v.plan, 'invalid_name');
+    const result = compare(before, after, plan);
+    return result;
+  }
+  check(op === 'scan' && !v.plan && !v.before && !v.after, 'invalid_options');
+  const scope = validateScope(named(inputRoot, v.scope, 'invalid_name'));
+  const window = windowOf(v, nowMs);
+  let rawChecks = [];
+  if (v.checks !== undefined) {
+    rawChecks = stringList(v.checks);
+    check(rawChecks.length > 0 && rawChecks.every((c) => CHECK_IDS.includes(c)) && new Set(rawChecks).size === rawChecks.length, 'unsupported_check');
+  }
+  let selected = rawChecks;
+  let source;
+  if (scope.fixture !== undefined) {
+    check(rawChecks.every((c) => c !== 'OBS-01' || scope.hosts.includes('codex')), 'unsupported_check');
+    if (!selected.length) {
+      const fixture = namedSource(scope.fixture);
+      const implied =
+        fixture.rowsByCheck && typeof fixture.rowsByCheck === 'object'
+          ? Object.keys(fixture.rowsByCheck)
+          : Array.isArray(fixture.checks)
+            ? fixture.checks
+            : scope.hosts.length === 1
+              ? [HOST_DEFAULT_CHECK(scope.hosts[0])]
+              : [];
+      check(implied.length > 0 && implied.every((c) => CHECK_IDS.includes(c)), 'unsupported_check');
+      selected = implied;
+      source = loadFixture(scope, window, selected);
+    } else {
+      source = loadFixture(scope, window, selected);
+    }
+  } else {
+    check(!v.save, 'maintenance_authorization_required');
+    check(scope.sources.length === 1 && scope.sources[0] === 'projection', 'maintenance_authorization_required');
+    if (!selected.length) selected = [HOST_DEFAULT_CHECK(scope.hosts[0])];
+    source = loadProjection(scope, window, projection, selected);
+  }
+  check(selected.length > 0, 'unsupported_check');
+  const priors = loadPriors(v.prior);
+  for (const p of priors) {
+    check(p.window.until <= window.from, 'overlapping_windows');
+    check(p.sourceKind === source.sourceKind, 'invalid_evidence');
+  }
+  if (priors.length && source.observationGap === undefined) {
+    const lastUntil = priors.map((p) => p.window.until).sort().at(-1);
+    const gap = Date.parse(window.from) - Date.parse(lastUntil);
+    const span = Date.parse(window.until) - Date.parse(window.from);
+    if (gap > 0) {
+      const missed = Math.floor(gap / span);
+      if (missed >= 1 && priors.every((p) => p.window.until <= window.from)) {
+        source.observationGap = { missedReports: missed, previousUntil: lastUntil };
+      }
+    }
+  }
+  const scopeForReport = { ...scope, workspaceAlias: scope.workspace === 'fixture' || scope.workspace === 'projection' ? scope.workspace : digest(scope.workspace).slice(0, 16) };
+  let report = buildReport({ scope: scopeForReport, window, source, selected, priors, startedAt, nowMs });
+  report = shrinkReport(report);
+  if (v.blind) stripHints(report);
+  if (projection && source.sourceKind === 'real') {
+    check(projection.expiresAt > Date.now(), 'authorization_changed');
+    check(
+      report.window.from === projection.from && report.window.until === projection.until && report.scope.hosts.includes(projection.host),
+      'authorization_changed',
+    );
+  }
+  if (v.save) {
+    check(report.sourceKind === 'fixture', 'maintenance_authorization_required');
+    const protectedIds = protectedReportIds(priors);
+    retentionAndPublish(report, protectedIds, nowMs);
+  }
+  return report;
+}
+
+export { buildMarkdown, exitForScan, exitForCompare, normalizeReport };
+
+export function classifyError(err) {
+  const internal =
+    err instanceof TypeError ||
+    err instanceof ReferenceError ||
+    err?.code === 'ENOSPC' ||
+    err?.syscall === 'unlink' ||
+    (err?.message && INTERNAL_REASONS.has(err.message));
+  const reason = err && err.message && KNOWN_REASONS.has(err.message) ? err.message : 'input_or_read_failed';
+  const nextAction =
+    err && typeof err.nextAction === 'string'
+      ? err.nextAction
+      : internal
+        ? 'inspect_local_environment_and_retry'
+        : reason === 'retention_limit'
+          ? 'request_authorized_cleanup_of_unfrozen_reports'
+          : 'check_local_scope_and_coverage';
+  const code = internal ? (reason === 'cleanup_failed' ? 'cleanup_failed' : 'internal_error') : 'refused';
+  return { result: { code, reason, nextAction }, exitCode: internal ? 4 : 3 };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const argv = process.argv.slice(2);
+    const result = await main(argv);
+    const json = JSON.stringify(result);
+    check(Buffer.byteLength(json) <= LIMITS.maxReportBytes, 'output_limit');
+    const isCompare = result.schema === 'pd.observatory.comparison.v1';
+    console.log(argv.includes('--json') ? json : buildMarkdown(result));
+    process.exitCode = isCompare ? exitForCompare(result) : exitForScan(result);
+  } catch (err) {
+    const classified = classifyError(err);
+    console.log(JSON.stringify(classified.result));
+    process.exitCode = classified.exitCode;
+  }
+}
