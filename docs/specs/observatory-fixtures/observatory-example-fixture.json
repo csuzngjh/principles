@@ -1,0 +1,37 @@
+{
+  "scenario": "example-archive",
+  "complete": true,
+  "rows": [
+    {
+      "session": "example-session-a",
+      "offset": 3,
+      "reason": "missing",
+      "file": "archived",
+      "at": "2027-01-01T08:00:00.000Z"
+    },
+    {
+      "session": "example-session-a",
+      "offset": 3,
+      "reason": "missing",
+      "file": "archived",
+      "at": "2027-01-01T08:05:00.000Z"
+    },
+    {
+      "session": "example-session-a",
+      "offset": 3,
+      "reason": "missing",
+      "file": "archived",
+      "at": "2027-01-01T08:10:00.000Z"
+    },
+    {
+      "session": "example-session-b",
+      "offset": 5,
+      "reason": "live_progress",
+      "file": "live",
+      "previousOffset": 3,
+      "inserted": 2,
+      "replayDiagnostics": 0,
+      "at": "2027-01-01T08:10:00.000Z"
+    }
+  ]
+}

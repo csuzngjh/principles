@@ -44,6 +44,7 @@
     "check-satellite-bundle-deps": "npm run build:bundle --workspace=principles-disciple",
     "doctor": "node scripts/doctor.mjs",
     "dev:console:experiment": "node scripts/dev/console-experiment.mjs",
+    "dev:observatory": "node scripts/dev/pd-observatory.mjs",
     "dev:worktree": "node scripts/dev/create-task-worktree.mjs",
     "dev:worktree:check": "node scripts/dev/check-dev-worktree.mjs",
     "dev:worktree:bootstrap": "node scripts/dev/bootstrap-worktree.mjs",

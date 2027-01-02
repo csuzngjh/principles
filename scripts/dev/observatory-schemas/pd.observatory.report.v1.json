@@ -1,0 +1,1057 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pd.observatory.report.v1",
+  "title": "PD Observatory report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "reportId",
+    "generatedAt",
+    "window",
+    "observerVersion",
+    "thresholdsVersion",
+    "sourceKind",
+    "scope",
+    "versions",
+    "coverage",
+    "checks",
+    "evidence",
+    "findings",
+    "cases",
+    "samples",
+    "objects",
+    "limits",
+    "nextActions",
+    "state",
+    "summary",
+    "diff",
+    "changes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pd.observatory.report.v1"
+    },
+    "reportId": {
+      "type": "string",
+      "pattern": "^[\\w.:@+-]{1,300}$"
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "until"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "until": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "observerVersion": {
+      "type": "string"
+    },
+    "thresholdsVersion": {
+      "type": "string"
+    },
+    "sourceKind": {
+      "enum": [
+        "real",
+        "fixture"
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scopeRef",
+        "workspaceAlias",
+        "hosts",
+        "sources",
+        "scopeRefs"
+      ],
+      "properties": {
+        "scopeRef": {
+          "type": "string"
+        },
+        "workspaceAlias": {
+          "type": "string"
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "openclaw",
+              "codex",
+              "workbuddy"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "scopeRefs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "host",
+              "scopeRef"
+            ],
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "scopeRef": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "required": [
+        "repoSha",
+        "installedVersion",
+        "installedSourceSha",
+        "loadedByHost",
+        "bindingEpoch",
+        "configRef",
+        "ruleSetVersion"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "repoSha": {
+          "$ref": "#/definitions/valueBasis"
+        },
+        "installedVersion": {
+          "$ref": "#/definitions/valueBasis"
+        },
+        "installedSourceSha": {
+          "$ref": "#/definitions/valueBasis"
+        },
+        "bindingEpoch": {
+          "$ref": "#/definitions/valueBasis"
+        },
+        "configRef": {
+          "$ref": "#/definitions/valueBasis"
+        },
+        "ruleSetVersion": {
+          "$ref": "#/definitions/valueBasis"
+        },
+        "loadedByHost": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "host",
+              "version",
+              "loadedAt",
+              "trust"
+            ],
+            "properties": {
+              "host": {
+                "enum": [
+                  "openclaw",
+                  "codex",
+                  "workbuddy"
+                ]
+              },
+              "version": {
+                "type": "string"
+              },
+              "loadedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "trust": {
+                "enum": [
+                  "native",
+                  "inventory"
+                ]
+              },
+              "scopeRef": {
+                "type": "string"
+              },
+              "evidenceRef": {
+                "type": "string"
+              },
+              "instance": {
+                "type": "string",
+                "description": "Optional host instance identity bound to this loading event."
+              }
+            }
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "ref",
+          "source",
+          "host",
+          "status",
+          "from",
+          "to",
+          "readBytes",
+          "rows",
+          "knownTotal",
+          "truncated",
+          "reason",
+          "checkRefs"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "complete",
+              "partial",
+              "absent",
+              "unreadable",
+              "denied",
+              "unsupported",
+              "stale"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "readBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "knownTotal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "truncated": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "checkRefs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/check"
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/evidence"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/finding"
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/case"
+      }
+    },
+    "samples": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/sample"
+      }
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/objectAgg"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "observerVersion",
+        "thresholdsVersion",
+        "maxDurationMs",
+        "rowsRead",
+        "rowsLimit",
+        "truncated",
+        "cleanup"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "observerVersion": {
+          "type": "string"
+        },
+        "thresholdsVersion": {
+          "type": "string"
+        },
+        "maxDurationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rowsRead": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rowsLimit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "samplesTruncated": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cleanup": {
+          "type": "object",
+          "required": [
+            "created",
+            "removed",
+            "residual",
+            "status"
+          ],
+          "properties": {
+            "created": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "removed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "residual": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "status": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "nextActions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "state": {
+      "enum": [
+        "finding",
+        "clear",
+        "unknown",
+        "waiting",
+        "not_applicable"
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "topFindingRefs",
+        "totalFindings",
+        "overflowCount",
+        "p0Overflow"
+      ],
+      "properties": {
+        "topFindingRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "totalFindings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "overflowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "p0Overflow": {
+          "type": "boolean"
+        }
+      }
+    },
+    "diff": {
+      "type": "object"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "required": [
+        "saved",
+        "name"
+      ],
+      "properties": {
+        "saved": {
+          "const": true
+        },
+        "name": {
+          "type": "string"
+        },
+        "evicted": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "protected": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "partialCoverage": {
+      "type": "boolean"
+    },
+    "blind": {
+      "type": "boolean"
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "purpose",
+        "generation",
+        "host",
+        "workspaceRef",
+        "expiresAt"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "workspaceRef": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "number"
+        }
+      },
+      "description": "Authorization binding recorded by the trusted collection task at save time; compare re-verifies it."
+    }
+  },
+  "definitions": {
+    "valueBasis": {
+      "type": "object",
+      "required": [
+        "value",
+        "basis"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "basis": {
+          "type": "string"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "checkId",
+        "revision",
+        "scopeRef",
+        "host",
+        "state",
+        "reason",
+        "eligible",
+        "evaluated",
+        "excludedByReason",
+        "unknown",
+        "metrics",
+        "coverageRefs",
+        "thresholds",
+        "truncated"
+      ],
+      "properties": {
+        "checkId": {
+          "enum": [
+            "OBS-01",
+            "OBS-02",
+            "OBS-03",
+            "OBS-04",
+            "OBS-05",
+            "OBS-06",
+            "OBS-07"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scopeRef": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "finding",
+            "clear",
+            "unknown",
+            "waiting",
+            "not_applicable"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "eligible": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "evaluated": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "excludedByReason": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "unknown": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "metrics": {
+          "type": "object"
+        },
+        "coverageRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "thresholds": {
+          "type": "object"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "checkRef": {
+          "type": "string"
+        },
+        "waiting": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "ref",
+        "originRef",
+        "producer",
+        "derivedFrom",
+        "trust",
+        "scopeRef",
+        "observedAt",
+        "coverageRef",
+        "factCode"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "originRef": {
+          "type": "string"
+        },
+        "producer": {
+          "type": "string"
+        },
+        "derivedFrom": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trust": {
+          "enum": [
+            "native",
+            "pd_record",
+            "projection",
+            "inference"
+          ]
+        },
+        "scopeRef": {
+          "type": "string"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "coverageRef": {
+          "type": "string"
+        },
+        "factCode": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string",
+          "description": "Required on version-loading receipts: the host that loaded the version."
+        },
+        "instance": {
+          "type": "string",
+          "description": "Required on version-loading receipts: the instance identity that loaded the version."
+        },
+        "version": {
+          "type": "string",
+          "description": "Required on version-loading receipts: the exact version that was loaded."
+        }
+      },
+      "if": {
+        "properties": {
+          "factCode": {
+            "const": "loaded_version_receipt"
+          }
+        },
+        "required": [
+          "factCode"
+        ]
+      },
+      "then": {
+        "required": [
+          "host",
+          "instance",
+          "version"
+        ]
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "findingRef",
+        "checkId",
+        "groupRef",
+        "scopeRef",
+        "kind",
+        "priority",
+        "confidence",
+        "firstSeen",
+        "lastSeen",
+        "occurrences",
+        "distinctSessions",
+        "denominator",
+        "factCodes",
+        "evidenceRefs"
+      ],
+      "properties": {
+        "findingRef": {
+          "type": "string"
+        },
+        "checkId": {
+          "enum": [
+            "OBS-01",
+            "OBS-02",
+            "OBS-03",
+            "OBS-04",
+            "OBS-05",
+            "OBS-06",
+            "OBS-07"
+          ]
+        },
+        "groupRef": {
+          "type": "string"
+        },
+        "scopeRef": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "invariant_violation",
+            "discrepancy",
+            "coverage_gap",
+            "trend"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2",
+            "P3"
+          ]
+        },
+        "confidence": {
+          "enum": [
+            "signal",
+            "correlated",
+            "independent"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "firstSeen": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeen": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "distinctSessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "factCodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "case": {
+      "type": "object",
+      "required": [
+        "findingRef",
+        "expectedContract",
+        "firstDivergence",
+        "timeline",
+        "controlRef",
+        "controlMissingReason",
+        "changedFactors",
+        "missingEvidence",
+        "replayRecipe"
+      ],
+      "properties": {
+        "findingRef": {
+          "type": "string"
+        },
+        "expectedContract": {
+          "type": "string"
+        },
+        "firstDivergence": {
+          "type": "string"
+        },
+        "timeline": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stage",
+              "ref",
+              "summary"
+            ],
+            "properties": {
+              "stage": {
+                "type": "string"
+              },
+              "at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "summary": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "controlRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "controlMissingReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changedFactors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "missingEvidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "replayRecipe": {
+          "type": "string"
+        }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "required": [
+        "ref",
+        "checkId",
+        "checkRevision",
+        "scopeRef",
+        "objectRef",
+        "category",
+        "at",
+        "disposition",
+        "outcomeClass",
+        "success",
+        "control",
+        "evidenceRefs"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "checkId": {
+          "enum": [
+            "OBS-01",
+            "OBS-02",
+            "OBS-03",
+            "OBS-04",
+            "OBS-05",
+            "OBS-06",
+            "OBS-07"
+          ]
+        },
+        "checkRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scopeRef": {
+          "type": "string"
+        },
+        "objectRef": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "outcomeClass": {
+          "enum": [
+            "fulfilled",
+            "legit_stop",
+            "unexplained_missing",
+            "unknown"
+          ]
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "control": {
+          "type": "boolean"
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "opportunity": {
+          "type": "string"
+        },
+        "sessionRef": {
+          "type": "string"
+        },
+        "windowRef": {
+          "type": "string"
+        },
+        "coverageRef": {
+          "type": "string"
+        },
+        "batchRef": {
+          "type": "string"
+        }
+      }
+    },
+    "objectAgg": {
+      "type": "object",
+      "required": [
+        "objectKey",
+        "checkId",
+        "scopeRef",
+        "objectRef",
+        "opportunities",
+        "classes",
+        "dispositions",
+        "dispositionSessions",
+        "success",
+        "controls",
+        "lastAt",
+        "sessions"
+      ],
+      "properties": {
+        "objectKey": {
+          "type": "string"
+        },
+        "checkId": {
+          "type": "string"
+        },
+        "scopeRef": {
+          "type": "string"
+        },
+        "objectRef": {
+          "type": "string"
+        },
+        "opportunities": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "classes": {
+          "type": "object"
+        },
+        "dispositions": {
+          "type": "object"
+        },
+        "dispositionSessions": {
+          "type": "object"
+        },
+        "success": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "controls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lastAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pd.observatory.plan.v1",
+  "title": "PD Observatory frozen plan v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "beforeRef",
+    "beforeDigest",
+    "checkId",
+    "revision",
+    "scopeRef",
+    "targetRef",
+    "changeAxis",
+    "opportunity",
+    "success",
+    "minNew",
+    "guardrails",
+    "requiredEvidence",
+    "windowHours"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pd.observatory.plan.v1"
+    },
+    "planRef": {
+      "type": "string"
+    },
+    "beforeRef": {
+      "type": "string"
+    },
+    "beforeDigest": {
+      "type": "string"
+    },
+    "checkId": {
+      "enum": [
+        "OBS-01",
+        "OBS-02",
+        "OBS-03",
+        "OBS-04",
+        "OBS-05",
+        "OBS-06",
+        "OBS-07"
+      ]
+    },
+    "revision": {
+      "const": 1
+    },
+    "scopeRef": {
+      "type": "string"
+    },
+    "targetRef": {
+      "type": "string"
+    },
+    "targetVersion": {
+      "type": "string"
+    },
+    "targetReason": {
+      "type": "string"
+    },
+    "changeAxis": {
+      "const": "loadedVersion"
+    },
+    "opportunity": {
+      "enum": [
+        "archive_recovery",
+        "idle_audit",
+        "rule_decision",
+        "denied_call",
+        "eligible_task",
+        "scheduled_cycle",
+        "mandatory_delivery"
+      ]
+    },
+    "success": {
+      "enum": [
+        "archive_recognized_and_progress",
+        "effective_judgment",
+        "unknown_rate_improved",
+        "refusal_receipt_with_control",
+        "eligible_task_consumed_once",
+        "two_new_cycles_visible",
+        "confirmed_delivery"
+      ]
+    },
+    "minNew": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "controlRef": {
+      "type": "string"
+    },
+    "guardrails": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "requiredEvidence": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "loaded_at",
+          "eligible_input",
+          "native_receipt",
+          "control_observation",
+          "progress_sample",
+          "invalid_reject_control"
+        ]
+      }
+    },
+    "windowHours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 168
+    },
+    "instance": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Actual host instance identity the plan binds the loaded version to."
+    }
+  }
+}

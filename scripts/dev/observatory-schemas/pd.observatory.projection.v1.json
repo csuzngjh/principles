@@ -1,0 +1,176 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pd.observatory.projection.v1",
+  "title": "PD Observatory in-memory redacted projection v1 (trusted maintenance caller only)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "host",
+    "from",
+    "until",
+    "expiresAt",
+    "unlinkedGateEvents",
+    "workspaceRef",
+    "purpose",
+    "generation"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pd.observatory.projection.v1"
+    },
+    "host": {
+      "enum": [
+        "openclaw",
+        "codex",
+        "workbuddy"
+      ]
+    },
+    "from": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expiresAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "object"
+      }
+    },
+    "rowsByCheck": {
+      "type": "object"
+    },
+    "checkId": {
+      "enum": [
+        "OBS-01",
+        "OBS-02",
+        "OBS-03",
+        "OBS-04",
+        "OBS-05",
+        "OBS-06",
+        "OBS-07"
+      ]
+    },
+    "unlinkedGateEvents": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "versions": {
+      "type": "object"
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "Trusted caller attestation that rows cover the full declared window for the declared checks."
+    },
+    "independent": {
+      "type": "boolean",
+      "description": "Trusted caller attestation that rows are backed by evidence independent of PD records."
+    },
+    "workspaceRef": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Trusted caller digest binding this projection to one real workspace (redacted, stable)."
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Declared authorized purpose of this projection."
+    },
+    "generation": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 120,
+      "pattern": "^[\\w.:@+-]+$",
+      "description": "Binding epoch of the authorization this projection carries."
+    },
+    "revoked": {
+      "type": "boolean",
+      "description": "Trusted caller attestation that the authorization has been revoked."
+    },
+    "nativeReceipts": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "originRef",
+          "producer",
+          "derivedFrom",
+          "trust",
+          "scopeRef",
+          "observedAt",
+          "coverageRef",
+          "factCode",
+          "host",
+          "instance",
+          "version"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "originRef": {
+            "type": "string"
+          },
+          "producer": {
+            "type": "string"
+          },
+          "derivedFrom": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16
+          },
+          "trust": {
+            "const": "native"
+          },
+          "scopeRef": {
+            "type": "string"
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "coverageRef": {
+            "type": "string"
+          },
+          "factCode": {
+            "type": "string"
+          },
+          "host": {
+            "enum": [
+              "openclaw",
+              "codex",
+              "workbuddy"
+            ]
+          },
+          "instance": {
+            "type": "string",
+            "pattern": "^[\\w.:@+-]{1,120}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[\\w.:@+-]{1,120}$"
+          }
+        },
+        "description": "Native loading receipt. Must bind the exact host, instance and version it proves — a generic receipt is never accepted."
+      },
+      "description": "Native loading receipts supplied by the trusted caller; back loadedByHost evidenceRef bindings."
+    }
+  }
+}

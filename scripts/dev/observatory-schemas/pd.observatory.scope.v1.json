@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pd.observatory.scope.v1",
+  "title": "PD Observatory scope v1 (selection only, no authority)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "workspace", "hosts", "sources"],
+  "properties": {
+    "schema": { "const": "pd.observatory.scope.v1" },
+    "workspace": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "hosts": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["openclaw", "codex", "workbuddy"] }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["installation", "scheduler", "event_log", "state", "trajectory", "native_metadata", "native_receipt", "pd_projection", "fixture", "projection"]
+      }
+    },
+    "fixture": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,90}\\.json$" },
+    "inputs": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "host", "ref"],
+        "properties": {
+          "source": {
+            "enum": ["installation", "scheduler", "event_log", "state", "trajectory", "native_metadata", "native_receipt", "pd_projection"]
+          },
+          "host": { "enum": ["openclaw", "codex", "workbuddy"] },
+          "ref": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,90}\\.json$" }
+        }
+      }
+    }
+  }
+}

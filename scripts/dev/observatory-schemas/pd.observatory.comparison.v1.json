@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pd.observatory.comparison.v1",
+  "title": "PD Observatory comparison v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "planRef",
+    "planDigest",
+    "beforeRef",
+    "afterRef",
+    "comparability",
+    "differences",
+    "opportunities",
+    "guardrails",
+    "verdict",
+    "missingEvidence",
+    "nextActions",
+    "symptom",
+    "attribution",
+    "behavior",
+    "nativeRecovery"
+  ],
+  "properties": {
+    "schema": { "const": "pd.observatory.comparison.v1" },
+    "planRef": { "type": "string" },
+    "planDigest": { "type": "string" },
+    "beforeRef": { "type": "string" },
+    "afterRef": { "type": "string" },
+    "comparability": {
+      "type": "object",
+      "required": ["comparable", "reasons"],
+      "properties": {
+        "comparable": { "type": "boolean" },
+        "reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "differences": { "type": "array", "items": { "type": "object" } },
+    "opportunities": {
+      "type": "object",
+      "required": ["before", "after", "new", "replayed"],
+      "properties": {
+        "before": { "type": "integer", "minimum": 0 },
+        "after": { "type": "integer", "minimum": 0 },
+        "new": { "type": "integer", "minimum": 0 },
+        "replayed": { "type": "integer", "minimum": 0 },
+        "target": { "type": "object" }
+      }
+    },
+    "guardrails": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status", "actual", "expected"],
+        "properties": {
+          "name": { "type": "string" },
+          "status": { "enum": ["pass", "fail", "missing_evidence"] },
+          "actual": {},
+          "expected": {}
+        }
+      }
+    },
+    "verdict": {
+      "enum": [
+        "regressed",
+        "persists",
+        "recovered_in_scope",
+        "waiting_observation",
+        "incomparable",
+        "insufficient_evidence",
+        "offline_pass"
+      ]
+    },
+    "missingEvidence": { "type": "array", "items": { "type": "string" } },
+    "nextActions": { "type": "array", "items": { "type": "string" } },
+    "symptom": { "type": "string" },
+    "attribution": { "type": "string" },
+    "behavior": { "type": "string" },
+    "nativeRecovery": { "type": "string" }
+  }
+}
