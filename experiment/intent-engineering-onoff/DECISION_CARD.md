@@ -3,6 +3,8 @@
 > **状态：DRAFT。** 本卡当前不含任何真实 T6 结果 — 真实 T6 资格为 BLOCKED（见 §2）。
 > 真实运行完成前，本卡所有结果字段保持 TBD；任何数字都必须能从 `decision-input.json` 与归档原始证据复算。
 
+> **2027-01-02 口径裁决与冻结记录（评审修复 P2-b，Owner 19:23「补」授权）**：strict T6 维持 BLOCKED（数据就绪缺口：《PD T6 数据就绪缺口分析》#2875，被 #3187 移出 main、自 git 历史 `14acd9e01` 恢复；strict T6-ready source groups = 0/16 为结构性不可达）。Owner 2027-01-02 18:36 裁决（「B」）：采纳方案 B 窄范围管道层研究，独立预注册并冻结——`PREREGISTRATION-NARROW-PIPELINE-v0.1.md`（FROZEN；SHA-256 `167a38a0951b402185d02a88b9559b375879199f3eefe2de16c57bc9cbf34ac5`；代码 HEAD `0a7a0224c`；PR #3446）。冻结指纹全记录见 PRI-1259 冻结评论（dataset digest、裁判协议 digest 结构+运行时双验证、INTENT 文档指纹 `8a5131a5…`）。**本卡仍为 strict 口径记录（不执行、不冻结）**；窄研究成果卡将由 `lab:card` 按窄预注册产出，届时回指本卡。
+
 工单：PRI-1259。配对预注册：`experiment/intent-engineering-onoff/PREREGISTRATION.md`（仍为 DRAFT / NOT FROZEN）。
 
 ## 1. 结论（当前）
