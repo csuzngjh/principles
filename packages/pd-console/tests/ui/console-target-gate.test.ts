@@ -23,8 +23,9 @@ const gate = (child: ReactNode) => createElement(HashRouter, null, createElement
 import { ConsoleTargetGate } from '../../src/ui/components/layout/console-target-gate.js';
 import { WorkspaceIdentityBadge } from '../../src/ui/components/layout/workspace-identity-badge.js';
 import { request } from '../../src/ui/api-client.js';
+import * as consoleApi from '../../src/ui/api.js';
 import { BINDING_REVISION_HEADER, SCOPE_ALL, SCOPE_HEADER, scopeTargets, WORKSPACE_REF_HEADER, type ConsoleTarget } from '../../src/ui/utils/console-target.js';
-import { getConsoleTargetState, requestCatalogResample, requestTargetChoice, resetConsoleTargetState } from '../../src/ui/utils/console-target-store.js';
+import { setConsoleScopeMode, selectConsoleTarget, getConsoleTargetState, requestCatalogResample, requestTargetChoice, resetConsoleTargetState } from '../../src/ui/utils/console-target-store.js';
 
 const { tStub } = vi.hoisted(() => ({
   tStub: (key: string, options?: Record<string, unknown>): string =>
@@ -535,4 +536,25 @@ it("restores a named route with Back instead of keeping the later host's reads",
   await act(async () => { window.history.forward(); });
   await waitFor(() => expect(getConsoleTargetState().hostKind).toBe("workbuddy"));
   expect(window.location.hash).toBe("#/ingestion-status");
+});
+
+it('never labels a new workspace with another directory, even if the new read fails', async () => {
+  const read = vi.spyOn(consoleApi, 'fetchConfigSummary');
+  try {
+    setConsoleScopeMode('aggregate');
+    selectConsoleTarget(ALPHA);
+    render(createElement(HashRouter, null, badge));
+    await screen.findByText('D:\\workspaces\\alpha');
+    const later = { ...ALPHA, bindingRevision: 'bind_new' };
+    read.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => { selectConsoleTarget(later); });
+    expect(read).toHaveBeenLastCalledWith(later);
+    expect(screen.queryByText('D:\\workspaces\\alpha')).toBeNull();
+    expect(screen.getByTestId('workspace-identity').textContent).toContain('components.consoleTarget.unreadable');
+    read.mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => { selectConsoleTarget(BETA); });
+    expect(read).toHaveBeenLastCalledWith(BETA);
+    expect(screen.getByTestId('target-name').textContent).toBe(BETA.name);
+    expect(screen.queryByTestId('workspace-empty-hint')).toBeNull();
+  } finally { read.mockRestore(); }
 });

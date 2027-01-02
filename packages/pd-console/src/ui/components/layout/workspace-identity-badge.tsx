@@ -26,7 +26,7 @@ import { HostScopeSwitcher } from "./host-scope-switcher.js";
 
 export function WorkspaceIdentityBadge() {
   const { t } = useTranslation();
-  const [identity, setIdentity] = React.useState<ConfigSummaryWorkspaceIdentity | null>(null);
+  const [reply, setReply] = React.useState<{ key: string; data: ConfigSummaryWorkspaceIdentity | null } | null>(null);
   // On an aggregate instance the scope decides what this badge is: the host
   // tabs of the all-hosts read scope, or the selected target's identity.
   const targetState = useConsoleTargetState();
@@ -35,28 +35,27 @@ export function WorkspaceIdentityBadge() {
   const allScope = aggregate && targetState.target === null;
   const aggregateTarget = aggregate ? targetState.target : null;
 
+  const identityKey = JSON.stringify([aggregateTarget?.workspaceRef, aggregateTarget?.bindingRevision]);
+  const identity = reply?.key === identityKey ? reply.data : null;
+
   React.useEffect(() => {
     if (allScope) return;
     let cancelled = false;
-    fetchConfigSummary()
+    fetchConfigSummary(aggregateTarget)
       .then((res) => {
         if (cancelled) return;
-        if (res.success && res.data?.workspace) {
-          setIdentity(res.data.workspace);
-        }
+        setReply({ key: identityKey, data: res.success ? res.data?.workspace ?? null : null });
       })
       .catch(() => {
-        // Identity is a witness surface: a failed read must never break the
-        // shell — the badge simply stays hidden, exactly like any other
-        // degraded panel in the console.
+        if (!cancelled) setReply({ key: identityKey, data: null });
       });
     return () => {
       cancelled = true;
     };
-  }, [allScope, aggregateTarget?.workspaceRef]);
+  }, [allScope, identityKey]);
 
   if (allScope) return <HostScopeSwitcher />;
-  if (identity === null) return aggregate ? <HostScopeSwitcher /> : null;
+  if (identity === null && !aggregateTarget) return null;
 
   return (
     <>
@@ -74,9 +73,9 @@ export function WorkspaceIdentityBadge() {
       )}
       <div
         className={`${aggregateTarget !== null ? "text-[10px] opacity-80" : "mt-0.5 text-[11px]"} break-all font-mono leading-snug text-ink-3`}
-        title={identity.dir}
+        title={identity?.dir}
       >
-        {identity.dir}
+        {identity?.dir ?? (reply?.key === identityKey ? t("components.consoleTarget.unreadable") : null)}
       </div>
       {aggregateTarget !== null && (
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="target-hosts">
@@ -105,7 +104,7 @@ export function WorkspaceIdentityBadge() {
           </button>
         </div>
       )}
-      {identity.hasConversationActivity === false && (
+      {identity?.hasConversationActivity === false && (
         <div
           className="mt-1.5 rounded-[var(--radius-sm)] border border-line bg-paper-2 px-2 py-1.5 text-[11px] leading-snug text-ink-3"
           data-testid="workspace-empty-hint"

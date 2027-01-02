@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
+import { WorkspaceLink as Link } from '../../components/scope/workspace-link.js';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalsGrouped, fetchEvidenceChain, fetchGovernanceExperience, fetchAssistantTurn, fetchPainPerceptionConfig } from '../../api.js';
 import type { EvidenceChainRecordData, AssistantTurnData } from '../../utils/validators/evidence-chain.js';

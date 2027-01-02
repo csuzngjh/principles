@@ -74,7 +74,7 @@ export function RequiresTarget({ children }: { children: React.ReactNode }) {
   // different explicit workspace (including two copies of workspaceRef).
   if (searchParams.getAll("workspaceRef").length > 1
     || (scope.kind === "target" && named !== null && named !== scope.target.workspaceRef)) {
-    return <Link to={cleanRoute}>{t("common.back")}</Link>;
+    return <div role="status" className="space-y-2 text-body text-ink-3"><p>{t("components.scope.recordSourceMismatch")}</p><Link className="text-gov underline" to={cleanRoute}>{t("pages.principles.detail.backToList")}</Link></div>;
   }
   if (scope.kind !== "all") return <React.Fragment key={scope.kind === "target" ? scope.target.workspaceRef + ":" + scope.target.bindingRevision : "single"}>{children}</React.Fragment>;
   if (viewing === null) {

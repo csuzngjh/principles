@@ -146,7 +146,7 @@ export function IngestionAcrossWorkspaces() {
       )}
       {/* The scope's own cards appear at once and fill in each on its own. */}
       {reads.length === 0 ? (
-        <PageLoading cardCount={3} label={t("common.loading")} />
+        settled ? <p role="status" className="mt-4 text-sm text-ink-3">{t("components.scope.noWorkspaceToView")}</p> : <PageLoading cardCount={3} label={t("common.loading")} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2 mt-4">
           {reads.map((read, index) => <WorkspaceHealthCard key={read.target?.workspaceRef ?? String(index)} read={read} dataset={dataset.reads.find(entry => entry.target?.workspaceRef === read.target?.workspaceRef && entry.target?.bindingRevision === read.target?.bindingRevision)} hostKind={hostKind} t={t} />)}

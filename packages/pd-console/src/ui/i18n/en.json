@@ -4632,6 +4632,7 @@
       "requiresTargetIntro": "What this page shows belongs to one workspace and cannot be merged. Choose which workspace to view.",
       "viewingWorkspace": "Viewing {{name}} — what this page shows or changes is this workspace's alone.",
       "chooseAnother": "Choose another workspace",
+      "recordSourceMismatch": "This link does not identify a record in the selected workspace. Return to the list to choose the correct source.",
       "noWorkspaceToView": "No workspace of this scope can be read.",
       "unboundHost": "No workspace is bound to this host."
     },

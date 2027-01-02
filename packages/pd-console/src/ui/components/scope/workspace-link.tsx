@@ -9,7 +9,7 @@ export function sourceDestination(to: To, ref: string | undefined): To {
   const url = new URL(to, "http://console.invalid");
   const path = url.pathname;
   if (!(path.startsWith("/principles/") || path === "/examiner" || path.startsWith("/examiner/")
-    || path === "/workbench" || path === "/report-problem"
+    || path === "/workbench" || path === "/reflection" || path === "/report-problem"
     || (path === "/activation" && (url.searchParams.has("activationId") || url.searchParams.has("ruleLineageId"))))) return to;
   if (!url.searchParams.has("workspaceRef")) url.searchParams.set("workspaceRef", ref);
   return url.pathname + url.search + url.hash;

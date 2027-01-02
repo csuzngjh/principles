@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 /**
  * An aggregate Console instance for tests: real temp workspaces, the catalog
  * fed through its runtime seam (no `pd service status` is spawned), and the
@@ -189,4 +190,15 @@ export function cleanupConsoleFixtures(): void {
   for (const dir of createdDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** A small genuine local trajectory DB in the disposable test workspaces (never production). */
+export function seedTestOpportunities(dir: string, host: string, count: number): void {
+  fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  const db = new Database(path.join(dir, '.state', 'trajectory.db'));
+  try {
+    db.exec('CREATE TABLE observation_opportunities(host_kind,host_session_id,pre_received_at)');
+    const insert = db.prepare('INSERT INTO observation_opportunities VALUES(?,?,?)');
+    for (let i = 0; i < count; i++) insert.run(host, 's', '2027-01-01T01:00:00Z');
+  } finally { db.close(); }
 }

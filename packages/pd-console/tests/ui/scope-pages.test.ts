@@ -11,6 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { WorkspaceLink } from '../../src/ui/components/scope/workspace-link.js';
+import { ReflectionPage } from '../../src/ui/pages/reflection/ReflectionPage.js';
+import { reflectionReviewTarget } from '../../src/ui/pages/focus/reflection-review.js';
 import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
 import { SettingsPage } from '../../src/ui/pages/settings/SettingsPage.js';
 import { RequiresTarget } from '../../src/ui/components/scope/requires-target.js';
@@ -135,6 +138,14 @@ describe('采集健康 across workspaces', () => {
     // A way into each workspace's own full page.
     expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-open').getAttribute('href')).toContain(`workspaceRef=${REF_B}`);
     expect(screen.queryByTestId('read-scope-notice')).toBeNull();
+  });
+
+  it('ends loading when there are no readable workspaces', async () => {
+    applyConsoleCatalog(installCatalog([{...ALPHA,readable:false,writable:false},{...BETA,readable:false,writable:false}]));
+    const calls = installFetch(() => undefined);
+    await act(async () => { mount('/ingestion-status', createElement(IngestionStatusPage)); });
+    expect(await screen.findByText('components.scope.noWorkspaceToView')).toBeTruthy();
+    expect(calls.filter(c => c.url.startsWith('/api/health/ingestion') || c.url === '/api/ingestion/dataset-health')).toHaveLength(0);
   });
 
   it('shows actual per-workspace counts and narrows a shared workspace to the selected host', async () => {
@@ -282,4 +293,31 @@ describe('设置 inside the all-hosts scope', () => {
     // Nothing of any workspace was read before the choice.
     expect(calls).toHaveLength(0);
   });
+});
+
+
+it("keeps the original workspace when Reflection opens a reading, another reflection, or materials; returning Today does not", async () => {
+  installFetch(() => undefined);
+  const guard = { schemaVersion: 'approval-review', channel: 'prompt', artifactState: 'present',
+    approvalId: 'same', artifactId: 'same-artifact', artifactDigest: 'digest' } as const;
+  const target = reflectionReviewTarget(guard)!;
+  function Destination() {
+    const loc = useLocation();
+    if (!loc.state?.reflectionReview) return createElement(ReflectionPage);
+    return createElement('output', { 'data-testid':'arrived' }, loc.search + ':' + loc.state?.reflectionReview?.artifactDigest);
+  }
+  render(createElement(MemoryRouter, { initialEntries:['/workbench?from=reflection&workspaceRef=' + REF_B] },
+    createElement(Routes, null,
+      createElement(Route, {path:'/workbench', element:createElement(RequiresTarget, null, createElement(Destination))}),
+      createElement(Route, {path:'/reflection', element:createElement(RequiresTarget, null,
+        createElement(WorkspaceLink, {to:target.to, state:target.state}, 'reading'))}))));
+  const exit = await screen.findByTestId('judgment-return');
+  expect(exit.getAttribute('href')).toBe('/focus');
+  const entry = await screen.findByText('pages.reflection.entry');
+  expect(entry.getAttribute('href')).toBe('/reflection?workspaceRef=' + REF_B);
+  await act(async () => { fireEvent.click(entry); });
+  const reading = await screen.findByText('reading');
+  expect(reading.getAttribute('href')).toContain('workspaceRef=' + REF_B);
+  await act(async () => { fireEvent.click(reading); });
+  expect(screen.getByTestId('arrived').textContent).toContain('from=reflection&workspaceRef=' + REF_B + ':digest');
 });

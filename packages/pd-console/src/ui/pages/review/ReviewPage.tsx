@@ -13,7 +13,7 @@ import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
-import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
+import { approveApproval, fetchConfigSummary, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
 import { TechnicalText } from './TechnicalText.js';
 import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
 import { loadReviewData, readReviewLock, type ReviewLoadResult } from './review-data.js';
@@ -105,6 +105,20 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   const item = result !== null ? findReviewItem(result.items, id) : undefined;
   const itemSource = item?.source ?? null;
   const lockKey = itemSource === null ? null : `${itemSource.workspaceRef}|${itemSource.bindingRevision}`;
+  // The optional guided review belongs to the approval's own workspace.
+  // The startup config is only applicable to a true single-workspace instance.
+  const briefKey = item?.approval && lockKey !== null ? `${item.id}|${lockKey}` : null;
+  const [brief, setBrief] = useState<{ key: string; enabled: boolean } | null>(null);
+  useEffect(() => {
+    if (briefKey === null || itemSource === null) return;
+    let current = true;
+    void fetchConfigSummary(itemSource).then(response => {
+      if (current) setBrief({key:briefKey,enabled:response.success && response.data.features.some(f=>f.id==='owner_brief_generation' && f.enabled)});
+    }).catch(() => { if (current) setBrief({key:briefKey,enabled:false}); });
+    return () => {current=false;};
+  }, [briefKey]);
+  const briefEnabled = itemSource === null ? featureFlags?.owner_brief_generation?.enabled === true
+    : briefKey !== null && brief?.key === briefKey && brief.enabled;
   const [lock, setLock] = useState<{ key: string; reason: string | null } | null>(null);
   useEffect(() => {
     if (lockKey === null || itemSource === null) return;
@@ -332,7 +346,10 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   // A saved link can skip Today. Prompt replacements need the exact version
   // and explicit intent check; keep blocked cards' explanations and exits.
   const approval = item.approval;
-  if (approval && featureFlags?.owner_brief_generation?.enabled && !approval.record.approveBlock && !approval.group.principleId.startsWith('unlinked:')) {
+  if (approval && briefKey !== null && brief?.key !== briefKey && !approval.record.approveBlock && !approval.group.principleId.startsWith('unlinked:')) {
+    return <PageShell width="reading"><p className="mt-10 text-body text-ink-3" data-testid="review-loading">{t('pages.review.loading')}</p><Link to="/focus" className="mt-4 inline-block text-body text-gov underline underline-offset-4">{t('pages.review.backToday')}</Link></PageShell>;
+  }
+  if (approval && briefEnabled && !approval.record.approveBlock && !approval.group.principleId.startsWith('unlinked:')) {
     const workspace = item.source === null ? '' : '&workspaceRef=' + encodeURIComponent(item.source.workspaceRef);
     return <Navigate replace to={'/workbench?review=' + encodeURIComponent('approval:' + approval.record.id) + workspace} state={fromToday ? {todayReviewId:id} : null} />;
   }

@@ -4632,6 +4632,7 @@
       "requiresTargetIntro": "这一页的内容属于某一个工作区，无法合并显示。选择要查看的工作区。",
       "viewingWorkspace": "正在查看「{{name}}」：这一页显示和修改的都只是这个工作区自己的内容。",
       "chooseAnother": "换一个工作区",
+      "recordSourceMismatch": "这条链接没有指向当前工作区的一条明确记录。请返回列表，选择记录所属的工作区。",
       "noWorkspaceToView": "当前范围没有可读取的工作区。",
       "unboundHost": "没有绑定这个宿主的工作区。"
     },
