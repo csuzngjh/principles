@@ -30,6 +30,14 @@ export const MAX_FACT_ROWS = 120;
 const MAX_ENTRY_CHARS = 520;
 const MAX_TOTAL_EVIDENCE_CHARS = 9_000;
 
+function hasValidReceiptIdentity(event: SessionInjectionEvent): boolean {
+  const knownId = (id: string | null): boolean => id !== null && id.length > 0 && id === id.trim() && id !== 'unknown';
+  return knownId(event.runId) && knownId(event.eventId) && event.arraysValid
+    && event.principleIds.length === event.activationIds.length && event.principleIds.length === event.artifactIds.length
+    && new Set(event.principleIds).size === event.principleIds.length
+    && [...event.principleIds, ...event.activationIds, ...event.artifactIds].every(knownId);
+}
+
 /**
  * Codex's prompt receipt runId and governance host_turn_id refer to the same
  * native turn. The first user row's observed_at is a recording timestamp,
@@ -47,14 +55,31 @@ export function canNativeCodexReceiptPrecedeObservation(input: {
 }): boolean {
   const { hostKind, event, scopedEvents, actionRunId, actionTime } = input;
   const eventTime = Date.parse(event.ts ?? '');
-  const knownId = (id: string | null): boolean => id !== null && id.length > 0 && id === id.trim() && id !== 'unknown';
-  return hostKind === 'codex' && knownId(event.runId) && event.runId === actionRunId
-    && knownId(event.eventId) && Number.isFinite(eventTime) && Number.isFinite(actionTime) && eventTime <= actionTime
-    && event.arraysValid
-    && event.principleIds.length === event.activationIds.length && event.principleIds.length === event.artifactIds.length
-    && new Set(event.principleIds).size === event.principleIds.length
-    && [...event.principleIds, ...event.activationIds, ...event.artifactIds].every(knownId)
+  return hostKind === 'codex' && hasValidReceiptIdentity(event) && event.runId === actionRunId
+    && Number.isFinite(eventTime) && Number.isFinite(actionTime) && eventTime <= actionTime
     && scopedEvents.filter(other => other.runId === event.runId || other.eventId === event.eventId).length === 1;
+}
+
+/**
+ * Classification only, never visibility proof. OpenClaw can emit a genuine
+ * receipt before the user row is recorded, yet runId may be reused and
+ * detached action callbacks carry no admission generation. A valid scoped
+ * receipt for that run before the observed user boundary explains why the
+ * evidence cannot be associated; it cannot justify auditing the action.
+ */
+export function hasUnprovenOpenClawReceiptAssociation(input: {
+  readonly hostKind: IdleAuditHostKind;
+  readonly event: SessionInjectionEvent;
+  readonly actionRunId: string | null | undefined;
+  readonly actionTime: number;
+  readonly userObservedTime: number;
+}): boolean {
+  const { hostKind, event, actionRunId, actionTime, userObservedTime } = input;
+  const eventTime = Date.parse(event.ts ?? '');
+  return hostKind === 'openclaw' && hasValidReceiptIdentity(event) && event.runId === actionRunId
+    && Number.isFinite(eventTime) && Number.isFinite(actionTime)
+    && Number.isFinite(userObservedTime) && eventTime < userObservedTime && userObservedTime <= actionTime
+    && (event.principleIds.length > 0 || event.intentInjected === true);
 }
 
 /** A missing run/turn identifier is not evidence of a mismatch. Reject only

@@ -8,6 +8,7 @@
 import {
   readAuditEvidenceSnapshot,
   canInjectionOverlapEvidence,
+  hasUnprovenOpenClawReceiptAssociation,
   type AuditEvidenceCoverage,
   type AuditEvidenceSnapshot,
   type EvidenceRow,
@@ -627,7 +628,14 @@ export function createIdleTurnAuditor(
       const overlappingEvents = injectionContext.events.filter(event => canInjectionOverlapEvidence({
         event, evidence, hostKind: candidate.hostKind, scopedEvents: injectionContext.events,
       }));
-      if (overlappingEvents.length === 0) return { kind:'local',finding: { failure: 'missing_injection_event' } };
+      if (overlappingEvents.length === 0) {
+        const unresolvedAssociation = injectionContext.events.some(event => evidence.some(row =>
+          row.kind !== 'user' && row.kind !== 'user_turn' && hasUnprovenOpenClawReceiptAssociation({
+            hostKind: candidate.hostKind, event, actionRunId: row.runId,
+            actionTime: Date.parse(row.at), userObservedTime: Date.parse(row.turnStartedAt ?? ''),
+          })));
+        return { kind:'local',finding: { failure: unresolvedAssociation ? 'injection_association_unproven' : 'missing_injection_event' } };
+      }
       injectedIds = new Set(overlappingEvents.flatMap((ev) => ev.principleIds.map((id) => id.trim()).filter(Boolean)));
 
       // SPEC-PD-INTENT-ACTIVATION-V2-001 §4.5: contemporaneous intent visibility check.

@@ -452,6 +452,9 @@ function IngestionOfOneWorkspace() {
           <p>{t('pages.ingestionStatus.idleAudit.calls',{budget:result.idleAudit.budgetReservations,starts:result.idleAudit.observedAdapterStarts,wire:result.idleAudit.observedTransportAttempts,unknown:result.idleAudit.unknownTransportSessions})}</p>
           <p>{t('pages.ingestionStatus.idleAudit.unconfirmed',{count:result.idleAudit.completionUnconfirmed})}</p>
           <p>{t('pages.ingestionStatus.idleAudit.last')}: {result.idleAudit.lastEffectiveJudgmentAt ? formatDate(result.idleAudit.lastEffectiveJudgmentAt,i18n.language,TIMESTAMP_FORMAT) : '—'}</p>
+          {(result.idleAudit.reasons.injection_association_unproven ?? 0) > 0 && <p className="text-ink-2">
+            {t('pages.ingestionStatus.idleAudit.associationUnproven', { count: result.idleAudit.reasons.injection_association_unproven })}
+          </p>}
           {Object.keys(result.idleAudit.reasons).length>0 && <TechnicalDetails testId="idle-audit-reasons">
             {Object.entries(result.idleAudit.reasons).map(([reason,count])=><TechnicalRow key={reason} label={reason} value={String(count)} />)}
           </TechnicalDetails>}
