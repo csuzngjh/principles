@@ -509,7 +509,7 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     expect(computeFeatureFlagsFromConfig(loadedAfter.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(true);
   });
 
-  it('preserves the runtime default for a genuinely existing sparse config but leaves fresh installs OFF', async () => {
+  it('preserves runtime defaults for both existing sparse config and fresh installs', async () => {
     const existing = lab();
     const configDir = path.join(existing.home, '.workbuddy', 'pd-workspace');
     const configPath = path.join(configDir, '.pd', 'config.yaml');
@@ -1573,14 +1573,14 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
     expect(span.before).toBe('');
     expect(span.after).toBe([
       '   workbuddy_live_keyword_pain:',
-      '      enabled: false',
+      '      enabled: true',
       '      category: quiet',
     ].join('\n'));
     expect(afterText).toBe([
       'version: 1',
       'features:',
       '   workbuddy_live_keyword_pain:',
-      '      enabled: false',
+      '      enabled: true',
       '      category: quiet',
       '   host.workbuddy:',
       '      enabled: true',
@@ -1735,6 +1735,7 @@ describe('WorkBuddy user-facing copy guard', () => {
     // formatHostStateSummary).
     'packages/create-principles-disciple/src/install-summary.ts',
     'packages/create-principles-disciple/src/prompts.ts',
+    'packages/create-principles-disciple/src/i18n.ts',
     'packages/pd-cli/src/commands/workbuddy-worker.ts',
     'packages/website/.vitepress/theme/components/InstallGuide.vue',
     'packages/website/docs/getting-started.md',
@@ -1749,6 +1750,7 @@ describe('WorkBuddy user-facing copy guard', () => {
       expect(text, `${relativePath} must name the explicit prefix`).toContain('PD记录痛苦');
       expect(text, `${relativePath} must not claim keyword Pain detection is ON`).not.toContain('keyword Pain detection is ON');
       expect(text, `${relativePath} must not claim auto keyword Pain`).not.toContain('auto keyword Pain');
+      expect(text).not.toMatch(/(?:automatic pain detection(?:\/correction)? is NOT available|automatic detection OFF:|has no persisted observation-evidence writer|没有自动痛苦识别|唯一登记方式)/i);
     }
   });
 
@@ -1758,10 +1760,10 @@ describe('WorkBuddy user-facing copy guard', () => {
   // "inactive until host.workbuddy is enabled" sentence.
   it('InstallGuide states install / enable / governance / auto-detection / manual entry as five separate facts', () => {
     const text = fs.readFileSync(path.join(REPO_ROOT, 'packages/website/.vitepress/theme/components/InstallGuide.vue'), 'utf8');
-    for (const marker of ['插件安装', '插件启用', '治理开启', '自动识别关闭', '手动入口可用']) {
+    for (const marker of ['插件安装', '插件启用', '治理开启', '自动识别设置', '手动入口可用']) {
       expect(text, `InstallGuide must state ${marker} as its own fact`).toContain(marker);
     }
-    for (const marker of ['Plugin installed:', 'Plugin enabled:', 'Governance ON:', 'Automatic detection OFF:', 'Manual entry available:']) {
+    for (const marker of ['Plugin installed:', 'Plugin enabled:', 'Governance ON:', 'Automatic detection setting:', 'Manual entry available:']) {
       expect(text, `InstallGuide must state "${marker}" as its own fact`).toContain(marker);
     }
     // The Owner decision is host.workbuddy = ON by default; the old
@@ -1782,7 +1784,9 @@ describe('WorkBuddy user-facing copy guard', () => {
     expect(text, 'manifest must state a fresh install is enabled out of the box').toContain('a fresh install is ENABLED out of the box');
     expect(text, 'manifest must preserve the Owner opt-out').toContain('can still disable it at any time');
     expect(text).toContain('governance is ON by default at install');
-    expect(text).toContain('automatic pain detection/correction is NOT available');
+    expect(text).toContain('automatic correction detection defaults to enabled for fresh installs');
+    expect(text).toContain('authorized retained observation evidence');
+    expect(text).toContain('preserves existing explicit opt-outs');
     expect(text).not.toContain('inactive until');
   });
 });

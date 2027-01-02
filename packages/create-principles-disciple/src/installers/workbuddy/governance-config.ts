@@ -295,7 +295,7 @@ export function describeGovernanceDefaults(
     : keywordStatus === 'ON' ? ' (effective flag ON; live hook delivery has not been verified)'
     : state.keywordExplicitOff ? ' (the explicit OFF setting was preserved)' : ' (OFF by install default)';
   const manualIntake = ' Use the explicit prefix "PD记录痛苦：" once governance and the plugin are enabled.';
-  return `${hostState}; four-term keyword Pain detection is ${keywordStatus}${suffix}.${manualIntake}`;
+  return `${hostState}; keyword Pain detection is ${keywordStatus}${suffix}.${manualIntake}`;
 }
 
 /**

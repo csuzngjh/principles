@@ -3,10 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, correctionCueDetectionFacts } from '@principles/core/runtime';
 import {
   CorrectionCueLearner, KeywordOptimizationService, recordConversationIngestionConsent,
-  recordCueFeedback, resolveSharedCorrectionKeywordStoreForDetection,
+  recordCueFeedback, resolveSharedCorrectionKeywordStoreForDetection, evaluateCorrectionSignal,
   CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
 } from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
@@ -36,7 +36,7 @@ vi.mock('../../src/core/trajectory.js', () => ({
 
 beforeEach(() => {
   vi.spyOn(CorrectionCueLearner, 'get').mockReturnValue(mockLearner as unknown as CorrectionCueLearner);
-  vi.spyOn(KeywordOptimizationService, 'get').mockReturnValue(mockOptimizationService as unknown as KeywordOptimizationService);
+  vi.spyOn(KeywordOptimizationService.prototype, 'applyResult').mockImplementation(mockOptimizationService.applyResult);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -252,9 +252,9 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
     }
   });
 
-  it('PRI-812: delivers FP-only verdicts (updated=false) to the optimization service', async () => {
-    // An FP-only result must still reach the service as a review hint;
-    // the aggregate list is not a durable event verdict (§4.1).
+  it('PRI-812: aggregate FP hints never masquerade as independently attributed verdicts', async () => {
+    // Aggregate FP hints never supply the independent labels needed for
+    // learning; the shared pipeline forwards a non-mutating verdict.
     const workspaceDir = makeObserverWorkspace('pd-corr-obs-fponly-');
     seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
@@ -285,8 +285,8 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
       expect(mockDispatch).toHaveBeenCalled();
       expect(mockOptimizationService.applyResult).toHaveBeenCalledWith(expect.objectContaining({
         updated: false,
-        fpTerms: ['wrong'],
-        fpAnalysisStatus: 'completed',
+        fpTerms: [],
+        fpAnalysisStatus: 'skipped',
       }), [trainingExcerpt], expect.arrayContaining(validationRows));
     } finally {
       CorrectionObserverService.stop?.({} as any);
@@ -309,6 +309,44 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
       const payload = JSON.stringify(mockDispatch.mock.calls[0]?.[1]);
       for (const row of validationRows) expect(payload).not.toContain(row.excerpt);
       expect(mockOptimizationService.applyResult).toHaveBeenCalledWith(expect.anything(), [trainingExcerpt], expect.arrayContaining(validationRows));
+    } finally {
+      CorrectionObserverService.stop?.({} as any);
+      safeRmDir(workspaceDir);
+    }
+  });
+
+  it('activates a validated cue on disk through the actual OpenClaw scheduler and consumes one training MISS', async () => {
+    // Restore the actual persistence and matcher; only the model is replaced.
+    vi.mocked(CorrectionCueLearner.get).mockRestore();
+    vi.mocked(KeywordOptimizationService.prototype.applyResult).mockRestore();
+    const workspaceDir = makeObserverWorkspace('pd-corr-obs-real-learning-');
+    seedTrainingAndHoldout(workspaceDir);
+    const stateDir = path.join(workspaceDir, '.state');
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+    const recall = (text: string) => correctionCueDetectionFacts(evaluateCorrectionSignal({
+      workspaceDir, text, sessionId: 'verification', detectedAt: new Date().toISOString(),
+    }).output)?.recalled;
+    mockDispatch.mockImplementationOnce(async () => ({
+      updated: true, summary: 'proposed measured improvement',
+      updates: { 'left undone': { action: 'add', weight: 0.6, reasoning: 'Repeatedly unfinished agreed work' } },
+    }));
+    try {
+      expect(recall(validationRows[0]!.excerpt)).toBe(false);
+      expect(recall(validationRows[2]!.excerpt)).toBe(false);
+      CorrectionObserverService.start({ workspaceDir, stateDir, logger, config: { get: () => undefined } } as any);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(mockDispatch).toHaveBeenCalledTimes(1);
+      const raw = JSON.parse(fs.readFileSync(path.join(stateDir, 'correction_keywords.json'), 'utf8'));
+      expect(raw.keywords).toContainEqual(expect.objectContaining({ term: 'left undone', source: 'llm' }));
+      expect(recall(validationRows[0]!.excerpt)).toBe(true);
+      expect(recall(validationRows[2]!.excerpt)).toBe(false);
+      expect(recall(validationRows[3]!.excerpt)).toBe(false);
+      const db = new Database(path.join(stateDir, 'trajectory.db'), { readonly: true });
+      try {
+        expect(db.prepare('SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({ count: 1 });
+      } finally { db.close(); }
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+      expect(mockDispatch).toHaveBeenCalledTimes(1);
     } finally {
       CorrectionObserverService.stop?.({} as any);
       safeRmDir(workspaceDir);
@@ -523,9 +561,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
     try {
       await runCorrectionObserverCycle(wctx, logger as any);
 
-      expect(logger.info).toHaveBeenCalledWith(
-        expect.stringContaining('No recent sessions found')
-      );
+      expect(mockOptimizationService.applyResult).not.toHaveBeenCalled();
       expect(mockDispatch).not.toHaveBeenCalled();
     } finally {
       safeRmDir(workspaceDir);
@@ -564,7 +600,11 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
       await runCorrectionObserverCycle(wctx, logger as any);
       expect(mockDispatch).toHaveBeenCalledTimes(1);
       const saved = readSignalHealth(stateDir);
-      expect(saved?.observerInputDigests?.openclaw).toMatch(/^[a-f0-9]{64}$/);
+      expect(saved?.observerInputDigests?.openclaw, JSON.stringify(logger.warn.mock.calls)).toMatch(/^[a-f0-9]{64}$/);
+      const receiptDb = new Database(path.join(stateDir, 'trajectory.db'), { readonly: true });
+      try {
+        expect(receiptDb.prepare('SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({ count: 1 });
+      } finally { receiptDb.close(); }
       await runCorrectionObserverCycle(wctx, logger as any);
       expect(mockDispatch).toHaveBeenCalledTimes(1);
       expect(readSignalHealth(stateDir)?.observerLastSuccessAt).toBe(saved?.observerLastSuccessAt);

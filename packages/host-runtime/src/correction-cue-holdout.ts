@@ -8,7 +8,7 @@ import { correctionCueDetectionFacts, type UnifiedKeywordStore } from '@principl
 import { openSqliteDatabase } from './workspace-database.js';
 import type { ConversationConsentHostKind } from './conversation-ingestion/consent.js';
 import {
-  CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, evaluateCorrectionSignal,
+  CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, evaluateCorrectionSignal, readCorrectionMatcherSnapshot,
 } from './shared-correction-keyword-store.js';
 
 export interface HeldOutCorrection {
@@ -35,6 +35,26 @@ export function hasValidationCoverage(rows: readonly HeldOutCorrection[], expose
   return positives >= MIN_POSITIVE && negatives >= MIN_NEGATIVE;
 }
 
+function match(workspaceDir:string, text:string, store:UnifiedKeywordStore): boolean | undefined {
+  return correctionCueDetectionFacts(evaluateCorrectionSignal({
+    workspaceDir,text,sessionId:'local-heldout-evaluation',detectedAt:'1970-01-01T00:00:00Z',store,
+  }).output)?.recalled;
+}
+
+/** No proposal could pass unless a currently missed target and genuinely
+ * neutral controls exist. Do not spend a model attempt or consume the batch. */
+export function hasActionableHoldout(workspaceDir:string, rows:readonly HeldOutCorrection[], exposed:readonly string[]): boolean {
+  if (!hasValidationCoverage(rows,exposed)) return false;
+  const baseline=readCorrectionMatcherSnapshot(workspaceDir);
+  let missed=0,neutral=0;
+  for (const row of rows) {
+    if (match(workspaceDir,row.excerpt,baseline)===false) {
+      if(row.positive) missed++; else neutral++;
+    }
+  }
+  return missed>0 && neutral>=MIN_NEGATIVE;
+}
+
 /** Compare the complete active vocabulary, not the proposed word in isolation. */
 export function addsHeldoutValue(input: {
   workspaceDir: string; base: UnifiedKeywordStore; term: string; weight: number;
@@ -47,11 +67,8 @@ export function addsHeldoutValue(input: {
   } };
   let recovered = 0;
   let neutralControls = 0;
-  const match = (text:string,store:UnifiedKeywordStore) => correctionCueDetectionFacts(evaluateCorrectionSignal({
-    workspaceDir:input.workspaceDir,text,sessionId:'local-heldout-evaluation',detectedAt:'1970-01-01T00:00:00Z',store,
-  }).output)?.recalled;
   for (const {excerpt,positive} of input.rows) {
-    const before = match(excerpt,input.base), next = match(excerpt,after);
+    const before = match(input.workspaceDir,excerpt,input.base), next = match(input.workspaceDir,excerpt,after);
     if (before === undefined || next === undefined) return false;
     if (!positive && !before) neutralControls++;
     if (!before && next) { if (!positive) return false; recovered++; }

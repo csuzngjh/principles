@@ -391,6 +391,60 @@ describe('shared correction observation cycle', () => {
     expect(JSON.stringify(receipt)).not.toContain('private model failure');
   });
 
+  it('does not dispatch or consume a MISS when no neutral heldout examples remain under the active matcher', async () => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const learner=CorrectionCueLearner.get(ctx.stateDir);
+    learner.add({term:'please',weight:0.7,source:'user'});
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue(noChanges);
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).not.toHaveBeenCalled();
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+    const db=new Database(ctx.dbPath,{readonly:true});
+    try {expect(db.prepare('SELECT COUNT(*) AS n FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({n:0});} finally {db.close();}
+  });
+
+  it('does not starve a valid selected batch when unrelated current feedback arrives during model dispatch', async () => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockImplementationOnce(async()=>{
+      const db=new Database(ctx.dbPath);
+      let rowId:number|bigint;
+      try {
+        const earlier=new Date(Date.parse(activityAt)-60_000).toISOString();
+        db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('older',earlier,earlier);
+        rowId=db.prepare(`INSERT INTO user_turns(session_id,turn_index,raw_text,raw_excerpt,correction_detected,created_at)
+          VALUES ('older',1,'older unrelated','older unrelated',0,?)`).run(earlier).lastInsertRowid;
+      } finally {db.close();}
+      expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'classifier',evidenceRef:'older-verdict'},
+        verdict:'negative',detection:{hostKind:'openclaw',detectionKey:'openclaw|older|user_turn:'+rowId,recalled:false,storeRevision:1,attribution:[]}})).toMatchObject({ok:true,outcome:'tn'});
+      return noChanges;
+    });
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenCalledTimes(1);
+    const verify=new Database(ctx.dbPath,{readonly:true});
+    try {expect(verify.prepare("SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL").get()).toEqual({count:1});}finally{verify.close();}
+    expect(readSignalHealth(ctx.stateDir)?.observerConsecutiveFailures).toBe(0);
+  });
+
+  it('fences changed semantic verdict before synchronous ADD and records no success for stale evidence', async () => {
+    const ctx=workspace();seedOpenClawMiss(ctx);seedHeldout(ctx);
+    const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+    const run=vi.spyOn(CorrectionObserver.prototype,'run').mockImplementationOnce(async()=>{
+      const db=new Database(ctx.dbPath,{readonly:true});
+      const row=db.prepare("SELECT rowid AS rowid FROM user_turns WHERE session_id='s1' AND turn_index=1").get() as {rowid:number};
+      db.close();
+      expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'owner_semantic',evidenceRef:'owner-correction'},
+        verdict:'negative',detection:{hostKind:'openclaw',detectionKey:'openclaw|s1|user_turn:'+row.rowid,recalled:false,storeRevision:1,attribution:[]}})).toMatchObject({ok:true,outcome:'tn'});
+      return {updated:true,summary:'fixture',updates:{fir:{action:'add',weight:0.6,reasoning:'fixture'}}};
+    });
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(CorrectionCueLearner.get(ctx.stateDir).find('fir')).toBeUndefined();
+    const verify=new Database(ctx.dbPath,{readonly:true});
+    try {expect(verify.prepare("SELECT COUNT(*) AS count FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL").get()).toEqual({count:0});}finally{verify.close();}
+    expect(readSignalHealth(ctx.stateDir)).toBeNull();
+  });
+
   it('shares successful cooldown without consuming another host’s pending MISS', async () => {
     const ctx=workspace();governedFixture(ctx,'codex');governedFixture(ctx,'workbuddy');
     const run=vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue(noChanges);

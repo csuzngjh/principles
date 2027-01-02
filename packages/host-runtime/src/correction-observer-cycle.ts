@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler } from '@principles/core/runtime';
-import { hasValidationCoverage, readCorrectionHoldout } from './correction-cue-holdout.js';
+import { hasActionableHoldout, readCorrectionHoldout } from './correction-cue-holdout.js';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import { readActiveCueFeedbackStats, consumeObservedCorrectionMisses } from './cue-feedback.js';
 import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
@@ -205,14 +205,14 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const keys=new Set(validation.trainingKeys);
         confirmedMissExcerpts=confirmedMissExcerpts.filter(row=>keys.has(row.evidenceKey));
         const trainingSources=confirmedMissExcerpts.map(row=>row.excerpt);
-        if (!trainingSources.length || !hasValidationCoverage(validation.heldout,trainingSources)) {
+        if (!trainingSources.length || !hasActionableHoldout(workspaceDir,validation.heldout,trainingSources)) {
             logger?.debug?.('[PD:CorrectionObserver] Awaiting independent validation evidence');
             return;
         }
         const samples = confirmedMissExcerpts.flatMap(row => row.feedbackVersion === undefined ? [] :
             [{evidenceKey:row.evidenceKey,feedbackVersion:row.feedbackVersion,excerpt:row.excerpt}]);
         if (samples.length !== confirmedMissExcerpts.length) return;
-        const counts = scoped.counts;
+        const {counts} = scoped;
         const feedbackCounts = {tp:counts.tp,fp:counts.fp,miss:counts.miss,tn:counts.tn};
         const digest = createHash('sha256').update(JSON.stringify(samples.map(row=>[row.evidenceKey,row.feedbackVersion]))).digest('hex');
         const learner = CorrectionCueLearner.get(stateDir);
