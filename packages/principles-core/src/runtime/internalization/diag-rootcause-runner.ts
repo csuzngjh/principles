@@ -494,7 +494,24 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // cached verdict.
     this.invocations.delete(context);
     assertPayloadSourceAuthorization(context.painPayload, this.sourceMaterialAuthorization, taskId);
-    const missing = context.painPayload.ambiguityNotes?.find(note => note.startsWith('correction_target_unavailable:'));
+    // PRI-1365: evidence-integrity gate. The ticket's hold conditions
+    // (关键证据缺失 / 跨会话未验证 / 来源不明 / 被截断 / 固定回复缺失或不完整)
+    // are evidence-bundle states the assembler declares through ambiguityNotes;
+    // the runner enforces them fail-closed BEFORE the model call — same seam,
+    // error shape and observable failureReason as correction_target_unavailable.
+    // Emitter discipline: `marker: detail; recovery instruction`, so a held run
+    // stays re-runnable after the evidence is restored, and with no artifact
+    // written nothing downstream can consume it as a confirmed incident.
+    const evidenceIntegrityBlockers = [
+      'correction_target_unavailable:',
+      'correction_target_incomplete:',
+      'critical_evidence_missing:',
+      'cross_session_unverified:',
+      'unknown_provenance:',
+      'evidence_truncated:',
+    ] as const;
+    const missing = context.painPayload.ambiguityNotes?.find(note =>
+      evidenceIntegrityBlockers.some((marker) => note.startsWith(marker)));
     if (missing) throw new PDRuntimeError('context_assembly_failed', missing);
 
     // Core principle grounding: option-driven with the production default of
