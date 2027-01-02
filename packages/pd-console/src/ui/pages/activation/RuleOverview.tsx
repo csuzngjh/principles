@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RuleEvents } from './RuleEvents.js';
-import { Link, useLocation } from "react-router-dom";
+import { WorkspaceLink as Link } from "../../components/scope/workspace-link.js";
+import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { fetchRuleActivitySummary } from "../../api.js";
 import { Button } from "../../components/ui/button.js";

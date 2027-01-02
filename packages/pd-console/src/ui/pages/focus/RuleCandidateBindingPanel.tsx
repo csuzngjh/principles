@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { WorkspaceLink as Link } from "../../components/scope/workspace-link.js";
 import { fetchRuleBindingQueue, fetchRuleBindingReview, mutateRuleBinding, reviseRuleBindingOnce, correctRuleSource } from '../../api.js';
 import type { RuleBindingQueueView, RuleBindingQueueItem, RuleBindingReviewView } from '../../../shared/rule-candidate-binding-contract.js';
 import { splitReadingTitleBody } from '../../utils/reading-layout.js';

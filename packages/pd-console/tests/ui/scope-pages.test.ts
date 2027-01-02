@@ -22,7 +22,7 @@ import {
   type ConsoleCatalog,
   type ConsoleTarget,
 } from '../../src/ui/utils/console-target.js';
-import { applyConsoleCatalog, resetConsoleTargetState, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
+import { applyConsoleCatalog, resetConsoleTargetState, selectHostKind, setConsoleScopeMode } from '../../src/ui/utils/console-target-store.js';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -49,7 +49,7 @@ const BETA = target(REF_B, 'beta', ['openclaw', 'workbuddy']);
 function installCatalog(targets: ConsoleTarget[] = [ALPHA, BETA]): ConsoleCatalog {
   const parsed = parseConsoleCatalog({
     aggregationProtocolVersion: 1, status: 'ready', sampledAt: NOW, bindingRevision: 'bind_catalog', degradedReason: null, nextAction: null,
-    dispatchablePrefixes: ['/api/health/ingestion', '/api/config', '/api/principles'],
+    dispatchablePrefixes: ['/api/health/ingestion', '/api/ingestion/dataset-health', '/api/config', '/api/principles'],
     allScopeReads: [],
     targets,
   });
@@ -128,13 +128,37 @@ describe('采集健康 across workspaces', () => {
     expect(reads.map((call) => [addressedTo(call), call.headers[BINDING_REVISION_HEADER], scopeOf(call)])).toEqual([[REF_A, 'bind_aa-v1', undefined], [REF_B, 'bind_bb-v1', undefined]]);
     // Each card says, per host, how that workspace's ingestion is.
     expect([...cardOf(REF_A).querySelectorAll('[data-testid^="ingestion-host-"]')].map((node) => [node.getAttribute('data-testid'), node.getAttribute('data-state')]))
-      .toEqual([['ingestion-host-codex', 'ENABLED'], ['ingestion-host-workbuddy', 'DISABLED'], ['ingestion-host-openclaw', 'not_wired']]);
+      .toEqual([['ingestion-host-codex', 'ENABLED']]);
     expect([...cardOf(REF_B).querySelectorAll('[data-testid^="ingestion-host-"]')].map((node) => [node.getAttribute('data-testid'), node.getAttribute('data-state')]))
-      .toEqual([['ingestion-host-codex', 'not_wired'], ['ingestion-host-workbuddy', 'ENABLED'], ['ingestion-host-openclaw', 'UNKNOWN']]);
+      .toEqual([['ingestion-host-workbuddy', 'ENABLED'], ['ingestion-host-openclaw', 'UNKNOWN']]);
     expect(cardOf(REF_A).querySelector('[data-testid="source-chip"]')?.getAttribute('title')).toBe('alpha');
     // A way into each workspace's own full page.
     expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-open').getAttribute('href')).toContain(`workspaceRef=${REF_B}`);
     expect(screen.queryByTestId('read-scope-notice')).toBeNull();
+  });
+
+  it('shows actual per-workspace counts and narrows a shared workspace to the selected host', async () => {
+    const dataset = (counts: Array<{host: string; opportunities: number; sessions: number; latest: null}>) => ({
+      success: true, data: {paused:false, overridden:false, writable:true, counts,
+        hosts:['codex','workbuddy','openclaw'].map(host => ({host, enabled:counts.some(c=>c.host===host), reason:'host_not_in_authorized_scope'}))}
+    });
+    const calls = installFetch(call => {
+      const alpha = addressedTo(call) === REF_A;
+      if (call.url === '/api/health/ingestion') return alpha ? HEALTH_ALPHA : HEALTH_BETA;
+      if (call.url === '/api/ingestion/dataset-health') return dataset(alpha ? [{host:'codex',opportunities:27,sessions:3,latest:null}] :
+        [{host:'openclaw',opportunities:61,sessions:5,latest:null},{host:'workbuddy',opportunities:13,sessions:2,latest:null}]);
+      return undefined;
+    });
+    await act(async () => { mount('/ingestion-status', createElement(IngestionStatusPage)); });
+    expect((await within(cardOf(REF_A)).findByTestId('dataset-host-codex')).textContent).toContain('"opportunities":27');
+    expect(within(cardOf(REF_A)).queryByTestId('dataset-host-openclaw')).toBeNull();
+    expect((await within(cardOf(REF_B)).findByTestId('dataset-host-openclaw')).textContent).toContain('"opportunities":61');
+    expect(within(cardOf(REF_B)).getByTestId('dataset-host-workbuddy').textContent).toContain('"opportunities":13');
+    await act(async () => { selectHostKind('workbuddy'); });
+    await waitFor(() => expect(within(cardOf(REF_B)).getByTestId('dataset-host-workbuddy').textContent).toContain('"opportunities":13'));
+    expect(cardOf(REF_A)).toBeNull();
+    expect(within(cardOf(REF_B)).queryByTestId('dataset-host-openclaw')).toBeNull();
+    expect(calls.filter(c => c.url === '/api/ingestion/dataset-health').map(addressedTo)).toEqual([REF_A,REF_B,REF_B]);
   });
 
   it('a workspace that did not answer in time is named — and its card does not say how its hosts are', async () => {
@@ -148,6 +172,8 @@ describe('采集健康 across workspaces', () => {
     expect(cardOf(REF_B).getAttribute('data-status')).toBe('error');
     expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-unread').textContent).toContain('pages.ingestionStatus.unreachable');
     expect(cardOf(REF_B).querySelector('[data-testid^="ingestion-host-"]')).toBeNull();
+    expect(within(cardOf(REF_B)).getByTestId('dataset-overview').textContent).toContain('pages.ingestionStatus.datasetError');
+    expect(within(cardOf(REF_B)).queryByTestId('dataset-host-workbuddy')).toBeNull();
   });
 
   it('a link naming a workspace opens that workspace\'s full page: it says which one it views and which hosts share it', async () => {
@@ -157,7 +183,7 @@ describe('采集健康 across workspaces', () => {
     expect(screen.queryByTestId('ingestion-across-intro')).toBeNull();
     // The full page's own host cards are this workspace's: workbuddy monitored, codex not wired.
     await waitFor(() => { expect(screen.getByText('pages.ingestionStatus.host.workbuddy')).toBeTruthy(); });
-    expect(screen.getByText('pages.ingestionStatus.notWired')).toBeTruthy();
+    expect(screen.queryByText('pages.ingestionStatus.host.codex')).toBeNull();
     // Said out loud: the workspace, and every host that shares it.
     const viewing = screen.getByTestId('requires-target-viewing');
     expect(viewing.getAttribute('data-workspace')).toBe(REF_B);

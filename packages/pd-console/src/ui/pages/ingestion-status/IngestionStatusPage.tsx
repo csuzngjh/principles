@@ -391,11 +391,12 @@ export function IngestionStatusPage() {
 }
 
 function BoundIngestion() {
-  const { target, choiceRequested } = useConsoleTargetState();
+  const { target, impliedTarget, hostKind, choiceRequested } = useConsoleTargetState();
   if (choiceRequested) return null;
   // A new verified target is a new page, including the data and controls
   // below. Never retain a previous workspace's recognition offer.
-  const identity = target === null ? "single" : `${target.workspaceRef}:${target.bindingRevision}`;
+  const viewing = target ?? impliedTarget;
+  const identity = viewing === null ? "single" : `${viewing.workspaceRef}:${viewing.bindingRevision}:${hostKind ?? ""}`;
   return <IngestionOfOneWorkspace key={identity} />;
 }
 
@@ -425,7 +426,9 @@ function IngestionOfOneWorkspace() {
     return () => { mounted.current = false; };
   }, [load]);
 
-  const hosts: HostKey[] = ['codex', 'workbuddy', 'openclaw'];
+  const { target, impliedTarget, hostKind } = useConsoleTargetState();
+  const viewing = target ?? impliedTarget;
+  const hosts = (['codex', 'workbuddy', 'openclaw'] as const).filter(host => (viewing === null || viewing.hostKinds.includes(host)) && (target !== null || hostKind === null || hostKind === host));
 
   return (
     <PageShell width="dashboard">
@@ -449,7 +452,9 @@ function IngestionOfOneWorkspace() {
         <h3 className="font-medium">{t('pages.ingestionStatus.idleAudit.title')}</h3>
         {result.idleAudit?.readStatus==='ok' ? <>
           <p>{t('pages.ingestionStatus.idleAudit.judgments',{effective:result.idleAudit.effectiveJudgmentSessions,recorded:result.idleAudit.recordedOutcomes})}</p>
-          <p>{t('pages.ingestionStatus.idleAudit.calls',{budget:result.idleAudit.budgetReservations,starts:result.idleAudit.observedAdapterStarts,wire:result.idleAudit.observedTransportAttempts,unknown:result.idleAudit.unknownTransportSessions})}</p>
+          {(result.idleAudit.reasons.no_active_principles ?? 0) > 0 && <p>{t('pages.ingestionStatus.idleAudit.noActive',{count:result.idleAudit.reasons.no_active_principles})}</p>}
+          {result.idleAudit.legacyUnclassified > 0 && <p>{t('pages.ingestionStatus.idleAudit.legacyUnknown',{count:result.idleAudit.legacyUnclassified})}</p>}
+          <TechnicalDetails testId="idle-audit-calls"><p>{t('pages.ingestionStatus.idleAudit.calls',{budget:result.idleAudit.budgetReservations,starts:result.idleAudit.observedAdapterStarts,wire:result.idleAudit.observedTransportAttempts,unknown:result.idleAudit.unknownTransportSessions})}</p></TechnicalDetails>
           <p>{t('pages.ingestionStatus.idleAudit.unconfirmed',{count:result.idleAudit.completionUnconfirmed})}</p>
           <p>{t('pages.ingestionStatus.idleAudit.last')}: {result.idleAudit.lastEffectiveJudgmentAt ? formatDate(result.idleAudit.lastEffectiveJudgmentAt,i18n.language,TIMESTAMP_FORMAT) : '—'}</p>
           {Object.keys(result.idleAudit.reasons).length>0 && <TechnicalDetails testId="idle-audit-reasons">

@@ -39,6 +39,7 @@ import { DesignSystemPage } from "./pages/design-system/DesignSystemPage.js";
 import { WelcomePage } from "./pages/welcome/WelcomePage.js";
 import { ReflectionPage, isReflectionPath } from "./pages/reflection/ReflectionPage.js";
 import { isJudgmentPath } from "./pages/reflection/JudgmentSheet.js";
+import { getConsoleTargetState } from "./utils/console-target-store.js";
 import { getOnboardingState } from "./utils/onboarding-state.js";
 
 // Vite replaces import.meta.env.DEV with a boolean literal at build time, so a
@@ -123,12 +124,18 @@ function AuthRoutes() {
   // rc-9: on fetch failure, set featureFlags to {} so the redirect effect
   // fires (defaults to /focus — safe, no onboarding forced).
   useEffect(() => {
+    const shell = getConsoleTargetState();
+    const aggregate = shell.scopeMode === "aggregate";
+    const selected = shell.target;
     Promise.all([
-      fetchWorkspaces().catch(() => null),
-      fetchConfigSummary().catch(() => null),
+      aggregate ? null : fetchWorkspaces().catch(() => null),
+      aggregate && !selected ? null : fetchConfigSummary(selected).catch(() => null),
     ]).then(([wsResult, cfgResult]) => {
       // Update workspaceId first (if we have a real workspace)
-      if (
+      if (aggregate && selected !== null) {
+        setCurrentWorkspaceId(selected.workspaceRef);
+        setWorkspaceReady(true);
+      } else if (
         wsResult &&
         wsResult.success &&
         Array.isArray(wsResult.data) &&

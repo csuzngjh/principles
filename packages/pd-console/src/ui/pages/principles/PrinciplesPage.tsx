@@ -20,7 +20,7 @@ import type {
 } from "../../api.js";
 import { validateOwnerDecisionLibrary } from "../../utils/validators.js";
 import { validatePrincipleListItem } from "../../utils/validators/principles.js";
-import type { ItemSource, MergedSource } from "../../utils/console-target.js";
+import { withPageSource, type ItemSource, type MergedSource } from "../../utils/console-target.js";
 import { useConsoleTargetState } from "../../utils/console-target-store.js";
 import { readScoped, readTargets, useReadScopeKey, useWorkspaceStamp, type StampedRow } from "../../utils/scope-read.js";
 import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
@@ -646,7 +646,7 @@ export function PrinciplesPage() {
           {filtered.map((card) => {
             const decision = GOV_DECISION[card.status];
             // The reader opens this principle in this workspace: the link says which.
-            const detailSearch = card.source === null ? searchParams.toString() : `${searchParams.toString()}${searchParams.toString() ? "&" : ""}workspaceRef=${encodeURIComponent(card.ref)}`;
+            const detailSearch = withPageSource(searchParams, card.source === null ? null : card.ref);
             return (
               <article
                 key={card.key}

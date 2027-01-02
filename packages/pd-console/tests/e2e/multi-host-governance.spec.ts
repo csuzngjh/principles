@@ -53,3 +53,75 @@ test('the same Pain page re-reads both lists across all host scopes', async ({pa
     cleanupConsoleFixtures();
   }
 });
+
+
+test('all 13 sidebar entries retain the host, and browsing never retargets a detail', async ({ page, context }, testInfo) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  const fixture = await createAggregateFixture({ withThird: true, withLedgers: true });
+  await initStateDb(fixture.primary);
+  const target = fixture.target(fixture.alpha);
+  const server = createServer(fixture.handler);
+  try {
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const origin = `http://127.0.0.1:${address.port}`;
+    const writes: string[] = [];
+    page.on('request', req => {
+      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method()) && new URL(req.url()).pathname !== '/api/console/targets/refresh') writes.push(req.url());
+    });
+    const tab = (host: string) => page.getByTestId('scope-tab-' + host).first();
+    const named = origin + '/#/ingestion-status?workspaceRef=' + target.workspaceRef;
+    // Returning Owner: the empty fixture has no INTENT yet; do not create one just to browse.
+    await page.addInitScript(() => localStorage.setItem('pd_intent_onboarding_dismissed', 'true'));
+    await page.goto(named);
+    await expect(page.getByTestId('dataset-health')).toBeVisible();
+    await tab('workbuddy').click();
+    await expect(page).toHaveURL(origin + '/?host=workbuddy#/ingestion-status');
+    await expect(page.getByTestId('ingestion-workspace')).toHaveCount(2);
+    await expect(page.getByTestId('requires-target-choice')).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(named);
+    await expect(page.getByTestId('dataset-health')).toBeVisible();
+    await page.goForward();
+    await expect(tab('workbuddy')).toHaveAttribute('aria-selected', 'true');
+    await page.reload();
+    await expect(page.getByTestId('ingestion-workspace')).toHaveCount(2);
+    await expect(page.getByTestId('ingestion-workspace-loading')).toHaveCount(0);
+    const screenshot = testInfo.outputPath('workbuddy-collection-health-4k.png');
+    await page.screenshot({ path: screenshot });
+    await testInfo.attach('workbuddy-collection-health-4k', { path: screenshot, contentType: 'image/png' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const copy = await context.newPage();
+    await copy.goto(page.url());
+    await expect(copy.getByTestId('scope-tab-workbuddy').first()).toHaveAttribute('aria-selected', 'true');
+    await copy.close();
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    const paths = ['focus','pain','principles','activation','ingestion-status','debt','intent','control-center','examiner','failed-tasks','settings','update','report-problem'];
+    for (const host of ['all','openclaw','codex','workbuddy']) {
+      await tab(host).click();
+      for (const path of paths) {
+        const link = page.getByTestId('nav-' + path).first();
+        if ((await link.getAttribute('tabindex')) === '-1') await page.getByTestId('nav-group-explore-toggle').first().click();
+        await link.click();
+        await expect(page).toHaveURL(origin + '/' + (host === 'all' ? '' : '?host=' + host) + '#/' + path);
+        await expect(tab(host)).toHaveAttribute('aria-selected', 'true');
+        if (path === 'ingestion-status') {
+          await expect(page.getByTestId('ingestion-workspace')).toHaveCount(host === 'all' ? 3 : host === 'workbuddy' ? 2 : 1);
+        } else if (['settings','intent','report-problem','examiner','control-center'].includes(path)) {
+          await expect(page.getByTestId('requires-target-choice')).toHaveCount(host === 'all' || host === 'workbuddy' ? 1 : 0);
+        }
+      }
+    }
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    await page.goto(origin + '/?workspaceRef=' + target.workspaceRef + '#/principles/local-id?workspaceRef=' + target.workspaceRef);
+    await tab('openclaw').click();
+    await expect(page).toHaveURL(origin + '/?host=openclaw#/principles');
+    expect(writes).toEqual([]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    cleanupConsoleFixtures();
+  }
+});

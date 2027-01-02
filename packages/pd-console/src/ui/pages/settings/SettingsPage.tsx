@@ -1,3 +1,4 @@
+import { useWorkspaceStamp } from "../../utils/scope-read.js";
 import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -404,11 +405,9 @@ export function SettingsPage() {
   }, [fullPipelineFlagEnabled, t]);
 
   // ── Onboarding reset handler ───────────────────────────────────────────
-  // Mirror App.tsx currentWorkspaceId derivation (App.tsx default="default",
-  // then workspaces[0].name after fetch). Using the same key ensures
-  // resetOnboardingState targets the same localStorage entry the onboarding
-  // wizard wrote — avoids a silent no-op reset (EP-09 test-reality gap).
-  const currentWorkspaceId = workspaces[0]?.name ?? "default";
+  // On an aggregate installation the wizard and reset share the addressed
+  // workspace identity, not the first named workspace in the registry.
+  const currentWorkspaceId = useWorkspaceStamp()?.workspaceRef ?? workspaces[0]?.name ?? "default";
 
   const handleResetOnboarding = useCallback(() => {
     const confirmed = window.confirm(

@@ -158,8 +158,11 @@ describe('mergedRowsValidator and scopeKey', () => {
   it('the scope key changes with the set of workspaces a read covers', () => {
     installCatalog([ALPHA, BETA]);
     expect(scopeKey({ kind: 'single' })).toBe('single');
-    expect(scopeKey({ kind: 'all', hostKind: null, targets: [ALPHA, BETA] })).toBe('all|');
-    expect(scopeKey({ kind: 'all', hostKind: 'codex', targets: [ALPHA] })).toBe('all|codex');
+    const all = (targets: readonly ConsoleTarget[]) => scopeKey({ kind: 'all', hostKind: null, targets });
+    expect(all([ALPHA, BETA])).toBe(all([BETA, ALPHA]));
+    expect(all([ALPHA])).not.toBe(all([BETA]));
+    expect(all([ALPHA])).not.toBe(all([{ ...ALPHA, bindingRevision: 'new' }]));
+    expect(all([ALPHA])).not.toBe(scopeKey({ kind: 'all', hostKind: 'codex', targets: [ALPHA] }));
     expect(scopeKey({ kind: 'target', target: ALPHA })).toBe(`target|${REF_A}|bind_aa-v1`);
   });
 });
@@ -476,7 +479,7 @@ describe('the scope components', () => {
     // "Switch workspace", then "all hosts" from the chooser: both clear the note.
     act(() => { requestTargetChoice(); selectHostKind(null); });
     expect(getConsoleTargetState().impliedTarget?.workspaceRef).toBe(REF_B);
-    expect(screen.getByText('ANSWERED')).toBeTruthy();
+    expect(await screen.findByText('ANSWERED')).toBeTruthy();
     const later = renderHook(() => useWorkspaceStamp());
     expect(later.result.current?.workspaceRef).toBe(REF_B);
   });

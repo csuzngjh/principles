@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { RuleEvents } from './RuleEvents.js';
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { WorkspaceLink as Link } from "../../components/scope/workspace-link.js";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { RequiresTarget } from "../../components/scope/requires-target.js";

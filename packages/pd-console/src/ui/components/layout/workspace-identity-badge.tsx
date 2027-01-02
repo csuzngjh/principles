@@ -20,18 +20,9 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { fetchConfigSummary } from "../../api.js";
 import type { ConfigSummaryWorkspaceIdentity } from "../../utils/validators.js";
-import { requestTargetChoice, selectHostKind, useConsoleTargetState } from "../../utils/console-target-store.js";
-import { scopeAddress } from "../../utils/console-target.js";
+import { requestTargetChoice, useConsoleTargetState } from "../../utils/console-target-store.js";
+import { useScopeNavigation } from "../../utils/use-scope-navigation.js";
 import { HostScopeSwitcher } from "./host-scope-switcher.js";
-
-function backToAllHosts(): void {
-  selectHostKind(null);
-  try {
-    window.history.replaceState(null, "", scopeAddress(window.location.pathname, window.location.hash, null));
-  } catch {
-    // The address bar is a convenience, not a record; failing to write it costs a re-tap on reload.
-  }
-}
 
 export function WorkspaceIdentityBadge() {
   const { t } = useTranslation();
@@ -39,6 +30,7 @@ export function WorkspaceIdentityBadge() {
   // On an aggregate instance the scope decides what this badge is: the host
   // tabs of the all-hosts read scope, or the selected target's identity.
   const targetState = useConsoleTargetState();
+  const switchScope = useScopeNavigation();
   const aggregate = targetState.scopeMode === "aggregate";
   const allScope = aggregate && targetState.target === null;
   const aggregateTarget = aggregate ? targetState.target : null;
@@ -64,10 +56,12 @@ export function WorkspaceIdentityBadge() {
   }, [allScope, aggregateTarget?.workspaceRef]);
 
   if (allScope) return <HostScopeSwitcher />;
-  if (identity === null) return null;
+  if (identity === null) return aggregate ? <HostScopeSwitcher /> : null;
 
   return (
-    <div className="px-5 pb-3" data-testid="workspace-identity">
+    <>
+      {aggregate && <HostScopeSwitcher />}
+      <div className="px-5 pb-3" data-testid="workspace-identity">
       <div className="text-caption font-mono tracking-[0.1em] uppercase text-ink-4">
         {t("components.sidebar.workspaceLabel", { defaultValue: "当前工作区" })}
       </div>
@@ -103,7 +97,7 @@ export function WorkspaceIdentityBadge() {
           </button>
           <button
             type="button"
-            onClick={backToAllHosts}
+            onClick={() => switchScope(null)}
             data-testid="target-back-all"
             className="text-[11px] text-gov underline underline-offset-2 hover:text-gov-2"
           >
@@ -122,6 +116,7 @@ export function WorkspaceIdentityBadge() {
           })}
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

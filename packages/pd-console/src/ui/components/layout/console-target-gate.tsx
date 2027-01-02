@@ -15,6 +15,9 @@
  * - with nothing readable at all, the Owner is told why for each one.
  */
 import * as React from "react";
+import { useLocation } from "react-router-dom";
+import { useScopeNavigation } from "../../utils/use-scope-navigation.js";
+import { scopeKey } from "../../utils/scope-read.js";
 import { useTranslation } from "react-i18next";
 import type { ApiResponse } from "../../../types.js";
 import { request } from "../../api-client.js";
@@ -29,13 +32,14 @@ import {
   readRequestedTargetRef,
   scopeAddress,
   scopeTargets,
-  targetAddress,
   type ConsoleCatalog,
   type ConsoleTarget,
   type StartupDecision,
 } from "../../utils/console-target.js";
 import {
   applyConsoleCatalog,
+  getConsoleTargetState,
+  readScopeOf,
   onTargetProblem,
   selectConsoleTarget,
   selectHostKind,
@@ -58,24 +62,6 @@ const PENDING_SAMPLE_INTERVAL_MS = 400;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => {
   setTimeout(resolve, ms);
 });
-
-/** Puts the selected target in the address bar, so a reload re-enters it and a bookmark keeps it. */
-function rememberInAddressBar(target: ConsoleTarget): void {
-  try {
-    window.history.replaceState(null, "", targetAddress(window.location.pathname, window.location.hash, target.workspaceRef));
-  } catch {
-    // The address bar is a convenience, not a record; failing to write it costs a re-select on reload.
-  }
-}
-
-/** Puts the all-hosts scope (optionally narrowed to a host) in the address bar; a stale target link is dropped from it. */
-function rememberScopeInAddressBar(hostKind: string | null): void {
-  try {
-    window.history.replaceState(null, "", scopeAddress(window.location.pathname, window.location.hash, hostKind));
-  } catch {
-    // Same as above: the address bar is a convenience, not a record.
-  }
-}
 
 /** The host a link narrows the all-hosts scope to — only when some target is bound to it; an unbound host reads every host. */
 function requestedScopeHost(catalog: ConsoleCatalog): string | null {
@@ -110,6 +96,8 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
   const [phase, setPhase] = React.useState<GatePhase>({ kind: "probing" });
   const targetState = useConsoleTargetState();
   const refreshInFlight = React.useRef(false);
+  const location = useLocation();
+  const switchScope = useScopeNavigation();
 
   const readCatalog = React.useCallback(async (force: boolean): Promise<ApiResponse<ConsoleCatalog>> => {
     // A forced read makes the instance sample now and answers after that
@@ -123,17 +111,42 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
     return result;
   }, []);
 
-  const enter = React.useCallback((target: ConsoleTarget) => {
-    selectConsoleTarget(target);
-    rememberInAddressBar(target);
-    setPhase({ kind: "enter" });
+  // Restoring a bookmark or traversing history is not a new choice: its record
+  // and router state must survive. Only an explicit change strips local IDs.
+  const restore = React.useCallback((catalog: ConsoleCatalog) => {
+    const decision = decideStartupTarget(catalog, readRequestedTargetRef(window.location.search));
+    if (decision.kind === "choose") {
+      setPhase({ kind: "choose", decision });
+    } else {
+      if (decision.kind === "enter") selectConsoleTarget(decision.target);
+      else {
+        const host = requestedScopeHost(catalog);
+        selectHostKind(host);
+        if (host === null && readRequestedHostKind(window.location.search) !== null) {
+          window.history.replaceState(window.history.state, "", scopeAddress(window.location.pathname + window.location.search, window.location.hash, null));
+        }
+      }
+      setPhase({ kind: "enter" });
+    }
   }, []);
 
-  const enterAll = React.useCallback((hostKind: string | null) => {
-    selectHostKind(hostKind);
-    rememberScopeInAddressBar(hostKind);
+  React.useLayoutEffect(() => {
+    const onTraverse = () => {
+      const current = getConsoleTargetState();
+      if (current.scopeMode !== "aggregate" || current.catalog === null) return;
+      const named = readRequestedTargetRef(window.location.search);
+      if (!current.choiceRequested && (current.target?.workspaceRef ?? null) === named
+        && (named !== null || current.hostKind === requestedScopeHost(current.catalog))) return;
+      restore(current.catalog);
+    };
+    window.addEventListener("popstate", onTraverse);
+    return () => window.removeEventListener("popstate", onTraverse);
+  }, [restore]);
+
+  const choose = (choice: ConsoleTarget | string | null): void => {
+    switchScope(choice);
     setPhase({ kind: "enter" });
-  }, []);
+  };
 
   const probe = React.useCallback(async () => {
     setPhase({ kind: "probing" });
@@ -158,17 +171,8 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
       setPhase({ kind: "failed", reason: result.error, nextAction: result.nextAction });
       return;
     }
-    const decision = decideStartupTarget(result.data, readRequestedTargetRef(window.location.search));
-    if (decision.kind === "enter") {
-      enter(decision.target);
-      return;
-    }
-    if (decision.kind === "all") {
-      enterAll(requestedScopeHost(result.data));
-      return;
-    }
-    setPhase({ kind: "choose", decision });
-  }, [enter, enterAll, readCatalog]);
+    restore(result.data);
+  }, [restore, readCatalog]);
 
   React.useEffect(() => {
     void probe();
@@ -255,7 +259,7 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
           {catalog !== null && scopeTargets(catalog, null).length > 0 && (
             <button
               type="button"
-              onClick={() => enterAll(null)}
+              onClick={() => choose(null)}
               data-testid="console-scope-all"
               className="mb-3 w-full rounded-[6px] border border-line bg-paper px-4 py-3 text-left hover:border-gov focus-visible:outline-2 focus-visible:outline-gov"
             >
@@ -275,7 +279,7 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
                   <button
                     type="button"
                     disabled={!target.readable}
-                    onClick={() => enter(target)}
+                    onClick={() => choose(target)}
                     aria-label={label}
                     data-testid="console-target-option"
                     data-readable={target.readable ? "true" : "false"}
@@ -313,5 +317,9 @@ export function ConsoleTargetGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return <>{children}</>;
+  // External-store changes may render before HashRouter commits a transition.
+  // Never mount the old record against the newly selected shell target.
+  if (window.history.state?.key && window.history.state.key !== location.key) return null;
+  const key = scopeKey(readScopeOf({ ...targetState, impliedTarget: null }));
+  return <React.Fragment key={key}>{children}</React.Fragment>;
 }

@@ -16,26 +16,10 @@
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { boundHostKinds, requestCatalogResample, selectConsoleTarget, selectHostKind, useConsoleTargetState } from "../../utils/console-target-store.js";
-import { scopeAddress, scopeTargets, targetAddress, type ConsoleTarget } from "../../utils/console-target.js";
+import { boundHostKinds, requestCatalogResample, useConsoleTargetState } from "../../utils/console-target-store.js";
+import { scopeTargets } from "../../utils/console-target.js";
 
-function rememberScope(hostKind: string | null): void {
-  try {
-    window.history.replaceState(null, "", scopeAddress(window.location.pathname, window.location.hash, hostKind));
-  } catch {
-    // The address bar is a convenience, not a record; failing to write it costs a re-tap on reload.
-  }
-}
-
-/** Enters the one-target view of a workspace: the view a deep link (`?workspaceRef=`) opens. */
-function enterWorkspace(target: ConsoleTarget): void {
-  selectConsoleTarget(target);
-  try {
-    window.history.replaceState(null, "", targetAddress(window.location.pathname, window.location.hash, target.workspaceRef));
-  } catch {
-    // Same as above: the address bar is a convenience, not a record.
-  }
-}
+import { useScopeNavigation } from "../../utils/use-scope-navigation.js";
 
 const tabClass = (selected: boolean): string =>
   `rounded-[var(--radius-sm)] border px-2 py-1 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40 ${
@@ -45,6 +29,7 @@ const tabClass = (selected: boolean): string =>
 export function HostScopeSwitcher() {
   const { t } = useTranslation();
   const state = useConsoleTargetState();
+  const switchScope = useScopeNavigation();
   const catalog = state.catalog;
   if (catalog === null) return null;
 
@@ -67,7 +52,7 @@ export function HostScopeSwitcher() {
           role="tab"
           aria-selected={!inTargetView && activeHost === null}
           data-testid="scope-tab-all"
-          onClick={() => { selectHostKind(null); rememberScope(null); }}
+          onClick={() => switchScope(null)}
           className={tabClass(!inTargetView && activeHost === null)}
         >
           {t("components.scope.allHosts")}
@@ -84,7 +69,7 @@ export function HostScopeSwitcher() {
               aria-selected={selected}
               aria-label={t("components.scope.hostTab", { host: label, count: bound })}
               data-testid={`scope-tab-${host}`}
-              onClick={() => { selectHostKind(host); rememberScope(host); }}
+              onClick={() => switchScope(host)}
               className={tabClass(selected)}
             >
               {label}
@@ -102,12 +87,13 @@ export function HostScopeSwitcher() {
             <button
               key={target.workspaceRef}
               type="button"
-              onClick={() => enterWorkspace(target)}
-              aria-label={t("components.consoleTarget.enterTarget", { name: target.name })}
+              onClick={() => switchScope(target)}
+              title={target.name}
               data-testid={`scope-workspace-${target.workspaceRef}`}
               className="max-w-full truncate rounded-[var(--radius-sm)] font-mono text-ink-2 underline decoration-line-2 underline-offset-2 hover:text-gov focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40"
             >
-              {target.name}
+              {target.name}{catalog.targets.some((other) => other.workspaceRef !== target.workspaceRef && other.name === target.name)
+                ? " · " + target.hostKinds.map((h) => t(`components.consoleTarget.hosts.${h}`, { defaultValue: h })).join(" / ") : ""}
             </button>
           ))}
         </p>

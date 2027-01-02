@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Link, Navigate, useLocation } from "react-router-dom";
+import { WorkspaceLink as Link } from "../../components/scope/workspace-link.js";
+import { Navigate, useLocation } from "react-router-dom";
 import { ReflectionPage, isReflectionPath } from "../reflection/ReflectionPage.js";
 import { fullMaterialsPath, isJudgmentPath, JudgmentContinuation, JudgmentSheet } from '../reflection/JudgmentSheet.js';
 import { ownerIdentityLockReasonKey, ownerReady } from '../reflection/reflection-source.js';
