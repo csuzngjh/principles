@@ -930,3 +930,12 @@ export {
   type WorkspaceEvidenceDispositionReport,
   type ProjectWorkspaceEvidenceDispositionInput,
 } from './evidence-disposition-projection.js';
+export {
+  normalizeHostEventId,
+  normalizeReceiptWorkspaceDir,
+  readHostTargetTurnEvidence,
+  type NormalizeHostEventIdInput,
+  type NormalizeReceiptWorkspaceDirInput,
+  type NormalizedReceiptWorkspace,
+  type ReadHostTargetTurnEvidenceInput,
+} from './pain-receipt-fallback-primitives.js';

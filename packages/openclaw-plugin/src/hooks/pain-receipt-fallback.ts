@@ -46,9 +46,18 @@
  * gateway private memory, session stores or look-alike strings (SPEC TD §1.3).
  */
 import { resolveOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
-import * as path from 'node:path';
-import { isDecisionRegistrationControlTool, createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
-import { computeFeatureFlagsFromConfig, isSentinelSessionId } from '@principles/core/runtime';
+import {
+  isDecisionRegistrationControlTool,
+  createConsentLedgerSourceMaterialAuthorization,
+  listPluginTurnTexts,
+  loadPdConfigForPlugin,
+  listGovernanceConversationTextsForHostTurn,
+  normalizeHostEventId,
+  normalizeReceiptWorkspaceDir,
+  readHostTargetTurnEvidence,
+  recordPainSubmissionRefusal,
+} from '@principles/host-runtime';
+import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { TargetTurnEvidenceRead } from '@principles/core/runtime';
 import {
   recoverTaskIdentityFromReceipt,
@@ -179,54 +188,35 @@ function readSingleTextBlock(content: unknown): { ok: true; text: string } | { o
  * submission turn, never a recent-turn fallback.
  */
 export function readOpenclawTargetTurnEvidence(workspaceDir: string, sessionId: string, turnId: string): TargetTurnEvidenceRead {
-  const authorization = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' });
-  if (authorization.status === 'blocked') {
-    return { status: 'blocked_by_consent', reason: authorization.reason };
+  const primary = readHostTargetTurnEvidence({ workspaceDir, hostKind: 'openclaw', sessionId, turnId, listGovernanceTexts: listGovernanceConversationTextsForHostTurn });
+  if (primary.status !== 'not_found' || !turnId.startsWith('user-turn-row:')) {
+    return primary;
   }
+  // PRI-1319 (audit B-2 sibling): the live target-turn capture can
+  // legitimately be absent (the embedded OpenClaw runtime does not expose
+  // a byte-exact message snapshot, so the capture's identity resolver
+  // declines) while the plugin's OWN user_turns row — written by the
+  // signal collector for THIS round — holds the verbatim turn. The
+  // fallback identity `user-turn-row:<rowid>` names that row exactly.
+  // Same consent gate (checked above), same exact (session, rowid)
+  // address, attributed governed sourceRef — never a session scan.
   try {
-    const result = listGovernanceConversationTextsForHostTurn({
-      workspaceDir,
-      hostKind: 'openclaw',
-      rolloutIdentity: sessionId,
-      hostTurnId: turnId,
-      limit: 12,
-    });
-    if (!result.ok) {
-      return { status: 'read_failed', reason: result.reason };
-    }
-    const entries = result.rows.map((row) => ({
-      sourceRef: 'governance_observation:' + row.logicalKey,
-      note: row.visibleText.slice(0, 2000),
-    }));
-    if (entries.length > 0) {
-      return { status: 'available', entries };
-    }
-    // PRI-1319 (audit B-2 sibling): the live target-turn capture can
-    // legitimately be absent (the embedded OpenClaw runtime does not expose
-    // a byte-exact message snapshot, so the capture's identity resolver
-    // declines) while the plugin's OWN user_turns row — written by the
-    // signal collector for THIS round — holds the verbatim turn. The
-    // fallback identity `user-turn-row:<rowid>` names that row exactly.
-    // Same consent gate (checked above), same exact (session, rowid)
-    // address, attributed governed sourceRef — never a session scan.
-    if (turnId.startsWith('user-turn-row:')) {
-      const rowIdText = turnId.slice('user-turn-row:'.length).trim();
-      const rowId = Number.parseInt(rowIdText, 10);
-      if (Number.isInteger(rowId) && rowId > 0) {
-        const pluginRead = listPluginTurnTexts({ workspaceDir, kind: 'user_turn', sessionId, limit: 200 });
-        if (!pluginRead.ok) {
-          return { status: 'read_failed', reason: pluginRead.reason };
-        }
-        const matched = pluginRead.turns.find((turn) => turn.id === rowId);
-        if (matched !== undefined) {
-          return {
-            status: 'available',
-            entries: [{
-              sourceRef: `plugin_trajectory:openclaw|${sessionId}|${turnId}|user`,
-              note: matched.text.slice(0, 2000),
-            }],
-          };
-        }
+    const rowIdText = turnId.slice('user-turn-row:'.length).trim();
+    const rowId = Number.parseInt(rowIdText, 10);
+    if (Number.isInteger(rowId) && rowId > 0) {
+      const pluginRead = listPluginTurnTexts({ workspaceDir, kind: 'user_turn', sessionId, limit: 200 });
+      if (!pluginRead.ok) {
+        return { status: 'read_failed', reason: pluginRead.reason };
+      }
+      const matched = pluginRead.turns.find((turn) => turn.id === rowId);
+      if (matched !== undefined) {
+        return {
+          status: 'available',
+          entries: [{
+            sourceRef: `plugin_trajectory:openclaw|${sessionId}|${turnId}|user`,
+            note: matched.text.slice(0, 2000),
+          }],
+        };
       }
     }
     return { status: 'not_found' };
@@ -263,16 +253,6 @@ export interface PainReceiptFallbackInput {
   readonly now?: () => Date;
 }
 
-/** Host id normalization: `null` malformed, `undefined` absent; only the
- * normalized value may cross into Core (same rule as the `_meta` reader). */
-function normalizeEventId(value: unknown, opts: { readonly allowEmpty: boolean }): string | undefined | null {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string') return null;
-  const id = value.trim();
-  if (opts.allowEmpty && id.length === 0) return undefined;
-  return id.length > 0 && id.length <= 200 && !isSentinelSessionId(id) ? id : null;
-}
-
 /**
  * Attempt the receipt fallback for one `after_tool_call` event. Never
  * throws — every failure is a structured result the hook surfaces as one
@@ -287,9 +267,9 @@ export async function attemptPainReceiptFallback(input: PainReceiptFallbackInput
   // P2: validate AND normalize at the host boundary — a trimmed copy that
   // validates while the raw value forwards would create a second identity
   // spelling in Core/SQLite.
-  const sessionId = normalizeEventId(input.identity.sessionId, { allowEmpty: false });
-  const toolCallId = normalizeEventId(input.identity.toolCallId, { allowEmpty: false });
-  const targetTurnId = normalizeEventId(input.identity.targetTurnId, { allowEmpty: false });
+  const sessionId = normalizeHostEventId({ value: input.identity.sessionId, allowEmpty: false });
+  const toolCallId = normalizeHostEventId({ value: input.identity.toolCallId, allowEmpty: false });
+  const targetTurnId = normalizeHostEventId({ value: input.identity.targetTurnId, allowEmpty: false });
   if (sessionId === null || toolCallId === null || targetTurnId === null) {
     return { status: 'attempted', outcome: { status: 'rejected', reasonCode: 'event_identity_invalid' } };
   }
@@ -300,20 +280,15 @@ export async function attemptPainReceiptFallback(input: PainReceiptFallbackInput
   if (!envelope.ok) {
     return { status: 'attempted', outcome: { status: 'rejected', reasonCode: envelope.reasonCode } };
   }
-  let parsed: unknown = envelope.receipt;
   // P2: normalize the workspace spellings BEFORE validation — the same
   // directory written differently is the same workspace; a genuinely
   // different directory is still rejected by the validated exact comparison.
   // Platform path knowledge stays in the adapter (Core stays path-free).
-  const normalizedWorkspace = path.resolve(input.workspaceDir);
-  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-    const parsedRecord = parsed as Record<string, unknown>;
-    const rawDir = Object.hasOwn(parsedRecord, 'workspaceDir') ? parsedRecord.workspaceDir : undefined;
-    if (typeof rawDir === 'string' && rawDir.length > 0) {
-      parsed = { ...parsedRecord, workspaceDir: path.resolve(rawDir) };
-    }
-  }
-  const validated = validatePainSubmitReceipt(parsed, { workspaceDir: normalizedWorkspace });
+  const { workspaceDir: normalizedWorkspace, receipt: normalizedReceipt } = normalizeReceiptWorkspaceDir({
+    workspaceDir: input.workspaceDir,
+    parsedReceipt: envelope.receipt,
+  });
+  const validated = validatePainSubmitReceipt(normalizedReceipt, { workspaceDir: normalizedWorkspace });
   if (!validated.ok) {
     return { status: 'attempted', outcome: { status: 'rejected', reasonCode: validated.reasonCode } };
   }
