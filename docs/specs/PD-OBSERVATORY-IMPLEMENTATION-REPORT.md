@@ -352,3 +352,5 @@ node scripts/dev/observatory-e2e-fault.mjs
 | M5 离线模拟 / 真实摄取 E2E | 验证通过（M5 `ok=true`；E2E exit 0） |
 | 实际宿主恢复（`recovered_in_scope` 于真实现场） | **未发生**——需受权维护调用者签发授权 + 真实加载事实 |
 | 行为改善（Owner 可见行为变化） | **未发生**——不由离线绿灯代表；SPEC 未宣布完成 |
+
+> **M5 真实运行闭环实施记录（2027-01-02）**：缺口一（真实数据提取器与受信维护执行环境）、缺口二（三宿主原生加载证据采集）、本机三宿主全窗口真实巡检、orphan 诊断写放大真实修复闭环与持续维护统一入口（`live-scan`/`live-plan`/`live-compare`）见 [PD-OBSERVATORY-M5-REAL-RUN-REPORT.md](./PD-OBSERVATORY-M5-REAL-RUN-REPORT.md)。

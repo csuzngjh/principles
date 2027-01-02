@@ -86,6 +86,10 @@ export const ALLOWED_RUNTIME_WRITERS = [
     reason: 'Experiment install-layout builder (P0 real-host E2E): materializes the canonical <root>/.pd/{install.json,runtime/*} layout ONLY under PD_EXPERIMENT_ROOT (every resolved path is canonicalized and refused when it escapes that root); it never writes ~/.pd or any production install.',
   },
   {
+    file: 'scripts/dev/observatory-live.mjs',
+    reason: 'M5 read-only maintenance driver: ~/.pd/install.json is only READ (readInstallManifest readFileSync) to verify workspace binding and never written. Every mkdirSync/writeFileSync/rmSync target is (a) under engine storageDirs().inputRoot (repo .tmp/observatory or test-injected isolated dir) for scope/plan JSON and snapshot request files, (b) inside a createManagedRoot temporary root removed in the same call\'s finally block, or (c) inside an os.tmpdir() pd-orphan-contract-* mkdtemp sandbox workspace (its own .state/trajectory.db and fixture consent/authorization file) removed in the caller\'s finally block — never install.json, active.json or ~/.pd/runtime.',
+  },
+  {
     file: 'scripts/dev/workbuddy-probe/e2e-installed-full-learning.mjs',
     reason: 'WorkBuddy installed-product E2E driver: every write lands in its timestamped wb-probe-lab sandbox (isolated fake HOME — lab dirs, mock replies, models.json, synthetic transcript); the canonical runtime tree is only read (existsSync/readFileSync of the installed adapter and pd-cli entries).',
   },

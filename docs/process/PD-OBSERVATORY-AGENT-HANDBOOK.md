@@ -247,3 +247,60 @@ node scripts/dev/observatory-e2e-fault.mjs
 - 在隔离临时副本用真实 CLI 跑“历史 213 条归档警告基线 → 冻结计划 → 修复后新归档 + 独立进度对照 → compare”，输出 `label=m5_offline_simulation`、`realRecoveryExecuted=false`、`ok`。
 - 它只能得到 `offline_pass`（`nativeRecovery=unverified`），即使计划写满 `requiredEvidence` 也不会变成 `recovered_in_scope`；停采得 `incomparable`，无新输入/缺对照/重放得 `insufficient_evidence`，复发得 `persists`，篡改计划退出 3。
 - 不得把该脚本的绿灯写入真实事件结论；真实恢复仍需满足上面 1–4 条。
+
+## 13. M5 真实运行日常维护统一入口（受信维护执行环境）
+
+> 供其他 AI 助手与日常维护直接执行。**不需要**手动查询数据库、填写内部 ID 或构造 projection JSON。全部命令只读生产数据；不修改生产 `.pd/`、`.state/` 或已安装运行时 `~/.pd/runtime/`；输出中绝不包含对话正文、命令参数或密钥。
+
+### 13.1 日常命令（唯一入口 `scripts/dev/pd-observatory.mjs`）
+
+```powershell
+# 1. 扫描 PD 运行状态（默认窗口 24h；--explain 输出 report + exitCode + provenance）
+node scripts/dev/pd-observatory.mjs live-scan --workspace "D:\.openclaw\workspace" --host openclaw --checks OBS-03 --window 24h --save --json
+node scripts/dev/pd-observatory.mjs live-scan --workspace "C:\Users\Administrator\.codex\pd-workspace" --host codex --window 24h --explain --json
+# 窗口：--window 24h|72h|168h 或 --from <UTC ISO Z> --until <UTC ISO Z>（b <= 当前时间，最大 168h）
+# 检查子集：--checks OBS-03,OBS-04（或逗号分隔）；--prior <报告.json>（须互不重叠且早于当前窗口）
+
+# 2. 冻结修复前计划并封存（--target 必须是 before 报告中真实存在的 finding.reason，否则报 baseline_finding_for_target 拒绝且不写计划）
+node scripts/dev/pd-observatory.mjs live-plan --before <before.json> --checkId OBS-03 --target rule_unknown_rate_above_threshold --windowHours 6
+# 也可显式传 --targetVersion / --instance（不传默认取 before 报告 native loadedByHost）
+
+# 3. 正式比较（before/after 须非重叠且窗口长度匹配 plan.windowHours；自动实时重验授权）
+node scripts/dev/pd-observatory.mjs live-compare --before <before.json> --after <after.json> --plan <plan.json> [--workspace "D:\.openclaw\workspace"] --json
+# 不传 --workspace 时按 before/after 报告里的 workspaceRef 在安装清单 workspaces[] 中哈希匹配定位工作区（无磁盘绑定账本）
+
+# 4. orphan 诊断写放大专用最小验证契约（复用 coverageDiagnostics 聚合 + 隔离临时工作区生产写入器重放验证）
+node scripts/dev/pd-observatory.mjs live-verify-orphan --workspace "C:\Users\Administrator\.codex\pd-workspace" --window 24h
+```
+
+- **覆盖状态与退出码（QC 五轮口径）**：
+  - 缺库（双库/单库）、缺关键表、SQL 读取失败、截断、skew>5s、身份不全行跳过时，依赖该来源的检查 `checkComplete=false` → 报告 `coverage.status='partial'`、该检查 `state='unknown'`/`reason='coverage_incomplete'`、**exit 2**。只有不依赖该库的检查不受影响（例如缺 `state.db` 时单独扫 `OBS-02` 且 `trajectory.db` 完整，仍 `complete`/exit 0）。无输入绝不自动等于 `not_applicable` 或健康。
+  - **OBS-06 当前为显式能力缺失**（提取器尚无契约级逐调用原生 ingress 来源）：扫描包含 `OBS-06` 时 `OBS-06` 恒为 `unknown/coverage_incomplete`、宿主 `coverage.status='partial'`、exit 2；这与"真实零机会"（来源完整读取后的 `not_applicable`、exit 0）严格区分。
+  - 所有行查询（`policy_decisions`、`observation_opportunities`、聚合 `observation_coverage_diagnostics`）都按目标 `host_kind` 过滤，同工作区多宿主不会串数据（`tasks`、`idle_audit_outcomes` 为工作区级无 `host_kind` 表）。
+  - 退出码：0 正常；2 部分覆盖 / 比较结论非确定；3 输入/权限拒绝；4 内部/快照清理失败（残留即 `cleanup_failed`）。调用方必须看 `findings` 与 `coverage`，不能只看 exit 0。
+- **compare 可比较性细节**：`compare` 在非恢复分支会校验样本是否带稳定 `opportunity` 身份键（`independent=true` 时才附带）。当前真实 reader 诚实输出 `independent=false`（数据来自 PD 自记录表，未经独立旁路核对），因此当目标 finding 未在 after 中直接复现（走 `persists` 分支）时，`compare` 可能停在 `insufficient_evidence / stable_opportunity_identity`——这是既有 SPEC 证据下限在保守拒判，**不要**为了让 compare 出结论去把 `independent` 改成 true。超 1MiB 报告裁剪样本（`limits.truncated=true`）同理用于防恢复；做 compare 请用单 `--checks` 与等长非重叠窗口。
+
+### 13.2 受信维护执行环境的授权与代次边界（无账本、非自签）
+
+- 每次会话绑定与阶段重验（扫描前、快照后、`main --save` 写入前（`beforeSave`）、保存后、compare 前后各一次）：
+  1. `realpath` 后路径必须在安装器 `~/.pd/install.json` `workspaces[]` 中（测试可经内部 `opts.manifest` 注入隔离清单，CLI 不开放 `--manifest` 参数）；
+  2. 实时 `readSourceMaterialAuthorization`（无缓存）状态 `authorized` 且未撤回、`localObservationPause` 未暂停；
+  3. `purpose='observatory_m5_maintenance'`、默认 30 分钟短租约未过期；
+  4. **授权代次与运行时版本代次已解耦**：`generation = digest(canonicalJson(本宿主consent记录) + host + purpose + workspaceRef)`——**正常升级产品（`active.json` 安装代次、`installedVersion`、`loadedByHost.version` 改变）不影响 `generation`**，部署修复后的 before/after 可以正常比较；而撤权立即阻断，consent 记录内容变更、purpose 变更、跨工作区混比一律拒绝（`authorization_changed`）。其他宿主的 consent 项变更也不会误伤本宿主代次。
+  5. **每次 `assertLive` 实时重算授权代次**：复用 `computeGeneration` 重读当前 consent 文件计算本宿主代次，与会话创建时的 `generation` 比对；巡检中途“撤回后重新授予”或本宿主授权记录变更，即便当前状态已恢复 `authorized`，代次不符一律抛 `authorization_changed`——且在 `main --save` 执行 `retentionAndPublish` 轮换与写报告/封存前由 `beforeSave` 再校验一次，拒绝时不产生新报告或 `.sha256` 文件（也不触发旧报告淘汰）。
+- 目录一致性：`main` 引擎实例导出 `storageDirs()`（`inputRoot` 与 `saved`），`observatory-live.mjs` 从同一个被注入的 engine 模块读取这两个目录——测试与生产隔离由此硬保证，测试绝不写正式 `artifacts/pd-observatory` / `.tmp/observatory`。
+
+### 13.3 实际加载证据来源（QC 五轮与 Codex 质控合并后的统一保守口径）
+
+**本地 hook/registration 日志 + 文件 mtime/sha 对三宿主一律不产出 native 加载回执**：`loadedByHost=[]`、`nativeReceipts=[]`、`loadAvailability.native=false`（`reason: host_instance_loaded_version_unverified`），所有 triage 项 `loadProven=false`。此外 `compare()` 内置 `UNBOUND_LOAD_PRODUCERS` 拒绝规则：凡回执 `producer` 为 `openclaw_gateway_native_log`、`codex_host_hook_timing_log`、`workbuddy_host_hook_executor_log` 三者之一，**即便报告密封有效也判 `insufficient_evidence` + `loaded_receipt_binding_unverified`**（防止旧封存的启发式回执被误用于原生恢复）。
+
+| 宿主 | native 回执输出 | `loadAvailability` 中的 triage 信息（仅供调查，绝不用于回执） |
+|---|---|---|
+| OpenClaw | 无（`loadedByHost=[]`） | `inventoryOnly.plugin`（磁盘插件版本如 `8.5.2` 与 bundle sha）、`inventoryOnly.core`（`bundled_in_plugin_bundle_on_disk`，`loadProven=false`）、`observedGatewayTriage`（观测到的注册时刻与网关 PID、PID 是否存活——注意进程重启观测仅供诊断） |
+| Codex | 无（`loadedByHost=[]`） | `inventoryOnly.adapter`（如 `0.20.2`）与 `inventoryOnly.core`（经 `createRequire` 解析的 `@principles/core` 版本如 `14.9.2`）分开列出；`observedHookExecutions` 给窗口内 Completed/Failed 计数 |
+| WorkBuddy | 无（`loadedByHost=[]`） | `inventoryOnly.adapter`（如 `0.13.5`）与 `inventoryOnly.core`（如 `14.9.2`）分开列出 |
+
+- 推论：当前任何 `live-scan` 真实报告都没有 native 加载声明，`compare` 的原生恢复门槛不会凭本工具本地采集被触发——只有受信调用者通过独立受信投影提供**非上述退役 producer**、且通过全部 R1–R4 绑定/业务语义校验的真实加载事实，`compare` 才会进入原生恢复评估（`auth.test.mjs` 的正例证明该通道仍然畅通，非一律拒死）。
+- `isPidAlive` 在 Windows 上将 `process.kill(pid,0)` 的 `EPERM` 视为存活（高权限进程常见），仅 `ESRCH` 判死。
+- `OBS-03` 准确性与 guardrail 下限（Codex 并行质控收紧，已并入）：非 unknown 决策须与独立 oracle `expected` 一致或有不被反驳的 `classification='correct'` 才计正确；无标签的已知决策计入覆盖（`evaluated`）但不算准确率证明（`control=false`）。`plan.guardrails` 只能强调、不能豁免该检查默认 guardrail 全集。
+- `lastDegradedReason` 是历史粘滞字段（有意契约），当前周期健康看 `lastCycleMode`。
