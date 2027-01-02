@@ -529,6 +529,15 @@ function classifyFailure(
   };
 }
 
+// Produced only by local extraction on a resolved, normally terminated reply.
+// "Model response observed" is weaker: it may mean partial text on an error.
+class TerminalResponseOutputError extends PDRuntimeError {}
+
+function rejectedResponseOutput(stopReason: string | undefined, message: string, details?: Record<string, unknown>): PDRuntimeError {
+  const ErrorType = stopReason === 'stop' || stopReason === 'length' ? TerminalResponseOutputError : PDRuntimeError;
+  return new ErrorType('output_invalid', message, details);
+}
+
 /**
  * Extract text content from an AssistantMessage, or throw PDRuntimeError.
  *
@@ -604,8 +613,8 @@ function extractAssistantTextOrThrow(
 
   // BUG-007b: finish_reason=length with no extractable content → fail-loud (EP-03)
   if (response.stopReason === 'length') {
-    throw new PDRuntimeError(
-      'output_invalid',
+    throw rejectedResponseOutput(
+      response.stopReason,
       'LLM response truncated (finish_reason=length); no extractable content',
       {
         // PRI-707: same truncation evidence shape as the extraction-failure
@@ -620,8 +629,8 @@ function extractAssistantTextOrThrow(
     );
   }
 
-  throw new PDRuntimeError(
-    'output_invalid',
+  throw rejectedResponseOutput(
+    response.stopReason,
     `No text or reasoning content in LLM response. Content types: ${response.content.map(c => c.type).join(', ')}`,
     { nextAction: 'check if the model supports structured output or increase maxTokens' },
   );
@@ -638,6 +647,11 @@ interface RunState {
 }
 
 export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
+  /** Proof about the final reply only, not any earlier transport attempt. */
+  static rejectedTerminalResponse(error: unknown): boolean {
+    return error instanceof TerminalResponseOutputError;
+  }
+
   private readonly config: PiAiRuntimeAdapterConfig;
   private readonly runs = new Map<string, RunState>();
   /**
@@ -904,7 +918,8 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           return handle;
         } catch (error) {
           if ((child.modelResponseObserved || this.config.singleRequest && child.requestDispatched) && error instanceof PDRuntimeError) {
-            throw new PDRuntimeError(error.category, error.message.replace(/^\[[^\]]+\] /, ''), { ...error.details, ...(child.modelResponseObserved ? { modelResponseObserved: true } : {}), ...(this.config.singleRequest && child.requestDispatched ? { singleRequestBudgetExhausted: true } : {}) });
+            const ErrorType = error instanceof TerminalResponseOutputError ? TerminalResponseOutputError : PDRuntimeError;
+            throw new ErrorType(error.category, error.message.replace(/^\[[^\]]+\] /, ''), { ...error.details, ...(child.modelResponseObserved ? { modelResponseObserved: true } : {}), ...(this.config.singleRequest && child.requestDispatched ? { singleRequestBudgetExhausted: true } : {}) });
           }
           throw error;
         }
@@ -1204,8 +1219,8 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
             },
           });
           if (truncatedByProvider) {
-            throw new PDRuntimeError(
-              'output_invalid',
+            throw rejectedResponseOutput(
+              finishStopReason,
               'LLM response truncated (finish_reason=length); no valid JSON could be extracted',
               {
                 truncated: true,
@@ -1216,7 +1231,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
               },
             );
           }
-          throw new PDRuntimeError('output_invalid', 'No valid JSON found in LLM response');
+          throw rejectedResponseOutput(finishStopReason, 'No valid JSON found in LLM response');
         }
 
         if (schema && !Value.Check(schema, parsedOutput)) {

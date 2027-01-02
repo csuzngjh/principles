@@ -94,6 +94,30 @@ describe('pd codex ingest catch-up report (PRI-1377)', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('reports successful from-zero work separately from routine resume and archived scans in JSON and text', async () => {
+    const successful = { status:'ok' as const, inserted:2, enriched:0, duplicates:0, warnings:['transcript_initial_ingest'],
+      lagBytes:0, admissionCandidates:[], rolloutIdentity:ROLLOUT };
+    const initial = pass({ rollouts:[
+      { rolloutIdentity:ROLLOUT, initial:true, outcome:successful, admissionDegradations:[] },
+      { rolloutIdentity:'bbbb0000-0000-4000-8000-000000000004', initial:true,
+        outcome:{...successful, warnings:['transcript_archived'], inserted:0}, admissionDegradations:[] },
+      { rolloutIdentity:'bbbb0000-0000-4000-8000-000000000005', outcome:{...successful, warnings:[], inserted:0}, admissionDegradations:[] },
+    ] });
+    vi.mocked(catchUpCodexIngestion).mockResolvedValue(initial);
+    await buildProgram().parseAsync(['node','pd','codex','ingest','catch-up','--json','--workspace',workspaceDir]);
+    expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({status:'ok',initialIngests:1,degradations:[]});
+    expect(process.exitCode).toBe(0);
+    logSpy.mockClear();
+    await buildProgram().parseAsync(['node','pd','codex','ingest','catch-up','--workspace',workspaceDir]);
+    expect(String(logSpy.mock.calls[0]?.[0])).toContain('initial ingests:    1');
+    logSpy.mockClear();
+    vi.mocked(catchUpCodexIngestion).mockResolvedValue(pass({rollouts:[
+      {rolloutIdentity:ROLLOUT,outcome:{...successful, warnings:[], inserted:0},admissionDegradations:[]},
+    ]}));
+    await buildProgram().parseAsync(['node','pd','codex','ingest','catch-up','--json','--workspace',workspaceDir]);
+    expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({status:'ok',initialIngests:0,degradations:[]});
+  });
+
   it('--json reports an archived rollout on the success path without degrading; exit 0', async () => {
     vi.mocked(catchUpCodexIngestion).mockResolvedValue(pass({
       archivedRollouts: [ROLLOUT],

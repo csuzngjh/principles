@@ -98,6 +98,78 @@ it('recovers a live root prompt when Stop never created the first checkpoint', a
   expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
 });
 
+/**
+ * PRI-1378: the from-zero ingestion of a live root without a checkpoint is by
+ * design — but the result must flag it (an ok result alone never revealed a
+ * re-read had happened), the replayed evidence rows must carry the records'
+ * event times instead of the replay clock, and the NEXT pass must resume from
+ * the committed checkpoint with zero work (drive-the-same-input-twice).
+ */
+it('PRI-1378: a from-zero live-root ingestion is flagged initial, stamps native event times, and never repeats', async () => {
+  const env = {CODEX_HOME:codexHome};
+  const replayAt = new Date('2026-09-01T00:00:00.000Z');
+  const raw = {...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE'};
+  expect(ingestCodexConversation(raw,'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  // Stop never ran (the version-guard era): no checkpoint exists for this rollout.
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toBeNull();
+
+  const first = await catchUpCodexIngestion({workspaceDir,env,now:replayAt});
+  expect(first.status,JSON.stringify(first)).not.toBe('skipped');
+  if (first.status === 'skipped') throw new Error(first.reason);
+  const [work] = first.rollouts;
+  expect(work).toMatchObject({rolloutIdentity:ROLLOUT_UUID,initial:true,outcome:{status:'ok'}});
+  expect(work?.outcome.warnings).toContain('transcript_initial_ingest');
+  const { readCodexCatchUpWarningWindow } = await import('@principles/host-runtime');
+  const healthWindow = (now: Date) => {
+    const listed = listGovernanceCheckpoints({workspaceDir,hostKind:'codex',readonly:true});
+    if(!listed.ok) throw Error(listed.reason);
+    return readCodexCatchUpWarningWindow(workspaceDir,listed.checkpoints,now);
+  };
+  expect(healthWindow(replayAt)).toMatchObject({initialIngests:1,groups:[],advancedGroups:0});
+
+  // Positive proof the from-zero pass ran to completion: the checkpoint now
+  // sits at the end of the transcript (not merely "no error reported").
+  expect(readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID})).toMatchObject({byteOffset:fs.statSync(transcriptPath).size});
+
+  // The replayed evidence row carries the fixture record's event time
+  // (2026-08-28), never the 2026-09-01 replay clock.
+  const Database = require('better-sqlite3') as typeof import('better-sqlite3');
+  const db = new Database(path.join(workspaceDir,'.state','trajectory.db'),{readonly:true});
+  try {
+    const rows = db.prepare('SELECT created_at FROM tool_calls WHERE session_id = ?').all(ROLLOUT_UUID) as Array<{created_at:string}>;
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.created_at.startsWith('2026-08-28')).toBe(true);
+  } finally { db.close(); }
+
+  // The next pass resumes from the committed checkpoint: not initial, no
+  // replay warning, zero inserts, no new diagnostics.
+  const diagnosticsBefore = countCoverageDiagnostics();
+  const second = await catchUpCodexIngestion({workspaceDir,env,now:new Date(+replayAt + 120_000)});
+  expect(second.status,JSON.stringify(second)).not.toBe('skipped');
+  if (second.status === 'skipped') throw new Error(second.reason);
+  const [again] = second.rollouts;
+  expect(again?.initial).toBeUndefined();
+  expect(again?.outcome.warnings ?? []).not.toContain('transcript_initial_ingest');
+  expect(again?.outcome).toMatchObject({status:'ok',inserted:0});
+  expect(healthWindow(new Date(+replayAt + 120_000))).toMatchObject({initialIngests:1,groups:[],advancedGroups:0});
+  expect(countCoverageDiagnostics()).toBe(diagnosticsBefore);
+});
+
+it.each(['', '{"incomplete":'])('does not count an initially uncheckpointed empty/incomplete transcript as ingested (%j)', async body => {
+  const env = {CODEX_HOME:codexHome};
+  const raw = {...stopPayload(),hook_event_name:'UserPromptSubmit',prompt:'Use the shell tool to run this exact command: echo fixture-tool-a. After it finishes, reply with exactly: FIXTURE-A-DONE'};
+  expect(ingestCodexConversation(raw,'before_prompt_build',{workspaceDir,env})).toMatchObject({status:'ok'});
+  fs.writeFileSync(transcriptPath, body);
+  const result = await catchUpCodexIngestion({workspaceDir,env});
+  if (result.status === 'skipped') throw Error(result.reason);
+  expect(result.rollouts[0]).toMatchObject({rolloutIdentity:ROLLOUT_UUID,initial:true});
+  expect(result.rollouts[0]?.outcome.warnings).not.toContain('transcript_initial_ingest');
+  const watermark = readGovernanceCheckpoint({workspaceDir,hostKind:'codex',rolloutIdentity:ROLLOUT_UUID});
+  expect(watermark && 'byteOffset' in watermark ? watermark.byteOffset : 0).toBe(0);
+  const { readCodexCatchUpWarningWindow } = await import('@principles/host-runtime');
+  expect(readCodexCatchUpWarningWindow(workspaceDir,[],new Date()).initialIngests).toBeUndefined();
+});
+
 describe('locateCodexTranscriptByRolloutIdentity', () => {
   it('resolves the exact rollout uuid under a dated sessions tree', () => {
     const result = locateCodexTranscriptByRolloutIdentity(codexHome, ROLLOUT_UUID);

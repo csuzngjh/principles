@@ -263,7 +263,7 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
           skipReason: 'no_adapter_supports_workspace:codex|workbuddy',
           skipNextAction: 'Install a host adapter and bind the workspace.',
           workspaceState: 'waiting_for_host_binding', lastProgressAt: null, lastProgressSource: null,
-          execution: { cycleOutcome: 'completed', sensitivePayload: 'must-not-be-copied' },
+          execution: { cycleOutcome: 'completed', sensitivePayload: 'must-not-be-copied', businessProgress:{catchUpInitialIngests:-1} },
         }],
       },
       nextAction: 'Managed run complete.',
@@ -287,6 +287,7 @@ describe('composeServiceHostStatus — each clause from its own witness (ERR-182
       workspaceState: 'waiting_for_host_binding',
     });
     expect(JSON.stringify(result.status.lastRun?.managed)).not.toContain('sensitivePayload');
+    expect(result.status.lastRun?.managed?.executions[0]).not.toHaveProperty('catchUpInitialIngests');
     expect(result.status.lastProgressAt).toBe('2026-11-22T00:00:04.000Z');
     expect(result.status.degradedReasons).toHaveLength(0);
   });
@@ -366,6 +367,7 @@ describe('pd service status (human) — degraded reasons reach the text reader',
             cycleOutcome: 'degraded',
             reason: 'host_tool_declaration_persist_failed:EACCES',
             nextAction: 'Fix the permissions on .pd; the next cycle re-runs the declaration.',
+            businessProgress:{catchUpInitialIngests:2},
             sensitivePayload: 'must-not-be-copied',
           },
         }],
@@ -383,11 +385,12 @@ describe('pd service status (human) — degraded reasons reach the text reader',
       cycleOutcome: 'degraded',
       cycleReason: 'host_tool_declaration_persist_failed:EACCES',
       cycleNextAction: 'Fix the permissions on .pd; the next cycle re-runs the declaration.',
+      catchUpInitialIngests:2,
     });
     expect(JSON.stringify(row)).not.toContain('sensitivePayload');
 
     const text = printLines(result.status).join('\n');
-    expect(text).toContain(`executed: ${served} — degraded — host_tool_declaration_persist_failed:EACCES; next: Fix the permissions on .pd`);
+    expect(text).toContain(`executed: ${served} — degraded — host_tool_declaration_persist_failed:EACCES; initial ingests: 2; next: Fix the permissions on .pd`);
     expect(text).toContain(`listed by: manifest`);
   });
 

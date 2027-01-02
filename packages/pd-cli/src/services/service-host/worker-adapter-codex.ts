@@ -10,7 +10,7 @@
  * `.state/codex-worker-liveness.json` (written by the worker cycle itself),
  * preserving the Companion's stall attribution contract untouched.
  */
-import { readCodexWorkerLiveness } from '@principles/codex-adapter';
+import { readCodexWorkerLiveness, countCodexInitialIngests } from '@principles/codex-adapter';
 import {
   createOnceCliWorkerAdapter,
   readReportCount,
@@ -57,6 +57,7 @@ export function createCodexWorkerAdapter() {
     readLiveness: readCodexWorkerLiveness,
     extractCycleEvidence(parsed) {
       const base = readReportEvidence(parsed);
+      const rollouts = readReportSection(parsed, 'catchUp')?.rollouts;
       return {
         ...base,
         // Codex post-processing continuation: resumed task ids are actual
@@ -70,6 +71,7 @@ export function createCodexWorkerAdapter() {
         // duplicate-only results stay excluded. Everything else is guarded
         // as zero (rc-4: element-level validation on the parsed array).
         catchUpProcessed: countCodexCatchUpPersisted(parsed),
+        ...(Array.isArray(rollouts) ? {catchUpInitialIngests: countCodexInitialIngests(rollouts)} : {}),
       };
     },
   });
