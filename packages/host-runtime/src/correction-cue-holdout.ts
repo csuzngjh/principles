@@ -5,6 +5,7 @@
  */
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { correctionCueDetectionFacts, type UnifiedKeywordStore } from '@principles/core/runtime';
+import { isBoundedCorrectionExcerpt } from './correction-trajectory-reader.js';
 import { openSqliteDatabase } from './workspace-database.js';
 import type { ConversationConsentHostKind } from './conversation-ingestion/consent.js';
 import {
@@ -17,6 +18,14 @@ export interface HeldOutCorrection {
 }
 interface LabeledTurn {
   key: string; excerpt: string; session: string; at: string;
+}
+function isLabeledTurn(value: unknown): value is LabeledTurn {
+  if (value === null || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.key === 'string' && row.key.length > 0
+    && isBoundedCorrectionExcerpt(row.excerpt)
+    && typeof row.session === 'string' && row.session.length > 0
+    && typeof row.at === 'string' && Number.isFinite(Date.parse(row.at));
 }
 const empty = () => ({ trainingKeys: [] as string[], heldout: [] as HeldOutCorrection[] });
 const norm = (text: string) => text.trim().normalize('NFKC').toLowerCase();
@@ -107,12 +116,15 @@ export function readCorrectionHoldout({workspaceDir,host,originalKeys,generation
              AND o.completeness='complete' AND o.retention_class IN ('operational','promoted')
              AND o.transcript_record_key IS NOT NULL AND o.host_turn_id IS NOT NULL`;
     const scope=`domain=? AND target_id=? AND host_kind=? AND
-      (sample_consent_generation IS NULL OR sample_consent_generation=?) AND length(trim(excerpt)) BETWEEN 1 AND 400 AND length(session)>0`;
+      (sample_consent_generation IS NULL OR sample_consent_generation=?) AND typeof(excerpt)='text' AND length(excerpt) BETWEEN 1 AND 400
+      AND instr(excerpt,char(0))=0 AND length(trim(excerpt))>0
+      AND typeof(session)='text' AND length(session)>0 AND typeof(at)='text' AND julianday(at) IS NOT NULL`;
     const args=[CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,host,generation];
     return db.transaction(()=>{
-      const batch=db.prepare(`WITH material AS (${source}) SELECT contribution_key AS key,excerpt,session,at
+      const pending: unknown[]=db.prepare(`WITH material AS (${source}) SELECT contribution_key AS key,excerpt,session,at
         FROM material WHERE ${scope} AND outcome='miss' AND contribution_key IN (SELECT value FROM json_each(?))
-        ORDER BY julianday(at) ASC,contribution_key ASC LIMIT 12`).all(...args,JSON.stringify(originalKeys)) as LabeledTurn[];
+        ORDER BY julianday(at) ASC,contribution_key ASC LIMIT 12`).all(...args,JSON.stringify(originalKeys));
+      const batch = pending.filter(isLabeledTurn);
       const [first]=batch; if (!first) return empty();
       const training=batch.filter(r=>r.session===first.session);
       const latest=Math.max(...training.map(r=>Date.parse(r.at)));
@@ -123,12 +135,12 @@ export function readCorrectionHoldout({workspaceDir,host,originalKeys,generation
       const excluded=new Set(training.map(r=>norm(r.excerpt)));
       const labels = new Map<string, HeldOutCorrection | null>();
       for(const label of ['positive','negative'] as const){
-        const rows=db.prepare(`WITH material AS (${source}) SELECT excerpt,session,at FROM material
+        const rows: unknown[]=db.prepare(`WITH material AS (${source}) SELECT contribution_key AS key,excerpt,session,at FROM material
           WHERE ${scope} AND session!=? AND julianday(at)>julianday(?) AND (CASE WHEN owner_verdict IN ('positive','negative') THEN owner_verdict
                     WHEN length(classifier_evidence_ref)>0 THEN classifier_verdict END)=?
           AND outcome IN ('tp','fp','miss','tn') ORDER BY at DESC,contribution_key ASC LIMIT 48`)
-          .all(...args,first.session,new Date(latest).toISOString(),label) as LabeledTurn[];
-        for(const row of rows){
+          .all(...args,first.session,new Date(latest).toISOString(),label);
+        for (const row of rows.filter(isLabeledTurn)) {
           const t=norm(row.excerpt); if(excluded.has(t))continue;
           const positive = label === 'positive';
           // Same sentence with opposite judgments is not reliable validation.

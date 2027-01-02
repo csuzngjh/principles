@@ -56,13 +56,31 @@ describe('Observer aggregate FP evidence boundary (SPEC-PD-ADAPTIVE-CUE-ENGINE-0
     expect(fs.readFileSync(filename, 'utf8')).toBe(durableBefore);
     expect(audit).not.toEqual(expect.arrayContaining([expect.stringContaining('FP_RECORDED')]));
 
-    // Batching FP hints must not swallow legitimate ADD mutations.
-    service.applyResult({
+    // Aggregate hints alone are not independent positive evidence. Even a
+    // literal training excerpt cannot authorize a new term without holdout gain.
+    const proposal = {
       ...result,
       updated: true,
-      updates: { 'new correction': { action: 'add', weight: 0.5, reasoning: 'new reusable fragment' } },
-    });
+      updates: { 'new correction': { action: 'add' as const, weight: 0.5, reasoning: 'new reusable fragment' } },
+    };
+    const sources = ['please address my new correction to the draft'];
+    const heldout = [
+      { excerpt: 'the new correction remains unaddressed', positive: true },
+      { excerpt: 'consider the new correction concerning the answer', positive: true },
+      { excerpt: 'weather is sunny today', positive: false },
+      { excerpt: 'schedule the meeting tomorrow', positive: false },
+    ];
+    expect(service.applyResult(proposal)).toEqual({ applied: 0, rejected: 1, failed: 0 });
+    expect(service.applyResult(proposal, sources)).toEqual({ applied: 0, rejected: 1, failed: 0 });
+    expect(learner.find('new correction')).toBeUndefined();
+    expect(fs.readFileSync(filename, 'utf8')).toBe(durableBefore);
+    // Independently qualifying positive/neutral holdout permits the real ADD.
+    expect(service.applyResult(proposal, sources, heldout)).toEqual({ applied: 1, rejected: 0, failed: 0 });
     expect(learner.find('new correction')).toMatchObject({ weight: 0.5, source: 'llm' });
+    const afterAdd = fs.readFileSync(filename, 'utf8');
+    expect(service.applyResult(proposal, sources, heldout)).toMatchObject({ applied: 0, failed: 0 });
+    expect(fs.readFileSync(filename, 'utf8')).toBe(afterAdd);
+    expect(audit.filter(entry => entry.startsWith('ADD applied'))).toHaveLength(1);
     expect(tracked.map(term => learner.find(term))).toEqual(before);
 
     // Restart cannot resurrect skipped aggregate evidence; a real subsequent
@@ -72,6 +90,7 @@ describe('Observer aggregate FP evidence boundary (SPEC-PD-ADAPTIVE-CUE-ENGINE-0
     const reopened = CorrectionCueLearner.get(stateDir);
     new KeywordOptimizationService(stateDir, workspaceDir).applyResult(result);
     expect(tracked.map(term => reopened.find(term))).toEqual(before);
+    expect(reopened.find('new correction')).toMatchObject({weight:0.5,source:'llm'});
     const beforeEvent = fs.readFileSync(filename, 'utf8');
     const event = {
       workspaceDir,

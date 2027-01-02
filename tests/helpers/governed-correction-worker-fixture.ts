@@ -10,6 +10,7 @@ import {
   CorrectionCueLearner,
   readSignalHealth,
   recordConversationIngestionConsent,
+  recordCueFeedback, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
   resolveSharedCorrectionKeywordStoreForDetection,
 } from '@principles/host-runtime';
 
@@ -53,22 +54,51 @@ function writeWorkspace(workspaceDir: string, host: HostKind, enabled = true): v
   try { applyTrajectorySchemaBase(db); ensureGovernanceSchema(db); } finally { db.close(); }
 }
 
-function addTurn(workspaceDir: string, host: HostKind, order: number, text: string, now: Date): void {
+function addTurn(workspaceDir: string, host: HostKind, order: number, text: string, now: Date, session = 'shared-session-id'): void {
   const db = new Database(resolveTrajectoryDbPath(workspaceDir));
   const iso = now.toISOString();
   try {
     db.prepare('INSERT OR IGNORE INTO governance_rollouts (host_kind, rollout_identity, root_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-      .run(host, 'shared-session-id', 'shared-session-id', iso, iso);
+      .run(host, session, session, iso, iso);
     const row = db.prepare('SELECT id FROM governance_rollouts WHERE host_kind = ? AND rollout_identity = ?')
-      .get(host, 'shared-session-id') as { id: number };
+      .get(host, session) as { id: number };
     db.prepare(`
       INSERT INTO governance_observations (
         rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
-        source_order, visible_text, source, completeness, retention_class, observed_at
-      ) VALUES (?, ?, 'shared-session-id', 'shared-session-id', ?, 'user_turn', ?, ?, ?, 'test-fixture', 'complete', 'operational', ?)
-    `).run(row.id, host, `turn-${order}`, `${host}:turn-${order}`, order, text, iso);
+        source_order, visible_text, source, completeness, retention_class, observed_at, transcript_record_key
+      ) VALUES (?, ?, ?, ?, ?, 'user_turn', ?, ?, ?, 'transcript', 'complete', 'operational', ?, ?)
+    `).run(row.id, host, session, session, `turn-${order}`, `${host}:turn-${order}`, order, text, iso, `${host}:${session}:record-${order}`);
   } finally {
     db.close();
+  }
+}
+
+// Seed only actual retained, complete governed native rows and their attributed
+// semantic decisions. A second session supplies independent later holdout.
+// The adapter-specific decoder/ingestion itself has separate native regressions.
+function adjudicate(workspaceDir: string, host: HostKind, order: number, positive: boolean, owner = false): void {
+  expect(recordCueFeedback({
+    workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, target: { id: CORRECTION_CUE_TARGET_ID, active: true },
+    source: { kind: owner ? 'owner_semantic' : 'classifier', evidenceRef: `fixture-${host}-${order}` },
+    verdict: positive ? 'positive' : 'negative',
+    detection: { hostKind: host, detectionKey: `${host}:turn-${order}`, recalled: false, storeRevision: 1, attribution: [] },
+  }).ok).toBe(true);
+}
+
+function seedTraining(workspaceDir: string, host: HostKind, order = 1, minute = 0, phrase = learnedTerm): void {
+  resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
+  adjudicate(workspaceDir, host, order, true);
+  const later = new Date(at(minute).getTime() + 1000);
+  const heldout = [
+    { text: `You missed my request to ${phrase}; the task stalled.`, positive: true },
+    { text: `The approved checklist said ${phrase} but the check was not carried out.`, positive: true },
+    { text: 'Please send the report.', positive: false },
+    { text: 'The meeting starts tomorrow.', positive: false },
+  ];
+  for (const [index, row] of heldout.entries()) {
+    const id = order * 1000 + index;
+    addTurn(workspaceDir, host, id, row.text, later, `independent-holdout-${order}`);
+    adjudicate(workspaceDir, host, id, row.positive, true);
   }
 }
 
@@ -114,23 +144,27 @@ export function describeGovernedCorrectionWorker(
     it('learns from the permitted host, publishes to detection, and keeps the original cooldown deadline', async () => {
       const { workspaceDir, stateDir } = workspace();
       setConsent(workspaceDir, host, 'granted');
+      seedTraining(workspaceDir, host);
       const run = spyModel();
       expect((await cycle(workspaceDir, at(1))).mode).toBe('ready');
       expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        recentMessages: [`I asked you to ${learnedTerm}.`], trajectoryHistory: [],
+        recentMessages: [], trajectoryHistory: [], confirmedMissMessages: [`I asked you to ${learnedTerm}.`],
       }));
       const store = JSON.parse(fs.readFileSync(path.join(stateDir, 'correction_keywords.json'), 'utf8'));
       expect(store.keywords).toContainEqual(expect.objectContaining({ term: learnedTerm, source: 'llm' }));
       expect(resolveSharedCorrectionKeywordStoreForDetection(workspaceDir).terms[learnedTerm]).toMatchObject({ source: 'llm_learned' });
       expect(readSignalHealth(stateDir)).toMatchObject({ observerLastSuccessAt: at(1).toISOString(), observerConsecutiveFailures: 0 });
 
-      addTurn(workspaceDir, host, 2, 'A new eligible turn during cooldown', at(2));
+      const nextPhrase = 'complete the approved migration';
+      addTurn(workspaceDir, host, 2, `The previous commitment to ${nextPhrase} was ignored.`, at(2));
+      seedTraining(workspaceDir, host, 2, 2, nextPhrase);
+      run.mockResolvedValueOnce({ updated: true, summary: 'second fixture', updates: { [nextPhrase]: { action: 'add', weight: 0.6, reasoning: 'new literal correction' } } });
       expect((await cycle(workspaceDir, at(3))).mode).toBe('ready');
       expect(run).toHaveBeenCalledTimes(1);
       expect(readSignalHealth(stateDir)?.observerLastSuccessAt).toBe(at(1).toISOString());
 
       expect((await cycle(workspaceDir, at(16))).mode).toBe('ready');
-      expect(run).toHaveBeenCalledTimes(2);
+      expect(run, JSON.stringify(readSignalHealth(stateDir))).toHaveBeenCalledTimes(2);
       expect(readSignalHealth(stateDir)?.observerLastSuccessAt).toBe(at(16).toISOString());
     });
 
@@ -145,9 +179,20 @@ export function describeGovernedCorrectionWorker(
       expect(readSignalHealth(stateDir)).toBeNull();
     });
 
+    it('does not dispatch or activate a cue from unadjudicated ordinary text', async () => {
+      const { workspaceDir, stateDir } = workspace();
+      setConsent(workspaceDir, host, 'granted');
+      const run = spyModel();
+      expect((await cycle(workspaceDir, at(1))).mode).toBe('ready');
+      expect(run).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(stateDir, 'correction_keywords.json'))).toBe(false);
+      expect(readSignalHealth(stateDir)?.observerLastSuccessAt ?? null).toBeNull();
+    });
+
     it('does not count a model-supplied FP with no attested trajectory hit', async () => {
       const { workspaceDir, stateDir } = workspace();
       setConsent(workspaceDir, host, 'granted');
+      seedTraining(workspaceDir, host);
       const learner = CorrectionCueLearner.get(stateDir);
       learner.add({ term: 'existing shared cue', weight: 0.8, source: 'llm' });
       const before = learner.find('existing shared cue');
@@ -162,6 +207,7 @@ export function describeGovernedCorrectionWorker(
     it('does not apply a model verdict after the Owner revokes consent during dispatch', async () => {
       const { workspaceDir, stateDir } = workspace();
       setConsent(workspaceDir, host, 'granted');
+      seedTraining(workspaceDir, host);
       CorrectionCueLearner.get(stateDir);
       const file = path.join(stateDir, 'correction_keywords.json');
       const before = fs.readFileSync(file);
@@ -178,6 +224,7 @@ export function describeGovernedCorrectionWorker(
     it('keeps the completed cycle ready when optimization fails', async () => {
       const { workspaceDir, stateDir } = workspace();
       setConsent(workspaceDir, host, 'granted');
+      seedTraining(workspaceDir, host);
       const warn = vi.fn();
       vi.spyOn(CorrectionObserver.prototype, 'run').mockImplementation(async () => {
         expect(readLiveness(workspaceDir)).toMatchObject({ runningStage: null, lastCycleMode: 'ready' });

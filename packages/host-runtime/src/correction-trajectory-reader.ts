@@ -9,6 +9,19 @@ import {
 import { openTrajectoryDbReadonly } from '@principles/core/trajectory-store';
 import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 
+/** SQLite LENGTH stops at NUL. Validate the original, untrimmed string
+ * (including supplementary Unicode characters) before using or dispatching it. */
+export function isBoundedCorrectionExcerpt(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 800 && !value.includes('\0')
+    && Array.from(value).length <= 400 && value.trim().length > 0;
+}
+function isMissExcerptRow(value: unknown): value is { excerpt:string; evidenceKey:string; feedbackVersion:string } {
+  if (value === null || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return isBoundedCorrectionExcerpt(row.excerpt) && typeof row.evidenceKey === 'string'
+    && row.evidenceKey.length > 0 && typeof row.feedbackVersion === 'string';
+}
+
 export interface CorrectionTrajectoryReader {
   /** Governance turn rows do not carry attested OpenClaw correction hits. */
   sourceKind?: 'governance-observations';
@@ -82,10 +95,12 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
           FROM governance_cue_feedback f JOIN user_turns t
             ON f.detection_key = 'openclaw|' || t.session_id || '|user_turn:' || t.rowid
           WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
-            AND f.owner_verdict IS NULL AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
+            AND f.owner_verdict IS NULL AND f.outcome = 'miss' AND typeof(t.raw_excerpt)='text' AND length(t.raw_excerpt) BETWEEN 1 AND 400
+            AND instr(t.raw_excerpt,char(0))=0 AND length(trim(t.raw_excerpt))>0
+            AND typeof(t.created_at)='text' AND julianday(t.created_at) IS NOT NULL
           ${unconsumed}
           ORDER BY julianday(t.created_at) ASC, f.contribution_key ASC LIMIT 12
-        `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
+        `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID).filter(isMissExcerptRow);
       }) ?? [];
     },
     close: () => { db.close(); },
@@ -179,10 +194,12 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
             AND o.retention_class IN ('operational','promoted')
             AND o.transcript_record_key IS NOT NULL AND TRIM(o.transcript_record_key) <> ''
             AND o.host_turn_id IS NOT NULL AND TRIM(o.host_turn_id) <> ''
-            AND length(o.visible_text) BETWEEN 1 AND 400 AND TRIM(o.visible_text) <> ''
+            AND typeof(o.visible_text)='text' AND length(o.visible_text) BETWEEN 1 AND 400
+            AND instr(o.visible_text,char(0))=0 AND length(trim(o.visible_text))>0
+            AND typeof(o.observed_at)='text' AND julianday(o.observed_at) IS NOT NULL
             ${generationPredicate} ${unconsumed}
           ORDER BY julianday(o.observed_at) ASC, f.contribution_key ASC LIMIT 12
-        `).all(...args) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
+        `).all(...args).filter(isMissExcerptRow);
       })) ?? [];
     },
     listUserTurnsForSession(sessionId) {

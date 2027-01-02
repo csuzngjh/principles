@@ -159,6 +159,41 @@ afterEach(() => {
 });
 
 describe('shared correction observation cycle', () => {
+  it.each([' '.repeat(1200)+'x','x\0'+'y'.repeat(1200)])('rejects oversized original evidence even if trim or SQLite length hides it', async (oversized) => {
+    const ctx = workspace();
+    seedOpenClawMiss(ctx); seedHeldout(ctx);
+    const db = new Database(ctx.dbPath);
+    try {
+      db.prepare("UPDATE user_turns SET raw_excerpt=? WHERE session_id='s1' AND turn_index=1").run(oversized);
+      const run = vi.spyOn(CorrectionObserver.prototype,'run');
+      await runCorrectionObserverOptimizationCycle(ctx);
+      expect(run).not.toHaveBeenCalled();
+      expect(db.prepare('SELECT COUNT(*) AS n FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({n:0});
+    } finally { db.close(); }
+  });
+  it('does not use malformed SQLite holdout text as evidence or consume its training MISS', async () => {
+    const ctx = workspace();
+    seedOpenClawMiss(ctx);
+    seedHeldout(ctx);
+    const db = new Database(ctx.dbPath);
+    try {
+      db.prepare("UPDATE user_turns SET raw_excerpt = CAST(raw_excerpt AS BLOB) WHERE session_id='heldout' AND turn_index=0").run();
+      const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue({updated:false, summary:'no change'});
+      await runCorrectionObserverOptimizationCycle(ctx);
+      expect(run).not.toHaveBeenCalled();
+      expect(db.prepare('SELECT COUNT(*) AS n FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({n:0});
+      const later = new Date(Date.parse(activityAt)+172_800_000).toISOString();
+      const id = db.prepare("INSERT INTO user_turns(session_id,turn_index,raw_text,raw_excerpt,correction_detected,created_at) VALUES ('heldout',4,?,?,0,?)")
+        .run('fir task still untouched','fir task still untouched',later).lastInsertRowid;
+      const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+      expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'owner_semantic',evidenceRef:'other-valid-example'},
+        verdict:'positive',detection:{hostKind:'openclaw',detectionKey:'openclaw|heldout|user_turn:'+id,recalled:false,storeRevision:1,attribution:[]}}).ok).toBe(true);
+      await runCorrectionObserverOptimizationCycle(ctx);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM governance_cue_feedback WHERE observer_consumed_at IS NOT NULL').get()).toEqual({n:1});
+    } finally { db.close(); }
+  });
+
   it('uses canonical config/SQLite, dispatches bounded excerpts, and flushes a real learner mutation', async () => {
     const ctx = workspace();
     seedOpenClawMiss(ctx);
