@@ -518,6 +518,7 @@
         "judgments": "Evidence-backed judgments {{effective}} · recorded outcomes {{recorded}} (includes failures)",
         "calls": "Budget reservations {{budget}} · observed adapter starts {{starts}} · observed transport attempts {{wire}} · requests unknown for {{unknown}}",
         "unconfirmed": "Completion unconfirmed: {{count}}; the same observation will not be automatically resent",
+        "associationUnproven": "Unverified injection associations: {{count}}. A receipt was recorded, but its connection to the action could not be verified. No evidence-backed review was possible; this does not mean injection failed.",
         "last": "Last effective judgment",
         "unavailable": "Idle review data is not available. Refresh or check pd health."
       },

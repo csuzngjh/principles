@@ -240,7 +240,8 @@ describe('Codex native turn identity binds receipt before user observation', () 
     expect(verify(w, { runId: 'unknown' })).toMatchObject({ verdict: 'INCONCLUSIVE' });
     for (const hostKind of ['workbuddy', 'openclaw'] as const) {
       w.write([{ ts: RECEIPT_AT, data: { ...w.receipt, hostKind } }]);
-      expect(verify(w, { hostKind })).toMatchObject({ verdict: 'INCONCLUSIVE', reason: 'missing_injection_event' });
+      expect(verify(w, { hostKind })).toMatchObject({ verdict: 'INCONCLUSIVE',
+        reason: hostKind === 'openclaw' ? 'injection_association_unproven' : 'missing_injection_event' });
     }
     w.write([{ ts: RECEIPT_AT, data: { ...w.receipt, artifactIds: [] } }]);
     expect(verify(w)).toMatchObject({ verdict: 'INCONCLUSIVE', reason: 'missing_injection_event' });

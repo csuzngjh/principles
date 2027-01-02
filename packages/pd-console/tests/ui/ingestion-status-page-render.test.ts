@@ -75,7 +75,7 @@ const { fixture } = vi.hoisted(() => {
         workspace: '/synthetic/workspace',
         idleAudit:{readStatus:'ok',recordedOutcomes:32,effectiveJudgmentSessions:0,lastEffectiveJudgmentAt:null,budgetReservations:21,
           observedAdapterStarts:0,observedTransportAttempts:0,unknownAdapterSessions:32,unknownTransportSessions:32,completionUnconfirmed:1,legacyUnclassified:32,
-          reasons:{llm_failed:15,timeout:6,no_finding:11}},
+          reasons:{llm_failed:15,timeout:6,no_finding:10,injection_association_unproven:1}},
         ingestion: {
           codex: {...monitored,checkpoints:{...monitored.checkpoints,warningWindow:{advancedGroups:1,partial:true,initialIngests:2,groups:[{
             session:checkpointSession.rolloutIdentity, reason:'catch_up_transcript_missing', count:100,
@@ -132,6 +132,9 @@ describe('IngestionStatusPage — degraded facts reach the rendered card', () =>
     expect(await screen.findByText('Evidence-backed judgments 0 · recorded outcomes 32 (includes failures)')).toBeTruthy();
     expect(screen.getByText(/requests unknown for 32/)).toBeTruthy();
     expect(screen.getByText(/Completion unconfirmed: 1/)).toBeTruthy();
+    expect(screen.getByText(/Unverified injection associations: 1/)).toBeTruthy();
+    const zh=(await import('../../src/ui/i18n/zh-CN.json')).default;
+    expect(zh.pages.ingestionStatus.idleAudit.associationUnproven).toContain('不代表注入失败');
   });
   it('renders UNKNOWN flag diagnostics, undetectable lag, the clean-checkpoint watermark and report freshness', async () => {
     const { container } = render(
