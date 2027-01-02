@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CorrectionCueLearner, KeywordOptimizationService, recordConversationIngestionConsent } from '@principles/host-runtime';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import {
+  CorrectionCueLearner, KeywordOptimizationService, recordConversationIngestionConsent,
+  recordCueFeedback, resolveSharedCorrectionKeywordStoreForDetection,
+  CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
+} from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 
 const mockLearner = {
@@ -18,7 +24,7 @@ const mockOptimizationService = {
   buildTrajectoryHistory: vi.fn(async () => [
     { sessionId: 'session-1', timestamp: 'now', term: 'wrong', userMessage: '' }
   ]),
-  applyResult: vi.fn(),
+  applyResult: vi.fn(() => ({ applied: 0, rejected: 0, failed: 0 })),
 };
 
 vi.mock('../../src/core/trajectory.js', () => ({
@@ -148,7 +154,44 @@ function changeOpenClawConsent(workspaceDir: string, decision: 'granted' | 'revo
 function makeObserverWorkspace(prefix: string, granted = true): string {
   const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   if (granted) changeOpenClawConsent(workspaceDir, 'granted');
+  fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+  const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try { applyTrajectorySchemaBase(db); } finally { db.close(); }
   return workspaceDir;
+}
+
+const trainingExcerpt = 'Our approved work was left undone despite the earlier agreement.';
+const validationRows = [
+  { excerpt: 'The migration was left undone after our discussion.', positive: true },
+  { excerpt: 'The prior repair was left undone overnight.', positive: true },
+  { excerpt: 'Please send the status report.', positive: false },
+  { excerpt: 'The office opens tomorrow.', positive: false },
+];
+
+/** Real retained native rows and independently resolved, disjoint later examples. */
+function seedTrainingAndHoldout(workspaceDir: string): void {
+  resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
+  const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  const scope = { workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, target: { id: CORRECTION_CUE_TARGET_ID, active: true } };
+  const rows = [{ excerpt: trainingExcerpt, positive: true, session: 'training' },
+    ...validationRows.map(row => ({ ...row, session: 'heldout' }))];
+  try {
+    const t = Date.now() - 120_000;
+    const trainingAt = new Date(t).toISOString();
+    const heldoutAt = new Date(t + 60_000).toISOString();
+    db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('training', trainingAt, trainingAt);
+    db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('heldout', heldoutAt, heldoutAt);
+    for (const [index, row] of rows.entries()) {
+      const id = db.prepare(
+        'INSERT INTO user_turns(session_id,turn_index,raw_text,raw_excerpt,correction_detected,created_at) VALUES (?,?,?,?,0,?)'
+      ).run(row.session, index, row.excerpt, row.excerpt, row.session === 'training' ? trainingAt : heldoutAt).lastInsertRowid;
+      expect(recordCueFeedback({
+        ...scope, source: { kind: row.session === 'training' ? 'classifier' : 'owner_semantic', evidenceRef: 'native-observer-fixture-' + index },
+        verdict: row.positive ? 'positive' : 'negative',
+        detection: { hostKind: 'openclaw', detectionKey: `openclaw|${row.session}|user_turn:${id}`, recalled: false, storeRevision: 1, attribution: [] },
+      }).ok).toBe(true);
+    }
+  } finally { db.close(); }
 }
 
 describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
@@ -168,6 +211,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
 
   it('starts and schedules periodic cycles', async () => {
     const workspaceDir = makeObserverWorkspace('pd-corr-obs-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -194,13 +238,14 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
       expect(mockDispatch).toHaveBeenCalledWith('correction-observer', expect.objectContaining({
         parentSessionId: 'correction-observer-service',
         workspaceDir,
-        recentMessages: ['User said wrong input'],
+        recentMessages: [],
+        confirmedMissMessages: [trainingExcerpt],
       }));
 
       expect(mockOptimizationService.applyResult).toHaveBeenCalledWith(expect.objectContaining({
         updated: true,
         summary: 'Keyword store optimized',
-      }));
+      }), [trainingExcerpt], expect.arrayContaining(validationRows));
     } finally {
       CorrectionObserverService.stop?.({} as any);
       safeRmDir(workspaceDir);
@@ -211,6 +256,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
     // An FP-only result must still reach the service as a review hint;
     // the aggregate list is not a durable event verdict (§4.1).
     const workspaceDir = makeObserverWorkspace('pd-corr-obs-fponly-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -241,58 +287,30 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
         updated: false,
         fpTerms: ['wrong'],
         fpAnalysisStatus: 'completed',
-      }));
+      }), [trainingExcerpt], expect.arrayContaining(validationRows));
     } finally {
       CorrectionObserverService.stop?.({} as any);
       safeRmDir(workspaceDir);
     }
   });
 
-  it('PRI-823: recentMessages window covers 10 sessions, aligned with trajectoryHistory', async () => {
-    // FP 反证证据面（recentMessages 摘录）必须与命中历史（trajectoryHistory，
-    // buildTrajectoryHistory 内 slice(0,10)）同宽——超出文本窗口的命中事件
-    // 对观察员不可判定。锁定 MAX_PAYLOAD_SESSIONS=10 的对齐关系。
+  it('keeps held-out texts out of proposal dispatch, while preserving them for local validation', async () => {
     const workspaceDir = makeObserverWorkspace('pd-corr-obs-window-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
-    fs.mkdirSync(stateDir, { recursive: true });
-
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
-
-    const sessions = Array.from({ length: 12 }, (_, i) => ({ sessionId: `session-${i + 1}` }));
-    mockDb.listRecentSessions = vi.fn(() => sessions);
-    mockDb.listUserTurnsForSession = vi.fn((sessionId: string) => [
-      { rawExcerpt: `excerpt-of-${sessionId}`, correctionDetected: true, correctionCue: 'wrong' },
-    ]);
-
     try {
-      CorrectionObserverService.start({
-        workspaceDir,
-        stateDir,
-        logger,
-        config: { get: () => undefined },
-      } as any);
-
+      CorrectionObserverService.start({ workspaceDir, stateDir, logger, config: { get: () => undefined } } as any);
       await vi.advanceTimersByTimeAsync(10_000);
-      for (let i = 0; i < 20; i++) {
-        await Promise.resolve();
-      }
-
+      expect(mockDispatch).toHaveBeenCalledTimes(1);
       expect(mockDispatch).toHaveBeenCalledWith('correction-observer', expect.objectContaining({
-        workspaceDir,
+        workspaceDir, confirmedMissMessages: [trainingExcerpt], recentMessages: [], trajectoryHistory: [],
       }));
-      const payload = mockDispatch.mock.calls.find((c) => c[0] === 'correction-observer')?.[1] as {
-        recentMessages: string[];
-      };
-      // 覆盖最近 10 个会话（session-1..10），不含 11/12
-      for (let i = 1; i <= 10; i++) {
-        expect(payload.recentMessages).toContain(`excerpt-of-session-${i}`);
-      }
-      expect(payload.recentMessages).not.toContain('excerpt-of-session-11');
-      expect(payload.recentMessages).not.toContain('excerpt-of-session-12');
+      const payload = JSON.stringify(mockDispatch.mock.calls[0]?.[1]);
+      for (const row of validationRows) expect(payload).not.toContain(row.excerpt);
+      expect(mockOptimizationService.applyResult).toHaveBeenCalledWith(expect.anything(), [trainingExcerpt], expect.arrayContaining(validationRows));
     } finally {
       CorrectionObserverService.stop?.({} as any);
-      mockDb.listRecentSessions = vi.fn(() => [{ sessionId: 'session-1' }]);
-      mockDb.listUserTurnsForSession = vi.fn(() => [{ rawExcerpt: 'User said wrong input', correctionDetected: true, correctionCue: 'wrong' }]);
       safeRmDir(workspaceDir);
     }
   });
@@ -324,6 +342,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
 
   it('does not reschedule after stop during active cycle (P2 fix)', async () => {
     const workspaceDir = makeObserverWorkspace('pd-corr-obs-race-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -374,6 +393,7 @@ describe('CorrectionObserverService — Independent Service (PRI-293)', () => {
 
   it('double start same workspace only dispatches one loop (P1 fix)', async () => {
     const workspaceDir = makeObserverWorkspace('pd-corr-dbl-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
 
@@ -475,6 +495,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
 
   it('does not apply a model result after OpenClaw consent is withdrawn during dispatch', async () => {
     const workspaceDir = makeObserverWorkspace('pd-corr-revoke-during-');
+    seedTrainingAndHoldout(workspaceDir);
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     vi.clearAllMocks();
     mockDispatch.mockImplementationOnce(async () => {
@@ -499,8 +520,6 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
     const wctx = WorkspaceContext.fromHookContext({ workspaceDir });
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
-    mockDb.listRecentSessions.mockReturnValueOnce([]);
-
     try {
       await runCorrectionObserverCycle(wctx, logger as any);
 
@@ -521,9 +540,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
     const wctx = WorkspaceContext.fromHookContext({ workspaceDir });
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
-    mockDb.listRecentSessions.mockImplementationOnce(() => {
-      throw new Error('DB connection failed');
-    });
+    fs.writeFileSync(path.join(stateDir, 'trajectory.db'), 'not a valid sqlite file');
 
     try {
       await runCorrectionObserverCycle(wctx, logger as any);
@@ -539,6 +556,7 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
   it('skips a previously processed snapshot and does not refresh the shared cooldown', async () => {
     vi.clearAllMocks();
     const workspaceDir = makeObserverWorkspace('pd-corr-noop-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
     const wctx = WorkspaceContext.fromHookContext({ workspaceDir });
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
@@ -549,7 +567,6 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
       expect(saved?.observerInputDigests?.openclaw).toMatch(/^[a-f0-9]{64}$/);
       await runCorrectionObserverCycle(wctx, logger as any);
       expect(mockDispatch).toHaveBeenCalledTimes(1);
-      expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('input snapshot unchanged'));
       expect(readSignalHealth(stateDir)?.observerLastSuccessAt).toBe(saved?.observerLastSuccessAt);
       expect(readSignalHealth(stateDir)?.observerConsecutiveFailures).toBe(0);
     } finally {
@@ -560,16 +577,13 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
   it('still runs when a newer turn arrived after the last success', async () => {
     vi.clearAllMocks();
     const workspaceDir = makeObserverWorkspace('pd-corr-newturn-');
+    seedTrainingAndHoldout(workspaceDir);
     const stateDir = path.join(workspaceDir, '.state');
     fs.mkdirSync(stateDir, { recursive: true });
     updateSignalHealth(stateDir, (s) => { s.observerLastSuccessAt = '2026-01-02T00:00:00.000Z'; });
 
     const wctx = WorkspaceContext.fromHookContext({ workspaceDir });
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
-    mockDb.listRecentSessions.mockReturnValueOnce([
-      { sessionId: 'session-1', startedAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-02T00:00:01.000Z' },
-    ]);
-
     try {
       await runCorrectionObserverCycle(wctx, logger as any);
       expect(mockDispatch).toHaveBeenCalledTimes(1);
@@ -578,39 +592,24 @@ describe('runCorrectionObserverCycle — Independent Execution', () => {
     }
   });
 
-  it('caps the payload: at most 40 recent messages, each truncated to 400 chars', async () => {
+  it('never sends unadjudicated recent conversation, even when the window is full', async () => {
     vi.clearAllMocks();
     const workspaceDir = makeObserverWorkspace('pd-corr-cap-');
     const stateDir = path.join(workspaceDir, '.state');
-    fs.mkdirSync(stateDir, { recursive: true });
-
-    const wctx = WorkspaceContext.fromHookContext({ workspaceDir });
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
-    mockDb.listRecentSessions.mockReturnValueOnce(
-      Array.from({ length: 10 }, (_, i) => ({
-        sessionId: `session-${i}`,
-        startedAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-03T00:00:00.000Z',
-      })),
-    );
-    const longExcerpt = `y${'x'.repeat(999)}`;
-    mockDb.listUserTurnsForSession.mockReturnValue(
-      Array.from({ length: 10 }, () => ({ rawExcerpt: longExcerpt })),
-    );
-
+    const db = new Database(path.join(stateDir, 'trajectory.db'));
     try {
-      await runCorrectionObserverCycle(wctx, logger as any);
-
-      expect(mockDispatch).toHaveBeenCalledTimes(1);
-      const payload = mockDispatch.mock.calls[0][1] as { recentMessages: string[]; trajectoryHistory: unknown[] };
-      expect(payload.recentMessages.length).toBe(40);
-      expect(Math.max(...payload.recentMessages.map((m) => m.length))).toBe(401); // 400 chars + ellipsis
-      expect(payload.recentMessages[0].endsWith('…')).toBe(true);
-      expect(Array.isArray(payload.trajectoryHistory)).toBe(true);
+      const now = new Date().toISOString();
+      db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('routine', now, now);
+      const insert = db.prepare('INSERT INTO user_turns(session_id,turn_index,raw_text,raw_excerpt,correction_detected,created_at) VALUES (?,?,?,?,0,?)');
+      for (let i = 0; i < 50; i++) insert.run('routine', i, 'ordinary request', 'ordinary request ' + i, now);
+    } finally { db.close(); }
+    try {
+      await runCorrectionObserverCycle(WorkspaceContext.fromHookContext({ workspaceDir }), logger as any);
+      expect(mockDispatch).not.toHaveBeenCalled();
+      expect(mockOptimizationService.applyResult).not.toHaveBeenCalled();
+      expect(readSignalHealth(stateDir)?.observerLastSuccessAt).toBeNull();
     } finally {
-      mockDb.listUserTurnsForSession.mockReturnValue(
-        [{ rawExcerpt: 'User said wrong input', correctionDetected: true, correctionCue: 'wrong' }] as any,
-      );
       safeRmDir(workspaceDir);
     }
   });

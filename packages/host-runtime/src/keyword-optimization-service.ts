@@ -12,7 +12,7 @@ import {
   type CorrectionObserverPayload,
 } from '@principles/core/runtime';
 import { addsHeldoutValue, type HeldOutCorrection } from './correction-cue-holdout.js';
-import { resolveSharedCorrectionKeywordStoreForDetection } from './shared-correction-keyword-store.js';
+import { readCorrectionMatcherSnapshot } from './shared-correction-keyword-store.js';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import {
   openCorrectionTrajectory,
@@ -126,7 +126,7 @@ export class KeywordOptimizationService {
             ? Math.max(0.1, Math.min(0.9, update.weight))
             : 0.5;
           // The model's source is training, not evidence of improvement.
-          const base = resolveSharedCorrectionKeywordStoreForDetection(this.workspaceDir);
+          const base = readCorrectionMatcherSnapshot(this.workspaceDir);
           if (!addsHeldoutValue({workspaceDir:this.workspaceDir,base,term,weight,rows:heldout,exposed:sourceMessages})) {
             rejected++;
             skip('add', 'independent held-out gain not established');
@@ -217,7 +217,7 @@ export class KeywordOptimizationService {
             }
             if (history.length >= 50) break;
           }
-        } catch (dbErr) {
+        } catch {
           // Skip individual session DB errors — try remaining sessions
           this.logger?.warn?.('[KeywordOptimizationService] Failed to read trajectory: session_read_failed');
         }

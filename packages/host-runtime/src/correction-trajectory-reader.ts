@@ -84,7 +84,7 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
           WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
             AND f.owner_verdict IS NULL AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
           ${unconsumed}
-          ORDER BY f.updated_at ASC, f.contribution_key ASC LIMIT 12
+          ORDER BY julianday(t.created_at) ASC, f.contribution_key ASC LIMIT 12
         `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
       }) ?? [];
     },
@@ -143,7 +143,7 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
     isSourceAuthorized,
     ...(auth.withCurrentDraftConsent === undefined ? {} : {
       withConsentGeneration: <T>(use: (generation: string) => T): T | null =>
-        auth.withCurrentDraftConsent!([hostKind], use),
+        auth.withCurrentDraftConsent?.([hostKind], use) ?? null,
     }),
     listRecentSessions({ limit }) {
       if (!Number.isFinite(limit) || limit < 1) return [];
@@ -181,7 +181,7 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
             AND o.host_turn_id IS NOT NULL AND TRIM(o.host_turn_id) <> ''
             AND length(o.visible_text) BETWEEN 1 AND 400 AND TRIM(o.visible_text) <> ''
             ${generationPredicate} ${unconsumed}
-          ORDER BY f.updated_at ASC, f.contribution_key ASC LIMIT 12
+          ORDER BY julianday(o.observed_at) ASC, f.contribution_key ASC LIMIT 12
         `).all(...args) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
       })) ?? [];
     },

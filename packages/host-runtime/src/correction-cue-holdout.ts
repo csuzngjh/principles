@@ -46,16 +46,20 @@ export function addsHeldoutValue(input: {
     [term]:{term,weight,source:'llm_learned',precision:'ambiguous'},
   } };
   let recovered = 0;
+  let neutralControls = 0;
   const match = (text:string,store:UnifiedKeywordStore) => correctionCueDetectionFacts(evaluateCorrectionSignal({
     workspaceDir:input.workspaceDir,text,sessionId:'local-heldout-evaluation',detectedAt:'1970-01-01T00:00:00Z',store,
   }).output)?.recalled;
   for (const {excerpt,positive} of input.rows) {
     const before = match(excerpt,input.base), next = match(excerpt,after);
     if (before === undefined || next === undefined) return false;
+    if (!positive && !before) neutralControls++;
     if (!before && next) { if (!positive) return false; recovered++; }
     if (before && !next) return false;
   }
-  return recovered > 0;
+  // Already-recalled false positives cannot test whether a new term would
+  // broaden ordinary traffic. At least two genuinely neutral controls matter.
+  return recovered > 0 && neutralControls >= MIN_NEGATIVE;
 }
 
 /**
@@ -91,7 +95,7 @@ export function readCorrectionHoldout({workspaceDir,host,originalKeys,generation
     return db.transaction(()=>{
       const batch=db.prepare(`WITH material AS (${source}) SELECT contribution_key AS key,excerpt,session,at
         FROM material WHERE ${scope} AND outcome='miss' AND contribution_key IN (SELECT value FROM json_each(?))
-        ORDER BY updated_at ASC,contribution_key ASC LIMIT 12`).all(...args,JSON.stringify(originalKeys)) as LabeledTurn[];
+        ORDER BY julianday(at) ASC,contribution_key ASC LIMIT 12`).all(...args,JSON.stringify(originalKeys)) as LabeledTurn[];
       const [first]=batch; if (!first) return empty();
       const training=batch.filter(r=>r.session===first.session);
       const latest=Math.max(...training.map(r=>Date.parse(r.at)));

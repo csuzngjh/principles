@@ -188,6 +188,30 @@ export function buildSharedSeedKeywordStore(): UnifiedKeywordStore {
   return { version: 2, terms };
 }
 
+function projectEffectiveStore(raw: unknown): { store: UnifiedKeywordStore; learnedCount: number } | null {
+  const projected = projectLearnedStore(raw);
+  if (!projected) return null;
+  const store = buildSharedSeedKeywordStore();
+  Object.assign(store.terms, projected.terms);
+  return { store, learnedCount: projected.learnedCount };
+}
+
+/** Same production term projection without publishing identities. A learning
+ * transaction already owns SQLite's writer; validation must never try to
+ * acquire a second writer or create new cue identities as a side effect. */
+export function readCorrectionMatcherSnapshot(workspaceDir: string): UnifiedKeywordStore {
+  const file = path.resolve(workspaceDir, '.state', KEYWORD_STORE_FILE);
+  let raw: unknown;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) {
+    if (error instanceof Error && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ENOENT') return buildSharedSeedKeywordStore();
+    throw error;
+  }
+  const snapshot = projectEffectiveStore(raw);
+  if (!snapshot) throw new Error('keyword_projection_invalid');
+  return snapshot.store;
+}
+
 export interface SharedCorrectionKeywordStore {
   resolve(): UnifiedKeywordStore;
   stats(): { totalTerms: number; learnedTerms: number; lastReloadedAt: string | null };
@@ -274,7 +298,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
       lastReloadedAt = new Date().toISOString();
       return;
     }
-    const projected = projectLearnedStore(raw);
+    const projected = projectEffectiveStore(raw);
     if (!projected) {
       options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `${KEYWORD_STORE_FILE} malformed (keywords[] missing/invalid); using seed-only store`);
       cached = publish(buildSharedSeedKeywordStore());
@@ -282,10 +306,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
       lastReloadedAt = new Date().toISOString();
       return;
     }
-    const store = buildSharedSeedKeywordStore();
-    for (const [term, entry] of Object.entries(projected.terms)) {
-      store.terms[term] = entry;
-    }
+    const { store } = projected;
     cached = publish(store);
     ({ learnedCount } = projected);
     lastReloadedAt = new Date().toISOString();

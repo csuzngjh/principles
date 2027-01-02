@@ -23,7 +23,7 @@ vi.mock('../../src/core/system-logger.js', () => ({
 import { openClawKeywordOptimizationPorts } from '../../src/service/keyword-optimization-service.js';
 
 let dirs: [string, string];
-const ports = openClawKeywordOptimizationPorts('/tmp/test-state');
+const ports = { ...openClawKeywordOptimizationPorts('/tmp/test-state'), openTrajectory: () => mockDb };
 
 // Independent, adjudicated examples. A proposed phrase must occur in a
 // positive source and recover a DIFFERENT positive excerpt without recalling
@@ -97,6 +97,17 @@ describe('KeywordOptimizationService', () => {
         updated: true, updates: { the: { action: 'add', weight: 0.6, reasoning: 'r' } }, summary: '',
       };
       service.applyResult(result, sources, heldout);
+      expect(mockLearner.add).not.toHaveBeenCalled();
+    });
+
+    it('rejects validation whose negatives were already recalled by the baseline', () => {
+      service.applyResult({
+        updated: true, summary:'', updates:{[preciseTerm]:{action:'add',weight:0.6,reasoning:'fixture'}},
+      }, sources, [
+        ...heldout.filter(row => row.positive),
+        {excerpt:'Please try again tomorrow.',positive:false},
+        {excerpt:'May I redo this one?',positive:false},
+      ]);
       expect(mockLearner.add).not.toHaveBeenCalled();
     });
 
