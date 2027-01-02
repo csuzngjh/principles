@@ -1,5 +1,18 @@
 # Changelog
 
+## 15.0.0
+
+### Major Changes
+
+- 6461341: Narrow the product `./runtime` export surface (PRI-1379, docs/architecture/PD-complexity-reduction-audit.md T5/C6): 40 lab-only symbols (synthetic baseline, proven-channel baseline, pain-flood simulation contracts) are removed from the `@principles/core/runtime` barrel. 31 of them are re-exposed through the new narrow `@principles/core/runtime/lab` subpath consumed by the pd-cli lab commands and their runner services; 9 symbols with zero production consumers are removed without re-export. `MVP_CHANNELS` stays on `./runtime` because pd-console production code (ApprovalsConsoleModel, approvals routes) consumes it. In-repo consumers are repointed in the same change; see the PRI-1379 records in export-admissions.json. pd-cli (import repoint only, CLI behavior unchanged) and the bundling installer are declared patch per the release-intent guard (N-3 / C4).
+
+### Patch Changes
+
+- c37583f: Fail Stage A closed on assembler-declared evidence-integrity states (missing critical evidence, truncated evidence, cross-session, unknown provenance) before model invocation, with PRI-1365 acceptance replays for the #39/#41 counterexample shapes.
+- 99fe057: Keep authored INTENT on each user turn across hosts with a shared UTF-8 delivery budget and current-turn section receipts.
+- 0a7a022: Make orphan diagnostic recording idempotent when an already-persisted orphan Post is reprocessed: Post redelivery or verified-outcome replay no longer inserts duplicate `orphan_post_tool_call` coverage diagnostics, while a brand-new orphan Post still records exactly one diagnostic and normal Pre-Post linking or late Pre backfill is unchanged. Bundled installer `create-principles-disciple` is declared patch per the release-intent guard (N-3 / C4); repository-side M5 Observatory maintenance scripts (`scripts/dev/`) carry no runtime release surface.
+- b71e106: Distinguish a completed one-request idle audit with unusable model output from an execution whose completion cannot be verified. Invalid output still fails the audit.
+
 ## 14.9.2
 
 ### Patch Changes

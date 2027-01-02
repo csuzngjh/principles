@@ -1,5 +1,31 @@
 # @principles/pd-cli
 
+## 5.4.4
+
+### Patch Changes
+
+- 4dd229d: Replayed Codex transcript evidence rows no longer pass replay time off as event time: when a transcript record proves its own timestamp, a verified-outcome row inserted by a from-zero ingestion is stamped with that recorded event time (untrustworthy or absent timestamps keep the documented write-time stamp). Catch-up results now flag a from-zero live-root ingestion (`initial` plus the stable `transcript_initial_ingest` warning), so a re-read stays observable on the success path instead of being indistinguishable from live activity. (PRI-1378)
+  
+  Normalize credible recorded times to fixed UTC millisecond precision, fall back to write time when future/invalid, and expose successful initial catch-up counts in CLI, service status, and the existing bounded Console ingestion-health window without classifying success as a degradation.
+- 6461341: Narrow the product `./runtime` export surface (PRI-1379, docs/architecture/PD-complexity-reduction-audit.md T5/C6): 40 lab-only symbols (synthetic baseline, proven-channel baseline, pain-flood simulation contracts) are removed from the `@principles/core/runtime` barrel. 31 of them are re-exposed through the new narrow `@principles/core/runtime/lab` subpath consumed by the pd-cli lab commands and their runner services; 9 symbols with zero production consumers are removed without re-export. `MVP_CHANNELS` stays on `./runtime` because pd-console production code (ApprovalsConsoleModel, approvals routes) consumes it. In-repo consumers are repointed in the same change; see the PRI-1379 records in export-admissions.json. pd-cli (import repoint only, CLI behavior unchanged) and the bundling installer are declared patch per the release-intent guard (N-3 / C4).
+- Updated dependencies [704e06b]
+- Updated dependencies [d266d1f]
+- Updated dependencies [549a53d]
+- Updated dependencies [39eed02]
+- Updated dependencies [68204e4]
+- Updated dependencies [c37583f]
+- Updated dependencies [99fe057]
+- Updated dependencies [e40a8ea]
+- Updated dependencies [0a7a022]
+- Updated dependencies [4dd229d]
+- Updated dependencies [6461341]
+- Updated dependencies [b71e106]
+  - @principles/host-runtime@6.10.3
+  - @principles/codex-adapter@0.20.3
+  - @principles/workbuddy-adapter@0.13.6
+  - principles-disciple@8.5.3
+  - @principles/core@15.0.0
+
 ## 5.4.3
 
 ### Patch Changes
