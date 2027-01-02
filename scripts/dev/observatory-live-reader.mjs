@@ -143,12 +143,13 @@ function verifyCodexWorkspaceRollouts({ codexHome, sdb, tdb, win, samplingIso })
 
 async function runMain(reqPath) {
   const req = JSON.parse(fs.readFileSync(reqPath, 'utf8'));
-  const { workspace, host, window: win, checks, repoRoot } = req;
+  const { workspace, host, window: win, checks } = req;
   const expectedTmp = process.env.PD_OBSERVATORY_TMP_ROOT;
   if (!expectedTmp) throw new Error('tmp_root_missing');
   const realExpected = fs.realpathSync.native(expectedTmp);
   const realTmp = fs.realpathSync.native(os.tmpdir());
-  if (!(realTmp === realExpected || (path.relative(realExpected, realTmp) !== '' && !path.relative(realExpected, realTmp).startsWith('..') && !path.isAbsolute(path.relative(realExpected, realTmp))))) {
+  const relTmp = path.relative(realExpected, realTmp);
+  if (!(realTmp === realExpected || (relTmp !== '' && !relTmp.startsWith('..') && !path.isAbsolute(relTmp)))) {
     throw new Error('tmpdir_mismatch');
   }
   const samplingIso = iso(Math.min(Date.now(), Date.parse(win.until) - 1000));
@@ -157,104 +158,191 @@ async function runMain(reqPath) {
   const trajectoryDb = storagePaths.resolveTrajectoryDbPath(workspace);
   const stateExists = fs.existsSync(stateDb);
   const trajExists = fs.existsSync(trajectoryDb);
-  let pair = null;
   const rowsByCheck = Object.fromEntries(checks.map((c) => [c, []]));
-  let complete = true;
-  let independent = false;
+  const checkComplete = Object.fromEntries(checks.map((c) => [c, true]));
   const notes = [];
+  const markIncomplete = (checkId, code) => {
+    if (!(checkId in checkComplete)) return;
+    if (checkComplete[checkId] !== false || !notes.some((n) => n.startsWith(`${checkId}:`))) {
+      notes.push(`${checkId}:${code}`);
+    }
+    checkComplete[checkId] = false;
+  };
   let unlinkedGateEvents = 0;
-  let aggregateSignals = {};
   let snapshotMeta = { statePresent: stateExists, trajectoryPresent: trajExists };
+  const aggregateSignals = {};
 
+  let pair = null;
+  let singleState = null;
+  let singleTraj = null;
+  let sdb = null;
+  let tdb = null;
   try {
     if (stateExists && trajExists) {
-      pair = snapshotPair(stateDb, trajectoryDb);
-      snapshotMeta = {
-        ...snapshotMeta,
-        stateCapturedAt: pair.state.staged.capturedAt,
-        trajectoryCapturedAt: pair.trajectory.staged.capturedAt,
-        skewMs: pair.skewExceededMs,
-        skewRetried: pair.skewRetried,
-      };
-      if (pair.skewExceededMs > 5000) complete = false;
+      try {
+        pair = snapshotPair(stateDb, trajectoryDb);
+        snapshotMeta = {
+          ...snapshotMeta,
+          stateCapturedAt: pair.state.staged.capturedAt,
+          trajectoryCapturedAt: pair.trajectory.staged.capturedAt,
+          skewMs: pair.skewExceededMs,
+          skewRetried: pair.skewRetried,
+        };
+        sdb = new Database(pair.state.staged.stagedDbPath, { readonly: true, fileMustExist: true });
+        tdb = new Database(pair.trajectory.staged.stagedDbPath, { readonly: true, fileMustExist: true });
+        if (pair.skewExceededMs > 5000) {
+          snapshotMeta.skewTooLarge = true;
+          for (const c of checks) {
+            if (!(c === 'OBS-01' && host !== 'codex')) markIncomplete(c, `snapshot_skew_exceeded_${pair.skewExceededMs}ms`);
+          }
+        }
+      } catch (err) {
+        snapshotMeta.snapshotFailed = String(err && err.message ? err.message : 'snapshot_failed').slice(0, 120);
+        try { if (sdb) sdb.close(); } catch {}
+        try { if (tdb) tdb.close(); } catch {}
+        sdb = null;
+        tdb = null;
+        for (const c of checks) {
+          if (!(c === 'OBS-01' && host !== 'codex')) markIncomplete(c, 'snapshot_or_open_failed');
+        }
+      }
+    } else {
+      // Single-DB case: still stage and read whichever DB exists so checks that
+      // depend ONLY on that DB are not penalized, while checks needing the
+      // missing DB are marked incomplete.
+      snapshotMeta.missingSources = [
+        ...(stateExists ? [] : ['state.db']),
+        ...(trajExists ? [] : ['trajectory.db']),
+      ];
+      if (stateExists) {
+        try {
+          singleState = stageWalSnapshot(stateDb, ['.pd', 'state.db']);
+          if (singleState && singleState.ok) {
+            sdb = new Database(singleState.stagedDbPath, { readonly: true, fileMustExist: true });
+            snapshotMeta.stateCapturedAt = singleState.capturedAt;
+          } else {
+            snapshotMeta.stateSnapshotFailed = singleState?.reason ?? 'staging_failed';
+          }
+        } catch { snapshotMeta.stateSnapshotFailed = 'staging_threw'; }
+      }
+      if (trajExists) {
+        try {
+          singleTraj = stageWalSnapshot(trajectoryDb, ['.state', 'trajectory.db']);
+          if (singleTraj && singleTraj.ok) {
+            tdb = new Database(singleTraj.stagedDbPath, { readonly: true, fileMustExist: true });
+            snapshotMeta.trajectoryCapturedAt = singleTraj.capturedAt;
+          } else {
+            snapshotMeta.trajectorySnapshotFailed = singleTraj?.reason ?? 'staging_failed';
+          }
+        } catch { snapshotMeta.trajectorySnapshotFailed = 'staging_threw'; }
+      }
     }
-    const sdb = pair ? new Database(pair.state.staged.stagedDbPath, { readonly: true, fileMustExist: true }) : null;
-    const tdb = pair ? new Database(pair.trajectory.staged.stagedDbPath, { readonly: true, fileMustExist: true }) : null;
-    const closeDbs = () => {
-      try { if (sdb) sdb.close(); } catch {}
-      try { if (tdb) tdb.close(); } catch {}
-    };
-    try {
-      const codexHome = path.join(os.homedir(), '.codex');
-      const configRef = configRefFor(workspace);
 
-      // OBS-01 (Codex file protocol)
-      if (checks.includes('OBS-01')) {
-        if (host === 'codex') {
-          const r = verifyCodexWorkspaceRollouts({ codexHome, sdb, tdb, win, samplingIso });
+    const configRef = configRefFor(workspace);
+
+    // OBS-01 (Codex file protocol) — non-Codex hosts are legitimately not_applicable.
+    if (checks.includes('OBS-01')) {
+      if (host !== 'codex') {
+        checkComplete['OBS-01'] = true;
+        rowsByCheck['OBS-01'] = [];
+      } else if (!tdb || !tableExists(tdb, 'governance_transcript_checkpoints')) {
+        markIncomplete('OBS-01', !tdb ? 'trajectory_db_unavailable' : 'table_governance_transcript_checkpoints_missing');
+      } else {
+        try {
+          const r = verifyCodexWorkspaceRollouts({ codexHome: path.join(os.homedir(), '.codex'), sdb, tdb, win, samplingIso });
           rowsByCheck['OBS-01'] = r.rows.map((row) => {
             const clean = { ...row };
             if (clean.reason !== 'archive_handled') { delete clean.lookup; delete clean.repeatWarnings; }
             return clean;
           });
-          if (r.rows.length === 0) notes.push('obs01_no_checkpoints');
-        } else {
-          complete = complete && true; // OBS-01 skipped for non-Codex hosts by the engine itself
+          if (r.rows.length === 0) notes.push('OBS-01:no_checkpoints_in_source');
+        } catch {
+          markIncomplete('OBS-01', 'read_failed');
         }
       }
+    }
 
-      // OBS-02 (idle-turn audit)
-      if (checks.includes('OBS-02') && tdb && tableExists(tdb, 'idle_audit_outcomes')) {
-        const outRows = tdb.prepare('SELECT idempotency_key, outcome, audited_at, execution_stage, budget_reserved, adapter_started, transport_attempts FROM idle_audit_outcomes WHERE audited_at >= ? AND audited_at < ? ORDER BY audited_at ASC LIMIT ?').all(win.from, win.until, MAX_QUERY_ROWS + 1);
-        if (outRows.length > MAX_QUERY_ROWS) { complete = false; outRows.length = MAX_QUERY_ROWS; notes.push('obs02_truncated'); }
-        const verdicts = [];
-        const addVerdicts = (table, target) => {
-          if (!tableExists(tdb, table)) return;
-          const vr = tdb.prepare(`SELECT idempotency_key, verdict, audited_at FROM ${table} WHERE audited_at >= ? AND audited_at < ? LIMIT ?`).all(win.from, win.until, MAX_QUERY_ROWS);
-          for (const v of vr) {
-            if (!v.idempotency_key || !v.verdict) continue;
-            const at = iso(v.audited_at);
-            if (!inWin(at, win)) continue;
-            verdicts.push({ kind: 'verdict', at, auditKey: tok(v.idempotency_key), verdict: tok(v.verdict), target, source: 'pd_record' });
-          }
-        };
-        addVerdicts('idle_audit_principle_verdicts', 'principle');
-        addVerdicts('idle_audit_intent_verdicts', 'intent');
-        const mapped = [];
-        for (const o of outRows) {
-          if (!o.idempotency_key || !IDLE_OUTCOMES.has(o.outcome)) { complete = false; notes.push(`obs02_unmapped_outcome_${o.outcome}`); continue; }
-          const at = iso(o.audited_at);
-          if (!inWin(at, win)) continue;
-          const r = {
-            kind: 'outcome', at, auditKey: tok(o.idempotency_key), outcome: o.outcome, configRef,
-            source: 'pd_record',
-            ...(o.adapter_started === null ? {} : { adapterStarted: o.adapter_started === 1 }),
-            ...(o.budget_reserved === null ? {} : { budgetReserved: o.budget_reserved === 1 }),
-            ...(o.transport_attempts === null || o.transport_attempts === undefined ? {} : { transportAttempts: Number(o.transport_attempts) }),
-            ...(o.execution_stage === 'complete' || o.execution_stage === 'completion_unconfirmed' ? { executionStage: o.execution_stage } : {}),
-            ...(o.outcome === 'invalid_output' ? { invalidKind: 'unknown' } : {}),
+    // OBS-02 (idle-turn audit; workspace-scoped table without host_kind column)
+    if (checks.includes('OBS-02')) {
+      if (!tdb || !tableExists(tdb, 'idle_audit_outcomes')) {
+        markIncomplete('OBS-02', !tdb ? 'trajectory_db_unavailable' : 'table_idle_audit_outcomes_missing');
+      } else {
+        try {
+          const outRows = tdb.prepare('SELECT idempotency_key, outcome, audited_at, execution_stage, budget_reserved, adapter_started, transport_attempts FROM idle_audit_outcomes WHERE audited_at >= ? AND audited_at < ? ORDER BY audited_at ASC LIMIT ?').all(win.from, win.until, MAX_QUERY_ROWS + 1);
+          if (outRows.length > MAX_QUERY_ROWS) { outRows.length = MAX_QUERY_ROWS; markIncomplete('OBS-02', 'rows_truncated'); }
+          const verdicts = [];
+          const addVerdicts = (table, target) => {
+            if (!tableExists(tdb, table)) return;
+            const vr = tdb.prepare(`SELECT idempotency_key, verdict, audited_at FROM ${table} WHERE audited_at >= ? AND audited_at < ? LIMIT ?`).all(win.from, win.until, MAX_QUERY_ROWS);
+            for (const v of vr) {
+              if (!v.idempotency_key || !v.verdict) continue;
+              const at = iso(v.audited_at);
+              if (!inWin(at, win)) continue;
+              verdicts.push({ kind: 'verdict', at, auditKey: tok(v.idempotency_key), verdict: tok(v.verdict), target, source: 'pd_record' });
+            }
           };
-          mapped.push(r);
+          addVerdicts('idle_audit_principle_verdicts', 'principle');
+          addVerdicts('idle_audit_intent_verdicts', 'intent');
+          const mapped = [];
+          for (const o of outRows) {
+            if (!o.idempotency_key || !IDLE_OUTCOMES.has(o.outcome)) { markIncomplete('OBS-02', 'unmapped_or_missing_outcome'); continue; }
+            const at = iso(o.audited_at);
+            if (!inWin(at, win)) continue;
+            mapped.push({
+              kind: 'outcome', at, auditKey: tok(o.idempotency_key), outcome: o.outcome, configRef,
+              source: 'pd_record',
+              ...(o.adapter_started === null ? {} : { adapterStarted: o.adapter_started === 1 }),
+              ...(o.budget_reserved === null ? {} : { budgetReserved: o.budget_reserved === 1 }),
+              ...(o.transport_attempts === null || o.transport_attempts === undefined ? {} : { transportAttempts: Number(o.transport_attempts) }),
+              ...(o.execution_stage === 'complete' || o.execution_stage === 'completion_unconfirmed' ? { executionStage: o.execution_stage } : {}),
+              ...(o.outcome === 'invalid_output' ? { invalidKind: 'unknown' } : {}),
+            });
+          }
+          rowsByCheck['OBS-02'] = [...mapped, ...verdicts];
+        } catch {
+          markIncomplete('OBS-02', 'read_failed');
+          rowsByCheck['OBS-02'] = [];
         }
-        rowsByCheck['OBS-02'] = [...mapped, ...verdicts];
       }
+    }
 
-      // OBS-03 (rule unknown facts) and OBS-07 gate share policy_decisions
-      const queryPolicy = () => {
-        if (!sdb || !tableExists(sdb, 'policy_decisions')) return [];
-        const rows = sdb.prepare('SELECT decision_id, rule_id, activation_id, artifact_id, mode, expr_result, conclusion, host_session_id, trace_json, decided_at FROM policy_decisions WHERE decided_at >= ? AND decided_at < ? ORDER BY decided_at ASC LIMIT ?').all(win.from, win.until, MAX_QUERY_ROWS + 1);
-        if (rows.length > MAX_QUERY_ROWS) { complete = false; rows.length = MAX_QUERY_ROWS; notes.push('policy_truncated'); }
+    // Shared policy_decisions reader — strictly scoped to THIS host's host_kind.
+    let policyCache = null;
+    const getPolicyRows = (checkId) => {
+      if (!sdb || !tableExists(sdb, 'policy_decisions')) {
+        markIncomplete(checkId, !sdb ? 'state_db_unavailable' : 'table_policy_decisions_missing');
+        return null;
+      }
+      if (policyCache) {
+        if (!policyCache.ok) { markIncomplete(checkId, policyCache.reason); return null; }
+        return policyCache.rows;
+      }
+      try {
+        const rows = sdb.prepare('SELECT decision_id, rule_id, activation_id, artifact_id, mode, expr_result, conclusion, host_session_id, trace_json, decided_at FROM policy_decisions WHERE host_kind = ? AND decided_at >= ? AND decided_at < ? ORDER BY decided_at ASC LIMIT ?').all(host, win.from, win.until, MAX_QUERY_ROWS + 1);
+        if (rows.length > MAX_QUERY_ROWS) {
+          rows.length = MAX_QUERY_ROWS;
+          policyCache = { ok: false, reason: 'policy_rows_truncated', rows };
+          markIncomplete(checkId, 'policy_rows_truncated');
+          return null;
+        }
+        policyCache = { ok: true, rows };
         return rows;
-      };
-      const policyRows = (checks.includes('OBS-03') || checks.includes('OBS-07') || checks.includes('OBS-04')) ? queryPolicy() : [];
+      } catch {
+        policyCache = { ok: false, reason: 'policy_read_failed', rows: [] };
+        markIncomplete(checkId, 'policy_read_failed');
+        return null;
+      }
+    };
 
-      if (checks.includes('OBS-03')) {
+    if (checks.includes('OBS-03')) {
+      const policyRows = getPolicyRows('OBS-03');
+      if (policyRows) {
         const out = [];
         for (const p of policyRows) {
           const at = iso(p.decided_at);
           if (!inWin(at, win)) continue;
-          if (!p.decision_id || !p.rule_id || !p.activation_id || !p.host_session_id) { complete = false; notes.push('obs03_identity_incomplete_rows'); continue; }
-          if (!['live', 'shadow', 'challenger'].includes(p.mode)) { complete = false; notes.push(`obs03_unexpected_mode`); continue; }
+          if (!p.decision_id || !p.rule_id || !p.activation_id || !p.host_session_id) { markIncomplete('OBS-03', 'identity_incomplete_rows'); continue; }
+          if (!['live', 'shadow', 'challenger'].includes(p.mode)) { markIncomplete('OBS-03', 'unexpected_mode_rows'); continue; }
           let unknownFacts = [];
           try {
             const t = JSON.parse(p.trace_json ?? '{}');
@@ -273,142 +361,182 @@ async function runMain(reqPath) {
         }
         rowsByCheck['OBS-03'] = out;
       }
+    }
 
-      // OBS-04 (gate decision vs execution/post conflict)
-      if (checks.includes('OBS-04') && tdb && tableExists(tdb, 'observation_opportunities')) {
-        const decByCall = new Map();
-        for (const p of policyRows) {
-          // keyed loosely by session + rule for winner/mode context when needed
-          decByCall.set(`${p.host_session_id}|${p.rule_id}`, p.mode);
-        }
-        const opps = tdb.prepare(`SELECT opportunity_id, host_session_id, turn_id, native_tool_call_id, tool_name, params_digest,
-            pd_action, execution_state, execution_result, conflict_count, winning_rule_id, pre_received_at, created_at, identity_status
-          FROM observation_opportunities WHERE COALESCE(pre_received_at, created_at) >= ? AND COALESCE(pre_received_at, created_at) < ? ORDER BY created_at ASC LIMIT ?`).all(win.from, win.until, MAX_QUERY_ROWS + 1);
-        if (opps.length > MAX_QUERY_ROWS) { complete = false; opps.length = MAX_QUERY_ROWS; notes.push('obs04_opps_truncated'); }
-        const out = [];
-        for (const o of opps) {
-          const at = iso(o.pre_received_at || o.created_at);
-          if (!inWin(at, win)) continue;
-          if (!o.host_session_id || !o.turn_id || !o.native_tool_call_id || !o.tool_name) {
-            unlinkedGateEvents += o.pd_action === 'deny' || o.pd_action === 'allow' ? 1 : 0;
-            continue;
-          }
-          const base = {
-            at, session: tok(o.host_session_id), turn: tok(o.turn_id), call: tok(o.native_tool_call_id),
-            tool: tok(o.tool_name), paramsRef: tok(o.params_digest || 'params0'), source: 'pd_record',
-            ...(o.winning_rule_id ? { rule: tok(o.winning_rule_id) } : {}),
-          };
-          if (o.pd_action === 'deny' || o.pd_action === 'allow') {
-            const m = decByCall.get(`${o.host_session_id}|${o.winning_rule_id}`);
-            out.push({
-              ...base, kind: o.pd_action,
-              mode: m === 'shadow' || m === 'challenger' ? m : 'live',
-              winner: true, turnEnd: false,
-              eventId: tok(`g_${o.opportunity_id}`),
-            });
-          }
-          if (o.execution_state === 'executed' && (o.execution_result === 'success' || o.execution_result === 'failure')) {
-            out.push({ ...base, kind: o.execution_result === 'success' ? 'post_success' : 'post_failure', eventId: tok(`p_${o.opportunity_id}`) });
-          }
-          if (Number(o.conflict_count) > 0) {
-            out.push({ ...base, kind: 'conflict', eventId: tok(`c_${o.opportunity_id}`) });
-          }
-        }
-        rowsByCheck['OBS-04'] = out;
-      }
-
-      // OBS-05 (task progress vs legitimate wait)
-      if (checks.includes('OBS-05') && sdb && tableExists(sdb, 'tasks')) {
-        const tasks = sdb.prepare(`SELECT t.task_id, t.status, t.attempt_count, t.lease_owner, t.lease_expires_at, t.lease_generation, t.updated_at,
-            (SELECT run_id FROM runs r WHERE r.task_id = t.task_id ORDER BY r.updated_at DESC LIMIT 1) AS last_run_id
-          FROM tasks t WHERE t.status != 'succeeded' OR t.updated_at >= ? LIMIT ?`).all(win.from, MAX_QUERY_ROWS + 1);
-        if (tasks.length > MAX_QUERY_ROWS) { complete = false; tasks.length = MAX_QUERY_ROWS; notes.push('obs05_tasks_truncated'); }
-        const out = [];
-        const live = readLiveness(workspace, host);
-        if (live && live.lastCycleCompletedAt) {
-          const at = iso(live.lastCycleCompletedAt);
-          if (inWin(at, win)) {
-            out.push({
-              kind: 'cycle', cycleId: tok(`cyc_${live.cycleId || at}`), at,
-              consumerEnabled: true, workspaceOwned: true, schedulingActive: live.lastCycleDriver === 'service_host', source: 'pd_record',
-            });
-          }
-        }
-        for (const t of tasks) {
-          if (!t.task_id) { complete = false; continue; }
-          const rawAt = iso(t.updated_at);
-          const isLiveInventory = t.status !== 'succeeded';
-          const at = isLiveInventory && !inWin(rawAt, win) ? samplingIso : rawAt;
-          if (!inWin(at, win)) continue;
-          const status = String(t.status);
-          const r = {
-            kind: 'observation', at, taskId: tok(t.task_id), state: tok(status),
-            eligible: status === 'pending', attempts: Number.isSafeInteger(t.attempt_count) ? t.attempt_count : 0,
-            progressMarker: tok(`${status}:${t.attempt_count ?? 0}:${t.lease_generation ?? 0}`),
-            objectRef: tok(t.task_id), source: 'pd_record',
-          };
-          if (t.last_run_id) r.runId = tok(t.last_run_id);
-          if (status === 'needs_human_review') r.waitReason = 'owner';
-          if (t.lease_owner && t.lease_expires_at) {
-            const exp = iso(t.lease_expires_at);
-            if (exp) r.lease = { generation: Number(t.lease_generation) || 0, expiresAt: exp };
-          }
-          out.push(r);
-        }
-        rowsByCheck['OBS-05'] = out;
-      }
-
-      // OBS-06 (scheduling + ingress reconciliation)
-      // NOTE (calibration from real data): rollout `custom_tool_call` rows for
-      // code-mode `exec` sub-commands are NOT guaranteed per-subcall hook events,
-      // and `hook_timing` rows lack native call IDs. Feeding transcript rows as
-      // contract-mandatory ingress events produced false `expected_ingress_missing`
-      // findings (verified: PD had already ingested them into tool_calls). Until a
-      // source carries exact native call IDs AND contract collection obligation,
-      // OBS-06 emits no speculative ingress events (engine reports not_applicable).
-      if (checks.includes('OBS-06')) {
-        rowsByCheck['OBS-06'] = [];
-      }
-
-      // Independent aggregate signals for investigator triage (pure SQL counts).
-      if (tdb) {
+    // OBS-04 (gate decision vs execution/post conflict) — both state.db policy
+    // context and trajectory opportunities must exist and be read for THIS host.
+    if (checks.includes('OBS-04')) {
+      const oppTableOk = Boolean(tdb && tableExists(tdb, 'observation_opportunities'));
+      if (!oppTableOk) markIncomplete('OBS-04', !tdb ? 'trajectory_db_unavailable' : 'table_observation_opportunities_missing');
+      const policyRows = getPolicyRows('OBS-04');
+      if (oppTableOk && policyRows) {
         try {
-          if (tableExists(tdb, 'observation_coverage_diagnostics')) {
-            const orphanExpr = "json_extract(source_event_identity_json, '$.toolCallRowid')";
-            const orphanSummary = tdb.prepare(`SELECT COUNT(*) AS totalDiag, COUNT(DISTINCT ${orphanExpr}) AS distinctPosts FROM observation_coverage_diagnostics WHERE diagnostic_kind = 'orphan_post_tool_call' AND created_at >= ? AND created_at < ?`).get(win.from, win.until);
-            const maxPerPost = tdb.prepare(`SELECT COALESCE(MAX(n), 0) AS m FROM (SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE diagnostic_kind = 'orphan_post_tool_call' AND created_at >= ? AND created_at < ? GROUP BY ${orphanExpr})`).get(win.from, win.until);
-            const topKinds = tdb.prepare('SELECT diagnostic_kind AS kind, COUNT(*) AS n FROM observation_coverage_diagnostics WHERE created_at >= ? AND created_at < ? GROUP BY diagnostic_kind ORDER BY n DESC LIMIT 8').all(win.from, win.until);
-            aggregateSignals.coverageDiagnostics = {
-              orphanPostDiagRows: Number(orphanSummary?.totalDiag ?? 0),
-              orphanDistinctPostRows: Number(orphanSummary?.distinctPosts ?? 0),
-              orphanMaxDiagnosticsPerPost: Number(maxPerPost?.m ?? 0),
-              topDiagnosticKinds: topKinds,
+          const decByCall = new Map();
+          for (const p of policyRows) decByCall.set(`${p.host_session_id}|${p.rule_id}`, p.mode);
+          const opps = tdb.prepare(`SELECT opportunity_id, host_session_id, turn_id, native_tool_call_id, tool_name, params_digest,
+              pd_action, execution_state, execution_result, conflict_count, winning_rule_id, pre_received_at, created_at, identity_status
+            FROM observation_opportunities WHERE host_kind = ? AND COALESCE(pre_received_at, created_at) >= ? AND COALESCE(pre_received_at, created_at) < ? ORDER BY created_at ASC LIMIT ?`).all(host, win.from, win.until, MAX_QUERY_ROWS + 1);
+          if (opps.length > MAX_QUERY_ROWS) { opps.length = MAX_QUERY_ROWS; markIncomplete('OBS-04', 'opportunities_truncated'); }
+          const out = [];
+          for (const o of opps) {
+            const at = iso(o.pre_received_at || o.created_at);
+            if (!inWin(at, win)) continue;
+            if (!o.host_session_id || !o.turn_id || !o.native_tool_call_id || !o.tool_name) {
+              unlinkedGateEvents += o.pd_action === 'deny' || o.pd_action === 'allow' ? 1 : 0;
+              continue;
+            }
+            const base = {
+              at, session: tok(o.host_session_id), turn: tok(o.turn_id), call: tok(o.native_tool_call_id),
+              tool: tok(o.tool_name), paramsRef: tok(o.params_digest || 'params0'), source: 'pd_record',
+              ...(o.winning_rule_id ? { rule: tok(o.winning_rule_id) } : {}),
             };
+            if (o.pd_action === 'deny' || o.pd_action === 'allow') {
+              const m = decByCall.get(`${o.host_session_id}|${o.winning_rule_id}`);
+              out.push({
+                ...base, kind: o.pd_action,
+                mode: m === 'shadow' || m === 'challenger' ? m : 'live',
+                winner: true, turnEnd: false,
+                eventId: tok(`g_${o.opportunity_id}`),
+              });
+            }
+            if (o.execution_state === 'executed' && (o.execution_result === 'success' || o.execution_result === 'failure')) {
+              out.push({ ...base, kind: o.execution_result === 'success' ? 'post_success' : 'post_failure', eventId: tok(`p_${o.opportunity_id}`) });
+            }
+            if (Number(o.conflict_count) > 0) {
+              out.push({ ...base, kind: 'conflict', eventId: tok(`c_${o.opportunity_id}`) });
+            }
           }
-          if (tableExists(tdb, 'observation_opportunities')) {
-            aggregateSignals.opportunityActions = tdb.prepare('SELECT host_kind AS host, pd_action AS action, COUNT(*) AS n FROM observation_opportunities WHERE created_at >= ? AND created_at < ? GROUP BY host_kind, pd_action ORDER BY n DESC').all(win.from, win.until);
-          }
-        } catch { notes.push('aggregate_signals_partial'); }
-      }
-
-      // OBS-07 (mandatory delivery / gate opportunities)
-      if (checks.includes('OBS-07')) {
-        const out = [];
-        for (const p of policyRows) {
-          if (p.mode !== 'live') continue; // shadow rules never expected to block (SPEC §5 OBS-07)
-          const at = iso(p.decided_at);
-          if (!inWin(at, win)) continue;
-          if (!p.rule_id || !p.decision_id || !p.activation_id || !p.host_session_id) continue;
-          const conclusion = String(p.conclusion ?? '');
-          out.push({
-            edge: 'gate', at, objectRef: tok(p.rule_id), opportunityId: tok(p.decision_id),
-            session: tok(p.host_session_id), version: tok(p.artifact_id || p.activation_id), activation: tok(p.activation_id),
-            rule: tok(p.rule_id), finalSelected: true, evaluated: true,
-            decision: conclusion === 'block' ? 'deny' : conclusion === 'unknown' ? 'unknown' : 'allow',
-            source: 'pd_record',
-          });
+          rowsByCheck['OBS-04'] = out;
+        } catch {
+          markIncomplete('OBS-04', 'read_failed');
+          rowsByCheck['OBS-04'] = [];
         }
-        if (sdb && tableExists(sdb, 'intervention_evidence_records')) {
+      }
+    }
+
+    // OBS-05 (task progress vs legitimate wait; workspace-scoped tasks table)
+    if (checks.includes('OBS-05')) {
+      if (!sdb || !tableExists(sdb, 'tasks')) {
+        markIncomplete('OBS-05', !sdb ? 'state_db_unavailable' : 'table_tasks_missing');
+      } else {
+        try {
+          const hasRuns = tableExists(sdb, 'runs');
+          const lastRunSub = hasRuns ? `(SELECT run_id FROM runs r WHERE r.task_id = t.task_id ORDER BY r.updated_at DESC LIMIT 1)` : 'NULL';
+          const tasks = sdb.prepare(`SELECT t.task_id, t.status, t.attempt_count, t.lease_owner, t.lease_expires_at, t.lease_generation, t.updated_at, ${lastRunSub} AS last_run_id
+            FROM tasks t WHERE t.status != 'succeeded' OR t.updated_at >= ? LIMIT ?`).all(win.from, MAX_QUERY_ROWS + 1);
+          if (tasks.length > MAX_QUERY_ROWS) { tasks.length = MAX_QUERY_ROWS; markIncomplete('OBS-05', 'tasks_truncated'); }
+          const out = [];
+          const live = readLiveness(workspace, host);
+          if (live && live.lastCycleCompletedAt) {
+            const at = iso(live.lastCycleCompletedAt);
+            if (inWin(at, win)) {
+              out.push({
+                kind: 'cycle', cycleId: tok(`cyc_${live.cycleId || at}`), at,
+                consumerEnabled: true, workspaceOwned: true, schedulingActive: live.lastCycleDriver === 'service_host', source: 'pd_record',
+              });
+            }
+          }
+          for (const t of tasks) {
+            if (!t.task_id) { markIncomplete('OBS-05', 'task_identity_missing'); continue; }
+            const rawAt = iso(t.updated_at);
+            const isLiveInventory = t.status !== 'succeeded';
+            const at = isLiveInventory && !inWin(rawAt, win) ? samplingIso : rawAt;
+            if (!inWin(at, win)) continue;
+            const status = String(t.status);
+            const r = {
+              kind: 'observation', at, taskId: tok(t.task_id), state: tok(status),
+              eligible: status === 'pending', attempts: Number.isSafeInteger(t.attempt_count) ? t.attempt_count : 0,
+              progressMarker: tok(`${status}:${t.attempt_count ?? 0}:${t.lease_generation ?? 0}`),
+              objectRef: tok(t.task_id), source: 'pd_record',
+            };
+            if (t.last_run_id) r.runId = tok(t.last_run_id);
+            if (status === 'needs_human_review') r.waitReason = 'owner';
+            if (t.lease_owner && t.lease_expires_at) {
+              const exp = iso(t.lease_expires_at);
+              if (exp) r.lease = { generation: Number(t.lease_generation) || 0, expiresAt: exp };
+            }
+            out.push(r);
+          }
+          rowsByCheck['OBS-05'] = out;
+        } catch {
+          markIncomplete('OBS-05', 'read_failed');
+          rowsByCheck['OBS-05'] = [];
+        }
+      }
+    }
+
+    // OBS-06 (scheduling + ingress reconciliation): our extractor currently has
+    // NO verified per-call native ingress source for mandatory hook obligations
+    // (rollout code-mode subcalls are not 1:1 hook events; hook_timing lacks call
+    // ids). Emitting [] with complete=true would mislabel a CAPABILITY GAP as
+    // "verified zero real opportunities". Mark OBS-06 incomplete explicitly so
+    // the engine reports unknown/coverage_incomplete instead of not_applicable.
+    if (checks.includes('OBS-06')) {
+      rowsByCheck['OBS-06'] = [];
+      markIncomplete('OBS-06', 'capability_unavailable_no_verified_ingress_source');
+    }
+
+    // Independent aggregate signals for investigator triage (pure SQL counts,
+    // scoped to THIS host's host_kind — never mixed across hosts in one workspace).
+    if (tdb) {
+      try {
+        if (tableExists(tdb, 'observation_coverage_diagnostics')) {
+          const orphanExpr = "json_extract(source_event_identity_json, '$.toolCallRowid')";
+          const orphanSummary = tdb.prepare(`SELECT COUNT(*) AS totalDiag, COUNT(DISTINCT ${orphanExpr}) AS distinctPosts FROM observation_coverage_diagnostics WHERE host_kind = ? AND diagnostic_kind = 'orphan_post_tool_call' AND created_at >= ? AND created_at < ?`).get(host, win.from, win.until);
+          const maxPerPost = tdb.prepare(`SELECT COALESCE(MAX(n), 0) AS m FROM (SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE host_kind = ? AND diagnostic_kind = 'orphan_post_tool_call' AND created_at >= ? AND created_at < ? GROUP BY ${orphanExpr})`).get(host, win.from, win.until);
+          const surplus = tdb.prepare(`SELECT COALESCE(SUM(n - 1), 0) AS s, SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS multiPosts FROM (SELECT COUNT(*) AS n FROM observation_coverage_diagnostics WHERE host_kind = ? AND diagnostic_kind = 'orphan_post_tool_call' AND created_at >= ? AND created_at < ? GROUP BY ${orphanExpr})`).get(host, win.from, win.until);
+          const topKinds = tdb.prepare('SELECT diagnostic_kind AS kind, COUNT(*) AS n FROM observation_coverage_diagnostics WHERE host_kind = ? AND created_at >= ? AND created_at < ? GROUP BY diagnostic_kind ORDER BY n DESC LIMIT 8').all(host, win.from, win.until);
+          const totalDiag = Number(orphanSummary?.totalDiag ?? 0);
+          const distinctPosts = Number(orphanSummary?.distinctPosts ?? 0);
+          aggregateSignals.coverageDiagnostics = {
+            scopeHost: host,
+            orphanPostDiagRows: totalDiag,
+            orphanDistinctPostRows: distinctPosts,
+            // Exact number of diagnostics BEYOND the first for each Post inside
+            // this window (attributable to repeated writes within the window).
+            orphanExtraDiagRows: Number(surplus?.s ?? Math.max(0, totalDiag - distinctPosts)),
+            // Number of Posts in this window that produced >1 diagnostic (i.e.
+            // were actually replayed AND still produced duplicate diagnostics).
+            orphanPostsWithMultipleDiagnostics: Number(surplus?.multiPosts ?? 0),
+            // Context metric only — max=1 alone NEVER proves a fix, because a
+            // window with zero replays also has max=1.
+            orphanMaxDiagnosticsPerPost: Number(maxPerPost?.m ?? 0),
+            topDiagnosticKinds: topKinds,
+          };
+        } else {
+          notes.push('aggregate:coverage_diagnostics_table_absent');
+        }
+        if (tableExists(tdb, 'observation_opportunities')) {
+          aggregateSignals.opportunityActions = tdb.prepare('SELECT host_kind AS host, pd_action AS action, COUNT(*) AS n FROM observation_opportunities WHERE host_kind = ? AND created_at >= ? AND created_at < ? GROUP BY host_kind, pd_action ORDER BY n DESC').all(host, win.from, win.until);
+        }
+      } catch {
+        notes.push('aggregate_signals_partial');
+      }
+    }
+
+    // OBS-07 (mandatory delivery / gate opportunities) — live policy_decisions
+    // gate edge + intervention_evidence_records delivery edge, host-scoped.
+    if (checks.includes('OBS-07')) {
+      const policyRows = getPolicyRows('OBS-07');
+      if (!sdb || !tableExists(sdb, 'intervention_evidence_records')) {
+        markIncomplete('OBS-07', !sdb ? 'state_db_unavailable' : 'table_intervention_evidence_records_missing');
+      } else if (policyRows) {
+        try {
+          const out = [];
+          for (const p of policyRows) {
+            if (p.mode !== 'live') continue;
+            const at = iso(p.decided_at);
+            if (!inWin(at, win)) continue;
+            if (!p.rule_id || !p.decision_id || !p.activation_id || !p.host_session_id) continue;
+            const conclusion = String(p.conclusion ?? '');
+            out.push({
+              edge: 'gate', at, objectRef: tok(p.rule_id), opportunityId: tok(p.decision_id),
+              session: tok(p.host_session_id), version: tok(p.artifact_id || p.activation_id), activation: tok(p.activation_id),
+              rule: tok(p.rule_id), finalSelected: true, evaluated: true,
+              decision: conclusion === 'block' ? 'deny' : conclusion === 'unknown' ? 'unknown' : 'allow',
+              source: 'pd_record',
+            });
+          }
           const dels = sdb.prepare(`SELECT evidence_id, principle_id, activation_id, delivery_key, native_refs_json, occurred_at
             FROM intervention_evidence_records WHERE record_kind = 'delivery' AND occurred_at >= ? AND occurred_at < ? ORDER BY occurred_at ASC LIMIT ?`).all(win.from, win.until, 8000);
           const artByAct = new Map();
@@ -426,18 +554,22 @@ async function runMain(reqPath) {
               activation: tok(d.activation_id), finalSelected: true, delivered: true, source: 'pd_record',
             });
           }
+          rowsByCheck['OBS-07'] = out;
+        } catch {
+          markIncomplete('OBS-07', 'read_failed');
+          rowsByCheck['OBS-07'] = [];
         }
-        rowsByCheck['OBS-07'] = out;
       }
-    } finally {
-      closeDbs();
-      // Must close SQLite handles BEFORE disposing staged copies (Windows file locks).
     }
   } finally {
+    try { if (sdb) sdb.close(); } catch {}
+    try { if (tdb) tdb.close(); } catch {}
     if (pair) {
       try { pair.state.staged.dispose(); } catch {}
       try { pair.trajectory.staged.dispose(); } catch {}
     }
+    try { singleState?.dispose?.(); } catch {}
+    try { singleTraj?.dispose?.(); } catch {}
   }
 
   // Loading evidence (host native logs) — collected AFTER main snapshots are disposed.
@@ -456,26 +588,21 @@ async function runMain(reqPath) {
   };
   const nativeReceipts = loadEv.nativeReceipts;
 
-  // Independent aggregate signals surfaced via --explain (no per-row text, no
-  // raw session ids): catches cost/duplication issues that have no dedicated
-  // checker threshold without fabricating engine findings.
   const observedSignals = {};
-  // Re-open lightweight staged trajectory copy just for aggregate counts? No —
-  // keep it inside the main snapshot block above to avoid a second snapshot.
-  // (computed below from the saved summary captured inside runMain scope)
   Object.assign(observedSignals, aggregateSignals);
-  // Window-bounded host hook timing summary for Codex (native host log).
   if (host === 'codex') {
     const hookStats = collectCodexWindowHookStats({ Database, stageWalSnapshot, fromMs: Date.parse(win.from), toMs: Date.parse(win.until) });
     if (hookStats) observedSignals.codexHookTimingWindow = hookStats;
   }
 
+  const overallComplete = checks.every((c) => checkComplete[c] === true);
   const result = {
     ok: true,
     rowsByCheck,
     unlinkedGateEvents,
-    complete,
-    independent,
+    complete: overallComplete,
+    checkComplete,
+    independent: false,
     versions,
     nativeReceipts,
     meta: {
@@ -487,8 +614,6 @@ async function runMain(reqPath) {
       liveness: (() => {
         const l = readLiveness(workspace, host);
         if (!l) return { present: false };
-        // Deliberately exclude lastDegradedReason text: historical sticky field,
-        // current cycle mode is lastCycleMode (verified contract).
         return {
           present: true, lastCycleMode: l.lastCycleMode ?? null, lastCycleDriver: l.lastCycleDriver ?? null,
           lastCycleCompletedAt: iso(l.lastCycleCompletedAt), lastCycleDurationMs: Number(l.lastCycleDurationMs) || null,

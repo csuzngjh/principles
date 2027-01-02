@@ -29,6 +29,13 @@ const root = fs.realpathSync.native(fileURLToPath(new URL('../../', import.meta.
 const home = path.join(os.homedir(), '.pd');
 const inputRoot = path.join(root, '.tmp', 'observatory');
 const saved = path.join(root, 'artifacts', 'pd-observatory');
+// Resolved managed directories for this engine instance. Trusted maintenance
+// wrappers (e.g. observatory-live.mjs) read these from the SAME engine instance
+// they delegate main() to so scope/plan/report paths never diverge or fall back
+// to a repo cwd. Bare CLI and default main(argv, projection) are unchanged.
+export function storageDirs() {
+  return { root, inputRoot, saved };
+}
 const mb = 1024 * 1024;
 const NAME = /^[a-zA-Z0-9_-]{1,90}\.json$/;
 
@@ -152,6 +159,7 @@ function stringList(v) {
 }
 
 const KNOWN_REASONS = new Set([
+  'baseline_finding_for_target',
   'snapshot_failed',
   'maintenance_authorization_required',
   'authorization_changed',
@@ -608,11 +616,12 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
       if (host in consumedByHost) consumedByHost[host] += rows.length;
       const scopeRef = host === 'workspace' ? `w:${digest([scope.workspaceAlias ?? scope.workspace, 'workspace']).slice(0, 16)}` : `w:${scope.workspaceAlias ?? scope.workspace}:${host}`;
       const scopeRefSafe = `w${digest([scope.workspaceAlias ?? scope.workspace, host]).slice(0, 16)}`;
+      const checkComplete = source.checkComplete?.[checkId] ?? source.complete;
       const res = analyze({
         checkId,
         rows,
         window,
-        complete: source.complete,
+        complete: checkComplete,
         independent: source.independent,
         scopeRef: scopeRefSafe,
         host,
@@ -627,18 +636,20 @@ function buildReport({ scope, window, source, checks, principal, selected, prior
     }
   }
   for (const host of hostList) {
+    const checksOnHost = selected.filter((id) => !(id === 'OBS-01' && host !== 'codex'));
+    const hostComplete = checksOnHost.every((id) => source.checkComplete?.[id] ?? source.complete);
     coverage.push({
       ref: coverageRefByHost[host],
       source: sourceKind === 'fixture' ? 'fixture' : 'projection',
       host,
-      status: source.complete ? 'complete' : 'partial',
+      status: hostComplete ? 'complete' : 'partial',
       from: window.from,
       to: window.until,
       readBytes: source.rawBytes,
       rows: consumedByHost[host] ?? 0,
       knownTotal: consumedByHost[host] ?? 0,
-      truncated: source.complete ? 0 : null,
-      reason: sourceKind === 'fixture' ? 'synthetic_input' : source.complete ? 'trusted_projection_attestation' : 'independent_evidence_unverified',
+      truncated: hostComplete ? 0 : null,
+      reason: sourceKind === 'fixture' ? 'synthetic_input' : hostComplete ? 'trusted_projection_attestation' : 'independent_evidence_unverified',
       checkRefs: results.filter((r) => r.host === host).map((r) => r.check.checkId),
     });
   }
@@ -959,11 +970,19 @@ function loadProjection(scope, window, projection, selectedChecks) {
   );
   check(nativeReceipts.length <= 16, 'invalid_evidence');
   check(new Set(nativeReceipts.map((e) => e.ref)).size === nativeReceipts.length, 'invalid_evidence');
+  let checkComplete;
+  if (projection.checkComplete !== undefined) {
+    const cc = projection.checkComplete;
+    check(cc && typeof cc === 'object' && !Array.isArray(cc), 'invalid_evidence');
+    for (const [k, v] of Object.entries(cc)) check(CHECK_IDS.includes(k) && typeof v === 'boolean', 'invalid_evidence');
+    checkComplete = { ...cc };
+  }
   return {
     sourceKind: 'real',
     // Completeness/independence are the trusted caller's attestation; the bare
     // CLI never supplies a projection, so its real path stays unreachable.
     complete: projection.complete === true,
+    checkComplete,
     independent: projection.independent === true,
     rowsByCheck,
     context: {},
@@ -1178,13 +1197,15 @@ export async function main(argv, projection) {
 export { buildMarkdown, exitForScan, exitForCompare, normalizeReport };
 
 export function classifyError(err) {
+  const parseArgsErr = typeof err?.code === 'string' && err.code.startsWith('ERR_PARSE_ARGS');
   const internal =
+    !parseArgsErr && (
     err instanceof TypeError ||
     err instanceof ReferenceError ||
     err?.code === 'ENOSPC' ||
     err?.syscall === 'unlink' ||
-    (err?.message && INTERNAL_REASONS.has(err.message));
-  const reason = err && err.message && KNOWN_REASONS.has(err.message) ? err.message : 'input_or_read_failed';
+    (err?.message && INTERNAL_REASONS.has(err.message)));
+  const reason = parseArgsErr ? 'invalid_options' : err && err.message && KNOWN_REASONS.has(err.message) ? err.message : 'input_or_read_failed';
   const nextAction =
     err && typeof err.nextAction === 'string'
       ? err.nextAction
@@ -1203,8 +1224,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     // Trusted maintenance execution environment subcommands (M5 wiring).
     // These NEVER bypass main()'s seal/authorization/evidence-floor checks: they
     // build a live-verified projection and delegate to main(argv, projection).
-    if (argv[0] === 'live-scan' || argv[0] === 'live-compare' || argv[0] === 'live-plan') {
-      const { runLiveScan, runLiveCompare, runLivePlan } = await import('./observatory-live.mjs');
+    if (argv[0] === 'live-scan' || argv[0] === 'live-compare' || argv[0] === 'live-plan' || argv[0] === 'live-verify-orphan') {
+      const { runLiveScan, runLiveCompare, runLivePlan, runLiveOrphanVerification } = await import('./observatory-live.mjs');
       const { values } = parseArgs({
         args: argv.slice(1),
         allowPositionals: false,
@@ -1213,19 +1234,19 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
           from: { type: 'string' }, until: { type: 'string' }, checks: { type: 'string' }, checkId: { type: 'string' },
           before: { type: 'string' }, after: { type: 'string' }, plan: { type: 'string' },
           target: { type: 'string' }, targetVersion: { type: 'string' }, instance: { type: 'string' },
-          planRef: { type: 'string' }, name: { type: 'string' }, controlRef: { type: 'string' },
+          planRef: { type: 'string' }, name: { type: 'string' }, controlRef: { type: 'string' }, windowHours: { type: 'string' },
           targetReason: { type: 'string' },
           prior: { type: 'string', multiple: true },
           save: { type: 'boolean' }, json: { type: 'boolean' }, blind: { type: 'boolean' },
           explain: { type: 'boolean' },
         },
       });
-      const liveDeps = { main, exitForScan, exitForCompare };
+      const liveDeps = { main, exitForScan, exitForCompare, dirs: storageDirs() };
       if (argv[0] === 'live-scan') {
         const out = await runLiveScan({
           workspace: values.workspace, host: values.host, window: values.window, from: values.from, until: values.until,
           checks: values.checks ? values.checks.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
-          prior: values.prior, save: values.save === true, blind: values.blind === true,
+          prior: Array.isArray(values.prior) ? values.prior.flatMap((p) => p.split(',').map((x) => x.trim()).filter(Boolean)) : values.prior, save: values.save === true, blind: values.blind === true,
         }, liveDeps);
         const text = JSON.stringify(values.explain ? out : out.report);
         check(Buffer.byteLength(text) <= LIMITS.maxReportBytes * 2, 'output_limit');
@@ -1237,10 +1258,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         check(Buffer.byteLength(text) <= LIMITS.maxReportBytes, 'output_limit');
         console.log(values.json !== false ? text : buildMarkdown(out.result));
         process.exitCode = out.exitCode;
+      } else if (argv[0] === 'live-verify-orphan') {
+        const out = await runLiveOrphanVerification({ workspace: values.workspace, from: values.from, until: values.until, window: values.window }, liveDeps);
+        const text = JSON.stringify(out, null, 2);
+        check(Buffer.byteLength(text) <= LIMITS.maxReportBytes, 'output_limit');
+        console.log(text);
+        process.exitCode = out.exitCode;
       } else {
         const out = await runLivePlan({
           before: values.before, name: values.name, target: values.target, checkId: values.checkId,
-          targetVersion: values.targetVersion, instance: values.instance, planRef: values.planRef,
+          targetVersion: values.targetVersion, instance: values.instance, planRef: values.planRef, windowHours: values.windowHours ? Number(values.windowHours) : undefined,
           controlRef: values.controlRef, targetReason: values.targetReason,
         }, liveDeps);
         console.log(JSON.stringify({ sealed: out.sealed, plan: out.planFile, digest: out.digest }));

@@ -131,3 +131,42 @@ describe('orphan Post coverage diagnostics idempotence (ERR-244 sibling path, re
     }
   });
 });
+
+describe('orphan Post replay via production verified-outcome ingestion path (recordVerifiedToolOutcomes -> skipped_final)', () => {
+  it('replaying the SAME final Post yields skipped_final on the same rowid and ZERO new orphan diagnostics, while fresh orphans and late-Pre relink still work', async () => {
+    const ws = makeWorkspace();
+    const { recordVerifiedToolOutcomes } = await import('../src/production-pain-evidence.js');
+    const outcome = (toolUseId: string, hostTurnId: string) => ({ toolUseId, hostTurnId, toolName: 'Bash', exitCode: 0, params: { command: 'synthetic-nonsecret-check' } });
+
+    const ins1 = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: SESSION, hostKind: HOST, outcomes: [outcome('exec-skipped-1', 'turn-skipped-1')] });
+    expect(ins1[0]?.status).toBe('inserted');
+    expect(orphanDiagCount(ws)).toBe(1);
+
+    for (let i = 0; i < 3; i++) {
+      const r = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: SESSION, hostKind: HOST, outcomes: [outcome('exec-skipped-1', 'turn-skipped-1')] });
+      expect(r[0]).toMatchObject({ status: 'skipped_final', id: ins1[0]!.id });
+      expect(orphanDiagCount(ws)).toBe(1);
+    }
+    // Fresh orphan still +1
+    recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: SESSION, hostKind: HOST, outcomes: [outcome('exec-skipped-2', 'turn-skipped-2')] });
+    expect(orphanDiagCount(ws)).toBe(2);
+
+    // Late Pre for exec-skipped-1 then production replay -> links without new orphan diagnostic
+    capturePreGateOpportunity({
+      kind: 'before_tool_call',
+      context: { workspaceDir: ws, sessionId: SESSION, turnId: 'turn-skipped-1', toolName: 'Bash', toolCallId: 'exec-skipped-1', toolInput: { command: 'synthetic-nonsecret-check' } },
+      rawPayload: { host: HOST },
+      source: 'codex:pre_tool_use',
+    } as HostEvent, { hostKind: HOST, projectDir: ws });
+    const afterBackfill1 = recordVerifiedToolOutcomes({ workspaceDir: ws, sessionId: SESSION, hostKind: HOST, outcomes: [outcome('exec-skipped-1', 'turn-skipped-1')] });
+    expect(afterBackfill1[0]).toMatchObject({ status: 'skipped_final', id: ins1[0]!.id });
+    expect(orphanDiagCount(ws)).toBe(2);
+
+    const db = new Database(path.join(ws, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const opp = db.prepare('SELECT correlation_status, tool_call_rowid FROM observation_opportunities WHERE native_tool_call_id = ?').get('exec-skipped-1') as { correlation_status: string; tool_call_rowid: number };
+      expect(opp.correlation_status).toBe('linked_exact');
+      expect(opp.tool_call_rowid).toBe(ins1[0]!.id);
+    } finally { db.close(); }
+  });
+});
