@@ -164,7 +164,7 @@ describe('IngestionStatusPage — degraded facts reach the rendered card', () =>
     // so the raw code only exists inside the technical disclosure.
     expect(text).toContain('Consent to read conversation transcripts has not been granted');
     expect(text).toContain("Check the host's ingestion consent and transcript files, then refresh this page.");
-    expect(text).toContain('Last clean checkpoint (no degradation)');
+    expect(text).toContain('Last successful sync check');
     // Degradation detail must survive localization (rc-9): the suffixed family
     // reason keeps its concrete error in the fold, and the session's unknown
     // English reason keeps its raw prose there too.

@@ -14,6 +14,7 @@ import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'rea
 import { WorkspaceLink } from '../../src/ui/components/scope/workspace-link.js';
 import { ReflectionPage } from '../../src/ui/pages/reflection/ReflectionPage.js';
 import { reflectionReviewTarget } from '../../src/ui/pages/focus/reflection-review.js';
+import { formatDate } from '../../src/ui/utils/format-date.js';
 import { IngestionStatusPage } from '../../src/ui/pages/ingestion-status/IngestionStatusPage.js';
 import { SettingsPage } from '../../src/ui/pages/settings/SettingsPage.js';
 import { RequiresTarget } from '../../src/ui/components/scope/requires-target.js';
@@ -134,7 +135,11 @@ describe('采集健康 across workspaces', () => {
       .toEqual([['ingestion-host-codex', 'ENABLED']]);
     expect([...cardOf(REF_B).querySelectorAll('[data-testid^="ingestion-host-"]')].map((node) => [node.getAttribute('data-testid'), node.getAttribute('data-state')]))
       .toEqual([['ingestion-host-workbuddy', 'ENABLED'], ['ingestion-host-openclaw', 'UNKNOWN']]);
-    expect(cardOf(REF_A).querySelector('[data-testid="source-chip"]')?.getAttribute('title')).toBe('alpha');
+    const alphaChip=cardOf(REF_A).querySelector('[data-testid="source-chip"]');
+    expect(alphaChip?.getAttribute('title')).toBe('alpha');
+    expect(alphaChip?.classList.contains('inline-flex')).toBe(true);
+    expect(alphaChip?.classList.contains('gap-1')).toBe(true);
+    expect(alphaChip?.classList.contains('shrink-0')).toBe(true);
     // A way into each workspace's own full page.
     expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-open').getAttribute('href')).toContain(`workspaceRef=${REF_B}`);
     expect(screen.queryByTestId('read-scope-notice')).toBeNull();
@@ -149,20 +154,21 @@ describe('采集健康 across workspaces', () => {
   });
 
   it('shows actual per-workspace counts and narrows a shared workspace to the selected host', async () => {
-    const dataset = (counts: Array<{host: string; opportunities: number; sessions: number; latest: null}>) => ({
+    const dataset = (counts: Array<{host: string; opportunities: number; sessions: number; latest: string | null}>) => ({
       success: true, data: {paused:false, overridden:false, writable:true, counts,
         hosts:['codex','workbuddy','openclaw'].map(host => ({host, enabled:counts.some(c=>c.host===host), reason:'host_not_in_authorized_scope'}))}
     });
     const calls = installFetch(call => {
       const alpha = addressedTo(call) === REF_A;
       if (call.url === '/api/health/ingestion') return alpha ? HEALTH_ALPHA : HEALTH_BETA;
-      if (call.url === '/api/ingestion/dataset-health') return dataset(alpha ? [{host:'codex',opportunities:27,sessions:3,latest:null}] :
+      if (call.url === '/api/ingestion/dataset-health') return dataset(alpha ? [{host:'codex',opportunities:27,sessions:3,latest:NOW}] :
         [{host:'openclaw',opportunities:61,sessions:5,latest:null},{host:'workbuddy',opportunities:13,sessions:2,latest:null}]);
       return undefined;
     });
     await act(async () => { mount('/ingestion-status', createElement(IngestionStatusPage)); });
     expect((await within(cardOf(REF_A)).findByTestId('dataset-host-codex')).textContent).toContain('"opportunities":27');
     expect(within(cardOf(REF_A)).queryByTestId('dataset-host-openclaw')).toBeNull();
+    expect(within(cardOf(REF_A)).getByTestId('dataset-host-codex').textContent).toContain(formatDate(NOW,'zh-CN',{year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}));
     expect((await within(cardOf(REF_B)).findByTestId('dataset-host-openclaw')).textContent).toContain('"opportunities":61');
     expect(within(cardOf(REF_B)).getByTestId('dataset-host-workbuddy').textContent).toContain('"opportunities":13');
     await act(async () => { selectHostKind('workbuddy'); });
@@ -181,7 +187,11 @@ describe('采集健康 across workspaces', () => {
       .toEqual([['error', 'not_in_fixture']]);
     // Said as unread, with no host line that could read as a state.
     expect(cardOf(REF_B).getAttribute('data-status')).toBe('error');
-    expect(within(cardOf(REF_B)).getByTestId('ingestion-workspace-unread').textContent).toContain('pages.ingestionStatus.unreachable');
+    const unread=within(cardOf(REF_B)).getByTestId('ingestion-workspace-unread');
+    expect(unread.textContent).toContain('pages.ingestionStatus.unreachable');
+    const details=within(unread).getByTestId('ingestion-report-details');
+    expect(details.hasAttribute('open')).toBe(false);
+    expect(details.textContent).toContain('not_in_fixture');
     expect(cardOf(REF_B).querySelector('[data-testid^="ingestion-host-"]')).toBeNull();
     expect(within(cardOf(REF_B)).getByTestId('dataset-overview').textContent).toContain('pages.ingestionStatus.datasetError');
     expect(within(cardOf(REF_B)).queryByTestId('dataset-host-workbuddy')).toBeNull();

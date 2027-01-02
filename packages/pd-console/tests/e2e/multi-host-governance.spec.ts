@@ -160,10 +160,23 @@ for (const host of ['all','openclaw','codex','workbuddy']) {
             }
           }
           if (host === 'all') {
-            await page.setViewportSize({ width: 3840, height: 2160 });
-            const path = testInfo.outputPath('three-host-collection-health-4k.png');
-            await page.screenshot({ path });
-            await testInfo.attach('three-host-collection-health-4k', { path, contentType: 'image/png' });
+            // Capture settled results, not the earlier SQLite read while CLI reports are still in flight.
+            await expect(page.getByTestId('ingestion-workspace-loading')).toHaveCount(0, { timeout: 25_000 });
+            await expect(page.locator('[data-testid="ingestion-workspace"][data-status="ok"]')).toHaveCount(3);
+            // In the release-like fixture the repository's real, built CLI must have answered every workspace.
+            // The standalone Console CI job can legitimately run before that separate package is built.
+            if (process.env.PD_E2E_REQUIRE_HEALTH_REPORT === '1') {
+              await expect(page.getByTestId('ingestion-workspace-unknown')).toHaveCount(0);
+              await expect(page.getByTestId('ingestion-host-codex')).toHaveCount(1);
+              await expect(page.getByTestId('ingestion-host-openclaw')).toHaveCount(1);
+              await expect(page.getByTestId('ingestion-host-workbuddy')).toHaveCount(2);
+            }
+            for (const [size, width, height] of [['4k',3840,2160], ['1080p',1920,1080]] as const) {
+              await page.setViewportSize({ width, height });
+              const path = testInfo.outputPath('three-host-collection-health-' + size + '.png');
+              await page.screenshot({ path });
+              await testInfo.attach('three-host-collection-health-' + size, { path, contentType: 'image/png' });
+            }
             await page.setViewportSize({ width: 1440, height: 900 });
           }
         } else if (['settings','intent','report-problem','examiner','control-center'].includes(path)) {

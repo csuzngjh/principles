@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatDate } from '../../utils/format-date.js';
 import { request } from '../../api-client.js';
 import type { ConsoleTarget } from '../../utils/console-target.js';
 import { useConsoleTargetState } from '../../utils/console-target-store.js';
@@ -32,15 +33,15 @@ const read = (target: ConsoleTarget | null, paused?:boolean) => request('/api/in
 
 /** Scope is the workspace binding, not the set of hosts this endpoint happens to enumerate. */
 export function DatasetRows({health, hosts}: {health: Health; hosts?: readonly string[]}) {
-  const {t} = useTranslation();
+  const {t,i18n} = useTranslation();
   return <>{health.hosts.filter(row => hosts === undefined || hosts.includes(row.host)).map(row => {
     const count = health.counts?.find(c => c.host === row.host);
     return <div key={row.host} data-testid={`dataset-host-${row.host}`}>
-      <p><strong>{t(`pages.ingestionStatus.host.${row.host}`, {defaultValue: row.host})}</strong> · {t(row.enabled ? 'pages.ingestionStatus.datasetOn' : health.paused ? 'pages.ingestionStatus.datasetPaused' : 'pages.ingestionStatus.datasetOff')}
-        {' · '}{health.counts === null ? t('pages.ingestionStatus.datasetUnread') :
+      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1"><strong>{t(`pages.ingestionStatus.host.${row.host}`, {defaultValue: row.host})}</strong><span className="text-ink-3">{t(row.enabled ? 'pages.ingestionStatus.datasetOn' : health.paused ? 'pages.ingestionStatus.datasetPaused' : 'pages.ingestionStatus.datasetOff')}</span>
+        <span>{health.counts === null ? t('pages.ingestionStatus.datasetUnread') :
           count === undefined && !row.enabled ? t('pages.ingestionStatus.datasetNotRecorded') :
-          t('pages.ingestionStatus.datasetCounts',{sessions:count?.sessions ?? 0, opportunities:count?.opportunities ?? 0})}
-        {count?.latest && ' · ' + new Date(count.latest).toLocaleString()}
+          t('pages.ingestionStatus.datasetCounts',{sessions:count?.sessions ?? 0, opportunities:count?.opportunities ?? 0})}</span>
+        {count?.latest && <span className="text-ink-3">{t('pages.ingestionStatus.datasetLatest')}: {formatDate(count.latest,i18n.language,{year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})}</span>}
       </p>
       {!row.enabled && !health.paused && <>
         <p className="text-ink-3">{t(row.reason === 'host_not_in_authorized_scope' ? 'pages.ingestionStatus.datasetNotAuthorized' : 'pages.ingestionStatus.datasetCheckSettings')}</p>
@@ -74,7 +75,7 @@ export function DatasetHealth() {
         setSaving(false);
       }}>{t(health.paused ? 'pages.ingestionStatus.datasetResume' : 'pages.ingestionStatus.datasetPause')}</Button>
     </div>
-    <p className="text-ink-3">{t('pages.ingestionStatus.datasetHint')}</p>
+    <p className="text-ink-3">{t('pages.ingestionStatus.datasetHint')}{viewing && ' ' + t('pages.ingestionStatus.datasetAffectedHosts',{hosts:viewing.hostKinds.map(host=>t(`pages.ingestionStatus.host.${host}`,{defaultValue:host})).join(' / ')})}</p>
     <DatasetRows health={health} hosts={hosts} />
     {health.overridden && <p>{t('pages.ingestionStatus.datasetOverride')}</p>}
   </section>;

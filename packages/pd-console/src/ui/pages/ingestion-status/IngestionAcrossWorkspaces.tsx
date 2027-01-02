@@ -19,6 +19,8 @@ import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
 import { Button } from "../../components/ui/button.js";
 import { RefreshCw } from "lucide-react";
+import { formatDate } from "../../utils/format-date.js";
+import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-details.js";
 import { validateIngestionHealth } from "../../utils/validators.js";
 import type { IngestionHealthResultData } from "../../utils/validators.js";
 import type { MergedSource } from "../../utils/console-target.js";
@@ -28,7 +30,7 @@ import { ReadScopeNotice } from "../../components/scope/read-scope-notice.js";
 import { SourceChip } from "../../components/scope/source-chip.js";
 import { DatasetRows, validateDatasetHealth, type Health } from "./DatasetHealth.js";
 import { StatusChip } from "./ingestion-parts.js";
-import { presentDegradedSection, presentIngestionReason, presentNotWired, type TranslateFn } from "./ingestion-presentation.js";
+import { presentDegradedSection, presentNotWired, type TranslateFn } from "./ingestion-presentation.js";
 
 const HOSTS = ["codex", "workbuddy", "openclaw"] as const;
 /**
@@ -40,6 +42,7 @@ const HOSTS = ["codex", "workbuddy", "openclaw"] as const;
 const INGESTION_READ_TIMEOUT_MS = 20_000;
 
 function WorkspaceHealthCard({ read, dataset, hostKind, t }: { read: TargetRead<IngestionHealthResultData>; dataset?: TargetRead<Health>; hostKind: string | null; t: (key: string, options?: Record<string, unknown>) => string }) {
+  const {i18n} = useTranslation();
   const stamp = read.target === null ? null : stampOfTarget(read.target);
   const ref = read.target?.workspaceRef ?? "";
   const translate = t as TranslateFn;
@@ -59,22 +62,27 @@ function WorkspaceHealthCard({ read, dataset, hostKind, t }: { read: TargetRead<
           </Link>
         )}
       </div>
+      <h3 className="font-medium text-ink">{t("pages.ingestionStatus.reportTitle")}</h3>
       {read.status === "loading" ? (
         <p className="text-sm text-ink-3" data-testid="ingestion-workspace-loading">{t("common.loading")}</p>
       ) : data === null ? (
         // Not read: said so, with the reason — never "healthy", never zeros.
-        <p className="text-sm text-amber" data-testid="ingestion-workspace-unread">
-          {t("pages.ingestionStatus.unreachable")}
-          {read.status === "timeout" ? ` — ${t("components.scope.reason.timeout")}` : read.error ? ` — ${read.error}` : ""}
-        </p>
+        <div className="space-y-1" data-testid="ingestion-workspace-unread">
+          <p className="text-sm text-amber">{t("pages.ingestionStatus.unreachable")}</p>
+          {read.status === "timeout" && <p className="text-sm text-ink-3">{t("components.scope.reason.timeout")}</p>}
+          {read.error && <TechnicalDetails testId="ingestion-report-details"><TechnicalRow label={t("pages.ingestionStatus.reason")} value={read.error}/></TechnicalDetails>}
+        </div>
       ) : data.status === "unknown" ? (
         // Could not be determined: the reason is shown, never a state.
-        <p className="text-sm text-amber" data-testid="ingestion-workspace-unknown">{presentIngestionReason(data.reason ?? "", translate).text}</p>
+        <div className="space-y-1" data-testid="ingestion-workspace-unknown">
+          <p className="text-sm text-amber">{t("pages.ingestionStatus.unreachable")}</p>
+          {data.reason && <TechnicalDetails testId="ingestion-report-details"><TechnicalRow label={t("pages.ingestionStatus.reason")} value={data.reason}/></TechnicalDetails>}
+        </div>
       ) : (
         <ul className="space-y-2 text-sm">
           {hosts.flatMap((host) => {
             const row = data.ingestion?.[host];
-            if (row === undefined) return [];
+            if (row === undefined) return [<li key={host} className="text-ink-3">{t(`pages.ingestionStatus.host.${host}`)} · {t("pages.ingestionStatus.reportMissingHost")}</li>];
             return [
               <li key={host} className="flex flex-wrap items-center gap-2" data-testid={`ingestion-host-${host}`} data-workspace={ref} data-state={row.status === "monitored" ? row.ingestionFlag.state : "not_wired"}>
                 <span className="font-medium text-ink-1">{t(`pages.ingestionStatus.host.${host}`)}</span>
@@ -83,7 +91,7 @@ function WorkspaceHealthCard({ read, dataset, hostKind, t }: { read: TargetRead<
                     <StatusChip state={row.ingestionFlag.state} />
                     {"reason" in row.checkpoints
                       ? <span className="text-ink-3">{t("pages.ingestionStatus.degraded")} — {presentDegradedSection(row.checkpoints, translate).reason.text}</span>
-                      : <span className="text-ink-3">{t("pages.ingestionStatus.lastSuccess")}: {row.checkpoints.lastSuccessAt === null ? "—" : row.checkpoints.lastSuccessAt}</span>}
+                      : <span className="text-ink-3">{t("pages.ingestionStatus.lastSuccess")}: {row.checkpoints.lastSuccessAt === null ? "—" : formatDate(row.checkpoints.lastSuccessAt,i18n.language,{year:"numeric",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit"})}</span>}
                   </>
                 ) : (
                   <span className="text-ink-3">{t("pages.ingestionStatus.notWired")} — {presentNotWired(translate, row).reason.text}</span>
@@ -94,7 +102,7 @@ function WorkspaceHealthCard({ read, dataset, hostKind, t }: { read: TargetRead<
         </ul>
       )}
       <div className="border-t border-line pt-3 space-y-1 text-sm" data-testid="dataset-overview">
-        <h3>{t("pages.ingestionStatus.datasetTitle")}</h3>
+        <h3 className="font-medium text-ink">{t("pages.ingestionStatus.datasetTitle")}</h3>
         {dataset === undefined || dataset.status === "loading" ? <p>{t("common.loading")}</p> :
           dataset.status === "ok" && dataset.data !== null ? <DatasetRows health={dataset.data} hosts={hosts} /> :
           <p role="alert">{t("pages.ingestionStatus.datasetError")}</p>}
@@ -146,7 +154,7 @@ export function IngestionAcrossWorkspaces() {
       )}
       {/* The scope's own cards appear at once and fill in each on its own. */}
       {reads.length === 0 ? (
-        settled ? <p role="status" className="mt-4 text-sm text-ink-3">{t("components.scope.noWorkspaceToView")}</p> : <PageLoading cardCount={3} label={t("common.loading")} />
+        settled ? <div role="status" className="mt-4 text-sm text-ink-3 space-y-1"><p>{t("components.scope.noWorkspaceToView")}</p><p>{t("pages.ingestionStatus.noWorkspaceHint")}</p></div> : <PageLoading cardCount={3} label={t("common.loading")} />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2 mt-4">
           {reads.map((read, index) => <WorkspaceHealthCard key={read.target?.workspaceRef ?? String(index)} read={read} dataset={dataset.reads.find(entry => entry.target?.workspaceRef === read.target?.workspaceRef && entry.target?.bindingRevision === read.target?.bindingRevision)} hostKind={hostKind} t={t} />)}
