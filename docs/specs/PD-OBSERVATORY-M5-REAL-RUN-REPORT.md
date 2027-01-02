@@ -5,15 +5,15 @@
 | 日期 | 2027-01-02（UTC+8） |
 | 任务来源 | Owner M5 真实运行闭环任务书（PR #3437 通过独立工程质控后进入 M5） |
 | 实施工作树 / 分支 | `D:\Code\_worktrees\principles\adhoc-20270102-observatory-m5-real-de218c` / `ai/adhoc-20270102-observatory-m5-real-de218c` |
-| 基线 | 已过四轮独立质控的 PR #3437 分支头 `b9fa8610c` + 并入最新主线 `origin/main@704e06b79`（merge commit `5589daaae`） |
+| 基线 | 已过四轮独立质控的 PR #3437 分支头 `b9fa8610c`（stacked PR #3441 base 为该分支）。**QC 第五轮后分支已 rebase 到纯 `b9fa8610c` 基线，去掉了早先混入的 `origin/main` 合并提交 `5589daaae`**，PR 相对 base 的三点差异只含本 M5 变更文件，不再含主线无关重构/changeset（§9 F9 中引用的 `704e06b79` 为当时主线版本调查的历史事实）。 |
 | 授权边界 | Owner 授权真实数据只读观测、故障调查、代码修复、隔离验证及效果复查；**未授权**合并 PR、发布版本、重装正式运行时、修改 `.pd/` `.state/` 或治理数据。全程零违规写入 |
 | 独立质控 | 原 Codex 助手继续担任独立质控负责人；本 PR 保持未合并提交复审 |
 
 > **七阶段状态总览（本报告最重要的纪律）**
 > 1. 代码已实现 ✅（缺口一、缺口二、`live-*` 统一入口、orphan 幂等修复）
 > 2. 生产路径已接通 ✅（`main(argv, projection)` 受信维护通道 + 宿主原生加载日志 + WAL 快照子进程 + 生产 `createProductionHostRuntime` 写入路径）
-> 3. 隔离测试已通过 ✅（Observatory 套件 102/102 并行与串行全绿；orphan 回归 3/3 红转绿；下游 169 项既有测试全绿；真实快照副本重放实验 0 写放大）
-> 4. 真实宿主实际加载 **部分发生**：OpenClaw `8.5.2`、Codex adapter `0.20.2`、WorkBuddy adapter `0.13.5` 均为**宿主当前实例已加载**（宿主原生日志证实）；**本次新修复的代码（orphan 幂等）未在已安装运行时中，现场宿主尚未加载新修复**
+> 3. 隔离测试已通过 ✅（QC 五轮整改后：标准命令 `npm run test:scripts:core -- pd-observatory` **112/112** 连续两次通过；根目录直接 vitest 默认并行 **112/112**、串行 **112/112**；orphan 生产回归 **4/4** 经独立进程红转绿验证；下游既有测试全绿）
+> 4. 真实宿主实际加载 **严格区分构件（QC 五轮收紧）**：仅 OpenClaw 网关插件包（内嵌 core）`8.5.2` 有宿主原生加载证据（`instance: oc-pid-10568-1798852552`）；Codex adapter `0.20.2`、WorkBuddy adapter `0.13.5` 降级为 **inventory-only 库存事实**（`loadProven: false`，不再输出 native 加载回执，因为 Hook 成功+mtime+sha 不足以独立证明内存中实际加载的构件字节）；**本次 orphan 修复位于 `principles-core`，现场所有宿主均未加载新修复代码**
 > 5. 真实运行症状恢复 **部分未发生**：orphan 写放大症状在现场修复部署前不会恢复（现场 compare 如实停在 `insufficient_evidence`）；OpenClaw 规则 unknown 症状经正式 compare 判定为 **`persists`**
 > 6. 修复归因成立 **仅工程与副本层成立**（同一输入修复前红、修复后绿、真实副本重放 0 新增且反向用例保留）；现场归因待部署加载后新机会证明
 > 7. Agent 行为改善 **未发生 / 未评估**（`behavior: not_evaluated`；PD-Lab D 级实验未在本轮授权与范围内执行，不以日志消失或计数推断行为改善）
@@ -32,14 +32,16 @@
 | 会话材料读取授权 | `readSourceMaterialAuthorization`（`@principles/host-runtime/source-material-authorization`，直接查 consent v3 账本，无缓存、撤回即时生效） | 扫描前、提取后输出前、保存后、compare 前均实时重验 |
 | 本地暂停控制 | `localObservationPause(workspaceDir)`（只读调用，不传写参，不碰 marker） | 同上，暂停时 fail-closed 拒绝 |
 | 前向观察授权状态 | `inspectForwardObservationAuthorization`（`@principles/core/runtime/forward-observation-scope`） | 作为 provenance 只读上报；不把产品采集许可或 `local_owner_default` 当作复制授权，也不把前向实验许可当运维授权 |
-| 本次 Owner 维护授权的任务绑定 | Owner 在对话中明确下达的只读维护任务书 | 短租约内存投影（默认 30 分钟，`purpose='observatory_m5_maintenance'`），`generation` 派生自当前 consent 账本字节 + 宿主 + purpose + `~/.pd/active.json` 安装代次；**不新建授权账本、不自签文件** |
+| 本次 Owner 维护授权的任务绑定 | Owner 在对话中明确下达的只读维护任务书 | 短租约内存投影（默认 30 分钟，`purpose='observatory_m5_maintenance'`），`generation` 派生自**当前宿主 consent 记录规范 JSON + 宿主 + purpose + workspaceRef**（**QC 五轮解耦：不再混入 `active.json` 安装/release 代次**，也不混入其他宿主的 consent 项）；**不新建授权账本、不自签文件、不落地 `workspace-bindings.json`** |
 | WAL 一致性快照 | `snapshotPair`（`scripts/dev/pipeline-funnel-snapshot.mjs`）与 `stageWalSnapshot`（`@principles/core/runtime/pain-recall`）+ `observatory-snapshot.mjs` 的 `createManagedRoot`/`verifyManagedRoot` | `scripts/dev/observatory-live-reader.mjs` 在受管临时根子进程内执行（`TMP/TEMP/TMPDIR` 重定向到工作树 `.tmp/observatory/snap-*`），先验证 `os.tmpdir()` 落点；**生产原库零 SQLite 打开**；只 SELECT 白名单非敏感列；关闭句柄后 dispose；父进程验证临时根残留为 0 再删目录，残留即 `cleanup_failed`（exit 4） |
 | 真实行转换与检查 | 纯检查引擎 `analyze`（`observatory-checks.mjs`）与报告构建 `buildReport`/`main(argv, projection)`（`scripts/dev/pd-observatory.mjs`） | reader 把真实查询结果严格映射为各检查 `rowsByCheck` 契约（`isId`/`isAt` 规范化、未知文本绝不外带）；`complete` 由真实读取覆盖计算，`source` 显式标注 `pd_record` |
 | 报告留存与比较 | 既有 `--save` 原子发布、`atomicWriteSeal`（报告 `.sha256` sidecar）、`plan --seal`、`verifyRealReport`、compare R1–R4 证据下限 | 新增 `live-scan` / `live-plan` / `live-compare` CLI 子命令（在 `pd-observatory.mjs` 唯一入口内）调用 `runLiveScan` / `runLivePlan` / `runLiveCompare`，底层仍调用同一 `main()` |
 
-**Owner 本次授权如何接入现有可核验环境（不自签说明）**：PD 的 consent 账本与 `install.json` 是**已有的、非本工具写入的权威状态**——本工具只读取并实时核验它们，绝不写入。Owner 本次对话指令的任务租约（purpose + 失效时间）只存在于本次进程内存投影中，且 `generation` 由真实账本内容与安装代次决定：账本一旦撤回，下一次 `readSourceMaterialAuthorization` 立即阻断；账本或安装代次一旦变更，`generation` 改变，历史报告与新投影在 `verifyRealReport` 中被判 `authorization_changed` 拒绝。已用隔离测试实证。
+**Owner 本次授权如何接入现有可核验环境（不自签说明）**：PD 的 consent 账本与 `install.json` 是**已有的、非本工具写入的权威状态**——本工具只读取并实时核验它们，绝不写入。Owner 本次对话指令的任务租约（purpose + 失效时间）只存在于本次进程内存投影中。QC 五轮将授权代次与运行时版本代次彻底分离：`generation` 只随**本宿主 consent 记录语义内容**、purpose、workspaceRef 变化；**正常升级产品/更换 loadedVersion 不改变 `generation`**（隔离测试模拟 `installedVersion` 与 `loadedByHost.version` 同时升级后，`live-compare` 正常执行不抛 `authorization_changed`）。真实撤权（`revoked`）或暂停立即被 `assertLive` 阻断（`maintenance_authorization_required`）；重新授权导致 consent 记录内容变更、purpose 变更或跨工作区混比则抛 `authorization_changed`。均经正式入口隔离测试验证。
 
 ### 1.2 缺口二：实际加载证据生产者
+
+> **QC 第五轮收紧声明（覆盖本节早期较宽松的采集口径）**：Codex/WorkBuddy 的 Hook 成功退出 + 文件 mtime + 当前文件 SHA-256 **不再**作为 native 加载证明，均返回 `loadedByHost: []`、`nativeReceipts: []`（降级为 `loadAvailability.inventoryOnly` 库存信息，core 构件显式 `loadProven: false`）。OpenClaw `instance` 改为绑定原生网关 PID 与启动时刻（`oc-pid-<pid>-<bootEpoch>`）而非路径摘要。详见 §11.4 与本节更新后规则。
 
 生产者 `scripts/dev/observatory-load-evidence.mjs`（只读、独立开发工具模块，在产品热路径零侵入）：
 
@@ -49,7 +51,7 @@
   - WorkBuddy 宿主日志 `~/.workbuddy/logs/<日期>/*.log`：`[HookExecutor]` 的 `wrapper.cjs` spawn 与子进程退出 `code=0 timedOut=false` 配对（宿主在 exit 行截断了 `cmd=`，采集器按子进程 PID 关联已确认的 `wrapper.cjs` spawn，绑定更严）。
 - **版本区分（源码 / 安装 / 配置 / 实际加载）**：
   - 报告 `versions.installedVersion`：来自 `~/.pd/active.json`（安装产品版本 `2.14.12`）。
-  - `loadedByHost[].version`（`trust:'native'`）：**当前实际执行的代码包版本**——OpenClaw 取被注册插件目录 `package.json`（`8.5.2`），Codex 取 `pd-hook.cjs` 转发目标的 `PLUGIN_DATA/runtime` adapter `package.json`（`0.20.2`，与插件包版本 `0.3.125` 不同！），WorkBuddy 取 `wrapper.cjs` 转发的 canonical adapter `package.json`（`0.13.5`，与宿主应用版本 `5.14.3`、插件 manifest `0.2.2` 均不同！）。
+  - `loadedByHost[].version`（`trust:'native'`）**仅在 native 证据充分时输出**：目前只有 OpenClaw 满足（`version=8.5.2` 插件 bundle 版本，bundle 内嵌 `@principles/core` 代码已用特征串核实，加载 bundle 即加载其内嵌 core 字节，`components.core.loadProven=true`）。Codex `0.20.2`（插件包 `0.3.125`）与 WorkBuddy `0.13.5`（宿主应用 `5.14.3`、wrapper `0.2.2`）现在只在 `loadAvailability.inventoryOnly` 中作为**库存版本**呈现，并同时列出经 `createRequire(adapterEntry).resolve('@principles/core/package.json')` 解析出的独立 core 包版本（两者当前均为 `@principles/core 14.9.2`）与 `loadProven: false`——明确"adapter 版本 ≠ core 版本，且两者都未获 native 内存加载证明"。
   - 回执字段绑定：`host`、`scopeRef`、`instance`、`version`、`loadedAt`、`evidenceRef`（回执 ref）及原生来源 `producer`/`originRef`（可回溯到具体原生日志行/时刻），`factCode='loaded_version_receipt'`，`trust='native'`。
 - **字节未替换证明（防止"加载的是旧字节，标的是新版本"）**：要求被加载入口文件 `mtime <= loadedAt`（仅 2–5s 时钟容差），且 Codex 宿主进程 PID 当前存活、WorkBuddy 宿主 PID 当前存活；把入口文件 SHA-256 记入 provenance（非敏感摘要）。
 - 不满足上述条件时输出 `loadedByHost: []`（不伪造任何加载声明），并在 `loadAvailability` 写明拒绝原因。**绝不由安装清单推断实际加载**（`install.json` / cache 目录名 / `active.json` 单独都不能产生 native 加载条目）。
@@ -78,7 +80,7 @@
 |---|---|---|---|
 | 宿主运行状态 | OpenClaw gateway **在运行**：PID `10568`，监听 `127.0.0.1:18789`，启动于 `2027-01-02T01:15:39Z`（09:15:39 本地） | Codex App / `app-server` **在运行**：`codex.exe app-server` PID `37036`（宿主日志 `process_uuid` 前缀 `pid:37036:...`），App 启动于 `2027-01-02` 09:28 本地 | WorkBuddy 主进程 **在运行**：宿主 PID `38564`（`[HookExecutor]` 日志活跃，最近 hook 退出记录于扫描前几秒内） |
 | 已安装运行时 | `~/.pd/runtime`（`active.json`：`productVersion 2.14.12`、`sourceCommit 3829335d9`、安装代次 `generation 36`，安装于 01-01 23:46） | 同一 canonical runtime + Codex 插件 cache 三版本目录（`0.3.122` / `0.3.124` / `0.3.125`），`pd-locate` 官方定位当前插件根为 `0.3.125` | canonical runtime `workbuddy-adapter` + 插件 cache `0.2.2`（`wrapper.cjs` dumb transport） |
-| 实际加载代码版本（native） | **插件包 `8.5.2`**，加载/注册时刻 `2027-01-02T01:17:27.150Z`（网关日志 native） | **adapter `0.20.2`**（`hostRuntime 6.10.2` / `core 14.9.2` cohort），最近一次窗口内原生 Completed PreToolUse 于 `2027-01-02T06:27:31Z`（`logs_2.sqlite` native） | **adapter `0.13.5`**，最近一次 hook 正常退出 `2027-01-02T07:19–07:24Z`（`HookExecutor` 日志 native） |
+| 实际加载代码版本（按 QC 五轮严格口径） | **插件 bundle `8.5.2`**（内嵌 core），加载/注册时刻 `2027-01-02T01:17:27.150Z`，native 网关 PID `10568`（启动于 `01:15:52.192Z`），instance `oc-pid-10568-1798852552` | **native 未证明（降级）**：Hook Completed 日志可见，`inventoryOnly` 记录 adapter `0.20.2` 与解析到的 core `14.9.2`（`loadProven: false`） | **native 未证明（降级）**：Hook exit 0 日志可见，`inventoryOnly` 记录 adapter `0.13.5` 与解析到的 core `14.9.2`（`loadProven: false`） |
 | Consent v3 账本（`readSourceMaterialAuthorization`） | 目标宿主 `granted`（本工具实时重读核验通过） | `granted`（`install_default`，实时核验通过） | `granted`（`install_default`，实时核验通过） |
 | 前向观察授权 | `ok:true, mode:'real_pilot'`，有效至 `2027-04-01`（限 openclaw） | `ok:true, mode:'real_pilot'`，有效至 `2027-01-20`（限 codex） | 试点授权 `expiresAt 2026-12-19` **已过期**，检查器回退 `mode:'local_owner_default'`（`local_owner_default` 不被本工具用来授予维护复制权限；复制权限来自 consent `granted` + Owner 本次维护指令租约） |
 | 原生 Hook 可观测性 | OpenClaw 网关 `openclaw-*.log` 可读（JSON 行，含 `_meta.date`） | `logs_2.sqlite`（90MB+，`stageWalSnapshot` 可读）含 `codex_hook_timing` 与 `codex_core_plugins::*`；原生日志**不含**版本字符串本身（版本绑定靠已加载入口文件 mtime+sha256 核验） | `HookExecutor` spawn 行含完整 wrapper 路径与版本目录，exit 行 `cmd=` 被宿主截断且 `code=0` 的退出被标为 `abnormal exit` Warning（退出码语义口径问题，见 §4 发现 F8） |
@@ -116,7 +118,7 @@
 4. **定位最早分歧点**：读代码发现 `packages/host-runtime/src/production-pain-evidence.ts:751–766` 在 `existing`（已落库相同 `tool_use_id` 行，注释明言 *"Same physical host-call identity is idempotent"*）分支再次调用 `linkToolCallToOpportunity`，而 `packages/principles-core/src/runtime/forward-evidence.ts` 的 `row === undefined`（orphan）分支**无条件调用 `recordCoverageDiagnostic`（纯 INSERT）**。只要 catch-up/defer 或重投让同一窗口被重放，每周期固定增加 N 条诊断——与既有错误模式 **ERR-244**（"coverage diagnostics grow by a constant per cycle"）同指纹，属于 ERR-244 修主路径后的**兄弟分支残留**。
 5. **可证伪根因假设**：若根因确为"orphan 分支未按持久化 `toolCallRowid` 幂等去重"，则在生产入口对同一物理孤儿 Post 重投第二次（返回 `metadata.duplicate=true`）时诊断表会增加一行；加入严格的 `(host_kind, session_id, toolCallRowid)` 去重后，第二次零新增，而不同物理 Post 仍新增诊断。
 6. **核对安装版本与最新源码**：`git log` 显示 `forward-evidence.ts` 最近提交 `b2843d162`（#3423）**已包含在安装版 `3829335d9`**；当前 `origin/main@704e06b79` 的该分支同样无去重 → **主线未修，不是重复补丁，也不是部署滞后**。
-7. **冻结修复前报告与验证计划**：已通过 `live-scan --save` 冻结 Codex 基线报告（如 `d47f8d6f-4aee-400c-84fd-710d51bf5376.json`），并用 `live-plan`（内部执行 `plan --seal`）封存修复前计划 `plan`（SHA-256 sidecar 写入）。Codex 的正式 compare 结果见第 6 节（如实停在非恢复判定）。
+7. **冻结修复前报告与验证契约（QC 五轮修正）**：原报告引用的基线 `d47f8d6f-...` 已被五轮前的测试污染触发轮转淘汰（见 §11.1），已用原精确窗口重采新报告 `53041c33-192f-4751-acb7-52c754fc6947.json`（新 reportId、新密封摘要）。**原先用 `live-plan` 冻结的 `checkId=OBS-01 / targetRef=stalled_no_progress` 计划（`plan-codex-orphan-74383144.json`）与本故障不匹配，正式作废（标记 superseded），不得再作为 orphan 写放大的验证依据**。orphan 写放大的最小验证契约改为 `live-verify-orphan`（复用 `coverageDiagnostics` 聚合事实 + 生产写入器重放契约，见 §6.2 与 §11.5）。
 8. **通过真实生产入口复现 + 修复前失败的回归测试**：
    - 测试文件（**只先加测试，不改产品代码**）：`packages/host-runtime/tests/post-orphan-diagnostic-idempotence.test.ts`，驱动完整生产运行时 `createProductionHostRuntime({ hostKind: 'codex' }).dispatch(event)`（真实入口 → handler → 事务 `.immediate()` → SQLite 持久化 → `linkToolCallToOpportunity` → 读表计数断言）。
    - **修复前运行结果（红）**：3 个用例全部 **AssertionError**（非环境错误），断言失败行：
@@ -159,12 +161,22 @@
 ```
 （完整代码注释说明 ERR-244 兄弟分支背景与边界，见 git diff。）
 
-### 6.2 正式 compare 结果（全部经 `live-compare` 走 `main(['compare',...], projection)` 完整链路：报告密封核对 → 当前授权重验 → `plan --seal` 摘要核对 → compare() 可比性与证据下限）
+### 6.2 正式 compare 与 orphan 验证契约结果（QC 五轮更新）
 
-| 比较 | before / after（报告 ID） | plan（已封存） | 正式裁决 | 证据含义 |
+**1) orphan 写放大的匹配验证契约（新正式入口 `live-verify-orphan`）**：引擎检查器本身没有"诊断写放大"finding，因此不再用 OBS-01 `stalled_no_progress` 计划冒充验证。新入口直接复用真实快照的 `coverageDiagnostics` 聚合事实 + 隔离工作区内生产写入器（`createProductionHostRuntime.dispatch`、`recordVerifiedToolOutcomes`、`capturePreGateOpportunity`）重放契约。
+
+对真实 Codex 工作区执行正式子进程命令：
+`node scripts/dev/pd-observatory.mjs live-verify-orphan --workspace "C:/Users/Administrator/.codex/pd-workspace" --window 24h`（exit 0）实测输出：
+- 真实窗口聚合信号（截至 `2027-01-02T08:27:39Z` 快照）：`orphanPostDiagRows=161`、`orphanDistinctPostRows=161`、`orphanExtraDiagRows=0`、`orphanPostsWithMultipleDiagnostics=0`、`orphanMaxDiagnosticsPerPost=1`（与独立质控指出的 161 Post / 161 诊断 / max=1 完全一致）。
+- `controlledContractVerdict = "contract_verified_in_isolation"`（`pass: true`：同一 Post 经 5 次重放均被生产写入器识别——3 次 `skipped_final` + 2 次 `duplicate:true` 且 `tool_calls` 物理行数恒为 1，`extraDiagnosticsFromReplay=0`；新孤儿仍 +1；正常 Pre→Post 关联 `linked_exact` 且晚到 Pre 补链后重放新增 orphan 诊断 = 0）。
+- **`liveDeployedEffect.verdict = "insufficient_evidence"`**（`replayWitnessPresent: false`，`reason: "no_replay_burden_observed_in_window__max_per_post_equals_1_is_not_evidence_of_fix"`）——**窗口 max=1 不被误判为修复生效**（未部署修复的现场窗口同样 max=1）；只有当窗口内出现 `orphanPostsWithMultipleDiagnostics > 0`（确有重放负担）时才判 `duplicate_diagnostics_observed_in_window` 并列明冗余条数。
+
+**2) 引擎 `live-compare` 正式链路（QC 五轮后新代次公式）**：
+
+| 比较 | before / after（报告 ID，均为 QC 五轮后新采集） | plan | 正式裁决 | 证据含义 |
 |---|---|---|---|---|
-| OpenClaw `OBS-03` 规则 unknown 症状真实复查 | before `315cc67d-5def-4624-9c58-bf55f174998f`（非重叠 18h 窗口）/ after `82ccce25-a607-4756-878a-c50835a566a4`（后 6h 新窗口），单检查扫描无 1MiB 样本截断（before samples 266、after 256） | `plan-obs03-clean-74443039.json`（`beforeDigest` + `planDigest 9508b...` 同类封存；targetVersion `8.5.2`、instance `oc-inst-81631cf010b9675e` 与真实加载一致） | **`verdict: "persists"`**（`symptom: "observed_again"`, `nativeRecovery: "unverified"`, `attribution: "unverified"`） | 256 个全新非重放机会（`replayed: 0`）下目标发现仍持续（`rule_unknown_rate_above_threshold`）。证明受信 live-compare 全链路（含原生加载回执与授权绑定）已实际跑通且能正确识别"未恢复" |
-| Codex orphan 写放大案例正式 compare（现场尚未部署修复） | before `54a4f3ce-210b-47da-afe8-c5a38e1a74f8` / after `97817395-f86d-45f3-b741-04560be6b183`（非重叠窗口、comparable=true） | `planRef: plan-76382439`（已 seal） | **`verdict: "insufficient_evidence"`**（`missingEvidence: ["baseline_finding_for_target"]`, `symptom: "unknown"`, `nativeRecovery: "unverified"`） | 两层原因如实记录：① 现场 `~/.pd/runtime` 仍是未修复代码，现场数据层 orphan 诊断行为尚未改变；② 当前引擎检查器没有针对"诊断写放大"的 finding 基线项（属 §7 盲区），compare 按协议拒绝给无基线 finding 的目标签发恢复——**绝不为了宣布成功而放宽基线或伪造加载回执** |
+| OpenClaw `OBS-03` 非重叠 6h 等长窗口 | before `300f1871-3c0a-40c8-ba87-bf25cbab06a1`（`2027-01-01T08:30:49Z`–`14:30:49Z`，含目标 finding）/ after `6026c7a0-3663-4c86-957e-c0b2420371bc`（`14:30:49Z`–`20:30:49Z`） | `plan-d7e21d80-ea5.json`（digest `85091033a5fd866a15c8482495deda2d78ae63a1ccd65c291b17085eadf333bd`） | `insufficient_evidence`（`missingEvidence: ["stable_opportunity_identity"]`，`nativeRecovery: "unverified"`） | 全链路密封核对、当前授权重验、代次核对、R1–R4 回执绑定全部通过（无 `authorization_changed`、无 `loaded_receipt_*_mismatch`）；因 `independent=false`（PD 自记录非独立证据）样本不带 `opportunity` 独立键，`compare` 按 SPEC 停在精确比较所需身份门槛——**如实拒绝给恢复，不伪造 `independent` 或机会键**。 |
+| OpenClaw `OBS-03` 早期 `persists` 记录（历史事实，旧代次） | before `315cc67d-...`（仍在）/ after 原 `82ccce25-...`（**已被污染测试轮转淘汰**，重采替代为 `baf3deed-e699-4197-a799-66bcea6d9938.json`） | 旧 `plan-obs03-clean-74443039.json`（旧 instance `oc-inst-...` 口径） | 历史裁决曾为 `persists`；**新 live-compare 重跑旧报告会被 `authorization_changed` 拒绝**（旧报告冻结时记录的是含 activeGen 的旧 `generation`） | 旧 `persists` 结论本身（当时窗口内症状持续）仍是真实历史观察，但不能用新代次会话去给旧封存报告续签比较——按新基线重新扫描成对 before/after 即可。 |
 
 ### 6.3 七阶段核对（本修复案例）
 
@@ -272,38 +284,38 @@ node scripts/dev/pd-observatory.mjs live-compare --before <before.json> --after 
 - `docs/specs/PD-OBSERVATORY-M5-REAL-RUN-REPORT.md`（本报告）。
 - `docs/process/PD-OBSERVATORY-AGENT-HANDBOOK.md`（§13 日常维护入口）。
 
-### 10.2 测试与门禁实测结果
+### 10.2 测试与门禁实测结果（QC 第五轮整改后最新实测）
 
-- Observatory 测试套件（8 个 vitest 文件，含既有 96 用例 + 新增 6 用例）：**默认并行 102/102 通过**（13.9s）；**串行 `--no-file-parallelism` 102/102 通过**（36.2s）。
-- orphan 修复回归测试：修复前 **3 failed（AssertionError ×3）**，修复后 **3 passed**。
-- 下游消费者既有测试：`principles-core` 3 文件 **70/70**、`host-runtime` 4 文件 **99/99**，合计 **169/169 全绿**。
-- `npm run build`（11 个 workspace 并行构建含 TypeScript 编译）：**全部 OK**（orphan 修复前后各执行一次）。
-- `npx eslint`（全部新增/修改的 `.mjs` 文件）：**0 errors, 0 warnings**。
-- `error:context`：实施前按目标路径/信号运行命中 **EP-03 HIGH**（第 15 条 ERR-244 已由红转绿回归测试覆盖）；交付前 diff 模式已运行（注：默认 basis 为 `origin/main...HEAD`，因 stacked 结构包含 #3437 已过质控文件，主要触发 EP-09/EP-10/EP-01/EP-02/EP-05/EP-03，其中本次唯一改动的产品文件 `forward-evidence.ts` 落在 EP-03，其对应验收点已由红转绿测试满足）。
+- 仓库标准脚本命令（cwd 在 `scripts/`）：`npm run test:scripts:core -- pd-observatory` → **8 个文件 112/112 通过**；**连续第二次运行仍 112/112 通过**（无状态累积、无目录污染）。首次（整改前）本命令实测为 100/102（live 测试 2 项失败），整改后通过。
+- 根目录直接 vitest（8 个测试文件：既有 96 用例 + 本轮 live 套件扩至 16 用例）：**默认并行 112/112 通过**（50.7s）；**`--no-file-parallelism` 串行 112/112 通过**（70.6s）。测试中包含对正式 `artifacts/pd-observatory` 与 `.tmp/observatory` 全目录文件名+SHA-256 快照前后相等的硬断言（证明测试零写入、零轮转）。
+- orphan 生产回归 `packages/host-runtime/tests/post-orphan-diagnostic-idempotence.test.ts`（增至 **4 用例**，新增 `recordVerifiedToolOutcomes` `skipped_final` 见证与晚到 Pre 生产路径补链）：在**独立子进程**中临时移除 `dist` 去重守卫后 **4/4 失败（exit 1）**，且 `executeOrphanReplayContract` `pass=false`、`extraDiagnosticsFromReplay=5`（1→6）；恢复守卫后 **4/4 通过（exit 0）**，契约 `pass=true`、`extraDiagnosticsFromReplay=0`（1→1）。测试间仅用全新子进程验证，避免 Node ESM 模块缓存导致假绿（本轮实测踩过并已用独立子进程修正方法学）。
+- 下游既有回归：`host-runtime` 5 文件（含 orphan 4 用例）**103/103**，`principles-core` 3 文件 **70/70**（其余 169 项下游测试全部保持绿）。
+- 既有 M5 离线模拟 `node scripts/dev/observatory-m5-offline.mjs`：**`ok=true`**；真实摄取 E2E `observatory-e2e-fault.mjs`：**exit 0**。
+- `npx eslint`（全部修改的 `.mjs` 文件）：**0 errors**；`git diff --check` 与 `npm run check:docs-structure`：通过。
 
 ### 10.3 独立质控复现指令（Windows PowerShell / Git Bash，在指定工作树执行）
 
 ```bash
-# 0. 环境（Git Bash；node 在默认 PATH）
 export npm_config_script_shell="C:/Users/Administrator/.workbuddy/binaries/PortableGit/versions/1.3.0/usr/bin/bash.exe"
 export CODEBUDDY_SAFE_DELETE_ENABLED=0 SAFE_DELETE_ENABLED=0
 cd "D:/Code/_worktrees/principles/adhoc-20270102-observatory-m5-real-de218c"
 
-# 1. 构建与全量测试（默认并行 + 串行）
-npm run build
+# 1. 仓库标准命令 + 直接 vitest（并行/串行）
+npm run test:scripts:core -- pd-observatory
 npx vitest run scripts/__tests__/pd-observatory.test.mjs scripts/__tests__/pd-observatory-schema.test.mjs scripts/__tests__/pd-observatory-m2.test.mjs scripts/__tests__/pd-observatory-m3.test.mjs scripts/__tests__/pd-observatory-repair.test.mjs scripts/__tests__/pd-observatory-snapshot.test.mjs scripts/__tests__/pd-observatory-auth.test.mjs scripts/__tests__/pd-observatory-live.test.mjs
 npx vitest run --no-file-parallelism scripts/__tests__/pd-observatory.test.mjs scripts/__tests__/pd-observatory-schema.test.mjs scripts/__tests__/pd-observatory-m2.test.mjs scripts/__tests__/pd-observatory-m3.test.mjs scripts/__tests__/pd-observatory-repair.test.mjs scripts/__tests__/pd-observatory-snapshot.test.mjs scripts/__tests__/pd-observatory-auth.test.mjs scripts/__tests__/pd-observatory-live.test.mjs
 
-# 2. orphan 生产入口回归测试（可对照 main/未修分支验证红：把 forward-evidence.ts 还原到 HEAD~ 再 build 即可复现 3 红）
+# 2. orphan 生产回归（包内）
 cd packages/host-runtime && npx vitest run tests/post-orphan-diagnostic-idempotence.test.ts && cd ../..
-(cd packages/principles-core && npx vitest run src/runtime/__tests__/forward-evidence.test.ts src/runtime/__tests__/forward-evidence-v02-contract.test.ts src/runtime/__tests__/pain-signal-observability.test.ts)
 
-# 3. 真实现场只读巡检与加载证据（注意：这是只读操作，不修改生产 DB 或运行时）
-node scripts/dev/pd-observatory.mjs live-scan --workspace "D:\.openclaw\workspace" --host openclaw --window 24h --explain --json
+# 3. orphan 匹配验证契约（正式 CLI，只读现场窗口聚合 + 隔离临时工作区生产写入器，不碰生产库/运行时）
+node scripts/dev/pd-observatory.mjs live-verify-orphan --workspace "C:\Users\Administrator\.codex\pd-workspace" --window 24h
+
+# 4. 现场只读巡检（注意新口径：含 OBS-06 时 coverage.status=partial / exit=2 是能力缺口显式表达；Codex/WorkBuddy loadAvailability.native=false）
+node scripts/dev/pd-observatory.mjs live-scan --workspace "D:\.openclaw\workspace" --host openclaw --checks OBS-03 --window 24h --explain --json
 node scripts/dev/pd-observatory.mjs live-scan --workspace "C:\Users\Administrator\.codex\pd-workspace" --host codex --window 24h --explain --json
-node scripts/dev/pd-observatory.mjs live-scan --workspace "C:\Users\Administrator\.workbuddy\pd-workspace" --host workbuddy --window 24h --explain --json
 
-# 4. 既有离线模拟、E2E 与门禁
+# 5. 既有离线模拟、E2E 与门禁
 node scripts/dev/observatory-m5-offline.mjs
 node scripts/dev/observatory-e2e-fault.mjs
 npm run check:docs-structure
@@ -311,10 +323,83 @@ git diff --check
 ```
 
 **质控预期核对点**：
-- `live-scan --explain` 返回 `report.sourceKind === 'real'`，`coverage[0].status === 'complete'`，报告文件内无绝对路径/正文；`provenance.loadAvailability.native === true`（三宿主原生日志均给出真实加载版本）且 `provenance.observedSignals` 存在。
-- 裸 CLI（非 `live-*`）对真实报告 compare 仍然封顶 `insufficient_evidence`（四轮质控语义未变）；篡改报告或删 `.sha256` 后 `live-compare` 直接 exit 3 拒绝；consent 改为非 granted 时（**请勿在生产账本测试，使用测试内临时目录**）执行环境立即拒绝——本测试已在隔离临时账本自动化验证。
+- 测试运行前后正式 `artifacts/pd-observatory` 与 `.tmp/observatory` 文件清单和 SHA-256 **完全不变**（测试内有自动硬断言）。
+- 无库/单库缺失/缺表/读取失败/截断时 `coverage.status='partial'`、依赖检查 `state='unknown'`、`exitCode=2`；OBS-06 当前恒为能力缺失（`unknown`/`coverage_incomplete`）而非 `not_applicable`。
+- OpenClaw `loadedByHost` 有 `instance: oc-pid-*` native 条目；Codex/WorkBuddy `loadedByHost=[]`、`loadAvailability.native=false`、`inventoryOnly.core.loadProven=false`。
+- 裸 CLI compare 仍封顶非恢复；撤权/purpose/工作区变更拒绝；正常版本升级允许比较。
+
+验证。
 
 ---
+
+## 11. QC 第五轮整改详录（评审提交 `14a47aa42`，5 个 P1 全部针对性修复）
+
+### 11.1 P1-01 测试污染正式观测证据 → 彻底隔离 + 缺失材料如实重采
+
+- **根因**：`pd-observatory.mjs` 的 `inputRoot`/`saved` 是按自身 `import.meta.url` 推导的模块级常量；live 测试直接用默认模块执行 `--save`/`plan --seal` 和留存，且 reader 聚合把测试报告写进正式 `artifacts/pd-observatory`（上限 `maxSavedReports: 30`），轮转淘汰了 3 份报告；`runLiveCompare` 还在正式 `.tmp/observatory` 落盘 `workspace-bindings.json` 绑定账本。测试里又用 `process.cwd()` 和硬编码 `D:/Code/.pd-tmp` 拼路径，导致 `npm run test:scripts:core -- pd-observatory`（cwd=`scripts/`）下 2 项失败。
+- **修复**：
+  - `pd-observatory.mjs` 导出只读 `storageDirs()`；`observatory-live.mjs` 所有 scope/plan/报告读取/快照父目录全部取自**被调用的同一个 engine 实例的 `storageDirs()`**（生产 CLI 默认即原目录，行为不变；测试注入 `isoCli` 后全部落入 `isoRoot`）。
+  - **删除磁盘 `workspace-bindings.json` 账本**：`live-compare` 的工作区路径改为显式 `--workspace` 或在安装清单 `workspaces[]` 上重算 `workspaceRef` 哈希匹配得到，不落任何绑定文件。
+  - 测试引擎完全隔离：与仓库其他测试一致把 `pd-observatory.mjs` + `observatory-checks.mjs` 复制到 `os.tmpdir()` 下的 `isoRoot/scripts/dev/` 再动态 import；所有测试工作区与 fake home 也建在 `os.tmpdir()`；零 `D:/Code/.pd-tmp` 字面量；在测试内显式 `process.chdir(isoRoot)` 验证不依赖 cwd。
+  - 硬保护断言：测试套件前后对正式 `artifacts/pd-observatory` 和 `.tmp/observatory` 做**全文件清单 + SHA-256 映射相等断言**（并有一个专门触发 35 份过期报告在隔离目录轮转的对照用例，证明正式目录数量和内容不变）。
+- **缺失 3 份材料的核查与重采（绝不伪造原封存）**：
+  - 缺失原因已确认：被五轮前未隔离测试触发的 30 份容量留存轮转淘汰（gitignored 本地产物，原封存字节与 sidecar 已不在磁盘，**无法恢复原始封存摘要，本报告也不声称恢复**）。
+  - 已通过正式子进程 CLI `live-scan --save` 重新采集 3 份**新报告**（各自生成新 UUID reportId、新写入 body 摘要与匹配的新 `.sha256` sidecar，脚本已验证 sidecar 与文件 sha256 一致）：
+
+| 已被淘汰的原报告 ID | 重采的新报告 ID（`artifacts/pd-observatory/` 下） | 窗口与口径 | 新报告覆盖/发现摘要 |
+|---|---|---|---|
+| `d47f8d6f-4aee-400c-84fd-710d51bf5376`（Codex 24h survey） | `53041c33-192f-4751-acb7-52c754fc6947.json` | 原精确窗口 `2027-01-01T07:12:56.393Z`–`2027-01-02T07:12:56.393Z`，全 7 检查 | `partial`（仅 OBS-06 能力缺口为 `unknown/coverage_incomplete`，OBS-01 clear，其余 not_applicable 均有真实来源依据），exit 2，密封一致 |
+| `82ccce25-a607-4756-878a-c50835a566a4`（OpenClaw OBS-03 clean compare after） | `baf3deed-e699-4197-a799-66bcea6d9938.json` | `315cc67d`（仍存在）的 `window.until`（`2027-01-02T01:20:39.920Z`）至 `08:27:40.317Z` 非重叠窗口，单 `OBS-03` | `complete`，`OBS-03: finding`（1 条），exit 0，密封一致 |
+| `97817395-f86d-45f3-b741-04560be6b183`（Codex orphan after） | `90057e0c-2fb0-4999-acaf-ea31c04a97ff.json` | `54a4f3ce`（仍存在）的 `window.until`（`2027-01-01T07:19:31.897Z`）至 `08:27:40.319Z` 非重叠窗口 | `partial`（OBS-06 能力缺口显式 unknown，其余 clear/not_applicable），exit 2，密封一致 |
+
+### 11.2 P1-02 缺库却报 complete、OBS-06 空数组、多宿主混读 → 按真实来源逐项判定完整度
+
+- `observatory-live-reader.mjs` 新增 `checkComplete`（各检查独立布尔值）与 `checkComplete` 透传（`session.makeProjection` → `projection.checkComplete` → `loadProjection` → `buildReport`；JSON Schema `projection.v1` 已同步可选字段）。
+- **单库独立快照**：两库都在时走 `snapshotPair`（skew>5s 标相关检查 incomplete）；只有一库存在时对该库单独 `stageWalSnapshot`，只让依赖缺失库的检查报 partial，不株连只依赖现存库的检查。
+- 对以下情况把对应检查 `checkComplete` 置 `false`：缺 `state.db`/`trajectory.db`（按各检查实际依赖表）、缺关键表（`policy_decisions`/`observation_opportunities`/`tasks`/`idle_audit_outcomes`/`intervention_evidence_records`/`governance_transcript_checkpoints`）、SQL 读取抛错（try/catch 记录 `<check>:read_failed` 或 `policy_read_failed` 后产 partial 报告，不再直接崩成 `extraction_failed`）、超过 `MAX_QUERY_ROWS` 截断、身份/模式不完整行被跳过、skew 超 5s、快照/打开失败。
+- `pd-observatory.mjs` `buildReport`：逐检查用 `checkComplete` 调 `analyze`（`complete=false` 时引擎自动输出 `state='unknown'`, `reason='coverage_incomplete'`），并仅在所选检查全部 complete 时把宿主 `coverage.status` 置 `'complete'`（否则 `'partial'`、`exitForScan=2`）。QC 的"双库皆缺跑 OBS-03/04"反例现为 `coverage=partial`、两检查 `unknown/coverage_incomplete`、**exit 2**。
+- **OBS-06 能力缺失显式区分**：因当前提取器没有可核验的契约级逐调用原生 ingress 来源（code-mode `exec` 子命令非 1:1 hook 事件、hook_timing 无 call id），`OBS-06` 显式 `checkComplete=false`（notes 含 `OBS-06:capability_unavailable_no_verified_ingress_source`），引擎报 `unknown/coverage_incomplete` 而非 `not_applicable`；对照用例证明当 `OBS-03` 来源完整但真实 0 行时仍是 `complete` + `not_applicable`。
+- **同工作区多宿主隔离**：`policy_decisions`、`observation_opportunities` 与 `observation_coverage_diagnostics` 查询全部加 `host_kind = ?`（按真实库核对过 `host_kind` 取值就是 `openclaw`/`codex`/`workbuddy`），`aggregateSignals`（含 `opportunityActions`、`coverageDiagnostics`）也按请求宿主过滤。同工作区同时种 openclaw（20 unknown、10 deny 后执行、7 条 orphan 诊断）和 codex（50 非 unknown、30 allow、3 条 orphan 诊断）验证：openclaw 扫描 `OBS-03.eligible=20`/`OBS-04.eligible=10`，codex 扫描 `eligible=50` 且无任何 OBS-04 冲突 finding、orphan 聚合=3。注：`tasks` 与 `idle_audit_outcomes` 表本身无 `host_kind` 列（工作区级表），保持工作区粒度并在文档说明。
+
+### 11.3 P1-03 授权代次与安装版本代次解耦
+
+- `generation = digest([canonicalJson(hostConsentRecord), host, purpose, workspaceRef])`（键排序规范 JSON，空白/键序变化不误判；只含本宿主 consent 记录，不含其他宿主项）。删除 `activeGeneration()` 读取与测试参数 `activeGen`。
+- 正式入口隔离测试：
+  - 升级前后 `installedVersion`（2.14.12→2.15.0）与 `loadedByHost.version`（8.5.2→8.5.3，含匹配 native 回执）同时改变，`before`/`after` 的 `generation` 完全一致，`runLiveCompare` 正常返回比较结果而不抛 `authorization_changed`（且 `missingEvidence` 不含 `compare_time_authorization_unverified`/`loaded_receipt_*_mismatch`）。
+  - 真实撤权（consent 改 `revoked`）→ 扫描与比较均立即抛 `maintenance_authorization_required`。
+  - 撤权后重新授权（consent 记录内容变化）→ 旧报告 `live-compare` 抛 `authorization_changed`。
+  - purpose 变更、跨工作区混比 → `authorization_changed`；裸 CLI（无投影）compare 仍不返回 `recovered_in_scope`（门槛未降低）。
+- **已知边界（如实说明）**：代次公式本轮改变后，五轮前保存的旧真实报告（如 `315cc67d`）记录的 `authorization.generation` 是旧算法值，新会话对它们 `live-compare` 会按设计抛 `authorization_changed`（这是跨代保护在生效）。用新代码成对重采 before/after 即恢复正常比较。
+
+### 11.4 P1-04 原生加载证据推断过度 → 进程实例绑定、组件级诚实降级
+
+- **OpenClaw**：
+  - 从同一启动段（相邻 `starting...` 边界之间）的宿主原生日志 `native runtime: {"pid":...}` 解析真实网关 PID，`instance = oc-pid-<pid>-<bootEpochSec>`（PID + 启动段起始秒），进程重启或 PID 复用跨次启动都会产生不同 instance（测试用两个不同存活 PID 与不同 boot 时间验证同一路径下 instance 不同）。
+  - 绑定存活网关 PID、`loadFailedCount=0 registerFailedCount=0` trace、canonical 插件路径、`entry.mtime <= loadedAt`。实测本机网关日志 PID 10568，注册于 `2027-01-02T01:17:27.150Z`，instance `oc-pid-10568-1798852552`。
+  - 构件归属：核实 OpenClaw `dist/bundle.js` 为内嵌 core 的单文件 esbuild bundle（含 `forward-evidence` 特征字符串且外部 `node_modules` 无 `@principles/core`），所以加载 bundle 即加载 bundle 内嵌的 core 字节——`components.core.loadProven=true` 仅限 OpenClaw 这种 bundle 形态，`version` 绑定插件 bundle 版本。
+- **Codex / WorkBuddy**：取消 native 加载回执输出（`loadedByHost=[]`、`nativeReceipts=[]`、`loadAvailability.native=false`）。`loadAvailability.inventoryOnly` 明确给出：① adapter 库存版本/入口 sha/mtime（`loadProven:false`）；② 从 adapter 入口用 Node `createRequire` 实际解析出的 `@principles/core` 包版本与入口 sha（`loadProven:false`）——把 adapter 版本和 core 版本分开，明确两者都未被 Hook 日志证明已加载，`principles-core` 修复更未被证明加载。
+- **附带修复的 Windows 真 bug**：原 `isPidAlive` 用 `process.kill(pid, 0)` 并把一切异常当进程死亡，而本机 OpenClaw 网关 PID 10568（实测仍在监听 18789）因高权限返回 **`EPERM`** 被误判为已退出！现 `EPERM` 正确视为存活，仅 `ESRCH` 判死。
+
+### 11.5 P1-05 orphan 计划与故障不匹配 → 匹配的验证契约与重放见证
+
+- **废止错误计划路径**：`runLivePlan` 现在强制校验 `before.findings` 中**确实存在**该目标 finding，否则抛 `baseline_finding_for_target`（测试验证不会写盘/封存无基线 finding 的 OBS-01 `stalled_no_progress` 计划）。原 `plan-codex-orphan-74383144.json` 标记作废不再引用。
+- **新最小验证契约**（`live-verify-orphan` CLI / `runLiveOrphanVerification` / `executeOrphanReplayContract`，仅针对该具体缺陷，非通用指标框架）：
+  - 现场窗口部分：复用 reader 在真实 WAL 快照副本上计算的 `coverageDiagnostics` 聚合，新增精确 `orphanExtraDiagRows`（`SUM(n-1)`）与 `orphanPostsWithMultipleDiagnostics`（窗口内诊断数 >1 的 Post 数，即确有重放且产生重复诊断的见证计数），保留 `orphanMaxDiagnosticsPerPost` 但明确标注它只是上下文指标。
+  - 受控生产写入器重放部分（隔离临时工作区，跑完删除，且全程在授权会话 `assertLive` 内执行）：同时驱动两条真实生产写入路径——`recordVerifiedToolOutcomes`（catch-up `ingestion.ts:235` 实际调用的同一函数，重放返回 `skipped_final` 且 `id` 等于首次插入 `rowid`）与 `createProductionHostRuntime.dispatch`（返回 `metadata.duplicate:true`）。四条款缺一不可：① 同一 Post 真发生重放（5 次重放见证 + `tool_calls` 物理行数=1）；② 重放新增 orphan 诊断 = 0；③ 新孤儿 Post 仍恰好产生 1 条；④ 正常 Pre→Post 关联（`correlation_status='linked_exact'`、`tool_call_rowid` 正确）与**晚到 Pre 补链**（先 orphan 后 Pre，再经生产 `recordVerifiedToolOutcomes` 重放触发 relink 成功，且后续多次重放新增 orphan 诊断 = 0）均不受影响。
+- **红→绿证据（独立全新子进程，消除 Node ESM 模块缓存干扰）**：
+  - 修复前（仅临时移除 dist 中 `alreadyDiagnosed` 守卫）：包测试 **4/4 fail（exit 1）**；`executeOrphanReplayContract` `pass=false`，`samePostReplayed=true`（重放确实发生）但 `extraDiagnosticsFromReplay=5`（1→6）、`zeroNewDiagnosticsFromReprocessing=false`；其余条款（新孤儿、正常关联/晚到 Pre）仍 true——精准隔离缺陷。
+  - 修复后（恢复守卫，磁盘已复核恢复）：包测试 **4/4 pass（exit 0）**；契约 `pass=true`、`extraDiagnosticsFromReplay=0`（1→1），四条款全 true。
+  - 正式 CLI 在真实现场 24h 窗口（恰为 161 Post / 161 诊断 / max=1）实测 `liveDeployedEffect.verdict='insufficient_evidence'`（`replayWitnessPresent=false`），绝不拿 max=1 下降冒充修复生效。
+
+### 11.6 Stacked PR 差异清理与未验证项声明
+
+- 将本分支上 M5 的两个提交 rebase 到纯 `b9fa8610c`（#3437 分支头），移除先前 merge `origin/main` 产生的合并提交 `5589daaae`，随后 `--force-with-lease` 更新本 PR 分支（#3437 分支不动，两者仍 OPEN 未合并）。清理后 PR 三点 diff 仅包含 M5 相关文件（无 `.changeset`、无主线 worker/evidence-recorder 重构等无关变更）。
+- **仍未验证/未发生的项（不夸大）**：
+  - 本次 orphan 修复代码（`principles-core`）**未在已安装运行时加载**（现场仍为 `2.14.12` / `3829335d9`），真实运行症状恢复**未发生**，现场效果需 Owner 授权发布安装 + 真实重放机会后再验。
+  - Codex/WorkBuddy 的实际加载构件身份**未被 native 证明**（主动降级），因此这两个宿主当前 `live-compare` 的原生恢复判定会因缺 native 加载事实而停在 `insufficient_evidence`——这是诚实能力边界，不是缺陷绕过。
+  - OBS-06 逐调用原生 ingress 来源能力**仍未具备**（显式标能力缺失）。
+  - F2（Codex 宿主 hook 大量 1–3ms 无退出码启动失败）**未改 adapter 代码**，根因仍待宿主侧更细日志证据。
+  - Agent 行为改善仍为 `not_evaluated`。
 
 ## 一页摘要给 Owner
 

@@ -171,6 +171,34 @@
         "description": "Native loading receipt. Must bind the exact host, instance and version it proves — a generic receipt is never accepted."
       },
       "description": "Native loading receipts supplied by the trusted caller; back loadedByHost evidenceRef bindings."
+    },
+    "checkComplete": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional per-check completeness attestation from the trusted maintenance extractor. Missing or false source inputs set the specific check false.",
+      "properties": {
+        "OBS-01": {
+          "type": "boolean"
+        },
+        "OBS-02": {
+          "type": "boolean"
+        },
+        "OBS-03": {
+          "type": "boolean"
+        },
+        "OBS-04": {
+          "type": "boolean"
+        },
+        "OBS-05": {
+          "type": "boolean"
+        },
+        "OBS-06": {
+          "type": "boolean"
+        },
+        "OBS-07": {
+          "type": "boolean"
+        }
+      }
     }
   }
 }

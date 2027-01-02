@@ -1,24 +1,24 @@
 // PD Observatory — native loading evidence collector (M5 technical gap 2).
 //
-// Reuses the HOSTS' OWN runtime logs as the native evidence source (never a PD
-// self-report and never an installation manifest alone):
-//   - OpenClaw: gateway log (`~/.openclaw/tmp/openclaw/openclaw-*.log`)
-//     `plugins.gateway-load.plugin.principles-disciple` (loadFailedCount=0,
-//     registerFailedCount=0) + `Principles Disciple Plugin registered.`
-//   - Codex: host `logs_2.sqlite` `codex_hook_timing` rows with
-//     plugin="principles-disciple" status=Completed exit_code=0, joined to the
-//     adapter entry file that `hooks/pd-hook.cjs` forwards to.
-//   - WorkBuddy: host `[HookExecutor]` spawn + completion (`code=0 timedOut=false`)
-//     rows for `wrapper.cjs`, joined to the adapter entry the wrapper forwards to.
-//
-// For EVERY host the collector additionally proves that the on-disk entry bytes
-// that exist NOW are the bytes that were loaded THEN:
-//   - entry file last modification time must be <= loadedAt (with a bounded
-//     clock tolerance), so a post-load overwrite of dist bytes is never claimed;
-//   - entry sha256 and package.json version are recorded on the evidence sidecar
-//     (non-sensitive digests only), and host instance binding is explicit.
-// When no qualifying native record exists, the result is `loadedByHost: []`
-// (NO native claim) plus a bounded `availability` reason — never an inferred load.
+// Discipline (QC round 5 P1-04):
+//   - A native loading receipt is emitted ONLY when the HOST'S OWN native log
+//     proves which process loaded a concrete on-disk artifact, AND we verify
+//     the artifact bytes on disk now are the bytes that were loaded then
+//     (entry mtime <= loadedAt, bundle/entry SHA-256 recorded).
+//   - OpenClaw qualifies: gateway log `Principles Disciple Plugin registered.`
+//     for the canonical plugin path + `loadFailedCount=0 registerFailedCount=0`
+//     startup trace + `native runtime: {"pid":...}` record from the SAME gateway
+//     boot segment (process still alive). Instance binds the native PID and boot
+//     start timestamp, so a gateway restart always yields a different instance.
+//     OpenClaw's bundle.js embeds @principles/core, so the loaded bundle bytes
+//     bind the embedded core component too.
+//   - Codex/WorkBuddy DO NOT qualify for native artifact-load proof from hook
+//     timing/exit logs alone: a completed hook + file mtime + current file hash
+//     does NOT independently prove which artifact bytes the process actually
+//     loaded into memory (nor what @principles/core version it resolved). They
+//     return loadedByHost=[] and nativeReceipts=[] (downgraded — never inferred),
+//     with inventory-only adapter/core resolution facts exposed separately in
+//     `availability.inventoryOnly` for investigator triage.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,12 +69,57 @@ function readTailLines(filePath, maxBytes) {
   return lines;
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Windows elevated / service processes fail OpenProcess(PROCESS_TERMINATE)
+    // with EPERM even though the process is very much alive; only ESRCH means
+    // the process does not exist.
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+// Inventory-only resolution of @principles/core from an adapter entry point.
+// Never claimed as loaded: reports version + resolved entry sha256 + loadProven:false.
+function resolveCoreInventory(adapterEntryPath) {
+  const out = {
+    packageName: '@principles/core',
+    resolutionBasis: 'node_createRequire_resolve_from_adapter_entry',
+    loadProven: false,
+    version: null,
+    pkgJsonPath: null,
+    entryPath: null,
+    entrySha256: null,
+    entryMtimeIso: null,
+  };
+  try {
+    const req = createRequire(adapterEntryPath);
+    const pjPath = req.resolve('@principles/core/package.json');
+    const pj = JSON.parse(fs.readFileSync(pjPath, 'utf8'));
+    const entry = req.resolve('@principles/core');
+    const st = safeStatFile(entry);
+    out.version = typeof pj.version === 'string' ? pj.version : null;
+    out.pkgJsonPath = pjPath;
+    out.entryPath = entry;
+    if (st) {
+      out.entrySha256 = sha256(fs.readFileSync(entry));
+      out.entryMtimeIso = isoOf(st.mtimeMs);
+    }
+  } catch (err) {
+    out.resolveError = String(err && err.message ? err.message : 'resolve_failed').slice(0, 120);
+  }
+  return out;
+}
+
 function buildNativePair({ host, scopeRef, loadedAtMs, instance, version, entryPath, originRef, producer }) {
   const loadedAt = isoOf(loadedAtMs);
   const entryStat = safeStatFile(entryPath);
   if (!loadedAt || !entryStat || !version || !ID_RE.test(version)) return null;
   const entrySha = sha256(fs.readFileSync(entryPath));
-  const ref = `ld-${sha256(`${host}:${loadedAt}:${entrySha}`).slice(0, 24)}`;
+  const ref = `ld-${sha256(`${host}:${loadedAt}:${instance}:${entrySha}`).slice(0, 24)}`;
   const loadedEntry = {
     host,
     version,
@@ -105,16 +150,6 @@ function buildNativePair({ host, scopeRef, loadedAtMs, instance, version, entryP
   };
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // ── OpenClaw ─────────────────────────────────────────────────────────────────
 
 function collectOpenClaw({ scopeRef, homeDir }) {
@@ -130,61 +165,127 @@ function collectOpenClaw({ scopeRef, homeDir }) {
   } catch {
     return { loadedByHost: [], nativeReceipts: [], availability: { host: 'openclaw', native: false, reason: 'gateway_log_dir_unreadable' } };
   }
-  let latest = null;
+
+  // Parse structured gateway events in chronological order: boot boundaries
+  // ('starting...'), native process identity ('native runtime: {"pid":...}'),
+  // plugin load trace and plugin registration lines.
+  const events = [];
   for (const f of files) {
     for (const ln of readTailLines(f, 8 * 1024 * 1024)) {
-      if (!ln.includes('principles-disciple')) continue;
+      if (!ln.includes('principles-disciple') && !ln.includes('native runtime:') && !ln.includes('"starting..."')) continue;
       let row;
       try { row = JSON.parse(ln); } catch { continue; }
-      const msg = typeof row['1'] === 'string' ? row['1'] : '';
-      const atMs = Date.parse(row._meta?.date ?? '');
+      const atMs = Date.parse(row._meta?.date ?? row.time ?? '');
       if (!Number.isFinite(atMs)) continue;
-      if (msg.includes('Principles Disciple Plugin registered.')) {
+      const msg = typeof row['1'] === 'string' ? row['1'] : '';
+      const subsystem = String(row['0'] ?? '');
+      if (msg === 'starting...' && subsystem.includes('gateway')) {
+        events.push({ kind: 'boot_start', atMs });
+      } else if (msg.startsWith('native runtime: ')) {
+        let pid = null;
+        try { pid = JSON.parse(msg.slice('native runtime: '.length))?.pid; } catch { pid = null; }
+        if (Number.isInteger(pid) && pid > 0) events.push({ kind: 'native_pid', atMs, pid });
+      } else if (msg.includes('plugins.gateway-load.plugin.principles-disciple') && msg.includes('loadFailedCount=0.0') && msg.includes('registerFailedCount=0.0')) {
+        events.push({ kind: 'load_trace_ok', atMs });
+      } else if (msg.includes('Principles Disciple Plugin registered.')) {
         const m = /\(Path:\s*([^)]+)\)/.exec(msg);
         const claimedPath = m ? m[1].trim() : null;
         let claimedReal = null;
         try { claimedReal = claimedPath ? fs.realpathSync.native(claimedPath) : null; } catch { claimedReal = null; }
-        if (pluginReal && claimedReal && claimedReal.toLowerCase() === pluginReal.toLowerCase() && (!latest || atMs > latest.atMs)) {
-          latest = { atMs };
-        }
+        events.push({ kind: 'registered', atMs, canonical: Boolean(pluginReal && claimedReal && claimedReal.toLowerCase() === pluginReal.toLowerCase()) });
       }
     }
   }
-  if (!latest) {
-    return { loadedByHost: [], nativeReceipts: [], availability: { host: 'openclaw', native: false, reason: 'no_registered_event_in_gateway_log', installedPluginVersion: version } };
+  events.sort((a, b) => a.atMs - b.atMs);
+
+  const boots = events.filter((e) => e.kind === 'boot_start').map((e) => e.atMs).sort((a, b) => a - b);
+  // Build segments [bootStart, nextBootStart). If no boot_start line precedes a
+  // registration, treat it as unsegmented and require a native_pid in-window.
+  const segments = [];
+  for (let i = 0; i < boots.length; i++) {
+    const startMs = boots[i];
+    const endMs = i + 1 < boots.length ? boots[i + 1] : Number.POSITIVE_INFINITY;
+    const segEvents = events.filter((e) => e.atMs >= startMs && e.atMs < endMs);
+    const regs = segEvents.filter((e) => e.kind === 'registered' && e.canonical);
+    const pids = segEvents.filter((e) => e.kind === 'native_pid');
+    segments.push({ startMs, endMs, regs, pids, segEvents });
   }
-  // Pair with the gateway startup trace confirming load/register succeeded.
-  let loadTraceOk = false;
-  for (const f of files) {
-    for (const ln of readTailLines(f, 8 * 1024 * 1024)) {
-      if (!ln.includes('plugins.gateway-load.plugin.principles-disciple')) continue;
-      if (!ln.includes('loadFailedCount=0.0') || !ln.includes('registerFailedCount=0.0')) continue;
-      try {
-        const row = JSON.parse(ln);
-        const atMs = Date.parse(row._meta?.date ?? '');
-        if (Number.isFinite(atMs) && Math.abs(atMs - latest.atMs) < 30_000) loadTraceOk = true;
-      } catch { /* ignore malformed line */ }
+
+  // Pick the most recent canonical registration whose segment has a matching
+  // native PID (nearest native_pid record within a bounded +/-180s window of
+  // registration inside the same boot segment), startup trace ok and a live PID.
+  for (let s = segments.length - 1; s >= 0; s--) {
+    const seg = segments[s];
+    for (let r = seg.regs.length - 1; r >= 0; r--) {
+      const reg = seg.regs[r];
+      const candidates = seg.pids
+        .filter((p) => Math.abs(p.atMs - reg.atMs) <= 180_000)
+        .sort((a, b) => Math.abs(a.atMs - reg.atMs) - Math.abs(b.atMs - reg.atMs));
+      if (!candidates.length) continue;
+      const chosenPid = candidates[0].pid;
+      if (!isPidAlive(chosenPid)) continue;
+      const traceOk = seg.segEvents.some((e) => e.kind === 'load_trace_ok' && Math.abs(e.atMs - reg.atMs) <= 60_000);
+      if (!traceOk) continue;
+      if (!entryStat || entryStat.mtimeMs > reg.atMs + 2000) continue;
+
+      const bootEpochSec = Math.floor(seg.startMs / 1000);
+      const instance = `oc-pid-${chosenPid}-${bootEpochSec}`;
+      const pair = buildNativePair({
+        host: 'openclaw', scopeRef, loadedAtMs: reg.atMs, instance, version, entryPath,
+        originRef: `oc_reg_${sha256(`${chosenPid}:${seg.startMs}:${reg.atMs}`).slice(0, 12)}`,
+        producer: 'openclaw_gateway_native_log',
+      });
+      if (!pair) continue;
+      return {
+        loadedByHost: [pair.loadedEntry],
+        nativeReceipts: [pair.receipt],
+        availability: {
+          host: 'openclaw',
+          native: true,
+          instance,
+          hostPid: chosenPid,
+          bootStartIso: isoOf(seg.startMs),
+          version,
+          loadedAt: pair.loadedEntry.loadedAt,
+          entrySha256: pair.provenance.entrySha256,
+          evidenceSource: 'openclaw_gateway_registered_with_native_runtime_pid',
+          components: {
+            plugin: { version, artifactPath: entryPath, sha256: pair.provenance.entrySha256, loadProven: true },
+            core: {
+              delivery: 'bundled_in_plugin_bundle',
+              artifactPath: entryPath,
+              sha256: pair.provenance.entrySha256,
+              // Core is embedded in bundle.js: binding version is the bundle version
+              // and exact bytes are bound by bundle sha256, not adapter-only version.
+              version,
+              loadProven: true,
+            },
+          },
+        },
+      };
     }
   }
-  if (!loadTraceOk || !entryStat || entryStat.mtimeMs > latest.atMs + 2000) {
-    return { loadedByHost: [], nativeReceipts: [], availability: { host: 'openclaw', native: false, reason: !loadTraceOk ? 'gateway_load_trace_not_confirmed' : 'entry_modified_after_load', loadedAt: isoOf(latest.atMs) } };
-  }
-  const instance = `oc-inst-${sha256(pluginReal ?? pluginDir).slice(0, 16)}`;
-  const pair = buildNativePair({
-    host: 'openclaw', scopeRef, loadedAtMs: latest.atMs, instance, version, entryPath,
-    originRef: `oc_reg_${sha256(String(latest.atMs)).slice(0, 12)}`,
-    producer: 'openclaw_gateway_native_log',
-  });
-  if (!pair) return { loadedByHost: [], nativeReceipts: [], availability: { host: 'openclaw', native: false, reason: 'entry_digest_unavailable' } };
-  return { loadedByHost: [pair.loadedEntry], nativeReceipts: [pair.receipt], availability: { host: 'openclaw', native: true, instance, version, loadedAt: pair.loadedEntry.loadedAt, entrySha256: pair.provenance.entrySha256, evidenceSource: 'openclaw_gateway_log_registered' } };
+
+  return {
+    loadedByHost: [],
+    nativeReceipts: [],
+    availability: {
+      host: 'openclaw',
+      native: false,
+      reason: 'no_live_gateway_boot_segment_with_pid_and_clean_registration',
+      installedPluginVersion: version,
+      segmentCount: segments.length,
+      entryMtimeIso: isoOf(entryStat?.mtimeMs),
+    },
+  };
 }
 
-// ── Codex ────────────────────────────────────────────────────────────────────
+// ── Codex (hook execution != artifact load proof -> downgraded inventory) ─────
 
 function collectCodex({ scopeRef, Database, stageWalSnapshot, homeDir }) {
+  void scopeRef;
   const codexHome = path.join(homeDir, '.codex');
   const logsDb = path.join(codexHome, 'logs_2.sqlite');
-  // Resolve PLUGIN_DATA via the plugin's own locator script (read-only function).
   const cacheRoot = path.join(codexHome, 'plugins', 'cache', 'principles', 'principles-disciple');
   let pluginRoot = null;
   try {
@@ -202,156 +303,135 @@ function collectCodex({ scopeRef, Database, stageWalSnapshot, homeDir }) {
   }
   const adapterDir = path.join(pluginData, 'runtime', 'node_modules', '@principles', 'codex-adapter');
   const entryPath = path.join(adapterDir, 'dist', 'pd-hook.js');
-  const version = readVersion(adapterDir);
+  const adapterVersion = readVersion(adapterDir);
   const entryStat = safeStatFile(entryPath);
+  const inventoryOnly = {
+    adapter: {
+      version: adapterVersion,
+      entryPath,
+      entrySha256: entryStat ? sha256(fs.readFileSync(entryPath)) : null,
+      entryMtimeIso: isoOf(entryStat?.mtimeMs),
+      loadProven: false,
+    },
+    core: resolveCoreInventory(entryPath),
+  };
+  const baseUnproven = {
+    host: 'codex',
+    native: false,
+    loadedByHost: [],
+    nativeReceipts: [],
+    inventoryOnly,
+    note: 'Hook completion + file mtime + current sha256 are NOT sufficient to prove which adapter/core artifact bytes were loaded into the process; adapter/core versions are inventory-only.',
+  };
   if (!entryStat || !fs.existsSync(logsDb)) {
-    return { loadedByHost: [], nativeReceipts: [], availability: { host: 'codex', native: false, reason: !entryStat ? 'adapter_entry_missing' : 'host_logs_db_absent' } };
-  }
-  let staged = null;
-  let completed = [];
-  try {
-    staged = stageWalSnapshot(logsDb, ['logs_2.sqlite']);
-    if (!staged.ok) {
-      return { loadedByHost: [], nativeReceipts: [], availability: { host: 'codex', native: false, reason: `host_logs_snapshot_${staged.reason}` } };
-    }
-    const db = new Database(staged.stagedDbPath, { readonly: true, fileMustExist: true });
-    try {
-      const rows = db.prepare(
-        "SELECT id, ts, process_uuid, feedback_log_body FROM logs WHERE target = 'codex_hook_timing' AND feedback_log_body LIKE '%plugin=\"principles-disciple\"%' ORDER BY id DESC LIMIT 600",
-      ).all();
-      for (const r of rows) {
-        const b = String(r.feedback_log_body ?? '');
-        if (!b.includes('status=Completed') || !b.includes('exit_code=0')) continue;
-        const ev = /\bevent="([^"]+)"/.exec(b)?.[1] ?? null;
-        const proc = String(r.process_uuid ?? '');
-        const pid = Number(/^pid:(\d+):/.exec(proc)?.[1] ?? 0);
-        completed.push({ logId: r.id, atMs: Number(r.ts) * 1000, ev, pid, proc });
-      }
-    } finally {
-      db.close();
-    }
-  } finally {
-    if (staged && staged.ok) staged.dispose();
-  }
-  const eligible = completed.filter((c) => c.atMs + 5000 >= entryStat.mtimeMs && isPidAlive(c.pid)).sort((a, b) => b.atMs - a.atMs);
-  if (!eligible.length) {
     return {
       loadedByHost: [],
       nativeReceipts: [],
-      availability: {
-        host: 'codex', native: false, reason: 'no_live_host_completed_hook_after_entry_mtime',
-        entryMtimeIso: isoOf(entryStat.mtimeMs), latestCompletedIso: completed.length ? isoOf(completed[0].atMs) : null,
-        latestCompletedPidAlive: completed.length ? isPidAlive(completed[0].pid) : false,
-      },
+      availability: { ...baseUnproven, reason: !entryStat ? 'adapter_entry_missing' : 'host_logs_db_absent' },
     };
   }
-  const chosen = eligible[0];
-  const instance = `cx-host-${sha256(String(chosen.pid) + ':' + (entryPath)).slice(0, 16)}`;
-  const pair = buildNativePair({
-    host: 'codex', scopeRef, loadedAtMs: chosen.atMs, instance, version, entryPath,
-    originRef: `cx_hook_log_${chosen.logId}`,
-    producer: 'codex_host_hook_timing_log',
-  });
-  if (!pair) return { loadedByHost: [], nativeReceipts: [], availability: { host: 'codex', native: false, reason: 'entry_digest_unavailable' } };
+  let staged = null;
+  const summary = { completedCount: 0, failedCount: 0, latestCompletedAt: null, latestCompletedPid: null, latestCompletedPidAlive: false };
+  try {
+    staged = stageWalSnapshot(logsDb, ['logs_2.sqlite']);
+    if (staged.ok) {
+      const db = new Database(staged.stagedDbPath, { readonly: true, fileMustExist: true });
+      try {
+        const rows = db.prepare(
+          "SELECT id, ts, process_uuid, feedback_log_body FROM logs WHERE target = 'codex_hook_timing' AND feedback_log_body LIKE '%plugin=\"principles-disciple\"%' ORDER BY id DESC LIMIT 600",
+        ).all();
+        for (const r of rows) {
+          const b = String(r.feedback_log_body ?? '');
+          const atMs = Number(r.ts) * 1000;
+          if (b.includes('status=Failed')) summary.failedCount++;
+          else if (b.includes('status=Completed') && b.includes('exit_code=0')) {
+            summary.completedCount++;
+            if (summary.latestCompletedAt === null || atMs > Date.parse(summary.latestCompletedAt)) {
+              const proc = String(r.process_uuid ?? '');
+              const pid = Number(/^pid:(\d+):/.exec(proc)?.[1] ?? 0);
+              summary.latestCompletedAt = isoOf(atMs);
+              summary.latestCompletedPid = pid || null;
+              summary.latestCompletedPidAlive = isPidAlive(pid);
+            }
+          }
+        }
+      } finally {
+        db.close();
+      }
+    }
+  } catch { /* summary is best-effort triage context only */ } finally {
+    if (staged && staged.ok) staged.dispose();
+  }
   return {
-    loadedByHost: [pair.loadedEntry],
-    nativeReceipts: [pair.receipt],
-    availability: { host: 'codex', native: true, instance, version, loadedAt: pair.loadedEntry.loadedAt, entrySha256: pair.provenance.entrySha256, hostPid: chosen.pid, hookEvent: chosen.ev, evidenceSource: 'codex_logs_2_hook_timing_completed' },
+    loadedByHost: [],
+    nativeReceipts: [],
+    availability: {
+      ...baseUnproven,
+      reason: 'hook_timing_and_mtime_do_not_prove_artifact_identity',
+      observedHookExecutions: summary,
+    },
   };
 }
 
-// ── WorkBuddy ────────────────────────────────────────────────────────────────
+// ── WorkBuddy (hook exit != artifact load proof -> downgraded inventory) ──────
 
 function collectWorkBuddy({ scopeRef, homeDir }) {
-  // wrapper.cjs resolves entry: PD_WORKBUDDY_ADAPTER_ENTRY (unverifiable per-call env)
-  // or the canonical runtime adapter dir. Only the canonical path is trusted here.
+  void scopeRef;
   const adapterDir = path.join(homeDir, '.pd', 'runtime', 'workbuddy-adapter');
   const entryPath = path.join(adapterDir, 'dist', 'pd-hook.js');
-  const version = readVersion(adapterDir);
+  const adapterVersion = readVersion(adapterDir);
   const entryStat = safeStatFile(entryPath);
+  const inventoryOnly = {
+    adapter: {
+      version: adapterVersion,
+      entryPath,
+      entrySha256: entryStat ? sha256(fs.readFileSync(entryPath)) : null,
+      entryMtimeIso: isoOf(entryStat?.mtimeMs),
+      loadProven: false,
+    },
+    core: resolveCoreInventory(entryPath),
+  };
+  const baseUnproven = {
+    host: 'workbuddy',
+    native: false,
+    loadedByHost: [],
+    nativeReceipts: [],
+    inventoryOnly,
+    note: 'Hook exit 0 + file mtime + current sha256 are NOT sufficient to prove which adapter/core artifact bytes were loaded into the process (wrapper env overrides and module caching are not ruled out); adapter/core versions are inventory-only.',
+  };
   if (!entryStat) {
-    return { loadedByHost: [], nativeReceipts: [], availability: { host: 'workbuddy', native: false, reason: 'canonical_adapter_entry_missing' } };
+    return { loadedByHost: [], nativeReceipts: [], availability: { ...baseUnproven, reason: 'canonical_adapter_entry_missing' } };
   }
   const logRoot = path.join(homeDir, '.workbuddy', 'logs');
-  const files = [];
+  let summary = { observedWrapperSpawns: 0, observedCleanExits: 0 };
   try {
     const days = fs.readdirSync(logRoot).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().slice(-2);
+    let spawns = 0;
+    let exits = 0;
     for (const d of days) {
-      for (const f of fs.readdirSync(path.join(logRoot, d))) {
-        if (f.endsWith('.log') && !f.endsWith('.old.log')) {
-          const p = path.join(logRoot, d, f);
-          if (safeStatFile(p)) files.push(p);
+      for (const f of fs.readdirSync(path.join(logRoot, d)).filter((n) => n.endsWith('.log') && !n.endsWith('.old.log')).slice(0, 6)) {
+        for (const ln of readTailLines(path.join(logRoot, d, f), 4 * 1024 * 1024)) {
+          if (!ln.includes('HookExecutor')) continue;
+          if (ln.includes('cmd=node "') && ln.includes('wrapper.cjs"')) spawns++;
+          else if (/exit pid=\d+\s+code=0\s/.test(ln)) exits++;
         }
       }
     }
-  } catch {
-    return { loadedByHost: [], nativeReceipts: [], availability: { host: 'workbuddy', native: false, reason: 'host_log_dir_unreadable' } };
-  }
-  // Parse HookExecutor records (host process pid + spawned child pid + code=0 timedOut=false).
-  const completions = new Map(); // childPid -> {atMs, hostPid}
-  const spawns = new Map(); // childPid -> {atMs, hostPid, wrapperPath}
-  const wbLineRe = /^\[(\d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}:\d{2}\.\d{3})\]\s+\[[^\]]+\]\s+\[pid=(\d+)\].*\[HookExecutor\]\s+(.*)$/;
-  for (const f of files.slice(0, 12)) {
-    for (const ln of readTailLines(f, 4 * 1024 * 1024)) {
-      if (!ln.includes('HookExecutor')) continue;
-      // Only attribute exit records to child PIDs that were spawned for the PD
-      // wrapper in the same log pass (host truncates `cmd=` in exit lines).
-      const m = wbLineRe.exec(ln);
-      if (!m) continue;
-      const tm = /^(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{2}):(\d{2}):(\d{2})\.(\d{3})$/.exec(m[1]);
-      if (!tm) continue;
-      const atMs = new Date(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]), Number(tm[4]), Number(tm[5]), Number(tm[6]), Number(tm[7])).getTime();
-      if (!Number.isFinite(atMs)) continue;
-      const hostPid = Number(m[2]);
-      const body = m[3];
-      const sp = /^spawn pid=(\d+)\s+.*cmd=.*wrapper\.cjs"\s+(\w+)/.exec(body);
-      if (sp) {
-        const wm = /cmd=node "([^"]*wrapper\.cjs)"/.exec(body);
-        spawns.set(Number(sp[1]), { atMs, hostPid, wrapperPath: wm ? wm[1] : null });
-        continue;
-      }
-      const ex = /^abnormal exit pid=(\d+)\s+code=(\S+)\s+elapsed=(\d+)ms\s+timedOut=(\w+)/.exec(body) || /^exit pid=(\d+)\s+code=(\S+).*?timedOut=(\w+)/.exec(body);
-      if (ex && ex[2] === '0' && (ex[4] ?? ex[3]) === 'false') {
-        const child = Number(ex[1]);
-        if (spawns.has(child)) {
-          completions.set(child, { atMs, hostPid, spawnAtMs: spawns.get(child).atMs });
-        }
-      }
-    }
-  }
-  // Only hook completions whose host process is STILL ALIVE prove a live host session's load.
-  // The canonical wrapper has no PD_WORKBUDDY_ADAPTER_ENTRY override recorded in the log;
-  // verify the wrapper's resolved default matches our canonical entry by reading wrapper.cjs.
-  const eligible = [...completions.values()]
-    .filter((c) => c.atMs + 5000 >= entryStat.mtimeMs && isPidAlive(c.hostPid))
-    .sort((a, b) => b.atMs - a.atMs);
-  if (!eligible.length) {
-    return {
-      loadedByHost: [],
-      nativeReceipts: [],
-      availability: { host: 'workbuddy', native: false, reason: 'no_live_host_hook_exit0_after_entry_mtime', entryMtimeIso: isoOf(entryStat.mtimeMs) },
-    };
-  }
-  const chosen = eligible[0];
-  const instance = `wb-host-${sha256('pid:' + chosen.hostPid).slice(0, 16)}`;
-  const pair = buildNativePair({
-    host: 'workbuddy', scopeRef, loadedAtMs: chosen.atMs, instance, version, entryPath,
-    originRef: `wb_hook_exit_${sha256(String(chosen.atMs)).slice(0, 12)}`,
-    producer: 'workbuddy_host_hook_executor_log',
-  });
-  if (!pair) return { loadedByHost: [], nativeReceipts: [], availability: { host: 'workbuddy', native: false, reason: 'entry_digest_unavailable' } };
+    summary = { observedWrapperSpawns: spawns, observedCleanExits: exits };
+  } catch { /* keep default summary */ }
   return {
-    loadedByHost: [pair.loadedEntry],
-    nativeReceipts: [pair.receipt],
-    availability: { host: 'workbuddy', native: true, instance, version, loadedAt: pair.loadedEntry.loadedAt, entrySha256: pair.provenance.entrySha256, hostPid: chosen.hostPid, evidenceSource: 'workbuddy_host_log_hookexecutor_exit0' },
+    loadedByHost: [],
+    nativeReceipts: [],
+    availability: { ...baseUnproven, reason: 'hook_exit_and_mtime_do_not_prove_artifact_identity', observedHookExecutions: summary },
   };
 }
 
 export function collectNativeLoadEvidence({ host, scopeRef, Database, stageWalSnapshot, homeDir }) {
   try {
-    if (host === 'openclaw') return collectOpenClaw({ scopeRef, homeDir: homeDir ?? os.homedir() });
-    if (host === 'codex') return collectCodex({ scopeRef, Database, stageWalSnapshot, homeDir: homeDir ?? os.homedir() });
-    return collectWorkBuddy({ scopeRef, homeDir: homeDir ?? os.homedir() });
+    const h = homeDir ?? os.homedir();
+    if (host === 'openclaw') return collectOpenClaw({ scopeRef, homeDir: h });
+    if (host === 'codex') return collectCodex({ scopeRef, Database, stageWalSnapshot, homeDir: h });
+    return collectWorkBuddy({ scopeRef, homeDir: h });
   } catch {
     return { loadedByHost: [], nativeReceipts: [], availability: { host, native: false, reason: 'load_evidence_reader_failed' } };
   }
@@ -359,8 +439,8 @@ export function collectNativeLoadEvidence({ host, scopeRef, Database, stageWalSn
 
 // Window-bounded native hook timing statistics from Codex logs_2.sqlite (read-only
 // staged snapshot copy; caller supplies Database + stageWalSnapshot).
-export function collectCodexWindowHookStats({ Database, stageWalSnapshot, fromMs, toMs, homeDir = os.homedir() }) {
-  const logsDb = path.join(homeDir, '.codex', 'logs_2.sqlite');
+export function collectCodexWindowHookStats({ Database, stageWalSnapshot, fromMs, toMs, homeDir }) {
+  const logsDb = path.join(homeDir ?? os.homedir(), '.codex', 'logs_2.sqlite');
   if (!fs.existsSync(logsDb)) return null;
   let staged = null;
   try {
