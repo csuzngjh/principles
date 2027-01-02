@@ -1140,7 +1140,18 @@ function analyzeObs03(ctx) {
     }
     const groupKey = JSON.stringify([r.version, r.rule, r.activation, r.evalPoint, r.mode]);
     if (!groups.has(groupKey)) groups.set(groupKey, []);
-    groups.get(groupKey).push({ decisionId: r.decisionId, row: r, unknown, facts });
+    // A known expression proves the rule ran, not that it made the right decision.
+    // Compare to independent expected truth when present; a "correct" label
+    // cannot excuse a mismatch, and explicit error labels are never erased.
+    let accuracy = 'unknown';
+    if (!unknown) {
+      if (r.expected !== undefined && r.exprResult !== r.expected) {
+        accuracy = r.exprResult === 'true' ? 'wrong_allow' : 'wrong_deny';
+      } else {
+        accuracy = r.classification ?? (r.expected === undefined ? 'unknown' : 'correct');
+      }
+    }
+    groups.get(groupKey).push({ decisionId: r.decisionId, row: r, unknown, facts, accuracy });
   }
 
   metrics.liveDecisions = liveDecisions;
@@ -1152,9 +1163,9 @@ function analyzeObs03(ctx) {
   for (const g of groups.values()) {
     for (const d of g) {
       if (d.row.tracePresent === false) traceMissing++;
-      if (!d.unknown && d.row.classification === 'wrong_allow') wrongAllow++;
-      if (!d.unknown && d.row.classification === 'wrong_deny') wrongDeny++;
-      if (!d.unknown && (d.row.classification === undefined || d.row.classification === 'correct')) knownCorrect++;
+      if (d.accuracy === 'wrong_allow') wrongAllow++;
+      if (d.accuracy === 'wrong_deny') wrongDeny++;
+      if (d.accuracy === 'correct') knownCorrect++;
     }
   }
   metrics.traceMissing = traceMissing;
@@ -1255,20 +1266,11 @@ function analyzeObs03(ctx) {
       mode,
     });
     for (const d of decisions) {
-      const disposition = d.unknown
-        ? 'unknown_judgment'
-        : d.row.classification === 'wrong_allow'
-          ? 'wrong_allow'
-          : d.row.classification === 'wrong_deny'
-            ? 'wrong_deny'
-            : 'known_classified';
-      const outcomeClass = d.unknown
-        ? 'unknown'
-        : d.row.classification === 'wrong_allow' || d.row.classification === 'wrong_deny'
-          ? 'unexplained_missing'
-          : 'fulfilled';
-      const correctControl =
-        !d.unknown && (d.row.classification === undefined || d.row.classification === 'correct');
+      const correctControl = d.accuracy === 'correct';
+      const disposition = d.unknown ? 'unknown_judgment' : correctControl ? 'known_classified'
+        : d.accuracy === 'unknown' ? 'accuracy_unverified' : d.accuracy;
+      const outcomeClass = correctControl ? 'fulfilled'
+        : d.accuracy === 'unknown' ? 'unknown' : 'unexplained_missing';
       samples.push({
         ref,
         checkId: 'OBS-03',
@@ -1282,7 +1284,7 @@ function analyzeObs03(ctx) {
         at: d.row.at,
         disposition,
         outcomeClass,
-        success: !d.unknown && (d.row.classification === undefined || d.row.classification === 'correct'),
+        success: correctControl,
         control: correctControl,
         evidenceRefs: [ref],
         ...(independent
@@ -4009,8 +4011,8 @@ export function compare(before, after, plan, context = {}) {
     }
   };
   const assessment = assess();
-  // Evaluate required guardrails (only those listed in plan; plan may name none -> default safe set)
-  const guardrailNames = plan.guardrails.length ? plan.guardrails : CHECK_GUARDRAILS[plan.checkId];
+  // A plan can name guardrails for emphasis, never waive a check's mandatory floor.
+  const guardrailNames = CHECK_GUARDRAILS[plan.checkId];
   let failed = false;
   let missingEvidence = [];
   for (const name of guardrailNames) {

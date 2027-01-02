@@ -367,7 +367,7 @@ function wrapResult(result, { window, sourceKind = 'fixture', loaded } = {}) {
     limits: {},
   };
 }
-function decisions({ n, unknown, version, tag, expected, wrongAllow = 0, base = W.from }) {
+function decisions({ n, unknown, version, tag, wrongAllow = 0, base = W.from }) {
   const rows = [];
   for (let i = 0; i < n; i++) {
     const extra = {};
@@ -378,7 +378,8 @@ function decisions({ n, unknown, version, tag, expected, wrongAllow = 0, base = 
           ? [{ id: 'expr.syntax', reason: 'format_unrecognized' }]
           : [{ id: 'action.command', reason: 'dynamic_unresolved' }];
     }
-    if (i >= unknown && i < unknown + wrongAllow) extra.classification = 'wrong_allow';
+    // Fixture oracle, independent of the recorded expression. Wrong-allow cases should have denied.
+    extra.expected = i >= unknown && i < unknown + wrongAllow ? 'false' : 'true';
     rows.push({
       decisionId: `${tag}-d${i}`,
       at: base,
@@ -454,8 +455,37 @@ describe('M3 · OBS-03 unknown-rate recovery and guardrails', () => {
       analyze03(decisions({ n: 263, unknown: 10, version: 'v2', tag: 'a', base: W2.from, wrongAllow: 1 }), W2, 263),
       { window: W2 },
     );
-    const cmpWrong = compare(before, wrong, plan(before));
-    expect(cmpWrong.verdict).toBe('regressed');
+    // Even a legal, explicitly narrowed plan cannot turn off a check's required guardrails.
+    for (const guardrails of [plan(before).guardrails, ['coverage_not_lower']]) {
+      const cmpWrong = compare(before, wrong, plan(before, { guardrails }));
+      expect(cmpWrong.verdict).toBe('regressed');
+      expect(cmpWrong.guardrails).toContainEqual(expect.objectContaining({
+        name: 'wrong_allow_not_increase', status: 'fail', actual: { before: 0, after: 1 },
+      }));
+    }
+  });
+  it('derives both error directions from the independent oracle, even with a conflicting correctness label', () => {
+    const rows = decisions({ n: 4, unknown: 0, version: 'v2', tag: 'dir' });
+    Object.assign(rows[0], { expected: 'false', classification: 'correct' });
+    Object.assign(rows[1], { exprResult: 'false', expected: 'true', classification: 'correct' });
+    delete rows[2].expected;
+    rows[2].classification = 'correct';
+    delete rows[3].expected;
+    rows[3].classification = 'wrong_deny';
+    const result = analyze03(rows, W, 4);
+    expect(result.check.metrics).toMatchObject({ wrongAllow: 1, wrongDeny: 2, knownCorrect: 1 });
+    expect(result.samples.filter((s) => s.control && s.success)).toHaveLength(1);
+  });
+  it('keeps unlabelled known decisions in coverage without treating them as proof of accuracy', () => {
+    const before = wrapResult(analyze03(decisions({ n: 263, unknown: 44, version: 'v1', tag: 'b' }), W), { window: W });
+    const rows = decisions({ n: 263, unknown: 10, version: 'v2', tag: 'a', base: W2.from });
+    for (const row of rows) delete row.expected;
+    const a = analyze03(rows, W2);
+    expect(a.check).toMatchObject({ evaluated: 253, unknown: 10, metrics: { knownCorrect: 0, liveDecisions: 263 } });
+    expect(a.samples.filter((s) => s.control || s.success)).toHaveLength(0);
+    const cmp = compare(before, wrapResult(a, { window: W2 }), plan(before));
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('known_classification_control');
   });
 });
 
