@@ -5,7 +5,6 @@
 '@principles/workbuddy-adapter': patch
 'principles-disciple': patch
 'create-principles-disciple': patch
-'@principles/pd-console': patch
 '@principles/pd-cli': patch
 ---
 

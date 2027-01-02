@@ -352,7 +352,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1953,
+      "count": 1954,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1936,6 +1936,7 @@
         "computeVersionDiff",
         "consumeSourceFaultBackoffSkip",
         "convergePath",
+        "correctionCueDetectionFacts",
         "createAdapterConfigFromProfile",
         "createBridgeTelemetryEventEmitter",
         "createDiagnosticianRunnerBundle",
