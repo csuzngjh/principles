@@ -25,7 +25,7 @@ describe('Observer preserves hand-authored Owner keyword weight (§5.4)', () => 
     const original = structuredClone(learner.find('owner cue'));
     const audit: string[] = [];
     const service = new KeywordOptimizationService(stateDir, workspaceDir, { audit: detail => audit.push(detail) });
-    service.applyResult({
+    const proposal = {
       updated: true,
       updates: {
         ' OWNER CUE ': { action: 'update', weight: 0.1, reasoning: 'observer proposes a lower weight' },
@@ -34,7 +34,22 @@ describe('Observer preserves hand-authored Owner keyword weight (§5.4)', () => 
         'new cue': { action: 'add', weight: 0.5, reasoning: 'new fragment' },
       },
       summary: 'mixed model result',
-    });
+    } as const;
+    const sources = ['please consider the new cue in this answer'];
+    const heldout = [
+      { excerpt: 'the new cue remains unaddressed', positive: true },
+      { excerpt: 'the new cue concerns another response', positive: true },
+      { excerpt: 'today is sunny', positive: false },
+      { excerpt: 'schedule a meeting tomorrow', positive: false },
+    ];
+    expect(service.applyResult(proposal)).toEqual({ applied: 0, rejected: 4, failed: 0 });
+    expect(service.applyResult(proposal, sources)).toEqual({ applied: 0, rejected: 4, failed: 0 });
+    expect(learner.find('new cue')).toBeUndefined();
+    expect(service.applyResult(proposal, sources, heldout)).toEqual({ applied: 1, rejected: 3, failed: 0 });
+    const afterAdd = fs.readFileSync(path.join(stateDir,'correction_keywords.json'),'utf8');
+    expect(service.applyResult(proposal, sources, heldout)).toMatchObject({ applied: 0, failed: 0 });
+    expect(fs.readFileSync(path.join(stateDir,'correction_keywords.json'),'utf8')).toBe(afterAdd);
+    expect(audit.filter(entry=>entry.startsWith('ADD applied'))).toHaveLength(1);
     expect(learner.find('owner cue')).toEqual(original);
     expect(learner.find('learned cue')?.weight).toBe(0.5);
     expect(learner.find('seed cue')?.weight).toBe(0.8);
@@ -63,6 +78,7 @@ describe('Observer preserves hand-authored Owner keyword weight (§5.4)', () => 
     _resetCorrectionCueLearnerInstance();
     const reopened = CorrectionCueLearner.get(stateDir);
     expect(reopened.find('owner cue')).toEqual(explicit);
+    expect(reopened.find('new cue')).toMatchObject({weight:0.5,source:'llm'});
 
     // An explicit lexicon edit is still available; no model auto-retirement.
     expect(reopened.find('learned cue')?.weight).toBe(0.5);

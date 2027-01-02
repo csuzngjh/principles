@@ -55,6 +55,15 @@ import { runHookExecutable } from '../helpers/pd-hook-runner.js';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
 import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
+// This fixture supplies deterministic diagnosis outputs, and Stage 2 may now
+// legitimately sample an otherwise ordinary user turn. Its generated transcript
+// contains no user correction; stub that independent model boundary, too, so
+// A2 never accidentally reaches a provider or degrades on an unrelated outage.
+const ordinaryStage2Classifier = async () => ({
+  is_feedback: false, type: 'none' as const, confidence: 0.99,
+  reason: 'Synthetic routine transcript; no user correction.',
+});
+
 const MCP_DIST_ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'pd-mcp-server', 'dist', 'index.js');
 
 // ── the rollout: 12 turns with distinct fixed ids and unique markers ────────
@@ -455,16 +464,22 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
 
       // A cycle while the body is still missing: catch-up has no delta, the
       // reconcile keeps waiting, nothing is diagnosed.
-      const preCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
-      expect(preCycle.mode).toBe('ready');
+      const preCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
+      expect(preCycle.mode, JSON.stringify({ reason: preCycle.reason, stage2: preCycle.report?.stage2 })).toBe('ready');
       expect(preCycle.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, stillWaiting: 1 });
       expect(preCycle.report?.diagnostician).toBeNull();
+      expect(preCycle.report?.stage2).toMatchObject({ classifier: 'used', admitted: 0, inboxCandidates: 0, degradations: [] });
+      expect(preCycle.report?.stage2?.resolvedNone).toBeGreaterThan(0);
+      const trajectory = new Database(path.join(ws.root, '.state', 'trajectory.db'), { readonly: true });
+      try {
+        expect(trajectory.prepare("SELECT COUNT(*) AS count FROM governance_signal_admissions WHERE decision='admitted'").get()).toEqual({ count: 0 });
+      } finally { trajectory.close(); }
 
       // ── Phase C: the transcript GREW — turns 10–12 arrive late ───────────
       fs.appendFileSync(ws.transcriptPath, `${rolloutLines(12).slice(rolloutLineCount(9)).map((l) => JSON.stringify(l)).join('\n')}\n`);
 
       const model = deterministicModelBoundary(ws.root);
-      const cycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+      const cycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
       expect(cycle.mode, `${cycle.reason ?? ''} :: ${JSON.stringify(cycle.report?.diagnostician ?? {})}`).toBe('ready');
       expect(cycle.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 1, backfilled: 1, blocked: 0 });
       expect(cycle.report?.diagnostician).toMatchObject({ taskId, status: 'succeeded' });
@@ -504,7 +519,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       // ── A repeated cycle is a no-op: no second diagnosis, no duplicate ──
       const runsBefore = runCount(ws.root, taskId);
       const again = deterministicModelBoundary(ws.root);
-      const secondCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+      const secondCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
       expect(secondCycle.report?.targetEvidenceReconcile).toMatchObject({ checked: 0, flipped: 0 });
       expect(secondCycle.report?.diagnostician).toBeNull();
       expect(again.rootCausePrompts).toEqual([]);
@@ -559,7 +574,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       writeCodexConsent(ws.root, 'revoked');
       fs.appendFileSync(ws.transcriptPath, `${rolloutLines(12).slice(rolloutLineCount(9)).map((l) => JSON.stringify(l)).join('\n')}\n`);
       const model = deterministicModelBoundary(ws.root);
-      const cycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+      const cycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
       expect(cycle.report?.targetEvidenceReconcile).toMatchObject({ blocked: 1, flipped: 0, backfilled: 0 });
       expect(cycle.report?.diagnostician).toBeNull();
       expect(model.rootCausePrompts).toEqual([]);
@@ -657,7 +672,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       let sawLagDegraded = false;
       let lastCycle: Awaited<ReturnType<typeof runCodexWorkspaceWorkerCycle>> | undefined;
       for (let attempt = 0; attempt < 5 && !diagnosed; attempt += 1) {
-        lastCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+        lastCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
         const reconcile = lastCycle.report?.targetEvidenceReconcile;
         if (reconcile !== null && reconcile !== undefined && reconcile.backfilled > 0) sawBackfill = true;
         if ((lastCycle.reason ?? '').includes(`catch_up:${ROOT_SESSION}`)) sawLagDegraded = true;
@@ -709,7 +724,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       fs.writeFileSync(ws.transcriptPath, heldContent + tailRemainder + '\n');
       const runsBefore = runCount(ws.root, taskId);
       const secondModel = deterministicModelBoundary(ws.root);
-      const secondCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+      const secondCycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
       expect(secondCycle.report?.targetEvidenceReconcile).toMatchObject({ checked: 0, flipped: 0 });
       expect(secondCycle.report?.diagnostician).toBeNull();
       expect(secondModel.rootCausePrompts).toEqual([]);
@@ -776,7 +791,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
       ].join('\n') + '\n');
 
       const model = deterministicModelBoundary(ws.root);
-      const cycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+      const cycle = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome }, stage2Classifier: ordinaryStage2Classifier });
       // Observable, never a silent skip: catch-up reports the rollout as still
       // lagging (rc-9).
       expect(cycle.report?.catchUp).toMatchObject({ remainingLagRollouts: expect.arrayContaining([ROOT_SESSION]) });

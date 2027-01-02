@@ -27,6 +27,44 @@ const SIGNAL_HEALTH_FILE = 'signal-health.json';
 const CORRECTION_OBSERVER_HOSTS = ['openclaw', 'codex', 'workbuddy'] as const;
 export type CorrectionObserverHostKind = typeof CORRECTION_OBSERVER_HOSTS[number];
 type ObserverInputDigests = Partial<Record<CorrectionObserverHostKind, string>>;
+const OBSERVER_FAILURE_CODES = ['configuration_error','trajectory_read_failed','keyword_store_failed','model_dispatch_failed','model_timeout'] as const;
+export type ObserverFailureCode = typeof OBSERVER_FAILURE_CODES[number];
+type ObserverFailureCodes = Partial<Record<CorrectionObserverHostKind,ObserverFailureCode>>;
+const OBSERVER_RETRY_MAX_ATTEMPTS = 5;
+export interface ObserverRetryReceipt { readonly failedAt: string; readonly attempts: number }
+type ObserverRetryReceipts = Partial<Record<CorrectionObserverHostKind,ObserverRetryReceipt>>;
+function parseObserverRetryReceipts(value:unknown):ObserverRetryReceipts | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const row = value as Record<string,unknown>;
+  const result:ObserverRetryReceipts = {};
+  for (const host of CORRECTION_OBSERVER_HOSTS) {
+    const item = row[host];
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const {failedAt,attempts} = item as Record<string,unknown>;
+    if (typeof failedAt === 'string' && Number.isFinite(Date.parse(failedAt))
+        && typeof attempts === 'number' && Number.isSafeInteger(attempts)
+        && attempts >= 1 && attempts <= OBSERVER_RETRY_MAX_ATTEMPTS) result[host] = {failedAt,attempts};
+  }
+  return Object.keys(result).length === 0 ? undefined : result;
+}
+/** Bounded 2, 4, 8, 16, 30-minute exponential backoff. */
+export function correctionObserverRetryDelayMs(attempts:number):number {
+  return Math.min(30,2 ** Math.max(1,Math.min(OBSERVER_RETRY_MAX_ATTEMPTS,attempts))) * 60_000;
+}
+export function nextCorrectionObserverRetryReceipt(previous:ObserverRetryReceipt | undefined, now:Date):ObserverRetryReceipt {
+  return {failedAt:now.toISOString(),attempts:Math.min(OBSERVER_RETRY_MAX_ATTEMPTS,(previous?.attempts ?? 0)+1)};
+}
+
+function parseObserverFailureCodes(value:unknown):ObserverFailureCodes | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const row = value as Record<string,unknown>;
+  const result:ObserverFailureCodes = {};
+  for (const host of CORRECTION_OBSERVER_HOSTS) {
+    const candidate = row[host];
+    if (typeof candidate === 'string' && (OBSERVER_FAILURE_CODES as readonly string[]).includes(candidate)) result[host] = candidate as ObserverFailureCode;
+  }
+  return Object.keys(result).length === 0 ? undefined : result;
+}
 
 function parseObserverInputDigests(value: unknown): ObserverInputDigests | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
@@ -73,6 +111,10 @@ export interface SignalHealthState {
   observerLastSuccessAt: string | null;
   /** One digest per host of its last successfully processed, bounded input. No transcript text. */
   observerInputDigests?: ObserverInputDigests;
+  /** Host-scoped latest failure category, never model output or an exception string. */
+  observerLastFailureCodes?: ObserverFailureCodes;
+  /** Per-host failed dispatch/write retry receipt, independent of other hosts. */
+  observerRetryReceipts?: ObserverRetryReceipts;
   /** observer 周期连续失败次数（成功即归零） */
   observerConsecutiveFailures: number;
   /** 归零基准日（YYYY-MM-DD） */
@@ -150,6 +192,8 @@ function parseSignalHealthState(value: unknown): SignalHealthState | null {
   if (Object.hasOwn(obj, 'stage2BatchSkipped') && typeof obj.stage2BatchSkipped !== 'number') return null;
   if (Object.hasOwn(obj, 'stage2DiscoverySkipped') && typeof obj.stage2DiscoverySkipped !== 'number') return null;
   const digests = parseObserverInputDigests(obj.observerInputDigests);
+  const failures = parseObserverFailureCodes(obj.observerLastFailureCodes);
+  const retries = parseObserverRetryReceipts(obj.observerRetryReceipts);
   return {
     stage1Strong,
     stage2Confirmed,
@@ -162,6 +206,8 @@ function parseSignalHealthState(value: unknown): SignalHealthState | null {
     lastStage2SuccessAt: optionalStr('lastStage2SuccessAt'),
     observerLastSuccessAt: optionalStr('observerLastSuccessAt'),
     ...(digests === undefined ? {} : { observerInputDigests: digests }),
+    ...(failures === undefined ? {} : {observerLastFailureCodes:failures}),
+    ...(retries === undefined ? {} : {observerRetryReceipts:retries}),
     observerConsecutiveFailures,
     day,
     updatedAt,

@@ -26,6 +26,9 @@
  * can load it directly (Node type stripping) for cross-process tests.
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { isCorrectionDiscoverySample } from './correction-discovery-sampling.js';
+import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -119,6 +122,8 @@ const FEEDBACK_CREATE_STATEMENTS = [
     classifier_verdict TEXT,
     classifier_evidence_ref TEXT,
     classifier_sources_json TEXT NOT NULL DEFAULT '{}',
+    sample_consent_generation TEXT,
+    observer_consumed_at TEXT,
     outcome TEXT NOT NULL,
     exclusion_reason TEXT,
     created_at TEXT NOT NULL,
@@ -130,9 +135,22 @@ const FEEDBACK_CREATE_STATEMENTS = [
      ON governance_cue_feedback(host_kind)`,
 ];
 
+/** A stored value is treated as a record only after this check (rc-1). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+
 function ensureCueFeedbackSchema(db: Database.Database): void {
   db.transaction(() => {
     for (const statement of FEEDBACK_CREATE_STATEMENTS) db.exec(statement);
+    const columns = db.prepare('PRAGMA table_info(governance_cue_feedback)').all();
+    if (!columns.some(column => isRecord(column) && column.name === 'sample_consent_generation')) {
+      db.exec('ALTER TABLE governance_cue_feedback ADD COLUMN sample_consent_generation TEXT');
+    }
+    if (!columns.some(column => isRecord(column) && column.name === 'observer_consumed_at')) {
+      db.exec('ALTER TABLE governance_cue_feedback ADD COLUMN observer_consumed_at TEXT');
+    }
     // Earlier revisions of this (unreleased) table had a conflict_json column;
     // SQLite keeps unknown columns harmlessly, nothing reads it any more.
   })();
@@ -182,10 +200,6 @@ function nullableText(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/** A stored value is treated as a record only after this check (rc-1). */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function contributionKey(domain: string, targetId: string, detectionKey: string | null): string {
   return JSON.stringify([domain, targetId, detectionKey]);
@@ -384,6 +398,12 @@ function writeContribution(db: Database.Database, args: WriteContributionArgs): 
       classifier_verdict = excluded.classifier_verdict,
       classifier_evidence_ref = excluded.classifier_evidence_ref,
       classifier_sources_json = excluded.classifier_sources_json,
+      observer_consumed_at = CASE WHEN governance_cue_feedback.outcome IS excluded.outcome
+        AND governance_cue_feedback.owner_verdict IS excluded.owner_verdict
+        AND governance_cue_feedback.owner_evidence_ref IS excluded.owner_evidence_ref
+        AND governance_cue_feedback.classifier_verdict IS excluded.classifier_verdict
+        AND governance_cue_feedback.classifier_evidence_ref IS excluded.classifier_evidence_ref
+        THEN governance_cue_feedback.observer_consumed_at ELSE NULL END,
       outcome = excluded.outcome,
       exclusion_reason = excluded.exclusion_reason,
       updated_at = excluded.updated_at`)
@@ -406,6 +426,71 @@ function writeResolved(db: Database.Database, args: { key: string; row: Contribu
 }
 
 const EMPTY_STATE: ContributionState = { ownerVerdict: null, ownerRef: null, classifierSources: {} };
+
+/** Capture only sampled, original zero-hit facts in the caller's observation
+ * transaction. Authorization, sampling and ownership are the caller's job.
+ * Never create a semantic verdict or reconstruct historic detection. */
+export function recordSampledCorrectionMissCandidate(db: Database.Database, input: {
+  hostKind: 'codex' | 'workbuddy'; detectionKey: string; storeRevision: number; nowIso: string; consentGeneration: string;
+}): void {
+  const problem = detectionFactsProblem({ ...input, recalled: false, attribution: [] });
+  if (problem !== null || !isBoundedIdentity(input.consentGeneration)) throw new Error(problem ?? 'cue_feedback_sample_generation_invalid');
+  ensureCueFeedbackSchema(db);
+  const key = contributionKey(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, input.detectionKey);
+  if (db.prepare('SELECT 1 FROM governance_cue_feedback WHERE contribution_key = ?').get(key)) return;
+  writeContribution(db, {
+    key, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID,
+    detectionKey: input.detectionKey, hostKind: input.hostKind, recalled: 0,
+    storeRevision: input.storeRevision, attributionJson: '[]', state: EMPTY_STATE,
+    outcome: 'unknown', reason: 'no_valid_verdict', nowIso: input.nowIso, createdAt: input.nowIso,
+  });
+  db.prepare('UPDATE governance_cue_feedback SET sample_consent_generation = ? WHERE contribution_key = ?').run(input.consentGeneration,key);
+}
+
+/** Confirm only actual, bounded MISS contributions passed to the observer.
+ * The caller holds the original consent generation fence. */
+export function consumeObservedCorrectionMisses<T extends {failed:number}>(input: {
+  workspaceDir:string; hostKind:SourceMaterialHostKind; generation:string;
+  samples:readonly {evidenceKey:string;feedbackVersion:string;excerpt:string}[]; nowIso:string;
+  apply: () => T | null;
+}): {status:'applied';result:T} | {status:'stale'} | {status:'failed'} {
+  if (input.samples.length === 0 || input.samples.length > 12) return {status:'stale'};
+  const opened = openFeedbackStore(input.workspaceDir);
+  if (!opened.ok) return {status:'failed'};
+  const stale = new Error('miss_feedback_changed');
+  try {
+    return opened.db.transaction(() => {
+      // The existing source identity and text must still agree while holding
+      // the same short SQLite writer lock as the verdict consumption. No
+      // model or network work runs here.
+      const source = input.hostKind==='openclaw'
+        ? `SELECT 1 FROM user_turns t WHERE governance_cue_feedback.detection_key =
+            'openclaw|' || t.session_id || '|user_turn:' || t.rowid AND t.raw_excerpt=?`
+        : `SELECT 1 FROM governance_observations o WHERE o.logical_key=governance_cue_feedback.detection_key
+            AND o.host_kind=governance_cue_feedback.host_kind AND o.kind='user_turn' AND o.completeness='complete'
+            AND o.retention_class IN ('operational','promoted') AND o.transcript_record_key IS NOT NULL
+            AND o.host_turn_id IS NOT NULL AND o.visible_text=?`;
+      const consume = opened.db.prepare(`UPDATE governance_cue_feedback SET observer_consumed_at=?
+        WHERE domain=? AND target_id=? AND host_kind=? AND contribution_key=? AND outcome='miss'
+        AND observer_consumed_at IS NULL AND (sample_consent_generation IS NULL OR sample_consent_generation=?)
+        AND json_array(updated_at,owner_verdict,owner_evidence_ref,classifier_verdict,classifier_evidence_ref)=?
+        AND EXISTS (${source})`);
+      for (const sample of input.samples) {
+        if (consume.run(input.nowIso,CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,input.hostKind,
+          sample.evidenceKey,input.generation,sample.feedbackVersion,sample.excerpt).changes !== 1) throw stale;
+      }
+      // Reserve the selected current versions BEFORE the synchronous local
+      // writes. A stale holdout (null) or any write failure rolls the SQL
+      // receipt back. A file already committed before failure stays valid;
+      // retrying the idempotent ADD will see it as present.
+      const result = input.apply();
+      if (result === null) throw stale;
+      if (result.failed > 0) throw new Error('keyword_store_write_failed');
+      return {status:'applied' as const,result};
+    }).immediate();
+  } catch (error) { return {status:error === stale ? 'stale' : 'failed'}; }
+  finally { opened.close(); }
+}
 
 /**
  * Record (or re-deliver) one verdict for one target of one detection.
@@ -615,7 +700,7 @@ function openClawInboxDirtySourcesSql(inboxProof: string): string {
 }
 
 export type ReadActiveCueFeedbackStatsResult =
-  | { readonly ok: true; readonly counts: CueFeedbackStats['counts']; readonly activeCueIds: Readonly<Record<string, string>>; readonly cues: CueFeedbackStats['cues'] }
+  | { readonly ok: true; readonly counts: CueFeedbackStats['counts']; readonly activeCueIds: Readonly<Record<string, string>>; readonly cues: CueFeedbackStats['cues']; readonly verdictDigest: string; readonly independentCohortCounts?: CueFeedbackStats['counts'] }
   | CueDegradation;
 
 /**
@@ -644,6 +729,10 @@ export function readActiveCueFeedbackStats(input: {
     const opened = openSqliteDatabase(resolveTrajectoryDbPath(input.workspaceDir), { readonly: true });
     db = opened;
     if (!authorized()) return unavailable('cue_feedback_source_unauthorized');
+    // Capture the same canonical grant generation used at the original
+    // sample. Legacy feedback remains governed by the existing revocation sweep.
+    const generation = auth.withCurrentDraftConsent?.([input.hostKind], value => value) ?? null;
+    if (auth.withCurrentDraftConsent !== undefined && generation === null) return unavailable('cue_feedback_source_unauthorized');
     const result = opened.transaction((): ReadActiveCueFeedbackStatsResult => {
       // A bounded repair can leave attested Inbox labels in the ledger.
       // Until the current scope drains, do not present contaminated counts.
@@ -662,16 +751,38 @@ export function readActiveCueFeedbackStats(input: {
         }
         activeCueIds[row.term] = row.cue_id;
       }
-      const rows = opened.prepare('SELECT outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict FROM governance_cue_feedback WHERE domain = ? AND target_id = ? AND host_kind = ? ORDER BY created_at DESC, contribution_key ASC')
-        .all(input.domain, input.targetId, input.hostKind);
+      const feedbackColumns = opened.prepare('PRAGMA table_info(governance_cue_feedback)').all();
+      const hasGeneration = feedbackColumns.some(column => isRecord(column) && column.name === 'sample_consent_generation');
+      const rows = opened.prepare(`SELECT contribution_key, detection_key, outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict
+        FROM governance_cue_feedback WHERE domain = ? AND target_id = ? AND host_kind = ?
+        ${hasGeneration ? 'AND (sample_consent_generation IS NULL OR sample_consent_generation = ?)' : ''}
+        ORDER BY contribution_key ASC`)
+        .all(input.domain, input.targetId, input.hostKind, ...(hasGeneration ? [generation] : []));
       const stats = deriveCueFeedbackStats(rows, true);
+      // Observed sample counts only, never population coverage/recall.
+      const independentCohortCounts = deriveCueFeedbackStats(rows.filter(row =>
+        isRecord(row) && typeof row.detection_key === 'string'
+          && isCorrectionDiscoverySample(input.hostKind,row.detection_key)),true).counts;
       const cues: Record<string, { tp: number; fp: number; exposure: number }> = Object.create(null);
       for (const cueId of Object.values(activeCueIds)) {
         cues[cueId] = stats.cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
       }
-      return { ok: true, counts: stats.counts, activeCueIds, cues };
+      // Only effective, event-bound semantic evidence opens learning work.
+      // Neither creation of unknown samples nor publishing a new cue wakes the learner.
+      const digest = createHash('sha256');
+      for (const row of rows) {
+        if (isRecord(row) && ['tp', 'fp', 'miss', 'tn'].includes(String(row.outcome))) {
+          digest.update(JSON.stringify([row.contribution_key, row.outcome, row.attribution_json,
+            row.owner_verdict, row.owner_evidence_ref, row.classifier_verdict, row.classifier_evidence_ref]));
+        }
+      }
+      return { ok: true, counts: stats.counts, activeCueIds, cues, verdictDigest: digest.digest('hex'), independentCohortCounts };
     })();
-    return authorized() ? result : unavailable('cue_feedback_source_unauthorized');
+    if (!authorized()) return unavailable('cue_feedback_source_unauthorized');
+    if (generation !== null && auth.withCurrentDraftConsent?.([input.hostKind], value => value) !== generation) {
+      return unavailable('cue_feedback_source_unauthorized');
+    }
+    return result;
   } catch {
     return unavailable('cue_feedback_stats_unavailable');
   } finally {

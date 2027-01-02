@@ -163,8 +163,8 @@ async function printStatusReport(workspace: string, json: boolean): Promise<void
     `  registered in install manifest: ${registered}`,
     `  Service Host managed: ${serviceHostManaged}`,
     `  ownership: ${ownershipState}`,
-    '  automatic Pain detection: NOT AVAILABLE in WorkBuddy — record pain with the explicit "PD记录痛苦：" prefix',
-    `  keyword flag: ${report.keywordPain.mode} (source=${report.keywordPain.source}; has no effect in WorkBuddy)`,
+    '  automatic correction detection: requires authorized retained observation evidence and a qualifying verdict; manual marking uses the explicit "PD记录痛苦：" prefix',
+    `  keyword flag: ${report.keywordPain.mode} (source=${report.keywordPain.source}; configured state only, not proof of detection)`,
   ];
   if (report.reason !== undefined) lines.push(`  reason: ${report.reason}`);
   if (report.nextAction !== undefined) lines.push(`  next action: ${report.nextAction}`);

@@ -2270,6 +2270,7 @@ export {
   parseLlmClassification,
   resolveLlmClassificationPayload,
   SignalClassificationOutputV2Schema,
+  correctionCueDetectionFacts,
   collectSync,
   mapLlmResultToOutput,
   buildEvidence,

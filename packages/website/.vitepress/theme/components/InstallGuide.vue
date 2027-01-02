@@ -283,8 +283,8 @@
         <h2 class="step-title">{{ isZh ? '步骤 3 · 安装状态与治理（五个独立事实）' : 'Step 3 · Install state and governance (five separate facts)' }}</h2>
         <p class="step-desc">
           {{ isZh
-            ? '「插件安装」「插件启用」「治理开启」「自动识别关闭」「手动入口可用」是五件独立的事，逐条确认，不要混为一谈：'
-            : '"Plugin installed", "plugin enabled", "governance ON", "automatic detection OFF" and "manual entry available" are five separate facts — check each one:'
+            ? '「插件安装」「插件启用」「治理开启」「自动识别设置」「手动入口可用」是五件独立的事，逐条确认，不要混为一谈：'
+            : '"Plugin installed", "plugin enabled", "governance ON", "automatic detection setting" and "manual entry available" are five separate facts — check each one:'
           }}
         </p>
         <ul class="scope-list">
@@ -317,17 +317,17 @@
             }}
           </li>
           <li>
-            <strong>{{ isZh ? '自动识别关闭：' : 'Automatic detection OFF:' }}</strong>
+            <strong>{{ isZh ? '自动识别设置：' : 'Automatic detection setting:' }}</strong>
             {{ isZh
-              ? 'WorkBuddy 没有持久化的观测证据写入方，自动关键词候选只会被标记为 observation_only，永不进入痛苦数据库；安装器始终把 workbuddy_live_keyword_pain 写成 enabled: false。'
-              : 'WorkBuddy has no persisted observation-evidence writer, so automatic keyword candidates are marked observation_only and never reach the pain database; the installer always writes workbuddy_live_keyword_pain with enabled: false.'
+              ? '全新安装的 workbuddy_live_keyword_pain 默认 enabled: true；已有显式 false 选择不变。实际自动识别需要插件和治理已启用、对话采集得到授权，并且有可核验的观测证据；没有证据或未通过裁决时，不会自动登记痛苦。'
+              : 'A fresh install sets workbuddy_live_keyword_pain to enabled: true; existing explicit false choices are preserved. Automatic detection requires an enabled plugin and governance, authorized conversation ingestion, and verifiable observation evidence. Candidates without evidence or a qualifying verdict do not automatically become Pain records.'
             }}
           </li>
           <li>
             <strong>{{ isZh ? '手动入口可用：' : 'Manual entry available:' }}</strong>
             {{ isZh
-              ? '唯一登记方式是在当前会话显式提交「PD记录痛苦：<你的原话>」；它与上面的自动识别开关无关，自动识别关闭也不影响手动登记。'
-              : 'the only intake is the explicit prefix "PD记录痛苦：" in your current message. It is independent of the automatic-detection flag: turning automatic detection off does not disable manual marking.'
+              ? '也可以在当前会话显式提交「PD记录痛苦：<你的原话>」；它与上面的自动识别开关无关，自动识别关闭也不影响手动登记。'
+              : 'you can also record pain using the explicit prefix "PD记录痛苦：" in your current message. It is independent of the automatic-detection flag: turning automatic detection off does not disable manual marking.'
             }}
           </li>
         </ul>
@@ -419,8 +419,8 @@
             {{ isZh ? '原则注入（每轮 UserPromptSubmit 新鲜注入）、工具治理阻断（PreToolUse deny，超时 fail-closed）、真实失败证据入链、Owner 撤回（撤回即停注入）。' : 'principle injection (fresh every UserPromptSubmit round), tool-governance blocking (PreToolUse deny, fail-closed on timeout), real failure evidence into the evidence chain, and Owner withdrawal (withdrawal stops injection).' }}
           </li>
           <li>
-            <strong>{{ isZh ? '不支持：' : 'Not supported:' }}</strong>
-            {{ isZh ? '自动痛苦识别/自动纠正。WorkBuddy 没有持久化的观测证据写入方，自动关键词候选只会被标记为 observation_only，不会入库；唯一登记方式是显式提交「PD记录痛苦：<你的原话>」。' : 'automatic pain detection/correction. WorkBuddy has no persisted observation-evidence writer, so automatic keyword candidates are marked observation_only and never stored; the only intake is the explicit prefix "PD记录痛苦：" in your message.' }}
+            <strong>{{ isZh ? '自动识别（受条件限制）：' : 'Automatic detection (conditional):' }}</strong>
+            {{ isZh ? '可对已授权且保留了原始观测证据的回合进行纠错识别，包括有预算的语义探索。不能把未命中关键词当作不存在纠错；也不能保证每条纠错都已识别。始终可以显式提交「PD记录痛苦：<你的原话>」。' : 'Correction detection can use authorized, retained observation evidence, including bounded semantic discovery. A keyword miss does not prove there was no correction, and the system does not guarantee that every correction was detected. The explicit prefix "PD记录痛苦：" remains available for manual marking.' }}
           </li>
           <li>
             <strong>{{ isZh ? '受限：' : 'Restricted:' }}</strong>

@@ -88,3 +88,11 @@ export function mapLlmResultToOutput(
     evidence,
   };
 }
+
+/** Facts at the ORIGINAL scan, not a semantic verdict. A missing target/revision
+ * is unknown; an empty matches array is a measured zero-hit opportunity. */
+export function correctionCueDetectionFacts(output: Pick<SignalCollectorOutput, 'candidates' | 'storeRevision'>) {
+  const matches = output.candidates?.find(candidate => candidate.targetId === 'correction')?.matches;
+  if (matches === undefined || output.storeRevision === undefined) return null;
+  return { storeRevision: output.storeRevision, recalled: matches.length !== 0, attribution: matches };
+}

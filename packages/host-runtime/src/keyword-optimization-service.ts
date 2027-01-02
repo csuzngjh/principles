@@ -7,9 +7,12 @@
  */
 
 import {
+  MAX_CORRECTION_KEYWORDS,
   type CorrectionObserverOutputV1 as CorrectionObserverResult,
   type CorrectionObserverPayload,
 } from '@principles/core/runtime';
+import { addsHeldoutValue, type HeldOutCorrection } from './correction-cue-holdout.js';
+import { readCorrectionMatcherSnapshot } from './shared-correction-keyword-store.js';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import {
   openCorrectionTrajectory,
@@ -61,7 +64,16 @@ export class KeywordOptimizationService {
     this.ports = ports;
   }
 
-  applyResult(result: CorrectionObserverResult): void {
+  applyResult(result: CorrectionObserverResult, sourceMessages: readonly string[] = [], heldout: readonly HeldOutCorrection[] = []): { applied: number; rejected: number; failed: number } {
+    let applied = 0;
+    let rejected = 0;
+    let failed = 0;
+    const skip = (action: string, reason: string) => {
+      // Model-provided keys and reasons can contain private text. Emit only
+      // the fixed operation/category, never the actual proposal.
+      const name = ['add', 'update', 'remove'].includes(action) ? action.toUpperCase() : 'INVALID';
+      this.logger?.warn?.(`[KeywordOptimizationService] ${name} skipped: ${reason}`);
+    };
     const learner = CorrectionCueLearner.get(this.stateDir);
 
     const updates = result.updates ?? {};
@@ -69,37 +81,63 @@ export class KeywordOptimizationService {
       for (const [rawKey, update] of Object.entries(updates)) {
         const term = rawKey.trim().toLowerCase();
         if (term === '' || RESERVED_UPDATE_KEYS.has(term)) {
-          this.skip(rawKey, update.action, `"${rawKey}" is not a term (blank or action word)`);
+          rejected++;
+          skip(update.action, "not a term (blank or action word)");
           continue;
         }
 
         const existing = learner.find(term);
         if (update.action !== 'add' && !existing) {
-          this.skip(rawKey, update.action, 'not in store');
+          rejected++;
+          skip(update.action, 'not in store');
           continue;
         }
         if (update.action !== 'add') {
-          this.skip(rawKey, update.action, 'automatic weight changes and retirement are not enabled');
+          rejected++;
+          skip(update.action, 'automatic weight changes and retirement are not enabled');
           continue;
         }
 
         try {
           if (existing) {
-            this.audit('ADD_SKIPPED', `"${term}" already exists as "${existing.term}"`);
+            this.audit('ADD_SKIPPED', 'already present');
             continue;
           }
           if (term.includes(',')) {
-            this.skip(rawKey, 'add', 'joined cue of several terms, not one learnable term');
+            rejected++;
+            skip('add', 'joined cue of several terms, not one learnable term');
+            continue;
+          }
+          // The runtime sends only bounded, authorized evidence. A model cannot
+          // invent a new match term or teach the learner an entire private sentence.
+          if (sourceMessages !== undefined && (Array.from(term).length > 40
+              || /[\r\n\t@/\\]/u.test(term)
+              || !sourceMessages.some(message => message.toLowerCase().includes(term) && message.trim().toLowerCase() !== term))) {
+            rejected++;
+            this.logger?.warn?.('[KeywordOptimizationService] ADD skipped: unsupported candidate term');
+            continue;
+          }
+          if (learner.getStore().keywords.length >= MAX_CORRECTION_KEYWORDS) {
+            rejected++;
+            this.logger?.warn?.('[KeywordOptimizationService] ADD skipped: keyword_store_capacity');
             continue;
           }
           const weight = update.weight !== undefined
             ? Math.max(0.1, Math.min(0.9, update.weight))
             : 0.5;
+          // The model's source is training, not evidence of improvement.
+          const base = readCorrectionMatcherSnapshot(this.workspaceDir);
+          if (!addsHeldoutValue({workspaceDir:this.workspaceDir,base,term,weight,rows:heldout,exposed:sourceMessages})) {
+            rejected++;
+            skip('add', 'independent held-out gain not established');
+            continue;
+          }
           learner.add({ term, weight, source: 'llm' });
-          this.audit('ADD', `term="${term}" weight=${weight}`);
-        } catch (opErr) {
-          // Log and skip individual operation failures — don't fail the whole batch
-          this.logger?.warn?.(`[KeywordOptimizationService] ${update.action.toUpperCase()} failed for term="${term}": ${String(opErr)}`);
+          applied++;
+          this.audit('ADD', `applied weight=${weight}`);
+        } catch {
+          failed++;
+          this.logger?.warn?.('[KeywordOptimizationService] ADD failed: keyword_store_write_failed');
         }
       }
     } else {
@@ -115,6 +153,7 @@ export class KeywordOptimizationService {
     if (result.fpAnalysisStatus === 'completed' && result.fpTerms?.length) {
       this.logger?.debug?.('[KeywordOptimizationService] Aggregate FP hints are not event-bound; no keyword feedback recorded.');
     }
+    return { applied, rejected, failed };
   }
 
   /**
@@ -128,15 +167,6 @@ export class KeywordOptimizationService {
   private audit(action: string, detail: string): void {
     this.logger?.info?.(`[KeywordOptimizationService] ${action} ${detail}`);
     this.ports.audit?.(`${action} ${detail}`);
-  }
-
-  /**
-   * A verdict the store cannot act on. Reported, not thrown: the model
-   * paraphrases term keys constantly, and each refusal still needs a reason
-   * (rc-9 — degradation must be observable).
-   */
-  private skip(term: string, action: string, reason: string): void {
-    this.logger?.warn?.(`[KeywordOptimizationService] ${action.toUpperCase()} skipped for term="${term}": ${reason}`);
   }
 
   /**
@@ -187,9 +217,9 @@ export class KeywordOptimizationService {
             }
             if (history.length >= 50) break;
           }
-        } catch (dbErr) {
+        } catch {
           // Skip individual session DB errors — try remaining sessions
-          this.logger?.warn?.(`[KeywordOptimizationService] Failed to read trajectory for session ${sessionId}: ${String(dbErr)}`);
+          this.logger?.warn?.('[KeywordOptimizationService] Failed to read trajectory: session_read_failed');
         }
         if (history.length >= 50) break;
       }

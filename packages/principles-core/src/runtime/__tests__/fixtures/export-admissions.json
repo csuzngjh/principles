@@ -4,6 +4,20 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "correctionCueDetectionFacts",
+      "kind": "value",
+      "addedIn": "SPEC-PD-ADAPTIVE-CUE-ENGINE-001",
+      "expiresAt": "2027-12-31",
+      "consumers": [
+        "packages/host-runtime/src/governance-signal-admission.ts",
+        "packages/host-runtime/src/correction-cue-holdout.ts",
+        "packages/openclaw-plugin/src/core/signal-collector-host.ts"
+      ],
+      "whyNotInternal": "The native OpenClaw collector, governed transcript intake and held-out cue validation must interpret one shared detection response identically.",
+      "alternativeConsidered": "Repeating a private predicate separately across adapter and runtime packages would allow production selection and held-out validation to disagree."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "diagnosisSourceDigests",
       "kind": "value",
       "addedIn": "SPEC-PD-EVIDENCE-RECOVERY-001",

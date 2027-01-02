@@ -365,15 +365,14 @@ export async function runCorrectionObserverCycle(
         // Reuse the existing bounded replay even with no pending confirmations
         // or an unavailable/disabled model. Its current host is the only
         // authorized scope; a failed replay must not block ordinary detection.
-        if (isSourceAuthorized()) {
-            const projected = projectSettledVerdictsToCueFeedback({
-                workspaceDir: wctx.workspaceDir,
-                domain: CORRECTION_CUE_DOMAIN_ID,
-                targetId: CORRECTION_CUE_TARGET_ID,
-                openClawOnly: true,
-            });
-            if (!projected.ok) logger?.warn?.('[PD:CorrectionObserver] cue feedback recovery unavailable');
-        }
+        if (!isSourceAuthorized()) return;
+        const projected = projectSettledVerdictsToCueFeedback({
+            workspaceDir: wctx.workspaceDir,
+            domain: CORRECTION_CUE_DOMAIN_ID,
+            targetId: CORRECTION_CUE_TARGET_ID,
+            openClawOnly: true,
+        });
+        if (!projected.ok) logger?.warn?.('[PD:CorrectionObserver] cue feedback recovery unavailable');
         await runCorrectionObserverOptimizationCycle({
             workspaceDir: wctx.workspaceDir,
             stateDir: wctx.stateDir,
@@ -381,7 +380,7 @@ export async function runCorrectionObserverCycle(
             logger,
             confirmedCount,
             isStale,
-            ...openClawKeywordOptimizationPorts(wctx.workspaceDir, isSourceAuthorized),
+            ...openClawKeywordOptimizationPorts(wctx.workspaceDir),
             resolveConfig: resolveObserverConfig,
             onHealthWriteError: reportSignalHealthWriteError,
             onCycleError: (message) => SystemLogger.log(wctx.workspaceDir, 'CORRECTION_OBSERVER_CYCLE_FAILED', message),

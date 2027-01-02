@@ -98,12 +98,12 @@ function markerRows(): Array<{ decision: string; reason: string | null }> {
 describe('assessWorkbuddyCorrectionCandidate — 共享词库参数（AUDIT-P3-01，§6.2.2 切换后）', () => {
   // §6.2.2 切换：布尔“matched”视图（assessWorkbuddyLiveKeyword）已移除——
   // 不再有命中能直达信号；契约基于 kind。
-  it('缺省 store（P0 投影）：命中是候选，引用内与非 P0 词为 none', () => {
-    // P0 词命中 → 歧义候选（ formerly: direct "matched"）。
+  it('缺省使用共享种子：命中是候选，引号内不是候选', () => {
+    // 共享种子命中 → 歧义候选（ formerly: direct "matched"）。
     expect(assessWorkbuddyCorrectionCandidate('这是错的，重来', 's').kind).toBe('ambiguous');
     expect(assessWorkbuddyCorrectionCandidate('不要自作主张', 's').kind).toBe('ambiguous');
-    // seed overlay 的其他词不在 P0 投影内 → 缺省 store 不命中。
-    expect(assessWorkbuddyCorrectionCandidate('我说的是另一个文件', 's').kind).toBe('none');
+    // 共享种子在所有宿主都可召回，不再裁成 WorkBuddy 专属短名单。
+    expect(assessWorkbuddyCorrectionCandidate('我说的是另一个文件', 's').kind).toBe('ambiguous');
     // 只在引号内的命中：引号保护在切换后保留 → 不成为候选。
     expect(assessWorkbuddyCorrectionCandidate('你刚才说"这是错的"？其实不是', 's').kind).toBe('none');
     // 超长：prompt_too_large（输入大小约束未触及）。

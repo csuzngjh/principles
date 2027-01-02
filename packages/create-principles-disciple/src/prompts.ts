@@ -283,8 +283,8 @@ async function promptHost(freshInstall: boolean, defaultHost: HostSelection = 'n
  * consent — no hidden persistent trigger.
  */
 // WorkBuddy user-facing copy contract (guard: workbuddy-host-installer.test):
-// automatic Pain detection is NOT available in WorkBuddy — the copy must name
-// the explicit "PD记录痛苦：" prefix. The literal lives here because the guard
+// automatic correction detection is conditional; the copy must retain
+// the explicit "PD记录痛苦：" prefix for manual marking. The literal lives here because the guard
 // greps this file; the localized copy is in i18n.ts.
 async function promptServiceHost(): Promise<boolean> {
   console.log(`\n${t('service_host_prompt_title')}`);

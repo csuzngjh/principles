@@ -38,7 +38,7 @@ export type FlagOverrideResult = { ok: true; configPath: string; enabled: boolea
  *
  * The keyword gate is also mirrored: on existing workspaces a missing or
  * malformed override inherits the runtime default. Only a newly created
- * configuration materializes the fresh-install keyword default (OFF).
+ * configuration materializes the fresh-install keyword default (ON).
  */
 export const WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS: Readonly<{
   'host.workbuddy': boolean;
@@ -77,7 +77,7 @@ function explicitFlagEnabled(entry: unknown): boolean | undefined {
  * Both entries are validated and atomically committed in one file write;
  * an already-correct config is left byte-identical (no rewrite).
  *
- * Fresh configs keep the installer's keyword default OFF. An existing config
+ * Fresh configs match the registry keyword default ON. An existing config
  * keeps its explicit choice or inherited runtime default; an absent flag must
  * not be manufactured as an explicit opt-out.
  */
@@ -146,11 +146,11 @@ export function ensureWorkbuddyGovernanceEnabled(
     };
   }
   // Only a configuration proven freshly created by this install receives
-  // the historical installer default OFF. Existing missing/malformed rows
+  // the registry default ON. Existing missing/malformed rows
   // inherit the registry value and remain implicit rather than being written
   // as new Owner overrides; explicit booleans keep their existing value.
   const materializeKeyword = options.freshConfig === true || keywordOverride !== undefined;
-  const keywordDesired = keywordOverride ?? (options.freshConfig === true ? false : keywordEffective);
+  const keywordDesired = keywordEffective;
   const alreadyCorrect = isRecord(oldHost) && oldHost.enabled === !hostExplicitOff && oldHost.category === WORKBUDDY_FLAG_CATEGORY
     && (!materializeKeyword || (isRecord(oldKeyword) && oldKeyword.enabled === keywordDesired && oldKeyword.category === WORKBUDDY_FLAG_CATEGORY));
   if (alreadyCorrect) {
@@ -295,7 +295,7 @@ export function describeGovernanceDefaults(
     : keywordStatus === 'ON' ? ' (effective flag ON; live hook delivery has not been verified)'
     : state.keywordExplicitOff ? ' (the explicit OFF setting was preserved)' : ' (OFF by install default)';
   const manualIntake = ' Use the explicit prefix "PD记录痛苦：" once governance and the plugin are enabled.';
-  return `${hostState}; four-term keyword Pain detection is ${keywordStatus}${suffix}.${manualIntake}`;
+  return `${hostState}; keyword Pain detection is ${keywordStatus}${suffix}.${manualIntake}`;
 }
 
 /**

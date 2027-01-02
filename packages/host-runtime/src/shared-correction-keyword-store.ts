@@ -56,8 +56,7 @@ export const HIGH_PRECISION_LEARNED_WEIGHT = 0.7;
 /**
  * 已验证的 Owner 纠正短语（former 高精度 overlay）。
  * §6.2.2 切换：这些词不再是路由类别——与所有种子词一样，作为候选由
- * Stage 2 / 批量确认裁决。本清单保留为初始种子词集的一部分，以及
- * WorkBuddy P0 投影的词表。
+ * Stage 2 / 批量确认裁决。本清单保留为共享初始种子词集的一部分。
  */
 export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
   ['这是错的', 0.9],
@@ -136,7 +135,7 @@ function mapLearnedSource(source: string): UnifiedKeywordStore['terms'][string][
  * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：词库 precision 现在只是元数据
  * ——分流不再按它分支（每个命中都是候选），ALWAYS_AMBIGUOUS_TERMS 降级集已移除。
  * llm→ambiguous 规则保留（SPEC v0.3 §3.2.3：机器学习词永不携带高精度元数据）；
- * 权重规则保留，因为 WorkBuddy P0 投影与快照摘要仍读该字段。Owner 维护的条目
+ * 权重规则保留，因为 快照摘要仍读该字段。Owner 维护的条目
  * （source 'user'）保留其权重派生元数据——切换移除的是它们的免检直通路由，
  * 不是元数据。
  */
@@ -187,6 +186,30 @@ export function buildSharedSeedKeywordStore(): UnifiedKeywordStore {
     };
   }
   return { version: 2, terms };
+}
+
+function projectEffectiveStore(raw: unknown): { store: UnifiedKeywordStore; learnedCount: number } | null {
+  const projected = projectLearnedStore(raw);
+  if (!projected) return null;
+  const store = buildSharedSeedKeywordStore();
+  Object.assign(store.terms, projected.terms);
+  return { store, learnedCount: projected.learnedCount };
+}
+
+/** Same production term projection without publishing identities. A learning
+ * transaction already owns SQLite's writer; validation must never try to
+ * acquire a second writer or create new cue identities as a side effect. */
+export function readCorrectionMatcherSnapshot(workspaceDir: string): UnifiedKeywordStore {
+  const file = path.resolve(workspaceDir, '.state', KEYWORD_STORE_FILE);
+  let raw: unknown;
+  try { raw = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (error) {
+    if (error instanceof Error && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ENOENT') return buildSharedSeedKeywordStore();
+    throw error;
+  }
+  const snapshot = projectEffectiveStore(raw);
+  if (!snapshot) throw new Error('keyword_projection_invalid');
+  return snapshot.store;
 }
 
 export interface SharedCorrectionKeywordStore {
@@ -275,7 +298,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
       lastReloadedAt = new Date().toISOString();
       return;
     }
-    const projected = projectLearnedStore(raw);
+    const projected = projectEffectiveStore(raw);
     if (!projected) {
       options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `${KEYWORD_STORE_FILE} malformed (keywords[] missing/invalid); using seed-only store`);
       cached = publish(buildSharedSeedKeywordStore());
@@ -283,10 +306,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
       lastReloadedAt = new Date().toISOString();
       return;
     }
-    const store = buildSharedSeedKeywordStore();
-    for (const [term, entry] of Object.entries(projected.terms)) {
-      store.terms[term] = entry;
-    }
+    const { store } = projected;
     cached = publish(store);
     ({ learnedCount } = projected);
     lastReloadedAt = new Date().toISOString();

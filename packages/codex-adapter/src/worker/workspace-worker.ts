@@ -464,6 +464,7 @@ async function runCycle(options: CodexWorkerCycleOptions, liveness: WorkerCycleL
   // a downstream model fault or an empty task queue can never starve it. ≤2
   // candidates, ≤60s aggregate, single 60s classification timeout.
   const stage2 = await runWorkerStage2CorrectionStep({
+    discoveryHost: 'codex',
     workspaceDir,
     stage2Classifier: options.stage2Classifier,
     enableContextDeferral: true,

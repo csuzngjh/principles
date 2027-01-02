@@ -48,7 +48,7 @@ import {
   type TranscriptSourceAdapter,
 } from './source.js';
 import { withCurrentConversationConsentGeneration, type ConversationIngestionConsentDecision } from './consent.js';
-import { prepareCodexTranscriptCorrectionAssessment } from '../governance-signal-admission.js';
+import { prepareTranscriptCorrectionAssessment } from '../governance-signal-admission.js';
 import { TEXT_POLICY_BOUNDED_MAX_CHARS, type TextPolicy } from './text-policy.js';
 
 /** Verdict of a pre-ingest host side-write: failure holds the checkpoint (retry-safe). */
@@ -412,8 +412,8 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
     if (verdict !== undefined && !verdict.ok) return { ...verdict, warnings: [] };
     // The consent lock is already held for Codex. Prepare its lexicon before
     // taking the trajectory write lock: cue publication uses another connection.
-    const assessWithinTransaction = consentGeneration === undefined ? undefined
-      : prepareCodexTranscriptCorrectionAssessment({ workspaceDir: args.workspaceDir, observations: delta.observations, now });
+    const assessWithinTransaction = consentGeneration === undefined || (args.source.hostKind !== 'codex' && args.source.hostKind !== 'workbuddy') ? undefined
+      : prepareTranscriptCorrectionAssessment({ workspaceDir: args.workspaceDir, observations: delta.observations, now }, args.source.hostKind, consentGeneration);
     return ingestGovernanceObservations({
       workspaceDir: args.workspaceDir,
       maxVisibleTextChars: textPolicy.maxChars,
@@ -457,10 +457,10 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
   };
 
   const result = consentGeneration === undefined ? commit()
-    : withCurrentConversationConsentGeneration(args.workspaceDir, ['codex'], generation =>
+    : withCurrentConversationConsentGeneration(args.workspaceDir, [args.source.hostKind === 'workbuddy' ? 'workbuddy' : 'codex'], generation =>
       generation === consentGeneration ? commit() : null);
   if (result === null) {
-    return degraded('codex_ingestion_consent_changed',
+    return degraded(args.source.hostKind === 'workbuddy' ? 'workbuddy_ingestion_consent_changed' : 'codex_ingestion_consent_changed',
       'Conversation-ingestion consent changed or is temporarily unavailable; no observation, checkpoint, or correction assessment was committed.', delta.warnings);
   }
   const warnings = [...delta.warnings, ...result.warnings];
@@ -506,8 +506,8 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
   };
 }
 
-export function runConversationIngestion(args: RunIngestionArgs): ConversationIngestionOutcome {
-  return runIngestion(args);
+export function runConversationIngestion(args: RunIngestionArgs, grantGeneration?: string): ConversationIngestionOutcome {
+  return runIngestion(args, grantGeneration);
 }
 
 /** Codex transcript ingestion and synchronous correction assessment commit together. */
