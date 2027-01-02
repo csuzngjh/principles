@@ -107,3 +107,13 @@
 | AC-17 | 轮转留存单元：victim 先删 `<id>.sha256` 再删 json（密封删除失败 → json 保留可重试，fail-closed）；摘要缺失容错；过期冻结基线 json+密封都保留（`retention_limit`）；不扩大清理目录。真实入口验证：过期 victim 两文件同删 / 缺密封 victim 干净淘汰 / 冻结基线两文件保留 / 密封替换为目录 → 拒绝且 json 完好 | 已实现 + 真实入口验证通过 |
 | 全部 | 工程健壮性：发布原语改 `writeFileSync(.part)+renameSync`（消除 NTFS 链接计数延迟窗口——文件索引遍历证明 nlink=2 误报无第二链接），`safe()`/`safeDir()` 逐段路径别名验证（8.3 短名/大小写放行、symlink 逃逸 fail-closed）；单链接守卫未削弱 | 已实现 + 并行/串行各 6 连跑 86/86 全绿 |
 | 全部 | 真实宿主恢复与行为改善：仍未发生（授权缺口与技术缺口分列不变）；SPEC 未宣布完成 | 实际宿主恢复＝未发生；行为改善＝未发生 |
+
+## QC 整改四轮的证据更新（2027-01-02 · PR #3437 第四次 Request Changes → 最小修复待复审）
+
+> 详细说明见[实施报告 §13](./PD-OBSERVATORY-IMPLEMENTATION-REPORT.md#13-qc-整改四轮2027-01-02--pr-3437-第四次-request-changes--最小修复待复审)。全量 **96 用例**在默认并行 6 连跑与串行复跑全绿，M5 `ok=true`、E2E 21 断言通过。
+
+| AC | 四轮整改相关变化 | 状态 |
+|---|---|---|
+| AC-18 | 原生加载回执显式绑定 `host`/`instance`/`version`：运行时（compare R4）要求三字段非空且与加载声明（进而与冻结计划 instance/targetVersion）一致——冲突 → `loaded_receipt_host_mismatch` / `loaded_receipt_instance_mismatch` / `loaded_receipt_version_mismatch`，缺失 → `loaded_receipt_binding_missing`（均 `insufficient_evidence`）。JSON Schema 同步：projection `nativeReceipts` 三字段 required；report `evidence` 对 `loaded_version_receipt` 条件必填。正式入口覆盖 5 项要求（同一回执证明两版本、证明两实例、host 冲突、缺绑定字段、完整一致正例），同一回执两场景存储摘要相等断言通过 | 已实现 + 真实入口红转绿通过 |
+| AC-17 | 发布原语：报告 JSON 用 rename 原子提交（不触发 NTFS 链接计数滞后）+ 双重存在性检查 + 写后内容一致性回读校验 + 失败路径清理自身 `.part`（不碰 target）；seal 摘要改用 `wx`（O_EXCL）独占直写，内核级不可覆盖、零 `.part`。正式入口验证：同名重复 `plan --seal` 拒绝且原 seal 字节不变、无 `.part` 残留；`--save` 正常产出且无 `.part` | 已实现 + 真实入口验证通过 |
+| 全部 | 真实宿主恢复与行为改善：仍未发生；SPEC 未宣布完成 | 实际宿主恢复＝未发生；行为改善＝未发生 |

@@ -685,7 +685,36 @@
         },
         "factCode": {
           "type": "string"
+        },
+        "host": {
+          "type": "string",
+          "description": "Required on version-loading receipts: the host that loaded the version."
+        },
+        "instance": {
+          "type": "string",
+          "description": "Required on version-loading receipts: the instance identity that loaded the version."
+        },
+        "version": {
+          "type": "string",
+          "description": "Required on version-loading receipts: the exact version that was loaded."
         }
+      },
+      "if": {
+        "properties": {
+          "factCode": {
+            "const": "loaded_version_receipt"
+          }
+        },
+        "required": [
+          "factCode"
+        ]
+      },
+      "then": {
+        "required": [
+          "host",
+          "instance",
+          "version"
+        ]
       }
     },
     "finding": {

@@ -315,3 +315,40 @@ npx vitest run --no-file-parallelism <同上 7 个文件>
 node scripts/dev/observatory-m5-offline.mjs
 node scripts/dev/observatory-e2e-fault.mjs
 ```
+
+## 13. QC 整改四轮（2027-01-02 · PR #3437 第四次 Request Changes → 最小修复待复审）
+
+> 本轮仅修评审的单个 P1 与顺手检查的发布临时文件清理，零新增账本/服务/框架/抽象；不扩大 SPEC 范围。全量 **96 用例**（7 文件，auth 套件 32 个真实入口用例）+ M5（`ok=true`）+ 真实摄取 E2E（21 断言）在**默认并行 6 连跑与串行复跑全绿**。
+
+### 13.1 原生加载回执绑定 host / instance / version（P1）
+
+- **原缺陷**：回执契约未绑定所证明的实例与版本——同一回执字节（SHA-256 相同）可同时支撑 `inst-a+v2` 与 `inst-b+v3` 的 `recovered_in_scope`；回执携带冲突的 `host`/`instance`/`version` 也不被拒。
+- **运行时契约**（`observatory-checks.mjs` R4 分支，均在 R3 事件类型/scopeRef/时间校验通过后再核验）：
+  - 回执必须携带非空 `host`、`instance`、`version` 三字段，缺一 → `loaded_receipt_binding_missing`（`insufficient_evidence`）；
+  - `receipt.host === loadedByHost.host` → 否则 `loaded_receipt_host_mismatch`；
+  - `receipt.instance === loadedByHost.instance`（而加载条目又与 `plan.instance` 一致）→ 否则 `loaded_receipt_instance_mismatch`；
+  - `receipt.version === loadedByHost.version` 且等于 `plan.targetVersion`（计划目标版本与加载条目一致性已有 `loaded_target_version_mismatch`）→ 否则 `loaded_receipt_version_mismatch`。
+  - 三者一致性传递链：冻结计划（instance/targetVersion/scopeRef）= 加载声明 = 原生加载回执。绝不从加载声明推断/填充回执字段。
+- **运行时输入校验**（`loadProjection`）：`nativeReceipts` 中若携带 `host`/`instance`/`version` 必须是合法 token（否则该回执不进报告）；字段缺失允许进入回执集合但必然在 compare 触发 `loaded_receipt_binding_missing`（显式缺项可观测）。
+- **JSON Schema 同步**：
+  - `pd.observatory.projection.v1.json`：`nativeReceipts.items.required` 增加 `host`、`instance`、`version`（host 限定三宿主枚举，instance/version 为受控 token pattern）；
+  - `pd.observatory.report.v1.json`：`evidence` 定义增加 `host`/`instance`/`version` 属性，并加条件约束 `if factCode === 'loaded_version_receipt' then required [host, instance, version]`——普通业务证据不受影响。
+- **正式入口覆盖（5 项全测）**：①同一回执字节证明 `inst-a/v2`（正例通过）与 `inst-a/v3`（拒，`version_mismatch`）；②同一回执证明 `inst-a` 与 `inst-b`（拒，`instance_mismatch`），含 QC 精确复现（inst-a+v2 / inst-b+v3，两次存储回执摘要相等断言）；③回执 `host='codex'`（拒，`host_mismatch`）；④分别删除 `host`/`instance`/`version`（拒，`binding_missing`），另附 JSON Schema 层拒绝测试；⑤完整一致回执 → `recovered_in_scope`（`missingEvidence=[]`）。**状态：已实现 + 真实入口红转绿通过。**
+
+### 13.2 发布原语：rename 失败清理 .part 且保持不可覆盖（顺手检查）
+
+- 调查结果：Windows `renameSync`（MoveFileEx `MOVEFILE_REPLACE_EXISTING`）**存在覆盖已存在目标的风险**（违反封存不可覆盖），而 `link()+unlink()` 硬链接发布在 Defender 持句柄扫描 + 延迟删除下会产生长时间的 `nlink` 递减滞后（发布端等 5s 都未收敛），导致 `safe()` 单链接守卫误报。
+- 最终最小实现（兼顾两者）：
+  - **报告 JSON `atomicPublish`**：`writeFileSync(.part, 'wx')` → 双重 `!existsSync(target)` 检查 → `renameSync`（同一 MFT 记录改名，不触碰链接计数）→ **回读比对磁盘内容与写入体一致**（不一致抛 `cleanup_failed` 拒绝）→ 任何失败路径 `finally`/`catch` 清理**仅自身 `.part`**（绝不删 target）。目标为每次新 UUID 的受管名。
+  - **摘要 `.sha256` `atomicWriteSeal`**：体积固定一行摘要，改用 `writeFileSync(target, body, { flag: 'wx' })` **独占直写（O_EXCL）**——内核级不可覆盖（重复封存同名直接失败，原 seal 原样保留），**不产生 `.part` 临时文件**、无第二链接，写入一次系统调用完成，即便极端并发半写也会被摘要比对 fail-closed 拒绝。
+- 正式入口回归：同名计划重复 `plan --seal` 拒绝且原 seal 字节不变、目录无 `.part` 残留；真实报告 `--save` 发布后 json+sha256 存在且无 `.part`。并行 6 连跑 96/96 全绿，无链接计数误报。**状态：已实现 + 验证通过。**
+
+### 13.3 整改后五态（四轮）
+
+| 交付物 | 状态 |
+| --- | --- |
+| 回执 host/instance/version 绑定（运行时 + JSON Schema + 正式入口测试） | 已实现 + 已接通 + 离线验证通过（96 用例） |
+| 发布原语不可覆盖与 `.part` 清理 | 已实现 + 验证通过 |
+| M5 离线模拟 / 真实摄取 E2E | 验证通过（M5 `ok=true`；E2E exit 0） |
+| 实际宿主恢复（`recovered_in_scope` 于真实现场） | **未发生**——需受权维护调用者签发授权 + 真实加载事实 |
+| 行为改善（Owner 可见行为变化） | **未发生**——不由离线绿灯代表；SPEC 未宣布完成 |

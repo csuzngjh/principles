@@ -114,7 +114,10 @@
           "scopeRef",
           "observedAt",
           "coverageRef",
-          "factCode"
+          "factCode",
+          "host",
+          "instance",
+          "version"
         ],
         "properties": {
           "ref": {
@@ -148,8 +151,24 @@
           },
           "factCode": {
             "type": "string"
+          },
+          "host": {
+            "enum": [
+              "openclaw",
+              "codex",
+              "workbuddy"
+            ]
+          },
+          "instance": {
+            "type": "string",
+            "pattern": "^[\\w.:@+-]{1,120}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[\\w.:@+-]{1,120}$"
           }
-        }
+        },
+        "description": "Native loading receipt. Must bind the exact host, instance and version it proves — a generic receipt is never accepted."
       },
       "description": "Native loading receipts supplied by the trusted caller; back loadedByHost evidenceRef bindings."
     }

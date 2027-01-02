@@ -1065,7 +1065,7 @@ describe('AC-18 · compare refuses native recovery for tamper, replay, version m
     // native loading receipt referenced by evidenceRef, produced by the trusted caller
     after.evidence = [
       ...after.evidence,
-      { ref: 'ld-1', originRef: 'origin-1', producer: 'trusted_caller', derivedFrom: [], trust: 'native', scopeRef: 'sc-1', observedAt: W2.from, coverageRef: 'c1', factCode: 'loaded_version_receipt' },
+      { ref: 'ld-1', originRef: 'origin-1', producer: 'trusted_caller', derivedFrom: [], trust: 'native', scopeRef: 'sc-1', observedAt: W2.from, coverageRef: 'c1', factCode: 'loaded_version_receipt', host: 'openclaw', instance: 'inst-a', version: 'v2' },
     ];
     if (truncate) after.limits.truncated = true;
     const plan = {

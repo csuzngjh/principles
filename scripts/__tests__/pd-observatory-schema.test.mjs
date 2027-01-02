@@ -170,7 +170,7 @@ describe('v1 strict schemas and examples', () => {
     // native loading receipt in the after report, referenced by evidenceRef
     after.evidence = [
       ...after.evidence,
-      { ref: 'ld-1', originRef: 'origin-1', producer: 'trusted_caller', derivedFrom: [], trust: 'native', scopeRef: 'sc', observedAt: W2.from, coverageRef: 'c1', factCode: 'loaded_version_receipt' },
+      { ref: 'ld-1', originRef: 'origin-1', producer: 'trusted_caller', derivedFrom: [], trust: 'native', scopeRef: 'sc', observedAt: W2.from, coverageRef: 'c1', factCode: 'loaded_version_receipt', host: 'openclaw', instance: 'inst-a', version: 'v2' },
     ];
     const authorization = { ref: 'auth-1', purpose: 'observatory_maintenance_scan', generation: 'gen-1', host: 'openclaw', workspaceRef: 'wpref-schema-01', expiresAt: Date.now() + 600000 };
     before.authorization = authorization;
@@ -223,5 +223,80 @@ describe('v1 strict schemas and examples', () => {
     expect(examplePlan.beforeRef).toBe(exampleReport.reportId);
     expect(examplePlan.beforeDigest).toBe(digest(exampleReport));
     expect(examplePlan.scopeRef).toBe(exampleReport.checks[0].scopeRef);
+  });
+});
+
+describe('QC round 4 · loading receipt binding fields in JSON Schemas', () => {
+  it('projection nativeReceipts require host, instance and version binding fields', () => {
+    const projectionSchema = loadSchema('pd.observatory.projection.v1.json');
+    const base = {
+      schema: 'pd.observatory.projection.v1',
+      host: 'openclaw',
+      from: '2027-01-01T00:00:00.000Z',
+      until: '2027-01-01T01:00:00.000Z',
+      expiresAt: Date.now() + 60000,
+      rowsByCheck: {},
+      unlinkedGateEvents: 0,
+      complete: true,
+      independent: true,
+      workspaceRef: 'wpref-12345',
+      purpose: 'observatory_maintenance_scan',
+      generation: 'gen-1',
+      nativeReceipts: [
+        {
+          ref: 'ld-1',
+          originRef: 'loaded-version-receipt',
+          producer: 'trusted_caller',
+          derivedFrom: [],
+          trust: 'native',
+          scopeRef: 'sc-1',
+          observedAt: '2027-01-01T00:30:00.000Z',
+          coverageRef: 'c1',
+          factCode: 'loaded_version_receipt',
+          host: 'openclaw',
+          instance: 'inst-a',
+          version: 'v2',
+        },
+      ],
+    };
+    const validate = ajv.compile(projectionSchema);
+    expect(validate(base)).toBe(true);
+    for (const field of ['host', 'instance', 'version']) {
+      const broken = JSON.parse(JSON.stringify(base));
+      delete broken.nativeReceipts[0][field];
+      expect(validate(broken)).toBe(false);
+    }
+  });
+});
+
+describe('QC round 4 · loading receipt binding in report evidence schema', () => {
+  it('report evidence with loading factCode must carry host/instance/version (business events unaffected)', () => {
+    const reportSchema = loadSchema('pd.observatory.report.v1.json');
+    const validate = ajv.compile(reportSchema.definitions.evidence);
+    const base = {
+      ref: 'ld-1',
+      originRef: 'loaded-version-receipt',
+      producer: 'trusted_caller',
+      derivedFrom: [],
+      trust: 'native',
+      scopeRef: 'sc',
+      observedAt: '2027-01-01T00:30:00.000Z',
+      coverageRef: 'c1',
+      factCode: 'loaded_version_receipt',
+      host: 'openclaw',
+      instance: 'inst-a',
+      version: 'v2',
+    };
+    expect(validate(base)).toBe(true);
+    for (const field of ['host', 'instance', 'version']) {
+      const broken = { ...base };
+      delete broken[field];
+      expect(validate(broken)).toBe(false);
+    }
+    const business = { ...base, factCode: 'refusal_confirmed' };
+    delete business.host;
+    delete business.instance;
+    delete business.version;
+    expect(validate(business)).toBe(true);
   });
 });

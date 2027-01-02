@@ -55,7 +55,7 @@ const AFTER_ROWS = [
   gateRow('started', 'c-ctl', W2.from, { session: 'session-ctl', turn: 'turn-ctl' }),
   gateRow('post_success', 'c-ctl', W2.from, { session: 'session-ctl', turn: 'turn-ctl' }),
 ];
-const RECEIPT = (scopeRef = SCOPE_REF, at = W2.from) => ({
+const RECEIPT = (scopeRef = SCOPE_REF, at = W2.from, binding = {}) => ({
   ref: 'ld-1',
   originRef: 'loaded-version-receipt',
   producer: 'trusted_caller',
@@ -65,6 +65,12 @@ const RECEIPT = (scopeRef = SCOPE_REF, at = W2.from) => ({
   observedAt: at,
   coverageRef: 'coverage',
   factCode: 'loaded_version_receipt',
+  // R4 binding contract: a receipt binds the exact host, instance and version
+  // it proves (override via `binding` for negative cases).
+  host: 'openclaw',
+  instance: 'inst-a',
+  version: 'v2',
+  ...binding,
 });
 
 function put(obj, name = randomUUID() + '.json') {
@@ -531,5 +537,104 @@ describe('QC round 3 · P2 retention removes the seal with the report (real entr
     await expect(scanReal({ window: W2, rows: AFTER_ROWS })).rejects.toThrow('unsafe_path');
     expect(fs.existsSync(oldPath)).toBe(true); // report intact for a retry
     fs.rmSync(oldSeal, { recursive: true });
+  });
+});
+
+// ── QC round 4 ───────────────────────────────────────────────────────────────
+
+describe('QC round 4 · P1 loading receipt binds host/instance/version (formal entry)', () => {
+  // Drive scan --save + plan --seal + compare through the formal entry with the
+  // EXACT SAME native receipt bytes and the given loading declaration / plan.
+  async function scenario(receipt, { instance = 'inst-a', version = 'v2' } = {}) {
+    const before = await scanReal({ window: W, rows: BEFORE_ROWS });
+    const after = await scanReal({
+      window: W2,
+      rows: AFTER_ROWS,
+      loaded: [{ host: 'openclaw', version, loadedAt: W2.from, trust: 'native', scopeRef: SCOPE_REF, instance, evidenceRef: 'ld-1' }],
+      nativeReceipts: [receipt],
+    });
+    const { name: planName } = await sealPlan(planFor(before, { instance, targetVersion: version }));
+    const cmp = await compareSealed(before.persistence.name, after.persistence.name, planName, COMPARE_PROJECTION());
+    const storedReceipt = after.evidence.find((e) => e.ref === 'ld-1');
+    return { cmp, receiptDigest: digest(storedReceipt) };
+  }
+
+  it('1. the SAME receipt bytes cannot prove two different target versions (inst-a/v2 vs inst-a/v3)', async () => {
+    const receipt = RECEIPT();
+    const a = await scenario(receipt, { instance: 'inst-a', version: 'v2' });
+    expect(a.cmp.verdict).toBe('recovered_in_scope');
+    const b = await scenario(receipt, { instance: 'inst-a', version: 'v3' });
+    // identical receipt object (and identical stored receipt content) in both runs
+    expect(b.receiptDigest).toBe(a.receiptDigest);
+    expect(b.cmp.verdict).toBe('insufficient_evidence');
+    expect(b.cmp.nativeRecovery).toBe('unverified');
+    expect(b.cmp.missingEvidence).toContain('loaded_receipt_version_mismatch');
+  });
+
+  it('2. the SAME receipt bytes cannot prove two different instances (inst-a vs inst-b)', async () => {
+    const receipt = RECEIPT();
+    const a = await scenario(receipt, { instance: 'inst-a', version: 'v2' });
+    expect(a.cmp.verdict).toBe('recovered_in_scope');
+    const b = await scenario(receipt, { instance: 'inst-b', version: 'v2' });
+    expect(b.receiptDigest).toBe(a.receiptDigest);
+    expect(b.cmp.verdict).toBe('insufficient_evidence');
+    expect(b.cmp.nativeRecovery).toBe('unverified');
+    expect(b.cmp.missingEvidence).toContain('loaded_receipt_instance_mismatch');
+  });
+
+  it('2b. QC exact repro: one receipt reused for inst-a+v2 and inst-b+v3', async () => {
+    const receipt = RECEIPT();
+    const a = await scenario(receipt, { instance: 'inst-a', version: 'v2' });
+    const b = await scenario(receipt, { instance: 'inst-b', version: 'v3' });
+    expect(b.receiptDigest).toBe(a.receiptDigest);
+    expect(a.cmp.verdict).toBe('recovered_in_scope');
+    expect(b.cmp.verdict).toBe('insufficient_evidence');
+  });
+
+  it('3. refuses when the receipt carries a conflicting host', async () => {
+    const { cmp } = await scenario({ ...RECEIPT(), host: 'codex' }, { instance: 'inst-a', version: 'v2' });
+    expect(cmp.verdict).toBe('insufficient_evidence');
+    expect(cmp.missingEvidence).toContain('loaded_receipt_host_mismatch');
+  });
+
+  it('4. refuses a receipt missing ANY required binding field (host / instance / version)', async () => {
+    for (const field of ['host', 'instance', 'version']) {
+      const r = RECEIPT();
+      delete r[field];
+      const { cmp } = await scenario(r, { instance: 'inst-a', version: 'v2' });
+      expect(cmp.verdict).toBe('insufficient_evidence');
+      expect(cmp.nativeRecovery).toBe('unverified');
+      expect(cmp.missingEvidence).toContain('loaded_receipt_binding_missing');
+    }
+  });
+
+  it('5. a fully consistent receipt (host+instance+version+scope+time) still recovers', async () => {
+    const { cmp } = await scenario(RECEIPT(), { instance: 'inst-a', version: 'v2' });
+    expect(cmp.verdict).toBe('recovered_in_scope');
+    expect(cmp.missingEvidence).toEqual([]);
+  });
+});
+
+describe('QC round 4 · seal immutability and .part cleanup (formal entry)', () => {
+  it('re-sealing an already sealed plan never overwrites the existing seal and leaves no .part litter', async () => {
+    const { name, sealed } = await sealPlan(planFor({ reportId: 'r-pub-1', checks: [{ scopeRef: SCOPE_REF }] }, { instance: 'inst-a' }));
+    const sealPath = path.join(tmp, name.slice(0, -5) + '.sha256');
+    expect(fs.readFileSync(sealPath, 'utf8')).toBe(sealed.digest + '\n');
+    // mutate the plan and try to re-seal through the formal CLI: must refuse
+    // and MUST NOT overwrite the original seal
+    const planPath = path.join(tmp, name);
+    fs.writeFileSync(planPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(planPath, 'utf8')), instance: 'inst-b' }));
+    await expect(cli.main(['plan', '--seal', name])).rejects.toThrow();
+    expect(fs.readFileSync(sealPath, 'utf8')).toBe(sealed.digest + '\n');
+    // no leftover .part temporary files anywhere in the input or saved roots
+    expect(fs.readdirSync(tmp).filter((n) => n.endsWith('.part'))).toEqual([]);
+    expect(fs.readdirSync(saved).filter((n) => n.endsWith('.part'))).toEqual([]);
+  });
+
+  it('a real report scan --save publishes json+seal cleanly without .part litter', async () => {
+    const r = await scanReal({ window: W, rows: BEFORE_ROWS });
+    expect(fs.existsSync(path.join(saved, r.persistence.name))).toBe(true);
+    expect(fs.existsSync(path.join(saved, `${r.reportId}.sha256`))).toBe(true);
+    expect(fs.readdirSync(saved).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 });

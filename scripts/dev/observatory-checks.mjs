@@ -4143,6 +4143,25 @@ export function compare(before, after, plan, context = {}) {
           Math.abs(Date.parse(r.observedAt) - Date.parse(hostEntry.loadedAt)) > LIMITS.loadedReceiptMaxSkewMs
         ) {
           realMissing.push('loaded_receipt_stale');
+        } else if (
+          // R4 binding contract (QC round 4): the receipt itself must BIND the
+          // host, instance and version it proves. Without these fields a single
+          // generic receipt could back ANY target instance/version. Missing
+          // fields => never native recovery.
+          typeof r.host !== 'string' ||
+          !r.host ||
+          typeof r.instance !== 'string' ||
+          !r.instance ||
+          typeof r.version !== 'string' ||
+          !r.version
+        ) {
+          realMissing.push('loaded_receipt_binding_missing');
+        } else if (r.host !== hostEntry.host) {
+          realMissing.push('loaded_receipt_host_mismatch');
+        } else if (r.instance !== hostEntry.instance) {
+          realMissing.push('loaded_receipt_instance_mismatch');
+        } else if (r.version !== hostEntry.version || (plan.targetVersion !== undefined && r.version !== plan.targetVersion)) {
+          realMissing.push('loaded_receipt_version_mismatch');
         }
       }
     }

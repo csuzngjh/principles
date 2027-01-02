@@ -271,35 +271,47 @@ function windowOf(v, now) {
   return { from: new Date(a).toISOString(), until: new Date(b).toISOString() };
 }
 
-// Publication is atomic: write the body to a private .part file, then rename
-// it onto its final name. NTFS note: the previous link()+unlink() dance left
-// the freshly published file's link count in a delayed-metadata window —
-// under parallel volume load a later safe() could still read the stale
-// count (nlink=2) with NO second link actually existing (verified by file
-// index walk), spuriously failing the single-link guard. A rename moves the
-// SAME MFT record under its final name and never touches the link count.
-// The target is a fresh UUID inside a 0o700 private directory owned by this
-// process, and its absence is checked first, so no-clobber is preserved in
-// practice.
+// Report publication is atomic via rename (same NTFS record -> the link count
+// is never touched, avoiding the delayed link-count window of link+unlink).
+// Immutability: the target is a fresh UUID and its non-existence is checked
+// before publication; after renaming we verify the on-disk body matches what
+// we wrote (any external overwrite/change fails closed). On ANY failure our own
+// .part temporary file is cleaned up; a pre-existing target is NEVER deleted.
+function unlinkBestEffort(p) {
+  try {
+    fs.unlinkSync(p);
+  } catch {
+    /* best effort — never masks the original failure */
+  }
+}
 function atomicPublish(dir, name, body) {
   check(NAME.test(name), 'invalid_name');
   const target = path.join(dir, name);
   check(!fs.existsSync(target), 'invalid_name');
-  const tmp = path.join(dir, `${name.slice(0, -5)}.${randomUUID()}.part`);
-  fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
-  fs.renameSync(tmp, target);
+  const tmp = path.join(dir, `${name}.${randomUUID()}.part`);
+  try {
+    fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
+    // Re-check immediately before the atomic move, then publish.
+    check(!fs.existsSync(target), 'invalid_name');
+    fs.renameSync(tmp, target);
+    check(fs.readFileSync(target, 'utf8') === body, 'cleanup_failed');
+  } catch (err) {
+    unlinkBestEffort(tmp); // clean up ONLY our own .part, never target
+    throw err;
+  }
 }
 
 // Seal sidecars use their own extension; NAME only matches .json so the retention
 // and protection scans ignore them.
 const SEAL_NAME = /^[a-zA-Z0-9_-]{1,90}\.sha256$/;
+// Seal sidecars are tiny (a single digest line): exclusive creation with
+// O_EXCL ('wx') gives a kernel-enforced no-clobber guarantee (a second seal of
+// the same name can NEVER overwrite an existing seal), produces no .part
+// temporary file at all, and never creates a second hard link — so no link
+// count transition occurs and no cleanup is needed on conflict.
 function atomicWriteSeal(dir, name, body) {
   check(SEAL_NAME.test(name), 'invalid_name');
-  const target = path.join(dir, name);
-  check(!fs.existsSync(target), 'invalid_name');
-  const tmp = path.join(dir, `${name.slice(0, -7)}.${randomUUID()}.part`);
-  fs.writeFileSync(tmp, body, { flag: 'wx', mode: 0o600 });
-  fs.renameSync(tmp, target);
+  fs.writeFileSync(path.join(dir, name), body, { flag: 'wx', mode: 0o600 });
 }
 
 // ── Retention with protected frozen baselines and pending plans ──────────────
@@ -932,6 +944,13 @@ function loadProjection(scope, window, projection, selectedChecks) {
       /^[\w.:@+-]{1,120}$/.test(e.producer) &&
       typeof e.factCode === 'string' &&
       /^[\w.:@+-]{1,120}$/.test(e.factCode) &&
+      // Optional binding fields: when present they must be well-formed tokens.
+      // Presence itself is required at compare time for any native loading
+      // recovery (loaded_receipt_binding_missing), never inferred from the
+      // caller's loadedByHost entry.
+      (e.host === undefined || (typeof e.host === 'string' && /^[\w.:@+-]{1,120}$/.test(e.host))) &&
+      (e.instance === undefined || (typeof e.instance === 'string' && /^[\w.:@+-]{1,120}$/.test(e.instance))) &&
+      (e.version === undefined || (typeof e.version === 'string' && /^[\w.:@+-]{1,120}$/.test(e.version))) &&
       typeof e.observedAt === 'string' &&
       Number.isFinite(Date.parse(e.observedAt)) &&
       Array.isArray(e.derivedFrom) &&
