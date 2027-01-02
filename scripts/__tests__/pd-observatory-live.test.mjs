@@ -225,7 +225,9 @@ describe('P1-01 test isolation: zero writes/rotation to formal observatory direc
 
   it('retention rotation inside isolated tests never touches formal artifacts (drives >maxSavedReports saves)', async () => {
     const ctx = trackWs(setupWorkspace());
-    const prodCountBefore = fs.readdirSync(prodSaved).length;
+    // Fresh CI checkouts have no gitignored artifacts/pd-observatory directory:
+    // dirDigestMap returns null for a missing dir (never ENOENT) and maps all hashes otherwise.
+    const prodSavedBefore = dirDigestMap(prodSaved);
     const aged = new Date(Date.now() - 15 * 86400000);
     for (let i = 0; i < 35; i++) {
       const id = `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`;
@@ -235,7 +237,7 @@ describe('P1-01 test isolation: zero writes/rotation to formal observatory direc
       fs.utimesSync(p, aged, aged);
     }
     await runLiveScan({ workspace: ctx.ws, host: HOST, checks: ['OBS-03'], window: '2h', manifest: ctx.manifest, save: true }, deps);
-    expect(fs.readdirSync(prodSaved).length).toBe(prodCountBefore);
+    expect(dirDigestMap(prodSaved)).toEqual(prodSavedBefore);
   }, 60000);
 });
 
