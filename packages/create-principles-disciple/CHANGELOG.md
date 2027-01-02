@@ -1,5 +1,22 @@
 # create-principles-disciple
 
+## 1.162.3
+
+### Patch Changes
+
+- 4bb2f97: Keep the PD console's selected host consistent across pages and navigation history. Switching hosts leaves workspace-specific records safely, and ingestion health distinguishes an unread source from a measured zero.
+- d266d1f: Converge the three-host intervention evidence recorders (OpenClaw, Codex, WorkBuddy) onto a shared `host-evidence-recorder` core in `@principles/host-runtime` while preserving each host's probe-verified capability declarations and honesty boundaries.
+- 549a53d: Converge shared pain-receipt fallback pure primitives (`normalizeHostEventId`, `normalizeReceiptWorkspaceDir`, `readHostTargetTurnEvidence`) into `@principles/host-runtime` while preserving each host adapter's probe-verified tool-name gate, envelope parser, turn-id contract, prebound short-circuit policy, and diagnostic format.
+- 68204e4: Converge shared workspace worker tail steps (`runWorkerStage2CorrectionStep`, `runWorkerIdleTurnAuditStep`, and `runWorkerCorrectionObserverTail`) into `@principles/host-runtime` and delegate from the Codex, WorkBuddy, and OpenClaw workers.
+- 99fe057: Keep authored INTENT on each user turn across hosts with a shared UTF-8 delivery budget and current-turn section receipts.
+- e40a8ea: Distinguish a scoped OpenClaw injection receipt whose execution association cannot be proved from a missing receipt. The idle audit remains inconclusive without dispatching the model; existing positive proof requirements are unchanged.
+- 0a7a022: Make orphan diagnostic recording idempotent when an already-persisted orphan Post is reprocessed: Post redelivery or verified-outcome replay no longer inserts duplicate `orphan_post_tool_call` coverage diagnostics, while a brand-new orphan Post still records exactly one diagnostic and normal Pre-Post linking or late Pre backfill is unchanged. Bundled installer `create-principles-disciple` is declared patch per the release-intent guard (N-3 / C4); repository-side M5 Observatory maintenance scripts (`scripts/dev/`) carry no runtime release surface.
+- 4dd229d: Replayed Codex transcript evidence rows no longer pass replay time off as event time: when a transcript record proves its own timestamp, a verified-outcome row inserted by a from-zero ingestion is stamped with that recorded event time (untrustworthy or absent timestamps keep the documented write-time stamp). Catch-up results now flag a from-zero live-root ingestion (`initial` plus the stable `transcript_initial_ingest` warning), so a re-read stays observable on the success path instead of being indistinguishable from live activity. (PRI-1378)
+  
+  Normalize credible recorded times to fixed UTC millisecond precision, fall back to write time when future/invalid, and expose successful initial catch-up counts in CLI, service status, and the existing bounded Console ingestion-health window without classifying success as a degradation.
+- 6461341: Narrow the product `./runtime` export surface (PRI-1379, docs/architecture/PD-complexity-reduction-audit.md T5/C6): 40 lab-only symbols (synthetic baseline, proven-channel baseline, pain-flood simulation contracts) are removed from the `@principles/core/runtime` barrel. 31 of them are re-exposed through the new narrow `@principles/core/runtime/lab` subpath consumed by the pd-cli lab commands and their runner services; 9 symbols with zero production consumers are removed without re-export. `MVP_CHANNELS` stays on `./runtime` because pd-console production code (ApprovalsConsoleModel, approvals routes) consumes it. In-repo consumers are repointed in the same change; see the PRI-1379 records in export-admissions.json. pd-cli (import repoint only, CLI behavior unchanged) and the bundling installer are declared patch per the release-intent guard (N-3 / C4).
+- 131865e: Present one focused review excerpt and one route to its complete, version-bound approval material; keep risks and delivery constraints available before adoption.
+
 ## 1.162.2
 
 ### Patch Changes

@@ -1,5 +1,27 @@
 # @principles/host-runtime
 
+## 6.10.3
+
+### Patch Changes
+
+- 704e06b: Recognize a unique, valid Codex native-turn injection receipt recorded before the user observation timestamp in R5 preflight and immutable principle visibility verification.
+- d266d1f: Converge the three-host intervention evidence recorders (OpenClaw, Codex, WorkBuddy) onto a shared `host-evidence-recorder` core in `@principles/host-runtime` while preserving each host's probe-verified capability declarations and honesty boundaries.
+- 549a53d: Converge shared pain-receipt fallback pure primitives (`normalizeHostEventId`, `normalizeReceiptWorkspaceDir`, `readHostTargetTurnEvidence`) into `@principles/host-runtime` while preserving each host adapter's probe-verified tool-name gate, envelope parser, turn-id contract, prebound short-circuit policy, and diagnostic format.
+- 39eed02: Converge Codex and WorkBuddy RuleContext v2 providers onto a shared `workspace-rule-context-provider` implementation in `@principles/host-runtime` while preserving Codex's design-gate attestation hook and WorkBuddy's strict per-host attribution boundary.
+- 68204e4: Converge shared workspace worker tail steps (`runWorkerStage2CorrectionStep`, `runWorkerIdleTurnAuditStep`, and `runWorkerCorrectionObserverTail`) into `@principles/host-runtime` and delegate from the Codex, WorkBuddy, and OpenClaw workers.
+- 99fe057: Keep authored INTENT on each user turn across hosts with a shared UTF-8 delivery budget and current-turn section receipts.
+- e40a8ea: Distinguish a scoped OpenClaw injection receipt whose execution association cannot be proved from a missing receipt. The idle audit remains inconclusive without dispatching the model; existing positive proof requirements are unchanged.
+- 4dd229d: Replayed Codex transcript evidence rows no longer pass replay time off as event time: when a transcript record proves its own timestamp, a verified-outcome row inserted by a from-zero ingestion is stamped with that recorded event time (untrustworthy or absent timestamps keep the documented write-time stamp). Catch-up results now flag a from-zero live-root ingestion (`initial` plus the stable `transcript_initial_ingest` warning), so a re-read stays observable on the success path instead of being indistinguishable from live activity. (PRI-1378)
+  
+  Normalize credible recorded times to fixed UTC millisecond precision, fall back to write time when future/invalid, and expose successful initial catch-up counts in CLI, service status, and the existing bounded Console ingestion-health window without classifying success as a degradation.
+- b71e106: Distinguish a completed one-request idle audit with unusable model output from an execution whose completion cannot be verified. Invalid output still fails the audit.
+- Updated dependencies [c37583f]
+- Updated dependencies [99fe057]
+- Updated dependencies [0a7a022]
+- Updated dependencies [6461341]
+- Updated dependencies [b71e106]
+  - @principles/core@15.0.0
+
 ## 6.10.2
 
 ### Patch Changes

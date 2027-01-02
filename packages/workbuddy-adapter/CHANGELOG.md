@@ -1,5 +1,28 @@
 # @principles/workbuddy-adapter
 
+## 0.13.6
+
+### Patch Changes
+
+- d266d1f: Converge the three-host intervention evidence recorders (OpenClaw, Codex, WorkBuddy) onto a shared `host-evidence-recorder` core in `@principles/host-runtime` while preserving each host's probe-verified capability declarations and honesty boundaries.
+- 549a53d: Converge shared pain-receipt fallback pure primitives (`normalizeHostEventId`, `normalizeReceiptWorkspaceDir`, `readHostTargetTurnEvidence`) into `@principles/host-runtime` while preserving each host adapter's probe-verified tool-name gate, envelope parser, turn-id contract, prebound short-circuit policy, and diagnostic format.
+- 68204e4: Converge shared workspace worker tail steps (`runWorkerStage2CorrectionStep`, `runWorkerIdleTurnAuditStep`, and `runWorkerCorrectionObserverTail`) into `@principles/host-runtime` and delegate from the Codex, WorkBuddy, and OpenClaw workers.
+- 99fe057: Keep authored INTENT on each user turn across hosts with a shared UTF-8 delivery budget and current-turn section receipts.
+- Updated dependencies [704e06b]
+- Updated dependencies [d266d1f]
+- Updated dependencies [549a53d]
+- Updated dependencies [39eed02]
+- Updated dependencies [68204e4]
+- Updated dependencies [c37583f]
+- Updated dependencies [99fe057]
+- Updated dependencies [e40a8ea]
+- Updated dependencies [0a7a022]
+- Updated dependencies [4dd229d]
+- Updated dependencies [6461341]
+- Updated dependencies [b71e106]
+  - @principles/host-runtime@6.10.3
+  - @principles/core@15.0.0
+
 ## 0.13.5
 
 ### Patch Changes
