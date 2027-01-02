@@ -205,7 +205,7 @@ export class CorrectionObserver {
         timeoutMs: Math.max(1,Math.floor(deadline - performance.now())),
         systemPrompt: CorrectionObserver.SYSTEM_PROMPT,
       }).then(handle => {
-        runId = handle.runId;
+        ({ runId } = handle);
         // Some transports return their handle after the outer deadline.
         if (expired || performance.now() >= deadline) cancelKnown();
         return handle;
