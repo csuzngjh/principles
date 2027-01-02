@@ -18,6 +18,7 @@ import { hydrateStage2ContextWithStatus } from './stage2-context-hydrator.js';
 import { scanWorkspaceTrajectoryStalls } from './trajectory-stall-detector.js';
 import {
   claimPendingCorrectionCandidates,
+  claimSpareCorrectionDiscovery,
   deferPendingCorrectionForContext,
   recordPendingCorrectionReview,
   releasePendingCorrectionClaim,
@@ -59,6 +60,7 @@ export interface Stage2CorrectionCycleReport {
 }
 
 export interface Stage2CorrectionCycleInput {
+  readonly discoveryHost?: 'codex' | 'workbuddy';
   readonly workspaceDir: string;
   readonly classifier: SignalLlmClassifier | null;
   readonly classifierState?: 'used' | 'unavailable' | 'disabled';
@@ -129,7 +131,13 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   const budgetMs = Math.max(0, input.aggregateBudgetMs ?? DEFAULT_AGGREGATE_BUDGET_MS);
   const classificationTimeoutMs = Math.max(0, input.classificationTimeoutMs ?? DEFAULT_CLASSIFICATION_TIMEOUT_MS);
 
-  const claimedResult = claimPendingCorrectionCandidates({ workspaceDir: input.workspaceDir, limit: maxCandidates, now });
+  const discover = input.discoveryHost !== undefined && input.classifier !== null && budgetMs > 0;
+  const reserved = discover && input.discoveryHost !== undefined
+    ? claimSpareCorrectionDiscovery({ workspaceDir:input.workspaceDir,host:input.discoveryHost,now,reserved:true }) : null;
+  const reservedClaims = reserved?.ok === true ? reserved.candidates : [];
+  const ordinarySlots = maxCandidates-reservedClaims.length;
+  const claimedResult = ordinarySlots > 0 ? claimPendingCorrectionCandidates({ workspaceDir: input.workspaceDir, limit: ordinarySlots, now })
+    : {ok:true as const,candidates:[],revoked:0,expired:0};
   if (!claimedResult.ok) {
     return {
       ...emptyReport(classifierState, claimedResult.reason, claimedResult.nextAction),
@@ -175,7 +183,17 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     else skipped += 1;
   };
 
-  for (const candidate of claimedResult.candidates) {
+  if (reserved && !reserved.ok) degradations.push(reserved.reason);
+  const work = [...claimedResult.candidates,...reservedClaims];
+  // A maximum of one sampled zero-hit competes only for otherwise unused
+  // capacity; ordinary keyword candidates keep their priority and max budget.
+  if (reservedClaims.length === 0 && input.discoveryHost !== undefined && input.classifier !== null
+      && work.length < maxCandidates && performance.now() - startedAt < budgetMs) {
+    const extra = claimSpareCorrectionDiscovery({ workspaceDir: input.workspaceDir, host: input.discoveryHost, now });
+    if (extra.ok) work.push(...extra.candidates);
+    else degradations.push(extra.reason);
+  }
+  for (const candidate of work) {
     const elapsed = performance.now() - startedAt;
     const remaining = budgetMs - elapsed;
     if (remaining <= 0) {
@@ -285,6 +303,13 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
             deferrals,
             waitExpired,
           }));
+        }
+        if (candidate.discovery === true && (hydration.status !== 'hydrated' || hydration.context.priorAssistantTurnCount === null)) {
+          // Discovery with missing authority/ordering is unevaluated, never
+          // evidence for a negative result. TTL and durable context deferral
+          // bound the waiting period without charging a model attempt.
+          releaseClaim(candidate); skipped += 1;
+          degradations.push('discovery_context_unavailable'); continue;
         }
         const stage2Context = hydration.context;
         const outage: { reason?: SignalClassifierOutage } = {};
@@ -417,7 +442,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   return {
     ok: degradations.length === 0,
     classifier: classifierState,
-    claimed: claimedResult.candidates.length,
+    claimed: work.length,
     admitted,
     inboxCandidates,
     ...(stallInboxCandidates > 0 ? { stallInboxCandidates } : {}),

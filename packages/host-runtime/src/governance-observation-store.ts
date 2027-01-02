@@ -1084,6 +1084,8 @@ export function ingestGovernanceObservations(
   assessWithinTransaction?: (args: {
     readonly db: Database.Database;
     readonly afterCommit: (work: () => void) => void;
+    /** Exact input objects whose retained row first landed or was enriched this transaction. */
+    readonly changed: ReadonlySet<GovernanceObservationInput>;
     readonly onDegradation: (reason: string) => void;
   }) => void,
 ): IngestGovernanceObservationsResult {
@@ -1103,6 +1105,7 @@ export function ingestGovernanceObservations(
     let conflictRolloutIdentity: string | undefined;
     const additionalUserMessageOrdinals: string[] = [];
     const afterCommit: (() => void)[] = [];
+    const changed = new Set<GovernanceObservationInput>();
 
     // `.immediate()` takes the write lock up front. With the default deferred
     // BEGIN, two concurrent Stop hooks for the same session both read first
@@ -1123,6 +1126,7 @@ export function ingestGovernanceObservations(
           workspaceDir: input.workspaceDir,
           ...(input.maxVisibleTextChars !== undefined ? { maxVisibleTextChars: input.maxVisibleTextChars } : {}),
         });
+        if (outcome.disposition === 'inserted' || outcome.disposition === 'enriched') changed.add(observation);
         if (outcome.disposition === 'inserted') {
           inserted += 1;
           if (outcome.additionalUserMessage === true) additionalUserMessageOrdinals.push(String(observation.recordOrdinal ?? 'unknown'));
@@ -1227,7 +1231,7 @@ export function ingestGovernanceObservations(
       expireStalePendingTails(db, new Date(now));
       pruneRetention(db, rolloutRowId, new Date(now));
       assessWithinTransaction?.({
-        db,
+        db, changed,
         afterCommit: work => { afterCommit.push(work); },
         onDegradation: reason => { warnings.push(`${GOVERNANCE_ADMISSION_DEGRADATION_WARNING}${reason}`); },
       });

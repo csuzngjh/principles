@@ -402,6 +402,7 @@ async function runCycle(options: WorkbuddyWorkerCycleOptions, liveness: WorkerCy
   // Wait for transient context ordering only when transcript catch-up can
   // actually hydrate it; with ingestion off, source_order never arrives.
   const stage2 = await runWorkerStage2CorrectionStep({
+    discoveryHost: 'workbuddy',
     workspaceDir,
     stage2Classifier: options.stage2Classifier,
     enableContextDeferral: ingestionEnabled,

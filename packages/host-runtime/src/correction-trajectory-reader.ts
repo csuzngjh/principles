@@ -7,6 +7,7 @@ import {
   type SourceMaterialAuthorizationPort,
 } from './source-material-authorization.js';
 import { openTrajectoryDbReadonly } from '@principles/core/trajectory-store';
+import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 
 export interface CorrectionTrajectoryReader {
   /** Governance turn rows do not carry attested OpenClaw correction hits. */
@@ -18,8 +19,12 @@ export interface CorrectionTrajectoryReader {
     correctionCue: string | null;
     createdAt: string;
   }[];
+  /** Bounded, exact retained original text of independently settled misses. */
+  listConfirmedMissExcerpts?(): readonly { excerpt: string; evidenceKey: string }[];
   /** Optional live authorization gate; the cycle also checks it on both sides of dispatch. */
   isSourceAuthorized?(): boolean;
+  /** Optional short consent-locked generation fence; never used across model await. */
+  withConsentGeneration?<T>(use: (generation: string) => T): T | null;
   /** Omit for a connection owned by the calling host. */
   close?(): void;
 }
@@ -58,6 +63,17 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
           createdAt: String(row.created_at),
         };
       });
+    },
+    listConfirmedMissExcerpts() {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
+      return db.prepare(`
+        SELECT f.contribution_key AS evidenceKey, t.raw_excerpt AS excerpt
+        FROM governance_cue_feedback f JOIN user_turns t
+          ON f.detection_key = 'openclaw|' || t.session_id || '|user_turn:' || t.rowid
+        WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
+          AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
+        ORDER BY f.updated_at DESC, f.contribution_key ASC LIMIT 12
+      `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string }[];
     },
     close: () => { db.close(); },
   };
@@ -112,6 +128,10 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
   return {
     sourceKind: 'governance-observations',
     isSourceAuthorized,
+    ...(auth.withCurrentDraftConsent === undefined ? {} : {
+      withConsentGeneration: <T>(use: (generation: string) => T): T | null =>
+        auth.withCurrentDraftConsent!([hostKind], use),
+    }),
     listRecentSessions({ limit }) {
       if (!Number.isFinite(limit) || limit < 1) return [];
       return readRows((db) => db.prepare(`
@@ -124,6 +144,31 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
           ? [{ sessionId: row.rollout_identity, updatedAt: row.updated_at }]
           : [];
       }));
+    },
+    listConfirmedMissExcerpts() {
+      // Keep the originating sampling grant; a mere regrant does not revive
+      // stale sampled material. Hold the existing consent lock only for this
+      // bounded read, never for dispatch.
+      return auth.withCurrentDraftConsent?.([hostKind], generation => readRows(db => {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
+        const columns = db.prepare('PRAGMA table_info(governance_cue_feedback)').all() as {name:string}[];
+        const generationPredicate = columns.some(column => column.name === 'sample_consent_generation')
+          ? 'AND (f.sample_consent_generation IS NULL OR f.sample_consent_generation = ?)' : '';
+        const args = generationPredicate ? [CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, hostKind, generation] : [CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, hostKind];
+        return db.prepare(`
+          SELECT f.contribution_key AS evidenceKey, o.visible_text AS excerpt
+          FROM governance_cue_feedback f JOIN governance_observations o
+            ON f.detection_key = o.logical_key AND f.host_kind = o.host_kind
+          WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = ?
+            AND f.outcome = 'miss' AND o.kind = 'user_turn' AND o.completeness = 'complete'
+            AND o.retention_class IN ('operational','promoted')
+            AND o.transcript_record_key IS NOT NULL AND TRIM(o.transcript_record_key) <> ''
+            AND o.host_turn_id IS NOT NULL AND TRIM(o.host_turn_id) <> ''
+            AND length(o.visible_text) BETWEEN 1 AND 400 AND TRIM(o.visible_text) <> ''
+            ${generationPredicate}
+          ORDER BY f.updated_at DESC, f.contribution_key ASC LIMIT 12
+        `).all(...args) as { excerpt:string; evidenceKey:string }[];
+      })) ?? [];
     },
     listUserTurnsForSession(sessionId) {
       return readRows((db) => db.prepare(`

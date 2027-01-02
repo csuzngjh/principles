@@ -10,7 +10,7 @@ export {
   type ClassifierPayloadPath,
   type Stage2ConversationContext,
 } from './llm-stage.js';
-export { collectSync, mapLlmResultToOutput, buildEvidence } from './signal-collector.js';
+export { correctionCueDetectionFacts, collectSync, mapLlmResultToOutput, buildEvidence } from './signal-collector.js';
 export {
   STAGE2_CONFIRM_THRESHOLD,
   STAGE2_NONE_THRESHOLD,

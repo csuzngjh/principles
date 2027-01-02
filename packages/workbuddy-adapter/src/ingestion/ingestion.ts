@@ -18,6 +18,7 @@
  */
 import {
   readConversationIngestionConsent,
+  withCurrentConversationConsentGeneration,
   runConversationIngestion,
   type HookHints,
   type SessionRef,
@@ -153,6 +154,8 @@ export function ingestWorkbuddyConversation(options: WorkbuddyIngestionOptions):
   };
 
   try {
+    const generation = withCurrentConversationConsentGeneration(options.workspaceDir, ['workbuddy'], value => value);
+    if (generation === null) return { status: 'degraded', reason: 'workbuddy_consent_changed', nextAction: 'Retry after checking consent.', warnings: [] };
     const outcome = runConversationIngestion({
       workspaceDir: options.workspaceDir,
       source: createWorkbuddyTranscriptSource({ now }),
@@ -165,7 +168,7 @@ export function ingestWorkbuddyConversation(options: WorkbuddyIngestionOptions):
       consent: { decision },
       now,
       ...(options.port !== undefined ? { port: options.port } : {}),
-    });
+    }, generation);
     if (outcome.status === 'degraded') {
       return {
         status: 'degraded',

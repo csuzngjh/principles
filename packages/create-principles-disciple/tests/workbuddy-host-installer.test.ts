@@ -305,7 +305,7 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     expect(governanceConfig.version).toBe(1);
     expect(governanceConfig.features).toMatchObject({
       'host.workbuddy': { enabled: true, category: 'quiet' },
-      workbuddy_live_keyword_pain: { enabled: false, category: 'quiet' },
+      workbuddy_live_keyword_pain: { enabled: true, category: 'quiet' },
     });
     expect(created.installer.detectDetails().flagOverride).toBe(true);
     expect(created.installer.detectDetails().governanceInitialized).toBe(true);
@@ -538,13 +538,13 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     expect(fs.existsSync(path.join(freshConfigDir, '.pd', 'config.yaml'))).toBe(false);
     const freshResult = await fresh.installer.install(installCtx(fresh));
     expect(freshResult.success, freshResult.reason).toBe(true);
-    expect(freshResult.governance?.keywordPainEnabled).toBe(false);
+    expect(freshResult.governance?.keywordPainEnabled).toBe(true);
     const loadedFresh = loadPdConfigForPlugin(freshConfigDir);
     if (!loadedFresh.ok) throw new Error('fresh config not loader valid');
-    expect(computeFeatureFlagsFromConfig(loadedFresh.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(false);
+    expect(computeFeatureFlagsFromConfig(loadedFresh.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(true);
   });
 
-  it('keeps fresh keyword OFF when the outer installer created the same governance config before host setup', async () => {
+  it('keeps fresh keyword ON when the outer installer created the same governance config before host setup', async () => {
     const created = lab();
     const governanceDir = path.join(created.home, '.workbuddy', 'pd-workspace');
     const config = await generateConfigYamlConfig(governanceDir);
@@ -553,7 +553,7 @@ describe('WorkBuddyHostInstaller.install — engine registration path', () => {
     expect(result.success, result.reason).toBe(true);
     const loaded = loadPdConfigForPlugin(governanceDir);
     if (!loaded.ok) throw new Error('fixture config not loader valid');
-    expect(computeFeatureFlagsFromConfig(loaded.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(false);
+    expect(computeFeatureFlagsFromConfig(loaded.effective).flags.workbuddy_live_keyword_pain?.enabled).toBe(true);
   });
 
   it('is idempotent: reinstall preserves state and reports preserved', async () => {

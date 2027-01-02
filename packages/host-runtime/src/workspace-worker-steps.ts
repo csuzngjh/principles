@@ -23,6 +23,7 @@ const DEFAULT_CORRECTION_OBSERVER_MIN_INTERVAL_MS = 15 * 60_000;
 const DEFAULT_CORRECTION_OBSERVER_TIMEOUT_MS = 10_000;
 
 export interface RunWorkerStage2CorrectionStepInput {
+  readonly discoveryHost?: 'codex' | 'workbuddy';
   readonly workspaceDir: string;
   readonly stage2Classifier?: SignalLlmClassifier | null;
   /**
@@ -50,6 +51,7 @@ export async function runWorkerStage2CorrectionStep(
       ? (stage2Resolution !== null && !stage2Resolution.ok && stage2Resolution.readiness === 'disabled' ? 'disabled' : 'unavailable')
       : 'used';
   return runStage2CorrectionCycle({
+    ...(input.discoveryHost !== undefined ? { discoveryHost: input.discoveryHost } : {}),
     workspaceDir: input.workspaceDir,
     classifier: stage2Classifier,
     classifierState: stage2ClassifierState,

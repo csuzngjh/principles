@@ -338,9 +338,9 @@ export const AGENT_METADATA: Record<InternalAgentName, AgentMeta> = {
     roleZh: '后台优化"纠错关键词"，减少误报',
     roleEn: 'Background optimizer for "correction keywords", reducing false positives',
     detailZh:
-      'PD 用一组关键词检测 Agent 是否在被纠正。但关键词会过时或误报。纠正观察员定期审查历史，自动调整关键词权重，衰减误报。\n\n它在后台每 15 分钟跑一次，不影响主管道。',
+      'PD 用一组关键词检测 Agent 是否在被纠正。但关键词会过时或误报。纠正观察员定期审查历史，从授权反馈中学习新的纠错表达；新词还需独立确认，现有词的权重不自动改动。\n\n它在后台每 15 分钟跑一次，不影响主管道。',
     detailEn:
-      'PD uses a set of keywords to detect whether an Agent is being corrected. But keywords go stale or produce false positives. The Correction Observer periodically reviews history, auto-adjusting keyword weights and decaying false positives.\n\nIt runs in the background every 15 minutes and does not affect the main pipeline.',
+      'PD uses a set of keywords to detect whether an Agent is being corrected. But keywords go stale or produce false positives. The Correction Observer periodically reviews history, learning new correction expressions from authorized feedback; new cues require independent confirmation and existing weights remain fixed.\n\nIt runs in the background every 15 minutes and does not affect the main pipeline.',
     impactLevel: 'amber',
     impactZh: '纠错关键词停止自优化。确定性 pain 检测仍工作，但误报会逐步累积。',
     impactEn: 'Correction keywords stop self-optimizing. Deterministic pain detection still works, but false positives gradually accumulate.',

@@ -232,7 +232,13 @@ export class CorrectionCueLearner {
       throw new Error(`Correction keyword store limit reached (${MAX_CORRECTION_KEYWORDS} terms): no automatic eviction`);
     }
     this.store.keywords.push({ ...keyword, addedAt: new Date().toISOString() });
-    this.flush();
+    try {
+      this.flush();
+    } catch (error) {
+      // A failed atomic write must not leave a phantom in the live singleton.
+      this.store.keywords.pop();
+      throw error;
+    }
     return [];
   }
 

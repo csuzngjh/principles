@@ -19,6 +19,7 @@
  */
 
 import {
+  correctionCueDetectionFacts,
   collectSync,
   mapLlmResultToOutput,
   evaluateStage2ConfidenceGate,
@@ -786,9 +787,7 @@ export class SignalCollectorHost {
 
   /** §3.1 facts of the correction target as this scan produced them; null when absent. */
   private detectionFactsOf(output: SignalCollectorOutput): CueVerdictDelivery['detection'] {
-    const matches = output.candidates?.find((entry) => entry.targetId === 'correction')?.matches;
-    if (matches === undefined || output.storeRevision === undefined) return null;
-    return { storeRevision: output.storeRevision, recalled: matches.length > 0, attribution: matches };
+    return correctionCueDetectionFacts(output);
   }
 
   /** Hand one verdict + its detection to the shared feedback path. Never routes anything. */

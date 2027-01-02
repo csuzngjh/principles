@@ -7,6 +7,7 @@
  */
 
 import {
+  MAX_CORRECTION_KEYWORDS,
   type CorrectionObserverOutputV1 as CorrectionObserverResult,
   type CorrectionObserverPayload,
 } from '@principles/core/runtime';
@@ -61,7 +62,14 @@ export class KeywordOptimizationService {
     this.ports = ports;
   }
 
-  applyResult(result: CorrectionObserverResult): void {
+  applyResult(result: CorrectionObserverResult, sourceMessages?: readonly string[]): { applied: number; rejected: number; failed: number } {
+    let applied = 0;
+    let rejected = 0;
+    let failed = 0;
+    const skip = (rawKey: string, action: string, reason: string) => {
+      if (sourceMessages === undefined) this.skip(rawKey, action, reason);
+      else this.logger?.warn?.(`[KeywordOptimizationService] ${action.toUpperCase()} skipped: ${reason}`);
+    };
     const learner = CorrectionCueLearner.get(this.stateDir);
 
     const updates = result.updates ?? {};
@@ -69,17 +77,20 @@ export class KeywordOptimizationService {
       for (const [rawKey, update] of Object.entries(updates)) {
         const term = rawKey.trim().toLowerCase();
         if (term === '' || RESERVED_UPDATE_KEYS.has(term)) {
-          this.skip(rawKey, update.action, `"${rawKey}" is not a term (blank or action word)`);
+          rejected++;
+          skip(rawKey, update.action, "not a term (blank or action word)");
           continue;
         }
 
         const existing = learner.find(term);
         if (update.action !== 'add' && !existing) {
-          this.skip(rawKey, update.action, 'not in store');
+          rejected++;
+          skip(rawKey, update.action, 'not in store');
           continue;
         }
         if (update.action !== 'add') {
-          this.skip(rawKey, update.action, 'automatic weight changes and retirement are not enabled');
+          rejected++;
+          skip(rawKey, update.action, 'automatic weight changes and retirement are not enabled');
           continue;
         }
 
@@ -89,17 +100,33 @@ export class KeywordOptimizationService {
             continue;
           }
           if (term.includes(',')) {
-            this.skip(rawKey, 'add', 'joined cue of several terms, not one learnable term');
+            rejected++;
+            skip(rawKey, 'add', 'joined cue of several terms, not one learnable term');
+            continue;
+          }
+          // The runtime sends only bounded, authorized evidence. A model cannot
+          // invent a new match term or teach the learner an entire private sentence.
+          if (sourceMessages !== undefined && (Array.from(term).length > 40
+              || /[\r\n\t@/\\]/u.test(term)
+              || !sourceMessages.some(message => message.toLowerCase().includes(term) && message.trim().toLowerCase() !== term))) {
+            rejected++;
+            this.logger?.warn?.('[KeywordOptimizationService] ADD skipped: unsupported candidate term');
+            continue;
+          }
+          if (learner.getStore().keywords.length >= MAX_CORRECTION_KEYWORDS) {
+            rejected++;
+            this.logger?.warn?.('[KeywordOptimizationService] ADD skipped: keyword_store_capacity');
             continue;
           }
           const weight = update.weight !== undefined
             ? Math.max(0.1, Math.min(0.9, update.weight))
             : 0.5;
           learner.add({ term, weight, source: 'llm' });
+          applied++;
           this.audit('ADD', `term="${term}" weight=${weight}`);
-        } catch (opErr) {
-          // Log and skip individual operation failures — don't fail the whole batch
-          this.logger?.warn?.(`[KeywordOptimizationService] ${update.action.toUpperCase()} failed for term="${term}": ${String(opErr)}`);
+        } catch {
+          failed++;
+          this.logger?.warn?.('[KeywordOptimizationService] ADD failed: keyword_store_write_failed');
         }
       }
     } else {
@@ -115,6 +142,7 @@ export class KeywordOptimizationService {
     if (result.fpAnalysisStatus === 'completed' && result.fpTerms?.length) {
       this.logger?.debug?.('[KeywordOptimizationService] Aggregate FP hints are not event-bound; no keyword feedback recorded.');
     }
+    return { applied, rejected, failed };
   }
 
   /**

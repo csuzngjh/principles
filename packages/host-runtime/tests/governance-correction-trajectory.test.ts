@@ -4,7 +4,12 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
-import { openGovernanceCorrectionTrajectory, recordConversationIngestionConsent, ensureGovernanceSchema } from '../src/index.js';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { openGovernanceCorrectionTrajectory, recordConversationIngestionConsent, ensureGovernanceSchema, recordCueFeedback, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from '../src/index.js';
+
+import { withCurrentConversationConsentGeneration } from '../src/conversation-ingestion/consent.js';
+import { recordSampledCorrectionMissCandidate, readActiveCueFeedbackStats } from '../src/cue-feedback.js';
+import { assignCueIdentities } from '../src/cue-state.js';
 
 const roots: string[] = [];
 const time = (n: number) => new Date(Date.UTC(2026, 10, 10, 10, n)).toISOString();
@@ -95,6 +100,41 @@ describe('governance correction trajectory', () => {
     expect(reader.listRecentSessions({ limit: 20 })).toEqual([]);
     expect(reader.listUserTurnsForSession('same-rollout')).toEqual([]);
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('returns exact retained MISS excerpts only for the current originating grant', () => {
+    const ctx = fixture();
+    seed(ctx.dbPath);
+    consent(ctx.workspaceDir, 'granted');
+    const scope = {workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+    const production = new Database(ctx.dbPath);
+    try { applyTrajectorySchemaBase(production); } finally { production.close(); }
+    expect(assignCueIdentities({...scope,terms:['fixture cue']}).ok).toBe(true);
+    const key = 'codex:same-rollout:1';
+    const db = new Database(ctx.dbPath);
+    try {
+      db.prepare('UPDATE governance_observations SET transcript_record_key = ? WHERE logical_key = ?').run('native-fixture-record',key);
+      expect(withCurrentConversationConsentGeneration(ctx.workspaceDir,['codex'], generation => {
+        db.transaction(() => {
+          recordSampledCorrectionMissCandidate(db,{hostKind:'codex',detectionKey:key,storeRevision:1,nowIso:time(3),consentGeneration:generation});
+        }).immediate();
+        return true;
+      })).toBe(true);
+    } finally { db.close(); }
+    const reader = openGovernanceCorrectionTrajectory({...ctx,hostKind:'codex'});
+    expect(reader.listConfirmedMissExcerpts?.()).toEqual([]);
+    expect(recordCueFeedback({
+      workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,target:{id:CORRECTION_CUE_TARGET_ID,active:true},
+      source:{kind:'classifier',evidenceRef:'test-verdict'},verdict:'positive',
+      detection:{detectionKey:key,hostKind:'codex',recalled:false,storeRevision:1,attribution:[]},
+    })).toMatchObject({ok:true,outcome:'miss'});
+    expect(reader.listConfirmedMissExcerpts?.()).toEqual([{evidenceKey:expect.any(String),excerpt:'codex admitted same-rollout first'}]);
+    expect(readActiveCueFeedbackStats({...scope,hostKind:'codex'})).toMatchObject({ok:true,counts:{miss:1}});
+    consent(ctx.workspaceDir,'revoked');
+    expect(reader.listConfirmedMissExcerpts?.()).toEqual([]);
+    consent(ctx.workspaceDir,'granted');
+    expect(reader.listConfirmedMissExcerpts?.()).toEqual([]);
+    expect(readActiveCueFeedbackStats({...scope,hostKind:'codex'})).toMatchObject({ok:true,counts:{miss:0}});
   });
 
   it('treats an uninitialized store or missing observation table as empty without creating either', () => {

@@ -4,7 +4,7 @@ import { CorrectionCueLearner } from './correction-cue-learner.js';
 import { readActiveCueFeedbackStats } from './cue-feedback.js';
 import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
 import { resolveObserverConfig } from './correction-observer-config.js';
-import { openCorrectionTrajectory } from './correction-trajectory-reader.js';
+import { openCorrectionTrajectory, type CorrectionTrajectoryReader } from './correction-trajectory-reader.js';
 import {
     KeywordOptimizationService,
     type CorrectionObserverLogger,
@@ -135,6 +135,8 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
     if (isStale?.()) return;
     const openTrajectory = input.openTrajectory ?? (() => openCorrectionTrajectory(workspaceDir));
     let isSourceAuthorized: (() => boolean) | undefined;
+    let withConsentGeneration: CorrectionTrajectoryReader['withConsentGeneration'];
+    let sourceGeneration: string | null = null;
     // Stable, safe diagnostic categories; never stringify exception messages.
     let phase = 'configuration_error';
     try {
@@ -161,18 +163,20 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
 
         phase = 'trajectory_read_failed';
         let recentSessionIds: string[];
+        let confirmedMissExcerpts: readonly {excerpt:string; evidenceKey:string}[] = [];
         const recentTurns: { sessionId: string; observedAt: string; excerpt: string }[] = [];
         const db = openTrajectory();
         const governanceSource = db.sourceKind === 'governance-observations';
         isSourceAuthorized = db.isSourceAuthorized?.bind(db);
+        withConsentGeneration = db.withConsentGeneration?.bind(db);
         try {
+            if (withConsentGeneration !== undefined) {
+                sourceGeneration = withConsentGeneration(value => value);
+                if (sourceGeneration === null) return;
+            }
+            confirmedMissExcerpts = db.listConfirmedMissExcerpts?.() ?? [];
             const recentSessions = db.listRecentSessions({ limit: CORRECTION_OBSERVER_MAX_RECENT_SESSIONS });
             recentSessionIds = recentSessions.map(s => s.sessionId);
-
-            if (recentSessionIds.length === 0) {
-                logger?.info?.('[PD:CorrectionObserver] No recent sessions found. Skipping correction optimization.');
-                return;
-            }
 
             for (const sId of recentSessionIds.slice(0, CORRECTION_OBSERVER_MAX_PAYLOAD_SESSIONS)) {
                 try {
@@ -205,7 +209,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const recentMessages = recentTurns.map((turn) => turn.excerpt);
         // A retention sweep can remove the rows between the session list and
         // the per-session read. Do not send a governed store-only prompt.
-        if (isSourceAuthorized !== undefined && (!isSourceAuthorized() || recentMessages.length === 0)) return;
+        if (isSourceAuthorized?.() === false) return;
         const ports = { logger, openTrajectory, audit: input.audit };
         // A singleton captures its reader. Sharing a captured Codex reader
         // with WorkBuddy in the same process would defeat exact-host consent.
@@ -214,18 +218,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             : KeywordOptimizationService.get(stateDir, workspaceDir, ports);
         phase = 'trajectory_read_failed';
         const trajectoryHistory = await optimizationService.buildTrajectoryHistory(recentSessionIds);
-        // Use the actual bounded input, not a completion time. This includes
-        // rows arriving during dispatch and late/same-timestamp backfills on
-        // the next cycle, but never repeats a successful unchanged snapshot.
-        const digest = createHash('sha256').update(JSON.stringify([recentTurns, trajectoryHistory])).digest('hex');
-        if (confirmedCount === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
-            logger?.debug?.('[PD:CorrectionObserver] No new turns: input snapshot unchanged.');
-            return;
-        }
-
         phase = 'keyword_store_failed';
-        const learner = CorrectionCueLearner.get(stateDir);
-        const {keywords} = learner.getStore();
         // Historical JSON counters are not current feedback. Only an
         // authorized, active cue UUID supplies a count; missing evidence is
         // deliberately omitted, never inferred from the lexicon or another host.
@@ -233,6 +226,24 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID,
             hostKind: input.hostKind ?? 'openclaw',
         });
+        const counts = scoped.ok ? scoped.counts : undefined;
+        const feedbackCounts = counts === undefined ? undefined : { tp: counts.tp, fp: counts.fp, miss: counts.miss, tn: counts.tn };
+        if (recentMessages.length === 0 && confirmedMissExcerpts.length === 0) {
+            logger?.info?.('[PD:CorrectionObserver] No recent sessions found with usable input or feedback. Skipping correction optimization.');
+            return;
+        }
+        // Exact scoped evidence, not derived keyword-state revisions or unknown
+        // samples, participates in deduplication. The current batch's digest
+        // remains the receipt even if feedback changes while the model runs.
+        const digest = createHash('sha256').update(JSON.stringify([
+            recentTurns, trajectoryHistory, confirmedMissExcerpts, scoped.ok ? scoped.verdictDigest : null,
+        ])).digest('hex');
+        if (confirmedCount === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
+            logger?.debug?.('[PD:CorrectionObserver] No new evidence: input snapshot unchanged.');
+            return;
+        }
+        const learner = CorrectionCueLearner.get(stateDir);
+        const {keywords} = learner.getStore();
         const keywordStoreSummary = {
             totalKeywords: keywords.length,
             terms: keywords.map(k => {
@@ -247,6 +258,8 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             parentSessionId: 'correction-observer-service',
             workspaceDir,
             keywordStoreSummary,
+            ...(feedbackCounts ? { feedbackCounts } : {}),
+            confirmedMissMessages: confirmedMissExcerpts.map(row => row.excerpt),
             recentMessages,
             trajectoryHistory,
         };
@@ -259,7 +272,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         });
 
         logger?.info?.(`[PD:CorrectionObserver] Dispatching with ${trajectoryHistory.length} trajectory events, ${recentMessages.length} recent messages.`);
-        if (isSourceAuthorized?.() === false) return;
+        if (isSourceAuthorized?.() === false || (withConsentGeneration !== undefined && withConsentGeneration(value => value) !== sourceGeneration)) return;
         phase = 'model_dispatch_failed';
         const result = await withDispatchDeadline(() => scheduler.dispatch('correction-observer', payload), timeoutMs);
         if (isSourceAuthorized?.() === false) return;
@@ -275,7 +288,31 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             ? { ...result, fpTerms: [], fpAnalysisStatus: 'skipped' as const }
             : result;
         phase = 'keyword_store_failed';
-        optimizationService.applyResult(verdict);
+        // Feedback-derived decisions must remain authorized; re-read the same
+        // scope instead of trusting the pre-await snapshot after a revocation.
+        if (scoped.ok) {
+            const current = readActiveCueFeedbackStats({
+                workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID,
+                hostKind: input.hostKind ?? 'openclaw',
+            });
+            if (!current.ok || current.verdictDigest !== scoped.verdictDigest) return;
+        }
+        if (confirmedMissExcerpts.length > 0) {
+            const latestReader = openTrajectory();
+            try {
+                if (JSON.stringify(latestReader.listConfirmedMissExcerpts?.() ?? []) !== JSON.stringify(confirmedMissExcerpts)) return;
+            } finally { latestReader.close?.(); }
+        }
+        const positiveSources = [...confirmedMissExcerpts.map(row => row.excerpt), ...trajectoryHistory.map(event => event.userMessage)];
+        // A new governed cue must occur in a genuinely confirmed positive,
+        // not an unrelated ordinary turn that happened to be in the window.
+        const apply = () => optimizationService.applyResult(verdict,
+            governanceSource || positiveSources.length > 0 ? positiveSources : recentMessages);
+        const application = withConsentGeneration === undefined ? apply() :
+            withConsentGeneration(generation => generation === sourceGeneration ? apply() : null);
+        if (application === null) return;
+        logger?.info?.(`[PD:CorrectionObserver] Applied=${application.applied}, rejected=${application.rejected}, failed=${application.failed}`);
+        if (application.failed > 0) throw new Error('keyword_store_write_failed');
         recordObserverCycleSuccess(input, digest);
     } catch (err) {
         if (isSourceAuthorized?.() === false) return;

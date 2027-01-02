@@ -7,7 +7,7 @@ import { applyTrajectorySchemaBase, CorrectionObserver, MAX_CORRECTION_KEYWORDS,
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   CorrectionCueLearner,
-  recordCueFeedback, recordConversationIngestionConsent, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
+  recordCueFeedback, recordConversationIngestionConsent, createConsentLedgerSourceMaterialAuthorization, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID,
   KeywordOptimizationService,
   readSignalHealth,
   loadCorrectionKeywordStore,
@@ -20,6 +20,8 @@ import {
 } from '../src/index.js';
 
 import { assignCueIdentities } from '../src/cue-state.js';
+import { recordSampledCorrectionMissCandidate } from '../src/cue-feedback.js';
+import { withCurrentConversationConsentGeneration } from '../src/conversation-ingestion/consent.js';
 
 const roots: string[] = [];
 const activityAt = '2026-02-03T10:00:00.000Z';
@@ -98,7 +100,8 @@ describe('shared correction observation cycle', () => {
       summary: 'one learned cue',
       updates: {
         ADD: { action: 'add', weight: 0.6, reasoning: 'wrong key slot' },
-        ' test cue ': { action: 'add', weight: 0.6, reasoning: 'fixture' },
+        ' fir ': { action: 'add', weight: 0.6, reasoning: 'fixture' },
+        'invented word': { action: 'add', weight: 0.6, reasoning: 'fixture' },
       },
     });
 
@@ -116,9 +119,10 @@ describe('shared correction observation cycle', () => {
     }));
     const file = path.join(ctx.stateDir, 'correction_keywords.json');
     const store = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(store.keywords).toContainEqual(expect.objectContaining({ term: 'test cue', weight: 0.6, source: 'llm' }));
+    expect(store.keywords).toContainEqual(expect.objectContaining({ term: 'fir', weight: 0.6, source: 'llm' }));
     expect(store.keywords).not.toContainEqual(expect.objectContaining({ term: 'add' }));
-    expect(audit).toHaveBeenCalledExactlyOnceWith('ADD term="test cue" weight=0.6');
+    expect(audit).toHaveBeenCalledExactlyOnceWith('ADD term="fir" weight=0.6');
+    expect(store.keywords).not.toContainEqual(expect.objectContaining({ term: 'invented word' }));
     expect(readSignalHealth(ctx.stateDir)).toMatchObject({
       observerLastSuccessAt: expect.any(String),
       observerConsecutiveFailures: 0,
@@ -171,6 +175,81 @@ describe('shared correction observation cycle', () => {
     expect(readSignalHealth(ctx.stateDir)).toEqual(before);
 
     await runCorrectionObserverOptimizationCycle({ ...ctx, confirmedCount: 1 });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses a late attested MISS with unchanged text exactly once, even without fresh user excerpts', async () => {
+    const ctx = workspace();
+    const scope = { workspaceDir: ctx.workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID };
+    assignCueIdentities({...scope, terms: ['fixture cue']});
+    recordConversationIngestionConsent(ctx.workspaceDir, 'codex', { decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'fixture', evidenceRef: 'grant' });
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue(noChanges);
+    const openTrajectory = () => ({
+      sourceKind: 'governance-observations' as const,
+      listRecentSessions: () => [],
+      listUserTurnsForSession: () => [],
+      listConfirmedMissExcerpts: () => {
+        const db = new Database(ctx.dbPath, {readonly:true});
+        try {
+          if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='governance_cue_feedback'").get()) return [];
+          const row = db.prepare("SELECT outcome FROM governance_cue_feedback WHERE detection_key='sample-1'").get() as {outcome:string} | undefined;
+          return row?.outcome === 'miss' ? [{evidenceKey:'sample-1',excerpt:'fixture missed correction'}] : [];
+        } finally { db.close(); }
+      },
+      isSourceAuthorized: () => createConsentLedgerSourceMaterialAuthorization(ctx.workspaceDir).isHostSourceMaterialAuthorized('codex').authorized,
+    });
+    const cycle = () => runCorrectionObserverOptimizationCycle({...ctx, hostKind: 'codex', openTrajectory});
+    await cycle();
+    expect(run).not.toHaveBeenCalled();
+    const grant = withCurrentConversationConsentGeneration(ctx.workspaceDir,['codex'], value => value)!;
+    const db = new Database(ctx.dbPath);
+    try {
+      db.transaction(() => {
+        recordSampledCorrectionMissCandidate(db, {hostKind:'codex', detectionKey:'sample-1', storeRevision:7, nowIso:activityAt,consentGeneration:grant});
+        recordSampledCorrectionMissCandidate(db, {hostKind:'codex', detectionKey:'sample-1', storeRevision:8, nowIso:activityAt,consentGeneration:'grant-2'});
+      }).immediate();
+      expect(db.prepare("SELECT recalled,store_revision,outcome,sample_consent_generation FROM governance_cue_feedback").all()).toEqual([{recalled:0,store_revision:7,outcome:'unknown',sample_consent_generation:grant}]);
+    } finally { db.close(); }
+    await cycle();
+    expect(run).not.toHaveBeenCalled(); // pending samples are not semantic evidence
+    const delivery = {
+      ...scope, target: { id: scope.targetId, active:true },
+      source: { kind:'classifier' as const, evidenceRef:'classifier-sample-1' },
+      verdict: 'positive' as const,
+      detection: { detectionKey:'sample-1', hostKind:'codex', recalled:false, storeRevision:7, attribution:[] },
+    };
+    expect(recordCueFeedback(delivery)).toMatchObject({ok:true,outcome:'miss'});
+    await cycle();
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      recentMessages: [], confirmedMissMessages:['fixture missed correction'], feedbackCounts: {tp:0,fp:0,miss:1,tn:0},
+    }));
+    expect(recordCueFeedback(delivery)).toMatchObject({ok:true,changed:false});
+    await cycle();
+    expect(run).toHaveBeenCalledTimes(1);
+    recordConversationIngestionConsent(ctx.workspaceDir, 'codex', {decision:'revoked',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'revoke'});
+    await cycle();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not consume input or retain a phantom cue after a failed write; retries same input', async () => {
+    const ctx = workspace();
+    const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue({
+      updated: true, summary:'fixture', updates:{fir:{action:'add',weight:0.6,reasoning:'fixture'}},
+    });
+    const learner = CorrectionCueLearner.get(ctx.stateDir);
+    const flush = vi.spyOn(learner, 'flush').mockImplementationOnce(() => { throw new Error('fixture IO failure'); });
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(learner.find('fir')).toBeUndefined();
+    expect(readSignalHealth(ctx.stateDir)).toMatchObject({observerLastSuccessAt:null,observerConsecutiveFailures:1});
+    expect(readSignalHealth(ctx.stateDir)?.observerInputDigests?.openclaw).toBeUndefined();
+    flush.mockRestore();
+    await runCorrectionObserverOptimizationCycle(ctx);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(learner.find('fir')).toBeDefined();
+    _resetCorrectionCueCache();
+    _resetCorrectionCueLearnerInstance();
+    expect(CorrectionCueLearner.get(ctx.stateDir).find('fir')).toBeDefined();
+    await runCorrectionObserverOptimizationCycle(ctx);
     expect(run).toHaveBeenCalledTimes(2);
   });
 
