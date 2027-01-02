@@ -32,6 +32,16 @@
 //     DERIVED mechanically (every case of a group READY on every T6-required
 //     path AND COMPLETE_FOR_ANALYSIS) and compared to the declared count —
 //     a mismatch rejects the claim, never trusts the declared number;
+//   - PRI-1259 narrow waived scope (additive): input.sampleCompletenessWaiver
+//     = "disclosed" + requiredPaths=["PIPELINE_REPLAY"] opens the third
+//     qualification scope PIPELINE_ONLY_WAIVED_DISCLOSED for the frozen
+//     pipeline-layer study. Group readiness drops ONLY the completeness
+//     conjunct (path readiness + declared-path executability still decide);
+//     completeness gaps are disclosed per sample, never required; the bound
+//     preregistration artifact is a narrow fact profile whose document digest
+//     must equal the D2-frozen preregistrationSha256; the verdict is capped
+//     at EXPLORATORY_ONLY forever (NARROW_WAIVED_SCOPE_CAP) and runs no
+//     confirmatory statistics. The two strict scopes are unchanged.
 //   - k(n, alpha) and n_min(alpha) reuse T4's exact BigInt two-sided
 //     threshold (alignment-report.twoSidedThreshold) — one statistical
 //     authority; the default 6 is never hardcoded for other alphas;
@@ -95,14 +105,25 @@ export const T6_REQUIRED_PATHS = Object.freeze([
 export const QUALIFICATION_SCOPES = Object.freeze([
   "FULL_THREE_PATH_T6",
   "PIPELINE_ONLY_EXPLORATORY",
+  // PRI-1259: the narrow waived scope for the frozen pipeline-layer study
+  // (experiment/intent-engineering-onoff/PREREGISTRATION-NARROW-PIPELINE-
+  // v0.1.md). ADDITIVE — the two scopes above are unchanged; this one
+  // additionally requires input.sampleCompletenessWaiver === "disclosed".
+  "PIPELINE_ONLY_WAIVED_DISCLOSED",
 ]);
 
-function resolveQualificationScope(requiredPaths) {
+function resolveQualificationScope(requiredPaths, sampleCompletenessWaiver) {
   const paths = requiredPaths === undefined ? [...T6_REQUIRED_PATHS] : [...requiredPaths];
   if (paths.length === 1 && paths[0] === "PIPELINE_REPLAY") {
+    // The waived narrow scope is only reachable with the explicit waiver;
+    // validateQualificationInput rejects every other waiver/path combination,
+    // so PIPELINE_ONLY_EXPLORATORY stays the default for pipeline-only runs.
+    const waived = sampleCompletenessWaiver === "disclosed";
     return {
       requiredPaths: paths,
-      qualificationScope: "PIPELINE_ONLY_EXPLORATORY",
+      qualificationScope: waived
+        ? "PIPELINE_ONLY_WAIVED_DISCLOSED"
+        : "PIPELINE_ONLY_EXPLORATORY",
       pathScopeStatus: {
         PIPELINE_REPLAY: "REQUIRED",
         EXPECTATION_LABELING: "NOT_REQUIRED_FOR_PROTOCOL",
@@ -187,6 +208,13 @@ export const QUALIFICATION_REASON_CODES = Object.freeze([
   // Dataset v0.2 S4: path-scoped PIPELINE_ONLY qualification can never be
   // promoted to CONFIRMATORY_READY.
   "PIPELINE_ONLY_SCOPE_CAP",
+  // PRI-1259 narrow waived scope: the bound D2 decision must freeze the
+  // preregistration document digest (CR10 chain) — without it the JSON fact
+  // profile cannot be bound to THE frozen registration.
+  "NARROW_PREREGISTRATION_IDENTITY_UNBOUND",
+  // PRI-1259: the waived narrow scope can never be promoted to
+  // CONFIRMATORY_READY (frozen narrow preregistration §4/§7).
+  "NARROW_WAIVED_SCOPE_CAP",
 ]);
 
 // Non-blocking disclosure codes — an approval record verified byte-exact
@@ -200,6 +228,12 @@ export const QUALIFICATION_DISCLOSURE_CODES = Object.freeze([
   // marker would pass the numeric checks. Disclosed so the Owner can
   // require the digest binding in future decisions.
   "PREREGISTRATION_IDENTITY_UNBOUND",
+  // PRI-1259 narrow waived scope disclosures: per-sample completeness gaps
+  // are disclosed, never required; the D2 record is the sole authority for
+  // the minimum group floor; the scope runs no confirmatory statistics.
+  "NARROW_SAMPLE_COMPLETENESS_WAIVED",
+  "NARROW_MINIMUM_GROUPS_AUTHORITY",
+  "NARROW_NO_CONFIRMATORY_STATISTICS",
 ]);
 
 // 2^-n underflows below every practical alpha/2 long before this bound; the
@@ -294,6 +328,25 @@ export function validateQualificationInput(input) {
       }
     }
   }
+  // PRI-1259 narrow waived scope (additive): the waiver has exactly one
+  // legal mode and is valid ONLY with explicit pipeline-only requiredPaths —
+  // the waived scope never covers full or multi-path qualification.
+  if (
+    input.sampleCompletenessWaiver !== undefined &&
+    input.sampleCompletenessWaiver !== "disclosed"
+  ) {
+    complain(
+      'sampleCompletenessWaiver must be the string "disclosed" when present — the narrow waived scope has exactly one mode',
+    );
+  }
+  if (input.sampleCompletenessWaiver === "disclosed") {
+    const rp = input.requiredPaths;
+    if (!Array.isArray(rp) || rp.length !== 1 || rp[0] !== "PIPELINE_REPLAY") {
+      complain(
+        'sampleCompletenessWaiver is only valid with requiredPaths=["PIPELINE_REPLAY"] — the waived narrow scope never covers full or multi-path qualification',
+      );
+    }
+  }
   if (!isNonNegativeInteger(input.readyIndependentSourceGroups)) {
     complain(
       "readyIndependentSourceGroups must be an integer >= 0 (READY independent source groups for the T6 path — never Pain counts or votes)",
@@ -303,7 +356,17 @@ export function validateQualificationInput(input) {
   if (!isPlainObject(policy)) {
     complain("analysisPolicy must be an object");
   } else {
-    if (
+    // PRI-1259: in the waived narrow scope alpha must be NULL — the frozen
+    // narrow preregistration declares no confirmatory statistics, so a
+    // numeric alpha is not interpretable there. Without the waiver the
+    // check is unchanged.
+    if (input.sampleCompletenessWaiver === "disclosed") {
+      if (policy.alpha !== null) {
+        complain(
+          'analysisPolicy.alpha must be null when sampleCompletenessWaiver is "disclosed" — the frozen narrow preregistration declares no confirmatory statistics (no alpha); a numeric alpha is not interpretable in the waived scope',
+        );
+      }
+    } else if (
       typeof policy.alpha !== "number" ||
       !Number.isFinite(policy.alpha) ||
       policy.alpha <= 0 ||
@@ -617,7 +680,18 @@ function approvalFromRecord(document, expectedScope) {
 // against the bound admission report: a group is READY iff every case mapped
 // to it is READY on every T6-required path AND COMPLETE_FOR_ANALYSIS. The
 // mapping must be bound to the probed dataset (datasetSha256).
-function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc, requiredPaths = T6_REQUIRED_PATHS) {
+// PRI-1259 waiver branch (additive): when waiverOptions declares
+// sampleCompletenessWaiver "disclosed" under pipeline-only requiredPaths,
+// group readiness drops ONLY the completeness conjunct (path readiness +
+// declared-path executability still decide) and every case mapped to a ready
+// group is disclosed with its raw completeness value. The strict branches
+// are unchanged.
+function deriveReadySourceGroups(
+  sourceGroupsDoc,
+  admissionDoc,
+  requiredPaths = T6_REQUIRED_PATHS,
+  waiverOptions = null,
+) {
   const fail = { interpretable: false };
   if (
     !isPlainObject(sourceGroupsDoc) ||
@@ -733,6 +807,13 @@ function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc, requiredPaths = 
     sessionGroups.set(entry.sessionId, groupId);
   }
   const groupIds = [...groupCases.keys()].sort();
+  // PRI-1259: the waived branch is reachable only under pipeline-only
+  // requiredPaths (validateQualificationInput enforces the combination).
+  const waivedDisclosed =
+    waiverOptions !== null &&
+    waiverOptions.sampleCompletenessWaiver === "disclosed" &&
+    requiredPaths.length === 1 &&
+    requiredPaths[0] === "PIPELINE_REPLAY";
   const readyGroups = [];
   for (const groupId of groupIds) {
     const isPipelineOnly = requiredPaths.length === 1 && requiredPaths[0] === "PIPELINE_REPLAY";
@@ -744,6 +825,12 @@ function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc, requiredPaths = 
         const execOk = execDeclared === undefined
           ? true
           : isPlainObject(execDeclared) && execDeclared.PIPELINE_REPLAY === true;
+        if (waivedDisclosed) {
+          // Waived narrow scope: completeness is DISCLOSED, never required
+          // (frozen narrow preregistration §3) — path readiness and
+          // declared-path executability still decide group readiness.
+          return entry.pathReadiness.PIPELINE_REPLAY === "READY" && execOk;
+        }
         return (
           entry.completeness === "COMPLETE_FOR_ANALYSIS" &&
           entry.pathReadiness.PIPELINE_REPLAY === "READY" &&
@@ -757,11 +844,47 @@ function deriveReadySourceGroups(sourceGroupsDoc, admissionDoc, requiredPaths = 
     });
     if (ready) readyGroups.push(groupId);
   }
+  // PRI-1259: per-sample completeness disclosure for the waived branch —
+  // every case mapped to a ready group, with its raw completeness value
+  // (the gaps the frozen narrow preregistration §3 requires to disclose).
+  let completenessDisclosure = null;
+  if (waivedDisclosed) {
+    const readySet = new Set(readyGroups);
+    const perCase = [];
+    let completeForAnalysis = 0;
+    for (const [caseId, groupId] of Object.entries(sourceGroupsDoc.groups)) {
+      if (!readySet.has(groupId)) continue;
+      const entry = perSample.get(caseId);
+      const completeness =
+        isPlainObject(entry) && entry.completeness !== undefined
+          ? entry.completeness
+          : null;
+      if (completeness === "COMPLETE_FOR_ANALYSIS") completeForAnalysis += 1;
+      perCase.push({
+        caseId,
+        groupId,
+        completeness,
+        pipelineReplayReady:
+          isPlainObject(entry) &&
+          isPlainObject(entry.pathReadiness) &&
+          entry.pathReadiness.PIPELINE_REPLAY === "READY",
+      });
+    }
+    completenessDisclosure = {
+      casesInReadyGroups: perCase.length,
+      completeForAnalysis,
+      incompleteForAnalysis: perCase.length - completeForAnalysis,
+      perCase,
+    };
+  }
   return {
     interpretable: true,
     count: readyGroups.length,
     readyGroupIds: readyGroups,
     totalGroupIds: groupIds,
+    // Null in every strict branch (single object-literal shape — the waived
+    // branch's per-sample disclosure rides on the same key).
+    completenessDisclosure: completenessDisclosure,
   };
 }
 
@@ -1000,6 +1123,67 @@ function derivePreregistrationFacts(document) {
   };
 }
 
+// ─── PRI-1259 narrow waived-scope preregistration fact profile ─────────────
+// The frozen narrow preregistration for the pipeline-layer study is a
+// Markdown document (human-frozen; its SHA-256 is recorded in the governance
+// trail). The engine binds a machine-readable JSON projection of it — the
+// fact profile. The profile alone is never trusted to identify the
+// registration it projects: the declared document digest is cross-checked
+// against the bound D2 decision record's preregistrationSha256 (the CR10
+// chain), and a missing binding fails closed
+// (NARROW_PREREGISTRATION_IDENTITY_UNBOUND).
+const NARROW_PREREGISTRATION_SCHEMA = "pd-lab-narrow-preregistration.v1";
+// The only experiment the waived scope may serve. A new narrow study
+// requires an explicit engine change — deliberate governance friction, not
+// an oversight: the waiver must never be reusable across experiments.
+const NARROW_EXPERIMENT_ID = "intent-engineering-onoff-narrow-pipeline";
+
+function deriveNarrowPreregistrationFacts(document) {
+  const fail = { interpretable: false };
+  if (
+    !isPlainObject(document) ||
+    document.schema !== NARROW_PREREGISTRATION_SCHEMA
+  )
+    return fail;
+  if (document.experimentId !== NARROW_EXPERIMENT_ID) return fail;
+  // Both markers are strict booleans — an exploratory registration that is
+  // not marked exploratory-only, or a profile that does not declare the
+  // completeness waiver, is not interpretable for this scope.
+  if (document.exploratoryOnly !== true) return fail;
+  if (document.completenessWaived !== true) return fail;
+  if (!isNonEmptyString(document.decisionLine)) return fail;
+  if (!isNonEmptyString(document.sampleRule)) return fail;
+  if (!isNonEmptyString(document.preregistrationDocRef)) return fail;
+  const docDigest = sha256HexOf(document.preregistrationDocSha256);
+  if (docDigest === null) return fail;
+  const intentDigest = sha256HexOf(document.intentDocSha256);
+  if (intentDigest === null) return fail;
+  // Protocol coordinates: the profile must describe the judge protocol this
+  // engine run actually enforces — a profile frozen against a different
+  // protocol version says nothing about this calibration chain.
+  if (document.judgeProtocolRef !== JUDGE_PROTOCOL_REF) return fail;
+  const protocolDigest = sha256HexOf(document.judgeProtocolDigest);
+  if (
+    protocolDigest === null ||
+    protocolDigest !== sha256HexOf(judgeProtocolDigest())
+  )
+    return fail;
+  if (!isNonEmptyString(document.frozenAt)) return fail;
+  return {
+    interpretable: true,
+    // Narrow registrations are exploratory-only by construction — the flag
+    // feeds the existing preregExploratory cap machinery unchanged.
+    exploratory: true,
+    experimentId: document.experimentId,
+    preregistrationDocRef: document.preregistrationDocRef,
+    preregistrationDocSha256: docDigest,
+    decisionLine: document.decisionLine,
+    sampleRule: document.sampleRule,
+    intentDocSha256: intentDigest,
+    frozenAt: document.frozenAt,
+  };
+}
+
 // Data-path authorization derives from the D6 approval AND an admission
 // report that actually ran over real data (realDataProbe is flipped only by
 // a D6-authorized run; it can never be claimed by a fixture run). P1-6: the
@@ -1108,6 +1292,10 @@ export function qualifyT6(input, resolvedEvidence = null) {
         "qualification input is structurally invalid — the engine never guesses governance facts; fix the input record",
     };
   }
+  // PRI-1259 narrow waived scope: after the validation gate, an active
+  // waiver implies explicit pipeline-only requiredPaths and a null alpha
+  // (both enforced above) — the waived branch never sees other shapes.
+  const waiverActive = input.sampleCompletenessWaiver === "disclosed";
   const policy = input.analysisPolicy;
   const authorization = input.authorization;
   const calibration = input.judgeModelCalibration;
@@ -1156,13 +1344,26 @@ export function qualifyT6(input, resolvedEvidence = null) {
     ? deriveCalibrationFacts(calibrationDoc.document)
     : null;
   const reviewFacts = reviewDoc ? deriveOwnerReviewFacts(reviewDoc.document) : null;
+  // The bound preregistration artifact is interpreted by the scope: the
+  // waived narrow scope reads the narrow fact profile; both strict scopes
+  // keep reading the v1 registration record (unchanged).
   const preregFacts = preregistration
-    ? derivePreregistrationFacts(preregistration.document)
+    ? waiverActive
+      ? deriveNarrowPreregistrationFacts(preregistration.document)
+      : derivePreregistrationFacts(preregistration.document)
     : null;
-  const scope = resolveQualificationScope(input.requiredPaths);
+  const scope = resolveQualificationScope(
+    input.requiredPaths,
+    input.sampleCompletenessWaiver,
+  );
   const groupFacts =
     sourceGroups && admission
-      ? deriveReadySourceGroups(sourceGroups.document, admission.document, scope.requiredPaths)
+      ? deriveReadySourceGroups(
+          sourceGroups.document,
+          admission.document,
+          scope.requiredPaths,
+          waiverActive ? { sampleCompletenessWaiver: "disclosed" } : null,
+        )
       : null;
   const derivedIntegrity = admission
     ? deriveDataIntegrity(admission.document)
@@ -1280,7 +1481,14 @@ export function qualifyT6(input, resolvedEvidence = null) {
       ? d6Approval.parameters
       : null;
   // D2 <-> frozen preregistration (alpha / minimum groups / precision target)
-  if (d2Params !== null && preregFacts !== null && preregFacts.interpretable) {
+  // — strict scopes only; the waived narrow scope runs its own bindings
+  // below (the narrow registration declares no confirmatory statistics).
+  if (
+    d2Params !== null &&
+    preregFacts !== null &&
+    preregFacts.interpretable &&
+    !waiverActive
+  ) {
     if (d2Params.alpha !== preregFacts.alpha)
       parameterMismatch(
         `D2 froze alpha=${d2Params.alpha} but the preregistration froze ${preregFacts.alpha}`,
@@ -1300,6 +1508,49 @@ export function qualifyT6(input, resolvedEvidence = null) {
         `D2 froze precisionTarget=${d2Params.precisionTarget} but the preregistration froze ${preregFacts.precisionTarget}`,
       );
   }
+  // D2 <-> the NARROW waived-scope fact profile (PRI-1259): three bindings
+  // must hold, each fail-closed:
+  //   1. identity — the D2 decision must freeze the registration document
+  //      digest (CR10), equal to the document digest the bound profile
+  //      projects; without the D2 binding the profile cannot be tied to THE
+  //      frozen registration, so the qualification blocks;
+  //   2. exploratory — the narrow registration is exploratory-only; a plain
+  //      D2 approval never covers it;
+  //   3. minimum groups — the D2-frozen floor is the sole authority for the
+  //      narrow scope; the input policy must declare the same number.
+  if (
+    waiverActive &&
+    d2Params !== null &&
+    preregFacts !== null &&
+    preregFacts.interpretable
+  ) {
+    if (d2Params.preregistrationSha256 === undefined) {
+      addBlocked("NARROW_PREREGISTRATION_IDENTITY_UNBOUND");
+    } else {
+      const d2DocDigest = sha256HexOf(d2Params.preregistrationSha256);
+      if (
+        d2DocDigest === null ||
+        d2DocDigest !== preregFacts.preregistrationDocSha256
+      ) {
+        parameterMismatch(
+          `D2 froze preregistration document ${d2Params.preregistrationSha256} but the bound narrow fact profile projects ${preregFacts.preregistrationDocSha256}`,
+        );
+      }
+    }
+    if (!d2Approval.exploratory) {
+      parameterMismatch(
+        "the frozen narrow preregistration is exploratory-only — the bound D2 decision must carry an explicit exploratory grant (a plain approval never covers an exploratory run)",
+      );
+    }
+    if (
+      d2Params.minimumIndependentSourceGroups !==
+      policy.minimumIndependentSourceGroups
+    ) {
+      parameterMismatch(
+        `D2 froze minimumIndependentSourceGroups=${d2Params.minimumIndependentSourceGroups} but the input policy declares ${policy.minimumIndependentSourceGroups} — the D2-frozen floor is the sole authority for the narrow waived scope`,
+      );
+    }
+  }
   // D2 <-> the calibration that actually ran (model + precision target + budget)
   if (d2Params !== null && calibrationFacts !== null && calibrationFacts.interpretable) {
     if (!modelsEqual(d2Params.model, calibrationFacts.judgeModel))
@@ -1317,8 +1568,11 @@ export function qualifyT6(input, resolvedEvidence = null) {
   }
   // D2 <-> the preregistration identity (CR10): when the decision froze the
   // registration file's digest, the bound artifact must be exactly that
-  // file; without the binding the limitation is disclosed.
-  if (d2Params !== null) {
+  // file; without the binding the limitation is disclosed. Strict scopes
+  // only — in the waived narrow scope the bound artifact is the JSON fact
+  // profile, and the identity chain runs against the document digest the
+  // profile projects (checked above, fail-closed).
+  if (d2Params !== null && !waiverActive) {
     const preregDigest = sha256HexOf(
       evidenceBindings.preregistration?.sha256 ?? null,
     );
@@ -1434,18 +1688,32 @@ export function qualifyT6(input, resolvedEvidence = null) {
   }
   if (parameterFindings.length > 0) addBlocked("APPROVAL_PARAMETER_MISMATCH");
   evidenceCheck.approvalParameterBinding = {
-    checked: [
-      "d2.alpha <-> preregistration",
-      "d2.minimumIndependentSourceGroups <-> preregistration",
-      "d2.precisionTarget <-> preregistration <-> calibration",
-      "d2.model <-> calibration judgeModel",
-      "d2.callBudget <-> calibration audit call count",
-      "d5.samplePairs <-> blind-review sample count (floor)",
-      "d5.agreementRateThreshold <-> recomputed review agreement rate",
-      "d5.maxPositionFlipRate <-> recomputed calibration flip rate",
-      "d5.recheckRequired <-> recomputed recheck stability",
-      "d6.datasetSha256 <-> admission report <-> source-groups mapping",
-    ],
+    checked: waiverActive
+      ? [
+          "d2.preregistrationSha256 <-> narrow fact profile document digest",
+          "d2.exploratory <-> narrow preregistration exploratoryOnly",
+          "d2.minimumIndependentSourceGroups <-> input policy",
+          "d2.precisionTarget <-> calibration",
+          "d2.model <-> calibration judgeModel",
+          "d2.callBudget <-> calibration audit call count",
+          "d5.samplePairs <-> blind-review sample count (floor)",
+          "d5.agreementRateThreshold <-> recomputed review agreement rate",
+          "d5.maxPositionFlipRate <-> recomputed calibration flip rate",
+          "d5.recheckRequired <-> recomputed recheck stability",
+          "d6.datasetSha256 <-> admission report <-> source-groups mapping",
+        ]
+      : [
+          "d2.alpha <-> preregistration",
+          "d2.minimumIndependentSourceGroups <-> preregistration",
+          "d2.precisionTarget <-> preregistration <-> calibration",
+          "d2.model <-> calibration judgeModel",
+          "d2.callBudget <-> calibration audit call count",
+          "d5.samplePairs <-> blind-review sample count (floor)",
+          "d5.agreementRateThreshold <-> recomputed review agreement rate",
+          "d5.maxPositionFlipRate <-> recomputed calibration flip rate",
+          "d5.recheckRequired <-> recomputed recheck stability",
+          "d6.datasetSha256 <-> admission report <-> source-groups mapping",
+        ],
     findings: parameterFindings,
   };
 
@@ -1671,6 +1939,21 @@ export function qualifyT6(input, resolvedEvidence = null) {
     };
   }
 
+  // PRI-1259: the waived scope discloses the completeness gaps it waives —
+  // counts plus per-case detail (frozen narrow preregistration §3).
+  if (
+    waiverActive &&
+    groupFacts !== null &&
+    groupFacts.interpretable &&
+    groupFacts.completenessDisclosure !== null
+  ) {
+    const d = groupFacts.completenessDisclosure;
+    disclosures.push({
+      code: "NARROW_SAMPLE_COMPLETENESS_WAIVED",
+      message: `sample completeness is DISCLOSED, never required (frozen narrow preregistration §3): of ${d.casesInReadyGroups} cases in ready source groups, ${d.completeForAnalysis} are COMPLETE_FOR_ANALYSIS and ${d.incompleteForAnalysis} are not; per-case detail is in narrowWaiver.completenessDisclosure`,
+    });
+  }
+
   // ── Preregistration drift: alpha / minimum groups must equal the frozen
   //    registration when it is bound ───────────────────────────────────────
   let alpha = policy.alpha;
@@ -1682,6 +1965,36 @@ export function qualifyT6(input, resolvedEvidence = null) {
     } else if (!preregFacts.interpretable) {
       addBlocked("EVIDENCE_ARTIFACT_INVALID");
       evidenceCheck.artifacts.preregistration = { bound: true, verdict: "artifact_invalid" };
+    } else if (waiverActive) {
+      // PRI-1259 waived narrow scope: there is NO alpha / minimum-groups
+      // drift comparison against the frozen registration — the narrow fact
+      // profile declares neither (no confirmatory statistics, frozen narrow
+      // preregistration §4). The D2-frozen floor is the sole authority for
+      // the minimum (cross-checked above); alpha stays null.
+      alpha = null;
+      minimumGroups = policy.minimumIndependentSourceGroups;
+      evidenceCheck.artifacts.preregistration = {
+        bound: true,
+        declared: {
+          scope: scope.qualificationScope,
+          minimumIndependentSourceGroups: policy.minimumIndependentSourceGroups,
+        },
+        derived: {
+          experimentId: preregFacts.experimentId,
+          exploratoryOnly: true,
+          completenessWaived: true,
+          preregistrationDocSha256: preregFacts.preregistrationDocSha256,
+        },
+        verdict: "match",
+      };
+      disclosures.push({
+        code: "NARROW_MINIMUM_GROUPS_AUTHORITY",
+        message: `minimumIndependentSourceGroups=${policy.minimumIndependentSourceGroups} is taken from the bound D2-narrow decision record (cross-checked against the input policy); the frozen narrow preregistration does not freeze a minimum group count — the D2 floor (>= 1) is the sole authority`,
+      });
+      disclosures.push({
+        code: "NARROW_NO_CONFIRMATORY_STATISTICS",
+        message: "the waived narrow scope runs no confirmatory statistics: alpha, n_min(alpha) and k(n, alpha) are null by design (frozen narrow preregistration §4 — no alpha, no k(n,alpha) threshold declaration); directional verdicts follow the frozen decision line disclosed in narrowWaiver.decisionLine",
+      });
     } else {
       const drift =
         preregFacts.alpha !== policy.alpha ||
@@ -1749,13 +2062,19 @@ export function qualifyT6(input, resolvedEvidence = null) {
   );
 
   // ── Gate evaluation ──────────────────────────────────────────────────────
-  const nMinAlpha = nMinForAlpha(alpha);
+  // PRI-1259: the waived narrow scope runs NO confirmatory statistics —
+  // alpha is null by validation, and nMinForAlpha/twoSidedThreshold are
+  // never called (nMinForAlpha would reject a null alpha). The thresholds
+  // are null, not zero: an absent statistical gate must never read as a
+  // met one.
+  const nMinAlpha = waiverActive ? null : nMinForAlpha(alpha);
   // Fail-closed: an exhausted search is a BLOCKED verdict, never a null that
   // Math.max or >= would silently coerce to 0 (P2-1) — every comparison
   // against nMinAlpha below is guarded by an explicit null check.
-  if (nMinAlpha === null) addBlocked("N_MIN_ALPHA_SEARCH_EXHAUSTED");
+  if (!waiverActive && nMinAlpha === null)
+    addBlocked("N_MIN_ALPHA_SEARCH_EXHAUSTED");
   const requiredGroups = nMinAlpha !== null ? Math.max(nMinAlpha, minimumGroups) : minimumGroups;
-  const kAtN = twoSidedThreshold(nEffective, alpha);
+  const kAtN = waiverActive ? null : twoSidedThreshold(nEffective, alpha);
 
   // Task stop conditions first: recorded activity without the authorization
   // that permits it is a violation that must be reported loudly.
@@ -1793,6 +2112,11 @@ export function qualifyT6(input, resolvedEvidence = null) {
     if (preregExploratory) unmetCriteria.push("PREREGISTRATION_EXPLORATORY_CAP");
     if (scope.qualificationScope === "PIPELINE_ONLY_EXPLORATORY")
       unmetCriteria.push("PIPELINE_ONLY_SCOPE_CAP");
+    // PRI-1259: the waived narrow scope can NEVER reach CONFIRMATORY_READY —
+    // no sample size, precision or later evidence upgrades it (the frozen
+    // narrow preregistration is exploratory-only, §4/§7).
+    if (scope.qualificationScope === "PIPELINE_ONLY_WAIVED_DISCLOSED")
+      unmetCriteria.push("NARROW_WAIVED_SCOPE_CAP");
   }
 
   const status =
@@ -1808,6 +2132,46 @@ export function qualifyT6(input, resolvedEvidence = null) {
     qualificationScope: scope.qualificationScope,
     requiredPaths: scope.requiredPaths,
     pathScopeStatus: scope.pathScopeStatus,
+    // PRI-1259: the waived narrow scope carries its governance context —
+    // frozen decision line, sample rule, document binding and the per-sample
+    // completeness disclosure. Strict scopes get `undefined` here, which
+    // JSON serialization omits — strict qualification reports stay
+    // byte-identical, and the key simply never appears in their output.
+    narrowWaiver: waiverActive
+      ? {
+          scope: scope.qualificationScope,
+          experimentId:
+            preregFacts !== null && preregFacts.interpretable
+              ? preregFacts.experimentId
+              : null,
+          preregistrationDocRef:
+            preregFacts !== null && preregFacts.interpretable
+              ? preregFacts.preregistrationDocRef
+              : null,
+          preregistrationDocSha256:
+            preregFacts !== null && preregFacts.interpretable
+              ? preregFacts.preregistrationDocSha256
+              : null,
+          decisionLine:
+            preregFacts !== null && preregFacts.interpretable
+              ? preregFacts.decisionLine
+              : null,
+          sampleRule:
+            preregFacts !== null && preregFacts.interpretable
+              ? preregFacts.sampleRule
+              : null,
+          intentDocSha256:
+            preregFacts !== null && preregFacts.interpretable
+              ? preregFacts.intentDocSha256
+              : null,
+          completenessDisclosure:
+            groupFacts !== null &&
+            groupFacts.interpretable &&
+            groupFacts.completenessDisclosure !== null
+              ? groupFacts.completenessDisclosure
+              : null,
+        }
+      : undefined,
     // Echoed verbatim for mechanical recomputability.
     inputs: JSON.parse(JSON.stringify(input)),
     blockedReasons,
@@ -1816,14 +2180,16 @@ export function qualifyT6(input, resolvedEvidence = null) {
     evidenceCheck,
     thresholds: {
       alpha,
-      alphaPerDirection: alpha / 2,
+      // Null alpha (waived narrow scope) must never read as a zero threshold.
+      alphaPerDirection: alpha === null ? null : alpha / 2,
       nMinAlpha,
       minimumIndependentSourceGroups: minimumGroups,
       requiredIndependentSourceGroups: requiredGroups,
       readyIndependentSourceGroups: nEffective,
       kAtReadyN: kAtN,
-      thresholdAuthority:
-        "CONTRACT-PD-LAB-DATA-AND-SCORING-001 v0.3 section 6.5 (exact BigInt two-sided binomial tail via alignment-report.twoSidedThreshold); n_min(alpha) is derived, never hardcoded",
+      thresholdAuthority: waiverActive
+        ? "NARROW-WAIVED (PRI-1259): no confirmatory statistics — alpha, n_min(alpha) and k(n, alpha) are null by design (frozen narrow preregistration §4); directional verdicts follow the frozen decision line in narrowWaiver.decisionLine"
+        : "CONTRACT-PD-LAB-DATA-AND-SCORING-001 v0.3 section 6.5 (exact BigInt two-sided binomial tail via alignment-report.twoSidedThreshold); n_min(alpha) is derived, never hardcoded",
     },
     judgeProtocol: {
       judgeProtocolRef: JUDGE_PROTOCOL_REF,
@@ -1838,8 +2204,12 @@ export function qualifyT6(input, resolvedEvidence = null) {
       modelCalibrationPassed: calStatus === "PASSED",
       ownerBlindReviewPassed: revStatus === "PASSED",
       // P2-1: explicit null guard — a null nMinAlpha must never be silently
-      // coerced to 0 by JavaScript's relational comparison rules.
-      nMeetsNMinAlpha: nMinAlpha !== null && nEffective >= nMinAlpha,
+      // coerced to 0 by JavaScript's relational comparison rules. In the
+      // waived narrow scope there is no n_min at all: null = not applicable,
+      // never false (which would read as "not met").
+      nMeetsNMinAlpha: waiverActive
+        ? null
+        : nMinAlpha !== null && nEffective >= nMinAlpha,
       nMeetsPreregisteredMinimum: nEffective >= minimumGroups,
       precisionTargetMet: precisionEffective,
       preregistrationExploratory: preregExploratory,

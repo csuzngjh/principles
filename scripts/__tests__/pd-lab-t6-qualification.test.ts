@@ -897,6 +897,19 @@ describe("qualifyT6 states", () => {
         grantedInput({ requiredPaths: ["PIPELINE_REPLAY"] }),
         "resolved",
       ],
+      // PRI-1259 narrow waived scope: the happy path triggers
+      // NARROW_WAIVED_SCOPE_CAP (the waived scope can never be
+      // confirmatory); the unbound-D2 variant triggers
+      // NARROW_PREREGISTRATION_IDENTITY_UNBOUND.
+      [
+        narrowInput(),
+        (input: ReturnType<typeof grantedInput>) => resolvedForNarrow(input),
+      ],
+      [
+        narrowInput(),
+        (input: ReturnType<typeof grantedInput>) =>
+          resolvedForNarrow(input, { d2NoPreregBinding: true }),
+      ],
     ];
     const emitted = new Set<string>();
     for (const [input, evidence] of fixtures) {
@@ -2388,5 +2401,372 @@ describe("dataset v0.2 S4: path-scoped requiredPaths qualification", () => {
     const validation = validateQualificationInput(input);
     expect(validation.ok).toBe(false);
     expect(validation.problems.join(" ")).toContain("requiredPaths");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PRI-1259 narrow waived scope (PIPELINE_ONLY_WAIVED_DISCLOSED) — the frozen
+// pipeline-layer study channel (PREREGISTRATION-NARROW-PIPELINE-v0.1.md):
+// sample completeness is DISCLOSED, never required; the two strict scopes are
+// unchanged; the verdict is capped at EXPLORATORY_ONLY forever and runs no
+// confirmatory statistics.
+// ---------------------------------------------------------------------------
+
+const NARROW_DOC_SHA = "c".repeat(64);
+const NARROW_INTENT_SHA = "d".repeat(64);
+
+/** A narrow waived-scope input: pipeline-only + waiver + null alpha. */
+function narrowInput(overrides: Record<string, unknown> = {}) {
+  return grantedInput({
+    requiredPaths: ["PIPELINE_REPLAY"],
+    readyIndependentSourceGroups: 3,
+    analysisPolicy: {
+      alpha: null,
+      minimumIndependentSourceGroups: 3,
+      precisionTargetMet: false,
+    },
+    sampleCompletenessWaiver: "disclosed",
+    ...overrides,
+  });
+}
+
+/**
+ * Resolved evidence for a narrow input with MIXED sample completeness:
+ * 4 probed cases/groups — group-1 complete+pipeline-READY (ready under both
+ * branches), group-2 INCOMPLETE+pipeline-READY (ready ONLY under the waiver),
+ * group-3 complete+pipeline-READY (ready under both), group-4 pipeline
+ * NOT_READY (never ready). The bound preregistration artifact is the narrow
+ * fact profile; the D2 record carries the exploratory grant + the document
+ * digest binding (CR10 chain) + the minimum-groups floor.
+ */
+function resolvedForNarrow(
+  input: Record<string, any>,
+  opts: {
+    d2NoPreregBinding?: boolean;
+    d2PreregDigest?: string;
+    d2NoExploratory?: boolean;
+    d2MinGroups?: number;
+    profileExperimentId?: string;
+    strictPreregProfile?: boolean;
+  } = {},
+) {
+  // resolvedFor builds one case/group per declared n — build 4 (the fixture
+  // pool), while the input declares the 3 groups the WAIVER makes ready.
+  const ev = resolvedFor({
+    ...input,
+    readyIndependentSourceGroups: 4,
+  }) as Record<string, any>;
+  const perSample = ev.admissionReport.document.perSample;
+  perSample[1].completeness = "INCOMPLETE_MISSING_FIRST_WRITER";
+  perSample[3].pathReadiness.PIPELINE_REPLAY = "NOT_READY";
+  if (opts.strictPreregProfile !== true) {
+    ev.preregistration.document = {
+      schema: "pd-lab-narrow-preregistration.v1",
+      experimentId:
+        opts.profileExperimentId ?? "intent-engineering-onoff-narrow-pipeline",
+      preregistrationDocRef:
+        "experiment/intent-engineering-onoff/PREREGISTRATION-NARROW-PIPELINE-v0.1.md",
+      preregistrationDocSha256: NARROW_DOC_SHA,
+      exploratoryOnly: true,
+      completenessWaived: true,
+      decisionLine:
+        "ON-arm preference >= 2/3 of decidable blind packs and all hard guardrails pass -> IMPROVED_DIRECTIONAL",
+      sampleRule:
+        "PIPELINE_REPLAY READY cases; EXPECTATION_UNRESOLVED kept in denominator; completeness disclosed, never required",
+      intentDocSha256: NARROW_INTENT_SHA,
+      judgeProtocolRef: JUDGE_PROTOCOL_REF,
+      judgeProtocolDigest: judgeProtocolDigest(),
+      frozenAt: "2027-01-02T18:50:00+08:00",
+    };
+  }
+  // D2-narrow record: the decision-record format still requires a numeric
+  // alpha (approvalParameters is shared and unchanged) — the engine
+  // discloses it as unused; the exploratory grant + document digest binding
+  // + minimum-groups floor are the narrow bindings the engine enforces.
+  const d2 = ev.approvals.d2.document;
+  d2.exploratory = opts.d2NoExploratory === true ? false : true;
+  d2.parameters.alpha = 0.05;
+  d2.parameters.minimumIndependentSourceGroups =
+    opts.d2MinGroups ?? input.analysisPolicy.minimumIndependentSourceGroups;
+  if (opts.d2NoPreregBinding !== true) {
+    d2.parameters.preregistrationSha256 = opts.d2PreregDigest ?? NARROW_DOC_SHA;
+  }
+  return ev;
+}
+
+describe("PRI-1259 narrow waived scope (PIPELINE_ONLY_WAIVED_DISCLOSED)", () => {
+  it("validation: the waiver requires explicit pipeline-only requiredPaths", () => {
+    // No requiredPaths (defaults to full three-path) → rejected.
+    const noPaths = grantedInput({
+      readyIndependentSourceGroups: 3,
+      analysisPolicy: {
+        alpha: null,
+        minimumIndependentSourceGroups: 3,
+        precisionTargetMet: false,
+      },
+      sampleCompletenessWaiver: "disclosed",
+    });
+    const v1 = validateQualificationInput(noPaths);
+    expect(v1.ok).toBe(false);
+    expect(v1.problems.join(" ")).toContain("sampleCompletenessWaiver");
+    // Full three-path requiredPaths → rejected.
+    const full = narrowInput({
+      requiredPaths: [
+        "PIPELINE_REPLAY",
+        "EXPECTATION_LABELING",
+        "BEHAVIOR_BRANCH",
+      ],
+    });
+    const v2 = validateQualificationInput(full);
+    expect(v2.ok).toBe(false);
+    expect(v2.problems.join(" ")).toContain("sampleCompletenessWaiver");
+  });
+
+  it("validation: alpha must be null under the waiver; any other waiver value is rejected", () => {
+    const alphaInput = narrowInput({
+      analysisPolicy: {
+        alpha: 0.05,
+        minimumIndependentSourceGroups: 3,
+        precisionTargetMet: false,
+      },
+    });
+    const v1 = validateQualificationInput(alphaInput);
+    expect(v1.ok).toBe(false);
+    expect(v1.problems.join(" ")).toContain("alpha");
+    const badMode = narrowInput({ sampleCompletenessWaiver: "waived" });
+    const v2 = validateQualificationInput(badMode);
+    expect(v2.ok).toBe(false);
+    expect(v2.problems.join(" ")).toContain("disclosed");
+  });
+
+  it("happy path: mixed completeness yields ready groups WITHOUT the completeness conjunct, disclosed per sample", () => {
+    const input = narrowInput();
+    const result = qualifyT6(input, resolvedForNarrow(input) as never);
+    expect(result.ok).toBe(true);
+    expect(result.status).toBe("EXPLORATORY_ONLY");
+    expect(result.qualificationScope).toBe("PIPELINE_ONLY_WAIVED_DISCLOSED");
+    expect(result.requiredPaths).toEqual(["PIPELINE_REPLAY"]);
+    // Groups 1-3 ready (group-2 is waiver-ready despite INCOMPLETE);
+    // group-4 excluded (pipeline NOT_READY).
+    expect(result.thresholds.readyIndependentSourceGroups).toBe(3);
+    expect(result.evidenceCheck.artifacts.readySourceGroups.readyGroupIds).toEqual([
+      "group-1",
+      "group-2",
+      "group-3",
+    ]);
+    // Per-sample completeness disclosure (frozen narrow preregistration §3).
+    const disclosure = result.narrowWaiver.completenessDisclosure;
+    expect(disclosure.casesInReadyGroups).toBe(3);
+    expect(disclosure.completeForAnalysis).toBe(2);
+    expect(disclosure.incompleteForAnalysis).toBe(1);
+    expect(disclosure.perCase).toHaveLength(3);
+    expect(
+      disclosure.perCase.find((c: any) => c.groupId === "group-2").completeness,
+    ).toBe("INCOMPLETE_MISSING_FIRST_WRITER");
+    // Disclosure codes present.
+    const codes = result.disclosures.map((d: { code: string }) => d.code);
+    expect(codes).toContain("NARROW_SAMPLE_COMPLETENESS_WAIVED");
+    expect(codes).toContain("NARROW_MINIMUM_GROUPS_AUTHORITY");
+    expect(codes).toContain("NARROW_NO_CONFIRMATORY_STATISTICS");
+  });
+
+  it("no confirmatory statistics: alpha/n_min/k are null, never zero; verdict capped forever", () => {
+    const input = narrowInput();
+    const result = qualifyT6(input, resolvedForNarrow(input) as never);
+    expect(result.thresholds.alpha).toBeNull();
+    expect(result.thresholds.alphaPerDirection).toBeNull();
+    expect(result.thresholds.nMinAlpha).toBeNull();
+    expect(result.thresholds.kAtReadyN).toBeNull();
+    expect(result.checks.nMeetsNMinAlpha).toBeNull();
+    expect(result.unmetCriteria).toContain("NARROW_WAIVED_SCOPE_CAP");
+    expect(result.unmetCriteria).toContain("PREREGISTRATION_EXPLORATORY_CAP");
+    expect(result.t6Permissions.confirmatoryT6Allowed).toBe(false);
+    expect(result.t6Permissions.promotePossible).toBe(false);
+    // The exploratory narrow run IS allowed under a proper D2 exploratory
+    // grant + passed Owner blind review — the governance permissions chain
+    // works unchanged for the narrow scope.
+    expect(result.t6Permissions.exploratoryT6Allowed).toBe(true);
+  });
+
+  it("the frozen governance context travels with the verdict (narrowWaiver)", () => {
+    const input = narrowInput();
+    const result = qualifyT6(input, resolvedForNarrow(input) as never);
+    expect(result.narrowWaiver.experimentId).toBe(
+      "intent-engineering-onoff-narrow-pipeline",
+    );
+    expect(result.narrowWaiver.preregistrationDocSha256).toBe(NARROW_DOC_SHA);
+    expect(result.narrowWaiver.decisionLine).toContain("IMPROVED_DIRECTIONAL");
+    expect(result.narrowWaiver.intentDocSha256).toBe(NARROW_INTENT_SHA);
+    // Strict scopes never carry the field (undefined in memory; JSON
+    // serialization omits it — strict qualification reports stay
+    // byte-identical).
+    const strictInput = grantedInput({ requiredPaths: ["PIPELINE_REPLAY"] });
+    const strict = qualifyT6(
+      strictInput,
+      resolvedFor(strictInput) as never,
+    );
+    expect(strict.narrowWaiver).toBeUndefined();
+  });
+
+  it("mechanical recomputability: identical inputs -> identical narrow verdicts", () => {
+    const input = narrowInput();
+    const first = qualifyT6(input, resolvedForNarrow(input) as never);
+    const copy = JSON.parse(JSON.stringify(input));
+    const second = qualifyT6(copy, resolvedForNarrow(copy) as never);
+    expect(second).toEqual(first);
+    expect(second.inputs).toEqual(input);
+  });
+
+  it("BLOCKS when the waived scope has no bound preregistration artifact", () => {
+    const input = narrowInput();
+    delete input.evidence.preregistration;
+    const ev = resolvedForNarrow(input) as Record<string, any>;
+    delete ev.preregistration;
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_MISSING_FOR_CLAIM");
+  });
+
+  it("BLOCKS when a STRICT registration record is bound under the waiver", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input, { strictPreregProfile: true });
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_ARTIFACT_INVALID");
+  });
+
+  it("BLOCKS on a fact profile for a different experimentId", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input, {
+      profileExperimentId: "some-other-narrow-study",
+    });
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_ARTIFACT_INVALID");
+  });
+
+  it("BLOCKS when the D2 record does not bind the preregistration document digest", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input, { d2NoPreregBinding: true });
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain(
+      "NARROW_PREREGISTRATION_IDENTITY_UNBOUND",
+    );
+  });
+
+  it("BLOCKS a swapped registration document digest (CR10 chain, narrow scope)", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input, { d2PreregDigest: "7".repeat(64) });
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("APPROVAL_PARAMETER_MISMATCH");
+  });
+
+  it("BLOCKS when D2 lacks the explicit exploratory grant", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input, { d2NoExploratory: true });
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("APPROVAL_PARAMETER_MISMATCH");
+  });
+
+  it("BLOCKS when the D2 minimum-groups floor differs from the input policy", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input, { d2MinGroups: 5 });
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("APPROVAL_PARAMETER_MISMATCH");
+  });
+
+  it("the waiver does NOT exempt declared-path executability", () => {
+    const input = narrowInput();
+    const ev = resolvedForNarrow(input) as Record<string, any>;
+    ev.admissionReport.document.perSample[0].executableForDeclaredPath = {
+      PIPELINE_REPLAY: false,
+    };
+    const result = qualifyT6(input, ev as never);
+    // group-1 now fails executability → derived 2 ≠ declared 3.
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_CLAIM_MISMATCH");
+  });
+
+  it("STRICT pipeline-only qualification is unchanged by the same mixed-completeness data", () => {
+    // The differential proof: identical per-sample data WITHOUT the waiver —
+    // the INCOMPLETE case's group is NOT ready under strict derivation
+    // (declared 3 ≠ derived 2 → claim mismatch), while the waived branch
+    // above includes it. The strict conjunct still bites.
+    const input = grantedInput({
+      requiredPaths: ["PIPELINE_REPLAY"],
+      readyIndependentSourceGroups: 3,
+      analysisPolicy: {
+        alpha: 0.05,
+        minimumIndependentSourceGroups: 3,
+        precisionTargetMet: false,
+      },
+    });
+    const ev = resolvedFor(input) as Record<string, any>;
+    ev.admissionReport.document.perSample[1].completeness =
+      "INCOMPLETE_MISSING_FIRST_WRITER";
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_CLAIM_MISMATCH");
+    expect(result.evidenceCheck.artifacts.readySourceGroups.derived).toBe(2);
+    expect(result.qualificationScope).toBe("PIPELINE_ONLY_EXPLORATORY");
+  });
+
+  it("computes the narrow verdict end-to-end through the real CLI", () => {
+    // Self-contained CLI run (the CLI-suite helpers are describe-local):
+    // write every bound artifact with its ACTUAL digest, then run the CLI.
+    const input = narrowInput();
+    const dir = path.join(tempRoot, "narrow-cli");
+    fs.mkdirSync(dir, { recursive: true });
+    const ev = resolvedForNarrow(input) as Record<string, any>;
+    const bind = (
+      binding: { artifactRef: string; sha256: string },
+      doc: unknown,
+    ) => {
+      const filePath = path.join(dir, path.basename(binding.artifactRef));
+      fs.writeFileSync(filePath, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
+      binding.sha256 = `sha256:${createHash("sha256")
+        .update(fs.readFileSync(filePath))
+        .digest("hex")}`;
+    };
+    for (const key of ["d2", "d5", "d6"]) {
+      if (input.evidence?.approvals?.[key])
+        bind(input.evidence.approvals[key], ev.approvals[key].document);
+    }
+    if (
+      input.evidence?.approvals?.d6 &&
+      ev.admissionReport.document.realDataProbe?.status === "RAN_WITH_D6"
+    ) {
+      ev.admissionReport.document.realDataProbe.d6Decision.sha256 =
+        input.evidence.approvals.d6.sha256.slice("sha256:".length);
+    }
+    for (const key of [
+      "sourceGroups",
+      "admissionReport",
+      "preregistration",
+      "judgeCalibration",
+      "ownerBlindReview",
+    ]) {
+      if (input.evidence?.[key]) bind(input.evidence[key], ev[key].document);
+    }
+    const file = path.join(dir, "input.json");
+    fs.writeFileSync(file, `${JSON.stringify(input, null, 2)}\n`, "utf8");
+    const out = path.join(dir, "out");
+    const run = runQualifyCli(["--input", file, "--out", out]);
+    expect(run.status).toBe(0);
+    const reportPath = path.join(out, "qualification.json");
+    expect(fs.existsSync(reportPath)).toBe(true);
+    const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    expect(report.status).toBe("EXPLORATORY_ONLY");
+    expect(report.qualificationScope).toBe("PIPELINE_ONLY_WAIVED_DISCLOSED");
+    expect(
+      report.narrowWaiver.completenessDisclosure.incompleteForAnalysis,
+    ).toBe(1);
+    const summary = JSON.parse(run.stdout.trim());
+    expect(summary.status).toBe("EXPLORATORY_ONLY");
+    expect(summary.t6Permissions.promotePossible).toBe(false);
   });
 });
