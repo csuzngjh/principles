@@ -1,5 +1,16 @@
 # @principles/workbuddy-adapter
 
+## 0.13.7
+
+### Patch Changes
+
+- 46799df: Use the same bounded correction observer deadline on all supported hosts, honor shorter parent/caller budgets, and distinguish verified model timeouts from invalid or explicitly truncated outputs. Also recognize API keys saved in the PD Console through the same credential resolver used at model dispatch, without exposing key values.
+- e3516cc: A missing keyword no longer rules out a correction. Sample retained, authorized Codex and WorkBuddy turns for bounded semantic review. Learn from event-bound verdicts without reprocessing unchanged inputs; preserve explicit opt-outs.
+- Updated dependencies [46799df]
+- Updated dependencies [e3516cc]
+  - @principles/core@15.0.1
+  - @principles/host-runtime@6.10.4
+
 ## 0.13.6
 
 ### Patch Changes
