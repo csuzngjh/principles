@@ -1437,13 +1437,16 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
   }
 }
 
-/** Prepare the shared lexicon outside the trajectory writer; publishing it can write cue identities. */
-export function prepareCodexTranscriptCorrectionAssessment(input: {
-  readonly workspaceDir: string;
-  readonly observations: readonly GovernanceObservationInput[];
-  readonly now: Date;
-}): Parameters<typeof ingestGovernanceObservations>[1] {
-  return prepareTranscriptCorrectionAssessment(input, 'codex');
+/**
+ * Whether WorkBuddy's live keyword Pain path is ACTIVE under resolved flags —
+ * the ONE predicate both the hook's pre-check and the admission gate read
+ * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 M1 实际开关: the two sides may
+ * not drift apart in polarity; before this, the pre-check ran on
+ * `!== false` while admission required `=== true`, so an unresolved flag
+ * would run detection the gate then refuses).
+ */
+export function isWorkbuddyLiveKeywordPainActive(flags: Record<string, { enabled: boolean } | undefined>): boolean {
+  return flags['host.workbuddy']?.enabled === true && flags.workbuddy_live_keyword_pain?.enabled === true;
 }
 
 export function prepareTranscriptCorrectionAssessment(input: {
@@ -1504,6 +1507,15 @@ export function prepareTranscriptCorrectionAssessment(input: {
       if (!('disposition' in outcome)) throw new Error(outcome.reason);
     }
   };
+}
+
+/** Prepare the shared lexicon outside the trajectory writer; publishing it can write cue identities. */
+export function prepareCodexTranscriptCorrectionAssessment(input: {
+  readonly workspaceDir: string;
+  readonly observations: readonly GovernanceObservationInput[];
+  readonly now: Date;
+}): Parameters<typeof ingestGovernanceObservations>[1] {
+  return prepareTranscriptCorrectionAssessment(input, 'codex');
 }
 
 // ─── Admission entrypoint ───────────────────────────────────────────────────
@@ -1632,84 +1644,11 @@ function parsePendingRow(row: Record<string, unknown>): { payloadText: string; p
  * in-flight claim is fenced by `recordPendingCorrectionReview` /
  * `settlePendingCorrection` (both CAS on `decision='pending_llm_review'`).
  */
-export function claimPendingCorrectionCandidates(input: ClaimPendingCandidatesInput): ClaimPendingCandidatesResult {
-  return claimCorrectionRows(input);
-}
-
-/** A spare slot uses a measured original detection and ONLY the still-retained
- * native user event. No history-wide body scan, no duplicate ordinary queue,
- * no recomputation with a newer lexicon. The ordinary ingress gate and the
- * subsequent Stage-2 claim, verdict and settlement remain the sole authority. */
-export function claimSpareCorrectionDiscovery(input: ClaimPendingCandidatesInput & { readonly host: 'codex' | 'workbuddy'; readonly reserved?: boolean }): ClaimPendingCandidatesResult {
-  const empty = { ok: true as const, candidates: [], expired: 0, revoked: 0 };
-  const {workspaceDir, host} = input;
-  const now = input.now ?? new Date();
-  const opened = openAdmissionStore(workspaceDir, input.databaseFactory);
-  if (!('db' in opened)) return opened;
-  const {db, close} = opened;
-  try {
-    if (!db.prepare("SELECT 1 FROM pragma_table_info('governance_cue_feedback') WHERE name='sample_consent_generation'").get()) return empty;
-    const key = withCurrentConversationConsentGeneration(workspaceDir, [host], generation => {
-      if (host === 'workbuddy') {
-        const cfg = loadPdConfigForPlugin(workspaceDir);
-        if (!cfg.ok || !isWorkbuddyLiveKeywordPainActive(computeFeatureFlagsFromConfig(cfg.effective).flags)) return null;
-      }
-      return db.transaction(() => {
-        // Under continuous cue-hit load give an old discovery at most one
-        // reserved slot per host per fifteen minutes. The admission marker is
-        // the durable cadence (survives restart); no new scheduler or cursor.
-        const interval = 15 * 60_000;
-        const threshold = new Date(now.getTime() - interval).toISOString();
-        if (input.reserved && db.prepare(`SELECT 1 FROM governance_signal_admissions a
-          JOIN governance_cue_feedback f ON a.logical_observation_key=f.detection_key AND a.host_kind=f.host_kind
-          WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.sample_consent_generation=? AND (
-            (f.outcome IN ('tp','fp','miss','tn') AND f.updated_at>?)
-            OR (a.decision='pending_llm_review' AND json_valid(a.task_payload_json)
-              AND json_extract(a.task_payload_json,'$.review.lastAttemptAt')>?)
-          ) LIMIT 1`)
-          .get(CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,host,generation,threshold,threshold)) return null;
-        const row = db.prepare(`SELECT o.logical_key,o.rollout_identity,o.root_session_id,o.host_turn_id,o.observed_at,o.visible_text,o.native_trigger_key, prior.id AS pending_id
-          FROM governance_cue_feedback f JOIN governance_observations o ON o.logical_key=f.detection_key AND o.host_kind=f.host_kind
-          LEFT JOIN governance_signal_admissions prior ON prior.logical_observation_key=o.logical_key
-          WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.recalled=0 AND f.outcome='unknown'
-            AND f.sample_consent_generation=? AND f.created_at<=? AND f.created_at>=? AND o.observed_at>=? AND o.observed_at<=?
-            AND o.kind='user_turn' AND o.completeness='complete' AND o.retention_class IN ('operational','promoted')
-            AND o.visible_text IS NOT NULL AND o.source_order IS NOT NULL
-            AND (o.host_kind='codex' OR (o.native_trigger_key IS NOT NULL AND
-              (SELECT COUNT(*) FROM governance_observations n WHERE n.host_kind=o.host_kind AND n.kind='user_turn'
-                AND n.native_trigger_key=o.native_trigger_key AND n.retention_class IN ('operational','promoted'))=1))
-            AND (prior.id IS NULL OR (prior.decision='pending_llm_review' AND json_valid(prior.task_payload_json)
-              AND json_extract(prior.task_payload_json,'$.trigger.discovery')=1
-              AND COALESCE(json_extract(prior.task_payload_json,'$.review.claimedAt'),'')<=?
-              AND COALESCE(json_extract(prior.task_payload_json,'$.review.contextDeferral.nextRetryAt'),'')<=?))
-            AND NOT EXISTS (SELECT 1 FROM governance_signal_admissions a WHERE o.native_trigger_key IS NOT NULL
-              AND a.native_trigger_key=o.native_trigger_key AND a.logical_observation_key!=o.logical_key)
-          ORDER BY f.created_at ASC,f.contribution_key ASC LIMIT 1`)
-          .get(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, host, generation, input.reserved ? threshold : now.toISOString(), new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(),
-            new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(), now.toISOString(),
-            new Date(now.getTime()-PENDING_REVIEW_CLAIM_TTL_MS).toISOString(),now.toISOString()) as {
-              logical_key:string; rollout_identity:string; root_session_id:string; host_turn_id:string;
-              observed_at:string; visible_text:string; native_trigger_key:string|null; pending_id:number|null
-            } | undefined;
-        if (!row) return null;
-        if (row.pending_id !== null) return row.logical_key;
-        const outcome = admitCorrection({ db, workspaceDir, now, nowIso: now.toISOString(), sampledZeroHit: true,
-          candidate: {kind:'user_correction',hostKind:host,logicalObservationKey:row.logical_key,rolloutIdentity:row.rollout_identity,
-            rootSessionId:row.root_session_id,hostTurnId:row.host_turn_id,observedAt:row.observed_at,text:row.visible_text,
-            ...(row.native_trigger_key !== null ? {nativeTriggerKey:row.native_trigger_key} : {})} });
-        return 'disposition' in outcome && outcome.disposition === 'pending_llm_review' ? row.logical_key : null;
-      }).immediate();
-    });
-    return key === null ? empty : claimCorrectionRows({...input,limit:1},key);
-  } catch (error) {
-    return { ok:false, reason:'discovery_scan_failed', nextAction:'Inspect the sampled detection and canonical retained observation. No classifier verdict was inferred.' };
-  } finally {close();}
-}
-
 /** Before each use of persisted discovery text, require its ORIGINAL grant and
  * surviving canonical source. A revoke/regrant is not historical consent. */
-function sampledSourceStillCurrent(db: Database.Database, workspaceDir:string, key:string, parsed: NonNullable<ReturnType<typeof parsePendingRow>>): boolean {
+function sampledSourceStillCurrent(db: Database.Database, input: {workspaceDir:string;logicalObservationKey:string}, parsed: NonNullable<ReturnType<typeof parsePendingRow>>): boolean {
   if (parsed.payload.trigger.discovery !== true) return true;
+  const {workspaceDir,logicalObservationKey:key} = input;
   const host = parsed.hostKind === 'workbuddy' ? 'workbuddy' : 'codex';
   if (host === 'workbuddy') {
     const cfg = loadPdConfigForPlugin(workspaceDir);
@@ -1837,6 +1776,80 @@ function claimCorrectionRows(input: ClaimPendingCandidatesInput, onlyKey?: strin
   }
 }
 
+export function claimPendingCorrectionCandidates(input: ClaimPendingCandidatesInput): ClaimPendingCandidatesResult {
+  return claimCorrectionRows(input);
+}
+
+/** A spare slot uses a measured original detection and ONLY the still-retained
+ * native user event. No history-wide body scan, no duplicate ordinary queue,
+ * no recomputation with a newer lexicon. The ordinary ingress gate and the
+ * subsequent Stage-2 claim, verdict and settlement remain the sole authority. */
+export function claimSpareCorrectionDiscovery(input: ClaimPendingCandidatesInput & { readonly host: 'codex' | 'workbuddy'; readonly reserved?: boolean }): ClaimPendingCandidatesResult {
+  const empty = { ok: true as const, candidates: [], expired: 0, revoked: 0 };
+  const {workspaceDir, host} = input;
+  const now = input.now ?? new Date();
+  const opened = openAdmissionStore(workspaceDir, input.databaseFactory);
+  if (!('db' in opened)) return opened;
+  const {db, close} = opened;
+  try {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('governance_cue_feedback') WHERE name='sample_consent_generation'").get()) return empty;
+    const key = withCurrentConversationConsentGeneration(workspaceDir, [host], generation => {
+      if (host === 'workbuddy') {
+        const cfg = loadPdConfigForPlugin(workspaceDir);
+        if (!cfg.ok || !isWorkbuddyLiveKeywordPainActive(computeFeatureFlagsFromConfig(cfg.effective).flags)) return null;
+      }
+      return db.transaction(() => {
+        // Under continuous cue-hit load give an old discovery at most one
+        // reserved slot per host per fifteen minutes. The admission marker is
+        // the durable cadence (survives restart); no new scheduler or cursor.
+        const interval = 15 * 60_000;
+        const threshold = new Date(now.getTime() - interval).toISOString();
+        if (input.reserved && db.prepare(`SELECT 1 FROM governance_signal_admissions a
+          JOIN governance_cue_feedback f ON a.logical_observation_key=f.detection_key AND a.host_kind=f.host_kind
+          WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.sample_consent_generation=? AND (
+            (f.outcome IN ('tp','fp','miss','tn') AND f.updated_at>?)
+            OR (a.decision='pending_llm_review' AND json_valid(a.task_payload_json)
+              AND json_extract(a.task_payload_json,'$.review.lastAttemptAt')>?)
+          ) LIMIT 1`)
+          .get(CORRECTION_CUE_DOMAIN_ID,CORRECTION_CUE_TARGET_ID,host,generation,threshold,threshold)) return null;
+        const row = db.prepare(`SELECT o.logical_key,o.rollout_identity,o.root_session_id,o.host_turn_id,o.observed_at,o.visible_text,o.native_trigger_key, prior.id AS pending_id
+          FROM governance_cue_feedback f JOIN governance_observations o ON o.logical_key=f.detection_key AND o.host_kind=f.host_kind
+          LEFT JOIN governance_signal_admissions prior ON prior.logical_observation_key=o.logical_key
+          WHERE f.domain=? AND f.target_id=? AND f.host_kind=? AND f.recalled=0 AND f.outcome='unknown'
+            AND f.sample_consent_generation=? AND f.created_at<=? AND f.created_at>=? AND o.observed_at>=? AND o.observed_at<=?
+            AND o.kind='user_turn' AND o.completeness='complete' AND o.retention_class IN ('operational','promoted')
+            AND o.visible_text IS NOT NULL AND o.source_order IS NOT NULL
+            AND (o.host_kind='codex' OR (o.native_trigger_key IS NOT NULL AND
+              (SELECT COUNT(*) FROM governance_observations n WHERE n.host_kind=o.host_kind AND n.kind='user_turn'
+                AND n.native_trigger_key=o.native_trigger_key AND n.retention_class IN ('operational','promoted'))=1))
+            AND (prior.id IS NULL OR (prior.decision='pending_llm_review' AND json_valid(prior.task_payload_json)
+              AND json_extract(prior.task_payload_json,'$.trigger.discovery')=1
+              AND COALESCE(json_extract(prior.task_payload_json,'$.review.claimedAt'),'')<=?
+              AND COALESCE(json_extract(prior.task_payload_json,'$.review.contextDeferral.nextRetryAt'),'')<=?))
+            AND NOT EXISTS (SELECT 1 FROM governance_signal_admissions a WHERE o.native_trigger_key IS NOT NULL
+              AND a.native_trigger_key=o.native_trigger_key AND a.logical_observation_key!=o.logical_key)
+          ORDER BY f.created_at ASC,f.contribution_key ASC LIMIT 1`)
+          .get(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, host, generation, input.reserved ? threshold : now.toISOString(), new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(),
+            new Date(now.getTime()-PENDING_CANDIDATE_TTL_MS).toISOString(), now.toISOString(),
+            new Date(now.getTime()-PENDING_REVIEW_CLAIM_TTL_MS).toISOString(),now.toISOString()) as {
+              logical_key:string; rollout_identity:string; root_session_id:string; host_turn_id:string;
+              observed_at:string; visible_text:string; native_trigger_key:string|null; pending_id:number|null
+            } | undefined;
+        if (!row) return null;
+        if (row.pending_id !== null) return row.logical_key;
+        const outcome = admitCorrection({ db, workspaceDir, now, nowIso: now.toISOString(), sampledZeroHit: true,
+          candidate: {kind:'user_correction',hostKind:host,logicalObservationKey:row.logical_key,rolloutIdentity:row.rollout_identity,
+            rootSessionId:row.root_session_id,hostTurnId:row.host_turn_id,observedAt:row.observed_at,text:row.visible_text,
+            ...(row.native_trigger_key !== null ? {nativeTriggerKey:row.native_trigger_key} : {})} });
+        return 'disposition' in outcome && outcome.disposition === 'pending_llm_review' ? row.logical_key : null;
+      }).immediate();
+    });
+    return key === null ? empty : claimCorrectionRows({...input,limit:1},key);
+  } catch {
+    return { ok:false, reason:'discovery_scan_failed', nextAction:'Inspect the sampled detection and canonical retained observation. No classifier verdict was inferred.' };
+  } finally {close();}
+}
+
 // ─── Pre-classification claim verification (directive A5) ───────────────────
 
 export interface VerifyPendingClaimInput {
@@ -1883,7 +1896,7 @@ export function verifyPendingClaimForClassification(input: VerifyPendingClaimInp
     // the model request; a MISSING record is not a revocation (the claim
     // path let it through, and so must the pre-classifier gate); an
     // UNREADABLE ledger fails closed.
-    if (!sampledSourceStillCurrent(db, input.workspaceDir, input.logicalObservationKey, parsed)) return {ok:true, allowed:false, reason:'consent_not_granted'};
+    if (!sampledSourceStillCurrent(db, input, parsed)) return {ok:true, allowed:false, reason:'consent_not_granted'};
     const consentRead = readConversationIngestionConsent(path.resolve(input.workspaceDir), parsed.hostKind === 'workbuddy' ? 'workbuddy' : 'codex');
     if (!consentRead.ok) {
       return { ok: false, reason: `pending_claim_consent_unreadable:${consentRead.reason}`, nextAction: consentRead.nextAction };
@@ -2101,7 +2114,7 @@ export function recordPendingCorrectionReview(input: CompletePendingReviewInput)
     if (currentClaimToken === undefined || currentClaimToken !== input.claimToken) {
       return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: parsed.payload.review.attempts, reason: 'claim_not_owned' };
     }
-    if (!sampledSourceStillCurrent(db, input.workspaceDir, input.logicalObservationKey, parsed)) return {
+    if (!sampledSourceStillCurrent(db, input, parsed)) return {
       ok:true, disposition:'concurrent_loss', logicalObservationKey:input.logicalObservationKey, attempts:parsed.payload.review.attempts, reason:'discovery_source_no_longer_authorized'
     };
     const gate = evaluateStage2ConfidenceGate(
@@ -2188,7 +2201,7 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
     if (parsed === null) {
       return { ok: false, reason: 'pending_payload_invalid', nextAction: 'inspect the pending marker payload; the row stays pending until repaired' };
     }
-    if (!sampledSourceStillCurrent(db, input.workspaceDir, input.logicalObservationKey, parsed)) return {
+    if (!sampledSourceStillCurrent(db, input, parsed)) return {
       ok:true, disposition:'concurrent_loss', logicalObservationKey:input.logicalObservationKey, attempts:parsed.payload.review.attempts, reason:'discovery_source_no_longer_authorized'
     };
     const { payload, payloadText, createdAt, rootSessionId, rolloutIdentity, hostKind } = parsed;
@@ -2413,29 +2426,9 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
 }
 
 
-/** P0: a four-term projection of existing canonical high-precision correction seeds. */
-const WORKBUDDY_AUTO_TERMS = new Set(['这是错的', '不要自作主张', '不应该这么做', '又搞错']);
 const WORKBUDDY_MAX_PROMPT_BYTES = 16 * 1024;
-function workbuddyP0KeywordStore(): UnifiedKeywordStore {
-  const seed = buildSharedSeedKeywordStore();
-  const terms: UnifiedKeywordStore['terms'] = {};
-  for (const [term, def] of Object.entries(seed.terms)) {
-    // The shared seed store only contains correction phrases (the empathy
-    // keyword store was retired with GFI-COMPLETE-REMOVAL-001), so the term
-    // membership + high precision is the whole filter.
-    if (WORKBUDDY_AUTO_TERMS.has(term) && def.precision === 'high') {
-      terms[term] = def;
-    }
-  }
-  return { version: seed.version, terms };
-}
 
-
-/**
- * Pure check: no DB, no classifier, no historical transcript. The optional
- * store parameter is how the shared live vocabulary enters (AUDIT-P3-01);
- * omitted, the check keeps the P0 four-term projection (backward compatible).
- */
+/** Optional live store; standalone callers use the same shared seed vocabulary. */
 export type WorkbuddyCorrectionCandidateKind = 'ambiguous' | 'none';
 
 /**
@@ -2467,7 +2460,7 @@ export function assessWorkbuddyCorrectionCandidate(
   if (Buffer.byteLength(text, 'utf8') > WORKBUDDY_MAX_PROMPT_BYTES) {
     return { kind: 'none', reason: 'prompt_too_large' };
   }
-  const resolved = store ?? workbuddyP0KeywordStore();
+  const resolved = store ?? buildSharedSeedKeywordStore();
   const out = collectSync(text, sessionId, resolved, SYNC_DETECTION_CONFIG, new Date().toISOString());
   return workbuddyCandidateKindOf(out);
 }
@@ -2523,18 +2516,6 @@ function resolveCanonicalCandidate(input: {
       awaitEvidence: true,
     },
   };
-}
-
-/**
- * Whether WorkBuddy's live keyword Pain path is ACTIVE under resolved flags —
- * the ONE predicate both the hook's pre-check and the admission gate read
- * (SPEC-PD-MULTI-HOST-GOVERNANCE-CONSOLE-001 M1 实际开关: the two sides may
- * not drift apart in polarity; before this, the pre-check ran on
- * `!== false` while admission required `=== true`, so an unresolved flag
- * would run detection the gate then refuses).
- */
-export function isWorkbuddyLiveKeywordPainActive(flags: Record<string, { enabled: boolean } | undefined>): boolean {
-  return flags['host.workbuddy']?.enabled === true && flags.workbuddy_live_keyword_pain?.enabled === true;
 }
 
 /**

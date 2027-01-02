@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { CorrectionCueLearner, KeywordOptimizationService } from '@principles/host-runtime';
 import type { CorrectionObserverResult } from '@principles/core/runtime';
 
@@ -19,13 +22,31 @@ vi.mock('../../src/core/system-logger.js', () => ({
 
 import { openClawKeywordOptimizationPorts } from '../../src/service/keyword-optimization-service.js';
 
-const dirs = ['/tmp/test-state', '/tmp/test-state'] as const;
-const ports = openClawKeywordOptimizationPorts(dirs[1]);
+let dirs: [string, string];
+const ports = openClawKeywordOptimizationPorts('/tmp/test-state');
+
+// Independent, adjudicated examples. A proposed phrase must occur in a
+// positive source and recover a DIFFERENT positive excerpt without recalling
+// the ordinary control. These are synthetic utterances, not lexicon defaults.
+const sources = [
+  'The approved task was left undone after our meeting.',
+  'You discarded my changes during the repair.',
+];
+const heldout = [
+  { excerpt: 'Our agreed migration was left undone overnight.', positive: true },
+  { excerpt: 'The editor discarded my changes before saving.', positive: true },
+  { excerpt: 'Please read the approved task and send the document.', positive: false },
+  { excerpt: 'The report is ready for our meeting.', positive: false },
+];
+const preciseTerm = 'left undone';
+const otherTerm = 'discarded my changes';
 
 describe('KeywordOptimizationService', () => {
   let service: KeywordOptimizationService;
 
   beforeEach(() => {
+    dirs = ['/tmp/test-state', fs.mkdtempSync(path.join(os.tmpdir(), 'pd-cue-heldout-'))];
+    fs.mkdirSync(path.join(dirs[1], '.state'));
     vi.clearAllMocks();
     vi.spyOn(CorrectionCueLearner, 'get').mockReturnValue(mockLearner as unknown as CorrectionCueLearner);
     KeywordOptimizationService.reset();
@@ -33,20 +54,61 @@ describe('KeywordOptimizationService', () => {
     mockLearner.updateWeight.mockReturnValue(true);
     mockLearner.remove.mockReturnValue(true);
     mockLearner.recordFalsePositive.mockReturnValue(true);
+    mockLearner.find.mockReset();
     mockLearner.find.mockReturnValue(undefined);
+    mockLearner.getStore.mockReturnValue({ keywords: [] });
     service = KeywordOptimizationService.get(...dirs, {
       ...ports, logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
+  });
+
+  afterEach(() => {
+    fs.rmSync(dirs[1], { recursive: true, force: true });
   });
 
   describe('applyResult()', () => {
     it('ADD: calls learner.add() with new keyword and weight', () => {
       const result: CorrectionObserverResult = {
         updated: true,
-        updates: { 'test-term': { action: 'add', weight: 0.6, reasoning: 'test' } },
+        updates: { [preciseTerm]: { action: 'add', weight: 0.6, reasoning: 'test' } },
       } as any;
+      service.applyResult(result, sources, heldout);
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: preciseTerm, weight: 0.6, source: 'llm' });
+    });
+
+    it('rejects a precise proposal without independent evidence', () => {
+      const result: CorrectionObserverResult = {
+        updated: true, updates: { [preciseTerm]: { action: 'add', weight: 0.6, reasoning: 'r' } }, summary: '',
+      };
       service.applyResult(result);
-      expect(mockLearner.add).toHaveBeenCalledWith({ term: 'test-term', weight: 0.6, source: 'llm' });
+      service.applyResult(result, sources);
+      service.applyResult(result, sources, heldout.filter(row => row.positive));
+      service.applyResult(result, sources, [
+        { excerpt: sources[0]!, positive: true }, ...heldout.slice(1),
+      ]);
+      service.applyResult(result, sources, [
+        heldout[0]!, heldout[0]!, ...heldout.slice(2),
+      ]);
+      expect(mockLearner.add).not.toHaveBeenCalled();
+    });
+
+    it('rejects a broad word even when it occurs in adjudicated corrections', () => {
+      const result: CorrectionObserverResult = {
+        updated: true, updates: { the: { action: 'add', weight: 0.6, reasoning: 'r' } }, summary: '',
+      };
+      service.applyResult(result, sources, heldout);
+      expect(mockLearner.add).not.toHaveBeenCalled();
+    });
+
+    it('rejects a phrase whose positive heldout match is already recalled', () => {
+      fs.writeFileSync(path.join(dirs[1], '.state', 'correction_keywords.json'), JSON.stringify({ keywords: [
+        { term: 'agreed migration', weight: 0.6, source: 'llm', addedAt: '2027-01-01T00:00:00Z' },
+      ] }));
+      const result: CorrectionObserverResult = {
+        updated: true, updates: { [preciseTerm]: { action: 'add', weight: 0.6, reasoning: 'r' } }, summary: '',
+      };
+      service.applyResult(result, sources, heldout);
+      expect(mockLearner.add).not.toHaveBeenCalled();
     });
 
     it('UPDATE: does not rewrite static weight', () => {
@@ -97,13 +159,13 @@ describe('KeywordOptimizationService', () => {
     it('still applies an independent ADD alongside aggregate FP hints', () => {
       const result: CorrectionObserverResult = {
         updated: true,
-        updates: { 'another-term': { action: 'add', weight: 0.3, reasoning: 'new pattern' } },
+        updates: { [preciseTerm]: { action: 'add', weight: 0.3, reasoning: 'new pattern' } },
         fpTerms: ['learned-term'],
         fpAnalysisStatus: 'completed',
         summary: 'mixed verdict',
       };
-      service.applyResult(result);
-      expect(mockLearner.add).toHaveBeenCalledWith({ term: 'another-term', weight: 0.3, source: 'llm' });
+      service.applyResult(result, sources, heldout);
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: preciseTerm, weight: 0.3, source: 'llm' });
       expect(mockLearner.recordFalsePositive).not.toHaveBeenCalled();
     });
 
@@ -137,14 +199,14 @@ describe('KeywordOptimizationService', () => {
       const result: CorrectionObserverResult = {
         updated: true,
         updates: {
-          'first-term': { action: 'add', weight: 0.5, reasoning: 'new pattern' },
-          'other-term': { action: 'add', weight: 0.5, reasoning: 'new pattern' },
+          [preciseTerm]: { action: 'add', weight: 0.5, reasoning: 'new pattern' },
+          [otherTerm]: { action: 'add', weight: 0.5, reasoning: 'new pattern' },
         },
         summary: 'first op fails, second still applied',
       };
-      expect(() => service.applyResult(result)).not.toThrow();
+      expect(() => service.applyResult(result, sources, heldout)).not.toThrow();
       expect(mockLearner.add).toHaveBeenCalledTimes(2);
-      expect(mockLearner.add).toHaveBeenCalledWith({ term: 'other-term', weight: 0.5, source: 'llm' });
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: otherTerm, weight: 0.5, source: 'llm' });
       expect(mockSystemLog).toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', 'ADD applied weight=0.5');
     });
   });
@@ -153,10 +215,10 @@ describe('KeywordOptimizationService', () => {
     it('clamps new ADD weight without editing existing terms', () => {
       const result: CorrectionObserverResult = {
         updated: true,
-        updates: { 'new-term': { action: 'add', weight: 1.5, reasoning: 'test' } },
+        updates: { [preciseTerm]: { action: 'add', weight: 1.5, reasoning: 'test' } },
       } as any;
-      service.applyResult(result);
-      expect(mockLearner.add).toHaveBeenCalledWith({ term: 'new-term', weight: 0.9, source: 'llm' });
+      service.applyResult(result, sources, heldout);
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: preciseTerm, weight: 0.9, source: 'llm' });
     });
   });
 
@@ -235,12 +297,12 @@ describe('KeywordOptimizationService', () => {
         updated: true,
         updates: {
           '受保护': { action: 'remove', reasoning: 'silent lately' },
-          '新词': { action: 'add', weight: 0.4, reasoning: 'new pattern' },
+          [preciseTerm]: { action: 'add', weight: 0.4, reasoning: 'new pattern' },
         },
-      } as any);
+      } as any, sources, heldout);
 
       expect(mockLearner.remove).not.toHaveBeenCalled();
-      expect(mockLearner.add).toHaveBeenCalledWith({ term: '新词', weight: 0.4, source: 'llm' });
+      expect(mockLearner.add).toHaveBeenCalledWith({ term: preciseTerm, weight: 0.4, source: 'llm' });
     });
 
     it('model REMOVE is a skip, never a fake REMOVE success audit', () => {
@@ -364,9 +426,9 @@ describe('KeywordOptimizationService', () => {
       const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
       new KeywordOptimizationService(...dirs, { ...ports, logger }).applyResult({
         updated: true,
-        updates: { '新词': { action: 'add', weight: 0.6, reasoning: 'r' } },
+        updates: { [preciseTerm]: { action: 'add', weight: 0.6, reasoning: 'r' } },
         summary: 'at capacity',
-      });
+      }, sources, heldout);
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('keyword_store_write_failed'));
       expect(mockLearner.remove).not.toHaveBeenCalled();
       expect(mockSystemLog).not.toHaveBeenCalledWith('/tmp/test-state', 'KEYWORD_LEARNING', expect.stringContaining('ADD applied '));
@@ -388,8 +450,8 @@ describe('KeywordOptimizationService', () => {
     it('audits every applied mutation to the SYSTEM log (Owner-visible trail)', () => {
       service.applyResult({
         updated: true,
-        updates: { '新词': { action: 'add', weight: 0.6, reasoning: 'r' } },
-      } as any);
+        updates: { [preciseTerm]: { action: 'add', weight: 0.6, reasoning: 'r' } },
+      } as any, sources, heldout);
       expect(mockSystemLog).toHaveBeenCalledWith(
         '/tmp/test-state', 'KEYWORD_LEARNING', 'ADD applied weight=0.6',
       );

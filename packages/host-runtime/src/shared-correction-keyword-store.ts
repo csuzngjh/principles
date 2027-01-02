@@ -56,8 +56,7 @@ export const HIGH_PRECISION_LEARNED_WEIGHT = 0.7;
 /**
  * 已验证的 Owner 纠正短语（former 高精度 overlay）。
  * §6.2.2 切换：这些词不再是路由类别——与所有种子词一样，作为候选由
- * Stage 2 / 批量确认裁决。本清单保留为初始种子词集的一部分，以及
- * WorkBuddy P0 投影的词表。
+ * Stage 2 / 批量确认裁决。本清单保留为共享初始种子词集的一部分。
  */
 export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
   ['这是错的', 0.9],
@@ -136,7 +135,7 @@ function mapLearnedSource(source: string): UnifiedKeywordStore['terms'][string][
  * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：词库 precision 现在只是元数据
  * ——分流不再按它分支（每个命中都是候选），ALWAYS_AMBIGUOUS_TERMS 降级集已移除。
  * llm→ambiguous 规则保留（SPEC v0.3 §3.2.3：机器学习词永不携带高精度元数据）；
- * 权重规则保留，因为 WorkBuddy P0 投影与快照摘要仍读该字段。Owner 维护的条目
+ * 权重规则保留，因为 快照摘要仍读该字段。Owner 维护的条目
  * （source 'user'）保留其权重派生元数据——切换移除的是它们的免检直通路由，
  * 不是元数据。
  */

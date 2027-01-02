@@ -11,6 +11,8 @@ import {
   type CorrectionObserverOutputV1 as CorrectionObserverResult,
   type CorrectionObserverPayload,
 } from '@principles/core/runtime';
+import { addsHeldoutValue, type HeldOutCorrection } from './correction-cue-holdout.js';
+import { resolveSharedCorrectionKeywordStoreForDetection } from './shared-correction-keyword-store.js';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import {
   openCorrectionTrajectory,
@@ -62,7 +64,7 @@ export class KeywordOptimizationService {
     this.ports = ports;
   }
 
-  applyResult(result: CorrectionObserverResult, sourceMessages?: readonly string[]): { applied: number; rejected: number; failed: number } {
+  applyResult(result: CorrectionObserverResult, sourceMessages: readonly string[] = [], heldout: readonly HeldOutCorrection[] = []): { applied: number; rejected: number; failed: number } {
     let applied = 0;
     let rejected = 0;
     let failed = 0;
@@ -123,6 +125,13 @@ export class KeywordOptimizationService {
           const weight = update.weight !== undefined
             ? Math.max(0.1, Math.min(0.9, update.weight))
             : 0.5;
+          // The model's source is training, not evidence of improvement.
+          const base = resolveSharedCorrectionKeywordStoreForDetection(this.workspaceDir);
+          if (!addsHeldoutValue({workspaceDir:this.workspaceDir,base,term,weight,rows:heldout,exposed:sourceMessages})) {
+            rejected++;
+            skip('add', 'independent held-out gain not established');
+            continue;
+          }
           learner.add({ term, weight, source: 'llm' });
           applied++;
           this.audit('ADD', `applied weight=${weight}`);

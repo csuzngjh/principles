@@ -82,7 +82,7 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
           FROM governance_cue_feedback f JOIN user_turns t
             ON f.detection_key = 'openclaw|' || t.session_id || '|user_turn:' || t.rowid
           WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = 'openclaw'
-            AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
+            AND f.owner_verdict IS NULL AND f.outcome = 'miss' AND t.raw_excerpt IS NOT NULL AND length(t.raw_excerpt) BETWEEN 1 AND 400
           ${unconsumed}
           ORDER BY f.updated_at ASC, f.contribution_key ASC LIMIT 12
         `).all(CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID) as { excerpt:string; evidenceKey:string; feedbackVersion:string }[];
@@ -175,7 +175,7 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
           FROM governance_cue_feedback f JOIN governance_observations o
             ON f.detection_key = o.logical_key AND f.host_kind = o.host_kind
           WHERE f.domain = ? AND f.target_id = ? AND f.host_kind = ?
-            AND f.outcome = 'miss' AND o.kind = 'user_turn' AND o.completeness = 'complete'
+            AND f.owner_verdict IS NULL AND f.outcome = 'miss' AND o.kind = 'user_turn' AND o.completeness = 'complete'
             AND o.retention_class IN ('operational','promoted')
             AND o.transcript_record_key IS NOT NULL AND TRIM(o.transcript_record_key) <> ''
             AND o.host_turn_id IS NOT NULL AND TRIM(o.host_turn_id) <> ''

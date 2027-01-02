@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PiAiRuntimeAdapter, CorrectionObserver, AgentScheduler } from '@principles/core/runtime';
+import { hasValidationCoverage, readCorrectionHoldout } from './correction-cue-holdout.js';
 import { CorrectionCueLearner } from './correction-cue-learner.js';
 import { readActiveCueFeedbackStats, consumeObservedCorrectionMisses } from './cue-feedback.js';
 import { CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID } from './shared-correction-keyword-store.js';
@@ -139,7 +140,7 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
     let withConsentGeneration: CorrectionTrajectoryReader['withConsentGeneration'];
     let sourceGeneration: string | null = null;
     let withFeedbackConsentGeneration: CorrectionTrajectoryReader['withFeedbackConsentGeneration'];
-    let feedbackGeneration: string | null = null;
+    let feedbackGeneration: string | null;
     // Stable, safe diagnostic categories; never stringify exception messages.
     let phase:ObserverFailureCode = 'configuration_error';
     try {
@@ -241,6 +242,18 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         const usesFeedback = scoped?.ok === true;
         const dispatchFence = withConsentGeneration ?? (usesFeedback ? withFeedbackConsentGeneration : undefined);
         const dispatchGeneration = withConsentGeneration !== undefined ? sourceGeneration : feedbackGeneration;
+        const host = input.hostKind ?? 'openclaw';
+        const originalMissKeys = confirmedMissExcerpts.map(row => row.evidenceKey);
+        const readHoldout = (generation:string) => readCorrectionHoldout({workspaceDir,host,originalKeys:originalMissKeys,generation});
+        const validation = dispatchFence && originalMissKeys.length
+            ? dispatchFence(generation => generation===dispatchGeneration ? readHoldout(generation) : null) : null;
+        if (validation?.trainingKeys.length) {
+            const keys=new Set(validation.trainingKeys);
+            confirmedMissExcerpts=confirmedMissExcerpts.filter(row=>keys.has(row.evidenceKey));
+        }
+        const trainingSources=confirmedMissExcerpts.map(row=>row.excerpt);
+        const hasTraining=trainingSources.length>0;
+        const ready=validation !== null && hasValidationCoverage(validation.heldout,trainingSources);
         const counts = scoped?.ok ? scoped.counts : undefined;
         const feedbackCounts = counts === undefined ? undefined : { tp: counts.tp, fp: counts.fp, miss: counts.miss, tn: counts.tn };
         if (recentMessages.length === 0 && confirmedMissExcerpts.length === 0) {
@@ -252,8 +265,9 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         // only after valid application. Other MISS rows remain pending.
         const digest = createHash('sha256').update(JSON.stringify([
             recentTurns, trajectoryHistory, scoped?.ok ? scoped.verdictDigest : null,
+            ...(hasTraining && !ready ? [confirmedMissExcerpts.map(row=>[row.evidenceKey,row.feedbackVersion]),validation] : []),
         ])).digest('hex');
-        if (confirmedCount === 0 && confirmedMissExcerpts.length === 0 && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
+        if (confirmedCount === 0 && !(hasTraining && ready) && readSignalHealth(stateDir)?.observerInputDigests?.[input.hostKind ?? 'openclaw'] === digest) {
             logger?.debug?.('[PD:CorrectionObserver] No new evidence: input snapshot unchanged.');
             return;
         }
@@ -263,9 +277,9 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             totalKeywords: keywords.length,
             terms: keywords.map(k => {
                 const cueId = scoped?.ok ? scoped.activeCueIds[k.term.trim().toLowerCase()] : undefined;
-                const counts = scoped?.ok && cueId !== undefined ? scoped.cues[cueId] : undefined;
+                const cueCounts = scoped?.ok && cueId !== undefined ? scoped.cues[cueId] : undefined;
                 return { term: k.term, weight: k.weight,
-                    ...(counts ? { truePositiveCount: counts.tp, falsePositiveCount: counts.fp } : {}) };
+                    ...(cueCounts ? { truePositiveCount: cueCounts.tp, falsePositiveCount: cueCounts.fp } : {}) };
             }),
         };
 
@@ -275,8 +289,9 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
             keywordStoreSummary,
             ...(feedbackCounts ? { feedbackCounts } : {}),
             confirmedMissMessages: confirmedMissExcerpts.map(row => row.excerpt),
-            recentMessages,
-            trajectoryHistory,
+            // Validation sessions must never be exposed in the proposal prompt.
+            recentMessages: hasTraining ? [] : recentMessages,
+            trajectoryHistory: hasTraining ? [] : trajectoryHistory,
         };
 
         const scheduler = new AgentScheduler();
@@ -315,15 +330,21 @@ export async function runCorrectionObserverOptimizationCycle(input: CorrectionOb
         if (confirmedMissExcerpts.length > 0) {
             const latestReader = openTrajectory();
             try {
-                if (JSON.stringify(latestReader.listConfirmedMissExcerpts?.() ?? []) !== JSON.stringify(confirmedMissExcerpts)) return;
+                const current=new Map((latestReader.listConfirmedMissExcerpts?.() ?? []).map(row=>[row.evidenceKey,row]));
+                if (confirmedMissExcerpts.some(row=>{const fresh=current.get(row.evidenceKey);return !fresh || fresh.feedbackVersion!==row.feedbackVersion || fresh.excerpt!==row.excerpt;})) return;
             } finally { latestReader.close?.(); }
         }
         // All hosts use the same persisted ADD criterion: exact independently
         // confirmed previously missed turns, not arbitrary conversation.
         const positiveSources = confirmedMissExcerpts.map(row => row.excerpt);
         const apply = () => {
-            const application = optimizationService.applyResult(verdict, positiveSources);
-            if (application.failed === 0 && confirmedMissExcerpts.length > 0) {
+            // The local hold-out is reread under the original permission immediately
+            // before the active vocabulary could change. A new/changed label
+            // invalidates the comparison rather than authorizing a stale ADD.
+            const current = ready && dispatchGeneration ? readHoldout(dispatchGeneration) : null;
+            const stable = current !== null && JSON.stringify(current)===JSON.stringify(validation);
+            const application = optimizationService.applyResult(verdict, positiveSources, stable ? current.heldout : []);
+            if (application.failed === 0 && stable && confirmedMissExcerpts.length > 0) {
                 const samples = confirmedMissExcerpts.flatMap(row => row.feedbackVersion === undefined ? [] :
                     [{evidenceKey:row.evidenceKey,feedbackVersion:row.feedbackVersion}]);
                 if (samples.length !== confirmedMissExcerpts.length || !consumeObservedCorrectionMisses({

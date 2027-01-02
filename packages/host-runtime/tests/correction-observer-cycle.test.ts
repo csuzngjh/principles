@@ -82,6 +82,25 @@ internalAgents:
   return { workspaceDir, stateDir, dbPath };
 }
 
+/** Independent, later Owner semantic labels, never proposal/training text. */
+function seedHeldout(ctx:ReturnType<typeof workspace>, sourceKind: 'owner_semantic' | 'classifier' = 'owner_semantic'):void {
+  const later=new Date(Date.parse(activityAt)+86_400_000).toISOString();
+  const scope={workspaceDir:ctx.workspaceDir,domain:CORRECTION_CUE_DOMAIN_ID,targetId:CORRECTION_CUE_TARGET_ID};
+  const rows=[['fir orders again unfulfilled',true],['the fir task remains pending',true],
+    ['Please send the document.',false],['Please schedule tomorrow.',false]] as const;
+  const db=new Database(ctx.dbPath);
+  try {
+    db.prepare('INSERT INTO sessions VALUES (?,?,?)').run('heldout',later,later);
+    for(const [idx,[excerpt,positive]] of rows.entries()){
+      const id=db.prepare(`INSERT INTO user_turns(session_id,turn_index,raw_text,raw_excerpt,correction_detected,created_at)
+        VALUES ('heldout',?, ?,?,0,?)`).run(idx,excerpt,excerpt,later).lastInsertRowid;
+      expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},
+        source:{kind:sourceKind,evidenceRef:'heldout-evaluation-'+idx},verdict:positive?'positive':'negative',
+        detection:{hostKind:'openclaw',detectionKey:'openclaw|heldout|user_turn:'+id,recalled:false,storeRevision:1,attribution:[]}}).ok).toBe(true);
+    }
+  } finally {db.close();}
+}
+
 function seedOpenClawMiss(ctx:ReturnType<typeof workspace>, turnIndex=1):void {
   const db = new Database(ctx.dbPath);
   const row = db.prepare("SELECT rowid AS rowid FROM user_turns WHERE session_id='s1' AND turn_index=?").get(turnIndex) as {rowid:number};
@@ -106,6 +125,7 @@ describe('shared correction observation cycle', () => {
   it('uses canonical config/SQLite, dispatches bounded excerpts, and flushes a real learner mutation', async () => {
     const ctx = workspace();
     seedOpenClawMiss(ctx);
+    seedHeldout(ctx, 'classifier');
     const sourceBeforeDb = new Database(ctx.dbPath,{readonly:true});
     const sourceBefore = sourceBeforeDb.prepare('SELECT * FROM user_turns ORDER BY turn_index').all();
     sourceBeforeDb.close();
@@ -125,12 +145,7 @@ describe('shared correction observation cycle', () => {
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       workspaceDir: ctx.workspaceDir,
       parentSessionId: 'correction-observer-service',
-      recentMessages: ['first', 'second'],
-      trajectoryHistory: [
-        { sessionId: 's1', timestamp: activityAt, term: 'wrong', userMessage: 'first' },
-        { sessionId: 's1', timestamp: activityAt, term: 'retry', userMessage: 'first' },
-        { sessionId: 's1', timestamp: activityAt, term: '', userMessage: 'second' },
-      ],
+      recentMessages: [], trajectoryHistory: [], confirmedMissMessages:['first'],
     }));
     const file = path.join(ctx.stateDir, 'correction_keywords.json');
     const store = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -290,6 +305,7 @@ describe('shared correction observation cycle', () => {
   it('does not consume input or retain a phantom cue after a failed write; retries same input', async () => {
     const ctx = workspace();
     seedOpenClawMiss(ctx);
+    seedHeldout(ctx);
     const run = vi.spyOn(CorrectionObserver.prototype, 'run').mockResolvedValue({
       updated: true, summary:'fixture', updates:{fir:{action:'add',weight:0.6,reasoning:'fixture'}},
     });
@@ -325,6 +341,7 @@ describe('shared correction observation cycle', () => {
     expect(recordConversationIngestionConsent(ctx.workspaceDir,'openclaw',{decision:'granted',decidedVia:'owner_directive',disclosureVersion:'fixture',evidenceRef:'fixture'}).ok).toBe(true);
     for(const key of keys) expect(recordCueFeedback({...scope,target:{id:scope.targetId,active:true},source:{kind:'classifier',evidenceRef:key},
       verdict:'positive',detection:{hostKind:'openclaw',detectionKey:key,recalled:false,storeRevision:1,attribution:[]}})).toMatchObject({ok:true,outcome:'miss'});
+    seedHeldout(ctx);
     const run=vi.spyOn(CorrectionObserver.prototype,'run').mockResolvedValue(noChanges);
     await runCorrectionObserverOptimizationCycle(ctx);
     await runCorrectionObserverOptimizationCycle(ctx);
