@@ -355,3 +355,52 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .judgment-sheet .judgment-lead { font-size: 1.15rem; }
   .judgment-sheet [data-evidence="missing"] .judgment-lead { font-size: var(--text-body); }
 }
+
+/* The focused deterministic excerpt is a daily decision, not an audit report.
+   Its native disclosure owns both the exact revision and the source trail. */
+.judgment-sheet:has(> .quiet-reading) .judgment-head { padding-block-end: .65rem; }
+.judgment-sheet:has(> .quiet-reading) .judgment-head > div { display: flex; gap: 1em; align-items: baseline; flex-wrap: wrap; }
+.judgment-sheet:has(> .quiet-reading) .judgment-kicker { margin: 0; }
+.judgment-sheet:has(> .quiet-reading) .reflection-heading {
+  font-size: var(--text-caption); font-family: inherit; color: var(--color-ink-2); font-weight: 400;
+}
+.quiet-reading { display: grid; gap: .75em; }
+.quiet-hero { display: grid; align-items: center; padding-block: .4em .7em; }
+.quiet-label { display: flex; align-items: baseline; gap: .85em; font-size: var(--text-caption); }
+.quiet-label > :first-child { color: var(--color-gov); font-weight: 600; }
+.quiet-label > [role="status"] { color: var(--color-ink-3); }
+.quiet-proposal {
+  max-inline-size: 25em; margin-block-start: .26em;
+  font-family: "Songti SC", "Noto Serif CJK SC", Georgia, serif; color: var(--color-ink);
+  font-size: clamp(1.45rem, 1.15rem + .6vw, 2.75rem); font-weight: 500; line-height: 1.5; text-wrap: pretty;
+}
+.quiet-context { display: grid; gap: .35em; }
+.quiet-context > div { display: grid; grid-template-columns: 5.75em minmax(0, 1fr); gap: .5em; align-items: baseline; }
+.quiet-context dt, .quiet-notes { color: var(--color-ink-3); font-size: var(--text-caption); }
+.quiet-context dd { color: var(--color-ink-2); }
+@media (min-width: 48rem) and (forced-colors: none) {
+  .quiet-hero { grid-template-columns: minmax(0, 1fr) minmax(5rem, 20%); gap: 1.2em; }
+  .quiet-hero::after {
+    content: ""; display: block; inline-size: 100%; aspect-ratio: 1.9;
+    background: url("/assets/judgment-margin-art.webp") center / contain no-repeat; opacity: .75;
+  }
+  [data-theme="dark"] .quiet-hero::after { filter: invert(1) hue-rotate(180deg); }
+}
+@media (max-width: 29rem) {
+  .quiet-context > div { grid-template-columns: 3.7em minmax(0,1fr); }
+}
+.quiet-conditions:empty { display: none; }
+.quiet-warning { border-inline-start: 2px solid var(--color-amber); padding-inline-start: .7em; color: var(--color-ink-2); }
+.quiet-open-material {
+  display: inline-flex; align-items: center; cursor: pointer; min-height: 2.75rem;
+  padding-inline: .95em; background: var(--color-gov); color: var(--color-paper); border-radius: .375rem;
+}
+.quiet-open-material::after { content: '+'; margin-inline-start: .8em; }
+details[open] > .quiet-open-material::after { content: '−'; }
+
+.quiet-close-label, details[open] > summary .quiet-read-label { display: none; }
+details[open] > summary .quiet-close-label { display: inline; }
+details[open] > .quiet-open-material { color: var(--color-gov); background: transparent; }
+.quiet-reading ~ .judgment-actions [data-testid^="approve-btn-"]:enabled {
+  background: var(--color-gov); border-color: var(--color-gov); color: var(--color-paper);
+}

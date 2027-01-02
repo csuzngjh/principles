@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { fetchApprovalBrief } from '../../api.js';
 import type { ApprovalReviewGuard } from '../../utils/approval-review.js';
 import type { ApprovalBrief, BriefLine, BriefResponse } from '../../../shared/owner-brief.js';
+import { isPurelyTechnical } from '../review/review-narrative.js';
 import { TechnicalText } from '../review/TechnicalText.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 
@@ -53,26 +54,47 @@ function Citation({line, inlineSources = false}:{line:BriefLine;inlineSources?:b
 // the daily reading short without rewriting or dropping any original material.
 // Only the focused reader supplies the original-material disclosure and
 // enforces read_full. Other readers retain their existing layout.
+export const isFocusedExcerpt = (b: ApprovalBrief | null): boolean =>
+  b?.status === 'ready' && b.origin === 'templated' && b.gate === 'read_full';
+
+// Show a short *quotation*, not a model-generated paraphrase. Never present an
+// identifier or a raw JSON document as a human-readable incident or principle.
 function TemplatedReading({brief:b,showEvent}:{brief:ApprovalBrief;showEvent:boolean}) {
   const {t} = useTranslation();
-  const high = b.risks.filter(line => line.high);
-  const firstRisk = high[0] ?? b.risks[0];
+  const excerpt = (text:string, bound:number, fallback:string) => {
+    const value = text.trim().replace(/\s+/g, ' ');
+    if (!value || isPurelyTechnical(value)) return t(fallback);
+    if (Array.from(value).length <= bound) return value; // Keep short qualifications, not just sentence one.
+    const first = value.match(/^.*?(?:[。！？]|[.!?](?=\s|$))/u)?.[0];
+    return first && Array.from(first).length < bound ? first + '…' : truncateByCodePoints(value, bound);
+  };
+  const important = b.risks.filter(line => line.high);
   return <>
-    {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
-      <p className="mt-1 whitespace-pre-wrap"><TechnicalText text={truncateByCodePoints(b.event.text,120)}/></p></div>}
-    <div><h3 className="font-medium text-ink-2">{t('pages.judgment.behavior')}</h3>
-      <p className="mt-1 text-reading whitespace-pre-wrap"><TechnicalText text={truncateByCodePoints(b.claim.text,120)}/></p></div>
-    <div><h3 className="font-medium text-ink-2">{t('pages.judgment.effect')}</h3>
-      <p className="mt-1 whitespace-pre-wrap">{truncateByCodePoints(b.execution,120)}</p></div>
-    {(b.risks.length > 0 || b.unknowns.length > 0) && <div className="space-y-1">
-      {b.risks.length > 0 && <p className="font-medium text-amber">{t('pages.brief.recordedRisks',{count:b.risks.length})}{high.length > 0 && ` · ${t('pages.brief.importantRisks',{count:high.length})}`}</p>}
-      {firstRisk && <p className="text-ink-2"><TechnicalText text={truncateByCodePoints(firstRisk.text,120)}/></p>}
-      {b.unknowns.length > 0 && <div><p className="font-medium text-ink-2">{t('pages.brief.unconfirmedCount',{count:b.unknowns.length})}</p>
-        <p className="text-ink-2"><TechnicalText text={truncateByCodePoints(b.unknowns[0] ?? '',120)}/></p></div>}
-    </div>}
-    <details className="border-t border-line pt-3" data-testid="owner-brief-evidence">
-      <summary className="reflection-link cursor-pointer">{t('pages.brief.evidenceAndSources')}</summary>
-      <div className="mt-3 space-y-4">
+    <div className="quiet-hero">
+      <div><p className="quiet-label"><span>{t('pages.brief.nextTime')}</span>
+        <span role="status">{t('pages.brief.templated')}</span></p>
+        <h2 className="quiet-proposal"><TechnicalText text={excerpt(b.claim.text, 84, 'pages.brief.proposalInMaterial')}/></h2>
+      </div>
+    </div>
+    <dl className="quiet-context">
+      {showEvent && <div><dt>{t('pages.brief.thisTime')}</dt>
+        <dd><TechnicalText text={excerpt(b.event.text, 60, 'pages.brief.incidentInMaterial')}/></dd></div>}
+      <div><dt>{t('pages.brief.afterAdopt')}</dt><dd>{excerpt(b.execution, 72, 'pages.brief.effectInMaterial')}</dd></div>
+    </dl>
+    {(b.risks.length > 0 || b.unknowns.length > 0) && <p className="quiet-notes">
+      {[b.risks.length > 0 && t('pages.brief.recordedRisks',{count:b.risks.length}),
+        important.length > 0 && t('pages.brief.importantRisks',{count:important.length}),
+        b.unknowns.length > 0 && t('pages.brief.unconfirmedCount',{count:b.unknowns.length})].filter(Boolean).join(' · ')}
+    </p>}
+    {important.length > 0 && <p className="quiet-warning">
+      <TechnicalText text={excerpt(important[0]!.text, 80, 'pages.brief.riskInMaterial')}/>
+    </p>}
+  </>;
+}
+
+export function TemplatedEvidence({brief:b,showEvent}:{brief:ApprovalBrief;showEvent:boolean}) {
+  const {t} = useTranslation();
+  return <div className="mt-3 space-y-4" data-testid="owner-brief-evidence">
         {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
           <Citation line={b.event} inlineSources/>{b.points.map((line,index)=><Citation key={index} line={line} inlineSources/>)}</div>}
         <div><h3 className="font-medium text-ink-2">{t('pages.judgment.behavior')}</h3><Citation line={b.claim} inlineSources/></div>
@@ -81,22 +103,21 @@ function TemplatedReading({brief:b,showEvent}:{brief:ApprovalBrief;showEvent:boo
           {b.risks.map((line,index)=><Citation key={index} line={line} inlineSources/>)}</div>}
         {!!b.unknowns.length && <div><h3 className="font-medium text-ink-2">{t('pages.brief.unknown')}</h3>
           {b.unknowns.map((text,index)=><p key={index}>{text}</p>)}</div>}
-      </div>
-    </details>
-  </>;
+      </div>;
 }
 
 export function OwnerBrief({reader, original, showEvent, allowAdvice}:{reader:ReturnType<typeof useApprovalBrief>;original?:()=>void;showEvent:boolean;allowAdvice:boolean}) {
   const {t} = useTranslation();
   const b = reader.data;
   if (!b) return reader.unavailable ? <p role="status" className="text-body text-ink-3">{t('pages.brief.unavailable')}</p> : null;
-  return <section className="judgment-panel space-y-4 break-words" data-testid="owner-brief">
-    <header className="flex flex-wrap items-center justify-between gap-2 text-caption text-ink-3">
+  const compact = Boolean(original) && isFocusedExcerpt(b);
+  return <section className={compact ? "quiet-reading break-words" : "judgment-panel space-y-4 break-words"} data-testid="owner-brief">
+    {!compact && <header className="flex flex-wrap items-center justify-between gap-2 text-caption text-ink-3">
       <span role="status">{t('pages.brief.by')} · {t('pages.brief.' + (b.status === 'ready' ? b.origin : b.status))}</span>
       {original ? <button type="button" className="reflection-link" onClick={original}>{t('pages.brief.original')}</button> :
         <a className="reflection-link" href="#approval-section-what" onClick={e=>{e.preventDefault();document.getElementById('approval-section-what')?.scrollIntoView();}}>{t('pages.brief.original')}</a>}
-    </header>
-    {original && b.status === 'ready' && b.origin === 'templated' && b.gate === 'read_full'
+    </header>}
+    {compact
       ? <TemplatedReading brief={b} showEvent={showEvent}/> : <>
     {showEvent && <div><h3 className="font-medium text-ink-2">{t('pages.judgment.incident')}</h3>
       <Citation line={b.event}/>{b.points.map((line,index)=><Citation key={index} line={line}/>)}</div>}

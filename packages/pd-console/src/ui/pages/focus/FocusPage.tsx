@@ -658,6 +658,16 @@ function FullWorkbench() {
       kind:approvalWorkKind('prompt'), summary:t('pages.focus.workbench.initialPromptPending'),
       content:<InitialShadowContinuation key={record.id} approvalId={record.id} locked={ownerActionsLockedReason !== null}
         onResolved={()=>{setCompletedMessage({key:'prompt-recovery:'+record.id,message:t('pages.focus.workbench.initialPromptStarted')});void loadData();}} />})));
+  function budgetMessages(group: ApprovalsGroupedData['groups'][number]) {
+    const injection = groupedData?.promptInjection;
+    if (!injection?.truncated || injection.capacityStatus === 'unconfirmed') return {};
+    const [full, preview] = injection.productionRotation === 'rotates'
+      ? group.fitsPromptBudget === true ? group.promptBudgetTierFit === 'model_dependent'
+        ? ['approveQueueBadgeRotationModelDependent', 'capacityModelDependent'] : ['approveQueueBadgeRotation', 'capacityRotates']
+        : ['approveQueueBadgeOversized', 'capacityOversized']
+      : injection.productionRotation === 'does_not_rotate' ? ['approveQueueBadge', 'capacityFull'] : ['approveQueueBadgeRotationUnknown', 'capacityUnknown'];
+    return { budgetNotice:t('pages.focus.' + full, {used:injection.usedChars, budget:injection.budget}), budgetPreview:t('pages.brief.' + preview) };
+  }
   const workItems: OwnerWorkItem[] = [
     ...recoveryItems,
     ...ruleCodePending.filter(item => !decisionItems.some(decision => decision.kind === 'rulecode_decision' && decision.taskId === item.activationId)).map(item => ({ key: `activation:${item.activationId}`, title: splitReadingTitleBody(t('pages.focus.workbench.rulePromotion')).title,
@@ -678,13 +688,7 @@ function FullWorkbench() {
         sourceUnlinked={showsUnlinkedCandidateNote(group)}
         strategicConflict={record.strategicConflict}
         promptInjection={groupedData?.promptInjection}
-        budgetNotice={groupedData?.promptInjection?.truncated === true && groupedData.promptInjection.capacityStatus !== 'unconfirmed' ? t(
-          // PRI-1137 final review (P1-1/P1-3): three-state rotation copy —
-          // 'unknown' (unbound multi-host) never renders the FIFO-flavoured
-          // generic badge; it says a single conclusion cannot be drawn.
-          groupedData.promptInjection.productionRotation === 'rotates' ? group.fitsPromptBudget === true ? group.promptBudgetTierFit === 'model_dependent'
-            ? 'pages.focus.approveQueueBadgeRotationModelDependent' : 'pages.focus.approveQueueBadgeRotation' : 'pages.focus.approveQueueBadgeOversized' : groupedData.promptInjection.productionRotation === 'does_not_rotate' ? 'pages.focus.approveQueueBadge' : 'pages.focus.approveQueueBadgeRotationUnknown',
-          { used: groupedData.promptInjection.usedChars, budget: groupedData.promptInjection.budget }) : undefined}
+        {...budgetMessages(group)}
         onResolved={message => { setCompletedMessage({ key: `approval:${record.id}`, message }); void loadData(); }} />,
     }))),
     ...(bindingQueue?.items ?? []).filter(item => !['bound_generating', 'bound_advanced', 'bound_not_built'].includes(deriveRuleBindingCardState(item))).map(item => ({ key: `binding:${item.candidateId}`, title: splitReadingTitleBody(item.text).title,
